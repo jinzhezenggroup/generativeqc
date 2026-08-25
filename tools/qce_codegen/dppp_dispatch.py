@@ -758,15 +758,17 @@ __device__ __forceinline__ void generated_dppp_make_primitive_geometry(
 }}
 
 template <bool Unrestricted>
-__device__ __forceinline__ void generated_dppp_shell_class_force_body(
+__device__ __forceinline__ void generated_dppp_shell_class_force_task(
     const GeneratedDpppShellTask* tasks,
     const double* primitive_exponents,
     const double* primitive_coefficients,
     const double* ao_coefficients,
     const GeneratedDpppVec3* atom_positions,
+    double screening_tolerance,
+    const double* schwarz_bounds,
     const double* density,
     double* forces,
-    std::size_t task_count) {{
+    std::size_t task_index) {{
   struct Shared {{
     GeneratedDpppShellTask task;
     GeneratedDpppVec3 positions[4];
@@ -776,9 +778,9 @@ __device__ __forceinline__ void generated_dppp_shell_class_force_body(
   }};
   __shared__ Shared shared;
   const unsigned lane = threadIdx.x;
-  if (blockDim.x != kGeneratedDpppBlockThreads || blockIdx.x >= task_count) return;
+  if (blockDim.x != kGeneratedDpppBlockThreads) return;
   if (lane == 0U) {{
-    shared.task = tasks[blockIdx.x];
+    shared.task = tasks[task_index];
 #pragma unroll
     for (unsigned center = 0; center < 4U; ++center) {{
       shared.positions[center] = atom_positions[shared.task.atom[center]];
@@ -799,8 +801,18 @@ __device__ __forceinline__ void generated_dppp_shell_class_force_body(
   const std::size_t j = shared.task.ao_begin[1] + first_p;
   const std::size_t k = shared.task.ao_begin[2] + third_p;
   const std::size_t l = shared.task.ao_begin[3] + fourth_p;
+  const std::size_t matrix_order =
+      static_cast<std::size_t>(shared.task.matrix_order);
+  const bool retained_by_schwarz = schwarz_bounds == nullptr ||
+      schwarz_bounds[
+          shared.task.density_offset +
+          generated_dppp_matrix_index(i, j, matrix_order)] *
+          schwarz_bounds[
+              shared.task.density_offset +
+              generated_dppp_matrix_index(k, l, matrix_order)] >=
+          screening_tolerance;
   const double density_coefficient =
-      component_lane && unique_ket_component
+      component_lane && unique_ket_component && retained_by_schwarz
       ? generated_dppp_density_coefficient<Unrestricted>(
             shared.task, i, j, k, l, density)
       : 0.0;
@@ -894,12 +906,16 @@ void generated_dppp_shell_class_force_rhf_kernel(
     const double* primitive_coefficients,
     const double* ao_coefficients,
     const GeneratedDpppVec3* atom_positions,
+    double screening_tolerance,
+    const double* schwarz_bounds,
     const double* density,
     double* forces,
     std::size_t task_count) {{
-  generated_dppp_shell_class_force_body<false>(
+  if (blockIdx.x >= task_count) return;
+  generated_dppp_shell_class_force_task<false>(
       tasks, primitive_exponents, primitive_coefficients, ao_coefficients,
-      atom_positions, density, forces, task_count);
+      atom_positions, screening_tolerance, schwarz_bounds, density, forces,
+      static_cast<std::size_t>(blockIdx.x));
 }}
 
 extern "C" __global__ __launch_bounds__(kGeneratedDpppBlockThreads, 2)
@@ -909,11 +925,82 @@ void generated_dppp_shell_class_force_uhf_kernel(
     const double* primitive_coefficients,
     const double* ao_coefficients,
     const GeneratedDpppVec3* atom_positions,
+    double screening_tolerance,
+    const double* schwarz_bounds,
     const double* density,
     double* forces,
     std::size_t task_count) {{
-  generated_dppp_shell_class_force_body<true>(
+  if (blockIdx.x >= task_count) return;
+  generated_dppp_shell_class_force_task<true>(
       tasks, primitive_exponents, primitive_coefficients, ao_coefficients,
-      atom_positions, density, forces, task_count);
+      atom_positions, screening_tolerance, schwarz_bounds, density, forces,
+      static_cast<std::size_t>(blockIdx.x));
+}}
+
+/** Persistent workers avoid launching one block per topology-capacity slot. */
+template <bool Unrestricted>
+__device__ __forceinline__ void generated_dppp_shell_class_force_persistent(
+    const GeneratedDpppShellTask* tasks,
+    const double* primitive_exponents,
+    const double* primitive_coefficients,
+    const double* ao_coefficients,
+    const GeneratedDpppVec3* atom_positions,
+    double screening_tolerance,
+    const double* schwarz_bounds,
+    const double* density,
+    double* forces,
+    const std::uint32_t* task_count,
+    std::uint32_t* task_head) {{
+  const unsigned lane = threadIdx.x;
+  __shared__ std::uint32_t shared_task_index;
+  while (true) {{
+    if (lane == 0U) shared_task_index = atomicAdd(task_head, 1U);
+    __syncthreads();
+    const std::uint32_t task_index = shared_task_index;
+    if (task_index >= *task_count) return;
+    generated_dppp_shell_class_force_task<Unrestricted>(
+        tasks, primitive_exponents, primitive_coefficients, ao_coefficients,
+        atom_positions, screening_tolerance, schwarz_bounds, density, forces,
+        static_cast<std::size_t>(task_index));
+    __syncthreads();
+  }}
+}}
+
+extern "C" __global__ __launch_bounds__(kGeneratedDpppBlockThreads, 2)
+void generated_dppp_shell_class_force_rhf_persistent_kernel(
+    const GeneratedDpppShellTask* tasks,
+    const double* primitive_exponents,
+    const double* primitive_coefficients,
+    const double* ao_coefficients,
+    const GeneratedDpppVec3* atom_positions,
+    double screening_tolerance,
+    const double* schwarz_bounds,
+    const double* density,
+    double* forces,
+    const std::uint32_t* task_count,
+    std::uint32_t* task_head) {{
+  generated_dppp_shell_class_force_persistent<false>(
+      tasks, primitive_exponents, primitive_coefficients, ao_coefficients,
+      atom_positions, screening_tolerance, schwarz_bounds, density, forces,
+      task_count, task_head);
+}}
+
+extern "C" __global__ __launch_bounds__(kGeneratedDpppBlockThreads, 2)
+void generated_dppp_shell_class_force_uhf_persistent_kernel(
+    const GeneratedDpppShellTask* tasks,
+    const double* primitive_exponents,
+    const double* primitive_coefficients,
+    const double* ao_coefficients,
+    const GeneratedDpppVec3* atom_positions,
+    double screening_tolerance,
+    const double* schwarz_bounds,
+    const double* density,
+    double* forces,
+    const std::uint32_t* task_count,
+    std::uint32_t* task_head) {{
+  generated_dppp_shell_class_force_persistent<true>(
+      tasks, primitive_exponents, primitive_coefficients, ao_coefficients,
+      atom_positions, screening_tolerance, schwarz_bounds, density, forces,
+      task_count, task_head);
 }}
 """
