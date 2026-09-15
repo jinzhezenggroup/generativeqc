@@ -22,7 +22,7 @@ from vibeqc import Calculator, _native
 
 from benchmarks._cases import benchmark_cases
 from benchmarks.compare_gpu4pyscf_batch import convergence_payload, scaled_geometries
-from benchmarks.df_component_ledger import aggregate, read_trace
+from benchmarks.df_component_ledger import aggregate, read_host_trace, read_trace
 
 CASES = {
     96: "water-tetramer-def2-svp-spherical",
@@ -101,6 +101,7 @@ def main():
     parser.add_argument("--control", default="VIBEQC_DF_EXCHANGE")
     parser.add_argument("--policies", nargs="+", default=["dense", "occupied"])
     parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--host-trace", action="store_true")
     parser.add_argument("--journal", action="store_true")
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--source-patch", type=Path)
@@ -129,7 +130,7 @@ def main():
         "case": CASES[args.aos],
         "aos": args.aos,
         "scope": "intrusive diagnostic"
-        if args.trace or args.journal
+        if args.trace or args.host_trace or args.journal
         else "clean endpoint",
         "native_source_identity": native.vibeqc_get_source_identity().decode(),
         "source_patch_sha256": hashlib.sha256(patch).hexdigest(),
@@ -211,14 +212,18 @@ def main():
                 os.environ[args.control] = policy
                 prime, prime_seconds = execute(batch)
                 trace = args.output.with_suffix(f".{repeat}-{policy}.jsonl")
+                host_trace = args.output.with_suffix(f".{repeat}-{policy}.host.jsonl")
                 if args.trace:
                     os.environ["VIBEQC_DF_TRACE"] = str(trace.resolve())
+                if args.trace or args.host_trace:
+                    os.environ["VIBEQC_DF_HOST_TRACE"] = str(host_trace.resolve())
                 journal = args.output.with_suffix(f".{repeat}-{policy}.journal.jsonl")
                 if args.journal:
                     os.environ["VIBEQC_DF_PROGRESS_TRACE"] = str(journal.resolve())
                 result, seconds = execute(batch)
                 os.environ.pop("VIBEQC_DF_PROGRESS_TRACE", None)
                 os.environ.pop("VIBEQC_DF_TRACE", None)
+                os.environ.pop("VIBEQC_DF_HOST_TRACE", None)
                 forces = np.array([item.forces for item in result.items])
                 if (
                     result.energies.shape != expected_energy.shape
@@ -250,6 +255,40 @@ def main():
                 }
                 if args.trace:
                     sample["components"] = aggregate(read_trace(trace))
+                    # Query after the timed call, while the prepared owner is
+                    # still live. A separate sampler measures process peaks;
+                    # a post-close reading would instead measure teardown.
+                    processes = subprocess.check_output(
+                        [
+                            "nvidia-smi",
+                            "--query-compute-apps=pid,used_memory",
+                            "--format=csv,noheader,nounits",
+                        ],
+                        text=True,
+                    )
+                    process_memory = {
+                        int(pid): int(mib) * 1024**2
+                        for line in processes.splitlines()
+                        for pid, mib in [line.split(",")]
+                    }
+                    sample["process_device_resident_bytes"] = process_memory[
+                        os.getpid()
+                    ]
+                if args.trace or args.host_trace:
+                    # Inclusive host force scope begins after the physical
+                    # final state is selected and includes one-electron/Pulay,
+                    # DF response, transfers and the completed atom gradient.
+                    # These are intrusive stage timings, not clean endpoints
+                    # or an energy-only subtraction with a different SCF solve.
+                    force_regions = [
+                        region
+                        for record in read_host_trace(host_trace)
+                        for region in record["regions"]
+                        if region["name"] == "force_response"
+                    ]
+                    if len(force_regions) != 1 or force_regions[0]["failed"]:
+                        raise RuntimeError("expected one completed force stage")
+                    sample["force_stage_seconds"] = force_regions[0]["wall_ms"] / 1000
                 if args.journal:
                     sample["final_state_observations"] = [
                         row
