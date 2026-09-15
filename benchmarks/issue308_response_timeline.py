@@ -37,6 +37,23 @@ CASES = {
     192: "water-octamer-s4-def2-svp-spherical",
     384: "water-hexadecamer-2s4-def2-svp-spherical",
 }
+CANDIDATES = {
+    "generic": ("generic", "warp", "scalar", "pageable"),
+    "shell-warp": ("shell", "warp", "scalar", "pageable"),
+    "shell-packed": ("shell", "packed", "scalar", "pageable"),
+    "shell-compact": ("shell", "compact", "scalar", "pageable"),
+    "blas": ("generic", "warp", "blas", "pageable"),
+    "pinned": ("generic", "warp", "blas", "pinned-panels"),
+    "combined-warp": ("shell", "warp", "blas", "pinned-panels"),
+    "combined-packed": ("shell", "packed", "blas", "pinned-panels"),
+    "combined-compact": ("shell", "compact", "blas", "pinned-panels"),
+}
+CANDIDATE_CONTROLS = (
+    "VIBEQC_DF_WEIGHTED_EXECUTION",
+    "VIBEQC_DF_SHELL_SCHEDULE",
+    "VIBEQC_DF_RESPONSE_ALGEBRA",
+    "VIBEQC_DF_RAW_STAGING",
+)
 
 
 def main():
@@ -49,16 +66,36 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--component-trace", action="store_true")
     parser.add_argument("--nsys", action="store_true")
+    parser.add_argument(
+        "--candidate",
+        action="append",
+        choices=CANDIDATES,
+        help="Sweep named force consumers on one fixed post-cold density; repeat to select order",
+    )
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("repeats must be positive")
     if args.nsys and args.repeats != 1:
         parser.error("capture one warm replay per profiler invocation")
+    if args.nsys and args.candidate and len(args.candidate) != 1:
+        parser.error("capture one candidate per profiler invocation")
     if not os.environ.get("SLURM_JOB_ID") or not os.environ.get("CUDA_VISIBLE_DEVICES"):
         parser.error("run inside a finite Slurm GPU allocation")
     for key in ("VIBEQC_DF_TRACE", "VIBEQC_DF_HOST_TRACE", "VIBEQC_DF_PROGRESS_TRACE"):
         if os.environ.get(key):
             parser.error(f"unset ambient {key}; select instrumentation explicitly")
+    if args.candidate:
+        if any(
+            os.environ.get(k)
+            for k in (
+                "VIBEQC_DF_RESPONSE_UPLOAD_PROBE",
+                "VIBEQC_DF_RESPONSE_SCATTER_PROBE",
+            )
+        ):
+            parser.error("candidate sweeps cannot be combined with attribution probes")
+        os.environ.update(
+            zip(CANDIDATE_CONTROLS, CANDIDATES[args.candidate[0]], strict=True)
+        )
     args.output.mkdir(parents=True, exist_ok=False)
     library_path = args.library.resolve()
     os.environ["VIBEQC_LIBRARY"] = str(library_path)
@@ -131,6 +168,7 @@ def main():
         "scientific_settings": expected_settings,
         "warm_start_policy": "fixed post-cold density, one untimed replay before measurement",
         "samples": [],
+        "candidate_order": args.candidate,
     }
     patch = subprocess.check_output(["git", "diff", "--binary", "HEAD"])
     (args.output / "source.patch").write_bytes(patch)
@@ -167,9 +205,29 @@ def main():
         prime = batch.execute(strict=True, properties=("energy", "forces"))
         payload["prime_iterations"] = [item.iterations for item in prime.items]
         save()
-        for repeat in range(args.repeats):
-            trace_path = args.output / f"warm-{repeat}.cuda.jsonl"
-            host_path = args.output / f"warm-{repeat}.host.jsonl"
+        runs = [
+            (candidate, repeat)
+            for candidate in (args.candidate or [None])
+            for repeat in range(args.repeats)
+        ]
+        expected_branch = None
+        for candidate, repeat in runs:
+            if candidate and repeat == 0:
+                os.environ.update(
+                    zip(CANDIDATE_CONTROLS, CANDIDATES[candidate], strict=True)
+                )
+                # The force execution selector changes no SCF equation. Warm
+                # snapshots stay frozen; this untimed replay primes allocations
+                # and records the branch before measuring the selected consumer.
+                candidate_prime = batch.execute(
+                    strict=True, properties=("energy", "forces")
+                )
+                payload.setdefault("candidate_prime_iterations", {})[candidate] = [
+                    item.iterations for item in candidate_prime.items
+                ]
+            prefix = f"{candidate}-" if candidate else ""
+            trace_path = args.output / f"{prefix}warm-{repeat}.cuda.jsonl"
+            host_path = args.output / f"{prefix}warm-{repeat}.host.jsonl"
             if args.component_trace:
                 os.environ["VIBEQC_DF_TRACE"] = str(trace_path.resolve())
                 os.environ["VIBEQC_DF_HOST_TRACE"] = str(host_path.resolve())
@@ -190,8 +248,14 @@ def main():
             energy_error = float(np.max(np.abs(energies - ref["energies_hartree"])))
             force_error = float(np.max(np.abs(forces - ref["forces_hartree_per_bohr"])))
             sample = {
+                "candidate": candidate,
+                "controls": {k: os.environ.get(k) for k in CANDIDATE_CONTROLS},
                 "seconds": seconds,
                 "iterations": [item.iterations for item in result.items],
+                "warm_start_used": [item.warm_start_used for item in result.items],
+                "warm_start_fallback": [
+                    item.warm_start_fallback for item in result.items
+                ],
                 "energies_hartree": energies.tolist(),
                 "forces_hartree_per_bohr": forces.tolist(),
                 "maximum_energy_error_hartree": energy_error,
@@ -200,6 +264,17 @@ def main():
                     d.to_dict() for d in batch.last_density_fitting_metric_diagnostics()
                 ],
             }
+            if candidate:
+                if expected_branch is None:
+                    expected_branch = sample["iterations"]
+                if (
+                    sample["iterations"] != expected_branch
+                    or not all(sample["warm_start_used"])
+                    or any(sample["warm_start_fallback"])
+                ):
+                    raise RuntimeError(
+                        "candidate sweep changed the fixed-density warm SCF branch"
+                    )
             if args.component_trace:
                 records = read_trace(trace_path)
                 responses = [r for r in records if r["operation"] == "force_response"]
@@ -221,6 +296,26 @@ def main():
                         raise RuntimeError("incomplete three-center response work")
                     if counters["metric_derivative_weights"] != a * a:
                         raise RuntimeError("incomplete metric response work")
+                    if candidate:
+                        execution, _, algebra, staging = CANDIDATES[candidate]
+                        if bool(counters.get("three_center_shell_panels")) != (
+                            execution == "shell"
+                        ):
+                            raise RuntimeError(
+                                "selected generated shell consumer did not execute"
+                            )
+                        if bool(counters.get("response_charge_blas_dots")) != (
+                            algebra == "blas"
+                        ):
+                            raise RuntimeError(
+                                "selected response algebra did not execute"
+                            )
+                        if bool(counters.get("raw_panel_pinned_host_bytes")) != (
+                            staging == "pinned-panels"
+                        ):
+                            raise RuntimeError(
+                                "selected raw panel staging did not execute"
+                            )
                     slices, remainder = divmod(
                         counters["raw_value_upload_bytes"], n * n * 8
                     )
@@ -265,6 +360,7 @@ def main():
             print(
                 args.aos,
                 args.batch,
+                candidate,
                 repeat,
                 seconds,
                 energy_error,
