@@ -161,7 +161,7 @@
       "fallback": 0,
       "oracle": 10,
       "performance_exception": 66,
-      "runtime": -5783,
+      "runtime": -5741,
       "scientific": 1798
     },
     "reclassified_files": [
@@ -1002,20 +1002,20 @@
       "subsystem": "scf_tensor"
     },
     {
-      "bytes": 33300,
+      "bytes": 35325,
       "code_lines": {
         "fallback": 0,
         "oracle": 0,
         "performance_exception": 0,
-        "runtime": 571,
+        "runtime": 607,
         "scientific": 0
       },
       "path": "src/scf/cuda/df_shell_derivatives.cu",
-      "physical_lines": 621,
+      "physical_lines": 660,
       "reason": "Compact shell task indexing, normalized sparse AO weight projection, shared-cache lifetime, cooperative reduction and generic gradient sink. All Gaussian geometry, moment polynomials, analytic differentiation and auxiliary-center recovery come from the existing extended compiler; no handwritten scientific evaluator. Unordered shell-pair traversal folds dense adjoints or consumes folded public AO pairs; the full ordered diagnostic remains available. Individual and bounded signature-packet entrypoints share one contraction helper and unchanged generated equations; block-prefix lookup and homogeneous primitive bounds change scheduling only.",
       "regions": [],
       "role": "runtime",
-      "sha256": "16499c2abcb55f00a84193e3435627464a8851c8ada3c34458111e285ac003f8",
+      "sha256": "469ed13957a9a15caf39d9269d53093e1db6fde79441a12fc26a2dfead559d66",
       "subsystem": "df_derivatives"
     },
     {
@@ -1036,20 +1036,20 @@
       "subsystem": "runtime"
     },
     {
-      "bytes": 3507,
+      "bytes": 3685,
       "code_lines": {
         "fallback": 0,
         "oracle": 0,
         "performance_exception": 0,
-        "runtime": 79,
+        "runtime": 85,
         "scientific": 0
       },
       "path": "src/scf/cuda/df_shell_diagnostics.cuh",
-      "physical_lines": 92,
+      "physical_lines": 98,
       "reason": "Bounded optional diagnostic counter storage, observer and operation labels; scientific operation counts are defined by the generated lowering.",
       "regions": [],
       "role": "runtime",
-      "sha256": "a259f55a9a95bb9c334d2495895151b6bdbbebfa0e6dddb47cd1351eca1cb458",
+      "sha256": "308e6208eee7cfe09a3698c2c1c335e25f19ee8a8ff6f1a64aa058a689e22886",
       "subsystem": "runtime"
     },
     {
@@ -3502,6 +3502,25 @@
     {
       "files": [],
       "measurement": "not materialized",
+      "name": "df_rys_roots",
+      "outputs": [
+        "generated/generated_df_rys.cuh"
+      ],
+      "owner": "python/vibeqc_compiler/integral/df_rys.py"
+    },
+    {
+      "files": [],
+      "measurement": "not materialized",
+      "name": "df_rys_shell",
+      "outputs": [
+        "generated/generated_df_rys_shell.cuh",
+        "generated/generated_df_rys_policy.hpp"
+      ],
+      "owner": "python/vibeqc_compiler/integral/df_rys_shell.py"
+    },
+    {
+      "files": [],
+      "measurement": "not materialized",
       "name": "weighted_eri",
       "outputs": [
         "generated/weighted_eri.cuh"
@@ -3587,7 +3606,7 @@
     "fallback": 0,
     "oracle": 10,
     "performance_exception": 156,
-    "runtime": 9790,
+    "runtime": 9832,
     "scientific": 11900
   },
   "migration_ledger": {
@@ -3781,7 +3800,7 @@
       "fallback": 0,
       "oracle": 0,
       "performance_exception": 0,
-      "runtime": 682,
+      "runtime": 718,
       "scientific": 1116
     },
     "df_response_weights": {
@@ -3837,7 +3856,7 @@
       "fallback": 0,
       "oracle": 0,
       "performance_exception": 0,
-      "runtime": 4337,
+      "runtime": 4343,
       "scientific": 5
     },
     "scf_tensor": {
