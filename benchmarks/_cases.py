@@ -120,6 +120,21 @@ def benchmark_cases() -> dict[str, BenchmarkCase]:
             pyscf_basis="def2-svp",
             basis_representation="spherical",
         ),
+        "ammonia-def2-svp-spherical": BenchmarkCase(
+            # Fixed pyramidal NH3 holdout in Bohr. This geometry is a reproducible
+            # non-water workload, not a claim of a method-optimized structure.
+            description="pyramidal NH3, 29 real spherical AOs, def2-SVP",
+            atoms=(
+                ("N", (0.0, 0.0, 0.2)),
+                ("H", (0.0, 1.77, -0.5)),
+                ("H", (1.53, -0.885, -0.5)),
+                ("H", (-1.53, -0.885, -0.5)),
+            ),
+            vibeqc_basis="def2-svp",
+            pyscf_basis="def2-svp",
+            basis_representation="spherical",
+            expected_ao_count=29,
+        ),
         "water-def2-tzvp": BenchmarkCase(
             description="H2O, 48 Cartesian AOs, def2-TZVP direct J/K",
             atoms=(
