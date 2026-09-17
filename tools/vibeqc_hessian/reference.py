@@ -1,42 +1,12 @@
-"""Component-wise analytic RHF Hessian (issue #180, slice A, PR A2).
+"""Independent semi-numerical RHF Hessian reference for tiny Cartesian systems.
 
-This is the analytic assembly that PR A1's numerical oracle verifies. It is
-self-contained: every integral value and its first/second coordinate
-derivatives are obtained by fresh-molecule finite differences, so there is no
-shared intor-cache state and no dependency on a particular convergence path.
+Integral coordinate derivatives come from fresh-molecule finite differences;
+a dense CPHF solve supplies orbital relaxation. This optional PySCF oracle is
+separate from the generated #178 providers and shared #179 response solver.
+It neither implements nor qualifies the production analytic Hessian path.
 
-Structure (mirrors PySCF hess_elec + hess_nuc exactly):
-
-    Total  = nuclear + core + Pulay + frozen-2e + relaxation
-    nuclear   = En2 blocks
-    core      = Tr[P0 h2]
-    Pulay     = -2 Tr[s1aa W_e]  (ia==ja)  -2 Tr[s1ab W_e]  (ia!=ja)
-    frozen-2e = Tr[W2 ERI2]
-    relaxation = sum over atom pairs ia>=ja of
-        4  Tr[h1ao[ia][x]  (mo1[ja][y] mocc^T)]
-       - 4  Tr[s1ao[ia][x]  (mo1[ja][y] eps_occ mocc^T)]
-       - 2  Tr[s1oo[ia][x]  mo_e1[ja][y]]
-
-All intermediates are reconstructed from VibeQC tensors:
-
-    s1ao[ia][x] = S1[ia*3+x]
-    h1ao[ia][x] = h1[ia*3+x] + Wof(ERI1[ia*3+x], P0)
-    mo1, mo_e1  = 1st-order CPHF, metric gauge (see _first_order_mo1_e1)
-
-CPHF note. The 1st-order CPHF response is solved on the FULL (nmo, nocc)
-orbital-response space -- not just the virtual-occupied block with the
-occupied block frozen. PySCF's solve_withs1 iterates the occupied-column
-response density C (2 mo1) mocc^T + c.c. through the full mo1 and then
-refines the virtual block. For a single virtual (H2) the two formulations
-coincide because the (nocc, nvir) block is 1x1; for multiple virtuals
-(water: 5 occupied, 2 virtual) the full-space form is required. This was the
-defect that H2 masked.
-
-The analytic formula itself is essentially exact: water STO-3G matches
-PySCF's full analytic RHF Hessian to ~1e-6 when the 2nd-derivative
-integrals are differenced at a larger step (h2); at the default small step
-the residual is pure O(h2^2) finite-difference truncation of the
-2nd-derivative integrals, not a formula error.
+Hessians use PySCF's (atom, atom, xyz, xyz) layout and Eh/Bohr**2 units.
+The dense reference is deliberately bounded to 18 AOs and four atoms.
 """
 
 from __future__ import annotations
@@ -44,7 +14,6 @@ from __future__ import annotations
 import numpy as np
 from pyscf import gto, scf
 
-_EL = {1: "H", 2: "He", 3: "Li", 6: "C", 8: "O"}
 _H1 = 1e-5  # 1st-derivative integral step
 _H2 = 3e-4  # 2nd-derivative integral step (tunable; see module docstring)
 
@@ -57,7 +26,7 @@ def build_mol(atoms, basis, charge=0, spin=0):
     """
     atom, bas = [], {}
     for ai, (z, xyz) in enumerate(atoms):
-        tag = f"{_EL.get(z, 'Z' + str(z))}{ai}"
+        tag = f"{gto.mole._symbol(z)}{ai}"
         atom.append([tag, [float(v) for v in xyz]])
         bas[tag] = basis[tag]
     return gto.M(
@@ -73,7 +42,9 @@ def build_mol(atoms, basis, charge=0, spin=0):
 
 def _mol_at(mol0, coords):
     """Rebuild ``mol0``'s geometry with new cartesian coordinates (Bohr)."""
-    atom = [[a[0], [float(v) for v in row]] for a, row in zip(mol0.atom, coords)]
+    atom = [
+        [mol0.atom_symbol(i), list(map(float, row))] for i, row in enumerate(coords)
+    ]
     return gto.M(
         atom=atom,
         basis=mol0.basis,
@@ -85,25 +56,61 @@ def _mol_at(mol0, coords):
     )
 
 
+def _validate_step(step):
+    """Reject invalid difference steps before rebuilding any molecules."""
+    if not np.isfinite(step) or step <= 0:
+        raise ValueError("finite-difference step must be finite and positive")
+
+
+def _validate_molecule(mol):
+    """Keep this dense all-electron RHF oracle within its qualified domain."""
+    if (
+        not mol.cart
+        or mol.spin != 0
+        or mol.nelectron % 2
+        or mol.has_ecp()
+        or mol.pseudo
+    ):
+        raise ValueError("reference requires Cartesian all-electron closed-shell RHF")
+    if mol.nao_nr() > 18 or not 1 <= mol.natm <= 4:
+        raise ValueError("reference is bounded to 18 AOs and four atoms")
+
+
+def _converged_rhf(mol):
+    """Use the same tight SCF policy at every displaced reference geometry."""
+    mf = scf.RHF(mol)
+    mf.conv_tol = 1e-13
+    mf.conv_tol_grad = 1e-10
+    mf.max_cycle = 400
+    mf.kernel()
+    if not mf.converged or not np.isfinite(mf.e_tot):
+        raise RuntimeError("reference RHF did not converge")
+    return mf
+
+
 class System:
     """Converged RHF state + coordinate FD derivatives of every integral."""
 
     def __init__(self, mol, h1=_H1, h2=_H2):
+        _validate_molecule(mol)
+        _validate_step(h1)
+        _validate_step(h2)
         self.mol = mol
         self.nat = mol.natm
         self.nd = 3 * mol.natm
         self.h = h2
         self.h1_ = h1
         self.coords = np.array(mol.atom_coords(), float)
-        mf = scf.RHF(mol)
-        mf.conv_tol = 1e-13
-        mf.max_cycle = 400
-        mf.kernel()
+        mf = _converged_rhf(mol)
         self.C = mf.mo_coeff
         self.eps = mf.mo_energy
         self.nocc = int(np.sum(mf.mo_occ > 0.5))
         self.nmo = self.C.shape[1]
         self.nbf = self.C.shape[0]
+        if self.nocc == 0 or self.nocc == self.nmo:
+            raise ValueError("reference requires occupied and virtual orbitals")
+        if np.min(self.eps[self.nocc :]) - np.max(self.eps[: self.nocc]) <= 1e-8:
+            raise ValueError("reference requires a nonzero occupied/virtual gap")
         self.P0 = 2 * self.C[:, : self.nocc] @ self.C[:, : self.nocc].T
         self.S0 = mol.intor("int1e_ovlp_cart")
         self.ERI = mol.intor("int2e_cart", aosym=1)
@@ -168,6 +175,7 @@ class System:
         return d
 
     def derive(self):
+        """Materialize finite-difference integral derivatives at the fixed state."""
         nd = self.nd
         self.h1 = {i: self._d1(self._h_ao, i) for i in range(nd)}
         self.h2 = self._sym(
@@ -251,9 +259,11 @@ def h1ao(s):
 def _first_order_mo1_e1(s, h1ao):
     """AO-space mo1[ia][x] (nbf, nocc) and mo_e1[ia][x] (nocc, nocc).
 
-    Dense replica of PySCF solve_withs1 on the full (nmo, nocc) response:
-    Krylov iteration over the occupied-column induced density, then a final
-    refinement of the virtual block. Metric gauge (occ-occ = -S1_mo/2).
+    Independent dense solve in the full (nmo, nocc) space. The occupied
+    block is fixed by the metric gauge (-S1_mo/2), and its induced density
+    participates in the virtual response. A correctly constructed reduced
+    occupied/virtual solve is equivalent; this oracle keeps the full space
+    to provide a separate implementation for validating the shared solver.
     """
     C = s.C
     eps = s.eps
@@ -294,7 +304,14 @@ def _first_order_mo1_e1(s, h1ao):
                 mo1 = np.zeros((nmo, nocc))
                 mo1.ravel()[col] = 1.0
                 Mat[:, col] = F(mo1).ravel()
-            mo1 = np.linalg.solve(np.eye(dim) + Mat, mo1base.ravel()).reshape(nmo, nocc)
+            matrix = np.eye(dim) + Mat
+            solution = np.linalg.solve(matrix, mo1base.ravel())
+            residual = np.linalg.norm(matrix @ solution - mo1base.ravel(), ord=np.inf)
+            if not np.isfinite(solution).all() or residual > 1e-10 * (
+                1 + np.linalg.norm(mo1base, ord=np.inf)
+            ):
+                raise RuntimeError("reference CPHF true residual exceeds tolerance")
+            mo1 = solution.reshape(nmo, nocc)
             mo1[occ, :] = mo1base[occ, :]
             dm = C @ (2 * mo1) @ mocc.T
             dm = dm + dm.T
@@ -310,7 +327,7 @@ def _first_order_mo1_e1(s, h1ao):
 def hessian_total(
     s, with_relax=True, with_pulay=True, with_2e=True, with_nuc=True, with_core=True
 ):
-    """Component-separated analytic RHF Hessian, shaped (nat, nat, 3, 3).
+    """Semi-numerical reference Hessian, shaped (nat, nat, 3, 3).
 
     Returns the full Hessian; component isolation is available by toggling the
     ``with_*`` flags (see the negative-case tests).
@@ -323,12 +340,10 @@ def hessian_total(
     nat = s.nat
     nbf = C.shape[0]
     mocc = C[:, occ]
-    mol = s.mol
     W_e = sum(2 * eps[k] * np.outer(C[:, k], C[:, k]) for k in range(nocc))
     W2 = 0.5 * np.einsum("uv,ls->uvls", P0, P0) - 0.25 * np.einsum(
         "ul,vs->uvls", P0, P0
     )
-    aoslices = mol.aoslice_by_atom()
 
     h1ao = np.zeros((nat, 3, nbf, nbf))
     for ia in range(nat):
@@ -336,24 +351,18 @@ def hessian_total(
             R = ia * 3 + x
             h1ao[ia, x] = s.h1[R] + _wof(s.ERI1[R], P0)
 
-    mo1s, e1s = _first_order_mo1_e1(s, h1ao)
+    if with_relax:
+        mo1s, e1s = _first_order_mo1_e1(s, h1ao)
 
     H = np.zeros((nat, nat, 3, 3))
+    # Evaluate both atom orders independently. Copying one triangle would
+    # hide an inconsistent response or derivative convention in symmetry tests.
     for i0, ia in enumerate(range(nat)):
-        p0, p1 = aoslices[ia][2:]
-        if with_pulay:
-            s1aa = _s2_block(s, ia, ia)
-            H[i0, i0] -= np.einsum("xypq,pq->xy", s1aa[:, :, p0:p1], W_e[p0:p1]) * 2
-        for j0, ja in enumerate(range(i0 + 1)):
-            q0, q1 = aoslices[ja][2:]
+        for j0, ja in enumerate(range(nat)):
             if with_pulay:
-                s1ab = _s2_block(s, ia, ja)
-                H[i0, j0] -= (
-                    np.einsum(
-                        "xypq,pq->xy", s1ab[:, :, p0:p1, q0:q1], W_e[p0:p1, q0:q1]
-                    )
-                    * 2
-                )
+                # S2 already contains both moving AO slots, so the full
+                # energy-weighted trace has no extra factor of two.
+                H[i0, j0] -= np.einsum("xypq,pq->xy", _s2_block(s, ia, ja), W_e)
             if with_core:
                 H[i0, j0] += np.einsum("xypq,pq->xy", _h2_block(s, ia, ja), P0)
             if with_2e:
@@ -370,8 +379,6 @@ def hessian_total(
                         H[i0, j0][x, y] -= np.einsum("pq,pq->", s1oo[x], e1s[ja, y]) * 2
             if with_nuc:
                 H[i0, j0] += _en2_block(s, ia, ja)
-        for j0 in range(i0):
-            H[j0, i0] = H[i0, j0].T
     return H
 
 
@@ -427,29 +434,16 @@ def hessian_components(s):
 
 def fd_hessian(mol, h=1e-4):
     """Total-energy FD Hessian (central), shaped (nat, nat, 3, 3)."""
+    _validate_molecule(mol)
+    _validate_step(h)
     nat = mol.natm
     nd = 3 * nat
-    labels = [a[0] for a in mol.atom]
-    basis = mol.basis
-    charge = mol.charge
-    spin = mol.spin
 
     def mol_at(c):
-        atom = list(zip(labels, [list(map(float, x)) for x in c]))
-        return gto.M(
-            atom=atom,
-            basis=basis,
-            charge=charge,
-            spin=spin,
-            unit="Bohr",
-            cart=True,
-            verbose=0,
-        )
+        return _mol_at(mol, c)
 
     def E(m):
-        mf = scf.RHF(m)
-        mf.kernel()
-        return mf.e_tot
+        return _converged_rhf(m).e_tot
 
     c0 = np.array(mol.atom_coords())
     H = np.zeros((nd, nd))

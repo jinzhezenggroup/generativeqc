@@ -1,18 +1,15 @@
-"""Test the component-wise analytic RHF Hessian (PR A2).
+"""Independent semi-numerical Hessian checks with explicit oracle boundaries.
 
-Every test is self-contained: integrals and their coordinate derivatives are
-re-derived by fresh-molecule finite differences, so no intor-cache state
-leaks between cases. The oracle is a total-energy FD Hessian at h=1e-4.
-
-Geometries:
-  * H2 STO-3G, off-minimum (2 AO, 1 occ, 1 virt)
-  * water STO-3G (6 AO, 4 occ, 2 virt) — multi-virtual CPHF stress test
+Fixtures cover H2/STO-3G and a custom 12-AO water stress basis (5 occupied,
+7 virtual); additional comparisons use genuine 7-AO water/STO-3G.
 """
 
 import numpy as np
 import pytest
 
-from tools.vibeqc_hessian.assemble import (
+pytest.importorskip("pyscf")
+
+from tools.vibeqc_hessian.reference import (
     System,
     build_mol,
     fd_hessian,
@@ -29,23 +26,7 @@ _S = [
         (0.168855404, 0.4446345422),
     ]
 ]
-_P = [
-    [
-        1,
-        (18.5950316763, 0.0499684015),
-        (5.6203025291, 0.1505027689),
-        (1.3720603452, 0.4117903918),
-        (0.3434943771, 0.4106611356),
-    ],
-    [
-        2,
-        (18.5950316763, 0.0499684015),
-        (5.6203025291, 0.1505027689),
-        (1.3720603452, 0.4117903918),
-        (0.3434943771, 0.4106611356),
-    ],
-]
-# STO-3G O (second row, 5 AOs): 2s, 2p, 2d
+# Custom O s/p/d stress basis: 1 + 3 + 6 Cartesian AOs, not STO-3G.
 _O = [
     [
         0,
@@ -94,22 +75,22 @@ def _water_mol():
         (_water_mol, "water", 5e-4),
     ],
 )
-def test_analytic_matches_fd(mol_fn, label, fd_tol):
+def test_reference_matches_energy_fd(mol_fn, label, fd_tol):
     mol = mol_fn()
     s = System(mol)
     s.derive()
     H = hessian_total(s)
     H_fd = fd_hessian(mol, h=1e-4)
     diff = np.abs(H - H_fd).max()
-    print(f"[{label}] max|analytic - FD| = {diff:.3e}")
-    assert diff < fd_tol, f"{label}: analytic differs from FD by {diff:.3e}"
+    print(f"[{label}] max|reference - FD| = {diff:.3e}")
+    assert diff < fd_tol, f"{label}: reference differs from FD by {diff:.3e}"
 
 
 @pytest.mark.parametrize(
     "mol_fn, label, sym_tol",
     [
-        (_h2_mol, "h2", 1e-12),
-        (_water_mol, "water", 1e-10),
+        (_h2_mol, "h2", 1e-8),
+        (_water_mol, "water", 1e-8),
     ],
 )
 def test_symmetry(mol_fn, label, sym_tol):
@@ -197,7 +178,7 @@ def test_component_nonzero(mol_fn, label, key):
 )
 def test_frozen_density_wrong(mol_fn, label, tol):
     """Negative case: removing orbital relaxation must shift the Hessian
-    by more than the analytic-vs-FD error."""
+    by more than the reference-vs-FD error."""
     mol = mol_fn()
     s = System(mol)
     s.derive()
@@ -211,3 +192,85 @@ def test_frozen_density_wrong(mol_fn, label, tol):
         f"{label}: frozen density barely changes the Hessian "
         f"(shift={shift:.3e} vs fd_err={fd_err:.3e})"
     )
+
+
+def _sto3g_water():
+    from pyscf import gto
+
+    # String atom input also checks fresh-geometry reconstruction without
+    # depending on the caller's original Python input representation.
+    return gto.M(
+        atom="O 0.1 0.2 0.1; H 0.3 1.43 .99; H .1 -1.4 1.07",
+        basis="sto-3g",
+        unit="Bohr",
+        cart=True,
+        verbose=0,
+    )
+
+
+@pytest.mark.parametrize("mol_fn", [_h2_mol, _water_mol, _sto3g_water])
+def test_reference_matches_analytic_hessian_and_gradient_differences(mol_fn):
+    from tools.vibeqc_hessian.reference import _converged_rhf
+
+    mol = mol_fn()
+    state = System(mol)
+    state.derive()
+    actual = hessian_total(state)
+    analytic = _converged_rhf(mol).Hessian().kernel()
+    np.testing.assert_allclose(actual, analytic, atol=5e-6, rtol=0)
+    # Differentiate analytic gradients, with all steps gated independently.
+    # No symmetrization is applied to either side of the comparison.
+    for step in (2e-3, 7e-4, 2e-4):
+        numerical = np.empty_like(actual)
+        coords = mol.atom_coords()
+        for atom in range(mol.natm):
+            for axis in range(3):
+                delta = np.zeros_like(coords)
+                delta[atom, axis] = step
+                plus = mol.copy().set_geom_(coords + delta, unit="Bohr")
+                minus = mol.copy().set_geom_(coords - delta, unit="Bohr")
+                numerical[:, atom, :, axis] = (
+                    _converged_rhf(plus).nuc_grad_method().kernel()
+                    - _converged_rhf(minus).nuc_grad_method().kernel()
+                ) / (2 * step)
+        np.testing.assert_allclose(actual, numerical, atol=2e-4, rtol=0)
+
+
+@pytest.mark.parametrize("step", [0.0, -1e-4, np.inf, np.nan])
+def test_invalid_steps_rejected(step):
+    mol = _h2_mol()
+    with pytest.raises(ValueError, match="finite and positive"):
+        System(mol, h1=step)
+    with pytest.raises(ValueError, match="finite and positive"):
+        System(mol, h2=step)
+    with pytest.raises(ValueError, match="finite and positive"):
+        fd_hessian(mol, h=step)
+
+
+def test_unconverged_reference_is_rejected(monkeypatch):
+    from tools.vibeqc_hessian import reference
+
+    class FailedRHF:
+        converged = False
+        e_tot = -1.0
+
+        def kernel(self):
+            return self.e_tot
+
+    monkeypatch.setattr(reference.scf, "RHF", lambda mol: FailedRHF())
+    with pytest.raises(RuntimeError, match="did not converge"):
+        System(_h2_mol())
+    with pytest.raises(RuntimeError, match="did not converge"):
+        fd_hessian(_h2_mol())
+
+
+def test_open_shell_and_spherical_reference_are_rejected():
+    from pyscf import gto
+
+    hydrogen = gto.M(atom="H 0 0 0", basis="sto-3g", spin=1, cart=True, verbose=0)
+    with pytest.raises(ValueError, match="closed-shell"):
+        System(hydrogen)
+    spherical = _h2_mol()
+    spherical.cart = False
+    with pytest.raises(ValueError, match="Cartesian"):
+        System(spherical)
