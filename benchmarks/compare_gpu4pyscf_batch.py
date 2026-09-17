@@ -14,6 +14,7 @@ its AO convention.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import statistics
 import time
@@ -44,6 +45,31 @@ except ModuleNotFoundError:
 
 VIBEQC_ENGINE = "vibeqc"
 GPU4PYSCF_ENGINE = "gpu4pyscf"
+
+
+def native_build_metadata(calculator: Any) -> dict[str, Any]:
+    """Identify the loaded binary and selected kernels outside endpoint timers.
+
+    A source identity alone cannot distinguish AOT-enabled and generic builds.
+    Read the calculator's actual library, since profile selection may replace
+    the path requested by the environment. The native probe uses the allocated
+    device's process-local ordinal and preserves its current-device selection.
+    """
+    from vibeqc.profiles import probe_device
+
+    library = calculator._library
+    path = Path(library._name).resolve()
+    # Release libraries include large generated device images. Avoid a full
+    # binary-sized host allocation just to record provenance before the solve.
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return {
+        "library_path": str(path),
+        "library_sha256": digest.hexdigest(),
+        "probe": probe_device(library, calculator._device_id),
+    }
 
 
 def fixed_warm_start_policy() -> dict[str, str]:
@@ -628,6 +654,10 @@ def main() -> None:
         auxiliary_basis=case.vibeqc_basis if args.density_fitting == "cuda" else None,
         density_fitting_memory_budget_bytes=args.density_fitting_memory_budget_bytes,
     )
+    native_build = native_build_metadata(calculator)
+    # Journal before preparation/SCF: an unsupported cold route may fail before
+    # a result JSON exists, but its compiled capability must remain reviewable.
+    progress("native_build", **native_build)
     vibeqc_samples: list[dict[str, Any]] = []
     gpu_samples: list[dict[str, Any]] = []
     eigensolver_diagnostics: list[dict[str, object]] = []
@@ -821,6 +851,7 @@ def main() -> None:
         payload = {
             "schema_version": 2,
             "benchmark": "compare_gpu4pyscf_batch",
+            "native_build": native_build,
             "environment": environment_metadata(
                 distributions={
                     "cupy": ("cupy-cuda12x", "cupy"),
