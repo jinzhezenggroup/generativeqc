@@ -62,6 +62,8 @@ def _point_command(
         str(point.maximum_force_error),
         "--output",
         str(output),
+        "--progress-output",
+        str(output.with_suffix(".progress.jsonl")),
     ]
     if point.minimum_speedup is not None:
         command.extend(("--minimum-speedup", str(point.minimum_speedup)))
@@ -186,6 +188,9 @@ def main() -> None:
                 "returncode": completed.returncode,
                 "passed": passed,
                 "artifact": str(output.resolve()),
+                "progress_artifact": str(
+                    output.with_suffix(".progress.jsonl").resolve()
+                ),
                 "gate": None if payload is None else payload.get("gate"),
             }
         )
