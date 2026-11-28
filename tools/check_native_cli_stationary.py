@@ -124,6 +124,7 @@ def verify_contract(cache: str, registry: str, symbol_listing: str) -> None:
         for spin in ("rks", "uks"):
             base = f"{profile}_{spin}"
             expected_set.update((base, f"{base}_variational"))
+    expected_set.update(("r2scan_rvv10_rks", "r2scan_rvv10_uks"))
     if linked != expected_set:
         raise ValueError(
             f"native CUDA profile registry mismatch: missing={sorted(expected_set - linked)}, "
