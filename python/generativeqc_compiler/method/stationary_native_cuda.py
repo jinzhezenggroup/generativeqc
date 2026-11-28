@@ -8,7 +8,6 @@ the same as the independently qualified packaged stationary wrappers.
 from __future__ import annotations
 
 import json
-import re
 from fractions import Fraction
 from functools import cache
 from typing import TYPE_CHECKING
@@ -41,6 +40,7 @@ from .stationary_cuda import (
     qualified_sp_requests,
     stationary_aot_profile_contract_identity,
     stationary_runtime_sources,
+    stationary_wrapper_aliases,
 )
 
 if TYPE_CHECKING:
@@ -224,28 +224,6 @@ def emit_native_stationary_profile_cuda(
     )
     runtime = asset_path("src/dft/stationary_gradient_cuda.cuh").read_text()
     transport = asset_path("src/dft/native_stationary_runtime.cuh").read_text()
-    identifiers = set(
-        re.findall(r"\bstationary_[A-Za-z0-9_]+\b", wrapper + runtime + transport)
-    )
-    identifiers.update(re.findall(r"\bgenerativeqc_grid_[A-Za-z0-9_]+\b", wrapper))
-    # Only implementation namespaces are profile-local. The center table
-    # crosses the fixed transport binding under one C++ type.
-    identifiers.discard("generativeqc_grid_pair_geometry")
-    identifiers.update(
-        ("generativeqc_stationary_cuda", "StationaryPointValue", "ao_pullback")
-    )
-    identifiers.update(
-        f"{name}{suffix}"
-        for name in (
-            "local_ratio_geometry",
-            "local_ratio_prepared",
-            "local_norm",
-            "local_ratio",
-            "local_log",
-            "local_becke",
-        )
-        for suffix in ("", "_fp32")
-    )
     profile_name = f"{profile}_variational" if variational else (shared or profile)
     prefix = f"generativeqc_native_{profile_name}_"
     source_identity = canonical_hash(
@@ -270,9 +248,7 @@ def emit_native_stationary_profile_cuda(
             ),
         }
     )
-    aliases = "\n".join(
-        f"#define {name} {prefix}{name}" for name in sorted(identifiers)
-    )
+    aliases = stationary_wrapper_aliases(wrapper, runtime, prefix, transport=transport)
     slots = {name: sources.index(name) for name in sources}
     exchange_slot = slots.get("exact_exchange", -1)
     integral_mask = sum(

@@ -528,10 +528,8 @@ macro(generativeqc_configure_cuda_backend target)
         generativeqc_stationary_sp_primitives "${_generativeqc_aot_compile_pool}")
 
     if(GENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT AND _generativeqc_legacy_stationary_names)
-    # Component-expanded s/p/d derivatives are shared compiler output: generate
-    # the bounded primitive inventory once, then device-link it into each
-    # method/spin wrapper. The 23 x 16 layout is part of the versioned v3
-    # artifact contract and is checked again by the Python manifest writer.
+    # The shared s/p/d inventory's 23 x 16 layout is part of the manifest
+    # contract and is checked independently by the Python manifest writer.
     set(_generativeqc_stationary_spd_primitive_sources)
     set(_generativeqc_stationary_spd_primitive_args)
     foreach(_generativeqc_stationary_shard RANGE 0 22)
@@ -704,192 +702,95 @@ macro(generativeqc_configure_cuda_backend target)
     endif()  # GENERATIVEQC_ENABLE_NATIVE_STATIONARY_CUDA
 
     if(GENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT AND _generativeqc_legacy_stationary_names)
-    # Generated source weights are exact-plan-bound after #665/#689. Package
-    # semilocal and admitted global-hybrid plans through one profile catalog;
-    # runtime selection still verifies the exact StationaryGradientPlan identity.
-    foreach(_generativeqc_stationary_name IN LISTS _generativeqc_legacy_stationary_names)
-      set(_generativeqc_stationary_source
-          "${GENERATIVEQC_STATIONARY_AOT_DIRECTORY}/generativeqc_stationary_${_generativeqc_stationary_name}.cu")
-      set(_generativeqc_stationary_manifest
-          "${CMAKE_CURRENT_BINARY_DIR}/generativeqc_stationary_${_generativeqc_stationary_name}.json")
-      generativeqc_register_generated_sources(
-        NAME "generativeqc_stationary_${_generativeqc_stationary_name}_codegen"
-        GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_stationary_force_aot.py"
-        OUTPUTS "${_generativeqc_stationary_source}"
-        DEPENDS
-          ${_generativeqc_stationary_source_cache_inputs}
-          "${CMAKE_CURRENT_SOURCE_DIR}/src/dft/stationary_gradient_cuda.cuh"
-          "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/stationary_cuda.py"
-          "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/stationary_gradient.py"
-          "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/stationary_resources.py"
-          "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/spec.py"
-          "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/geometry_cuda.py"
-        ARGS
-          --output "${_generativeqc_stationary_source}"
-          --profile "${_generativeqc_stationary_name}"
-          --iterations 3
-          --wrapper-only
-          ${_generativeqc_stationary_source_cache_args}
-        COMMENT
-          "Generating ${_generativeqc_stationary_name} stationary CUDA AOT source")
-      set(_generativeqc_stationary_target
-          "generativeqc_stationary_${_generativeqc_stationary_name}")
-      generativeqc_add_cuda_shared_library(${_generativeqc_stationary_target} _generativeqc_stationary_target_owner
-                  "${_generativeqc_stationary_source}"
-                  $<TARGET_OBJECTS:generativeqc_stationary_sp_primitives>)
-      add_dependencies(${_generativeqc_stationary_target_owner}
-                       "generativeqc_stationary_${_generativeqc_stationary_name}_codegen"
-                       generativeqc_stationary_sp_primitives)
-      target_include_directories(${_generativeqc_stationary_target_owner} PRIVATE
-          "${CMAKE_CURRENT_SOURCE_DIR}/src")
-      target_compile_definitions(${_generativeqc_stationary_target_owner} PRIVATE
-          GENERATIVEQC_HAS_CUDA=1)
-      target_compile_options(${_generativeqc_stationary_target_owner} PRIVATE
-          $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>
-          $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
+      # Device link each shared derivative inventory once. The Python-facing
+      # wrappers retain their exact plan and use disjoint entry namespaces.
+      set(_force_target generativeqc_stationary_force)
+      set(_force_sources)
+      set(_force_manifests)
+      foreach(_domain IN ITEMS sp spd)
+        if(_domain STREQUAL "spd")
+          set(_suffix _spd)
+          set(_primitive_sources ${_generativeqc_stationary_spd_primitive_sources})
+          set(_primitive_args ${_generativeqc_stationary_spd_primitive_args})
+        else()
+          set(_suffix "")
+          set(_primitive_sources "${_generativeqc_stationary_sp_primitive_source}")
+          set(_primitive_args --primitive-source ${_primitive_sources})
+        endif()
+        foreach(_profile IN LISTS _generativeqc_legacy_stationary_names)
+          set(_name "generativeqc_stationary_${_profile}${_suffix}")
+          set(_source "${GENERATIVEQC_STATIONARY_AOT_DIRECTORY}/${_name}.cu")
+          set(_manifest "${CMAKE_CURRENT_BINARY_DIR}/${_name}.json")
+          list(APPEND _force_sources "${_source}")
+          list(APPEND _force_manifests "${_manifest}")
+          generativeqc_register_generated_sources(
+            NAME "${_name}_codegen"
+            GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_stationary_force_aot.py"
+            OUTPUTS "${_source}"
+            DEPENDS ${_generativeqc_stationary_contract_inputs}
+            ARGS --output "${_source}" --profile "${_profile}" --iterations 3
+                 --bundle-wrapper --component-domain "${_domain}"
+                 ${_generativeqc_stationary_source_cache_args}
+            COMMENT "Generating ${_name} CUDA bundle wrapper")
+          generativeqc_register_generated_sources(
+            OUTPUTS "${_manifest}"
+            GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/write_stationary_aot_manifest.py"
+            ARGS --library "$<TARGET_FILE:${_force_target}>"
+                 --source "${_source}" ${_primitive_args}
+                 --output "${_manifest}" --profile "${_profile}" --iterations 3
+                 --bundle --component-domain "${_domain}"
+                 --expected-primitives "${_generativeqc_stationary_expected_primitives}"
+                 ${_generativeqc_stationary_architecture_args}
+                 ${_generativeqc_stationary_compile_architecture_args}
+            DEPENDS ${_force_target} "${_source}" ${_primitive_sources}
+                    "${_generativeqc_stationary_expected_primitives}"
+                    ${_generativeqc_stationary_contract_inputs}
+            COMMENT "Recording ${_name} CUDA bundle identity")
+        endforeach()
+      endforeach()
+      generativeqc_add_cuda_shared_library(${_force_target} _force_owner
+        ${_force_sources}
+        $<TARGET_OBJECTS:generativeqc_stationary_sp_primitives>
+        $<TARGET_OBJECTS:generativeqc_stationary_spd_primitives>)
+      foreach(_profile IN LISTS _generativeqc_legacy_stationary_names)
+        add_dependencies(${_force_owner}
+          generativeqc_stationary_${_profile}_codegen
+          generativeqc_stationary_${_profile}_spd_codegen)
+      endforeach()
+      target_include_directories(${_force_owner} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+      target_compile_definitions(${_force_owner} PRIVATE GENERATIVEQC_HAS_CUDA=1)
+      target_compile_options(${_force_owner} PRIVATE
+        $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>
+        $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
       if(NOT GENERATIVEQC_AOT_SPLIT_COMPILE_THREADS STREQUAL "1")
-        target_compile_options(${_generativeqc_stationary_target_owner} PRIVATE
+        target_compile_options(${_force_owner} PRIVATE
           $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:NVIDIA>>:--split-compile=${GENERATIVEQC_AOT_SPLIT_COMPILE_THREADS}>)
       endif()
-      set_target_properties(${_generativeqc_stationary_target_owner} PROPERTIES
-          CUDA_ARCHITECTURES "${_generativeqc_cuda_compile_architectures}"
-          CUDA_STANDARD 20
-          CUDA_STANDARD_REQUIRED ON
-          CUDA_SEPARABLE_COMPILATION ON
-          CUDA_RESOLVE_DEVICE_SYMBOLS ON
-          POSITION_INDEPENDENT_CODE ON
-          OUTPUT_NAME "generativeqc_stationary_${_generativeqc_stationary_name}")
-      generativeqc_set_cuda_compile_pool(
-          ${_generativeqc_stationary_target_owner} "${_generativeqc_aot_compile_pool}")
+      set_target_properties(${_force_owner} PROPERTIES
+        CUDA_ARCHITECTURES "${_generativeqc_cuda_compile_architectures}"
+        CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON
+        CUDA_SEPARABLE_COMPILATION ON CUDA_RESOLVE_DEVICE_SYMBOLS ON
+        POSITION_INDEPENDENT_CODE ON)
+      generativeqc_set_cuda_compile_pool(${_force_owner} "${_generativeqc_aot_compile_pool}")
       if(GENERATIVEQC_PYTHON_WHEEL)
-        # Import synthesis owns the final ELF link; the private device archive
-        # only consumes its provider-free headers and usage requirements.
-        generativeqc_attach_cuda_implib(${_generativeqc_stationary_target})
-        target_link_libraries(${_generativeqc_stationary_target_owner} PRIVATE
-                              generativeqc_cuda_wheel_imports)
+        generativeqc_attach_cuda_implib(${_force_target})
+        target_link_libraries(${_force_owner} PRIVATE generativeqc_cuda_wheel_imports)
       else()
-        target_link_libraries(${_generativeqc_stationary_target_owner} PRIVATE
-                              CUDA::cudart CUDA::cublas)
+        target_link_libraries(${_force_owner} PRIVATE CUDA::cudart CUDA::cublas)
       endif()
-      generativeqc_register_generated_sources(
-        OUTPUTS "${_generativeqc_stationary_manifest}"
-        GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/write_stationary_aot_manifest.py"
-        ARGS
-                --library "$<TARGET_FILE:${_generativeqc_stationary_target}>"
-                --source "${_generativeqc_stationary_source}"
-                --primitive-source "${_generativeqc_stationary_sp_primitive_source}"
-                --output "${_generativeqc_stationary_manifest}"
-                --profile "${_generativeqc_stationary_name}"
-                --iterations 3
-                --expected-primitives "${_generativeqc_stationary_expected_primitives}"
-                ${_generativeqc_stationary_architecture_args}
-                ${_generativeqc_stationary_compile_architecture_args}
-        DEPENDS
-          ${_generativeqc_stationary_target}
-          "${_generativeqc_stationary_expected_primitives}"
-          "${_generativeqc_stationary_source}"
-          "${_generativeqc_stationary_sp_primitive_source}"
-          ${_generativeqc_stationary_contract_inputs}
-        COMMENT
-          "Recording ${_generativeqc_stationary_name} stationary CUDA AOT identity")
-      add_custom_target(
-        "${_generativeqc_stationary_target}_manifest" ALL
-        DEPENDS "${_generativeqc_stationary_manifest}")
-      install(TARGETS ${_generativeqc_stationary_target}
-        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-      install(FILES "${_generativeqc_stationary_manifest}"
-        DESTINATION ${CMAKE_INSTALL_LIBDIR})
-      set(_generativeqc_stationary_spd_source
-          "${GENERATIVEQC_STATIONARY_AOT_DIRECTORY}/generativeqc_stationary_${_generativeqc_stationary_name}_spd.cu")
-      set(_generativeqc_stationary_spd_manifest
-          "${CMAKE_CURRENT_BINARY_DIR}/generativeqc_stationary_${_generativeqc_stationary_name}_spd.json")
-      set(_generativeqc_stationary_spd_codegen
-          "generativeqc_stationary_${_generativeqc_stationary_name}_spd_codegen")
-      generativeqc_register_generated_sources(
-        NAME "${_generativeqc_stationary_spd_codegen}"
-        GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_stationary_force_aot.py"
-        OUTPUTS "${_generativeqc_stationary_spd_source}"
-        DEPENDS
-          ${_generativeqc_stationary_source_cache_inputs}
-          "${CMAKE_CURRENT_SOURCE_DIR}/src/dft/stationary_gradient_cuda.cuh"
-          "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/stationary_cuda.py"
-          "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/stationary_gradient.py"
-          "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/stationary_resources.py"
-          "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/spec.py"
-          "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/geometry_cuda.py"
-        ARGS
-          --output "${_generativeqc_stationary_spd_source}"
-          --profile "${_generativeqc_stationary_name}"
-          --iterations 3
-          --component-domain spd
-          ${_generativeqc_stationary_source_cache_args}
-        COMMENT
-          "Generating ${_generativeqc_stationary_name} stationary CUDA s/p/d wrapper")
-      set(_generativeqc_stationary_spd_target
-          "generativeqc_stationary_${_generativeqc_stationary_name}_spd")
-      generativeqc_add_cuda_shared_library(${_generativeqc_stationary_spd_target} _generativeqc_stationary_spd_target_owner
-                  "${_generativeqc_stationary_spd_source}"
-                  $<TARGET_OBJECTS:generativeqc_stationary_spd_primitives>)
-      add_dependencies(${_generativeqc_stationary_spd_target_owner}
-                       "${_generativeqc_stationary_spd_codegen}"
-                       generativeqc_stationary_spd_primitives)
-      target_include_directories(${_generativeqc_stationary_spd_target_owner} PRIVATE
-          "${CMAKE_CURRENT_SOURCE_DIR}/src")
-      target_compile_definitions(${_generativeqc_stationary_spd_target_owner} PRIVATE
-          GENERATIVEQC_HAS_CUDA=1)
-      target_compile_options(${_generativeqc_stationary_spd_target_owner} PRIVATE
-          $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>
-          $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
-      set_target_properties(${_generativeqc_stationary_spd_target_owner} PROPERTIES
-          CUDA_ARCHITECTURES "${_generativeqc_cuda_compile_architectures}"
-          CUDA_STANDARD 20
-          CUDA_STANDARD_REQUIRED ON
-          CUDA_SEPARABLE_COMPILATION ON
-          CUDA_RESOLVE_DEVICE_SYMBOLS ON
-          POSITION_INDEPENDENT_CODE ON
-          OUTPUT_NAME "generativeqc_stationary_${_generativeqc_stationary_name}_spd")
-      generativeqc_set_cuda_compile_pool(
-          ${_generativeqc_stationary_spd_target_owner} "${_generativeqc_aot_compile_pool}")
-      if(GENERATIVEQC_PYTHON_WHEEL)
-        generativeqc_attach_cuda_implib(${_generativeqc_stationary_spd_target})
-        target_link_libraries(${_generativeqc_stationary_spd_target_owner} PRIVATE
-                              generativeqc_cuda_wheel_imports)
+      add_custom_target(generativeqc_stationary_force_manifest ALL DEPENDS ${_force_manifests})
+      # The manifests seal the post-link bytes, including the final RPATH.
+      # An install(TARGETS) rule can rewrite them via scikit-build's --strip.
+      set_target_properties(${_force_target} PROPERTIES BUILD_WITH_INSTALL_RPATH ON)
+      if(WIN32)
+        set(_force_install_directory "${CMAKE_INSTALL_BINDIR}")
       else()
-        target_link_libraries(${_generativeqc_stationary_spd_target_owner} PRIVATE
-                              CUDA::cudart CUDA::cublas)
+        set(_force_install_directory "${CMAKE_INSTALL_LIBDIR}")
       endif()
-      generativeqc_register_generated_sources(
-        OUTPUTS "${_generativeqc_stationary_spd_manifest}"
-        GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/write_stationary_aot_manifest.py"
-        ARGS
-                --library "$<TARGET_FILE:${_generativeqc_stationary_spd_target}>"
-                --source "${_generativeqc_stationary_spd_source}"
-                --output "${_generativeqc_stationary_spd_manifest}"
-                --profile "${_generativeqc_stationary_name}"
-                --iterations 3
-                --component-domain spd
-                --expected-primitives "${_generativeqc_stationary_expected_primitives}"
-                ${_generativeqc_stationary_spd_primitive_args}
-                ${_generativeqc_stationary_architecture_args}
-                ${_generativeqc_stationary_compile_architecture_args}
-        DEPENDS
-          ${_generativeqc_stationary_spd_target}
-          "${_generativeqc_stationary_expected_primitives}"
-          "${_generativeqc_stationary_spd_source}"
-          ${_generativeqc_stationary_spd_primitive_sources}
-          ${_generativeqc_stationary_contract_inputs}
-        COMMENT
-          "Recording ${_generativeqc_stationary_name} stationary CUDA s/p/d AOT identity")
-      add_custom_target(
-        "${_generativeqc_stationary_spd_target}_manifest" ALL
-        DEPENDS "${_generativeqc_stationary_spd_manifest}")
-      install(TARGETS ${_generativeqc_stationary_spd_target}
-        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-      install(FILES "${_generativeqc_stationary_spd_manifest}"
-        DESTINATION ${CMAKE_INSTALL_LIBDIR})
-    endforeach()
+      install(PROGRAMS "$<TARGET_FILE:${_force_target}>"
+        DESTINATION "${_force_install_directory}" COMPONENT stationary-force)
+      install(FILES ${_force_manifests}
+        DESTINATION "${_force_install_directory}" COMPONENT stationary-force)
     endif()  # GENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT: Python shared artifacts
   else()
     target_sources(${target} PRIVATE src/dft/cuda_stationary_binding_stub.cpp)

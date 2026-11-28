@@ -3282,16 +3282,6 @@ def _source_package_inventory(repository: Path) -> dict[str, Any]:
         repository / "cmake/GenerativeQCStationaryProfiles.cmake"
     ).read_text(encoding="utf-8")
     names = QUALIFIED_STATIONARY_AOT_PROFILE_NAMES
-    required = (
-        "generativeqc_stationary_spd_primitives",
-        'OUTPUT_NAME "generativeqc_stationary_${_generativeqc_stationary_name}_spd"',
-        "generativeqc_select_stationary_aot_profiles(_generativeqc_stationary_names)",
-    )
-    missing = [token for token in required if token not in cmake]
-    if missing:
-        raise RuntimeError(
-            "stationary s/p/d package declaration is incomplete: " + ", ".join(missing)
-        )
     wiring_digest = _source_span_sha256(
         cmake,
         begin="    # The small-domain fallback primitives",
