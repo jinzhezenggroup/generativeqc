@@ -63,7 +63,7 @@ NATIVE_STATIONARY_CUDA_PROFILES = (
 )
 
 
-def _native_profile(profile: str) -> StationaryAotProfile:
+def native_stationary_profile(profile: str) -> StationaryAotProfile:
     """Resolve the revised nonlocal graph without changing the ordinary XC profile."""
     if profile in NATIVE_RVV10_PROFILES:
         base = _qualified_aot_profile(profile.replace("_rvv10", ""))
@@ -80,7 +80,7 @@ def native_stationary_model(profile: str) -> tuple[int, int, Fraction, Fraction]
     point programs require their exact component graph; scalable programs carry
     the actual outer X/C weights, including nonstandard hybrid compositions.
     """
-    plan = compile_ks_execution_plan(_native_profile(profile).plan.method)
+    plan = compile_ks_execution_plan(native_stationary_profile(profile).plan.method)
     functional = plan.semilocal.functional
     actual = dict(functional.components)
     if profile.startswith("libxc_"):
@@ -171,7 +171,7 @@ def emit_native_stationary_profile_cuda(
     """
     if profile not in NATIVE_STATIONARY_CUDA_PROFILES:
         raise ValueError(f"unsupported native stationary CUDA profile: {profile}")
-    selected = _native_profile(profile)
+    selected = native_stationary_profile(profile)
     revised_nonlocal = profile in NATIVE_RVV10_PROFILES
     variational_r2scan = variational_r2scan or revised_nonlocal
     record = next(

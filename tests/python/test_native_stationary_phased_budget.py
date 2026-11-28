@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING
 import pytest
 from generativeqc_compiler.method.stationary_native_cuda import (
     NATIVE_STATIONARY_CUDA_PROFILES,
-    _native_profile,
     emit_native_stationary_profile_cuda,
+    native_stationary_profile,
 )
 
 if TYPE_CHECKING:
@@ -85,7 +85,7 @@ def test_cached_phase_reservation_and_bounded_fallback(
 ) -> None:
     """Qualify actual generated policy and allocation arithmetic, not source hashes."""
     generated = emit_native_stationary_profile_cuda(profile)
-    plan = _native_profile(profile).plan
+    plan = native_stationary_profile(profile).plan
     policy_begin = generated.index("constexpr size_t native_phased_becke_min_atoms =")
     policy = generated[policy_begin : generated.index(";", policy_begin) + 1]
     runtime = (ROOT / "src/dft/native_stationary_runtime.cuh").read_text()
@@ -208,7 +208,7 @@ def test_phase_force_matches_energy_derivatives_and_existing_fallback(
     calculator = Calculator(
         # Compiler profile identifiers are not public method aliases (e.g.
         # wb97mv_rks). Exercise the exact scientific graph being qualified.
-        method=_native_profile(profile).plan.method,
+        method=native_stationary_profile(profile).plan.method,
         basis="sto-3g",
         device="cuda",
         device_id=int(os.environ.get("GENERATIVEQC_TEST_DEVICE_ID", "0")),
