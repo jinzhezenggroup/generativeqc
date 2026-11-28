@@ -35,10 +35,20 @@ def qualified(*arguments: str) -> tuple[str, ...]:
 
 
 def test_inventory_is_generated_from_compiler_method_ir() -> None:
+    from generativeqc_compiler.method.stationary_native_cuda import (
+        NATIVE_RVV10_PROFILES,
+        native_stationary_profile,
+    )
+
     native = qualified("--list-profiles")
     aot = qualified("--list-available-aot-profiles")
     assert native and len(native) == len(set(native))
-    assert set(native) <= set(aot)
+    # Revised nonlocal graphs are native-only, not standalone AOT point profiles.
+    assert set(native) - set(aot) == set(NATIVE_RVV10_PROFILES)
+    for name in native:
+        assert native_stationary_profile(name).plan.spin_blocks == (
+            2 if name.endswith("_uks") else 1
+        )
     assert native == qualified("--list-profiles")
 
 
@@ -101,11 +111,15 @@ def test_prepared_admission_retains_graph_and_capacity(
     from generativeqc_compiler.method.stationary_native_cuda import (
         emit_native_stationary_registry_cpp,
     )
-    from test_ks_point_batch_resources import _configure_stationary_domains
+    from test_ks_point_batch_resources import (
+        _configure_stationary_domains,
+        _generate_stationary_nlc_parameters,
+    )
 
     production = (ROOT / "src/methods/dft_method.cpp").read_text()
     admission = cpp_function_definition(production, "native_cuda_stationary_binding")
     _configure_stationary_domains(tmp_path)
+    _generate_stationary_nlc_parameters(tmp_path)
     source = tmp_path / "graph_admission.cpp"
     source.write_text(
         '#include "scf/types.hpp"\n'
@@ -113,6 +127,7 @@ def test_prepared_admission_retains_graph_and_capacity(
         '#include "dft/grid.hpp"\n'
         '#include "dft/application_precision.hpp"\n'
         '#include "dft/r2scan_cuda_selection.hpp"\n'
+        '#include "dft/r2scan_rvv10_model.hpp"\n'
         '#include "dft/semilocal_family.hpp"\n'
         '#include "dft/cuda_stationary_capacity.hpp"\n'
         + emit_native_stationary_registry_cpp(("pbe_rks", "pbe_uks", "m06_2x_rks"))
@@ -157,8 +172,8 @@ namespace generativeqc::methods::detail {
 struct NativeKsExecutionPlan {
   unsigned spin_channels{1}, functional{1}, domain{4};
   bool range_exchange{}, nonlocal_correlation{}, d4_correction{}, generated_split_hybrid{}, density_fitted_range_exchange{}, automatic_program{};
-  double short_range_exchange{}, long_range_exchange{}, range_omega{};
-  struct { double b{}, c{}, coefficient{1.0}; } nonlocal_parameters;
+  double full_range_exchange{}, short_range_exchange{}, long_range_exchange{}, range_omega{};
+  dft::nlc::Vv10Parameters nonlocal_parameters{};
   dft::SemilocalFamily semilocal_family{dft::SemilocalFamily::Pbe};
 };
 unsigned ks_xc_functional_code(const NativeKsExecutionPlan& plan) { return plan.functional; }

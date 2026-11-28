@@ -16,6 +16,8 @@ def fixtures() -> tuple[str, str, str]:
     profiles = compiler_native_profiles() + (
         "r2scan_rks_variational",
         "r2scan_uks_variational",
+        "r2scan_rvv10_rks",
+        "r2scan_rvv10_uks",
     )
     registry = "\n".join(
         f"    &native_stationary_profile_{profile}()," for profile in profiles
@@ -45,6 +47,13 @@ class StandaloneCudaForceTests(unittest.TestCase):
                 cache,
                 registry,
                 symbols.replace("r2scan_rks_variational()", "missing()"),
+            )
+
+    def test_rvv10_profile_requires_its_linked_symbol(self) -> None:
+        cache, registry, symbols = fixtures()
+        with self.assertRaisesRegex(ValueError, "missing native force symbol.*rvv10"):
+            verify_contract(
+                cache, registry, symbols.replace("r2scan_rvv10_uks()", "missing()")
             )
 
     def test_disabled_native_profiles_fail(self) -> None:
