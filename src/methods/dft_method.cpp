@@ -4112,10 +4112,14 @@ bool dft_cuda_stationary_model_available(const generativeqc_method_descriptor& d
 generativeqc_status dft_cuda_stationary_capacity(const generativeqc_method_descriptor& descriptor,
                                                  std::span<const std::uint64_t> shape,
                                                  dft::CudaStationaryCapacity& capacity,
-                                                 std::string& detail) {
+                                                 std::string& detail,
+                                                 std::span<const std::uint32_t> elements) {
   if (shape.size() != 7 || !shape[0] || !shape[1] || !shape[2] ||
       std::any_of(shape.begin(), shape.end(),
-                  [](auto value) { return value > std::numeric_limits<std::size_t>::max(); }))
+                  [](auto value) { return value > std::numeric_limits<std::size_t>::max(); }) ||
+      (!elements.empty() && (elements.size() != shape[0] ||
+                             std::any_of(elements.begin(), elements.end(),
+                                         [](auto number) { return !number || number > 118; }))))
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   try {
     NativeKsExecutionPlan execution_plan;
@@ -4125,23 +4129,24 @@ generativeqc_status dft_cuda_stationary_capacity(const generativeqc_method_descr
                                                          shape[5] == 0 && shape[6] == 0, shape[4],
                                                          shape[1], shape[0]);
     if (!binding) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
-    // This shape-only query has no element inventory. V4's exact count is
-    // checked by the prepared grid/controller; never invent a uniform count.
-    if (grid.version != 4 &&
-        runtime::size_mul(shape[0], dft::grid_points_per_atom(grid)) != shape[3])
+    const auto point_count = [&](const dft::GridSpec& spec) {
+      if (spec.version != 4) return runtime::size_mul(shape[0], dft::grid_points_per_atom(spec));
+      std::size_t points = 0;
+      for (const auto number : elements)
+        points = runtime::size_add(points, dft::grid_atom_point_count(spec, number));
+      return points;
+    };
+    if ((grid.version != 4 || !elements.empty()) && point_count(grid) != shape[3])
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     std::size_t nonlocal_points = 0;
     if (execution_plan.nonlocal_correlation) {
       nonlocal_points = shape[3];
       if (options.nonlocal_grid_spec && *options.nonlocal_grid_spec != grid) {
-        // This ABI has only the XC point count and no element inventory. A
-        // distinct ragged VV10 grid must use the exact prepared-item query.
-        if (options.nonlocal_grid_spec->version == 4) {
-          detail = "distinct atom-dependent nonlocal grid requires prepared capacity";
+        if (options.nonlocal_grid_spec->version == 4 && elements.empty()) {
+          detail = "distinct atom-dependent nonlocal grid requires element metadata";
           return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
         }
-        nonlocal_points =
-            runtime::size_mul(shape[0], dft::grid_points_per_atom(*options.nonlocal_grid_spec));
+        nonlocal_points = point_count(*options.nonlocal_grid_spec);
       }
     }
     const auto candidate = dft::cuda_stationary_capacity(
