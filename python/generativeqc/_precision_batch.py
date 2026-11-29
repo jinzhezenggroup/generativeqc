@@ -24,10 +24,13 @@ from ._precision_execution import (
 from ._precision_seed_lease import (
     UINT64_MAX,
     AuditSeedAction,
+    AuditSeedCapture,
     AuditSeedRole,
     decide_precision_audit_seed_action,
+    decide_precision_audit_seed_capture,
     precision_seed_lease_bytes_fit,
     require_precision_audit_seed_action,
+    require_precision_audit_seed_capture,
     require_precision_seed_lease_policy,
 )
 from ._warm_seed_native import require_seed_protocol
@@ -155,6 +158,7 @@ class PreparedPrecisionBatch:
         require_candidate_action(self._calculator._library)
         require_precision_seed_lease_policy(self._calculator._library)
         require_precision_audit_seed_action(self._calculator._library)
+        require_precision_audit_seed_capture(self._calculator._library)
         require_observable_comparison(self._calculator._library)
         require_candidate_classification(self._calculator._library)
         require_seed_protocol(self._calculator._library)
@@ -354,6 +358,7 @@ class PreparedPrecisionBatch:
                                 "precision audit cannot change the scientific model"
                             )
                         require_seed_protocol(calculator._library)
+                        require_precision_audit_seed_capture(calculator._library)
                         with calculator.prepare_batch(
                             [atoms],
                             charges=[self._charges[index]],
@@ -362,16 +367,18 @@ class PreparedPrecisionBatch:
                         ) as owner:
                             require_seed_protocol(owner._library)
                             lease = self._audit_seeds[index]
-                            reusable = role == "fp64_audit"
+                            audit_role = (
+                                AuditSeedRole.AUDIT
+                                if role == "fp64_audit"
+                                else AuditSeedRole.FALLBACK_VERIFICATION
+                            )
                             identity_matches = lease is not None and (
                                 lease.signature == calculator._model_signature()
                                 and lease.systems == (atoms,)
                             )
                             seed_action = decide_precision_audit_seed_action(
                                 calculator._library,
-                                AuditSeedRole.AUDIT
-                                if reusable
-                                else AuditSeedRole.FALLBACK_VERIFICATION,
+                                audit_role,
                                 seed_present=lease is not None,
                                 identity_matches=identity_matches,
                             )
@@ -407,7 +414,13 @@ class PreparedPrecisionBatch:
                                 atom_count=len(atoms),
                                 backend=backend,
                             )
-                            if reusable and self._updates:
+                            capture_action = decide_precision_audit_seed_capture(
+                                calculator._library,
+                                audit_role,
+                                audit_succeeded=observed.succeeded,
+                                warm_start_updates=self._updates,
+                            )
+                            if capture_action == AuditSeedCapture.RETAIN:
                                 # Drop the old copy before staging a replacement.
                                 # Retention is optional: a small seed/host budget
                                 # keeps the complete cold audit instead of failing
@@ -521,6 +534,7 @@ class PreparedPrecisionBatch:
             require_candidate_action(self._calculator._library)
             require_precision_seed_lease_policy(self._calculator._library)
             require_precision_audit_seed_action(self._calculator._library)
+            require_precision_audit_seed_capture(self._calculator._library)
             require_observable_comparison(self._calculator._library)
             require_candidate_classification(self._calculator._library)
             require_seed_protocol(self._calculator._library)

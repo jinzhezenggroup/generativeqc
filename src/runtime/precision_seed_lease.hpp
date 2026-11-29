@@ -22,4 +22,13 @@ inline std::uint32_t precision_audit_seed_action(
   return GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_KEEP_COLD;
 }
 
+/** Select optional history capture without changing audit or failure outcomes. */
+inline std::uint32_t precision_audit_seed_capture(
+    const generativeqc_precision_audit_seed_capture_context_v1& context) noexcept {
+  if (context.role != GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_AUDIT || !context.audit_succeeded ||
+      !context.warm_start_updates)
+    return GENERATIVEQC_PRECISION_AUDIT_SEED_CAPTURE_SKIP;
+  return GENERATIVEQC_PRECISION_AUDIT_SEED_CAPTURE_RETAIN;
+}
+
 }  // namespace generativeqc::runtime
