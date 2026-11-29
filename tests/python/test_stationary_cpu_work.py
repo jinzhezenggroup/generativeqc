@@ -201,7 +201,9 @@ def test_component_executor_rejects_invalid_metadata_before_compilation(
     "field,value",
     [("nao", 17), ("natom", 9), ("nprimitive", 129), ("ecp_terms", (0,) * 129)],
 )
-def test_ecp_dense_provider_domain_is_explicit(field: str, value: typing.Any) -> None:
+def test_ecp_dense_provider_admits_by_work_not_shape(
+    field: str, value: typing.Any
+) -> None:
     state, basis, _ = inputs()
     # Preserve the packed AO rows when changing header dimensions.
     rows = basis.packed[-48:]
@@ -209,8 +211,17 @@ def test_ecp_dense_provider_domain_is_explicit(field: str, value: typing.Any) ->
     basis.packed = np.concatenate(
         (np.zeros(3 * basis.natom + 2 * basis.nprimitive), rows)
     )
-    with pytest.raises(ValueError, match="dense-export domain"):
-        admit(state, basis)
+    # Quote the metadata independently of the primitive schedule. Raise the
+    # explicit ECP work allowance for the wider two-core AO case.
+    if field == "ecp_terms":
+        state._source.ecp_terms = range(600_000)
+        with pytest.raises(ValueError, match="radial term work budget"):
+            admit(state, basis, max_ecp_pair_samples=400_000_000)
+    else:
+        work = admit(state, basis, max_ecp_pair_samples=400_000_000)
+        assert work["ecp_radial_term_visit_bound"] == 2 * 384 * len(
+            state._source.ecp_terms
+        )
 
 
 def test_cpu_numeric_inventory_covers_provider_arrays_and_export_copies() -> None:
@@ -233,7 +244,7 @@ def test_cpu_numeric_inventory_covers_provider_arrays_and_export_copies() -> Non
 @pytest.mark.parametrize(
     "field,limit", [("nao", 16), ("natom", 8), ("nprimitive", 128), ("ecp_terms", 128)]
 )
-def test_cpu_force_inventory_rejects_each_oversized_dimension(
+def test_cpu_ecp_force_inventory_accounts_for_dimensions_past_old_limits(
     field: str, limit: int
 ) -> None:
     _, basis, _ = inputs()
@@ -242,13 +253,14 @@ def test_cpu_force_inventory_rejects_each_oversized_dimension(
         options[field] = limit
     else:
         setattr(basis, field, limit)
-    assert sum(cpu_force_inventory(basis, **options).values()) < CPU_FORCE_HOST_CAP
+    at_limit = cpu_force_inventory(basis, **options)
     if field == "ecp_terms":
         options[field] += 1
     else:
         setattr(basis, field, limit + 1)
-    with pytest.raises(ValueError, match="dense-export domain"):
-        cpu_force_inventory(basis, **options)
+    wider = cpu_force_inventory(basis, **options)
+    assert wider["ecp_provider"] >= at_limit["ecp_provider"] > 0
+    assert sum(at_limit.values()) < sum(wider.values()) < CPU_FORCE_HOST_CAP
 
 
 def test_cpu_force_inventory_accounts_retained_rsh_range_plans() -> None:

@@ -8,6 +8,7 @@
 
 #include "api/error.hpp"
 #include "api/handles.hpp"
+#include "api/host_resources.hpp"
 #include "api/ks_cpu_df_host_budget.hpp"
 #include "dft/cuda_stationary_capacity.hpp"
 #include "dft/dispersion/d3_runtime.hpp"
@@ -482,9 +483,6 @@ GENERATIVEQC_API int generativeqc_resource_ks_cpu_compat_force_inventory_v1(
     return 1;
   if (range_sources > 2) return 2;
   if (maximum_angular > (fitted ? 3U : 2U)) return 3;
-  // All-electron derivative staging is tiled; actual integral and grid work
-  // is checked separately. Only the dense ECP provider needs this shape gate.
-  if (ecp_terms && (aos > 16 || atoms > 8 || primitives > 128 || ecp_terms > 128)) return 4;
   if (grid_points > 1'000'000) return 5;
 
   using generativeqc::runtime::size_add;
@@ -500,10 +498,20 @@ GENERATIVEQC_API int generativeqc_resource_ks_cpu_compat_force_inventory_v1(
     const auto snapshot =
         size_add(size_add(size_add(256, size_mul(8, size_add(atoms, aos))), size_mul(20, square)),
                  size_add(packed, size_add(size_mul(6, grid_points), size_mul(5, ecp_terms))));
-    // This expression is evaluated only in the bounded dense ECP domain above.
-    const auto ecp = ecp_terms ? 32 * square * (1 + 3 * atoms) + 32 * aos * (sphere + 16) +
-                                     384 * (sphere + radial + aos + primitives + ecp_terms) + 4096
-                               : 0;
+    std::uint64_t ecp = 0;
+    if (ecp_terms) {
+      // Reserve both the checked-grid compatibility lifetime and the native
+      // analytic provider. This query cannot identify the radial operator.
+      if (generativeqc_resource_ecp_workspace_v1(aos, aos, atoms, primitives, ecp_terms, 0, &ecp))
+        return 6;
+      const auto grid_metadata =
+          size_add(size_add(sphere + radial, aos), size_add(primitives, ecp_terms));
+      const auto panels = size_mul(32, size_mul(square, size_add(1, size_mul(3, atoms))));
+      const auto radial_layer = size_mul(32 * (sphere + 16), aos);
+      const auto checked_grid =
+          size_add(size_add(panels, radial_layer), size_add(size_mul(384, grid_metadata), 4096));
+      ecp = std::max(ecp, static_cast<std::uint64_t>(checked_grid));
+    }
 
     // The generic provider is operator-frozen. Direct s/p AOT plans can
     // coexist with it; fitted shapes do not stage component-specific plans.
