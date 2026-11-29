@@ -384,38 +384,39 @@ class Calculator:
                 method = automatic_libxc_resolution.method
             else:
                 composite = _COMPOSITE_METHOD_ALIASES.get(canonical_method)
-                if composite is None and ks_options is not None:
-                    from .ks import KsOptions
+                if composite is None:
+                    if ks_options is not None:
+                        from .ks import KsOptions
 
-                    if (
-                        isinstance(ks_options, KsOptions)
-                        and ks_options._method_ir is None
-                        and (
-                            ks_options.composition is not None
-                            or ks_options.functional is not None
-                        )
-                    ):
-                        from .ks import (
-                            _validate_named_ks_functional,
-                            resolve_ks_method,
-                        )
+                        if (
+                            isinstance(ks_options, KsOptions)
+                            and ks_options._method_ir is None
+                            and (
+                                ks_options.composition is not None
+                                or ks_options.functional is not None
+                            )
+                        ):
+                            from .ks import (
+                                _validate_named_ks_functional,
+                                resolve_ks_method,
+                            )
 
-                        try:
-                            named, expected = resolve_ks_method(canonical_method)
-                        except ValueError:
-                            pass
-                        else:
-                            # Validate caller-owned bindings before native discovery
-                            # loads a library; unsupported overrides must fail closed.
-                            if ks_options.composition is not None:
-                                if ks_options.composition.spin != named.spin:
-                                    raise NotImplementedError(
-                                        "KS composition/spin disagrees with native family selector"
+                            try:
+                                named, expected = resolve_ks_method(canonical_method)
+                            except ValueError:
+                                pass
+                            else:
+                                # Validate caller-owned bindings before native discovery
+                                # loads a library; unsupported overrides must fail closed.
+                                if ks_options.composition is not None:
+                                    if ks_options.composition.spin != named.spin:
+                                        raise NotImplementedError(
+                                            "KS composition/spin disagrees with native family selector"
+                                        )
+                                elif ks_options.functional is not None:
+                                    _validate_named_ks_functional(
+                                        ks_options.functional, expected
                                     )
-                            elif ks_options.functional is not None:
-                                _validate_named_ks_functional(
-                                    ks_options.functional, expected
-                                )
                     if selected_library is None:
                         selected_library = _native.load_library(
                             device=device, device_id=int(device_id)
