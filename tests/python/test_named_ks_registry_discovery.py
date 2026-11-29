@@ -79,9 +79,62 @@ def test_public_query_does_not_resolve_a_compiler_graph(
     def forbidden(*_args: Any) -> None:
         pytest.fail("named registry hit entered compiler graph resolution")
 
+    monkeypatch.setattr(ks, "_PUBLIC_DFT_IDENTIFIERS", {})
+    monkeypatch.setattr("generativeqc_compiler.method.resolve_bulk_ks", forbidden)
     monkeypatch.setattr(ks, "native_dft_carrier", forbidden)
     monkeypatch.setattr(ks, "resolve_method", forbidden)
     assert method_capabilities(selector) == replace(expected, method=selector.lower())
+
+
+def test_calculator_claims_builtin_libxc_alias_from_native_catalog_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A selected native alias hit bypasses dynamic compiler discovery."""
+    from generativeqc import Calculator, ks
+    from generativeqc_compiler.method import resolve_method
+
+    events: list[str] = []
+    native_lookup = ks._native_libxc_alias_registered
+
+    def record_native_lookup(library: Any, selector: str) -> bool:
+        selected = native_lookup(library, selector)
+        if selected:
+            events.append("native catalog hit")
+        return selected
+
+    class CompilerIndex:
+        def __contains__(self, name: str) -> bool:
+            assert "native catalog hit" in events, (
+                "compiler alias precheck ran before native lookup"
+            )
+            events.append("compiler fallback")
+            return name == "pbe0"
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("native built-in Libxc alias entered automatic compiler discovery")
+
+    monkeypatch.setattr(ks, "_PUBLIC_DFT_IDENTIFIERS", CompilerIndex())
+    monkeypatch.setattr(ks, "_native_libxc_alias_registered", record_native_lookup)
+    monkeypatch.setattr("generativeqc_compiler.method.resolve_bulk_ks", forbidden)
+    calculator = Calculator(method="libxc-rks:PBE0", basis="sto-3g", device="cpu")
+    assert calculator.method_ir.identity == resolve_method("PBE0").identity
+    assert events.index("native catalog hit") < events.index("compiler fallback")
+
+
+def test_native_libxc_catalog_miss_retains_dynamic_compiler_boundary(
+    library: ctypes.CDLL,
+) -> None:
+    """A noncatalog Libxc registration remains a compiler-owned dynamic input."""
+    assert registry_carrier(library, "libxc:gga_x_apbe") is None
+    assert ks.parse_automatic_libxc_selector(
+        "libxc:GGA_X_APBE", native_library=library
+    ) == ("GGA_X_APBE", "unpolarized")
+    assert (
+        ks.parse_automatic_libxc_selector(
+            "libxc-rks:PBE0", native_library=SimpleNamespace()
+        )
+        is None
+    )
 
 
 def test_catalog_miss_keeps_unsupported_composite_and_unknown_name_contract(
@@ -89,6 +142,7 @@ def test_catalog_miss_keeps_unsupported_composite_and_unknown_name_contract(
 ) -> None:
     name = "libxc:r2scan-3c"
     assert registry_carrier(library, name) is None
+    assert ks.parse_automatic_libxc_selector(name, native_library=library) is None
     with pytest.raises(NotImplementedError, match="electronic projection"):
         method_capabilities(name)
     with pytest.raises(ValueError, match="unknown method"):

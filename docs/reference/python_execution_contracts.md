@@ -109,7 +109,10 @@ For named KS selectors represented by the native program catalog, registry
 discovery obtains the public carrier without rebuilding a compiler graph.
 Corrected programs can have a different registry carrier from their preparation
 carrier. A catalog miss retains explicit discovery for other selectors; a
-missing or failed query is not a miss. Automatic Libxc remains separate.
+missing or failed query is not a miss. Built-in aliases in the `libxc:`
+namespace are first claimed by the selected native registry; a catalog miss
+retains automatic Libxc compiler discovery and its energy-only capability
+boundary.
 For CPU and CUDA KS selectors present in the shared native catalog, the
 selected library resolves the default graph for that backend, including public
 LDA, D4 and composite aliases. Python attaches a detached `MethodIR` view and

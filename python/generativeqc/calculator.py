@@ -129,7 +129,8 @@ def method_capabilities(method: str) -> MethodCapabilities:
     canonical = method.lower()
     from .ks import parse_automatic_libxc_selector
 
-    automatic = parse_automatic_libxc_selector(method)
+    library = _native.load_library()
+    automatic = parse_automatic_libxc_selector(method, native_library=library)
     if automatic is not None:
         from generativeqc_compiler.method import resolve_bulk_ks
 
@@ -143,7 +144,6 @@ def method_capabilities(method: str) -> MethodCapabilities:
             supported_properties=frozenset({"energy"}),
         )
     method_id = _METHODS.get(canonical)
-    library = _native.load_library()
     if method_id is None:
         from ._named_ks import registry_carrier
         from .ks import _named_catalog_selector
@@ -362,10 +362,19 @@ class Calculator:
 
         discovered_method_name = None
         if isinstance(method, str):
-            from .ks import parse_automatic_libxc_selector
+            from .ks import (
+                _automatic_libxc_prefix,
+                parse_automatic_libxc_selector,
+            )
 
             canonical_method = method.lower()
-            automatic = parse_automatic_libxc_selector(method)
+            if _automatic_libxc_prefix(method) is not None:
+                selected_library = _native.load_library(
+                    device=device, device_id=int(device_id)
+                )
+            automatic = parse_automatic_libxc_selector(
+                method, native_library=selected_library
+            )
             if automatic is not None:
                 # Native selectors do not consume the bulk-XC resolver or its
                 # compiler evidence; load that path only for an automatic KS request.
@@ -420,9 +429,10 @@ class Calculator:
                                 ks_options.functional, expected
                             )
 
-                    selected_library = _native.load_library(
-                        device=device, device_id=int(device_id)
-                    )
+                    if selected_library is None:
+                        selected_library = _native.load_library(
+                            device=device, device_id=int(device_id)
+                        )
                     named_model = resolve_named_model(
                         selected_library,
                         canonical_method,
