@@ -193,9 +193,10 @@ def _admit(plan: Any) -> tuple[bool, bool, str, str]:
 
     if _match_split(plan):
         return False, True, "libxc-7.0/split-global-hybrid-v1", ""
+    # The guard above admits only D3/D4 with native correction owners. These
+    # geometry-only terms do not change the electronic match or its SCF domain.
     if (
         not plan.nonlocal_correlation
-        and not plan.post_scf
         and not plan.semilocal.functional.range_omega
         and len(plan.exchange) <= 1
         and all(
