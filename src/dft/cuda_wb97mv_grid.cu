@@ -128,8 +128,11 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
       !product(plan.ao_elements, 4, plan.ao_elements))
     return false;
   const bool wide_grid = options.wide_cartesian_grid;
-  if ((wide_grid && (!factored || !options.supports_wide_cartesian_grid() || shape.nao <= 96 ||
-                     shape.nao > 256 || shape.atoms > 96 || shape.points > 96 * 1024)) ||
+  // The retained GMEM product passes the point dimension to a signed-int BLAS
+  // interface. Byte and affine-work limits below govern the practical grid size.
+  if ((wide_grid &&
+       (!factored || !options.supports_wide_cartesian_grid() || shape.nao <= 96 ||
+        shape.nao > 256 || shape.atoms > 96 || shape.points > std::numeric_limits<int>::max())) ||
       (factored &&
        (nonlocal || shape.spins != 1 || shape.points < 4096 ||
         (options.nuclear_response && !options.max_nuclear_adjoint_bytes) ||

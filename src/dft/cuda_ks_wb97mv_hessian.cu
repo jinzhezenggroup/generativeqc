@@ -1385,7 +1385,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       if (shape.nao <= 96) {
         owner->options.grid.max_nuclear_adjoint_bytes = 512ULL << 20;
       } else if (shape.nao <= 256 && shape.atoms <= cuda_grid_tiled_cartesian_atoms &&
-                 shape.points <= 96 * 1024 && owner->options.grid.supports_wide_cartesian_grid()) {
+                 owner->options.grid.supports_wide_cartesian_grid()) {
         // This route is bounded by the fused AO adjoint and tiled FP64 products,
         // not by the larger generated affine map. Keep both limits explicit.
         owner->options.grid.wide_cartesian_grid = true;
