@@ -249,7 +249,7 @@ void print_usage(std::ostream& out) {
          "  --initial-guess none|auto|hf|lda|minao|huckel  Cold start for run/resources (default: "
          "none)\n"
          "  --initial-guess-max-iterations N  Preliminary iteration limit (native default: 32)\n"
-         "  --initial-guess-bytes N   Preliminary numeric cap; 0 selects native 256 MiB default\n"
+         "  --initial-guess-bytes N   Preliminary numeric cap; 0 selects the provider default\n"
          "  --precision fp64|auto    Native precision admission (default: fp64)\n"
          "  --density-fitting-threshold F --density-fitting-memory-bytes N\n"
          "  --correlation-memory-bytes N --mp2-denominator-threshold F\n"

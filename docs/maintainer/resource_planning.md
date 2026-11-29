@@ -70,8 +70,11 @@ and empty occupied subspaces. The query uses one metadata counter per atom and
 linear work in atoms plus shells; it creates no scientific arrays or GPU state.
 The planner retains all cold seeds and the largest serialized preparation
 workspace alongside the target inventory. This is a conservative numeric bound,
-not a measurement of provider allocations or whole-process memory. A missing
-symbol keeps old-library portable sizing; a discovered query's rejection is an
+not a measurement of provider allocations or whole-process memory. Hückel uses
+that checked per-system estimate as its default local cap. An explicit smaller
+cap skips an oversized seed and removes its reservation; a whole-endpoint
+budget still needs to cover every admitted seed. A missing symbol keeps
+old-library portable sizing; a discovered query's rejection is an
 error and never triggers a portable retry.
 
 Explicit Direct FP64 CPU RHF/RKS plans in the CLI and Python share the native
