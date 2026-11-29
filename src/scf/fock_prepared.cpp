@@ -187,6 +187,7 @@ struct PreparedFockPlan::Impl {
   FockPreparationDiagnostic diagnostic;
   integrals::IntegralData exact;
   std::optional<integrals::PackedSphericalEri> packed_eri;
+  std::optional<integrals::CoulombShellStream> shell_eri;
   std::vector<double> range_eri;
   FockOperator range_operator{FockOperator::FullRange};
   double range_omega{};
@@ -250,13 +251,25 @@ struct PreparedFockPlan::Impl {
        std::size_t budget, unsigned retained_direct_derivative_order,
        unsigned retained_fitted_derivative_order_input,
        FockOccupiedProjectionReservation projection_reservation_input,
-       std::optional<CpuPackedEriPreparation> packed_request)
+       std::optional<CpuPackedEriPreparation> packed_request,
+       std::optional<CpuShellEriPreparation> shell_request)
       : orbital(system),
         device_id(strategy.backend == FockBackend::Cuda ? device : -1),
         requested_budget(strategy.backend == FockBackend::Cuda ? budget : 0),
         retained_fitted_derivative_order(retained_fitted_derivative_order_input),
         projection_reservation(projection_reservation_input) {
     validate_resolved_fock_build(strategy);
+    if (shell_request) {
+      const auto full_range_exact = [](const FockTermSpec& term) {
+        return !term.present || (term.approximation == FockApproximation::Exact &&
+                                 term.op == FockOperator::FullRange);
+      };
+      if (packed_request || strategy.backend != FockBackend::Cpu ||
+          strategy.spec.derivative_order || retained_direct_derivative_order ||
+          retained_fitted_derivative_order || !has_full_range_exact_values(strategy.spec) ||
+          !full_range_exact(strategy.spec.coulomb) || !full_range_exact(strategy.spec.exchange))
+        throw std::invalid_argument("shell ERI preparation requires full-range exact CPU values");
+    }
     if (packed_request) {
       validate_packed_eri_request(strategy, *packed_request);
       if (retained_direct_derivative_order || retained_fitted_derivative_order)
@@ -328,7 +341,12 @@ struct PreparedFockPlan::Impl {
         runtime::df_progress::number("packed_eri_streamed_reduction",
                                      contraction == PackedEriContraction::Streamed ? 1 : 0);
       }
-      auto ints = integrals::build_integrals(system, derivatives, full_exact && !packed_eri);
+      if (shell_request) {
+        shell_eri.emplace(system, 1e-12, shell_request->maximum_cache_bytes);
+        runtime::df_progress::number("shell_eri_retained_bytes", shell_eri->capacity_bytes());
+      }
+      auto ints =
+          integrals::build_integrals(system, derivatives, full_exact && !packed_eri && !shell_eri);
       if (range_exact) {
         range_operator = strategy.spec.exchange.op;
         range_omega = strategy.spec.exchange.omega;
@@ -362,7 +380,7 @@ struct PreparedFockPlan::Impl {
         return term.approximation == FockApproximation::Exact
                    ? CpuFockProviderView(data, range_exact ? &range_eri : nullptr, range_operator,
                                          range_omega, packed_eri ? &*packed_eri : nullptr,
-                                         contraction)
+                                         contraction, shell_eri ? &*shell_eri : nullptr)
                    : CpuFockProviderView(*fitted);
       };
       cpu_view.emplace(strategy, data.nbf, data.ncoord, provider(strategy.spec.coulomb),
@@ -695,10 +713,11 @@ PreparedFockPlan::PreparedFockPlan(const core::System& system, const core::Syste
                                    unsigned retained_direct_derivative_order,
                                    unsigned retained_fitted_derivative_order,
                                    FockOccupiedProjectionReservation projection_reservation,
-                                   std::optional<CpuPackedEriPreparation> packed_eri)
+                                   std::optional<CpuPackedEriPreparation> packed_eri,
+                                   std::optional<CpuShellEriPreparation> shell_eri)
     : impl_(std::make_unique<Impl>(
           system, auxiliary, strategy, device, budget, retained_direct_derivative_order,
-          retained_fitted_derivative_order, projection_reservation, packed_eri)) {}
+          retained_fitted_derivative_order, projection_reservation, packed_eri, shell_eri)) {}
 PreparedFockPlan::~PreparedFockPlan() = default;
 PreparedFockPlan::PreparedFockPlan(const core::System& system, integrals::IntegralData values,
                                    FockSpin spin, FockBackend backend, int device,
@@ -785,8 +804,10 @@ std::size_t PreparedFockPlan::cpu_observation_capacity() const noexcept {
                                  data.hcore_derivative, data.eri_derivative,
                                  data.nuclear_repulsion_derivative, impl_->range_eri),
       impl_->overlap_cache.numeric_capacity_bytes());
-  const auto orbital = runtime::add_capacity(
-      orbital_without_packed, impl_->packed_eri ? impl_->packed_eri->capacity_bytes() : 0);
+  const auto orbital = runtime::add_capacity(orbital_without_packed,
+                                             impl_->packed_eri ? impl_->packed_eri->capacity_bytes()
+                                             : impl_->shell_eri ? impl_->shell_eri->capacity_bytes()
+                                                                : 0);
   return fitted ? runtime::add_capacity(
                       orbital,
                       runtime::vector_capacities(

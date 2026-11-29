@@ -243,6 +243,7 @@ void print_usage(std::ostream& out) {
          "  --host-bytes N           Admit a supported CPU HF or KS endpoint before setup\n"
          "  --host-reserve-bytes N --headroom-fraction F  Optional host budget margins\n"
          "  --cpu-packed-eri-budget-bytes N  Run with bounded exact spherical CPU KS values\n"
+         "  --cpu-shell-eri-cache-bytes N   Stream full-range CPU KS ERIs with this cache cap\n"
          "  --charge N               Molecular charge (default: 0)\n"
          "  --multiplicity N         Spin multiplicity (default: 1)\n"
          "  --diis-history N         SCF history length (default: 8)\n"
@@ -671,6 +672,10 @@ RunOptions parse_run(int argc, char** argv,
       options.cpu_packed_eri_bytes = parse_bytes(value(), "CPU packed ERI bytes");
       if (!options.cpu_packed_eri_bytes)
         throw UsageError("--cpu-packed-eri-budget-bytes must be positive");
+    } else if (singlepoint && option == "--cpu-shell-eri-cache-bytes") {
+      options.cpu_shell_eri_cache_bytes = parse_bytes(value(), "CPU shell ERI cache bytes");
+      if (!options.cpu_shell_eri_cache_bytes)
+        throw UsageError("--cpu-shell-eri-cache-bytes must be positive");
     } else if (resource_derivative && option.ends_with("-budget-bytes")) {
       if (!generativeqc::cli::parse_cpu_hessian_byte_limit(*resource_derivative, option, value()))
         throw UsageError("unsupported derivative inventory control: " + std::string(option));
@@ -863,7 +868,8 @@ RunOptions parse_run(int argc, char** argv,
   if (singlepoint && !options.host_bytes &&
       (options.host_reserve_bytes || options.headroom_fraction != 0))
     throw UsageError("host budget margins require run --host-bytes");
-  if ((options.grid_explicit || options.nonlocal_grid || options.cpu_packed_eri_bytes) &&
+  if ((options.grid_explicit || options.nonlocal_grid || options.cpu_packed_eri_bytes ||
+       options.cpu_shell_eri_cache_bytes) &&
       !options.composition && is_dft(options)) {
     // A registered carrier may share its public name with a complete compiled
     // composition. Explicit grids must reach that same native scientific owner,
@@ -887,6 +893,12 @@ RunOptions parse_run(int argc, char** argv,
        options.precision != GENERATIVEQC_PRECISION_FP64 || options.owned_device_bytes ||
        options.composition->range_omega != 0 || options.composition->nonlocal.variant))
     throw UsageError("packed ERIs require a linked direct FP64 CPU KS program with full-range J/K");
+  if (options.cpu_shell_eri_cache_bytes &&
+      (!options.composition || options.backend != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
+       options.density_fitting != GENERATIVEQC_DENSITY_FITTING_NONE ||
+       options.precision != GENERATIVEQC_PRECISION_FP64 || options.owned_device_bytes ||
+       options.composition->range_omega != 0 || options.host_bytes || options.cpu_packed_eri_bytes))
+    throw UsageError("shell ERIs require direct FP64 CPU KS without packed ERIs or a host lease");
   if (is_dft(options) && !options.composition && !options.grid_explicit) {
     // Registered methods leave ks_options null, so native preparation owns
     // their grid defaults. Keep the metadata-only inventory on that same grid.
@@ -1121,8 +1133,8 @@ int run(RunOptions options) {
           context, system, method, std::string(row->name), options.grid,
           options.nonlocal_memory_bytes, options.dispersion_memory_bytes, row->identity.data(),
           options.nonlocal_grid, options.cpu_packed_eri_bytes,
-          cpu_df_budget ? host_admission->effective_limit_bytes : 0,
-          cpu_df_budget ? requested : 0u);
+          cpu_df_budget ? host_admission->effective_limit_bytes : 0, cpu_df_budget ? requested : 0u,
+          nullptr, options.cpu_shell_eri_cache_bytes);
     }();
     // The prepared model, provider, backend and geometry own force admission.
     if (options.forces && !(calculation.supported_properties() & GENERATIVEQC_PROPERTY_FORCES))

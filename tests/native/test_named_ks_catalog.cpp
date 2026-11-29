@@ -842,6 +842,42 @@ void test_cpu_df_native_host_budget() {
   }
 }
 
+void test_cpu_shell_eri_cache() {
+  generativeqc::Context context({sizeof(generativeqc_context_descriptor), GENERATIVEQC_ABI_VERSION,
+                                 0, GENERATIVEQC_BACKEND_CPU_REFERENCE});
+  const std::array<generativeqc_atom, 2> atoms{{{1, 0, 0, -0.7}, {1, 0, 0, 0.7}}};
+  generativeqc::System system(context, atoms, "sto-3g");
+  auto method = generativeqc::default_method_descriptor("pbe-rks");
+  auto grid = controls();
+  method.ks_options = &grid;
+  generativeqc_named_ks_descriptor named{};
+  named.struct_size = offsetof(generativeqc_named_ks_descriptor, cpu_shell_eri_cache_maximum_bytes);
+  named.abi_version = GENERATIVEQC_ABI_VERSION;
+  named.name = "pbe-rks";
+  constexpr auto both = GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES;
+  generativeqc::Calculation dense(context, system, method, named);
+  named.struct_size = sizeof(named);
+  // Intentionally too small for a packed ERI tensor, but valid as a cache cap.
+  named.cpu_shell_eri_cache_maximum_bytes = sizeof(double);
+  generativeqc::Calculation streamed(context, system, method, named);
+  const auto expected = dense.execute(both);
+  const auto actual = streamed.execute(both);
+  require(actual.iterations > 0 && expected.iterations > 0 &&
+              std::abs(actual.energy - expected.energy) < 1e-11 && actual.forces &&
+              expected.forces && actual.forces->size() == expected.forces->size(),
+          "named shell ERI source changed energy convergence or force admission");
+  for (std::size_t coordinate = 0; coordinate < actual.forces->size(); ++coordinate)
+    require(std::abs((*actual.forces)[coordinate] - (*expected.forces)[coordinate]) < 1e-10,
+            "named shell ERI source changed analytic forces");
+  named.cpu_packed_eri_maximum_bytes = 4096;
+  auto* rejected = reinterpret_cast<generativeqc_calculation*>(1);
+  require(generativeqc_calculation_prepare_named_ks_v1(context.get(), system.get(), &method, &named,
+                                                       &rejected) ==
+                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+              !rejected,
+          "named preparation accepted conflicting shell and packed ERI policies");
+}
+
 void test_cpu_direct_native_host_budget() {
   generativeqc::Context context({sizeof(generativeqc_context_descriptor), GENERATIVEQC_ABI_VERSION,
                                  0, GENERATIVEQC_BACKEND_CPU_REFERENCE});
@@ -970,6 +1006,7 @@ int main(int argc, char**) {
     test_cpu_df_inventory_identity();
     test_cpu_df_native_host_budget();
     test_cpu_direct_native_host_budget();
+    test_cpu_shell_eri_cache();
     test_identity_and_transaction_boundaries();
     test_borrowed_controls_and_extension_aliases();
     test_named_preparation_failures_and_lifetime();

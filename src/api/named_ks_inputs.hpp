@@ -21,9 +21,11 @@ inline generativeqc_named_ks_descriptor copy_named_ks_descriptor(const void* inp
   constexpr auto prefix = offsetof(generativeqc_named_ks_descriptor, cpu_packed_eri_maximum_bytes);
   constexpr auto packed = offsetof(generativeqc_named_ks_descriptor, cpu_df_host_maximum_bytes);
   constexpr auto local_host = offsetof(generativeqc_named_ks_descriptor, host_resources);
+  constexpr auto shared_host =
+      offsetof(generativeqc_named_ks_descriptor, cpu_shell_eri_cache_maximum_bytes);
   if (header[1] != GENERATIVEQC_ABI_VERSION ||
       (header[0] != prefix && header[0] != packed && header[0] != local_host &&
-       header[0] != sizeof(generativeqc_named_ks_descriptor)))
+       header[0] != shared_host && header[0] != sizeof(generativeqc_named_ks_descriptor)))
     throw methods::MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH,
                                "named KS descriptor ABI mismatch");
   generativeqc_named_ks_descriptor result{};
@@ -32,6 +34,10 @@ inline generativeqc_named_ks_descriptor copy_named_ks_descriptor(const void* inp
                           (result.cpu_df_host_maximum_bytes || result.host_resources)))
     throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                                "invalid CPU DF host admission controls");
+  if (result.cpu_shell_eri_cache_maximum_bytes &&
+      (result.cpu_packed_eri_maximum_bytes || result.cpu_df_host_properties))
+    throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                               "shell ERI cache excludes packed ERIs and explicit host leases");
   return result;
 }
 
