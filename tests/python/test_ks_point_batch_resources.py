@@ -121,6 +121,7 @@ def native_probe(
     end = ks.index("        prepared_ao_work =", start)
     source = r"""
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <charconv>
 #include <climits>
@@ -233,6 +234,7 @@ std::size_t product(std::size_t a,std::size_t b) { return size_mul(a,b); }
         "void generativeqc_resource_ledger_destroy_v1(",
         "int generativeqc_resource_ledger_bind_v1(",
         "int generativeqc_resource_ledger_read_v1(",
+        "generativeqc_status generativeqc_resource_ks_cuda_force_limits_v1(",
         "static std::size_t ks_cuda_xc_and_grid_bytes(",
         "int generativeqc_resource_ks_cuda_v2(",
         "int generativeqc_resource_ks_cuda_v1(",
@@ -575,6 +577,7 @@ def _request(
                 "generativeqc_resource_ledger_destroy_v1",
                 "generativeqc_resource_ledger_bind_v1",
                 "generativeqc_resource_ledger_read_v1",
+                "generativeqc_resource_ks_cuda_force_limits_v1",
             )
         },
     )

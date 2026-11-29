@@ -7,6 +7,7 @@ import typing
 from types import SimpleNamespace
 
 import pytest
+from conftest import cuda_force_limits_query
 from generativeqc import GridSpec, KsOptions, _native, resources_ks
 
 ATOMS = [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))]
@@ -165,7 +166,10 @@ def test_unavailable_quadrature_inventory_fails_closed(missing: bool) -> None:
 def _abi_library(
     version: int | None = 1, *, cpu_fleet_query: typing.Callable[..., int] | None = None
 ) -> SimpleNamespace:
-    library = SimpleNamespace(generativeqc_ks_resource_inventory_version_v1=lambda: 1)
+    library = SimpleNamespace(
+        generativeqc_ks_resource_inventory_version_v1=lambda: 1,
+        generativeqc_resource_ks_cuda_force_limits_v1=cuda_force_limits_query,
+    )
     if version is not None:
         library.generativeqc_ks_options_version = lambda: version
     if cpu_fleet_query is not None:

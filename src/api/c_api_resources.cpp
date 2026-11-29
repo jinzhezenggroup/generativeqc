@@ -591,6 +591,26 @@ int generativeqc_ks_resource_inventory_version_v1() {
   return sizeof(void*) == 8 && sizeof(generativeqc::dft::ScfIteration) <= 128 ? 1 : 0;
 }
 
+/** Shape-only default envelopes for the bounded CUDA compatibility force
+ * consumer. Also returns the expanded envelope and the Direct tile crossover
+ * so an explicit caller budget can use the same policy without being raised.
+ * Available in host-only builds: this query does not claim CUDA admission. */
+GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_cuda_force_limits_v1(
+    std::size_t atoms, int fitted, int all_electron, std::uint64_t* output, std::size_t count) {
+  if (!atoms || (fitted != 0 && fitted != 1) || (all_electron != 0 && all_electron != 1) ||
+      !output || count != 5)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  constexpr std::uint64_t expanded_device = 1ULL << 30, expanded_host = 512ULL << 20;
+  constexpr std::size_t direct_min_atoms = 96, fitted_min_atoms = 48;
+  const bool direct_expanded = all_electron && atoms >= direct_min_atoms;
+  const bool expanded = fitted ? all_electron && atoms >= fitted_min_atoms : direct_expanded;
+  const std::array<std::uint64_t, 5> values{
+      expanded ? expanded_device : 512ULL << 20, expanded ? expanded_host : 256ULL << 20,
+      expanded_device, expanded_host, static_cast<std::uint64_t>(direct_expanded)};
+  std::copy(values.begin(), values.end(), output);
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
 /** Point-program-aware inventory, including tau-dependent work/feature panels.
  * This shape-only query shares the allocator's actual layout and creates no
  * CUDA context. XC includes the borrowed-grid arena and retained MolecularGrid;

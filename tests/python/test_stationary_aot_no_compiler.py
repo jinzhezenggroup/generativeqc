@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from _stationary_artifact_test_support import stationary_route
+from conftest import cuda_force_limits_query
 from generativeqc import _dft_gradient, _native, _stationary_cuda
 from generativeqc._snapshot_grid_cache import SnapshotGridCache
 from generativeqc.batch import PreparedBatch
@@ -217,7 +218,10 @@ def test_public_aot_force_does_not_probe_nvcc(
         _snapshot_grid_cache=None,
         _charges=[0],
         _multiplicities=[1],
-        _library=SimpleNamespace(_name=str(tmp_path / "libgenerativeqc.so")),
+        _library=SimpleNamespace(
+            _name=str(tmp_path / "libgenerativeqc.so"),
+            generativeqc_resource_ks_cuda_force_limits_v1=cuda_force_limits_query,
+        ),
         _stationary_cuda_compiler=lambda: pytest.fail("NVCC discovery before AOT load"),
         _stationary_cuda_target=lambda: target,
     )
@@ -301,7 +305,10 @@ def test_public_d_shell_force_uses_component_aot_without_nvcc(
         _snapshot_grid_cache=None,
         _charges=[0],
         _multiplicities=[1],
-        _library=SimpleNamespace(_name=str(tmp_path / "libgenerativeqc.so")),
+        _library=SimpleNamespace(
+            _name=str(tmp_path / "libgenerativeqc.so"),
+            generativeqc_resource_ks_cuda_force_limits_v1=cuda_force_limits_query,
+        ),
         _stationary_cuda_compiler=lambda: pytest.fail(
             "NVCC discovery before component AOT load"
         ),
@@ -383,7 +390,10 @@ def test_public_hybrid_route_preserves_composition_not_method_label(
         _snapshot_grid_cache=None,
         _charges=[0],
         _multiplicities=[1],
-        _library=SimpleNamespace(_name=str(tmp_path / "libgenerativeqc.so")),
+        _library=SimpleNamespace(
+            _name=str(tmp_path / "libgenerativeqc.so"),
+            generativeqc_resource_ks_cuda_force_limits_v1=cuda_force_limits_query,
+        ),
         _stationary_cuda_compiler=discover,
         _stationary_cuda_target=lambda: cuda_target_info("sm_120"),
     )

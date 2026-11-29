@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
+from conftest import cuda_force_limits_query
 from generativeqc import (
     _composite_precision,
     _df_precision,
@@ -162,7 +163,10 @@ def test_public_force_preserves_admission_and_selected_policy(
         _stationary_cuda_execution=None,
         _charges=[0],
         _multiplicities=[1],
-        _library=SimpleNamespace(_name=str(tmp_path / "inert.so")),
+        _library=SimpleNamespace(
+            _name=str(tmp_path / "inert.so"),
+            generativeqc_resource_ks_cuda_force_limits_v1=cuda_force_limits_query,
+        ),
         _stationary_cuda_target=lambda: target,
         _stationary_cuda_compiler=lambda: object(),
         _stationary_cuda_device_name="test execution device",

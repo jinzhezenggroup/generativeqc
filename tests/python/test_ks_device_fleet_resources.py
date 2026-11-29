@@ -545,6 +545,7 @@ def test_public_candidate_and_exact_budget_preserve_legacy_bounds(
         "generativeqc_ks_options_version": lambda: 1,
         "generativeqc_resource_compose_v1": library.generativeqc_resource_compose_v1,
         "generativeqc_ks_resource_inventory_version_v1": lambda: 1,
+        "generativeqc_resource_ks_cuda_force_limits_v1": library.generativeqc_resource_ks_cuda_force_limits_v1,
     }
     native_library = SimpleNamespace(
         **common,

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from conftest import cuda_force_limits_query
 from generativeqc import ResourceBudget, resources_ks
 from generativeqc_compiler.common.resources import plan_resources
 from generativeqc_compiler.tensor.matrix_product import emit_matrix_product_cuda
@@ -339,6 +340,7 @@ def _library(native_inventory: Any) -> SimpleNamespace:
     return SimpleNamespace(
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_ks_options_version=lambda: 1,
+        generativeqc_resource_ks_cuda_force_limits_v1=cuda_force_limits_query,
         generativeqc_resource_ks_cuda_v1=shape,
         generativeqc_resource_quadrature_cuda_v1=quadrature,
         generativeqc_resource_ks_matrix_provider_cuda_v1=native_inventory.generativeqc_resource_ks_matrix_provider_cuda_v1,

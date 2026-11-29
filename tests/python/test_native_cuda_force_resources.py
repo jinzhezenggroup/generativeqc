@@ -98,6 +98,11 @@ def planning_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         return _native.STATUS_SUCCESS
 
     return SimpleNamespace(
+        generativeqc_resource_ks_cuda_force_limits_v1=(
+            _native.load_library(
+                device="cpu"
+            ).generativeqc_resource_ks_cuda_force_limits_v1
+        ),
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_ks_options_version=lambda: 1,
         generativeqc_resource_ks_cuda_v1=state,

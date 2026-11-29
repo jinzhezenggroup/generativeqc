@@ -8,13 +8,33 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 if TYPE_CHECKING:
     import ctypes
     from collections.abc import Iterable, Sequence
+
+
+def cuda_force_limits_query(
+    atoms: int, fitted: int, all_electron: int, output: Any, count: int
+) -> int:
+    """Model the shape-only ABI for Python tests that inject a fake library."""
+    if atoms <= 0 or fitted not in (0, 1) or all_electron not in (0, 1) or count != 5:
+        return 1
+    direct_expanded = bool(all_electron and atoms >= 96)
+    expanded = bool(all_electron and atoms >= (48 if fitted else 96))
+    values = (
+        (1 << 30) if expanded else (512 << 20),
+        (512 << 20) if expanded else (256 << 20),
+        1 << 30,
+        512 << 20,
+        int(direct_expanded),
+    )
+    for index, value in enumerate(values):
+        output[index] = value
+    return 0
 
 
 @dataclass(frozen=True)
