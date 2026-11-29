@@ -24,6 +24,9 @@ H2 = ((1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7)))
         ("lda-rks", 0, 1),
         ("pbe-rks", 0, 1),
         ("pbe0-rks", 0, 1),
+        ("pbe0-uks", 1, 2),
+        ("b3lyp-rks", 0, 1),
+        ("b3lyp-uks", 1, 2),
         ("lda-uks", 1, 2),
         ("pbe-uks", 1, 2),
     ),
@@ -94,11 +97,9 @@ def test_direct_cpu_ks_host_lease_exact_admission_and_cleanup(
                     batch.execute(properties=("energy", "forces"))
 
             first = batch.execute(properties=properties, strict=True).items[0]
-            # A PBE0 batch normally defaults to both outputs; its explicit
-            # energy-only lease instead keeps default replay within the quote.
             second = (
                 batch.execute(strict=True)
-                if method == "pbe0-rks" and properties == ("energy",)
+                if properties == ("energy",)
                 else batch.execute(properties=properties, strict=True)
             ).items[0]
             assert first.executed_backend == second.executed_backend == "cpu_reference"
@@ -188,10 +189,13 @@ def test_direct_cpu_ks_host_leases_compose_and_release() -> None:
         assert empty.owner_count == empty.retained_bytes == empty.workspace_bytes == 0
 
 
-def test_direct_cpu_pbe0_explicit_unshared_energy_keeps_default_replay() -> None:
+@pytest.mark.parametrize("method", ("pbe0-rks", "pbe0-uks", "b3lyp-rks", "b3lyp-uks"))
+def test_direct_cpu_hybrid_explicit_unshared_energy_keeps_default_replay(
+    method: str,
+) -> None:
     """An explicit quote binds replay without changing the legacy default quote."""
     calculator = Calculator(
-        method="pbe0-rks",
+        method=method,
         basis="sto-3g",
         device="cpu",
         density_fitting="none",
@@ -211,9 +215,9 @@ def test_direct_cpu_pbe0_explicit_unshared_energy_keeps_default_replay() -> None
 
 
 def test_direct_cpu_ks_host_admission_rejects_unlisted_method() -> None:
-    """An unqualified hybrid remains outside the Direct host lease."""
+    """A named, quotable graph outside the qualified set has no shared lease."""
     calculator = Calculator(
-        method="b3lyp-rks",
+        method="libxc:gga_x_pbe",
         basis="sto-3g",
         device="cpu",
         density_fitting="none",
