@@ -287,6 +287,9 @@ constexpr std::uint64_t transition_product_limit = 64ULL << 30;
 // Cartesian solve; keep its one-time dense work independently bounded.
 constexpr std::uint64_t wide_r2scan_transition_product_limit = 3ULL << 40;
 constexpr std::uint64_t complete_fitted_product_limit = 40ULL << 40;
+// Keep the one-time fitted Coulomb seed independently bounded. This retains
+// the full old 512-auxiliary domain at the existing 256-AO ceiling.
+constexpr std::uint64_t fitted_coulomb_work_limit = 160ULL << 30;
 constexpr std::uint64_t transition_correction_limit = 2ULL << 20;
 constexpr std::size_t direct_transform_tile = 64;
 constexpr std::size_t direct_occupied_tile = 16;
@@ -1344,13 +1347,25 @@ bool CudaKsWb97mvResponse::can_seed_fitted_operator(
     const response::CudaCpksShape& shape) const noexcept {
   if (!impl_ || !impl_->ready || !impl_->options.grid.wide_cartesian_grid || !impl_->fitted ||
       shape.spins != 1 || shape.nao != impl_->source.nao || shape.nao <= 96 || shape.nao > 256 ||
-      !shape.occupied[0] || shape.occupied[0] >= shape.nao || impl_->fitted.naux > 512 ||
+      !shape.occupied[0] || shape.occupied[0] >= shape.nao ||
       impl_->source.primary->strategy().spec.exchange.present || impl_->source.correction ||
       impl_->expected.identity.model.nonlocal_correlation ||
       !impl_->options.grid.supports_wide_cartesian_grid())
     return false;
   const auto points = impl_->reference.shape().points;
-  const auto rotations = shape.occupied[0] * (shape.nao - shape.occupied[0]);
+  const std::uint64_t nao = shape.nao, occupied = shape.occupied[0];
+  const auto virtuals = nao - occupied, rotations = occupied * virtuals;
+  const std::uint64_t auxiliary = impl_->fitted.naux;
+  const auto panel_capacity =
+      std::numeric_limits<std::size_t>::max() / sizeof(double) - nao * nao - nao * occupied;
+  if (!auxiliary || auxiliary > std::numeric_limits<int>::max() ||
+      auxiliary > panel_capacity / (2 * rotations))
+    return false;
+  // Per slice: gather one AO matrix, then the two AO-to-OV transforms.
+  // The last two terms charge the final Gram product and metric whitening.
+  const auto work_per_auxiliary =
+      nao * nao + nao * occupied * (nao + virtuals) + rotations * (rotations + auxiliary);
+  if (auxiliary > fitted_coulomb_work_limit / work_per_auxiliary) return false;
   // Estimate eligibility before fixed points are retained. The builder later
   // validates the actual cached axes and can refuse without publishing a seed.
   const auto axes =
@@ -1694,10 +1709,11 @@ cudaError_t CudaKsWb97mvResponse::seed_fitted_operator(void* context,
   const auto nao = static_cast<int>(shape.nao), occupied = static_cast<int>(shape.occupied[0]);
   const auto virtuals = nao - occupied, rotations = occupied * virtuals;
   const auto naux = static_cast<int>(owner.fitted.naux);
+  const auto projected_count = std::size_t(naux) * rotations;
   auto* slice = static_cast<double*>(owner.transition_workspace);
   auto* half = slice + owner.matrix;
   auto* projected = half + nao * occupied;
-  auto* whitened = projected + naux * rotations;
+  auto* whitened = projected + projected_count;
   const auto* mo = reference.coefficients;
   const auto* virtual_coefficients = mo + nao * occupied;
   constexpr double one = 1, zero = 0, four = 4;
@@ -1712,7 +1728,8 @@ cudaError_t CudaKsWb97mvResponse::seed_fitted_operator(void* context,
     if (blas.product(false, false, nao, occupied, nao, &one, slice, nao, mo, nao, &zero, half,
                      nao) != CUBLAS_STATUS_SUCCESS ||
         blas.product(true, false, virtuals, occupied, nao, &one, virtual_coefficients, nao, half,
-                     nao, &zero, projected + aux * rotations, virtuals) != CUBLAS_STATUS_SUCCESS) {
+                     nao, &zero, projected + std::size_t(aux) * rotations,
+                     virtuals) != CUBLAS_STATUS_SUCCESS) {
       error = cudaErrorNotSupported;
       break;
     }
