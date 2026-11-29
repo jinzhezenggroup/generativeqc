@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, GridSpec, KsOptions
+from generativeqc import Calculator, GridSpec, KsOptions, ResourceBudget
 from test_nonlocal_grid_endpoints import ATOMS, PRIMARY, _cpu_reference
 
 WATER = (("O", (0.1, -0.1, 0.0)), ("H", (0.1, 0.2, 1.7)), ("H", (1.6, -0.2, -0.5)))
@@ -330,3 +330,102 @@ def test_cuda_nonlocal_capacity_matches_prepared_grids() -> None:
                 prepared_query(batch._batch, 0, prepared, 9) == _native.STATUS_SUCCESS
             )
             assert list(prepared) == list(output)
+
+
+def test_cuda_distinct_ragged_vv10_native_budget_and_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Independent atom grids use an exact native quote and no staged force path."""
+    require_device("cuda")
+    from generativeqc import batch as batch_module
+    from test_treutler_endpoints import reference
+
+    from tools._pyscf_vv10_domain import vv10_density_domain
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("budgeted VV10 force escaped to staged Python execution")
+
+    monkeypatch.setattr(batch_module.PreparedBatch, "_public_dft_cuda_force", forbidden)
+    calculator = Calculator(
+        method="wb97m-v-rks",
+        basis="sto-3g",
+        basis_representation="spherical",
+        device="cuda",
+        initial_guess=None,
+        ks_options=KsOptions(
+            grid=GridSpec.treutler(1), nonlocal_grid=GridSpec.treutler(0)
+        ),
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+        max_iterations=200,
+    )
+    systems = [ATOMS, WATER]
+    properties = ("energy", "forces")
+    cached = calculator.estimate_resources(
+        systems, properties=properties
+    ).require_feasible()
+    force_bytes = {
+        dict(candidate.decisions)["cuda_stationary_cache"]: next(
+            entry.bytes
+            for entry in candidate.estimates
+            if entry.name == "all native KS stationary CUDA consumers"
+        )
+        for candidate in cached.requests[0].candidates
+    }
+    assert 0 < force_bytes["minimum"] < force_bytes["cached"]
+    exact = cached.peak_bytes["device"] - force_bytes["cached"] + force_bytes["minimum"]
+    assert (
+        calculator.estimate_resources(
+            systems,
+            properties=properties,
+            budget=ResourceBudget(device_bytes=exact - 1),
+        ).status
+        == "infeasible"
+    )
+    plan = calculator.estimate_resources(
+        systems, properties=properties, budget=ResourceBudget(device_bytes=exact)
+    ).require_feasible()
+    candidate = next(
+        candidate
+        for candidate in plan.requests[0].candidates
+        if candidate.name == dict(plan.selections)["ks"]
+    )
+    decisions = dict(candidate.decisions)
+    assert decisions["cuda_stationary_cache"] == "minimum"
+    inventories = json.loads(decisions["item_device_inventory"])
+    assert len(inventories) == 2
+    assert (
+        inventories[0]["stationary"]["minimum"]
+        != inventories[1]["stationary"]["minimum"]
+    )
+    with calculator.prepare_batch(systems, resource_plan=plan) as batch:
+        assert batch._native_dft_force_eligible()
+        cold = batch.execute(strict=True, properties=properties).items
+        warm = batch.execute(strict=True, properties=properties).items
+        assert all(
+            item.warm_start_used and item.executed_backend == "cuda" for item in warm
+        )
+        for before, after in zip(cold, warm, strict=True):
+            np.testing.assert_allclose(before.forces, after.forces, atol=1e-9, rtol=0)
+        moved_water = np.array([xyz for _, xyz in WATER])
+        moved_water[1, 0] += 0.025
+        moved = batch.execute(
+            [None, moved_water], strict=True, properties=properties
+        ).items
+        receipt = batch.resource_diagnostics["observation"]["device_ledger"]
+        assert receipt["admission"]["combined_peak_bytes"] <= exact
+    np.testing.assert_allclose(cold[0].forces, moved[0].forces, atol=1e-9, rtol=0)
+    moved_atoms = [
+        (symbol, xyz) for (symbol, _), xyz in zip(WATER, moved_water, strict=True)
+    ]
+    with vv10_density_domain(1e-10):
+        energy, forces = reference(
+            calculator,
+            fitted=False,
+            functional="WB97M_V",
+            nonlocal_level=0,
+            grid_level=1,
+            atom_values=moved_atoms,
+        )
+    assert moved[1].energy == pytest.approx(energy, abs=2e-8)
+    np.testing.assert_allclose(moved[1].forces, forces, atol=3e-7, rtol=0)

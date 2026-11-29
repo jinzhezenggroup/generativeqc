@@ -345,9 +345,10 @@ generativeqc_status generativeqc_ks_stationary_cuda_model_available_v1(
 /** Private shape-only planner authority. Unlike the raw-profile query this
  * parses the production descriptor and shares prepared scientific admission.
  * Unsupported/invalid/unbuilt contexts never mutate the nine-field output. */
-generativeqc_status generativeqc_resource_ks_stationary_cuda_v1(
+static generativeqc_status resource_ks_stationary_cuda(
     const generativeqc_method_descriptor* descriptor, const std::uint64_t* shape,
-    std::size_t shape_count, std::uint64_t* values, std::size_t count) {
+    std::size_t shape_count, std::uint64_t* values, std::size_t count,
+    std::span<const std::uint32_t> elements) {
   if (!descriptor || !shape || shape_count != 7 || !values || count != 9)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (!generativeqc::api::valid_descriptor(descriptor) ||
@@ -358,7 +359,8 @@ generativeqc_status generativeqc_resource_ks_stationary_cuda_v1(
     generativeqc::dft::CudaStationaryCapacity capacity;
     std::string detail;
     const auto status = generativeqc::methods::detail::dft_cuda_stationary_capacity(
-        *descriptor, std::span<const std::uint64_t>(shape, shape_count), capacity, detail);
+        *descriptor, std::span<const std::uint64_t>(shape, shape_count), capacity, detail,
+        elements);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     const auto snapshot = generativeqc::dft::cuda_stationary_capacity_values(capacity);
     std::copy(snapshot.begin(), snapshot.end(), values);
@@ -366,6 +368,23 @@ generativeqc_status generativeqc_resource_ks_stationary_cuda_v1(
   } catch (...) {
     return generativeqc::api::map_exception(nullptr);
   }
+}
+
+generativeqc_status generativeqc_resource_ks_stationary_cuda_v1(
+    const generativeqc_method_descriptor* descriptor, const std::uint64_t* shape,
+    std::size_t shape_count, std::uint64_t* values, std::size_t count) {
+  return resource_ks_stationary_cuda(descriptor, shape, shape_count, values, count, {});
+}
+
+/** Exact ragged-grid receipt from metadata, without rebinding systems or CUDA. */
+GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_stationary_cuda_v2(
+    const generativeqc_method_descriptor* descriptor, const std::uint64_t* shape,
+    std::size_t shape_count, const std::uint32_t* elements, std::size_t element_count,
+    std::uint64_t* values, std::size_t count) {
+  if (!shape || shape_count != 7 || !elements || !element_count || element_count != shape[0])
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  return resource_ks_stationary_cuda(descriptor, shape, shape_count, values, count,
+                                     {elements, element_count});
 }
 
 /** Snapshot retained owners and reserve journal slots before a replay begins.
