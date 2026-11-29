@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 from generativeqc import (
     Calculator,
@@ -379,6 +381,60 @@ def test_rvv10_force_budget_uses_ragged_native_receipts(
     )
 
 
+@pytest.mark.parametrize("native_binding", [True, False], ids=["linked", "unavailable"])
+def test_ordinary_fitted_force_receipts_compose_for_the_entire_fleet(
+    planning_library: SimpleNamespace, native_binding: bool
+) -> None:
+    """A missing stationary item preserves the whole fitted compatibility plan."""
+    cpu = _native.load_library(device="cpu")
+    planning_library.generativeqc_resource_ks_cuda_fleet_v2 = (
+        cpu.generativeqc_resource_ks_cuda_fleet_v2
+    )
+
+    def rebuild(*args: Any) -> int:
+        args[-2][:] = (256, 512)
+        return _native.STATUS_SUCCESS
+
+    planning_library.generativeqc_resource_ks_cuda_rebuild_v1 = rebuild
+    query = planning_library.generativeqc_resource_ks_stationary_cuda_v1
+
+    def stationary(
+        descriptor: Any, shape: Any, count: int, output: Any, size: int
+    ) -> int:
+        assert descriptor._obj.density_fitting_mode == _native.DENSITY_FITTING_CUDA
+        if not native_binding and shape[0] == 1:
+            return _native.STATUS_NOT_IMPLEMENTED
+        return query(descriptor, shape, count, output, size)
+
+    planning_library.generativeqc_resource_ks_stationary_cuda_v1 = stationary
+    request = resources_ks.ks_resource_request(
+        [H2, HE],
+        backend="cuda",
+        method="pbe-rks",
+        include_forces=True,
+        library=planning_library,
+        ks_options=KsOptions(grid=GridSpec()),
+        _fitted=(None, 0, 1e-10),
+    )
+    assert not request.unsupported_reason
+    plan = plan_resources([request], ResourceBudget()).require_feasible()
+    assert any(
+        entry.name == "all KS fitted Fock host envelopes" for entry in plan.estimates
+    )
+    candidate = next(
+        item for item in request.candidates if item.name == dict(plan.selections)["ks"]
+    )
+    decisions = dict(candidate.decisions)
+    if native_binding:
+        assert decisions["cuda_stationary_cache"] == "cached"
+        assert not any(
+            "force device staging cap" in entry.name for entry in plan.estimates
+        )
+    else:
+        assert "cuda_stationary_cache" not in decisions
+        assert any("force device staging cap" in entry.name for entry in plan.estimates)
+
+
 def test_rvv10_force_budget_requires_native_stationary_receipt(
     planning_library: SimpleNamespace,
 ) -> None:
@@ -397,6 +453,105 @@ def test_rvv10_force_budget_requires_native_stationary_receipt(
     assert request.unsupported_reason == (
         "budgeted CUDA nonlocal forces require a native stationary inventory"
     )
+
+
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_ORDINARY_FITTED_FORCE_CUDA_TEST") != "1",
+    reason="explicit Slurm gate with linked ordinary stationary profiles",
+)
+@pytest.mark.parametrize("functional", ["PBE", "PBE0", "B3LYP"])
+@pytest.mark.parametrize("spin", [0, 1], ids=["rks", "uks"])
+def test_ordinary_fitted_cuda_force_replays_at_minimum_native_budget(
+    functional: str, spin: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise a ragged fitted fleet against independent moving-grid forces."""
+    from generativeqc.batch import PreparedBatch
+    from test_treutler_endpoints import WATER, reference
+
+    assert os.environ.get("SLURM_JOB_ID"), "real GPU tests require Slurm"
+
+    def forbidden_fallback(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("budgeted fitted force escaped to staged Python execution")
+
+    monkeypatch.setattr(PreparedBatch, "_public_dft_cuda_force", forbidden_fallback)
+    method = f"{functional.lower()}-{'uks' if spin else 'rks'}"
+    calculator = Calculator(
+        method=method,
+        basis="sto-3g",
+        basis_representation="spherical",
+        device="cuda",
+        density_fitting="cuda",
+        initial_guess=None,
+        ks_options=KsOptions(grid=GridSpec.treutler(1)),
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+        max_iterations=200,
+    )
+    systems = [[("H", xyz) for _, xyz in H2], WATER]
+    inputs = {"charges": [spin, spin], "multiplicities": [spin + 1, spin + 1]}
+    properties = ("energy", "forces")
+    cached = calculator.estimate_resources(
+        systems, properties=properties, **inputs
+    ).require_feasible()
+    stationary_bytes = {
+        dict(candidate.decisions)["cuda_stationary_cache"]: next(
+            entry.bytes
+            for entry in candidate.estimates
+            if entry.name == "all native KS stationary CUDA consumers"
+        )
+        for candidate in cached.requests[0].candidates
+    }
+    assert 0 < stationary_bytes["minimum"] < stationary_bytes["cached"]
+    exact = (
+        cached.peak_bytes["device"]
+        - stationary_bytes["cached"]
+        + stationary_bytes["minimum"]
+    )
+    short = calculator.estimate_resources(
+        systems,
+        properties=properties,
+        budget=ResourceBudget(device_bytes=exact - 1),
+        **inputs,
+    )
+    assert short.status == "infeasible"
+    plan = calculator.estimate_resources(
+        systems,
+        properties=properties,
+        budget=ResourceBudget(device_bytes=exact),
+        **inputs,
+    ).require_feasible()
+    assert plan.peak_bytes["device"] == exact
+    moved_positions = np.array([xyz for _, xyz in systems[1]])
+    moved_positions[1, 0] += 0.025
+    with calculator.prepare_batch(systems, resource_plan=plan, **inputs) as batch:
+        assert batch._native_dft_force_eligible()
+        cold = batch.execute(properties=properties, strict=True).items
+        warm = batch.execute(properties=properties, strict=True).items
+        moved = batch.execute(
+            [None, moved_positions], properties=properties, strict=True
+        ).items
+        assert all(item.warm_start_used for item in warm)
+        assert all(item.executed_backend == "cuda" for item in (*cold, *warm, *moved))
+        receipt = batch.resource_diagnostics["observation"]["device_ledger"]
+        assert receipt["admission"]["combined_peak_bytes"] <= exact
+    for first, second in zip(cold, warm, strict=True):
+        np.testing.assert_allclose(first.forces, second.forces, atol=1e-9, rtol=0)
+    np.testing.assert_allclose(cold[0].forces, moved[0].forces, atol=1e-9, rtol=0)
+    moved_atoms = [
+        (symbol, xyz)
+        for (symbol, _), xyz in zip(systems[1], moved_positions, strict=True)
+    ]
+    for actual, atoms in zip((*cold, moved[1]), (*systems, moved_atoms), strict=True):
+        energy, forces = reference(
+            calculator,
+            fitted=True,
+            functional=functional,
+            spin=spin,
+            atom_values=atoms,
+            grid_level=1,
+        )
+        np.testing.assert_allclose(actual.energy, energy, atol=2e-8, rtol=0)
+        np.testing.assert_allclose(actual.forces, forces, atol=3e-7, rtol=0)
 
 
 def test_stationary_reservations_remain_inside_native_ledger_limit(
