@@ -12,6 +12,15 @@ struct CudaDfFrozenTables {
   double *hessian{}, *explicit_fock{}, *auxiliary_rhs{};
 };
 
+/** Plan only the optional sweep arena; the dense outputs are caller-owned.
+ * Checks their index/byte representation without allocating or querying CUDA.
+ * On refusal, bytes is zero and the caller may use the raw fallback. */
+cudaError_t cuda_wb97mv_df_frozen_sweep_workspace(
+    const integrals::CudaDfNuclearShape& shape,
+    std::span<const integrals::CudaDfNuclearShell> orbital,
+    std::span<const integrals::CudaDfNuclearShell> auxiliary, std::size_t max_scratch_bytes,
+    std::size_t& bytes) noexcept;
+
 /** Sweep the full-range Cartesian s/p source once, retaining only final
  * contracted derivatives. NotSupported and pre-launch OOM permit raw replay;
  * any error after submission fails the transaction. The caller authenticates

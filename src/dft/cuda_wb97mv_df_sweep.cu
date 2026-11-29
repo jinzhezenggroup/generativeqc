@@ -6,6 +6,7 @@
 
 #include "dft/contracted_coulomb.hpp"
 #include "dft/cuda_wb97mv_df_sweep.hpp"
+#include "runtime/bounded_workspace.hpp"
 #include "runtime/cuda_component_trace.hpp"
 #include "runtime/resource_cuda.cuh"
 
@@ -18,6 +19,8 @@ constexpr unsigned absent = std::numeric_limits<unsigned>::max();
 constexpr unsigned window = 32768;
 constexpr unsigned max_fields = jets::hessian_fields + 9 * (9 + 3);
 constexpr unsigned max_incidence = 16 * window;
+// Independent work bounds for the optional three-center and metric source sweeps.
+constexpr std::size_t max_source_groups = 16 * 1024 * 1024;
 constexpr unsigned components[] = {1, 3, 9};
 constexpr unsigned states[] = {1, 4, 10};
 constexpr jets::PairLaunch orbital_prepare[]{jets::prepare_0_0, jets::prepare_0_1,
@@ -41,6 +44,103 @@ struct Pool {
   jets::PairJets jet;
   Pair* device{};
 };
+
+struct PoolLayout {
+  std::size_t count{}, pairs{}, geometry{}, weighted{}, unweighted{};
+};
+
+struct SweepLayout {
+  std::array<PoolLayout, 3> bra;
+  std::array<PoolLayout, 2> ket;
+  std::size_t shells{}, groups{}, local{}, keys{}, entries{}, records{}, bytes{};
+  std::size_t hessian_bytes{}, fock_bytes{}, rhs_bytes{};
+};
+
+bool triangular(std::size_t count, std::size_t& result) noexcept {
+  std::size_t next{};
+  return runtime::checked_add(count, 1, next) &&
+         runtime::checked_multiply(count / (count % 2 == 0 ? 2 : 1),
+                                   next / (count % 2 == 0 ? 1 : 2), result);
+}
+
+bool plan_sweep(const integrals::CudaDfNuclearShape& shape, std::span<const Shell> orbital,
+                std::span<const Shell> auxiliary, std::size_t budget, SweepLayout& plan) noexcept {
+  using runtime::checked_add;
+  using runtime::checked_multiply;
+  std::size_t orbital_pairs{}, three_groups{}, metric_groups{}, shell_count{};
+  if (!shape.atoms || !shape.nao || !shape.naux || orbital.empty() || auxiliary.empty() ||
+      !triangular(orbital.size(), orbital_pairs) ||
+      !checked_multiply(orbital_pairs, auxiliary.size(), three_groups) ||
+      three_groups > max_source_groups || !triangular(auxiliary.size(), metric_groups) ||
+      metric_groups > max_source_groups ||
+      !checked_add(orbital.size(), auxiliary.size(), shell_count))
+    return false;
+
+  std::size_t last_atom{};
+  const auto classify = [&](std::span<const Shell> shells, std::array<std::size_t, 2>& counts) {
+    for (const auto& shell : shells) {
+      if (shell.atom >= shape.atoms || shell.angular > 1 || shell.primitive_count != 3 ||
+          shell.ao_count != 1 + 2 * shell.angular)
+        return false;
+      ++counts[shell.angular];
+      last_atom = std::max(last_atom, shell.atom);
+    }
+    return true;
+  };
+  std::array<std::size_t, 2> angular{}, aux{};
+  if (!classify(orbital, angular) || !classify(auxiliary, aux)) return false;
+  // All class counts are bounded by the checked source-group inventory above.
+  if (!triangular(angular[0], plan.bra[0].count) || !triangular(angular[1], plan.bra[2].count))
+    return false;
+  plan.bra[1].count = angular[0] * angular[1];
+  for (std::size_t degree = 0; degree < aux.size(); ++degree) plan.ket[degree].count = aux[degree];
+  const auto max_bra = std::max({plan.bra[0].count, plan.bra[1].count, plan.bra[2].count});
+  std::size_t owner{};
+  // Keys are row-major (source-pair or shell or atom, atom); UINT_MAX is reserved.
+  if (!checked_multiply(std::max({max_bra - 1, shell_count - 1, last_atom}), shape.atoms, owner) ||
+      !checked_add(owner, last_atom, owner) || owner >= absent)
+    return false;
+
+  std::size_t coordinates{}, panel{}, row_bytes{};
+  if (!checked_multiply(shape.atoms, 3, coordinates) ||
+      !checked_multiply(coordinates, sizeof(double), row_bytes) ||
+      !checked_multiply(shape.nao, shape.nao, panel) ||
+      !checked_multiply(row_bytes, coordinates, plan.hessian_bytes) ||
+      !checked_multiply(row_bytes, panel, plan.fock_bytes) ||
+      !checked_multiply(row_bytes, shape.naux, plan.rhs_bytes))
+    return false;
+
+  runtime::WorkspaceLayout arena;
+  const auto reserve = [&](std::size_t count, std::size_t stride, std::size_t& offset) {
+    std::size_t bytes{};
+    return checked_multiply(count, stride, bytes) && runtime::checked_align_up(bytes, 256, bytes) &&
+           arena.append_bytes(bytes, 256, offset) && arena.bytes() <= budget;
+  };
+  if (!reserve(shell_count, sizeof(Shell), plan.shells) ||
+      !reserve(window, sizeof(Pair), plan.groups) ||
+      !reserve(window, max_fields * sizeof(double), plan.local) ||
+      !reserve(max_incidence + 1, sizeof(Pair), plan.keys) ||
+      !reserve(max_incidence, sizeof(unsigned), plan.entries))
+    return false;
+  const auto layout = [&](PoolLayout& pool, unsigned degree, unsigned radials) {
+    // The generated prepare leaves index fields in unsigned words, not bytes.
+    const auto weighted = 13 * radials * states[degree];
+    const auto unweighted = 4 * radials * states[degree] * components[degree];
+    if (pool.count > absent / std::max(weighted, unweighted)) return false;
+    return reserve(pool.count, sizeof(Pair), pool.pairs) &&
+           reserve(pool.count, 6 * radials * sizeof(double), pool.geometry) &&
+           reserve(pool.count, weighted * sizeof(double), pool.weighted) &&
+           reserve(pool.count, unweighted * sizeof(double), pool.unweighted);
+  };
+  for (unsigned degree = 0; degree < plan.bra.size(); ++degree)
+    if (!layout(plan.bra[degree], degree, 9)) return false;
+  for (unsigned degree = 0; degree < plan.ket.size(); ++degree)
+    if (!layout(plan.ket[degree], degree, 3)) return false;
+  if (!reserve(std::max({max_bra, aux[0], aux[1]}), 27 * sizeof(double), plan.records))
+    return false;
+  plan.bytes = arena.bytes();
+  return true;
+}
 
 __device__ double projection(scf::CudaDfReadonlyBasis basis, Shell shell, unsigned component,
                              bool auxiliary, int* status) {
@@ -205,31 +305,40 @@ struct Scratch {
 };
 }  // namespace
 
+cudaError_t cuda_wb97mv_df_frozen_sweep_workspace(const integrals::CudaDfNuclearShape& shape,
+                                                  std::span<const Shell> orbital,
+                                                  std::span<const Shell> auxiliary,
+                                                  std::size_t max_scratch_bytes,
+                                                  std::size_t& bytes) noexcept {
+  bytes = 0;
+  SweepLayout plan{};
+  if (!plan_sweep(shape, orbital, auxiliary, max_scratch_bytes, plan)) return cudaErrorNotSupported;
+  bytes = plan.bytes;
+  return cudaSuccess;
+}
+
 cudaError_t cuda_wb97mv_df_frozen_sweep(const scf::CudaDfReadonlyBasis& basis,
                                         std::span<const Shell> orbital,
                                         std::span<const Shell> auxiliary, const double* density,
                                         const double* charge, CudaDfFrozenTables output,
                                         std::size_t max_scratch_bytes, int* status,
                                         cudaStream_t stream) noexcept {
-  // Bound optional metadata and work before constructing any pair inventory.
-  // This is not an endpoint cap: the bounded raw nuclear replay is unchanged.
-  constexpr std::size_t max_source_groups = 16 * 1024 * 1024;
-  if (!basis || basis.range_omega || orbital.empty() || auxiliary.empty() ||
-      orbital.size() > 4096 || auxiliary.size() > 4096 || basis.atoms > 4096 ||
-      orbital.size() * (orbital.size() + 1) / 2 * auxiliary.size() > max_source_groups)
-    return cudaErrorNotSupported;
-  const auto supported = [](Shell shell) {
-    return shell.angular <= 1 && shell.primitive_count == 3 &&
-           shell.ao_count == 1 + 2 * shell.angular;
-  };
-  if (!std::all_of(orbital.begin(), orbital.end(), supported) ||
-      !std::all_of(auxiliary.begin(), auxiliary.end(), supported))
+  // Count pairs and their exact device arena before materializing host inventories.
+  const integrals::CudaDfNuclearShape shape{basis.atoms, basis.primitives,    basis.nao,
+                                            basis.naux,  basis.cartesian_nao, basis.cartesian_naux};
+  SweepLayout plan{};
+  if (!basis || basis.range_omega ||
+      !plan_sweep(shape, orbital, auxiliary, max_scratch_bytes, plan))
     return cudaErrorNotSupported;
 
   bool submitted = false;
   try {
     std::array<Pool, 3> bra;
     std::array<Pool, 2> ket;
+    for (std::size_t degree = 0; degree < bra.size(); ++degree)
+      bra[degree].pairs.reserve(plan.bra[degree].count);
+    for (std::size_t degree = 0; degree < ket.size(); ++degree)
+      ket[degree].pairs.reserve(plan.ket[degree].count);
     std::vector<Shell> shells(orbital.begin(), orbital.end());
     shells.insert(shells.end(), auxiliary.begin(), auxiliary.end());
     for (unsigned first = 0; first < orbital.size(); ++first) {
@@ -241,43 +350,12 @@ cudaError_t cuda_wb97mv_df_frozen_sweep(const scf::CudaDfReadonlyBasis& basis,
     for (unsigned aux = orbital.size(); aux < shells.size(); ++aux)
       ket[shells[aux].angular].pairs.push_back({aux, absent});
 
-    std::size_t bytes = 0;
-    const auto reserve = [&](std::size_t size) {
-      const auto offset = bytes;
-      bytes += (size + 255) / 256 * 256;
-      return offset;
-    };
     const auto upload = [&](auto* dest, const auto& host) {
       return cudaMemcpyAsync(dest, host.data(), host.size() * sizeof(*dest), cudaMemcpyHostToDevice,
                              stream);
     };
-    const auto shell_offset = reserve(shells.size() * sizeof(Shell));
-    const auto groups_offset = reserve(window * sizeof(Pair));
-    const auto local_offset = reserve(window * max_fields * sizeof(double));
-    const auto keys_offset = reserve((max_incidence + 1) * sizeof(Pair));
-    const auto entries_offset = reserve(max_incidence * sizeof(unsigned));
-    struct Layout {
-      std::size_t pairs, geometry, weighted, unweighted;
-    };
-    unsigned max_pairs = 0;
-    const auto layout = [&](const Pool& pool, unsigned degree, unsigned radials) {
-      const unsigned count = pool.pairs.size();
-      max_pairs = std::max(max_pairs, count);
-      const auto primitive = std::size_t(count) * radials;
-      return Layout{reserve(count * sizeof(Pair)), reserve(6 * primitive * sizeof(double)),
-                    reserve(13 * primitive * states[degree] * sizeof(double)),
-                    reserve(4 * primitive * states[degree] * components[degree] * sizeof(double))};
-    };
-    std::array<Layout, 3> orbital_layout;
-    std::array<Layout, 2> auxiliary_layout;
-    for (unsigned degree = 0; degree < bra.size(); ++degree)
-      orbital_layout[degree] = layout(bra[degree], degree, 9);
-    for (unsigned degree = 0; degree < ket.size(); ++degree)
-      auxiliary_layout[degree] = layout(ket[degree], degree, 3);
-    const auto record_offset = reserve(27 * max_pairs * sizeof(double));
-    if (bytes > max_scratch_bytes) return cudaErrorNotSupported;
     Scratch scratch{nullptr, stream};
-    auto error = runtime::resource_cuda_malloc(&scratch.data, bytes);
+    auto error = runtime::resource_cuda_malloc(&scratch.data, plan.bytes);
     if (error != cudaSuccess) return error;
     for (const auto& row : configure_three)
       for (const auto configure : row)
@@ -290,23 +368,20 @@ cudaError_t cuda_wb97mv_df_frozen_sweep(const scf::CudaDfReadonlyBasis& basis,
     const auto at = [&]<class T>(std::size_t offset) {
       return reinterpret_cast<T*>(static_cast<char*>(scratch.data) + offset);
     };
-    auto* device_shells = at.template operator()<Shell>(shell_offset);
-    auto* device_groups = at.template operator()<Pair>(groups_offset);
-    auto* local = at.template operator()<double>(local_offset);
-    auto* keys = at.template operator()<Pair>(keys_offset);
-    auto* entries = at.template operator()<unsigned>(entries_offset);
-    auto* records = at.template operator()<double>(record_offset);
-    const auto zero = [&](double* pointer, std::size_t count) {
-      return cudaMemsetAsync(pointer, 0, count * sizeof(double), stream);
-    };
-    const auto extent = basis.atoms * 3;
+    auto* device_shells = at.template operator()<Shell>(plan.shells);
+    auto* device_groups = at.template operator()<Pair>(plan.groups);
+    auto* local = at.template operator()<double>(plan.local);
+    auto* keys = at.template operator()<Pair>(plan.keys);
+    auto* entries = at.template operator()<unsigned>(plan.entries);
+    auto* records = at.template operator()<double>(plan.records);
     submitted = true;
     if ((error = upload(device_shells, shells)) != cudaSuccess ||
-        (error = zero(output.hessian, extent * extent)) != cudaSuccess ||
-        (error = zero(output.explicit_fock, extent * basis.nao * basis.nao)) != cudaSuccess ||
-        (error = zero(output.auxiliary_rhs, extent * basis.naux)) != cudaSuccess)
+        (error = cudaMemsetAsync(output.hessian, 0, plan.hessian_bytes, stream)) != cudaSuccess ||
+        (error = cudaMemsetAsync(output.explicit_fock, 0, plan.fock_bytes, stream)) !=
+            cudaSuccess ||
+        (error = cudaMemsetAsync(output.auxiliary_rhs, 0, plan.rhs_bytes, stream)) != cudaSuccess)
       return error == cudaErrorMemoryAllocation ? cudaErrorUnknown : error;
-    const auto prepare = [&](Pool& pool, const Layout& offsets, jets::PairLaunch launch,
+    const auto prepare = [&](Pool& pool, const PoolLayout& offsets, jets::PairLaunch launch,
                              bool auxiliary_side) {
       const unsigned count = pool.pairs.size();
       if (!count || error != cudaSuccess) return;
@@ -323,9 +398,9 @@ cudaError_t cuda_wb97mv_df_frozen_sweep(const scf::CudaDfReadonlyBasis& basis,
         error = launch(records, count, pool.jet, status, stream);
     };
     for (unsigned degree = 0; degree < bra.size(); ++degree)
-      prepare(bra[degree], orbital_layout[degree], orbital_prepare[degree], false);
+      prepare(bra[degree], plan.bra[degree], orbital_prepare[degree], false);
     for (unsigned degree = 0; degree < ket.size(); ++degree)
-      prepare(ket[degree], auxiliary_layout[degree], auxiliary_prepare[degree], true);
+      prepare(ket[degree], plan.ket[degree], auxiliary_prepare[degree], true);
 
     std::vector<Pair> groups;
     std::array<Owners, 3> tables;
