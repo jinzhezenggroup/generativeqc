@@ -11,6 +11,7 @@
 
 #include "api/handles.hpp"
 #include "integrals/ecp_cuda.hpp"
+#include "molecule/basis.hpp"
 #include "runtime/resource_cuda.cuh"
 
 // Private resource-observation ABI used by prepared Python requests as well.
@@ -100,6 +101,54 @@ void allocation_failure_origin() {
     require(pointer == nullptr && releases == 1, "registry failure leaked allocation");
     require(observation.read()[0] == 0 && observation.read()[3] == 0,
             "registry failure leaked reservation or reported device rejection");
+  }
+}
+
+void value_only_index_extent() {
+  // A 256-AO matrix fits signed offsets; adding both sets of 16,500
+  // derivative panels does not. Spectators keep the actual ECP work small.
+  constexpr unsigned atoms = 5500;
+  constexpr unsigned aos = 256;
+  constexpr unsigned center = atoms - 1;
+  constexpr double exponent = 0.8;
+  constexpr double coefficient = -2.0;
+  generativeqc::core::System system;
+  system.atoms.reserve(atoms);
+  for (unsigned atom = 0; atom < center; ++atom)
+    system.atoms.push_back({1, {2.0 * (atom + 1), 0, 0}});
+  system.atoms.push_back({11, {0, 0, 0}, 10});
+  for (unsigned ao = 0; ao < aos; ++ao)
+    system.shells.push_back({center, 0, {{0.5 + 0.35 * ao / (aos - 1), 1.0}}});
+  system.ecp_terms.push_back({center, -1, 2, exponent, coefficient});
+
+  using generativeqc::integrals::ecp_integrals_cuda;
+  std::string detail;
+  require(
+      generativeqc::molecule::validate_and_normalize(system, detail) == GENERATIVEQC_STATUS_SUCCESS,
+      "CUDA ECP large layout fixture failed basis normalization");
+  generativeqc::integrals::EcpData output;
+  Observation observation(32 << 20, 0);
+  require(ecp_integrals_cuda(0, system, 48, 8, true, output, detail) ==
+                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+              output.local.empty() && observation.read()[2] == 0,
+          "oversized CUDA derivative layout did not reject before allocating");
+  require(
+      ecp_integrals_cuda(0, system, 48, 8, false, output, detail) == GENERATIVEQC_STATUS_SUCCESS,
+      "CUDA ECP values incorrectly require derivative index capacity");
+  require(output.nbf == aos && output.ncoord == 0 && output.local.size() == aos * aos &&
+              output.nonlocal.size() == aos * aos && output.local_derivative.empty() &&
+              output.nonlocal_derivative.empty() && observation.read()[0] == 0,
+          "CUDA ECP values retained derivative storage or returned the wrong shape");
+  for (unsigned row = 0; row < aos; ++row) {
+    const auto first = system.shells[row].primitives.front().exponent;
+    for (unsigned col = 0; col < aos; ++col) {
+      const auto second = system.shells[col].primitives.front().exponent;
+      const auto expected =
+          coefficient * std::pow(2 * std::sqrt(first * second) / (first + second + exponent), 1.5);
+      const auto index = row * aos + col;
+      require(std::abs(output.local[index] - expected) < 1e-10 && output.nonlocal[index] == 0.0,
+              "CUDA ECP values disagree with the concentric Gaussian integral");
+    }
   }
 }
 
@@ -221,6 +270,7 @@ int main() {
     return 77;
   }
   try {
+    value_only_index_extent();
     allocation_failure_origin();
     errors_and_recovery();
     std::cout << "ECP CUDA error categories, partial cleanup and recovery PASS\n";
