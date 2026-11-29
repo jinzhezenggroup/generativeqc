@@ -15,8 +15,12 @@ int main() {
                                   sizeof(int) * (atoms + 2);
     assert(capacity::fitted_grid(order, occupied, points, 5, grid_terms));
     assert(!capacity::fitted_grid(order, occupied, points, 5, grid_terms - 1));
-    assert(capacity::fitted_coulomb(order, occupied, 130, 160ULL << 30));
-    assert(!capacity::fitted_coulomb(order, occupied, 130, 1));
+    constexpr std::size_t auxiliary = 640;
+    constexpr auto coulomb_terms =
+        auxiliary * (order * order + order * order * occupied + order * rotations +
+                     auxiliary * rotations + rotations * rotations);
+    assert(capacity::fitted_coulomb(order, occupied, auxiliary, coulomb_terms));
+    assert(!capacity::fitted_coulomb(order, occupied, auxiliary, coulomb_terms - 1));
     capacity::Metric plan;
     assert(!capacity::metric(order, atoms, occupied, points, tile, metric_terms, metric_bytes - 1,
                              plan));

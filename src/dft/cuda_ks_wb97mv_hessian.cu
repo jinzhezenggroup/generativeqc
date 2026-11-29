@@ -1384,8 +1384,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       // They replace the over-work affine fallback, not other consumers' budgets.
       if (shape.nao <= 96) {
         owner->options.grid.max_nuclear_adjoint_bytes = 512ULL << 20;
-      } else if (shape.nao <= 256 && shape.atoms <= cuda_grid_tiled_cartesian_atoms &&
-                 shape.points <= 96 * 1024 && owner->options.grid.supports_wide_cartesian_grid()) {
+      } else if (shape.atoms <= cuda_grid_tiled_cartesian_atoms && shape.points <= 96 * 1024 &&
+                 owner->options.grid.supports_wide_cartesian_grid()) {
         // This route is bounded by the fused AO adjoint and tiled FP64 products,
         // not by the larger generated affine map. Keep both limits explicit.
         owner->options.grid.wide_cartesian_grid = true;
@@ -1489,7 +1489,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       owner->d3_scratch = layout.reserve(dispersion::d3_hessian_workspace_elements(shape.atoms));
     if (owner->corrections.d4) {
       const auto d4_workspace =
-          shape.atoms <= dispersion::kD4MaximumAtoms
+          shape.atoms <= static_cast<std::size_t>(dispersion::kD4IndexableAtoms)
               ? dispersion::d4_eeq_direction_workspace_elements(static_cast<int>(shape.atoms))
               : 0;
       require(d4_workspace, "unqualified D4 Hessian correction shape");

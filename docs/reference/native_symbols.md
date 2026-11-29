@@ -272,6 +272,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_precision_controls_query_v1](#native-c-generativeqc-precision-controls-query-v1)
 - [generativeqc_precision_candidate_action_query_v1](#native-c-generativeqc-precision-candidate-action-query-v1)
 - [generativeqc_precision_audit_seed_action_query_v1](#native-c-generativeqc-precision-audit-seed-action-query-v1)
+- [generativeqc_precision_audit_seed_capture_query_v1](#native-c-generativeqc-precision-audit-seed-capture-query-v1)
 - [generativeqc_precision_execution_callback_v1](#native-c-generativeqc-precision-execution-callback-v1)
 - [generativeqc_precision_execution_run_v1](#native-c-generativeqc-precision-execution-run-v1)
 - [generativeqc_observable_comparison_query_v1](#native-c-generativeqc-observable-comparison-query-v1)
@@ -7191,6 +7192,34 @@ snapshot read/write, device work, Python fallback, or lease ownership change.
 
 **Units.** Action and role values are dimensionless enum codes.
 
+(native-c-generativeqc-precision-audit-seed-capture-query-v1)=
+## generativeqc_precision_audit_seed_capture_query_v1
+
+Source: [precision_admission.h](../../include/generativeqc/precision_admission.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_precision_audit_seed_capture_query_v1 ( const generativeqc_precision_audit_seed_capture_context_v1 * context , generativeqc_precision_audit_seed_capture_v1 * output ) ;
+```
+
+**Behavior.** Decide whether to try retaining an independent audit seed after a
+successful regular FP64 audit with warm-start updates enabled. Fallback
+verification and disabled updates never retain or replace audit history.
+
+**Inputs.** Nonnull versioned context and output. Role is one of the declared
+audit-seed roles; success and update facts are Boolean codes.
+
+**Outputs.** Transactionally write policy version 1 and RETAIN or SKIP.
+
+**Errors.** INVALID_ARGUMENT for unknown roles or malformed Boolean facts;
+ABI_MISMATCH for incompatible descriptor headers. Output stays unchanged.
+
+**Lifetime.** Inputs are copied before output is written; no pointer is retained.
+
+**Execution.** Constant-storage, allocation-free host decision; no solve,
+snapshot read/write, resource allocation, Python fallback or lease ownership.
+
+**Units.** Role and decision values are dimensionless enum codes.
+
 (native-c-generativeqc-precision-execution-callback-v1)=
 ## generativeqc_precision_execution_callback_v1
 
@@ -7788,7 +7817,10 @@ generativeqc_cbs_compose_v1. No component equations are reimplemented.
 
 **Inputs.** Current-ABI schedule, extrapolation plan, context, and one validated
 system plus primary method descriptor per unique group in schedule order. Each
-method and fitting mode must match the native schedule. Systems must share
+method and fitting mode must match the native schedule. CPU fitting is limited
+to unrestricted correlation-fitted groups with a conventional UHF reference;
+restricted fitted CCSD(T) and fitted HF references are not admitted. CUDA
+retains its existing fitted modes. Systems must share
 geometry, charge, multiplicity, basis representation, and scalar ECP Hamiltonian;
 basis identities and basis-family consistency remain caller attestations. The
 context selects the existing CPU or CUDA correlated path. CPU/CUDA methods,

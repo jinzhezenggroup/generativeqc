@@ -289,6 +289,8 @@ constexpr std::uint64_t transition_product_limit = 64ULL << 30;
 // Cartesian solve; keep its one-time dense work independently bounded.
 constexpr std::uint64_t wide_r2scan_transition_product_limit = 3ULL << 40;
 constexpr std::uint64_t complete_fitted_product_limit = 40ULL << 40;
+// Keep the one-time fitted Coulomb seed independently bounded.
+constexpr std::uint64_t fitted_coulomb_work_limit = 160ULL << 30;
 constexpr std::uint64_t transition_correction_limit = 2ULL << 20;
 constexpr std::size_t direct_transform_tile = 64;
 constexpr std::size_t direct_occupied_tile = 16;
@@ -1308,14 +1310,25 @@ cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::Cuda
   const auto pairs = shape.nao * (shape.nao + 1) / 2;
   const auto occupied_tile = std::min(occupied, direct_occupied_tile);
   const auto tile_rotations = occupied_tile * (shape.nao - occupied);
-  const auto coulomb_elements =
-      direct_projection
-          ? pairs * tile_rotations +
-                direct_transform_tile * (2 * owner.matrix + shape.nao * occupied + tile_rotations)
-      : complete ? owner.matrix + shape.nao * occupied + 2 * owner.fitted.naux * rotations
-                 : 0;
-  const auto bytes = std::max((2 * axes * rotations + 4 * shape.nao) * tile + 1, coulomb_elements) *
-                     sizeof(double);
+  std::size_t coulomb_elements{};
+  if (direct_projection) {
+    coulomb_elements =
+        pairs * tile_rotations +
+        direct_transform_tile * (2 * owner.matrix + shape.nao * occupied + tile_rotations);
+  } else if (complete) {
+    std::size_t half_elements{}, projected_elements{};
+    if (!runtime::checked_multiply(shape.nao, occupied, half_elements) ||
+        !runtime::checked_multiply(owner.fitted.naux, rotations, projected_elements) ||
+        !runtime::checked_add(owner.matrix, half_elements, coulomb_elements) ||
+        !runtime::checked_add(coulomb_elements, projected_elements, coulomb_elements) ||
+        !runtime::checked_add(coulomb_elements, projected_elements, coulomb_elements))
+      return cudaSuccess;
+  }
+  std::size_t bytes{};
+  if (!runtime::checked_multiply(
+          std::max((2 * axes * rotations + 4 * shape.nao) * tile + 1, coulomb_elements),
+          sizeof(double), bytes))
+    return cudaSuccess;
   const auto allowance =
       std::min(max_bytes, owner.options.max_device_bytes - owner.receipt.device_bytes);
   if (bytes > allowance) return cudaSuccess;
@@ -1345,9 +1358,8 @@ bool CudaKsWb97mvResponse::can_seed_fitted_operator(
     const response::CudaCpksShape& shape) const noexcept {
   if (!impl_ || !impl_->ready || !impl_->options.grid.wide_cartesian_grid || !impl_->fitted ||
       shape.spins != 1 || shape.nao != impl_->source.nao || shape.nao <= 96 || !shape.occupied[0] ||
-      shape.occupied[0] >= shape.nao || impl_->fitted.naux > 512 ||
-      impl_->source.primary->strategy().spec.exchange.present || impl_->source.correction ||
-      impl_->expected.identity.model.nonlocal_correlation ||
+      shape.occupied[0] >= shape.nao || impl_->source.primary->strategy().spec.exchange.present ||
+      impl_->source.correction || impl_->expected.identity.model.nonlocal_correlation ||
       !impl_->options.grid.supports_wide_cartesian_grid())
     return false;
   const auto points = impl_->reference.shape().points;
@@ -1355,7 +1367,6 @@ bool CudaKsWb97mvResponse::can_seed_fitted_operator(
   // validates the actual cached axes and can refuse without publishing a seed.
   const auto axes =
       impl_->options.grid.functional_code == semilocal_family_code(SemilocalFamily::R2scan) ? 5 : 4;
-  constexpr std::size_t fitted_coulomb_work_limit = 160ULL << 30;
   return projection_capacity::fitted_grid(shape.nao, shape.occupied[0], points, axes,
                                           complete_fitted_product_limit) &&
          projection_capacity::fitted_coulomb(shape.nao, shape.occupied[0], impl_->fitted.naux,

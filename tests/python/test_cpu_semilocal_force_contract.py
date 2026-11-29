@@ -84,8 +84,16 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         fill(output._obj)
         return 0
 
+    def prepared_ks_properties(handle: object, index: int, output: object) -> int:
+        """This stand-in owns energy; the tested force path is compatibility."""
+        output._obj.value = _native.PROPERTY_ENERGY
+        return 0
+
     library = SimpleNamespace(
         generativeqc_resource_compose_v1=native.generativeqc_resource_compose_v1,
+        generativeqc_resource_ks_cpu_compat_force_inventory_v1=(
+            native.generativeqc_resource_ks_cpu_compat_force_inventory_v1
+        ),
         generativeqc_method_available=available,
         generativeqc_ks_options_version=Mock(return_value=1),
         generativeqc_ks_resource_inventory_version_v1=Mock(return_value=1),
@@ -99,6 +107,7 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         generativeqc_batch_execute=Mock(side_effect=execute_batch),
         generativeqc_batch_destroy=Mock(return_value=0),
         generativeqc_batch_get_system_count=Mock(return_value=1),
+        generativeqc_ks_batch_supported_properties_v1=prepared_ks_properties,
         generativeqc_batch_get_last_fock_builds=Mock(
             return_value=_native.STATUS_NOT_IMPLEMENTED
         ),

@@ -70,9 +70,11 @@ and empty occupied subspaces. The query uses one metadata counter per atom and
 linear work in atoms plus shells; it creates no scientific arrays or GPU state.
 The planner retains all cold seeds and the largest serialized preparation
 workspace alongside the target inventory. This is a conservative numeric bound,
-not a measurement of provider allocations or whole-process memory. A missing
-symbol keeps old-library portable sizing; a discovered query's rejection is an
-error and never triggers a portable retry.
+not a measurement of provider allocations or whole-process memory. MINAO uses
+the native `generativeqc_resource_minao_numeric_capacity_v1` query for the same
+purpose. For either seed provider, a missing or rejecting sizing query prevents
+planning against that loaded library. Portable bounds are reserved for
+library-free analysis, not for admission of a linked calculation.
 
 Explicit Direct FP64 CPU RHF/RKS plans in the CLI and Python share the native
 cold-start layout. The CLI queries the normalized system; Python passes the
@@ -180,6 +182,10 @@ topologies by orbital/electron/primitive compatibility, checks Cartesian,
 auxiliary and atom dimensions, and composes the existing source-upload, DIIS
 and tile-planner leaves. Python packs scalar metadata and renders labels;
 it does not choose tile capacities or recompute the fleet's numeric bounds.
+The CUDA HF DF `resources` plan is a host-only shape query, even in a CPU-only
+build; a feasible quote is not a statement about CUDA availability. Explicitly
+budgeted RHF uses checked indexing and phase capacities rather than a fixed AO
+ceiling. Large unbudgeted and large UHF requests remain outside this envelope.
 
 The owner preserves resident/recomputed alternatives, explicit packed and
 packed-single selection, occupied/automatic exchange reservations, requested

@@ -467,6 +467,73 @@ void generativeqc_resource_journal_destroy_v1(void* handle) {
  */
 int generativeqc_cpu_resource_inventory_version_v1() { return sizeof(void*) == 8 ? 1 : 0; }
 
+/** Simultaneously live numeric storage of the bounded CPU compatibility
+ * force consumer, not an SCF reservation or a process RSS bound. The two
+ * generated schedule extents are supplied by the consumer that owns them.
+ * Publish the ordered block table only after every size check succeeds. */
+GENERATIVEQC_API int generativeqc_resource_ks_cpu_compat_force_inventory_v1(
+    std::size_t aos, std::size_t atoms, std::size_t primitives, std::size_t grid_points,
+    std::size_t ecp_terms, std::size_t maximum_angular, unsigned sp_shells, std::size_t tile_points,
+    std::size_t primitive_tile, std::size_t integral_terms, std::size_t range_sources, int fitted,
+    int nonlocal_correlation, std::size_t dispatch_entries, std::size_t primitive_record_bytes,
+    std::uint64_t* output, std::size_t count) {
+  if (!output || count != 9 || sp_shells > 3 || (fitted != 0 && fitted != 1) ||
+      (nonlocal_correlation != 0 && nonlocal_correlation != 1))
+    return 1;
+  if (range_sources > 2) return 2;
+  if (maximum_angular > (fitted ? 3U : 2U)) return 3;
+  if (aos > (fitted && !ecp_terms ? 64U : 16U) || atoms > 8 || primitives > 128 || ecp_terms > 128)
+    return 4;
+  if (grid_points > 1'000'000) return 5;
+
+  using generativeqc::runtime::size_add;
+  using generativeqc::runtime::size_mul;
+  try {
+    // Both ECP grids can coexist with one radial shell's AO samples.
+    constexpr auto polar = generativeqc::generated::ecp_refined_polar_points;
+    constexpr auto sphere = 2 * polar * polar;
+    constexpr auto radial = generativeqc::generated::ecp_refined_radial_points;
+    const auto square = aos * aos;
+    const auto packed = 3 * atoms + 2 * primitives + 16 * aos;
+    const auto snapshot =
+        256 + 8 * atoms + 20 * square + 8 * aos + packed + 6 * grid_points + 5 * ecp_terms;
+    const auto ecp = ecp_terms ? 32 * square * (1 + 3 * atoms) + 32 * aos * (sphere + 16) +
+                                     384 * (sphere + radial + aos + primitives + ecp_terms) + 4096
+                               : 0;
+
+    // The generic provider is operator-frozen. Direct s/p AOT plans can
+    // coexist with it; fitted shapes do not stage component-specific plans.
+    auto range_bytes = range_sources * ((256U << 10) + 8 * (12 + 3 * atoms));
+    if (range_sources && !fitted && maximum_angular <= 1) {
+      const unsigned labels = (sp_shells & 1U) + 3U * ((sp_shells >> 1U) & 1U);
+      const auto staging = size_add(size_mul(primitive_tile, primitive_record_bytes),
+                                    size_add(3 * 13 * 8, primitive_record_bytes));
+      range_bytes = size_add(range_bytes,
+                             size_mul(range_sources * labels * labels * labels * labels, staging));
+    }
+
+    // Snapshot/export copies and previous XC tile stay live across phases.
+    const std::array<std::uint64_t, 9> blocks{
+        64 * snapshot + 1024 * (1 + atoms + aos + primitives),
+        size_mul(8, size_add(size_mul(128 * aos + 256, tile_points), 64 * square)),
+        size_mul(8, size_add(size_add(size_mul(40, primitive_tile), size_mul(128, integral_terms)),
+                             256 * atoms)),
+        range_bytes,
+        fitted ? 0 : size_mul(3 * 8, size_add(dispatch_entries, 3 * aos + 46)),
+        32U << 20,
+        ecp,
+        size_mul(8, size_add(24 * atoms * square, size_mul(24 * atoms, integral_terms))),
+        nonlocal_correlation ? 8 * (40 * grid_points + square + 3 * atoms) : 0};
+    constexpr auto maximum_bytes =
+        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    if (std::ranges::any_of(blocks, [](auto bytes) { return bytes > maximum_bytes; })) return 6;
+    std::copy(blocks.begin(), blocks.end(), output);
+    return 0;
+  } catch (const std::overflow_error&) {
+    return 6;
+  }
+}
+
 /** Shape-only ECP bound from the same generated policy as execution.
  * Output is transactional; neither grids, AO matrices nor a CUDA context are
  * constructed. CPU metadata cannot distinguish analytic from checked-grid
@@ -522,6 +589,26 @@ int generativeqc_resource_ecp_workspace_v1(std::size_t nao, std::size_t cartesia
  * allowance. Keep this separate from HF's derivative-inclusive inventory. */
 int generativeqc_ks_resource_inventory_version_v1() {
   return sizeof(void*) == 8 && sizeof(generativeqc::dft::ScfIteration) <= 128 ? 1 : 0;
+}
+
+/** Shape-only default envelopes for the bounded CUDA compatibility force
+ * consumer. Also returns the expanded envelope and the Direct tile crossover
+ * so an explicit caller budget can use the same policy without being raised.
+ * Available in host-only builds: this query does not claim CUDA admission. */
+GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_cuda_force_limits_v1(
+    std::size_t atoms, int fitted, int all_electron, std::uint64_t* output, std::size_t count) {
+  if (!atoms || (fitted != 0 && fitted != 1) || (all_electron != 0 && all_electron != 1) ||
+      !output || count != 5)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  constexpr std::uint64_t expanded_device = 1ULL << 30, expanded_host = 512ULL << 20;
+  constexpr std::size_t direct_min_atoms = 96, fitted_min_atoms = 48;
+  const bool direct_expanded = all_electron && atoms >= direct_min_atoms;
+  const bool expanded = fitted ? all_electron && atoms >= fitted_min_atoms : direct_expanded;
+  const std::array<std::uint64_t, 5> values{
+      expanded ? expanded_device : 512ULL << 20, expanded ? expanded_host : 256ULL << 20,
+      expanded_device, expanded_host, static_cast<std::uint64_t>(direct_expanded)};
+  std::copy(values.begin(), values.end(), output);
+  return GENERATIVEQC_STATUS_SUCCESS;
 }
 
 /** Point-program-aware inventory, including tau-dependent work/feature panels.

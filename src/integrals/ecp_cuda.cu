@@ -156,8 +156,12 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
   // The convergence kernel indexes both local/nonlocal panels, including
   // rounded-up launch lanes, with signed int arithmetic.
   const auto panel_limit = (limit - 127) / 2;
-  if (!n || n > panel_limit / n || system.atoms.size() > (panel_limit / (n * n) - 1) / 3 ||
-      system.ecp_terms.empty() || system.ecp_terms.size() > limit)
+  const auto atoms = system.atoms.size();
+  // Values still pass signed center indices to the contraction kernel, but
+  // only derivatives append three matrix panels per atom.
+  if (!atoms || atoms - 1 > limit || !n || n > panel_limit / n ||
+      (derivatives && atoms > (panel_limit / (n * n) - 1) / 3) || system.ecp_terms.empty() ||
+      system.ecp_terms.size() > limit)
     throw std::invalid_argument(
         "ECP CUDA matrix/coordinate offsets exceed the generated index type");
   std::vector<AO> aos;
@@ -189,7 +193,7 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
       aos.push_back(ao);
     }
   }
-  const int ncoord = derivatives ? system.atoms.size() * 3 : 0;
+  const int ncoord = derivatives ? static_cast<int>(atoms * 3) : 0;
   const std::size_t size = n * n, stride = size * (1 + ncoord);
   // The compiler schedule bounds staging independently of radial grid length.
   Arena arena{stream, {}};

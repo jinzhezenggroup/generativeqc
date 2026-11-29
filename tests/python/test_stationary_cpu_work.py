@@ -1,11 +1,13 @@
-"""CPU work admission metadata, independently enumerated without a native library."""
+"""Independent CPU work admission counts and native capacity contract tests."""
 
+import ctypes
 import typing
 from itertools import product
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from generativeqc import _native
 from generativeqc._cpu_force_resources import CPU_FORCE_HOST_CAP, cpu_force_inventory
 from generativeqc._stationary_cpu import _admit_work
 from generativeqc_compiler.method import resolve_method
@@ -281,6 +283,49 @@ def test_cpu_force_inventory_rejects_unqualified_range_source_count(
         cpu_force_inventory(
             basis, grid_points=11, ecp_terms=0, range_exchange_sources=sources
         )
+
+
+def test_cpu_force_inventory_requires_the_selected_owner() -> None:
+    _, basis, _ = inputs(ecp=False)
+    with pytest.raises(NotImplementedError, match="lacks the CPU force inventory"):
+        cpu_force_inventory(
+            basis, grid_points=11, ecp_terms=0, library=SimpleNamespace()
+        )
+
+
+def test_cpu_force_inventory_overflow_does_not_publish_partial_blocks() -> None:
+    _, basis, _ = inputs(ecp=False)
+    owner = _native.load_library(device="cpu")
+    with pytest.raises(ValueError, match="capacity overflow"):
+        cpu_force_inventory(
+            basis, grid_points=11, ecp_terms=0, integral_terms=1 << 57, library=owner
+        )
+    query = owner.generativeqc_resource_ks_cpu_compat_force_inventory_v1
+    marker = tuple(range(1, 10))
+    output = (ctypes.c_uint64 * len(marker))(*marker)
+    assert (
+        query(
+            3,
+            3,
+            6,
+            11,
+            0,
+            0,
+            1,
+            256,
+            128,
+            1 << 57,
+            0,
+            0,
+            0,
+            9,
+            224,
+            output,
+            len(output),
+        )
+        != 0
+    )
+    assert tuple(output) == marker
 
 
 @pytest.mark.parametrize("angular", (2, 3))
