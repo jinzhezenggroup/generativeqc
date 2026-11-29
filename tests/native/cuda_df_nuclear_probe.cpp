@@ -136,10 +136,115 @@ void host_admission() {
               empty.contract(nullptr, {}, {}, nullptr) == cudaErrorInvalidResourceHandle,
           "unprepared source admitted");
 }
+void frozen_sweep_host_admission() {
+  constexpr std::size_t large = 4097, budget = 20ULL << 30;
+  const CudaDfNuclearShell first{0, 0, 0, 3, 0, 1, 0}, last{large - 1, 0, 3, 3, 0, 1, 0};
+  const std::array orbital{first}, auxiliary{last};
+  CudaDfNuclearShape shape{large, 6, 1, 1, 1, 1};
+  std::size_t bytes{};
+  const auto plan = [&](const auto& left, const auto& right, std::size_t cap) {
+    return dft::cuda_wb97mv_df_frozen_sweep_workspace(shape, left, right, cap, bytes);
+  };
+  check(plan(orbital, auxiliary, budget));
+  const auto exact = bytes;
+  require(exact > 0 && plan(orbital, auxiliary, exact) == cudaSuccess && bytes == exact,
+          "exact sweep scratch was not admitted");
+  require(plan(orbital, auxiliary, exact - 1) == cudaErrorNotSupported && !bytes,
+          "insufficient sweep scratch was admitted");
+  shape.atoms = std::numeric_limits<unsigned>::max();
+  require(plan(orbital, auxiliary, budget) == cudaErrorNotSupported && !bytes,
+          "unrepresentable fold key was admitted");
+  shape = {large, 6, SIZE_MAX, 1, SIZE_MAX, 1};
+  require(plan(orbital, auxiliary, budget) == cudaErrorNotSupported && !bytes,
+          "unrepresentable dense output was admitted");
+  shape.atoms = 2;
+  std::vector<CudaDfNuclearShell> wide;
+  wide.reserve(6000);
+  for (std::size_t index = 0; index < large; ++index)
+    wide.push_back({1, 0, 3 * (index + 1), 3, index, 1, index});
+  shape = {2, 3 * (large + 1), 1, large, 1, large};
+  check(plan(orbital, wide, budget));
+  std::swap(shape.nao, shape.naux);
+  std::swap(shape.cartesian_nao, shape.cartesian_naux);
+  check(plan(wide, orbital, budget));
+  require(plan(wide, orbital, exact) == cudaErrorNotSupported && !bytes,
+          "wide orbital jet records exceeded their budget");
+  require(plan(wide, wide, budget) == cudaErrorNotSupported && !bytes,
+          "oversized three-center sweep was admitted");
+  auto p_shells = wide;
+  for (auto& shell : p_shells) {
+    shell.angular = 1;
+    shell.ao_count = 3;
+    shell.ao_begin *= 3;
+    shell.cartesian_begin *= 3;
+  }
+  shape.nao = shape.cartesian_nao = 3 * large;
+  require(plan(p_shells, orbital, SIZE_MAX) == cudaErrorNotSupported && !bytes,
+          "unrepresentable generated pair fields were admitted");
+  wide.resize(6000, first);
+  shape.naux = shape.cartesian_naux = wide.size();
+  require(plan(orbital, wide, budget) == cudaErrorNotSupported && !bytes,
+          "oversized metric sweep was admitted");
+}
+
+void qualify_large_frozen_sweep(Storage& storage, scf::CudaDfReadonlyBasis basis,
+                                std::vector<CudaDfNuclearShell> orbital,
+                                std::vector<CudaDfNuclearShell> auxiliary, const double* density,
+                                const double* charge, int* status,
+                                const std::vector<double>& hessian, const std::vector<double>& fock,
+                                const std::vector<double>& rhs) {
+  const auto original_atoms = basis.atoms;
+  const auto original_coordinates = 3 * original_atoms;
+  basis.atoms = 4097;
+  const auto coordinates = 3 * basis.atoms;
+  const auto panel = basis.nao * basis.nao;
+  const auto relabel = [&](std::size_t atom) {
+    return atom + 1 == original_atoms ? basis.atoms - 1 : atom;
+  };
+  auto* positions = storage.allocate(coordinates);
+  check(cudaMemsetAsync(positions, 0, coordinates * sizeof(double), storage.stream));
+  for (std::size_t atom = 0; atom < original_atoms; ++atom)
+    check(cudaMemcpyAsync(positions + 3 * relabel(atom), basis.positions + 3 * atom,
+                          3 * sizeof(double), cudaMemcpyDeviceToDevice, storage.stream));
+  // This is a private-leaf fixture, not a replacement for live-basis authentication.
+  basis.positions = positions;
+  for (auto& shell : orbital) shell.atom = relabel(shell.atom);
+  for (auto& shell : auxiliary) shell.atom = relabel(shell.atom);
+  const dft::CudaDfFrozenTables output{storage.allocate(coordinates * coordinates),
+                                       storage.allocate(panel * coordinates),
+                                       storage.allocate(basis.naux * coordinates)};
+  const CudaDfNuclearShape shape{basis.atoms, basis.primitives,    basis.nao,
+                                 basis.naux,  basis.cartesian_nao, basis.cartesian_naux};
+  std::size_t bytes{};
+  check(dft::cuda_wb97mv_df_frozen_sweep_workspace(shape, orbital, auxiliary, 96ULL << 20, bytes));
+  check(dft::cuda_wb97mv_df_frozen_sweep(basis, orbital, auxiliary, density, charge, output, bytes,
+                                         status, storage.stream));
+  int device_status{};
+  check(cudaMemcpy(&device_status, status, sizeof(int), cudaMemcpyDeviceToHost));
+  require(!device_status, "wide fitted source audit rejected");
+  const auto compare = [](double actual, double expected) {
+    require(std::abs(actual - expected) <= 4e-11, "wide fitted source relabel changed the result");
+  };
+  const auto mapped = [&](std::size_t index) { return 3 * relabel(index / 3) + index % 3; };
+  for (std::size_t column = 0; column < original_coordinates; ++column) {
+    const auto target = mapped(column);
+    const auto wide_hessian = download(output.hessian + target * coordinates, coordinates);
+    const auto wide_fock = download(output.explicit_fock + target * panel, panel);
+    const auto wide_rhs = download(output.auxiliary_rhs + target * basis.naux, basis.naux);
+    for (std::size_t row = 0; row < original_coordinates; ++row)
+      compare(wide_hessian[mapped(row)], hessian[column * original_coordinates + row]);
+    compare(wide_hessian[coordinates / 2], 0.0);
+    for (std::size_t row = 0; row < panel; ++row)
+      compare(wide_fock[row], fock[column * panel + row]);
+    for (std::size_t row = 0; row < basis.naux; ++row)
+      compare(wide_rhs[row], rhs[column * basis.naux + row]);
+  }
+}
+
 void qualify_frozen_sweep(Storage& storage, const scf::CudaDfReadonlyBasis& basis,
                           const std::vector<CudaDfNuclearShell>& orbital,
                           const std::vector<CudaDfNuclearShell>& auxiliary,
-                          CudaDfNuclearResponse& response) {
+                          CudaDfNuclearResponse& response, bool large_sweep) {
   const auto nao = basis.nao, naux = basis.naux, coordinates = 3 * basis.atoms;
   const auto panel = nao * nao, raw = panel * naux, metric = naux * naux;
   std::vector<double> density(panel), charge(naux), pair_weights(raw), metric_weights(metric);
@@ -212,9 +317,12 @@ void qualify_frozen_sweep(Storage& storage, const scf::CudaDfReadonlyBasis& basi
       same(rhs[column * naux + aux], expected, "auxiliary response RHS mismatch");
     }
   }
+  if (large_sweep)
+    qualify_large_frozen_sweep(storage, basis, orbital, auxiliary, device_density, device_charge,
+                               status, hessian, fock, rhs);
 }
 void run(const char* source, const char* result, bool retain_tape, bool batch_sp,
-         bool contracted_sweep) {
+         bool contracted_sweep, bool large_sweep) {
   std::ifstream file(source, std::ios::binary);
   const auto header = read<std::uint64_t>(file, 8);
   const std::uint64_t shell_limit = batch_sp ? 32 : 8;
@@ -316,7 +424,7 @@ void run(const char* source, const char* result, bool retain_tape, bool batch_sp
             "separate direction tape missing from workspace receipt");
   }
   if (contracted_sweep)
-    qualify_frozen_sweep(storage, basis, orbital_shells, auxiliary_shells, response);
+    qualify_frozen_sweep(storage, basis, orbital_shells, auxiliary_shells, response, large_sweep);
   auto* value_storage = storage.allocate(2 * (raw_count + metric_count));
   auto* vector_storage = storage.allocate(6 * shape.atoms);
   const CudaDfNuclearValues values{value_storage, value_storage + raw_count,
@@ -510,14 +618,19 @@ void run(const char* source, const char* result, bool retain_tape, bool batch_sp
 int main(int argc, char** argv) {
   try {
     host_admission();
-    if (argc == 2 && std::string(argv[1]) == "--host-only") return 0;
+    if (argc == 2 && std::string(argv[1]) == "--host-only") {
+      frozen_sweep_host_admission();
+      return 0;
+    }
     const auto mode = argc == 4 ? std::string(argv[3]) : "";
     require(argc == 3 || mode == "--retain-tape" || mode == "--batch-sp" ||
-                mode == "--contracted-sweep",
-            "usage: probe fixture.bin result.bin [--retain-tape|--batch-sp|--contracted-sweep]"
+                mode == "--contracted-sweep" || mode == "--contracted-sweep-large",
+            "usage: probe fixture.bin result.bin [--retain-tape|--batch-sp|--contracted-sweep|"
+            "--contracted-sweep-large]"
             " | --host-only");
     run(argv[1], argv[2], mode == "--retain-tape" || mode == "--batch-sp", mode == "--batch-sp",
-        mode == "--contracted-sweep");
+        mode == "--contracted-sweep" || mode == "--contracted-sweep-large",
+        mode == "--contracted-sweep-large");
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

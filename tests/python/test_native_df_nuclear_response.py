@@ -152,7 +152,11 @@ def _native(
             str(source),
             str(result),
             *(
-                ["--contracted-sweep"]
+                [
+                    "--contracted-sweep-large"
+                    if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1"
+                    else "--contracted-sweep"
+                ]
                 if contracted_sweep
                 else ["--batch-sp"]
                 if batch_sp
