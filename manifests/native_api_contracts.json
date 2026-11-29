@@ -2306,6 +2306,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_cbs_schedule_query_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "2d00b7ff34e7f2a9e6dbbe53343e9fee2b8b0804863b4b29fa48a1ef44f35563",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_context_close_provider_initialization_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/provider_initialization.h",

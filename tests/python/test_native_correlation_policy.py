@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from generativeqc import CBSBasis, CCSDTCBSCalculator, TargetErrorBudget, _native
 from generativeqc import _correlation_convergence as policy
-from generativeqc._cbs_plan import native_cbs_plan
+from generativeqc._cbs_plan import native_cbs_plan, native_cbs_schedule
 from generativeqc._model_resolution import snapshot_basis
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -159,6 +159,60 @@ def test_cbs_policy_preserves_legacy_allocation(library: Any) -> None:
                 assert (result.scale, result.limits) == reference_policy(
                     expected_component
                 )
+
+
+def test_native_cbs_schedule_covers_spin_basis_and_fitting_choices(
+    library: Any,
+) -> None:
+    """The detached Python receipt preserves native groups and role weights."""
+    plan = native_cbs_plan(library, 2, 3, 3.0, 1.63, "exponential")
+    identities = ("a" * 64, "b" * 64)
+    for correction in (*identities, "c" * 64):
+        basis_identities = (*identities[:2], correction)
+        expected_slot = basis_identities.index(correction)
+        for unrestricted in (False, True):
+            for fitting in range(3):
+                correction_slot, groups = native_cbs_schedule(
+                    library,
+                    plan,
+                    basis_identities,
+                    unrestricted=unrestricted,
+                    fitted=fitting > 0,
+                    fitted_reference=fitting == 2,
+                )
+                assert correction_slot == expected_slot
+                assert len(groups) == (3 if expected_slot == 2 else 2)
+                observed_roles = []
+                for slot, group in enumerate(groups):
+                    assert group.basis_slot == slot
+                    assert group.components[0].method == (
+                        "uccsd(t)"
+                        if unrestricted and slot == correction_slot
+                        else "ccsd(t)"
+                        if slot == correction_slot and fitting == 0
+                        else "df-ccsd(t)"
+                        if slot == correction_slot
+                        else "ump2"
+                        if unrestricted
+                        else "mp2"
+                    )
+                    expected_fitting = (
+                        "none"
+                        if fitting == 0
+                        else "full_cuda"
+                        if fitting == 2
+                        else "cuda"
+                        if slot == correction_slot and not unrestricted
+                        else "correlation_cuda"
+                    )
+                    assert group.density_fitting == expected_fitting
+                    for component in group.components:
+                        observed_roles.extend(component.roles)
+                        assert component.coefficient == pytest.approx(
+                            sum(plan.coefficients[role] for role in component.roles),
+                            abs=1e-15,
+                        )
+                assert sorted(observed_roles) == list(range(6))
 
 
 @pytest.mark.parametrize(
@@ -328,6 +382,7 @@ def test_cbs_planning_rejects_missing_protocol(
     selected = SimpleNamespace(
         generativeqc_cbs_extrapolation_query_v1=library.generativeqc_cbs_extrapolation_query_v1,
         generativeqc_cbs_compose_v1=library.generativeqc_cbs_compose_v1,
+        generativeqc_cbs_schedule_query_v1=library.generativeqc_cbs_schedule_query_v1,
     )
     monkeypatch.setattr(_native, "load_library", lambda **options: selected)
     bases = (
