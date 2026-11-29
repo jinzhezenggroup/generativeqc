@@ -80,7 +80,7 @@ def test_cuda_rvv10_native_force_replay_and_oracle(
     monkeypatch.setenv("GENERATIVEQC_VV10_COMPONENT_REUSE", "1")
     atoms = [*ATOMS] if spins == 1 else [*ATOMS, ("H", (1.4, 0.1, -0.2))]
     centers = np.asarray([position for _, position in atoms])
-    secondary = GridSpec(6, 3, 6) if spins == 2 else None
+    secondary = GridSpec(6, 3, 6)
     calculator = Calculator(
         method="r2scan+rvv10-rks" if spins == 1 else "r2scan+rvv10-uks",
         basis="sto-3g",
@@ -97,7 +97,53 @@ def test_cuda_rvv10_native_force_replay_and_oracle(
     properties = ("energy", "forces")
     displacement = np.zeros_like(centers)
     displacement[-1] = (0.02, -0.01, 0.03)
-    with calculator.prepare_batch([atoms], multiplicities=[spins]) as batch:
+    cached = calculator.estimate_resources(
+        [atoms], multiplicities=[spins], properties=properties
+    ).require_feasible()
+    stationary_bytes = {
+        dict(candidate.decisions)["cuda_stationary_cache"]: next(
+            estimate.bytes
+            for estimate in candidate.estimates
+            if estimate.name == "all native KS stationary CUDA consumers"
+        )
+        for candidate in cached.requests[0].candidates
+        if "cuda_stationary_cache" in dict(candidate.decisions)
+    }
+    assert 0 < stationary_bytes["minimum"] <= stationary_bytes["cached"]
+    exact = (
+        cached.peak_bytes["device"]
+        - stationary_bytes["cached"]
+        + stationary_bytes["minimum"]
+    )
+    assert (
+        calculator.estimate_resources(
+            [atoms],
+            multiplicities=[spins],
+            properties=properties,
+            budget=ResourceBudget(device_bytes=exact - 1),
+        ).status
+        == "infeasible"
+    )
+    plan = calculator.estimate_resources(
+        [atoms],
+        multiplicities=[spins],
+        properties=properties,
+        budget=ResourceBudget(device_bytes=exact),
+    ).require_feasible()
+    selected = next(
+        candidate
+        for candidate in plan.requests[0].candidates
+        if candidate.name == dict(plan.selections)["ks"]
+    )
+    assert dict(selected.decisions)["cuda_stationary_cache"] == "minimum"
+    assert plan.peak_bytes["device"] == exact
+    assert all(
+        "force device staging cap" not in estimate.name
+        for estimate in selected.estimates
+    )
+    with calculator.prepare_batch(
+        [atoms], multiplicities=[spins], resource_plan=plan
+    ) as batch:
         assert batch._native_dft_force_eligible()
         cold = batch.execute(properties=properties, strict=True).items[0]
         warm = batch.execute(properties=properties, strict=True).items[0]
@@ -107,6 +153,12 @@ def test_cuda_rvv10_native_force_replay_and_oracle(
             [centers + displacement], properties=properties, strict=True
         ).items[0]
         assert moved.executed_backend == "cuda"
+        assert (
+            batch.resource_diagnostics["observation"]["device_ledger"]["admission"][
+                "combined_peak_bytes"
+            ]
+            <= exact
+        )
 
     size = len(atoms)
     fixture = {
@@ -332,7 +384,14 @@ def test_cuda_nonlocal_capacity_matches_prepared_grids() -> None:
             assert list(prepared) == list(output)
 
 
+@pytest.mark.parametrize(
+    ("range_exchange", "spin"),
+    ((None, 0), ("direct", 0), ("df", 0), ("auto", 0), ("auto", 1)),
+    ids=("direct", "df-exact-lr", "df-fitted-lr", "df-auto-rks", "df-auto-uks"),
+)
 def test_cuda_distinct_ragged_vv10_native_budget_and_replay(
+    range_exchange: str | None,
+    spin: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Independent atom grids use an exact native quote and no staged force path."""
@@ -346,11 +405,17 @@ def test_cuda_distinct_ragged_vv10_native_budget_and_replay(
         pytest.fail("budgeted VV10 force escaped to staged Python execution")
 
     monkeypatch.setattr(batch_module.PreparedBatch, "_public_dft_cuda_force", forbidden)
+    fitted = range_exchange is not None
+    if range_exchange is None or range_exchange == "auto":
+        monkeypatch.delenv("GENERATIVEQC_DF_RANGE_EXCHANGE", raising=False)
+    else:
+        monkeypatch.setenv("GENERATIVEQC_DF_RANGE_EXCHANGE", range_exchange)
     calculator = Calculator(
-        method="wb97m-v-rks",
+        method="wb97m-v-uks" if spin else "wb97m-v-rks",
         basis="sto-3g",
         basis_representation="spherical",
         device="cuda",
+        density_fitting="cuda" if fitted else "none",
         initial_guess=None,
         ks_options=KsOptions(
             grid=GridSpec.treutler(1), nonlocal_grid=GridSpec.treutler(0)
@@ -359,10 +424,14 @@ def test_cuda_distinct_ragged_vv10_native_budget_and_replay(
         density_tolerance=1e-10,
         max_iterations=200,
     )
-    systems = [ATOMS, WATER]
+    systems = [WATER, ATOMS] if spin else [ATOMS, WATER]
+    inputs = {
+        "charges": [spin] * len(systems),
+        "multiplicities": [spin + 1] * len(systems),
+    }
     properties = ("energy", "forces")
     cached = calculator.estimate_resources(
-        systems, properties=properties
+        systems, properties=properties, **inputs
     ).require_feasible()
     force_bytes = {
         dict(candidate.decisions)["cuda_stationary_cache"]: next(
@@ -379,11 +448,15 @@ def test_cuda_distinct_ragged_vv10_native_budget_and_replay(
             systems,
             properties=properties,
             budget=ResourceBudget(device_bytes=exact - 1),
+            **inputs,
         ).status
         == "infeasible"
     )
     plan = calculator.estimate_resources(
-        systems, properties=properties, budget=ResourceBudget(device_bytes=exact)
+        systems,
+        properties=properties,
+        budget=ResourceBudget(device_bytes=exact),
+        **inputs,
     ).require_feasible()
     candidate = next(
         candidate
@@ -398,7 +471,7 @@ def test_cuda_distinct_ragged_vv10_native_budget_and_replay(
         inventories[0]["stationary"]["minimum"]
         != inventories[1]["stationary"]["minimum"]
     )
-    with calculator.prepare_batch(systems, resource_plan=plan) as batch:
+    with calculator.prepare_batch(systems, resource_plan=plan, **inputs) as batch:
         assert batch._native_dft_force_eligible()
         cold = batch.execute(strict=True, properties=properties).items
         warm = batch.execute(strict=True, properties=properties).items
@@ -407,21 +480,24 @@ def test_cuda_distinct_ragged_vv10_native_budget_and_replay(
         )
         for before, after in zip(cold, warm, strict=True):
             np.testing.assert_allclose(before.forces, after.forces, atol=1e-9, rtol=0)
-        moved_water = np.array([xyz for _, xyz in WATER])
-        moved_water[1, 0] += 0.025
+        moved_positions = np.array([xyz for _, xyz in systems[1]])
+        moved_positions[1, 0] += 0.025
         moved = batch.execute(
-            [None, moved_water], strict=True, properties=properties
+            [None, moved_positions], strict=True, properties=properties
         ).items
         receipt = batch.resource_diagnostics["observation"]["device_ledger"]
         assert receipt["admission"]["combined_peak_bytes"] <= exact
     np.testing.assert_allclose(cold[0].forces, moved[0].forces, atol=1e-9, rtol=0)
     moved_atoms = [
-        (symbol, xyz) for (symbol, _), xyz in zip(WATER, moved_water, strict=True)
+        (symbol, xyz)
+        for (symbol, _), xyz in zip(systems[1], moved_positions, strict=True)
     ]
     with vv10_density_domain(1e-10):
         energy, forces = reference(
             calculator,
-            fitted=False,
+            fitted=fitted,
+            fitted_range=range_exchange in ("df", "auto"),
+            spin=spin,
             functional="WB97M_V",
             nonlocal_level=0,
             grid_level=1,
