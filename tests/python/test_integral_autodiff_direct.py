@@ -1,5 +1,6 @@
 """Streamed HF integral AD: independent numerics, capacity and work admission."""
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,10 @@ from test_integral_autodiff_second import (
 )
 
 
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+    reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the 258-AO native JIT replay",
+)
 def test_direct_admission_above_256_atoms_and_aos(tmp_path: Path) -> None:
     """An explicitly budgeted direct owner need not allocate the dense ERI."""
     count = 258
