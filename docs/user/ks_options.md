@@ -78,6 +78,13 @@ same stationary receipt contract with Direct or density-fitted Coulomb.
 The plan includes the separate nonlocal grid and admits cached or minimum
 native force workspace only when a receipt is available for every item.
 
+For budgeted ordinary FP64 CUDA density-fitted PBE, PBE0 and B3LYP forces,
+the planner uses native stationary workspace only when all items have a
+linked stationary receipt. It still includes the fitted Fock envelope. A
+missing stationary receipt retains the existing compatibility budget rather
+than treating a Fock quote as force admission. This does not extend shared
+CUDA host-pool admission to derivatives.
+
 An omitted functional resolves to `LDA_X+LDA_C_PW` or
 `GGA_X_PBE+GGA_C_PBE`, with unit coefficients. RKS resolves an unpolarized
 composition; UKS resolves a polarized one. An explicit `FunctionalSpec` must
