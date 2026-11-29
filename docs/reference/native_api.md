@@ -71,8 +71,8 @@ same-reference component runs to the existing calculation API and composition to
 basis group is prepared. Force and result buffers are staged so any failed group
 leaves caller-visible scientific output unchanged. The descriptor's existing
 per-group convergence and memory budgets are preserved. See the exact
-[CBS execution contract](native_symbols.md#native-c-generativeqc-cbs-execute-v1)
-and the [CBS workflow guide](../user/ccsdt_cbs.md#python-cbs-ownership).
+{ref}`CBS execution contract <native-c-generativeqc-cbs-execute-v1>`
+and the {ref}`CBS workflow guide <python-cbs-ownership>`.
 
 For bundled Gaussian bases, `generativeqc_system_create_bundled` accepts an
 atom-only full-size system descriptor, a bundled name and an optional expected
