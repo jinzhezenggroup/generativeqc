@@ -76,6 +76,101 @@ generativeqc_ks_options controls() {
   return result;
 }
 
+void test_backend_bound_execution_policy() {
+  using generativeqc::methods::named_ks::find_method;
+  const auto query_v2 = [](const generativeqc::methods::named_ks::Method& entry,
+                           generativeqc_backend backend, std::uint32_t tight,
+                           std::uint32_t explicit_version, std::uint32_t explicit_level,
+                           generativeqc_ks_catalog_execution_policy_result_v2& output) {
+    return generativeqc_ks_catalog_execution_policy_v2(
+        entry.name.data(), entry.name.size(), entry.identity.data(), entry.identity.size(), backend,
+        tight, explicit_version, explicit_level, &output);
+  };
+
+  const auto* pbe = find_method("pbe-rks");
+  require(pbe && pbe->cpu && pbe->cuda, "common CPU/CUDA policy fixture unavailable");
+  generativeqc_ks_catalog_execution_policy_result_v1 cpu{};
+  cpu.struct_size = sizeof(cpu);
+  cpu.abi_version = GENERATIVEQC_ABI_VERSION;
+  require(generativeqc_ks_catalog_execution_policy_v1(pbe->name.data(), pbe->name.size(),
+                                                      pbe->identity.data(), pbe->identity.size(), 0,
+                                                      0, 0, &cpu) == GENERATIVEQC_STATUS_SUCCESS,
+          "v1 CPU policy query failed");
+  generativeqc_ks_catalog_execution_policy_result_v2 cuda{};
+  cuda.struct_size = sizeof(cuda);
+  cuda.abi_version = GENERATIVEQC_ABI_VERSION;
+  require(query_v2(*pbe, GENERATIVEQC_BACKEND_CUDA, 0, 0, 0, cuda) == GENERATIVEQC_STATUS_SUCCESS &&
+              cpu.xc_level == cuda.xc_level && cpu.vv10_level == cuda.vv10_level &&
+              cpu.has_nonlocal_correlation == cuda.has_nonlocal_correlation &&
+              std::string_view(cpu.scf_domain) == std::string_view(cuda.scf_domain) &&
+              cuda.backend == GENERATIVEQC_BACKEND_CUDA && cuda.xc_level == 3 &&
+              cuda.vv10_level == -1,
+          "common catalog row changed its shared CPU/CUDA defaults");
+
+  const auto* cuda_only = find_method("r2scan+rvv10-rks");
+  require(cuda_only && !cuda_only->cpu && cuda_only->cuda,
+          "CUDA-only r2SCAN+RVV10 fixture unavailable");
+  generativeqc_ks_catalog_execution_policy_result_v2 selected{};
+  selected.struct_size = sizeof(selected);
+  selected.abi_version = GENERATIVEQC_ABI_VERSION;
+  require(query_v2(*cuda_only, GENERATIVEQC_BACKEND_CUDA, 0, 0, 0, selected) ==
+                  GENERATIVEQC_STATUS_SUCCESS &&
+              selected.backend == GENERATIVEQC_BACKEND_CUDA && selected.xc_level == 3 &&
+              selected.vv10_level == -1 && selected.has_nonlocal_correlation == 1 &&
+              std::string_view(selected.scf_domain) == cuda_only->domain,
+          "CUDA-only catalog defaults were not authenticated by v2");
+
+  require(query_v2(*cuda_only, GENERATIVEQC_BACKEND_CUDA, 1, 0, 0, selected) ==
+                  GENERATIVEQC_STATUS_SUCCESS &&
+              selected.xc_level == 4 && selected.vv10_level == 3,
+          "tight CUDA XC default did not retain the independent default VV10 grid");
+  require(query_v2(*cuda_only, GENERATIVEQC_BACKEND_CUDA, 0, 4, 2, selected) ==
+                  GENERATIVEQC_STATUS_SUCCESS &&
+              selected.xc_level == -1 && selected.vv10_level == 3,
+          "explicit Treutler XC grid did not preserve primary-grid precedence");
+  require(query_v2(*cuda_only, GENERATIVEQC_BACKEND_CUDA, 0, 2, 0, selected) ==
+                  GENERATIVEQC_STATUS_SUCCESS &&
+              selected.xc_level == -1 && selected.vv10_level == -1,
+          "explicit legacy grid incorrectly created an independent VV10 default");
+
+  const auto rejected_unchanged = [&](generativeqc_backend backend, std::string_view identity) {
+    generativeqc_ks_catalog_execution_policy_result_v2 rejected{
+        sizeof(rejected), GENERATIVEQC_ABI_VERSION, -9, -8, -7, "sentinel", 6};
+    const auto before = rejected;
+    return generativeqc_ks_catalog_execution_policy_v2(
+               cuda_only->name.data(), cuda_only->name.size(), identity.data(), identity.size(),
+               backend, 0, 0, 0, &rejected) == GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+           rejected.struct_size == before.struct_size &&
+           rejected.abi_version == before.abi_version && rejected.backend == before.backend &&
+           rejected.xc_level == before.xc_level && rejected.vv10_level == before.vv10_level &&
+           rejected.scf_domain == before.scf_domain &&
+           rejected.has_nonlocal_correlation == before.has_nonlocal_correlation;
+  };
+  require(rejected_unchanged(GENERATIVEQC_BACKEND_CPU_REFERENCE, cuda_only->identity),
+          "CUDA-only entry was accepted for CPU or refusal changed the receipt");
+  require(rejected_unchanged(GENERATIVEQC_BACKEND_CUDA, pbe->identity),
+          "CUDA policy accepted a different identity or refusal changed the receipt");
+  generativeqc_ks_catalog_execution_policy_result_v1 cpu_only_receipt{};
+  cpu_only_receipt.struct_size = sizeof(cpu_only_receipt);
+  cpu_only_receipt.abi_version = GENERATIVEQC_ABI_VERSION;
+  cpu_only_receipt.xc_level = -9;
+  require(generativeqc_ks_catalog_execution_policy_v1(
+              cuda_only->name.data(), cuda_only->name.size(), cuda_only->identity.data(),
+              cuda_only->identity.size(), 0, 0, 0,
+              &cpu_only_receipt) == GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+              cpu_only_receipt.xc_level == -9,
+          "v1 was widened beyond its intentional CPU-only scope");
+
+  const auto* cpu_only = find_method("pbe50-rks");
+  require(cpu_only && cpu_only->cpu && !cpu_only->cuda, "CPU-only catalog fixture unavailable");
+  generativeqc_ks_catalog_execution_policy_result_v2 unsupported{};
+  unsupported.struct_size = sizeof(unsupported);
+  unsupported.abi_version = GENERATIVEQC_ABI_VERSION;
+  require(query_v2(*cpu_only, GENERATIVEQC_BACKEND_CUDA, 0, 0, 0, unsupported) ==
+              GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "backend policy query broadened an unsupported CUDA catalog row");
+}
+
 void test_cpu_df_inventory_identity() {
   using generativeqc::methods::named_ks::find_method;
   for (const auto selector : {"lda_xc_pw-rks", "lda_xc_pw-uks", "pbe-rks", "pbe-uks"}) {
@@ -777,6 +872,7 @@ int main(int argc, char**) {
     test_complete_catalog();
     test_public_alias_bindings();
     test_correction_bindings();
+    test_backend_bound_execution_policy();
     test_cpu_df_inventory_identity();
     test_cpu_df_native_host_budget();
     test_identity_and_transaction_boundaries();
