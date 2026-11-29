@@ -363,7 +363,7 @@ _MINAO_PRIMITIVES = (
 def _minao_numeric_capacity(
     n: int, numbers: typing.Sequence[int], library: object | None = None
 ) -> int:
-    """Prefer the native preliminary_numeric_capacity formula when available.
+    """Query the loaded native owner or, explicitly offline, a reference bound.
 
     16 square matrices cover caller X/raw/output and validator/eigensolver
     copies. The remaining terms conservatively sum projection buffers, linear
@@ -378,12 +378,11 @@ def _minao_numeric_capacity(
         raise ValueError("MINAO initial guess is currently qualified for H-Ar")
     if not numbers:
         raise ValueError("MINAO initial guess requires at least one atom")
-    query = (
-        None
-        if library is None
-        else getattr(library, "generativeqc_resource_minao_numeric_capacity_v1", None)
-    )
-    if query is not None:
+    if library is not None:
+        symbol = "generativeqc_resource_minao_numeric_capacity_v1"
+        query = getattr(library, symbol, None)
+        if query is None:
+            raise NotImplementedError(f"native MINAO resource planning lacks {symbol}")
         query.argtypes = [
             ctypes.c_size_t,
             ctypes.POINTER(ctypes.c_int32),
@@ -396,9 +395,7 @@ def _minao_numeric_capacity(
         if query(n, atomic_numbers, len(numbers), ctypes.byref(result)) != 0:
             raise ValueError("native MINAO numeric capacity query rejected topology")
         return checked_bytes(int(result.value))
-    # Compatibility for older native libraries without the additive resource
-    # query, and for data-only, library-free resource contract tests. This path
-    # is never used by a current native build exposing the C++ query.
+    # Library-free reference for offline capacity analysis; not an ABI fallback.
     source_n = checked_bytes(
         sum(
             1 if z <= 2 else 2 if z <= 4 else 5 if z <= 10 else 6 if z <= 12 else 9
@@ -459,7 +456,7 @@ def initial_guess_for_systems(
 def _huckel_numeric_capacity(
     dimension: int, atomic_aos: int, atoms: int, primitives: int, diis_history: int
 ) -> int:
-    """Portable compatibility bound for old libraries and offline analysis.
+    """Portable reference bound for offline analysis.
 
     Current runtime planning queries the selected native library instead.
     Molecular assembly and strict seed admission are serialized. Sixteen FP64
@@ -494,18 +491,17 @@ def _huckel_preparation_capacity(
     shells: typing.Sequence[typing.Any],
     representation: str,
     diis_history: int,
-    library: object,
+    library: object | None,
 ) -> int:
     """Query native occupied-channel counts and preparation capacity together.
 
     Only topology is marshalled; coordinates and scientific arrays stay out of
-    resource estimation. A missing additive symbol retains old-library planning,
-    while a selected query's refusal propagates without a Python numeric retry.
+    resource estimation. A runtime with a missing or rejecting query cannot
+    borrow the capacity formula reserved for library-free analysis.
     """
     from generativeqc_compiler.common.resources import checked_bytes
 
-    query = getattr(library, "generativeqc_resource_huckel_numeric_capacity_v1", None)
-    if query is None:
+    if library is None:
         atomic_aos = [0] * len(atoms)
         for shell in shells:
             number = atoms[shell.atom_index].atomic_number
@@ -520,6 +516,10 @@ def _huckel_preparation_capacity(
             sum(len(shell.primitives) for shell in shells),
             diis_history,
         )
+    symbol = "generativeqc_resource_huckel_numeric_capacity_v1"
+    query = getattr(library, symbol, None)
+    if query is None:
+        raise NotImplementedError(f"native Huckel resource planning lacks {symbol}")
     if (
         not atoms
         or not shells

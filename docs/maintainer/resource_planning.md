@@ -70,9 +70,11 @@ and empty occupied subspaces. The query uses one metadata counter per atom and
 linear work in atoms plus shells; it creates no scientific arrays or GPU state.
 The planner retains all cold seeds and the largest serialized preparation
 workspace alongside the target inventory. This is a conservative numeric bound,
-not a measurement of provider allocations or whole-process memory. A missing
-symbol keeps old-library portable sizing; a discovered query's rejection is an
-error and never triggers a portable retry.
+not a measurement of provider allocations or whole-process memory. MINAO uses
+the native `generativeqc_resource_minao_numeric_capacity_v1` query for the same
+purpose. For either seed provider, a missing or rejecting sizing query prevents
+planning against that loaded library. Portable bounds are reserved for
+library-free analysis, not for admission of a linked calculation.
 
 Explicit Direct FP64 CPU RHF/RKS plans in the CLI and Python share the native
 cold-start layout. The CLI queries the normalized system; Python passes the
