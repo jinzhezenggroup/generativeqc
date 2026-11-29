@@ -386,7 +386,7 @@ solver::PhysicalFockFrame evaluate_cuda_density_fitting_final_fock(
   throw std::runtime_error("CUDA physical Fock evaluation is unavailable");
 }
 solver::FinalStateOperations cuda_density_fitting_final_state_operations(
-    CudaDensityFittingJkPlan*) {
+    CudaDensityFittingJkPlan*, const reference::Matrix*) {
   throw std::runtime_error("CUDA final-state validation is unavailable");
 }
 bool validate_cuda_density_fitting_eigen_frame(CudaDensityFittingJkPlan*, const reference::Matrix&,

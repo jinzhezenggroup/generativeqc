@@ -54,7 +54,8 @@ bool intersects(const void* first, std::size_t first_bytes, const void* second,
 
 bool resident_final_state_products(MatrixLibraryResources resources,
                                    std::span<const cuda_df::ValidationInputs> spins,
-                                   ResidentFinalValidationWorkspace workspace, bool canonical,
+                                   ResidentFinalValidationWorkspace workspace,
+                                   const double* orthogonalizer, bool canonical,
                                    double nuclear, solver::FinalStateDiagnostic& diagnostic,
                                    std::string& detail,
                                    ResidentFinalValidationTransfers* transfers) {
@@ -97,6 +98,11 @@ bool resident_final_state_products(MatrixLibraryResources resources,
     };
     for (const auto* input_matrix : {input.f, input.s, input.h, input.d, input.c})
       check_input(input_matrix);
+    if (canonical) {
+      check_input(orthogonalizer);
+      if (input.s != spins[0].s || input.transposed_operators != spins[0].transposed_operators)
+        throw std::invalid_argument("resident canonical spin channels require a common overlap");
+    }
     if (input.expected_density) check_input(input.expected_density);
     if (intersects(input.values, dimension * sizeof(double), workspace.partial, partial_bytes) ||
         intersects(input.info, sizeof(int), workspace.partial, partial_bytes) ||
@@ -145,7 +151,8 @@ bool resident_final_state_products(MatrixLibraryResources resources,
     check_blas(status);
     runtime::cuda_trace::trace_counter("validation_gemms", 1);
   };
-  const auto [first, second, third, fourth] = workspace.matrices;
+  const auto [first, second, third, fourth, root] = workspace.matrices;
+  if (canonical) gemm(spins[0].s, orthogonalizer, root, spins[0].transposed_operators);
   for (std::size_t spin = 0; spin < spins.size(); ++spin) {
     const auto& input = spins[spin];
     const bool operators = input.transposed_operators;
@@ -158,9 +165,15 @@ bool resident_final_state_products(MatrixLibraryResources resources,
     cuda_df::launch_validation_columns(resources.stream_, dimension, input.occupied, input.c,
                                        nullptr, input.weight, second);
     gemm(second, input.c, first, false, true, static_cast<int>(input.occupied));
+    if (canonical) {
+      cuda_df::launch_validation_density_difference(resources.stream_, input, first, second);
+      gemm(root, second, third);
+      gemm(third, root, fourth, false, true);
+    }
     gemm(input.d, input.s, second, operators, operators);
     gemm(second, input.d, third, false, operators);
     cuda_df::launch_validation_density(resources.stream_, input, first, second, third,
+                                       canonical ? fourth : nullptr, false,
                                        workspace.partial + blocks);
     gemm(input.f, second, fourth, operators);
     // Preserve both products for approximately symmetric inputs; FDS cannot
