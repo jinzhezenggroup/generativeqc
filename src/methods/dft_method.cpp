@@ -831,12 +831,19 @@ class KsPreparedState final : public KsSingleOwnerPort {
                       !range_strategy_ || !nonlocal_ ||
                       execution_plan_.range_omega != scf::native_range_force_omega))
       return false;
-    // For qualified all-electron wB97M-V, Auto and explicit CPU resolve to
-    // the same fitted provider. Authenticate that provider below rather than
-    // using the request spelling to exclude its native derivative consumer.
+    // Auto is not itself a derivative provider. LDA/PBE DF-J and qualified
+    // wB97M-V can reuse the explicit CPU owners after the resolved Fock terms
+    // and all-electron domain have been authenticated.
     const auto& strategy = fock_.strategy();
+    const auto& spec = strategy.spec;
+    const bool ordinary_df_j =
+        !composite && !execution_plan_.automatic_program && !spec.exchange.present &&
+        options_.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+        (execution_plan_.semilocal_family == dft::SemilocalFamily::Lda ||
+         execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe);
     const bool automatic_cpu_fit =
-        composite && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
+        (ordinary_df_j || composite) &&
+        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
         strategy.backend == scf::FockBackend::Cpu && system_.ecp_terms.empty() &&
         std::none_of(system_.atoms.begin(), system_.atoms.end(),
                      [](const auto& atom) { return atom.ecp_core != 0; });
@@ -851,7 +858,6 @@ class KsPreparedState final : public KsSingleOwnerPort {
          std::any_of(system_.shells.begin(), system_.shells.end(),
                      [](const auto& shell) { return shell.angular_momentum > 3; })))
       return false;
-    const auto& spec = strategy.spec;
     if (execution_plan_.spin_channels != (spec.spin == scf::FockSpin::Restricted ? 1u : 2u))
       return false;
     const auto approximation = options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE
