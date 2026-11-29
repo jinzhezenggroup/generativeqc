@@ -270,6 +270,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_precision_admission_query_v1](#native-c-generativeqc-precision-admission-query-v1)
 - [generativeqc_precision_candidate_query_v1](#native-c-generativeqc-precision-candidate-query-v1)
 - [generativeqc_precision_controls_query_v1](#native-c-generativeqc-precision-controls-query-v1)
+- [generativeqc_precision_candidate_action_query_v1](#native-c-generativeqc-precision-candidate-action-query-v1)
 - [generativeqc_precision_execution_callback_v1](#native-c-generativeqc-precision-execution-callback-v1)
 - [generativeqc_precision_execution_run_v1](#native-c-generativeqc-precision-execution-run-v1)
 - [generativeqc_observable_comparison_query_v1](#native-c-generativeqc-observable-comparison-query-v1)
@@ -7128,6 +7129,35 @@ This neither admits an arithmetic provider nor supplies an observable-error proo
 
 **Units.** Energy allowance is Eh; force allowances are Eh/bohr; controls use existing
 native SCF units. Explicit tighter caller controls remain unchanged.
+
+(native-c-generativeqc-precision-candidate-action-query-v1)=
+## generativeqc_precision_candidate_action_query_v1
+
+Source: [precision_admission.h](../../include/generativeqc/precision_admission.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_precision_candidate_action_query_v1 ( const generativeqc_precision_candidate_action_context_v1 * context , generativeqc_precision_candidate_action_v1 * output ) ;
+```
+
+**Behavior.** Select validation, one strict FP64 retry, or preservation of the
+original native failure for a prepared application-precision candidate.
+Only GENERATIVEQC_STATUS_NUMERICAL_FAILURE may use the budget-Fock retry
+policy.
+
+**Inputs.** Nonnull versioned context and output. Retry policy is disabled or
+budget-Fock; candidate_status is a public native status code.
+
+**Outputs.** Transactionally write policy version 1 and one typed action.
+
+**Errors.** INVALID_ARGUMENT for an unknown policy/status or malformed flags;
+ABI_MISMATCH for incompatible descriptor headers. Output stays unchanged.
+
+**Lifetime.** Inputs are copied before output is written; no pointer is retained.
+
+**Execution.** Constant-storage, allocation-free host decision; no solve, device,
+Python policy fallback, resource allocation or implicit retry is performed.
+
+**Units.** Action and status values are dimensionless enum codes.
 
 (native-c-generativeqc-precision-execution-callback-v1)=
 ## generativeqc_precision_execution_callback_v1

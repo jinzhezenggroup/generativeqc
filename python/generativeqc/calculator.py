@@ -859,24 +859,26 @@ class Calculator:
                 else self._method_name
             )
             named_policy = None
-            # The v1 execution-policy query is CPU-only, even for identities
-            # also present in the CUDA catalog.
-            if (
-                device == "cpu"
-                and discovered_native_graph is not None
-                and (
-                    requested_ks_options is None
-                    or (
-                        isinstance(requested_ks_options, KsOptions)
-                        and requested_ks_options.composition is None
-                        and requested_ks_options.functional is None
-                        and requested_ks_options._method_ir is None
-                    )
+            if discovered_native_graph is not None and (
+                requested_ks_options is None
+                or (
+                    isinstance(requested_ks_options, KsOptions)
+                    and requested_ks_options.composition is None
+                    and requested_ks_options.functional is None
+                    and requested_ks_options._method_ir is None
                 )
             ):
-                from ._named_ks import select_execution_policy
+                from ._named_ks import (
+                    select_cuda_execution_policy,
+                    select_execution_policy,
+                )
 
-                named_policy = select_execution_policy(
+                select_policy = (
+                    select_execution_policy
+                    if device == "cpu"
+                    else select_cuda_execution_policy
+                )
+                named_policy = select_policy(
                     selected_library,
                     canonical_method,
                     discovered_native_graph.identity,

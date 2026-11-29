@@ -104,6 +104,11 @@ missing stationary receipt retains the existing compatibility budget rather
 than treating a Fock quote as force admission. This does not extend shared
 CUDA host-pool admission to derivatives.
 
+Budgeted all-electron FP64 CUDA fitted LDA and r²SCAN forces also use the
+native stationary and fitted Fock receipts. Unlike PBE, PBE0 and B3LYP, these
+two fitted models reject a force plan if any prepared shape lacks a native
+stationary receipt; a fitted energy quote does not authorize a force fallback.
+
 An omitted functional resolves to `LDA_X+LDA_C_PW` or
 `GGA_X_PBE+GGA_C_PBE`, with unit coefficients. RKS resolves an unpolarized
 composition; UKS resolves a polarized one. An explicit `FunctionalSpec` must
