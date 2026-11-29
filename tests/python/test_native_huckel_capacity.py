@@ -1,4 +1,4 @@
-"""Shared Huckel topology/admission capacity and explicit compatibility behavior."""
+"""Shared Huckel topology/admission capacity and offline reference behavior."""
 
 from __future__ import annotations
 
@@ -55,17 +55,23 @@ def test_native_topology_matches_independent_occupied_channel_counts(
     )
 
 
-@pytest.mark.parametrize("loaded", (None, SimpleNamespace()))
-def test_missing_query_retains_portable_planning_without_library_discovery(
-    loaded: Any, monkeypatch: pytest.MonkeyPatch
+def test_explicitly_offline_sizing_does_not_discover_a_library(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def forbidden(*args: Any, **kwargs: Any) -> Any:
-        pytest.fail("compatibility sizing loaded a native library")
+        pytest.fail("offline sizing loaded a native library")
 
     monkeypatch.setattr(_native, "load_library", forbidden)
     assert guesses._huckel_preparation_capacity(
-        2, H2, SHELLS, "cartesian", 8, loaded
+        2, H2, SHELLS, "cartesian", 8, None
     ) == (guesses._huckel_numeric_capacity(2, 1, 2, 2, 8))
+
+
+def test_loaded_library_without_huckel_query_refuses_planning() -> None:
+    with pytest.raises(NotImplementedError, match="resource_huckel_numeric_capacity"):
+        guesses._huckel_preparation_capacity(
+            2, H2, SHELLS, "cartesian", 8, SimpleNamespace()
+        )
 
 
 @pytest.mark.parametrize("status", (1, -1, 2))
