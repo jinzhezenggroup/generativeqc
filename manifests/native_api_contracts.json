@@ -235,6 +235,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc::Batch::prepare_named_ks_with_direct_host_resources": {
+      "kind": "cpp-operation",
+      "header": "include/generativeqc/generativeqc.hpp",
+      "signature_sha256": "85eb74249a89f1963c7d1fd7a79814fa3d2217664e8ba32aa6f83c12a0242623",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc::Batch::set_warm_start_updates": {
       "kind": "cpp-operation",
       "header": "include/generativeqc/generativeqc.hpp",
@@ -1708,6 +1724,22 @@
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",
       "signature_sha256": "e241a9387eaa633be9d7bceb0612ee5c4aff4eb6b07fd73f8498cc0f0afc2dde",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "d9b062b0da1b729e8a42b1a3223b85831348127033b9c6ab62f47ee2a53c869a",
       "required_facets": [
         "behavior",
         "errors",

@@ -531,7 +531,7 @@ def prepare_named_batch(
             raise ValueError("incompatible named Direct CPU KS host admission controls")
         prepare = getattr(
             library,
-            "generativeqc_internal_ks_batch_prepare_named_ks_with_host_resources_v1",
+            "generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1",
             None,
         )
         if prepare is None:

@@ -3643,6 +3643,29 @@ GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_v1(
     const generativeqc_method_descriptor* descriptor, const generativeqc_named_ks_descriptor* name,
     generativeqc_batch_flags flags, generativeqc_batch** batch);
 
+/** @native-contract generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1
+ * @behavior Prepare an admitted ordinary all-electron Direct CPU FP64 KS fleet. Reserve
+ * retained capacity and the largest serialized workspace on the supplied host ledger.
+ * @inputs Live CPU context, named systems, solver controls, a live host ledger and an effective
+ * local byte limit no greater than INT64_MAX. Request ENERGY or ENERGY | FORCES; force
+ * admission requires KS export.
+ * Only ENABLE_WARM_STARTS and DISABLE_KS_EXPORT batch flags are accepted.
+ * @outputs Clears batch on entry; publishes one owning batch on success. An energy-only lease
+ * cannot execute forces. Admission checks the prepared force capability of every item.
+ * @lifetime Copies inputs and retains the shared ledger; the resource metadata handle may be
+ * destroyed before replay. The context must outlive the batch.
+ * @errors Rejects unqualified programs, incompatible providers or a short local/shared budget;
+ * a refusal publishes no batch or lease and performs no unbudgeted retry.
+ * @execution Synchronous preparation and native replay serialize using the shared workspace.
+ * @units Coordinates in Bohr, energies in Hartree, forces in Hartree/Bohr, capacities in bytes.
+ */
+GENERATIVEQC_API generativeqc_status
+generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1(
+    generativeqc_context* context, const generativeqc_system* const* systems, uint32_t system_count,
+    const generativeqc_method_descriptor* descriptor, const generativeqc_named_ks_descriptor* name,
+    generativeqc_batch_flags flags, const generativeqc_host_resources* resources,
+    uint64_t maximum_bytes, generativeqc_property_flags properties, generativeqc_batch** batch);
+
 /** @native-contract generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1
  * @behavior Prepare a linked CPU Direct FP64 KS fleet for energy replay and
  * Hessian/HVP. Charge retained providers and serialized primal workspace plus the declared

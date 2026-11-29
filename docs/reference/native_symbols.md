@@ -93,6 +93,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_system_create_named_ks_v1](#native-c-generativeqc-system-create-named-ks-v1)
 - [generativeqc_calculation_prepare_named_ks_v1](#native-c-generativeqc-calculation-prepare-named-ks-v1)
 - [generativeqc_batch_prepare_named_ks_v1](#native-c-generativeqc-batch-prepare-named-ks-v1)
+- [generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1](#native-c-generativeqc-batch-prepare-named-ks-with-direct-host-resources-v1)
 - [generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1](#native-c-generativeqc-batch-prepare-named-ks-with-host-hessian-resources-v1)
 - [generativeqc_batch_prepare_named_ks_cold_rks_v1](#native-c-generativeqc-batch-prepare-named-ks-cold-rks-v1)
 - [generativeqc_ks_d3_resource_query_v1](#native-c-generativeqc-ks-d3-resource-query-v1)
@@ -224,6 +225,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc::Batch](#native-cpp-generativeqc-batch)
 - [generativeqc::Batch::Batch](#native-cpp-generativeqc-batch-batch)
 - [generativeqc::Batch::prepare_named_ks](#native-cpp-generativeqc-batch-prepare-named-ks)
+- [generativeqc::Batch::prepare_named_ks_with_direct_host_resources](#native-cpp-generativeqc-batch-prepare-named-ks-with-direct-host-resources)
 - [generativeqc::Batch::~Batch](#native-cpp-generativeqc-batch-destructor-batch)
 - [generativeqc::Batch::Batch-copy](#native-cpp-generativeqc-batch-batch-copy)
 - [generativeqc::Batch::operator=-copy](#native-cpp-generativeqc-batch-copy-assignment-copy)
@@ -2579,6 +2581,36 @@ covers the aggregate retained fleet plus the largest serialized workspace.
 **Execution.** Synchronous; replay and failure isolation use the ordinary native batch API.
 
 **Units.** Coordinates in Bohr, energies in Hartree and capacities in bytes.
+
+(native-c-generativeqc-batch-prepare-named-ks-with-direct-host-resources-v1)=
+## generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1 ( generativeqc_context * context , const generativeqc_system * const * systems , uint32_t system_count , const generativeqc_method_descriptor * descriptor , const generativeqc_named_ks_descriptor * name , generativeqc_batch_flags flags , const generativeqc_host_resources * resources , uint64_t maximum_bytes , generativeqc_property_flags properties , generativeqc_batch * * batch ) ;
+```
+
+**Behavior.** Prepare an admitted ordinary all-electron Direct CPU FP64 KS fleet. Reserve
+retained capacity and the largest serialized workspace on the supplied host ledger.
+
+**Inputs.** Live CPU context, named systems, solver controls, a live host ledger and an effective
+local byte limit no greater than INT64_MAX. Request ENERGY or ENERGY | FORCES; force
+admission requires KS export.
+Only ENABLE_WARM_STARTS and DISABLE_KS_EXPORT batch flags are accepted.
+
+**Outputs.** Clears batch on entry; publishes one owning batch on success. An energy-only lease
+cannot execute forces. Admission checks the prepared force capability of every item.
+
+**Lifetime.** Copies inputs and retains the shared ledger; the resource metadata handle may be
+destroyed before replay. The context must outlive the batch.
+
+**Errors.** Rejects unqualified programs, incompatible providers or a short local/shared budget;
+a refusal publishes no batch or lease and performs no unbudgeted retry.
+
+**Execution.** Synchronous preparation and native replay serialize using the shared workspace.
+
+**Units.** Coordinates in Bohr, energies in Hartree, forces in Hartree/Bohr, capacities in bytes.
 
 (native-c-generativeqc-batch-prepare-named-ks-with-host-hessian-resources-v1)=
 ## generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1
@@ -6028,6 +6060,33 @@ must outlive the batch. Descriptors and their pointer fields are borrowed only h
 **Execution.** Synchronous preparation and ordinary native batch replay.
 
 **Units.** Geometry in Bohr, energies in Hartree and capacities in bytes.
+
+(native-cpp-generativeqc-batch-prepare-named-ks-with-direct-host-resources)=
+## generativeqc::Batch::prepare_named_ks_with_direct_host_resources
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+static Batch prepare_named_ks_with_direct_host_resources ( Context & context , std :: span < const System * const > systems , const generativeqc_method_descriptor & method , const generativeqc_named_ks_descriptor & name , const HostResources & resources , std :: uint64_t maximum_bytes , generativeqc_property_flags properties , generativeqc_batch_flags flags = GENERATIVEQC_BATCH_ENABLE_WARM_STARTS )
+```
+
+**Behavior.** Own a named Direct CPU KS batch under a shared host lease.
+
+**Inputs.** Live CPU context, named systems, solver controls, host pool, a local byte cap
+no greater than INT64_MAX and ENERGY or ENERGY | FORCES. Force budgets require KS export.
+
+**Outputs.** Returns the owning batch. An energy-only owner cannot replay forces.
+
+**Lifetime.** Copies inputs and shares the ledger; destroying resources does not close the batch.
+The context must outlive the returned Batch.
+
+**Errors.** Throws Error on invalid input, unqualified program or insufficient capacity;
+no alternate retry is attempted.
+
+**Execution.** Synchronous preparation; replay serializes with other users of the pool's scratch.
+
+**Units.** Coordinate lengths in Bohr, energies in Hartree, forces in Hartree/Bohr and caps in
+bytes.
 
 (native-cpp-generativeqc-batch-destructor-batch)=
 ## generativeqc::Batch::~Batch

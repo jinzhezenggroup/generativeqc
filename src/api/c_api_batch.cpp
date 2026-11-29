@@ -367,12 +367,7 @@ generativeqc_status generativeqc_batch_prepare_named_ks_with_host_hessian_resour
                        name, nullptr, &host);
 }
 
-/** Private Python bridge for exact named Direct CPU KS host leases.
- * The caller supplies only the effective local cap and observable mask; native
- * admission recomputes capacity from the systems and catalog-bound program.
- */
-GENERATIVEQC_API generativeqc_status
-generativeqc_internal_ks_batch_prepare_named_ks_with_host_resources_v1(
+generativeqc_status generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1(
     generativeqc_context* context, const generativeqc_system* const* systems,
     std::uint32_t system_count, const generativeqc_method_descriptor* descriptor,
     const generativeqc_named_ks_descriptor* name, generativeqc_batch_flags flags,
