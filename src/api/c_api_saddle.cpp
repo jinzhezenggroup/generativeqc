@@ -77,18 +77,21 @@ extern "C" generativeqc_status generativeqc_saddle_correct_v1(
       options->abi_version != GENERATIVEQC_ABI_VERSION ||
       receipt->abi_version != GENERATIVEQC_ABI_VERSION)
     return GENERATIVEQC_STATUS_ABI_MISMATCH;
-  if (!coordinate_count || coordinate_count % 3 || options->max_coordinates > 300 ||
-      coordinate_count > options->max_coordinates || options->project_rigid_motions > 1 ||
-      !options->max_attempts || options->max_attempts > 100)
+  if (!coordinate_count || coordinate_count % 3 || coordinate_count > options->max_coordinates ||
+      options->project_rigid_motions > 1 || !options->max_attempts || options->max_attempts > 100)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-  const auto numeric_bytes =
-      saddle::corrector_numeric_bytes(coordinate_count, options->max_attempts);
+  std::size_t numeric_bytes{};
+  try {
+    numeric_bytes = saddle::corrector_numeric_bytes(coordinate_count, options->max_attempts);
+  } catch (const std::overflow_error&) {
+    return GENERATIVEQC_STATUS_RESOURCE_LIMIT;
+  }
   if (numeric_bytes > options->maximum_numeric_bytes) return GENERATIVEQC_STATUS_RESOURCE_LIMIT;
   try {
     saddle::Options controls;
     controls.project_rigid_motions = options->project_rigid_motions;
     controls.max_attempts = options->max_attempts;
-    controls.max_coordinates = options->max_coordinates;
+    controls.max_coordinates = coordinate_count;
     controls.energy_change = options->energy_change;
     controls.gradient_rms = options->gradient_rms;
     controls.gradient_max = options->gradient_max;

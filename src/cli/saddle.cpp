@@ -7,6 +7,7 @@
 #include <csignal>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -17,6 +18,7 @@
 #include "cli/native_basis.hpp"
 #include "geometry/harmonic_modes.hpp"
 #include "geometry/saddle_optimizer.hpp"
+#include "runtime/bounded_workspace.hpp"
 #include "runtime/resource_planning.hpp"
 
 namespace generativeqc::cli {
@@ -333,7 +335,7 @@ SaddleInvocation parse_saddle_invocation(int argc, char** argv) {
     else if (option == "--max-attempts")
       controls.max_attempts = integer(value, option, 100);
     else if (option == "--max-coordinates")
-      controls.max_coordinates = integer(value, option, 300);
+      controls.max_coordinates = integer(value, option, std::numeric_limits<std::uint64_t>::max());
     else if (option == "--saddle-budget-bytes")
       controls.maximum_numeric_bytes = integer(value, option);
     else if (option == "--root-budget-bytes")
@@ -408,11 +410,23 @@ int saddle_command(const RunOptions& options, const std::vector<generativeqc_ato
         "--accepted-frame-warm-start and a prefix shorter than --max-iterations");
   if (invocation.derivatives.cuda_controls_explicit)
     throw UsageError("molecular saddle does not use CUDA device/nonlocal budgets");
-  const auto count = 3 * atoms.size();
+  const auto count = runtime::size_mul(3, atoms.size());
   if (!count || count > invocation.controls.max_coordinates)
     throw UsageError("saddle geometry exceeds --max-coordinates");
+  std::size_t corrector_bytes{};
+  try {
+    corrector_bytes =
+        geometry::saddle::corrector_numeric_bytes(count, invocation.controls.max_attempts);
+  } catch (const std::overflow_error&) {
+    throw Error(GENERATIVEQC_STATUS_RESOURCE_LIMIT,
+                "native saddle argument/resource refusal: numeric capacity overflow");
+  }
+  // The checked corrector reservation above dominates these caller byte extents.
   if (sizeof(double) * (8 * count * count + 16 * count) > invocation.derivatives.output_bytes)
     throw UsageError("saddle result panels exceed --output-budget-bytes");
+  if (corrector_bytes > invocation.controls.maximum_numeric_bytes)
+    throw Error(GENERATIVEQC_STATUS_RESOURCE_LIMIT,
+                "native saddle argument/resource refusal: exceeds --saddle-budget-bytes");
   const auto masses = read_masses(invocation.masses_file, atoms.size());
   const auto initial_mode = read_mode(invocation.initial_mode_file, atoms.size());
   const auto initial = coordinates_of(atoms);
@@ -424,10 +438,8 @@ int saddle_command(const RunOptions& options, const std::vector<generativeqc_ato
     const auto caller_bytes = sizeof(double) * (initial.capacity() + initial_mode.capacity() +
                                                 masses.capacity() + count * count + 4 * count) +
                               atoms.capacity() * sizeof(generativeqc_atom);
-    evaluator.configure_host_budget(
-        limit, caller_bytes,
-        geometry::saddle::corrector_numeric_bytes(count, invocation.controls.max_attempts),
-        geometry::harmonic_numeric_bytes(count));
+    evaluator.configure_host_budget(limit, caller_bytes, corrector_bytes,
+                                    geometry::harmonic_numeric_bytes(count));
   }
   if (!geometry::rigid_subspace(initial, 1e-8, masses).active_modes)
     throw UsageError("molecular saddle requires at least one vibrational coordinate");

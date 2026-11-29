@@ -690,6 +690,7 @@ def run(
                 mass_units="dalton",
                 symmetrize=True,
                 raw_symmetry_tolerance=controls.raw_symmetry_tolerance,
+                maximum_coordinates=result.coordinates.size,
             )
             if analyzed.rigid_mode_count != result.receipt["rigid_modes"]:
                 raise ValueError(

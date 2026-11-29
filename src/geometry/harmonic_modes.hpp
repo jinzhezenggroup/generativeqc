@@ -8,13 +8,17 @@
 #include <vector>
 
 #include "geometry/rigid_subspace.hpp"
+#include "runtime/bounded_workspace.hpp"
 #include "solver/cpu/symmetric_eigen.hpp"
 
 namespace generativeqc::geometry {
 
-/** Bound the dense harmonic analysis, once the coordinate count is validated (at most 300). */
-inline constexpr std::size_t harmonic_numeric_bytes(std::size_t coordinates) noexcept {
-  return sizeof(double) * (16 * coordinates * coordinates + 32 * coordinates);
+/** Bound the dense harmonic panels without assuming a maximum geometry size. */
+inline std::size_t harmonic_numeric_bytes(std::size_t coordinates) {
+  using runtime::size_add;
+  using runtime::size_mul;
+  return size_mul(sizeof(double), size_add(size_mul(16, size_mul(coordinates, coordinates)),
+                                           size_mul(32, coordinates)));
 }
 
 /** Supplied-Hessian analysis only: no electronic or stationary-point claim.
@@ -38,11 +42,12 @@ inline HarmonicModes harmonic_modes(std::span<const double> hessian,
                                     std::size_t maximum_numeric_bytes,
                                     double raw_symmetry_tolerance = 1e-10) {
   const auto count = positions.size();
-  if (!count || count % 3 || count > 300 || hessian.size() != count * count ||
-      masses.size() != count / 3 || !std::isfinite(raw_symmetry_tolerance) ||
+  if (!count || count % 3 || masses.size() != count / 3 || !std::isfinite(raw_symmetry_tolerance) ||
       raw_symmetry_tolerance <= 0)
     throw std::invalid_argument("invalid harmonic analysis dimensions or symmetry gate");
   const auto reservation = harmonic_numeric_bytes(count);
+  if (hessian.size() != count * count)
+    throw std::invalid_argument("invalid harmonic analysis dimensions or symmetry gate");
   if (reservation > maximum_numeric_bytes)
     throw std::length_error("harmonic analysis exceeds its numeric budget");
   HarmonicModes result;

@@ -81,12 +81,13 @@ class SaddleOptions:
     alignment is applied. ``maximum_numeric_bytes`` bounds only native optimizer
     storage, excluding callback memory and Python result copies. Rigid projection
     is opt-in for general callbacks; enable it for isolated molecular potentials.
+    ``max_coordinates`` is an optional tighter bound, defaulting to the ABI maximum.
     Positive finite controls and ordered radii are checked at construction;
     malformed controls raise ValueError or TypeError. The immutable record owns no resources.
     """
 
     max_attempts: int = 100
-    max_coordinates: int = 300
+    max_coordinates: int = (1 << 64) - 1
     maximum_numeric_bytes: int = 16 << 20
     project_rigid_motions: bool = False
     energy_change: float = 1e-6
@@ -106,7 +107,7 @@ class SaddleOptions:
         """Reject invalid controls before loading a library or invoking callbacks."""
         for name, maximum in (
             ("max_attempts", 100),
-            ("max_coordinates", 300),
+            ("max_coordinates", (1 << 64) - 1),
             ("maximum_numeric_bytes", (1 << 64) - 1),
         ):
             value = getattr(self, name)
@@ -441,7 +442,8 @@ def correct_saddle(
 ) -> SaddleResult:
     """Run the native CPU local corrector over caller-owned derivative providers.
 
-    Coordinates must be finite Bohr values of shape (N, 3), 3N<=300. Providers
+    Coordinates must be finite Bohr values of shape (N, 3) within the declared
+    coordinate and native numerical budgets. Providers
     receive detached read-only coordinates and return energy in Hartree,
     gradient (not forces) of shape (N, 3) and a raw (3N, 3N) Hessian in
     Hartree/Bohr^2. They must use one fixed physical model, units and state
@@ -490,6 +492,10 @@ def correct_saddle(
             )
     if energy_gradient is None or hessian is None:
         raise ValueError("energy_gradient and hessian are required")
+    # One dense Hessian is a lower bound on the full native reservation.
+    # Refuse impossible sizes before allocating the Python output panel.
+    if 8 * initial.size**2 > controls.maximum_numeric_bytes:
+        raise MemoryError("native saddle storage exceeds maximum_numeric_bytes")
 
     failures = []
 
