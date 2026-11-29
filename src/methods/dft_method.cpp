@@ -836,11 +836,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
     // and all-electron domain have been authenticated.
     const auto& strategy = fock_.strategy();
     const auto& spec = strategy.spec;
-    const bool ordinary_df_j =
-        !composite && !execution_plan_.automatic_program && !spec.exchange.present &&
-        options_.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
-        (execution_plan_.semilocal_family == dft::SemilocalFamily::Lda ||
-         execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe);
+    const bool ordinary_df_j = !composite && !execution_plan_.automatic_program &&
+                               !spec.exchange.present &&
+                               options_.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+                               (execution_plan_.semilocal_family == dft::SemilocalFamily::Lda ||
+                                execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe);
     const bool automatic_cpu_fit =
         (ordinary_df_j || composite) &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
