@@ -1789,21 +1789,31 @@ def ks_resource_request(
     # maximum caps, including a mixed fleet's all-electron and ECP members.
     # A bounded automatic package may omit its force artifacts. Charge their
     # retained owners only when native model discovery finds a complete graph.
-    force_caps = tuple(
-        (0, 0)
-        if not cuda_force_inventory
-        or (automatic_cuda and not automatic_cuda_force_model)
-        else ordinary_cuda_force_limits(
-            item["atoms"],
-            density_fitted=_fitted is not None,
-            hamiltonian="scalar-semilocal-ecp"
-            if item["orbital"].get("ecp_terms")
-            else "all-electron",
-        )
-        for item in items
-    )
-    force_device_cap = max(cap[0] for cap in force_caps)
-    force_host_cap = max(cap[1] for cap in force_caps)
+    force_device_cap = force_host_cap = 0
+    force_policy_error = None
+    if (
+        cuda_force_inventory
+        and not incremental_requested
+        and (not automatic_cuda or automatic_cuda_force_model)
+    ):
+        from . import _native
+
+        try:
+            if library is None:
+                library = _native.load_library(device="cpu")
+            for item in items:
+                device, host = ordinary_cuda_force_limits(
+                    item["atoms"],
+                    density_fitted=_fitted is not None,
+                    hamiltonian="scalar-semilocal-ecp"
+                    if item["orbital"].get("ecp_terms")
+                    else "all-electron",
+                    library=library,
+                )
+                force_device_cap = max(force_device_cap, device)
+                force_host_cap = max(force_host_cap, host)
+        except (NotImplementedError, RuntimeError, OSError) as error:
+            force_policy_error = str(error)
     if has_ecp:
         controls["ecp_host_inventory"] = _ecp_inventory_owner(library)
     if _application_precision_budget is not None:
@@ -1891,6 +1901,10 @@ def ks_resource_request(
     if backend == "cuda":
         exclusions += (
             "CUDA driver/context/modules, compiler-managed stacks and pool/page retention",
+        )
+    if force_policy_error is not None:
+        return ResourceRequest(
+            name, identity, (), exclusions, unsupported_reason=force_policy_error
         )
     if incremental_requested:
         # Inventory v1 has no incremental-mode input. Its ordinary device
