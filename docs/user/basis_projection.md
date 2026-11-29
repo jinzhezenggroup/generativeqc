@@ -59,8 +59,10 @@ correlated amplitudes are outside this interface.
 
 `ProjectionPolicy` defaults to a relative spectral threshold of `1e-10`, numerical
 validation tolerance `1e-7`, maximum projection residual `0.5` and 4096 AOs per
-matrix. Eigenvalues at or below the relative threshold times the largest value
-are discarded reproducibly. The projection residual is
+matrix. Unbudgeted standalone calls use this default policy. Prepared fleet
+initialization instead uses its host budget by default and applies any AO limit
+the caller explicitly supplies. Eigenvalues at or below the relative threshold
+times the largest value are discarded reproducibly. The projection residual is
 `sqrt(max(0, 1-lambda_min(G)))`: the worst occupied direction's lost norm before
 reorthonormalization. Diagnostics also record source/target ranks, minimum
 projected norm, normal-equation residual, metric orthogonality, electron trace
