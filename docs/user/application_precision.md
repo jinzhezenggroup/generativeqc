@@ -701,9 +701,9 @@ materialize resident densities. Staging and validation scratch must also fit
 the current `ResourcePlan`'s host headroom; auditors reserve that host storage
 from the same budget, including an explicitly supplied resource plan.
 Prepared precision requires the selected native runtime's complete warm-seed
-capacity, capture, restore, read and destroy protocol. Missing support rejects
-preparation or execution; Python does not reconstruct AO/spin bounds or copy
-legacy descriptors as an older-library fallback.
+capacity, byte admission, capture, restore, read and destroy protocol. Missing
+support rejects preparation or execution; Python does not reconstruct AO/spin
+bounds or copy legacy descriptors as an older-library fallback.
 Unavailable candidate seed transport or insufficient candidate headroom fails
 the affected audited items. Optional audit history falls back to a complete
 cold audit when its storage cannot fit or the supported runtime refuses that

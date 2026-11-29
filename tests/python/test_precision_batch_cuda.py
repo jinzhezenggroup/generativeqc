@@ -15,6 +15,7 @@ from generativeqc import (
     TargetAccuracy,
     TargetErrorBudget,
 )
+from generativeqc._precision_batch import _seed_capacity
 from test_df_fast_public_cuda import auxiliary_bases
 from test_df_fast_public_cuda import options as fitted_options
 from test_hf_fast_cuda import oracle as hf_oracle
@@ -79,6 +80,39 @@ def test_hf_audit_replay_preserves_independent_frozen_history() -> None:
                         prepared._audit_seeds[0].storage, auditor, strict=True
                     ):
                         np.testing.assert_array_equal(actual, frozen)
+    finally:
+        calculator.clear_cache()
+
+
+def test_hf_audit_seed_lease_respects_exact_native_capacity() -> None:
+    """Budget cutoffs may retire audit history, not skip the independent audit."""
+    atoms = benchmark_cases()[CASE].atoms
+    energy, _ = hf_oracle(CASE, atoms)
+    target = TargetAccuracy(
+        (ObservableTarget("energy", "absolute", "Eh", absolute=1e-7),)
+    )
+    calculator = PrecisionCalculator(
+        policy=PrecisionPolicy("fp64", target=target), **hf_settings(CASE)
+    )
+    try:
+        with calculator.prepare_batch([atoms]) as prepared:
+            capacity, _ = _seed_capacity(prepared._owner)
+        assert capacity > 1
+        with (
+            calculator.prepare_batch(
+                [atoms], maximum_seed_bytes=capacity - 1
+            ) as prepared,
+            pytest.raises(RuntimeError, match="maximum_seed_bytes"),
+        ):
+            prepared.execute(strict=True, properties=("energy",))
+        with calculator.prepare_batch([atoms], maximum_seed_bytes=capacity) as prepared:
+            for _ in range(2):
+                result = prepared.execute(strict=True, properties=("energy",))
+                assert result.items[0].energy == pytest.approx(energy, abs=1e-7)
+                assert result.precision_validation["seed_bytes_retained"] > 0
+                assert result.precision_validation["audit_seed_bytes_retained"] == 0
+                audit = result.precision_validation["audit_calls"][0]
+                assert audit["completed"] and not audit["warm_start_used"]
     finally:
         calculator.clear_cache()
 
