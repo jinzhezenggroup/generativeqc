@@ -1,0 +1,33 @@
+{
+ "molecule": "toluene",
+ "sample": "train:216",
+ "variant": "ae_pk",
+ "basis": "cc-pvdz",
+ "settings": {
+  "basis": "cc-pvdz",
+  "reference": "rhf",
+  "cc_type": "conv",
+  "qc_module": "ccenergy",
+  "e_convergence": 1e-10,
+  "d_convergence": 1e-10,
+  "r_convergence": 1e-09,
+  "ints_tolerance": 1e-14,
+  "maxiter": 200,
+  "freeze_core": false,
+  "scf_type": "pk"
+ },
+ "total_energy": -270.756970766248,
+ "scf_energy": -269.7172408628476,
+ "ccsd_correlation_energy": -0.9980791899795849,
+ "triples_energy": -0.041650713421132135,
+ "frozen_docc": 0,
+ "nmo": 138,
+ "nalpha": 25,
+ "wall_seconds": 348.7285711988807,
+ "threads": 8,
+ "psi4": "1.10.2",
+ "host": "qz-cpu-notebook (redacted)",
+ "cpu_model": "INTEL(R) XEON(R) GOLD 6530",
+ "qcel_bohr2angstroms": 0.52917721067,
+ "qcel_hartree2kcalmol": 627.5094737775374
+}

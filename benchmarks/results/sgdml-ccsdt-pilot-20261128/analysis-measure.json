@@ -1,0 +1,242 @@
+{
+ "malonaldehyde/full_df": {
+  "sampled": 50,
+  "returned": 50,
+  "passed_qc": 50,
+  "vs_label": {
+   "n": 50,
+   "E_mean": -0.00014507827376746717,
+   "E_maxabs": 0.00017379534745032288,
+   "Erel_maxabs": 2.8717073682855705e-05,
+   "Erel_rms": 1.1669068129765602e-05,
+   "F_maxabs": 0.00011114320741559269,
+   "F_rms": 3.5904388787643844e-05
+  },
+  "label_force_slope_minus_1": 4.22676844016312e-05,
+  "vs_psi4_conventional": {
+   "n": 0,
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
+  },
+  "vs_psi4_dfocc": {
+   "n": 50,
+   "E_mean": -5.802917257824447e-11,
+   "E_maxabs": 2.403908183623571e-10,
+   "Erel_maxabs": 1.8236164578411262e-10,
+   "Erel_rms": 8.143934620759291e-11,
+   "F_maxabs": 4.855335022924123e-10,
+   "F_rms": 5.3217058681641925e-11
+  },
+  "reference_energy_minus_psi4_pk_scf": []
+ },
+ "malonaldehyde/corr_df": {
+  "sampled": 50,
+  "returned": 50,
+  "passed_qc": 50,
+  "vs_label": {
+   "n": 50,
+   "E_mean": 0.00040552703434741487,
+   "E_maxabs": 0.0004225950568184089,
+   "Erel_maxabs": 1.7068022470994053e-05,
+   "Erel_rms": 5.648334656635715e-06,
+   "F_maxabs": 4.047779017839204e-05,
+   "F_rms": 1.207678684811472e-05
+  },
+  "label_force_slope_minus_1": 9.269368383546528e-05,
+  "vs_psi4_conventional": {
+   "n": 0,
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
+  },
+  "vs_psi4_dfocc": null,
+  "reference_energy_minus_psi4_pk_scf": []
+ },
+ "benzene/full_df": {
+  "sampled": 50,
+  "returned": 50,
+  "passed_qc": 50,
+  "vs_label": {
+   "n": 50,
+   "E_mean": -0.00023771339377674395,
+   "E_maxabs": 0.00025928018288823296,
+   "Erel_maxabs": 2.1566789111489006e-05,
+   "Erel_rms": 6.090469127061198e-06,
+   "F_maxabs": 4.2138881968380865e-05,
+   "F_rms": 1.7285739803555278e-05
+  },
+  "label_force_slope_minus_1": 6.08342982550969e-05,
+  "vs_psi4_conventional": {
+   "n": 0,
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
+  },
+  "vs_psi4_dfocc": {
+   "n": 50,
+   "E_mean": 3.504624146444257e-11,
+   "E_maxabs": 3.452669261605479e-10,
+   "Erel_maxabs": 3.102206846961053e-10,
+   "Erel_rms": 1.4230766961867006e-10,
+   "F_maxabs": 6.270772928695934e-10,
+   "F_rms": 8.406635900670731e-11
+  },
+  "reference_energy_minus_psi4_pk_scf": []
+ },
+ "benzene/corr_df": {
+  "sampled": 50,
+  "returned": 50,
+  "passed_qc": 50,
+  "vs_label": {
+   "n": 50,
+   "E_mean": 0.00030275838052830296,
+   "E_maxabs": 0.00030685613768355324,
+   "Erel_maxabs": 6.6835380187058166e-06,
+   "Erel_rms": 2.5478964546110905e-06,
+   "F_maxabs": 3.109042345500815e-05,
+   "F_rms": 1.0262166693776683e-05
+  },
+  "label_force_slope_minus_1": -0.0001069597253572363,
+  "vs_psi4_conventional": {
+   "n": 0,
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
+  },
+  "vs_psi4_dfocc": null,
+  "reference_energy_minus_psi4_pk_scf": []
+ },
+ "toluene/full_df": {
+  "sampled": 50,
+  "returned": 50,
+  "passed_qc": 50,
+  "vs_label": {
+   "n": 50,
+   "E_mean": -0.000246887573703134,
+   "E_maxabs": 0.00026844447472740285,
+   "Erel_maxabs": 2.654645945995073e-05,
+   "Erel_rms": 1.0739755265123817e-05,
+   "F_maxabs": 4.837573106087137e-05,
+   "F_rms": 1.6753943062301557e-05
+  },
+  "label_force_slope_minus_1": 4.524900459124126e-05,
+  "vs_psi4_conventional": {
+   "n": 0,
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
+  },
+  "vs_psi4_dfocc": {
+   "n": 50,
+   "E_mean": 2.386741471127607e-11,
+   "E_maxabs": 6.011759978719056e-10,
+   "Erel_maxabs": 5.773085831606295e-10,
+   "Erel_rms": 2.5923666584530404e-10,
+   "F_maxabs": 6.630212351366183e-10,
+   "F_rms": 8.766752277462309e-11
+  },
+  "reference_energy_minus_psi4_pk_scf": []
+ },
+ "toluene/corr_df": {
+  "sampled": 50,
+  "returned": 50,
+  "passed_qc": 50,
+  "vs_label": {
+   "n": 50,
+   "E_mean": 0.0003431002728336807,
+   "E_maxabs": 0.0003538582759574638,
+   "Erel_maxabs": 1.075800312378306e-05,
+   "Erel_rms": 4.9689820287459826e-06,
+   "F_maxabs": 5.426062891776377e-05,
+   "F_rms": 1.1260254364210173e-05
+  },
+  "label_force_slope_minus_1": -5.6507832803420754e-05,
+  "vs_psi4_conventional": {
+   "n": 0,
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
+  },
+  "vs_psi4_dfocc": null,
+  "reference_energy_minus_psi4_pk_scf": []
+ },
+ "ethanol/full_df": {
+  "sampled": 50,
+  "returned": 50,
+  "passed_qc": 50,
+  "vs_label": {
+   "n": 50,
+   "E_mean": 0.0007231581827983291,
+   "E_maxabs": 0.0007387549731561194,
+   "Erel_maxabs": 1.8866509710164787e-05,
+   "Erel_rms": 7.115483586640013e-06,
+   "F_maxabs": 3.876901074174356e-05,
+   "F_rms": 1.8514434808158695e-05
+  },
+  "label_force_slope_minus_1": -2.7514439811526792e-05,
+  "vs_psi4_conventional": {
+   "n": 0,
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
+  },
+  "vs_psi4_dfocc": {
+   "n": 50,
+   "E_mean": 9.215455065714196e-12,
+   "E_maxabs": 2.3132429305405822e-10,
+   "Erel_maxabs": 2.2210883798834403e-10,
+   "Erel_rms": 1.2214478245668066e-10,
+   "F_maxabs": 4.676068837694558e-10,
+   "F_rms": 2.9076968619036657e-11
+  },
+  "reference_energy_minus_psi4_pk_scf": []
+ },
+ "ethanol/corr_df": {
+  "sampled": 50,
+  "returned": 50,
+  "passed_qc": 50,
+  "vs_label": {
+   "n": 50,
+   "E_mean": 0.0008313247921853417,
+   "E_maxabs": 0.0008443225945029553,
+   "Erel_maxabs": 2.179492716209092e-05,
+   "Erel_rms": 7.250879881918841e-06,
+   "F_maxabs": 6.206018403471722e-05,
+   "F_rms": 1.8441857185485022e-05
+  },
+  "label_force_slope_minus_1": 3.888420758868527e-05,
+  "vs_psi4_conventional": {
+   "n": 0,
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
+  },
+  "vs_psi4_dfocc": null,
+  "reference_energy_minus_psi4_pk_scf": []
+ }
+}

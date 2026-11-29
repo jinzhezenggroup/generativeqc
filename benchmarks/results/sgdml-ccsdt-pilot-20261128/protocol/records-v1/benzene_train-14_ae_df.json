@@ -1,0 +1,33 @@
+{
+ "molecule": "benzene",
+ "sample": "train:14",
+ "variant": "ae_df",
+ "basis": "cc-pvdz",
+ "settings": {
+  "basis": "cc-pvdz",
+  "reference": "rhf",
+  "cc_type": "conv",
+  "qc_module": "ccenergy",
+  "e_convergence": 1e-10,
+  "d_convergence": 1e-10,
+  "r_convergence": 1e-09,
+  "ints_tolerance": 1e-14,
+  "maxiter": 200,
+  "freeze_core": false,
+  "scf_type": "df"
+ },
+ "total_energy": -231.58550675250726,
+ "scf_energy": -230.7071377389757,
+ "ccsd_correlation_energy": -0.840855836652527,
+ "triples_energy": -0.03708417068788267,
+ "frozen_docc": 0,
+ "nmo": 114,
+ "nalpha": 21,
+ "wall_seconds": 116.64451520517468,
+ "threads": 8,
+ "psi4": "1.10.2",
+ "host": "qz-cpu-notebook (redacted)",
+ "cpu_model": "INTEL(R) XEON(R) GOLD 6530",
+ "qcel_bohr2angstroms": 0.52917721067,
+ "qcel_hartree2kcalmol": 627.5094737775374
+}

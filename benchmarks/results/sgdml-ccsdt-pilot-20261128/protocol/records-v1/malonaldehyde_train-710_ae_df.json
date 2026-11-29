@@ -1,0 +1,33 @@
+{
+ "molecule": "malonaldehyde",
+ "sample": "train:710",
+ "variant": "ae_df",
+ "basis": "cc-pvdz",
+ "settings": {
+  "basis": "cc-pvdz",
+  "reference": "rhf",
+  "cc_type": "conv",
+  "qc_module": "ccenergy",
+  "e_convergence": 1e-10,
+  "d_convergence": 1e-10,
+  "r_convergence": 1e-09,
+  "ints_tolerance": 1e-14,
+  "maxiter": 200,
+  "freeze_core": false,
+  "scf_type": "df"
+ },
+ "total_energy": -266.46462481889756,
+ "scf_energy": -265.63277230678773,
+ "ccsd_correlation_energy": -0.8040020893922925,
+ "triples_energy": -0.027409059404402948,
+ "frozen_docc": 0,
+ "nmo": 90,
+ "nalpha": 19,
+ "wall_seconds": 56.569787327200174,
+ "threads": 8,
+ "psi4": "1.10.2",
+ "host": "qz-cpu-notebook (redacted)",
+ "cpu_model": "INTEL(R) XEON(R) GOLD 6530",
+ "qcel_bohr2angstroms": 0.52917721067,
+ "qcel_hartree2kcalmol": 627.5094737775374
+}
