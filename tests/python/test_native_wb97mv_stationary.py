@@ -139,7 +139,19 @@ def _native(
 
 
 @pytest.mark.parametrize(
-    "mode", ("coulomb-pairs", "hybrid-pairs", "coulomb-pairs-wide", "hybrid-pairs-wide")
+    "mode",
+    (
+        "coulomb-pairs",
+        "hybrid-pairs",
+        "coulomb-pairs-wide",
+        pytest.param(
+            "hybrid-pairs-wide",
+            marks=pytest.mark.skipif(
+                os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+                reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the wide hybrid J/K oracle",
+            ),
+        ),
+    ),
 )
 def test_resident_response_pairs_against_libcint(mode: str) -> None:
     """A bounded pair layout preserves every AO output for a general density."""

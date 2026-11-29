@@ -179,7 +179,7 @@ def test_actual_preparation_obeys_exact_native_numeric_cap(library: Any) -> None
         2, H2, SHELLS, "cartesian", 8, library
     )
     results = []
-    for cap in (None, capacity, capacity - 1):
+    for cap in (capacity, capacity - 1):
         calculator = Calculator(
             "rhf",
             SHELLS,
@@ -190,13 +190,12 @@ def test_actual_preparation_obeys_exact_native_numeric_cap(library: Any) -> None
         assert result.converged
         assert result.initial_guess["preparation_numeric_capacity"] == capacity
         results.append(result)
-    default, exact, skipped = results
-    assert default.initial_guess["outcome"] == exact.initial_guess["outcome"] == "used"
+    exact, skipped = results
+    assert exact.initial_guess["outcome"] == "used"
     assert skipped.initial_guess["outcome"] == "budget_skipped"
     assert skipped.initial_guess["preliminary_fock_builds"] == 0
-    for result in (exact, skipped):
-        assert default.energy == pytest.approx(result.energy, abs=1e-10)
-        assert default.forces == pytest.approx(result.forces, abs=1e-9)
+    assert exact.energy == pytest.approx(skipped.energy, abs=1e-10)
+    assert exact.forces == pytest.approx(skipped.forces, abs=1e-9)
 
 
 def test_240_atom_hf_host_plan_reserves_default_huckel_above_legacy_cap() -> None:

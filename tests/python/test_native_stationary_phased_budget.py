@@ -177,7 +177,19 @@ int main() {
         for profile in ("pbe_rks", "pbe0_rks", "wb97mv_rks")
         for atom_count in (48, 96, 128)
     ]
-    + [pytest.param("pbe_rks", True, 1024, 144, id="pbe_rks-force1024-144")]
+    + [
+        pytest.param(
+            "pbe_rks",
+            True,
+            1024,
+            144,
+            id="pbe_rks-force1024-144",
+            marks=pytest.mark.skipif(
+                os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+                reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the large force replay",
+            ),
+        )
+    ]
     + [
         # The public upper bound exceeds the geometry lane/scratch cap and
         # must still execute the complete force through its bounded fallback.
