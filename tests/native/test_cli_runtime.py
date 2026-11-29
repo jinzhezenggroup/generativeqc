@@ -405,8 +405,19 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(
                     peak, core + 32 + guess_layout["serialized_workspace_bytes"]
                 )
+                exact_plan = inventory(*exact_guess)
+                exact_layout = exact_plan["initial_guess_inventory"]
+                self.assertEqual(exact_layout["maximum_numeric_bytes"], required)
+                if kind in {"huckel", "auto"}:
+                    # The identity hashes the resolved inventory, not the
+                    # spelling of an equivalent default or explicit cap.
+                    self.assertEqual(guess_layout["maximum_numeric_bytes"], required)
+                    self.assertEqual(plan["identity"], exact_plan["identity"])
+                else:
+                    self.assertNotEqual(plan["identity"], exact_plan["identity"])
+                larger_guess = (*guess, "--initial-guess-bytes", str(required + 1))
                 self.assertNotEqual(
-                    plan["identity"], inventory(*exact_guess)["identity"]
+                    exact_plan["identity"], inventory(*larger_guess)["identity"]
                 )
                 fleet_flags = ("--batch", "3")
                 fleet = inventory(*exact_guess, *fleet_flags)
@@ -424,6 +435,7 @@ class RuntimeTests(unittest.TestCase):
                 self.assertIn("exceeds host budget", run_refused.stderr)
                 low_guess = (*guess, "--initial-guess-bytes", str(required - 1))
                 skipped_plan = inventory(*low_guess, "--host-bytes", str(core))
+                self.assertNotEqual(exact_plan["identity"], skipped_plan["identity"])
                 self.assertEqual(skipped_plan["peak_bytes"]["host"], core)
                 self.assertEqual(
                     skipped_plan["initial_guess_inventory"]["disposition"],
