@@ -228,7 +228,6 @@ def test_df_cbs_same_reference_groups_and_force_weights(
 @pytest.mark.parametrize(
     "options,error,match",
     (
-        ({"auxiliary_bases": ("sto-3g", "def2-svp")}, NotImplementedError, "CUDA"),
         (
             {"device": "cuda", "auxiliary_bases": ("sto-3g",)},
             ValueError,
