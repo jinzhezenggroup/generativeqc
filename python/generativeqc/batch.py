@@ -1463,6 +1463,7 @@ class PreparedBatch:
                     )
                     is not None
                 ),
+                library=self._library,
             )
             if sum(inventory.values()) > CPU_FORCE_HOST_CAP:
                 raise ValueError("CPU force additional-host byte budget exceeded")
