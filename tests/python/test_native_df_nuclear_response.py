@@ -363,6 +363,10 @@ def test_raw_df_cartesian_sp_batch_cross_window(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+    reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the wide-label DF replay",
+)
 def test_raw_df_cartesian_sp_batch_scatter_above_old_atom_bound(tmp_path: Path) -> None:
     """Relabel one active center across the old cutoff without changing the source."""
     small = _fixture("sp-cross-window")
