@@ -349,6 +349,8 @@ class Calculator:
         discovered_native_graph = None
         named_model = None
         selected_library = None
+        canonical_method = None
+        native_method_id = None
 
         from generativeqc_compiler.method import (
             D3Spec,
@@ -382,7 +384,19 @@ class Calculator:
                 method = automatic_libxc_resolution.method
             else:
                 composite = _COMPOSITE_METHOD_ALIASES.get(canonical_method)
-                carrier_id = _METHODS.get(canonical_method)
+                if composite is None:
+                    if selected_library is None:
+                        selected_library = _native.load_library(
+                            device=device, device_id=int(device_id)
+                        )
+                    from ._method_native import resolve_canonical_id
+
+                    native_method_id = resolve_canonical_id(
+                        selected_library, canonical_method
+                    )
+                carrier_id = native_method_id
+                if carrier_id is None:
+                    carrier_id = _METHODS.get(canonical_method)
                 native_graph = None
                 if (
                     carrier_id is None
@@ -618,13 +632,20 @@ class Calculator:
             if corrections:
                 self._dispersion_method_ir = supplied_method_ir
 
-        if not isinstance(method, str) or method.lower() not in _METHODS:
+        resolved_name = method.lower() if isinstance(method, str) else None
+        method_id = (
+            native_method_id
+            if resolved_name is not None and resolved_name == canonical_method
+            else None
+        )
+        if method_id is None and resolved_name is not None:
+            method_id = _METHODS.get(resolved_name)
+        if method_id is None:
             raise ValueError(f"unknown method {method!r}")
         representations = {
             "cartesian": _native.BASIS_CARTESIAN,
             "spherical": _native.BASIS_SPHERICAL,
         }
-        method_id = _METHODS[method.lower()]
         intrinsic_xtb_basis = method_id == _native.METHOD_GFN2_XTB
         resolve_orbital_name = resolve_auxiliary_name = False
         if intrinsic_xtb_basis:
