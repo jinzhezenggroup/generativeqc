@@ -218,9 +218,10 @@ void run(const char* source, const char* result, bool retain_tape, bool batch_sp
   std::ifstream file(source, std::ios::binary);
   const auto header = read<std::uint64_t>(file, 8);
   const std::uint64_t shell_limit = batch_sp ? 32 : 8;
-  require(header[0] >= 2 && header[0] <= 8 && header[1] > 0 && header[1] <= shell_limit &&
-              header[2] > 0 && header[2] <= shell_limit && header[3] <= 1 && header[4] <= 1 &&
-              header[6] <= 5 && header[7] <= 2,
+  constexpr std::uint64_t position_limit = (1ULL << 24) / 3;
+  require(header[0] >= 2 && header[0] <= position_limit && header[1] > 0 &&
+              header[1] <= shell_limit && header[2] > 0 && header[2] <= shell_limit &&
+              header[3] <= 1 && header[4] <= 1 && header[6] <= 5 && header[7] <= 2,
           "invalid fixture metadata");
   core::System orbital, auxiliary;
   const double omega = header[7] == 2 ? read<double>(file, 1)[0] : header[7] ? 0.3 : 0;
