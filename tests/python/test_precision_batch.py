@@ -112,6 +112,39 @@ def test_missing_execution_protocol_rejects_before_candidate_fleet_work(
         assert fleet.executions == []
 
 
+def test_missing_candidate_action_rejects_before_fleet_preparation_or_execution(
+    fleet: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    facade = PrecisionCalculator(policy="balanced")
+    monkeypatch.setattr(
+        facade._candidate._library,
+        "generativeqc_precision_candidate_action_query_v1",
+        None,
+    )
+    with pytest.raises(
+        NotImplementedError, match="required precision candidate-action query"
+    ):
+        facade.prepare_batch([ATOMS])
+    assert fleet.fleets == [] and fleet.executions == []
+
+
+def test_changed_candidate_action_rejects_before_fleet_execution(
+    fleet: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    facade = PrecisionCalculator(policy="balanced")
+    with facade.prepare_batch([ATOMS]) as prepared:
+        monkeypatch.setattr(
+            facade._candidate._library,
+            "generativeqc_precision_candidate_action_query_v1",
+            None,
+        )
+        with pytest.raises(
+            NotImplementedError, match="required precision candidate-action query"
+        ):
+            prepared.execute()
+        assert fleet.executions == []
+
+
 def test_missing_observable_protocol_rejects_before_candidate_fleet_work(
     fleet: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -199,7 +232,7 @@ def item(index: int = 0, energy: float = -1.0, **changes: Any) -> BatchItemResul
 
 
 @pytest.fixture
-def fleet(backend: Any, monkeypatch: Any) -> Any:
+def fleet(backend: Any, monkeypatch: Any, policy_library: Any) -> Any:
     """Model the snapshot ABI, retaining detached seeds after source teardown."""
     from generativeqc.precision_policy import Calculator
 
@@ -314,6 +347,9 @@ def fleet(backend: Any, monkeypatch: Any) -> Any:
         original_init(calculator, **options)
         for symbol in SEED_PROTOCOL:
             setattr(calculator._library, symbol, getattr(library, symbol))
+        calculator._library.generativeqc_precision_candidate_action_query_v1 = (
+            policy_library.generativeqc_precision_candidate_action_query_v1
+        )
         calculator._library.generativeqc_internal_precision_seed_lease_bytes_fit_v1 = (
             library.generativeqc_internal_precision_seed_lease_bytes_fit_v1
         )

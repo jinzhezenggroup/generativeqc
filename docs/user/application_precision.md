@@ -176,6 +176,11 @@ measured per-call observable error or a
 universal force-error bound. Explicit targets still request a separate complete
 FP64 audit. Numerical failures retain the failed attempt with unknown work
 counts rather than invented zeros, then use bounded strict fallback/audit solves.
+Prepared fleets use a native typed status decision: only
+`STATUS_NUMERICAL_FAILURE` under the budget-Fock policy may select one strict
+FP64 retry. Resource, invalid-input and other native failures keep their
+original status and do not allocate a replacement owner. A missing native
+candidate-action query refuses prepared-fleet work.
 
 Optional source residency follows the existing bounded cold/size, memory and
 free-device-capacity gates. Automatic range sources can retain complete angular

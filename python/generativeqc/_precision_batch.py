@@ -14,7 +14,13 @@ from . import _native
 from ._api_types import Atom
 from ._observable_comparison import require_observable_comparison
 from ._precision_candidate import require_candidate_classification
-from ._precision_execution import require_precision_schedule
+from ._precision_execution import (
+    CandidateAction,
+    CandidateRetryPolicy,
+    decide_candidate_action,
+    require_candidate_action,
+    require_precision_schedule,
+)
 from ._precision_seed_lease import (
     UINT64_MAX,
     precision_seed_lease_bytes_fit,
@@ -142,6 +148,7 @@ class PreparedPrecisionBatch:
             )
         self._options = dict(options)
         require_precision_schedule(self._calculator._library)
+        require_candidate_action(self._calculator._library)
         require_precision_seed_lease_policy(self._calculator._library)
         require_observable_comparison(self._calculator._library)
         require_candidate_classification(self._calculator._library)
@@ -493,6 +500,7 @@ class PreparedPrecisionBatch:
         with self._facade._lock:
             self._ensure_open()
             require_precision_schedule(self._calculator._library)
+            require_candidate_action(self._calculator._library)
             require_precision_seed_lease_policy(self._calculator._library)
             require_observable_comparison(self._calculator._library)
             require_candidate_classification(self._calculator._library)
@@ -595,14 +603,14 @@ class PreparedPrecisionBatch:
 
             items = []
             for original in candidate.items:
-                # Retry only numerical failures of the budget-Fock proposal.
-                # Invalid input and exhausted resources must keep their native
-                # failure semantics instead of allocating another owner.
-                retry = (
-                    self._facade._budget_fock
-                    and original.status == _native.STATUS_NUMERICAL_FAILURE
+                action = decide_candidate_action(
+                    self._calculator._library,
+                    original.status,
+                    CandidateRetryPolicy.BUDGET_FOCK
+                    if self._facade._budget_fock
+                    else CandidateRetryPolicy.DISABLED,
                 )
-                if not original.succeeded and not retry:
+                if action == CandidateAction.PRESERVE_FAILURE:
                     items.append(original)
                     continue
                 items.append(

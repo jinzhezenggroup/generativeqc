@@ -7,6 +7,16 @@
 
 namespace generativeqc::runtime {
 
+inline std::uint32_t precision_candidate_action(
+    const generativeqc_precision_candidate_action_context_v1& context) noexcept {
+  if (context.candidate_status == GENERATIVEQC_STATUS_SUCCESS)
+    return GENERATIVEQC_PRECISION_CANDIDATE_ACTION_VALIDATE;
+  if (context.retry_policy == GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK &&
+      context.candidate_status == GENERATIVEQC_STATUS_NUMERICAL_FAILURE)
+    return GENERATIVEQC_PRECISION_CANDIDATE_ACTION_RETRY_FP64;
+  return GENERATIVEQC_PRECISION_CANDIDATE_ACTION_PRESERVE_FAILURE;
+}
+
 /** Own the bounded candidate/auditor execution order, not numerical admission
  * or observable measurement. Callbacks preserve their prepared/candidate leases
  * and release transient auditor owners themselves, including on failure. */
