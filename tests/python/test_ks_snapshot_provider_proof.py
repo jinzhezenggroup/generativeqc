@@ -202,20 +202,17 @@ def test_mixed_integral_reserve_adds_the_dry_native_lr_capacity(
 def test_missing_native_proof_never_guesses_a_fitted_provider() -> None:
     snapshot, _ = _snapshot()
     snapshot._library = SimpleNamespace()
-    with pytest.raises(NotImplementedError, match="provider provenance"):
+    with pytest.raises(NotImplementedError, match="fock_provider proof"):
         NativeKsSnapshot.fock_provider_proof(snapshot)
 
 
 @pytest.mark.parametrize("exchange", (0.0, 0.25))
-def test_exact_only_legacy_proof_preserves_exchange_presence(exchange: float) -> None:
+def test_no_native_proof_cannot_admit_an_exact_provider(exchange: float) -> None:
     snapshot, _ = _snapshot(fitted=False)
     snapshot._library = SimpleNamespace()
     snapshot.coefficients = (1.0, 1.0, exchange)
-    assert NativeKsSnapshot.fock_provider_proof(snapshot) == (
-        "exact",
-        "exact" if exchange else None,
-        0.0,
-    )
+    with pytest.raises(NotImplementedError, match="fock_provider proof"):
+        NativeKsSnapshot.fock_provider_proof(snapshot)
 
 
 def _assert_decode_admission(
