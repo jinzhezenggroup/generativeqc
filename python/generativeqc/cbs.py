@@ -210,6 +210,21 @@ class CBSResult:
     convergence: dict[str, typing.Any] = field(default_factory=dict)
 
 
+def _uses_native_cpu_cbs(
+    workflow: CCSDTCBSCalculator,
+    options: Mapping[str, typing.Any],
+    schedule: tuple[typing.Any, ...],
+) -> bool:
+    """Select the native transaction for admitted conventional CPU components."""
+    return (
+        workflow.device == "cpu"
+        and workflow.hf_reference == "exact"
+        and not workflow._auxiliary_bases
+        and options.get("resource_budget") is None
+        and all(group.density_fitting == "none" for group in schedule)
+    )
+
+
 def _execute_native_cpu_cbs(
     workflow: CCSDTCBSCalculator,
     geometry: tuple[Atom, ...],
@@ -905,13 +920,7 @@ class CCSDTCBSCalculator:
 
             basis_slots = (low.basis, high.basis, self.correction_basis)
             schedule = self._schedules[int(unrestricted)]
-            if (
-                self.device == "cpu"
-                and self.hf_reference == "exact"
-                and not self._auxiliary_bases
-                and options.get("resource_budget") is None
-                and all(group.density_fitting == "none" for group in schedule)
-            ):
+            if _uses_native_cpu_cbs(self, options, schedule):
                 return _execute_native_cpu_cbs(
                     self,
                     geometry,
