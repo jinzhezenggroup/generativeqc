@@ -110,17 +110,18 @@ discovery obtains the public carrier without rebuilding a compiler graph.
 Corrected programs can have a different registry carrier from their preparation
 carrier. A catalog miss retains explicit discovery for other selectors; a
 missing or failed query is not a miss. Automatic Libxc remains separate.
-For CPU KS selectors present in the shared native catalog, the installed
-library selects the default graph, including the public LDA, D4 and composite
-aliases. Python attaches a detached `MethodIR` view and verifies its identity;
-explicit functional or composition options on stable carriers still undergo
-their normal validation. The same backend-bound query supplies the facade
-carrier and correction role for represented named programs. A detached D3/D4
-role selects the separate electronic view and qualifies only the correction
-shape for later budget planning; it does not admit provider layouts, derivatives,
-or a particular capacity. Intrinsic PBE-D4 and basis-bound r2SCAN-3c remain
-distinct. A missing catalog entry retains the explicit compiler/compatibility
-route, but a selected catalog error does not retry it.
+For CPU and CUDA KS selectors present in the shared native catalog, the
+selected library resolves the default graph for that backend, including public
+LDA, D4 and composite aliases. Python attaches a detached `MethodIR` view and
+verifies its identity; explicit functional or composition options on stable
+carriers still undergo their normal validation. The same backend-bound query
+supplies the facade carrier and correction role for represented named programs.
+A detached D3/D4 role selects the separate electronic view and qualifies only
+the correction shape for later budget planning; it does not admit provider
+layouts, derivatives, or a particular capacity. Intrinsic PBE-D4 and
+basis-bound r2SCAN-3c remain distinct. A missing catalog entry retains the
+explicit compiler/compatibility route, but a selected catalog error does not
+retry it.
 
 For a default CPU named graph, the installed catalog also resolves implicit
 standard/tight XC quadrature and the default independent VV10 level when the

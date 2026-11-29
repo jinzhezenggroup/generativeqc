@@ -384,10 +384,11 @@ class Calculator:
                 composite = _COMPOSITE_METHOD_ALIASES.get(canonical_method)
                 carrier_id = _METHODS.get(canonical_method)
                 native_graph = None
-                if device == "cpu" and (
+                if (
                     carrier_id is None
                     or carrier_id in _method_manifest.NATIVE_DFT_METHOD_IDS
                 ):
+                    # Bind named identity to this calculator's selected backend.
                     from ._named_ks import resolve_named_model
                     from .ks import (
                         KsOptions,
@@ -425,7 +426,9 @@ class Calculator:
                     named_model = resolve_named_model(
                         selected_library,
                         canonical_method,
-                        _native.BACKEND_CPU_REFERENCE,
+                        _native.BACKEND_CUDA
+                        if device == "cuda"
+                        else _native.BACKEND_CPU_REFERENCE,
                     )
                     if named_model is not None:
                         native_graph = named_model.graph
@@ -856,13 +859,19 @@ class Calculator:
                 else self._method_name
             )
             named_policy = None
-            if discovered_native_graph is not None and (
-                requested_ks_options is None
-                or (
-                    isinstance(requested_ks_options, KsOptions)
-                    and requested_ks_options.composition is None
-                    and requested_ks_options.functional is None
-                    and requested_ks_options._method_ir is None
+            # The v1 execution-policy query is CPU-only, even for identities
+            # also present in the CUDA catalog.
+            if (
+                device == "cpu"
+                and discovered_native_graph is not None
+                and (
+                    requested_ks_options is None
+                    or (
+                        isinstance(requested_ks_options, KsOptions)
+                        and requested_ks_options.composition is None
+                        and requested_ks_options.functional is None
+                        and requested_ks_options._method_ir is None
+                    )
                 )
             ):
                 from ._named_ks import select_execution_policy
@@ -900,6 +909,12 @@ class Calculator:
                 # promise that a particular resource plan can be prepared.
                 correction_budget_supported = (
                     named_model.correction_role is CorrectionRole.DETACHED
+                    or (
+                        named_model.correction_role is CorrectionRole.BOUND
+                        and cuda_r2scan3c_resource_graph(
+                            self._dispersion_method_ir, device
+                        )
+                    )
                 )
             else:
                 correction_nodes = tuple(
