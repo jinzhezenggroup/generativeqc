@@ -6,6 +6,7 @@
 #include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -746,6 +747,99 @@ void test_cpu_df_native_host_budget() {
   }
 }
 
+void test_cpu_direct_native_host_budget() {
+  generativeqc::Context context({sizeof(generativeqc_context_descriptor), GENERATIVEQC_ABI_VERSION,
+                                 0, GENERATIVEQC_BACKEND_CPU_REFERENCE});
+  const std::array<generativeqc_atom, 2> atoms{{{1, 0, 0, -0.7}, {1, 0, 0, 0.7}}};
+  generativeqc::System system(context, atoms, "sto-3g");
+  const std::array<const generativeqc_system*, 2> c_systems{system.get(), system.get()};
+  const std::array<const generativeqc::System*, 2> sdk_systems{&system, &system};
+  auto grid = controls();
+  grid.grid_version = 1;
+  grid.radial_points = 8;
+  grid.angular_polar = 4;
+  grid.angular_azimuth = 8;
+  grid.force_tile_points = 400;
+  constexpr generativeqc_property_flags energy = GENERATIVEQC_PROPERTY_ENERGY;
+  constexpr generativeqc_property_flags both = energy | GENERATIVEQC_PROPERTY_FORCES;
+  constexpr auto probe_limit = std::numeric_limits<std::int64_t>::max();
+
+  for (const auto* selector : {"lda-rks", "pbe-rks"}) {
+    auto method = generativeqc::default_method_descriptor("pbe-rks");
+    method.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
+    method.ks_options = &grid;
+    generativeqc_named_ks_descriptor name{};
+    name.struct_size = sizeof(name);
+    name.abi_version = GENERATIVEQC_ABI_VERSION;
+    name.name = selector;
+    auto baseline = generativeqc::Batch::prepare_named_ks(context, sdk_systems, method, name, 0);
+
+    for (const generativeqc_property_flags properties : {energy, both}) {
+      const bool forces = properties == both;
+      const auto expected = baseline.execute({}, forces);
+      generativeqc::HostResources probe(probe_limit);
+      const auto admitted = [&] {
+        auto batch = generativeqc::Batch::prepare_named_ks_with_direct_host_resources(
+            context, sdk_systems, method, name, probe, probe_limit, properties, 0);
+        return probe.snapshot();
+      }();
+      const auto exact = admitted.retained_bytes + admitted.workspace_bytes;
+      require(admitted.owner_count == 1 && exact > 0 && probe.snapshot().owner_count == 0,
+              "Direct CPU KS SDK quote did not acquire and release one lease");
+
+      const auto reject = [&](const generativeqc::HostResources& pool, std::uint64_t local_limit,
+                              generativeqc_batch_flags flags, generativeqc_status status) {
+        const auto before = pool.snapshot();
+        auto* rejected = reinterpret_cast<generativeqc_batch*>(1);
+        require(generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1(
+                    context.get(), c_systems.data(), c_systems.size(), &method, &name, flags,
+                    pool.get(), local_limit, properties, &rejected) == status &&
+                    !rejected,
+                "Direct CPU KS C admission returned the wrong status or published a batch");
+        const auto after = pool.snapshot();
+        require(after.retained_bytes == before.retained_bytes &&
+                    after.workspace_bytes == before.workspace_bytes &&
+                    after.owner_count == before.owner_count,
+                "Direct CPU KS C admission leaked a lease on refusal");
+      };
+      auto pool = std::make_unique<generativeqc::HostResources>(exact);
+      reject(*pool, exact - 1, 0, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
+      const generativeqc::HostResources short_pool(exact - 1);
+      reject(short_pool, exact, 0, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
+      if (forces)
+        reject(*pool, exact, GENERATIVEQC_BATCH_DISABLE_KS_EXPORT,
+               GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
+
+      auto batch = generativeqc::Batch::prepare_named_ks_with_direct_host_resources(
+          context, sdk_systems, method, name, *pool, exact, properties, 0);
+      const auto live = pool->snapshot();
+      require(live.owner_count == 1 && live.retained_bytes == admitted.retained_bytes &&
+                  live.workspace_bytes == admitted.workspace_bytes,
+              "Direct CPU KS SDK did not publish the exact lease");
+      reject(*pool, exact, 0, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
+      pool.reset();
+
+      if (!forces) {
+        try {
+          (void)batch.execute({}, true);
+          require(false, "Direct CPU KS energy-only SDK lease replayed forces");
+        } catch (const generativeqc::Error& error) {
+          require(error.status() == GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                  "Direct CPU KS energy-only replay returned the wrong status");
+        }
+      }
+      const auto actual = batch.execute({}, forces);
+      require(actual.size() == expected.size(), "Direct CPU KS SDK changed fleet size");
+      for (std::size_t item = 0; item < actual.size(); ++item)
+        require(actual[item].converged && expected[item].converged &&
+                    actual[item].iterations == expected[item].iterations &&
+                    actual[item].energy == expected[item].energy &&
+                    actual[item].forces == expected[item].forces,
+                "Direct CPU KS SDK lease changed the native replay result");
+    }
+  }
+}
+
 void dump_bound_basis() {
   const auto* entry = generativeqc::methods::named_ks::find_method("r2scan-3c-rks");
   std::cout << std::setprecision(17);
@@ -779,6 +873,7 @@ int main(int argc, char**) {
     test_correction_bindings();
     test_cpu_df_inventory_identity();
     test_cpu_df_native_host_budget();
+    test_cpu_direct_native_host_budget();
     test_identity_and_transaction_boundaries();
     test_borrowed_controls_and_extension_aliases();
     test_named_preparation_failures_and_lifetime();
