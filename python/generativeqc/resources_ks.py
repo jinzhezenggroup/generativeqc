@@ -1037,6 +1037,7 @@ def _cuda_stationary_descriptor(
     screening_tolerance: float,
     application_precision_budget: typing.Any = None,
     library: typing.Any = None,
+    fitted: tuple[int, float] | None = None,
 ) -> typing.Any:
     """Serialize the resolved model; native admission owns scientific predicates."""
     from . import _generated_methods, _native
@@ -1058,7 +1059,11 @@ def _cuda_stationary_descriptor(
         energy_tolerance=energy_tolerance,
         density_tolerance=density_tolerance,
         screening_tolerance=screening_tolerance,
-        density_fitting_mode=_native.DENSITY_FITTING_NONE,
+        density_fitting_mode=_native.DENSITY_FITTING_CUDA
+        if fitted is not None
+        else _native.DENSITY_FITTING_NONE,
+        density_fitting_memory_budget_bytes=fitted[0] if fitted is not None else 0,
+        density_fitting_relative_threshold=fitted[1] if fitted is not None else 0,
         precision_mode=_native.PRECISION_FP64
         if precision == "fp64"
         else _native.PRECISION_AUTO,
@@ -1469,7 +1474,7 @@ def ks_resource_request(
         raise NotImplementedError(
             "CUDA nonlocal KS inventory requires FP64 and fused order-3 grids"
         )
-    native_nonlocal_forces = wb97mv and include_forces and _fitted is None
+    native_nonlocal_forces = wb97mv and include_forces
     if cuda_nonlocal and include_forces and not native_nonlocal_forces:
         raise NotImplementedError(
             "CUDA nonlocal KS resource planning does not cover forces"
@@ -2145,7 +2150,7 @@ def ks_resource_request(
                     )
                 )
             if (
-                _fitted is not None
+                (_fitted is not None and not native_nonlocal_forces)
                 or range_pbe
                 or (cuda_nonlocal and not include_forces)
                 or (automatic_cuda and not automatic_cuda_force_model)
@@ -2162,6 +2167,9 @@ def ks_resource_request(
                     density_tolerance=density_tolerance,
                     screening_tolerance=screening_tolerance,
                     application_precision_budget=_application_precision_budget,
+                    fitted=(fitted_budget, metric_threshold)
+                    if _fitted is not None
+                    else None,
                 )
                 stationary = [
                     _native_cuda_stationary_inventory(library, item, descriptor)
