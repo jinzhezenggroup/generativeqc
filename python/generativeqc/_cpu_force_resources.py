@@ -172,8 +172,6 @@ def cpu_force_inventory(
         raise NotImplementedError(
             "CPU stationary force resources do not cover this angular momentum"
         )
-    if status == 4:
-        raise ValueError("CPU public force dense-export domain exceeded")
     if status == 5:
         raise ValueError("CPU public force grid point work budget exceeded")
     if status == 6:
