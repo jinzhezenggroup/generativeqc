@@ -210,6 +210,44 @@ def test_prepared_capacity_mismatch_is_transactional(
     assert not planning_library.limits
 
 
+def test_ragged_stationary_inventory_passes_ordered_atomic_numbers(
+    planning_library: SimpleNamespace,
+) -> None:
+    """A metadata-only quote for independent grids retains their element order."""
+    scalar_query = planning_library.generativeqc_resource_ks_stationary_cuda_v1
+
+    def reject_scalar(*args: Any) -> None:
+        pytest.fail("ragged grid quote dropped ordered atomic numbers")
+
+    def ragged_query(
+        descriptor: Any,
+        shape: Any,
+        shape_count: int,
+        elements: Any,
+        element_count: int,
+        output: Any,
+        output_count: int,
+    ) -> int:
+        assert tuple(elements) == (8, 1, 1) and element_count == 3
+        assert shape[3] == 600
+        return scalar_query(descriptor, shape, shape_count, output, output_count)
+
+    planning_library.generativeqc_resource_ks_stationary_cuda_v1 = reject_scalar
+    planning_library.generativeqc_resource_ks_stationary_cuda_v2 = ragged_query
+    receipt = resources_ks._native_cuda_stationary_inventory(
+        planning_library,
+        {
+            "atoms": 3,
+            "grid_points": 600,
+            "nonlocal_grid_points": 300,
+            "orbital": {"nbf": 7, "primitives": 21, "maximum_angular": 1},
+            "electrons": {"atomic_numbers": (8, 1, 1)},
+        },
+        _native.MethodDescriptor(),
+    )
+    assert receipt is not None and receipt["minimum"] == planning_library.receipts[0][4]
+
+
 def test_stationary_reservations_remain_inside_native_ledger_limit(
     planning_library: SimpleNamespace,
 ) -> None:

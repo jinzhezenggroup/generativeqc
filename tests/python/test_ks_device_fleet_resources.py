@@ -285,13 +285,12 @@ def test_radial_ecp_setup_is_late_only_for_separate_range_owner(
             assert late == values[2] == 0
 
 
-@pytest.mark.parametrize("method", ("r2scan+rvv10-rks", "wb97m-v-rks"))
-def test_cuda_nonlocal_resource_plan_rejects_force_request(method: str) -> None:
+def test_cuda_nonlocal_resource_plan_rejects_unqualified_force_request() -> None:
     """The Hessian SCF inventory does not certify a force consumer's lifetime."""
     atoms = [(1, (0, 0, -0.7)), (1, (0, 0, 0.7))]
     with pytest.raises(NotImplementedError, match="does not cover forces"):
         resources_ks.estimate_ks_resources(
-            [atoms], backend="cuda", method=method, include_forces=True
+            [atoms], backend="cuda", method="r2scan+rvv10-rks", include_forces=True
         )
 
 

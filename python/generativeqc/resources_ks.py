@@ -1115,7 +1115,14 @@ def _native_cuda_stationary_inventory(
     """
     from . import _native
 
-    query = getattr(library, "generativeqc_resource_ks_stationary_cuda_v1", None)
+    ragged_query = (
+        getattr(library, "generativeqc_resource_ks_stationary_cuda_v2", None)
+        if "nonlocal_grid_points" in item
+        else None
+    )
+    query = ragged_query or getattr(
+        library, "generativeqc_resource_ks_stationary_cuda_v1", None
+    )
     if query is None:
         return None
     orbital = item["orbital"]
@@ -1137,15 +1144,25 @@ def _native_cuda_stationary_inventory(
         *(checked_bytes(value, "CUDA KS stationary shape") for value in dimensions)
     )
     output = (ctypes.c_uint64 * len(_CUDA_STATIONARY_INVENTORY_KEYS))()
+    topology_types = (
+        [ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t] if ragged_query else []
+    )
+    topology_args = ()
+    if ragged_query:
+        numbers = item["electrons"]["atomic_numbers"]
+        topology_args = ((ctypes.c_uint32 * len(numbers))(*numbers), len(numbers))
     query.argtypes = [
         ctypes.POINTER(_native.MethodDescriptor),
         ctypes.POINTER(ctypes.c_uint64),
         ctypes.c_size_t,
+        *topology_types,
         ctypes.POINTER(ctypes.c_uint64),
         ctypes.c_size_t,
     ]
     query.restype = ctypes.c_int
-    status = query(ctypes.byref(descriptor), shape, len(shape), output, len(output))
+    status = query(
+        ctypes.byref(descriptor), shape, len(shape), *topology_args, output, len(output)
+    )
     if status == _native.STATUS_NOT_IMPLEMENTED:
         return None
     _native.check(library, status)
@@ -1452,7 +1469,8 @@ def ks_resource_request(
         raise NotImplementedError(
             "CUDA nonlocal KS inventory requires FP64 and fused order-3 grids"
         )
-    if cuda_nonlocal and include_forces:
+    native_nonlocal_forces = wb97mv and include_forces and _fitted is None
+    if cuda_nonlocal and include_forces and not native_nonlocal_forces:
         raise NotImplementedError(
             "CUDA nonlocal KS resource planning does not cover forces"
         )
@@ -1699,13 +1717,22 @@ def ks_resource_request(
         "density_tolerance": density_tolerance,
         "screening_tolerance": screening_tolerance,
         "ks_options": model.to_payload(),
-        "outputs": "energy+forces" if cuda_force_inventory or cpu_forces else "energy",
+        "outputs": "energy+forces"
+        if cuda_force_inventory or cpu_forces or native_nonlocal_forces
+        else "energy",
         "inventory_version": 1,
         "schedule": "ordinary-stream-round-robin"
         if backend == "cuda"
         else "serialized-native",
     }
     has_ecp = any(item["orbital"].get("ecp_terms") for item in items)
+    if native_nonlocal_forces and (
+        has_ecp
+        or any(any(item["orbital"].get("ecp_core_electrons", ())) for item in items)
+    ):
+        raise NotImplementedError(
+            "budgeted CUDA nonlocal forces require an all-electron basis"
+        )
     # Serialized generated-force ownership can retain the largest member's
     # arena across the next SCF replay. Charge exactly the execution policy's
     # maximum caps, including a mixed fleet's all-electron and ECP members.
@@ -1799,7 +1826,10 @@ def ks_resource_request(
         precision,
         json.dumps({"items": items}),
         ("energy", "forces")
-        if cuda_force_inventory or cpu_forces or cpu_fitted_forces
+        if cuda_force_inventory
+        or cpu_forces
+        or cpu_fitted_forces
+        or native_nonlocal_forces
         else ("energy",),
         json.dumps(controls, sort_keys=True),
     )
@@ -2138,6 +2168,10 @@ def ks_resource_request(
                     for item in items
                 ]
             native_stationary = all(item is not None for item in stationary)
+            if native_nonlocal_forces and not native_stationary:
+                raise NotImplementedError(
+                    "budgeted CUDA nonlocal forces require a native stationary inventory"
+                )
             if automatic_cuda and include_forces and not native_stationary:
                 raise NotImplementedError(
                     "automatic CUDA KS forces require a packaged native stationary "
