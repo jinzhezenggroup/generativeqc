@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes as ct
 import os
 import shutil
 from pathlib import Path
@@ -16,6 +17,10 @@ from tools.generativeqc_hessian import (
     rhf_hessian,
     rhf_hvp,
     rhf_hvp_many,
+)
+from tools.generativeqc_hessian.device_assembly import (
+    CudaHessianAccumulator,
+    compile_hvp_assembly,
 )
 from tools.generativeqc_posthf.sources import NativeSource
 from tools.generativeqc_validation.hessian_fixtures import fixture_inputs
@@ -44,6 +49,61 @@ def h2_case() -> object:
         vector = np.random.default_rng(1802).normal(size=(state.nat, 3))
         vector /= np.linalg.norm(vector)
         yield state, vector
+
+
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+    reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the wide matrix CUDA probe",
+)
+def test_large_hessian_assembly_uses_requested_byte_budget(
+    compiler: CudaCompilerAdapter, tmp_path: Path
+) -> None:
+    artifact = compile_hvp_assembly(compiler, tmp_path)
+    target = artifact.metadata["identity"]["target"]
+    old_limit = 12_288
+    with pytest.raises(MemoryError):
+        CudaHessianAccumulator(artifact, coordinates=old_limit + 1, budget_bytes=1)
+    largest_extent = ct.c_size_t(-1).value
+    with pytest.raises(ValueError, match="native size_t"):
+        CudaHessianAccumulator(artifact, coordinates=largest_extent + 1)
+
+    # Use a narrow rectangular matrix to cross either native dimension
+    # boundary without requiring a gigabyte-scale CI allocation.
+    lib = ct.CDLL(str(artifact.library))
+    create = lib.generativeqc_hessian_assembly_create_v1
+    reset = lib.generativeqc_hessian_assembly_reset_v1
+    download = lib.generativeqc_hessian_assembly_download_v1
+    destroy = lib.generativeqc_hessian_assembly_destroy_v1
+    tail = [ct.c_char_p, ct.c_size_t]
+    create.argtypes = (
+        [ct.c_int] * 3 + [ct.c_size_t] * 3 + [ct.POINTER(ct.c_void_p), *tail]
+    )
+    reset.argtypes = [ct.c_void_p, *tail]
+    download.argtypes = [ct.c_void_p, ct.POINTER(ct.c_double), ct.c_size_t, *tail]
+    destroy.argtypes = [ct.c_void_p]
+    destroy.restype = None
+    handle = ct.c_void_p()
+    detail = ct.create_string_buffer(512)
+    device = (0, target["compute_capability_major"], target["compute_capability_minor"])
+    status = (ct.byref(handle), detail, len(detail))
+    assert create(*device, largest_extent, 2, largest_extent, *status) == 1
+    assert not handle
+    for rows, columns in ((old_limit + 1, 2), (2, old_limit + 1)):
+        count = rows * columns
+        budget = count * ct.sizeof(ct.c_double) + ct.sizeof(ct.c_int)
+        assert create(*device, rows, columns, budget - 1, *status) == 7
+        assert not handle
+        assert create(*device, rows, columns, budget, *status) == 0, detail.value
+        try:
+            assert reset(handle, detail, len(detail)) == 0, detail.value
+            output = np.full((rows, columns), np.nan)
+            pointer = output.ctypes.data_as(ct.POINTER(ct.c_double))
+            assert download(handle, pointer, count, detail, len(detail)) == 0, (
+                detail.value
+            )
+            np.testing.assert_array_equal(output, np.zeros_like(output))
+        finally:
+            destroy(handle)
 
 
 def _cuda_kwargs(compiler: CudaCompilerAdapter) -> dict[str, object]:

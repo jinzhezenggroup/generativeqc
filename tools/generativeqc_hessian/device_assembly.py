@@ -308,8 +308,8 @@ class CudaHessianAccumulator:
     ) -> None:
         self._lock = threading.RLock()
         self._handle = ct.c_void_p()
-        if type(coordinates) is not int or not 0 < coordinates <= 12288:
-            raise ValueError("coordinates must be a positive bounded integer")
+        if type(coordinates) is not int or not 0 < coordinates <= ct.c_size_t(-1).value:
+            raise ValueError("coordinates must be a positive native size_t")
         if type(device_id) is not int or not 0 <= device_id < 2**31:
             raise ValueError("device_id must be a nonnegative int32")
         if type(budget_bytes) is not int or not 0 < budget_bytes < 2**63:
