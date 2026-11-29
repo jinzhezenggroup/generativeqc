@@ -19,12 +19,13 @@ effective cap limits each fleet. The shared ledger enforces the sum of retained
 bytes across live leases plus the largest workspace among those leases, and
 serializes preparation and replay on that workspace.
 
-The admitted program identities are the named all-electron strict-FP64 Direct
-CPU LDA/PBE RKS and UKS programs. Force reservation requires KS export and
-prepared analytic-force capability for every item. The requested property set
+At the #3224 source baseline, the admitted program identities were the named
+all-electron strict-FP64 Direct CPU LDA/PBE RKS and UKS programs. Force
+reservation requires KS export and prepared analytic-force capability for
+every item. The requested property set
 is fixed at preparation. This lease does not expand the broader method/backend
-capabilities available elsewhere in the SDK; in particular it does not admit
-hybrids or the CPU PBE DF-J/ECP path added at base #3224.
+capabilities available elsewhere in the SDK; in particular that baseline did
+not admit hybrids or the CPU PBE DF-J/ECP path added in #3224.
 
 The returned batch owns the lease independently of the `HostResources` metadata
 handle. The `Context` remains a lifetime dependency and must outlive the batch.

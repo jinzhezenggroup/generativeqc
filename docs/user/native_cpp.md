@@ -33,10 +33,11 @@ Direct HF admission.
 
 For named, all-electron, strict-FP64 Direct CPU LDA/PBE RKS or UKS fleets, use
 `Batch::prepare_named_ks_with_direct_host_resources` (C ABI:
-`generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1`). This
-admission covers the catalog LDA and PBE programs only; it does not admit
-hybrids. Force requests must include KS export, and every prepared item must
-advertise analytic forces. An energy-only lease cannot later be used for forces.
+`generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1`). Set the
+method descriptor to the PBE RKS or UKS transport carrier matching the catalog
+program's spin; the named selector chooses the electronic model. Force requests
+must include KS export, and every prepared item must advertise analytic forces.
+An energy-only lease cannot later be used for forces.
 
 Create one shared pool, then prepare each fleet with its own effective local
 cap:
@@ -58,13 +59,14 @@ among them. Preparation and replay using the same pool serialize workspace use,
 including across contexts. A short local or shared cap fails preparation without
 publishing a batch or retrying without the lease.
 
-The admission rejects density fitting, packed ERIs, ECPs, hybrids and range
-exchange, nonlocal or dispersion corrections, preliminary guesses, and
-incremental Direct J/K. The reservation is a modeled numeric-capacity bound,
-not a process-RSS limit. Preparation copies its inputs and retains the shared
-ledger; the `HostResources` metadata object may be destroyed after preparation,
-but the `Context` must outlive the batch. Destroying the batch releases its
-reservation.
+The ordinary LDA/PBE admission excludes density fitting, packed ERIs, ECPs,
+preliminary guesses, and incremental Direct J/K. Do not infer admission for a
+hybrid or corrected model from this LDA/PBE scope: the native provider checks
+the exact program and execution options. The reservation is a modeled numeric
+capacity bound, not a process-RSS limit. Preparation copies its inputs and
+retains the shared ledger; the `HostResources` metadata object may be destroyed
+after preparation, but the `Context` must outlive the batch. Destroying the
+batch releases its reservation.
 
 ## Complete named KS programs
 
