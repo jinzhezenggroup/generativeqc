@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cfloat>
+#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,8 @@ namespace generativeqc::dft::dispersion {
 
 // A deliberately bounded scalar baseline, not a promoted GPU schedule.
 inline constexpr int kD4MaximumAtoms = 256;
+// The seven per-atom fixed-charge weights use signed int offsets.
+inline constexpr int kD4IndexableAtoms = INT_MAX / 7;
 inline constexpr int kD4MaximumReferences = 7;
 inline constexpr std::size_t kD4TableElementCount = 86u;
 inline constexpr std::size_t kD4TableReferenceCount = 262u;

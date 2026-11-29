@@ -10,13 +10,16 @@
 
 namespace generativeqc::dft::dispersion {
 
-/** One LU factorization, four augmented vectors, and linear response scratch.
+/** One LU factorization, four augmented vectors, pivots, and linear scratch.
  * No Cartesian-by-charge Jacobian or three-index derivative is retained. */
 GENERATIVEQC_EEQ_RESPONSE_HD inline std::size_t eeq_direction_workspace_elements(int atoms) {
-  if (atoms < 1 || atoms > kEEQMaximumAtoms) return 0;
+  if (atoms < 1 || atoms > kD4IndexableAtoms) return 0;
+  constexpr auto limit = static_cast<std::size_t>(-1) / sizeof(double);
   const auto count = static_cast<std::size_t>(atoms);
   const auto extent = count + 1;
-  return extent * extent + 4 * extent + 10 * count;
+  if (count > (limit - 5) / 15) return 0;
+  const auto vectors = 5 * extent + 10 * count;
+  return extent <= (limit - vectors) / extent ? extent * extent + vectors : 0;
 }
 
 namespace eeq_detail {
@@ -56,10 +59,10 @@ GENERATIVEQC_EEQ_RESPONSE_HD D4Status eeq_directional_pullback(
     SeedProvider seeds, double* gradient, double* action) {
   using namespace eeq_detail;
   namespace scalar = ::generativeqc::generated::dispersion;
-  if (atoms < 1 || atoms > kEEQMaximumAtoms || !tables.elements || !tables.charge_elements ||
+  const auto capacity = eeq_direction_workspace_elements(atoms);
+  if (!capacity || !tables.elements || !tables.charge_elements ||
       tables.element_count != kD4TableElementCount)
     return D4Status::unsupported;
-  const auto capacity = eeq_direction_workspace_elements(atoms);
   if (workspace_elements < capacity || !finite(total_charge)) return D4Status::invalid_argument;
   const auto count = static_cast<std::size_t>(atoms);
   const auto cartesian_bytes = 3 * count * sizeof(double);
@@ -102,7 +105,8 @@ GENERATIVEQC_EEQ_RESPONSE_HD D4Status eeq_directional_pullback(
   double* slope_dot = cn_dot + atoms;
   double* candidate_gradient = slope_dot + atoms;
   double* candidate_action = candidate_gradient + 3 * atoms;
-  int pivots[kEEQMaximumAtoms + 1]{};
+  // Signed int pivot indices are represented exactly in this double arena.
+  double* pivots = candidate_action + 3 * atoms;
   auto status = factor_charge_system(atoms, numbers, xyz, total_charge, tables, raw_cn, rhs_slope,
                                      lu, charges, pivots);
   if (status != D4Status::success) return status;

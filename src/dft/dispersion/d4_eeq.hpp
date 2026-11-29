@@ -60,7 +60,8 @@ GENERATIVEQC_D4_EEQ_HD inline bool finite(double value) {
   return (value == value && value <= DBL_MAX && value >= -DBL_MAX);
 }
 
-GENERATIVEQC_D4_EEQ_HD inline bool lu_factor(double* a, int n, int* pivots) {
+template <class Pivot>
+GENERATIVEQC_D4_EEQ_HD inline bool lu_factor(double* a, int n, Pivot* pivots) {
   for (int k = 0; k < n; ++k) {
     int pivot = k;
     double maximum = fabs(a[static_cast<std::size_t>(k) * n + k]);
@@ -93,14 +94,17 @@ GENERATIVEQC_D4_EEQ_HD inline bool lu_factor(double* a, int n, int* pivots) {
   return true;
 }
 
-GENERATIVEQC_D4_EEQ_HD inline bool lu_solve(const double* lu, int n, const int* pivots,
+template <class Pivot>
+GENERATIVEQC_D4_EEQ_HD inline bool lu_solve(const double* lu, int n, const Pivot* pivots,
                                             double* rhs) {
-  for (int k = 0; k < n; ++k)
-    if (pivots[k] != k) {
+  for (int k = 0; k < n; ++k) {
+    const auto pivot = static_cast<int>(pivots[k]);
+    if (pivot != k) {
       const double tmp = rhs[k];
-      rhs[k] = rhs[pivots[k]];
-      rhs[pivots[k]] = tmp;
+      rhs[k] = rhs[pivot];
+      rhs[pivot] = tmp;
     }
+  }
   for (int i = 1; i < n; ++i)
     for (int j = 0; j < i; ++j) rhs[i] -= lu[static_cast<std::size_t>(i) * n + j] * rhs[j];
   for (int i = n - 1; i >= 0; --i) {
@@ -303,11 +307,12 @@ GENERATIVEQC_D4_EEQ_HD inline bool solve_response(int n, Layout w, const int* pi
 namespace eeq_detail {
 /** Factor the same augmented EEQ system used by the cooperative force provider.
  * Inputs have already passed shape, table and coordinate validation. */
+template <class Pivot>
 GENERATIVEQC_D4_EEQ_HD inline D4Status factor_charge_system(int atoms, const std::int32_t* numbers,
                                                             const double* xyz, double total_charge,
                                                             EEQTables tables, double* raw_cn,
                                                             double* rhs_slope, double* lu,
-                                                            double* charges, int* pivots) {
+                                                            double* charges, Pivot* pivots) {
   const int extent = atoms + 1;
   for (int atom = 0; atom < atoms; ++atom) raw_cn[atom] = 0;
   for (std::size_t index = 0; index < static_cast<std::size_t>(extent) * extent; ++index)

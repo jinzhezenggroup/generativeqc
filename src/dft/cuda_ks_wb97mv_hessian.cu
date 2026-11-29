@@ -1489,7 +1489,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       owner->d3_scratch = layout.reserve(dispersion::d3_hessian_workspace_elements(shape.atoms));
     if (owner->corrections.d4) {
       const auto d4_workspace =
-          shape.atoms <= dispersion::kD4MaximumAtoms
+          shape.atoms <= static_cast<std::size_t>(dispersion::kD4IndexableAtoms)
               ? dispersion::d4_eeq_direction_workspace_elements(static_cast<int>(shape.atoms))
               : 0;
       require(d4_workspace, "unqualified D4 Hessian correction shape");
