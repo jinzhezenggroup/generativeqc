@@ -13,10 +13,14 @@ The highest supplied angular channel is local. Each lower channel denotes
 operator sums normalized real spherical projectors over `m = -l..l`. Orbital
 normalization and Cartesian/spherical ordering come from the ordinary basis
 layer. Supported orbitals are s/p/d/f in Cartesian and real spherical layouts;
-projectors are s/p/d/f, local labels at
-most g, radial powers 0..4, at most 256 AOs and 128 atoms. Unknown parameter
-fields, multiple coefficient rows, spin-orbit formats and higher angular
-momenta are rejected. Parameter import performs no online lookup.
+projectors are s/p/d/f, local labels at most g, and radial powers 0..4. Unknown
+parameter fields, multiple coefficient rows, spin-orbit formats and higher
+angular momenta are rejected. Parameter import performs no online lookup.
+
+System creation checks the ECP metadata but does not impose a separate fixed
+atom or AO limit. A valid system handle does not guarantee that every operation
+will run: CPU and CUDA consumers enforce the workspace, work or index bounds
+of the requested operation, including any method-specific eligibility rules.
 
 ## Interfaces and derivatives
 
