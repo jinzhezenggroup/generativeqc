@@ -22,6 +22,24 @@ struct FactorizedIntegralBatch {
   const double* coordinates{};
 };
 
+/** Contiguous canonical components for one multisite source. The records
+ * contain four exponents and a scale. Each right mask selects all slots of
+ * one non-anchor physical atom. Output is an arena offset in doubles and is
+ * field-major within this source. */
+struct FactorizedMixedSource {
+  std::size_t component_begin, component_end, records, radials, output;
+  unsigned angular[4], masks[3], right_atoms;
+  double coordinates[12];
+};
+
+inline __host__ __device__ constexpr unsigned mixed_right_fields(unsigned right_atoms) {
+  return 13 + 36 * right_atoms;
+}
+
+int launch_factorized_multi_right(const FactorizedMixedSource* sources, std::size_t source_count,
+                                  std::size_t components, const double* records, double* output,
+                                  unsigned radial_tile, int* status, cudaStream_t stream) noexcept;
+
 /** An ERI's directional derivatives vanish if the selected atom is absent
  * or if it translates all four centers together. Negative selects all. */
 inline __host__ __device__ bool active_eri_centers(const long long* atoms, long long atom) {

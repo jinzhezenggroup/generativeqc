@@ -1694,6 +1694,25 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
             std::min(exact_options.max_workspace_bytes, owner->remaining);
         status = owner->exact.prepare(batch, item, expected, exact_options, detail, true);
       }
+      if (status == GENERATIVEQC_STATUS_SUCCESS && owner->exact.work().frozen_multi_right_bytes) {
+        // This sweep needs its private table. Reserve it together with the
+        // exact source before the remaining optional consumers spend slack.
+        const auto source_bytes = owner->exact.work().workspace_bytes;
+        auto allocation = cudaErrorMemoryAllocation;
+        bool host_oom{};
+        if (source_bytes <= owner->remaining && frozen_bytes <= owner->remaining - source_bytes) {
+          allocation = runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes, &host_oom);
+          if (allocation == cudaErrorMemoryAllocation && !host_oom) (void)cudaGetLastError();
+        }
+        if (allocation == cudaErrorMemoryAllocation && !host_oom) {
+          exact_options.max_frozen_multi_right_bytes = 0;
+          status = owner->exact.prepare(batch, item, expected, exact_options, detail, false);
+        } else {
+          check(allocation);
+          owner->charge(frozen_bytes);
+          owner->receipt.frozen_exact_bytes = frozen_bytes;
+        }
+      }
       if (status != GENERATIVEQC_STATUS_SUCCESS) {
         detail = "stationary Hessian exact nuclear J/K: " + detail;
         return status;

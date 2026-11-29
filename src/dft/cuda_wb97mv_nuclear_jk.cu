@@ -93,6 +93,9 @@ struct DeviceGroup {
   std::size_t cache_strides[4]{};
   unsigned cache_slots[4]{0, 1, 2, 3};
   std::size_t resident_offset{}, records_offset{}, projected_offset{};
+  std::size_t mixed_offset{};
+  std::uint32_t mixed_component_end{}, mixed_source{};
+  unsigned char mixed_slots[4]{};
   bool source{};
   double exchange_fraction{};
 };
@@ -135,6 +138,7 @@ struct Layout {
   std::size_t batch_records{}, batch_raw{}, batch_inputs{}, batch_reductions{}, batch_projected{},
       reduction_offsets{}, reduction_entries{}, batch_bytes{}, projection_run_count{};
   std::size_t frozen_owners{}, frozen_owner_capacity{}, frozen_owner_build_bytes{};
+  std::size_t frozen_mixed{}, frozen_mixed_bytes{};
   std::size_t retained_window_source_bytes{};
   std::size_t prepared_geometry{}, prepared_count{};
   std::size_t active_components{}, active_component_capacity{};
@@ -182,6 +186,14 @@ struct FrozenOwnerView {
   const std::uint32_t* values{};
   const frozen_jk::OwnerSegment* segments{};
 };
+struct FrozenMixed {
+  aot::IntegralMixedLaunch launch{};
+  std::size_t components{}, sources{}, primitive_components{}, right_lanes{}, chunk_fields{};
+};
+struct FrozenMixedColumn {
+  const double* jets{};
+  unsigned axis{};
+};
 struct ActiveComponentSpan {
   std::size_t offset{}, count{}, max_radials{};
   std::uint64_t evaluations{}, reduction_terms{};
@@ -205,6 +217,7 @@ struct ContractedPlan {
 struct Schedule {
   Layout plan;
   ContractedPlan contracted;
+  FrozenMixed mixed;
   std::vector<Group> groups;
   std::vector<Tile> tiles;
   std::array<std::vector<std::size_t>, closure_count> closure;
@@ -957,6 +970,135 @@ bool visit_active_atoms(const Schedule& window, const DeviceGroup& group, Emit&&
   return true;
 }
 
+unsigned mixed_slots(const DeviceGroup& group, std::size_t anchor, unsigned char* slots) {
+  unsigned count{};
+  for (unsigned slot = 0; slot < 4; ++slot) {
+    slots[slot] = 3;  // The anchor has no stored right lane.
+    if (static_cast<std::size_t>(group.atoms[slot]) == anchor) continue;
+    const auto* previous = std::find(group.atoms, group.atoms + slot, group.atoms[slot]);
+    slots[slot] = previous != group.atoms + slot ? slots[previous - group.atoms] : count++;
+  }
+  return count;
+}
+
+// Account for both the device and live host sides of C2's optional segments
+// before spending the remaining budget on the generated window.
+void reserve_frozen_owners(Layout& plan, const CudaWb97mvJkOptions& options, std::size_t lists,
+                           std::size_t build) {
+  if (!lists || plan.retained_window_source_bytes) return;
+  const auto spare =
+      std::min({options.max_frozen_owner_bytes, options.max_workspace_bytes - plan.bytes,
+                options.max_batch_workspace_bytes - plan.batch_bytes});
+  if (build >= spare) return;
+  const auto slot = (spare - build) / 2 / 256 * 256;
+  const auto capacity = std::min(slot, (lists + 255) / 256 * 256);
+  if (capacity && append(plan, capacity, 1, plan.frozen_owners)) {
+    plan.frozen_owner_capacity = capacity;
+    plan.frozen_owner_build_bytes = build;
+    plan.batch_bytes += capacity;
+  }
+}
+
+void admit_frozen_multi_right(Schedule& schedule, const CudaWb97mvJkOptions& options,
+                              std::size_t owner_lists, std::size_t owner_build) {
+  if (!options.max_frozen_multi_right_bytes) return;
+  auto candidate = schedule.plan;
+  reserve_frozen_owners(candidate, options, owner_lists, owner_build);
+  const auto host = candidate.frozen_owner_capacity + candidate.frozen_owner_build_bytes;
+  const auto spare = std::min(options.max_workspace_bytes - candidate.bytes,
+                              options.max_batch_workspace_bytes - candidate.batch_bytes);
+  if (host >= spare) return;
+  const auto limit = spare - host;
+  std::size_t largest{};
+  for (auto& window : schedule.windows) {
+    if (window.frozen_atoms.empty() || window.translation_anchor == SIZE_MAX || window.tiles.empty())
+      continue;
+    const auto launch = window.tiles.front().program->integral_mixed;
+    if (!launch || std::any_of(window.tiles.begin(), window.tiles.end(), [&](const Tile& tile) {
+          return tile.program->integral_mixed != launch;
+        }))
+      continue;
+    FrozenMixed mixed{launch};
+    // The dense producer invalidates the last-direction state before it writes.
+    // It can reuse that window's resident jets while C2 projection uses its
+    // separate scratch. Keep each source fully contiguous in one of the slots.
+    const auto resident_limit =
+        (window.plan.resident_direction - window.plan.resident) / sizeof(double);
+    std::size_t resident_values{}, tail_values{};
+    const auto fits_resident = [&](std::size_t width) {
+      return width <= resident_limit - resident_values;
+    };
+    const auto measure = [&](const Group& group) {
+      unsigned char slots[4];
+      const auto rights = mixed_slots(group.device, window.translation_anchor, slots);
+      if (!rights) return true;
+      const auto cart = group.device.components;
+      const auto fields = aot::mixed_right_fields(rights);
+      const auto chunks = (group.radials - 1) / options.radial_tile + 1;
+      std::size_t width{}, primitives{}, lanes{}, fold{};
+      return multiply(cart, fields, width) &&
+             add(fits_resident(width) ? resident_values : tail_values, width) &&
+             multiply(cart, group.radials, primitives) && multiply(primitives, 3 * rights, lanes) &&
+             multiply(width, chunks, fold) && add(mixed.components, cart) &&
+             add(mixed.sources, 1) && add(mixed.primitive_components, primitives) &&
+             add(mixed.right_lanes, lanes) && add(mixed.chunk_fields, fold);
+    };
+    bool fits = true;
+    for (const auto& group : window.groups)
+      if (group.device.source && !measure(group)) {
+        fits = false;
+        break;
+      }
+    Layout storage;
+    std::size_t descriptors{}, tail_offset{};
+    if (!fits || !mixed.sources || mixed.components > UINT32_MAX || mixed.sources > UINT32_MAX ||
+        !append(storage, mixed.sources, sizeof(aot::FactorizedMixedSource), descriptors))
+      continue;
+    auto full = storage;
+    if (!append(full, resident_values, sizeof(double), tail_offset) ||
+        !append(full, tail_values, sizeof(double), tail_offset) ||
+        full.bytes > options.max_frozen_multi_right_bytes ||
+        !append(storage, tail_values, sizeof(double), tail_offset) || storage.bytes > limit)
+      continue;
+    largest = std::max(largest, storage.bytes);
+    const auto resident_begin = window.plan.resident / sizeof(double);
+    const auto tail_begin = (candidate.bytes + tail_offset) / sizeof(double);
+    resident_values = tail_values = 0;
+    std::uint32_t components{}, source{};
+    for (auto& entry : window.groups) {
+      auto& group = entry.device;
+      if (!group.source) {
+        const auto& canonical = window.groups[entry.resident_source].device;
+        group.mixed_offset = canonical.mixed_offset;
+        for (unsigned slot = 0; slot < 4; ++slot)
+          group.mixed_slots[slot] = canonical.mixed_slots[group.cache_slots[slot]];
+        continue;
+      }
+      const auto rights = mixed_slots(group, window.translation_anchor, group.mixed_slots);
+      if (!rights) continue;
+      const auto width = group.components * aot::mixed_right_fields(rights);
+      if (fits_resident(width)) {
+        group.mixed_offset = resident_begin + resident_values;
+        resident_values += width;
+      } else {
+        group.mixed_offset = tail_begin + tail_values;
+        tail_values += width;
+      }
+      group.mixed_source = source++;
+      components += static_cast<std::uint32_t>(group.components);
+      group.mixed_component_end = components;
+    }
+    window.mixed = mixed;
+  }
+  if (!largest) return;
+  // Both the slot start and the measured window extents are already padded.
+  candidate.frozen_mixed = candidate.bytes;
+  candidate.frozen_mixed_bytes = largest;
+  candidate.bytes += largest;
+  candidate.batch_bytes += largest;
+  schedule.plan = candidate;
+}
+
 std::size_t frozen_bin_count(const Schedule& window) {
   constexpr std::size_t bin_limit = 1ULL << 14;
   const auto runs = window.plan.projection_run_count;
@@ -1448,6 +1590,8 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
   if (options.prefer_fresh_direction_batches) {
     if (!omitted) retain_window_sources(result, options);
     if (!plan.retained_window_source_bytes) {
+      if (!certificate)
+        admit_frozen_multi_right(result, options, frozen_list_bound, frozen_build_bound);
       // One typed cache can serve all directions of the current window. Only
       // spend spare arena capacity; never split a window to fit this option.
       // Certified large replays use wider windows to amortize projection and
@@ -1456,12 +1600,24 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
       // moments for every active axis. Leave the narrow resident tier alone.
       const auto cache_limit =
           replay && shape.nao > 96 ? options.max_batch_workspace_bytes / 2 : std::size_t{32} << 20;
-      const auto spare = std::min({cache_limit, options.max_workspace_bytes - plan.bytes,
-                                   options.max_batch_workspace_bytes - plan.batch_bytes});
+      const auto available = [&] {
+        const auto spare = std::min(options.max_workspace_bytes - plan.bytes,
+                                    options.max_batch_workspace_bytes - plan.batch_bytes);
+        const auto host = plan.frozen_owner_capacity + plan.frozen_owner_build_bytes;
+        return host < spare ? spare - host : 0;
+      };
+      const auto spare = std::min(cache_limit, available());
       auto prepared = plan;
       const auto capacity = spare / 256 * 256 / sizeof(aot::FactorizedPairGeometry);
-      for (const auto& [count, unused_tasks] : geometry_windows)
-        if (count <= capacity) prepared.prepared_count = std::max(prepared.prepared_count, count);
+      if (replay) {
+        for (const auto& [count, unused_tasks] : geometry_windows)
+          if (count <= capacity) prepared.prepared_count = std::max(prepared.prepared_count, count);
+      } else {
+        for (const auto& window : result.windows)
+          if (!window.mixed.launch && window.plan.paired_radial_cache &&
+              window.frozen_atoms.size() >= 2 && window.plan.window_radials <= capacity)
+            prepared.prepared_count = std::max(prepared.prepared_count, window.plan.window_radials);
+      }
       if (prepared.prepared_count &&
           append(prepared, prepared.prepared_count, sizeof(aot::FactorizedPairGeometry),
                  prepared.prepared_geometry)) {
@@ -1471,8 +1627,7 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
       // Both source schedules share one device slot. Replay retains only
       // its extent and regenerates the index with the window metadata.
       if (plan.prepared_count) {
-        const auto slack = std::min({max_task_slot, options.max_workspace_bytes - plan.bytes,
-                                     options.max_batch_workspace_bytes - plan.batch_bytes});
+        const auto slack = std::min(max_task_slot, available());
         const auto capacity = slack / 256 * 256 / sizeof(Task);
         std::size_t host_bytes = 24ULL << 20, largest{};
         if (replay)
@@ -1480,8 +1635,8 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
             if (radials <= plan.prepared_count && tasks <= capacity)
               largest = std::max(largest, tasks);
         for (auto& window : result.windows) {
-          if (!window.plan.paired_radial_cache || window.frozen_atoms.size() < 2 ||
-              window.plan.window_radials > plan.prepared_count)
+          if (window.mixed.launch || !window.plan.paired_radial_cache ||
+              window.frozen_atoms.size() < 2 || window.plan.window_radials > plan.prepared_count)
             continue;
           if (window.frozen_atoms.size() > host_bytes / sizeof(ActiveComponentAtom)) continue;
           const auto spans = window.frozen_atoms.size() * sizeof(ActiveComponentAtom);
@@ -1503,22 +1658,8 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
       }
     }
   }
-  if (!plan.retained_window_source_bytes && frozen_list_bound) {
-    // Charge one device list and its simultaneous host copy and build scratch
-    // to the exact arena allowance, after the integral schedule is fixed.
-    const auto spare =
-        std::min({options.max_frozen_owner_bytes, options.max_workspace_bytes - plan.bytes,
-                  options.max_batch_workspace_bytes - plan.batch_bytes});
-    if (frozen_build_bound < spare) {
-      const auto slot = (spare - frozen_build_bound) / 2 / 256 * 256;
-      const auto capacity = std::min(slot, (frozen_list_bound + 255) / 256 * 256);
-      if (capacity && append(plan, capacity, 1, plan.frozen_owners)) {
-        plan.frozen_owner_capacity = capacity;
-        plan.frozen_owner_build_bytes = frozen_build_bound;
-        plan.batch_bytes += capacity;
-      }
-    }
-  }
+  if (!plan.frozen_mixed_bytes)
+    reserve_frozen_owners(plan, options, frozen_list_bound, frozen_build_bound);
   if (replay) result.replay_source_words = std::move(source_words);
   result.source_groups = retained;
   return cudaSuccess;
@@ -1896,6 +2037,34 @@ __global__ void prepare_batch_geometry(const DeviceGroup* groups, std::size_t co
     }
   }
 }
+__global__ void bind_mixed_sources(const DeviceGroup* groups, std::size_t count,
+                                   const double* basis, aot::FactorizedMixedSource* sources) {
+  for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < count;
+       index += static_cast<std::size_t>(blockDim.x) * gridDim.x) {
+    const auto& group = groups[index];
+    if (!group.mixed_component_end) continue;
+    auto& source = sources[group.mixed_source];
+    source.component_begin = group.mixed_component_end - group.components;
+    source.component_end = group.mixed_component_end;
+    source.records = group.records_offset;
+    source.radials = 1;
+    source.output = group.mixed_offset;
+    source.right_atoms = 0;
+    for (auto& mask : source.masks) mask = 0;
+    for (unsigned slot = 0; slot < 4; ++slot) {
+      source.angular[slot] = group.shells[slot].angular;
+      source.radials *= group.shells[slot].primitive_count;
+      for (unsigned axis = 0; axis < 3; ++axis)
+        source.coordinates[3 * slot + axis] = basis[3 * group.atoms[slot] + axis];
+      const auto right = group.mixed_slots[slot];
+      if (right < 3) {
+        source.masks[right] |= 1u << slot;
+        if (source.right_atoms <= right) source.right_atoms = right + 1;
+      }
+    }
+  }
+}
+
 __global__ void accumulate_batches(const DeviceGroup* groups, const DeviceTile* tiles,
                                    const aot::FactorizedIntegralBatch* batches,
                                    const BatchReduction* reductions, std::size_t count,
@@ -1946,9 +2115,10 @@ __device__ void project_values(CudaWb97mvJkShape shape, const DeviceGroup* group
                                const double* basis, const double* direction, const double* density,
                                const double* delta_density, const double* cache, double* projected,
                                int* status, std::size_t first, std::size_t stride,
-                               std::size_t field_stride = 0) {
+                               std::size_t field_stride = 0, const double* mixed_jvp = nullptr) {
   // The packed caller checks status uniformly before entering a shared-memory tile.
   if (!Frozen && projection_failed(status)) return;
+  const auto* jvp = mixed_jvp ? mixed_jvp : cache + 13 * group->components;
   for (std::size_t quartet = first; quartet < group->quartets; quartet += stride) {
     std::size_t local[4], ao[4];
     quartet_coordinates(quartet, group, local);
@@ -1979,7 +2149,7 @@ __device__ void project_values(CudaWb97mvJkShape shape, const DeviceGroup* group
               integral[1 + coordinate] +=
                   coefficient * cache[(1 + source) * group->components + component];
               integral[13 + coordinate] +=
-                  coefficient * cache[(13 + source) * group->components + component];
+                  coefficient * jvp[source * group->components + component];
             }
           }
     double motion{};
@@ -2027,17 +2197,33 @@ __global__ void project(CudaWb97mvJkShape shape, const DeviceGroup* group, const
                  blockIdx.x * blockDim.x + threadIdx.x,
                  static_cast<std::size_t>(blockDim.x) * gridDim.x);
 }
+struct FrozenJet {
+  const double* value_gradient;
+  const double* jvp;
+};
+__device__ FrozenJet frozen_jet(const DeviceGroup& group, const double* resident,
+                                FrozenMixedColumn mixed, long long atom) {
+  if (!mixed.jets) return {resident + group.resident_offset, nullptr};
+  unsigned slot = 0;
+  while (group.atoms[slot] != atom) ++slot;  // Projection already checked incidence.
+  const auto* fields = mixed.jets + group.mixed_offset;
+  const auto lane = 3 * group.mixed_slots[slot] + mixed.axis;
+  return {fields, fields + (13 + 12 * lane) * group.components};
+}
+
 __global__ void project_batches(CudaWb97mvJkShape shape, const DeviceGroup* groups,
                                 std::size_t first, std::size_t count, std::size_t offset,
                                 const double* basis, const double* direction, const double* density,
                                 const double* delta_density, const double* resident,
-                                double* projected, long long frozen_atom, int* status) {
+                                double* projected, long long frozen_atom, int* status,
+                                FrozenMixedColumn mixed) {
   for (std::size_t index = first + blockIdx.x; index < first + count; index += gridDim.x) {
     const auto* group = groups + index;
     if (!aot::active_eri_centers(group->atoms, frozen_atom)) continue;
-    project_values(shape, group, basis, direction, density, delta_density,
-                   resident + group->resident_offset,
-                   projected + (group->projected_offset - offset), status, threadIdx.x, blockDim.x);
+    const auto jet = frozen_jet(*group, resident, mixed, frozen_atom);
+    project_values(shape, group, basis, direction, density, delta_density, jet.value_gradient,
+                   projected + (group->projected_offset - offset), status, threadIdx.x, blockDim.x,
+                   0, jet.jvp);
   }
 }
 
@@ -2103,7 +2289,8 @@ __global__ void project_frozen_batches(CudaWb97mvJkShape shape, const DeviceGrou
                                        const double* basis, const double* direction,
                                        const double* density, const double* delta_density,
                                        const double* resident, double* projected,
-                                       long long frozen_atom, int* status) {
+                                       long long frozen_atom, int* status,
+                                       FrozenMixedColumn mixed) {
   __shared__ double shared[Shared ? frozen_fields * shared_frozen_quartets : 1];
   if constexpr (Shared) {
     if (__syncthreads_or(threadIdx.x == 0 && projection_failed(status))) return;
@@ -2116,9 +2303,9 @@ __global__ void project_frozen_batches(CudaWb97mvJkShape shape, const DeviceGrou
     auto* output = projected + (group->projected_offset - offset);
     const auto stride = Shared ? shared_frozen_quartets : group->quartets;
     auto* fields = Shared ? shared : output;
-    project_values<true>(shape, group, basis, direction, density, delta_density,
-                         resident + group->resident_offset, fields, status, threadIdx.x, blockDim.x,
-                         stride);
+    const auto jet = frozen_jet(*group, resident, mixed, frozen_atom);
+    project_values<true>(shape, group, basis, direction, density, delta_density, jet.value_gradient,
+                         fields, status, threadIdx.x, blockDim.x, stride, jet.jvp);
     if constexpr (Shared) {
       __syncthreads();
       fold_frozen_group(shape, group, fields, stride, output);
@@ -2148,16 +2335,17 @@ __global__ void project_single_frozen_batches(CudaWb97mvJkShape shape, const Dev
                                               std::size_t offset, const double* basis,
                                               const double* direction, const double* density,
                                               const double* delta_density, const double* resident,
-                                              double* projected, long long frozen_atom,
-                                              int* status) {
+                                              double* projected, long long frozen_atom, int* status,
+                                              FrozenMixedColumn mixed) {
   if (projection_failed(status)) return;
   for (std::size_t item = blockIdx.x * blockDim.x + threadIdx.x; item < count;
        item += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
     const auto* group = groups + first + item;
     if (!aot::active_eri_centers(group->atoms, frozen_atom)) continue;
     double fields[frozen_fields];
-    project_values<true>(shape, group, basis, direction, density, delta_density,
-                         resident + group->resident_offset, fields, status, 0, 1, 1);
+    const auto jet = frozen_jet(*group, resident, mixed, frozen_atom);
+    project_values<true>(shape, group, basis, direction, density, delta_density, jet.value_gradient,
+                         fields, status, 0, 1, 1, jet.jvp);
     const auto motion_fields = frozen_motion_fields(*group, shape.spins);
     auto* output = projected + (group->projected_offset - offset);
     for (unsigned center = 0; center < 4; ++center) {
@@ -2443,7 +2631,7 @@ cudaError_t run_batched(const Schedule& selected, CudaWb97mvJkShape shape, char*
                         const aot::FactorizedPairGeometry* prepared = nullptr,
                         const ActiveComponentAtom* active_atom = nullptr,
                         const aot::FactorizedActiveComponent* active_tasks = nullptr,
-                        FrozenOwnerView frozen = {}) {
+                        FrozenOwnerView frozen = {}, FrozenMixedColumn mixed = {}) {
   auto error = cudaSuccess;
   const auto& plan = selected.plan;
   const auto* groups = reinterpret_cast<const DeviceGroup*>(base + plan.groups);
@@ -2470,7 +2658,7 @@ cudaError_t run_batched(const Schedule& selected, CudaWb97mvJkShape shape, char*
       work.indexed_component_blocks += span.count;
       work.reduction_terms += span.reduction_terms;
     }
-  } else if (!reuse) {
+  } else if (!reuse && !mixed.jets) {
     for (const auto& run : selected.batch_runs) {
       const auto& tile = selected.tiles[run.tile];
       auto first = run.first + run.count;
@@ -2504,6 +2692,8 @@ cudaError_t run_batched(const Schedule& selected, CudaWb97mvJkShape shape, char*
       ++work.integral_launches;
       work.component_evaluations += components;
       if (prepared) work.prepared_geometry_components += components;
+      else
+        work.primitive_geometry_evaluations += components;
       work.reduction_terms += radial_terms;
     }
     if (error == cudaSuccess && !plan.paired_radial_cache) {
@@ -2531,19 +2721,19 @@ cudaError_t run_batched(const Schedule& selected, CudaWb97mvJkShape shape, char*
     if (bin && plan.max_quartets == 1)
       project_single_frozen_batches<<<blocks(count), 128, 0, stream>>>(
           shape, groups, first, count, run.offset, basis, direction, density, delta_density,
-          resident, projected, atom, status);
+          resident, projected, atom, status, mixed);
     else if (bin && separate_frozen_fold(plan))
       project_frozen_batches<false><<<projection_blocks, 128, 0, stream>>>(
           shape, groups, first, count, run.offset, basis, direction, density, delta_density,
-          resident, projected, atom, status);
+          resident, projected, atom, status, mixed);
     else if (bin)
       project_frozen_batches<true><<<projection_blocks, 128, 0, stream>>>(
           shape, groups, first, count, run.offset, basis, direction, density, delta_density,
-          resident, projected, atom, status);
+          resident, projected, atom, status, mixed);
     else
       project_batches<<<projection_blocks, 128, 0, stream>>>(
           shape, groups, first, count, run.offset, basis, direction, density, delta_density,
-          resident, projected, atom, status);
+          resident, projected, atom, status, mixed);
     error = cudaGetLastError();
     ++work.projection_launches;
     if (error != cudaSuccess) break;
@@ -2871,6 +3061,9 @@ CudaWb97mvNuclearJk::Plan::~Plan() = default;
 std::size_t CudaWb97mvNuclearJk::Plan::bytes() const noexcept {
   return impl_ ? impl_->selected.plan.bytes : 0;
 }
+std::size_t CudaWb97mvNuclearJk::Plan::frozen_multi_right_bytes() const noexcept {
+  return impl_ ? impl_->selected.plan.frozen_mixed_bytes : 0;
+}
 cudaError_t CudaWb97mvNuclearJk::Plan::build(const CudaWb97mvJkShape& shape,
                                              std::span<const Shell> shells,
                                              const CudaWb97mvJkOptions& options,
@@ -3017,7 +3210,10 @@ cudaError_t CudaWb97mvNuclearJk::prepare(Plan& admitted, const CudaWb97mvJkRefer
                     layout.projections,
                     layout.reductions};
     if (state.ready) state.work.resident_integral_bytes = layout.resident_bytes;
-    if (state.ready) state.work.batched_workspace_bytes = layout.batch_bytes;
+    if (state.ready) {
+      state.work.batched_workspace_bytes = layout.batch_bytes;
+      state.work.frozen_multi_right_bytes = layout.frozen_mixed_bytes;
+    }
     if (state.ready) state.work.retained_window_source_bytes = layout.retained_window_source_bytes;
     if (state.ready)
       state.work.streaming_tiles = state.schedule.windows.size() + state.schedule.replay_windows;
@@ -3072,6 +3268,10 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
       !multiply(table_values, sizeof(double), table_bytes) ||
       coordinates > UINT64_MAX - state.work.attempted_actions ||
       plan.components > (UINT64_MAX - state.work.component_evaluations) / coordinates ||
+      plan.components > (UINT64_MAX - state.work.primitive_geometry_evaluations) / coordinates ||
+      plan.components > (UINT64_MAX - state.work.frozen_mixed_right_lanes) / coordinates ||
+      plan.components > UINT64_MAX - state.work.frozen_multi_right_sources ||
+      plan.components > UINT64_MAX - state.work.frozen_multi_right_windows ||
       plan.components > (UINT64_MAX - state.work.prepared_geometry_components) / coordinates ||
       plan.components > (UINT64_MAX - state.work.indexed_component_blocks) / coordinates ||
       plan.radial_records > UINT64_MAX - state.work.prepared_geometry_records_bound ||
@@ -3179,18 +3379,44 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
       error = cudaEventRecord(upload_complete, stream);
       copying = error == cudaSuccess;
     }
+    const auto* groups = reinterpret_cast<const DeviceGroup*>(base + window.plan.groups);
+    const auto* records = reinterpret_cast<const double*>(base + window.plan.batch_records);
+    double* jets = nullptr;
+    if (error == cudaSuccess && window.mixed.launch) {
+      auto* sources = reinterpret_cast<aot::FactorizedMixedSource*>(base + plan.frozen_mixed);
+      jets = reinterpret_cast<double*>(base);
+      bind_mixed_sources<<<blocks(window.groups.size()), 128, 0, stream>>>(
+          groups, window.groups.size(), reference.basis, sources);
+      error = cudaGetLastError();
+      if (error == cudaSuccess)
+        error = static_cast<cudaError_t>(window.mixed.launch(
+            sources, window.mixed.sources, window.mixed.components, records, jets,
+            static_cast<unsigned>(state.options.radial_tile), status, stream));
+      if (error == cudaSuccess) {
+        ++state.work.integral_launches;
+        ++state.work.frozen_multi_right_windows;
+        state.work.frozen_multi_right_sources += window.mixed.sources;
+        state.work.component_evaluations += window.mixed.primitive_components;
+        state.work.primitive_geometry_evaluations += window.mixed.primitive_components;
+        state.work.frozen_mixed_right_lanes += window.mixed.right_lanes;
+        state.work.reduction_terms += window.mixed.chunk_fields;
+      }
+    }
     aot::FactorizedPairGeometry* prepared = nullptr;
-    if (error == cudaSuccess && window.plan.paired_radial_cache &&
+    if (error == cudaSuccess && !jets && window.plan.paired_radial_cache &&
         window.frozen_atoms.size() >= 2 && window.plan.window_radials <= plan.prepared_count) {
       prepared = reinterpret_cast<aot::FactorizedPairGeometry*>(base + plan.prepared_geometry);
       prepare_batch_geometry<<<std::min<std::size_t>(window.groups.size(), 65535), 128, 0,
-                               stream>>>(
-          reinterpret_cast<const DeviceGroup*>(base + window.plan.groups), window.groups.size(),
-          reference.basis, reinterpret_cast<const double*>(base + window.plan.batch_records),
-          prepared, status);
+                               stream>>>(groups, window.groups.size(), reference.basis, records,
+                                         prepared, status);
       error = cudaGetLastError();
-      if (error == cudaSuccess)
+      if (error == cudaSuccess) {
         state.work.prepared_geometry_records_bound += window.plan.window_radials;
+        for (const auto& group : window.groups)
+          if (group.device.source &&
+              aot::active_eri_centers(group.device.atoms, group.device.atoms[0]))
+            state.work.primitive_geometry_evaluations += group.radials;
+      }
     }
     for (std::size_t index = 0; index < window.frozen_atoms.size(); ++index) {
       const auto atom = window.frozen_atoms[index];
@@ -3212,7 +3438,7 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
                             hvp + column * coordinates,
                             has_anchor ? table + anchor * plan.panels : nullptr,
                             has_anchor ? hvp + anchor * coordinates : nullptr, prepared, active,
-                            indexed ? tasks : nullptr, owners);
+                            indexed ? tasks : nullptr, owners, {jets, static_cast<unsigned>(axis)});
       }
     }
     return error;
@@ -3275,11 +3501,16 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
       error = cudaErrorUnknown;
     }
   }
+  // Only the initial route check may request per-column replay. An error
+  // after touching the private table invalidates this transaction.
+  const auto fail_dense = [stream](cudaError_t failure) {
+    return drain(failure == cudaErrorNotSupported ? cudaErrorUnknown : failure, stream);
+  };
   if (upload_complete) {
     if (error == cudaSuccess) error = finish_upload();
     const auto destroy = cudaEventDestroy(upload_complete);
     if (error != cudaSuccess || destroy != cudaSuccess)
-      return drain(error == cudaSuccess ? destroy : error, stream);
+      return fail_dense(error == cudaSuccess ? destroy : error);
   }
   for (std::size_t column = 0; column < coordinates && error == cudaSuccess; ++column) {
     symmetric<<<blocks(plan.panels), 128, 0, stream>>>(
@@ -3298,7 +3529,7 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
     error = cudaGetLastError();
   }
   if (error == cudaSuccess) state.work.completed_actions += coordinates;
-  return error;
+  return error == cudaSuccess ? error : fail_dense(error);
 }
 
 cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const double* density,
@@ -3358,6 +3589,7 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
     if ((error = device_buffer(outputs[index], reference.device_id)) != cudaSuccess) return error;
   }
   if (state.work.component_evaluations > UINT64_MAX - plan.components ||
+      state.work.primitive_geometry_evaluations > UINT64_MAX - plan.components ||
       state.work.projection_terms_bound > UINT64_MAX - plan.projections ||
       state.work.reduction_terms > UINT64_MAX - plan.reductions)
     return cudaErrorInvalidValue;
@@ -3437,6 +3669,7 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
                                               groups[index].atoms, direction, raw, status, stream);
           if (error == cudaSuccess) {
             state.work.component_evaluations += count * tile.device.count;
+            state.work.primitive_geometry_evaluations += count * tile.device.count;
             ++state.work.integral_launches;
             accumulate<<<1, 128, 0, stream>>>(groups + index, tiles + tile_index, raw, cache,
                                               status);
