@@ -690,10 +690,6 @@ class Calculator:
                 )
         intrinsic_df_rccsdt = method_id == _native.METHOD_DF_RCCSD_T
         if intrinsic_df_rccsdt:
-            if device != "cuda":
-                raise NotImplementedError(
-                    "df-rccsd(t) currently requires device='cuda'"
-                )
             if auxiliary_basis is None:
                 raise ValueError("df-rccsd(t) requires an explicit auxiliary_basis")
             if (
@@ -701,7 +697,7 @@ class Calculator:
                 or density_fitting is False
                 or str(density_fitting).lower() == "none"
             ):
-                density_fitting = "cuda"
+                density_fitting = "cuda" if device == "cuda" else "cpu"
         if isinstance(density_fitting, bool):
             density_fitting = "cpu" if density_fitting else "none"
         density_fitting_modes = {
@@ -747,14 +743,19 @@ class Calculator:
                 raise ValueError(
                     "correlation-only DF-MP2 requires an explicit auxiliary basis"
                 )
-        if intrinsic_df_rccsdt and density_fitting_mode not in (
-            _native.DENSITY_FITTING_CUDA,
-            _native.DENSITY_FITTING_AUTO,
-            _native.DENSITY_FITTING_FULL_CUDA,
-        ):
-            raise NotImplementedError(
-                "df-rccsd(t) currently requires CUDA density fitting"
+        if intrinsic_df_rccsdt:
+            required_modes = (
+                (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_FULL_CUDA)
+                if device == "cuda"
+                else (_native.DENSITY_FITTING_CPU_REFERENCE,)
             )
+            if density_fitting_mode not in (
+                *required_modes,
+                _native.DENSITY_FITTING_AUTO,
+            ):
+                raise NotImplementedError(
+                    "DF-RCCSD(T) density fitting must match its device"
+                )
         if (
             auxiliary_basis is not None
             and density_fitting_mode == _native.DENSITY_FITTING_NONE
