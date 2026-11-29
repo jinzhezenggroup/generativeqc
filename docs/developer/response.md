@@ -248,6 +248,11 @@ exporter's `metric` avoids rebuilding it during backend preparation.
 `RHFResponseOperator.apply` is the JVP, `apply_transpose` is the VJP entry point, and `dot_identity` checks the
 Euclidean transpose identity.
 
+`to_dense()` is an opt-in diagnostic export, not a solver path. It forms one
+column per response action. Raise both `maximum_actions` and
+`maximum_numeric_bytes` to export a larger Jacobian; the byte budget covers
+the FP64 export matrix and two vectors, not the backend's own work or scratch.
+
 `explicit_rhf_response_matrix` independently assembles the tiny MO matrix
 
 ```text

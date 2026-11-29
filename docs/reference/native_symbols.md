@@ -7774,7 +7774,8 @@ A nonstationary input requires an already negative target mode, not minimum esca
 All controls are explicit, finite and positive; coordinate triples are finite Bohr.
 project_rigid_motions is zero or one. The optional initial_mode has count values.
 All numerical output pointers and detail are required and must not overlap inputs
-or one another. coordinate_count<=max_coordinates<=300. detail_capacity>=1.
+or one another. coordinate_count must fit max_coordinates and the checked numeric budget.
+detail_capacity>=1.
 evaluator is required; progress and cancelled may be NULL. Callbacks bind one fixed
 physical model/state policy; this mathematical owner does not establish their chemistry.
 
