@@ -78,11 +78,15 @@ capability is unavailable, preparation fails rather than using a fallback.
 
 The Python batch interface also accepts a shared `HostResources` pool for
 all-electron Direct FP64 CUDA LDA/PBE RKS and UKS with through-d shells,
-device-fused XC and `initial_guess=None`. Use an explicit
-`properties=("energy",)` resource plan and pass it to `prepare_batch` with
-the pool. The native owner checks host capacity before copying batch topology
-or creating device providers. A pooled batch defaults to energy-only replay;
-the lease does not admit forces, Hessians, fitted Fock, or corrections.
+device-fused XC and `initial_guess=None`. Use an explicit resource plan for
+`properties=("energy",)` or `properties=("energy", "forces")` and pass it to
+`prepare_batch` with the pool. Force plans require native analytic-force
+support for every prepared system; an energy-only plan cannot be upgraded to
+forces. Force-capable leases charge the native Direct Fock host envelope, the
+native stationary AO-map host capacity, and the aggregate force-output extent.
+The native owner checks host capacity before copying batch topology or creating
+device providers. Hessians, fitted Fock, corrections, response, and compatibility
+Python force evaluation are outside this lease.
 
 Budgeted all-electron FP64 CUDA ωB97M-V forces require a native stationary
 capacity receipt for every item. Direct and CUDA density-fitted full-range

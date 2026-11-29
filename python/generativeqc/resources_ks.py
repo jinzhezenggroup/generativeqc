@@ -2086,10 +2086,8 @@ def ks_resource_request(
                 )
             )
             fock = None
-            direct_semilocal_energy = (
-                _cuda_energy_only
-                and not include_forces
-                and _fitted is None
+            direct_semilocal_host_fock = (
+                _fitted is None
                 and method in ("lda-rks", "lda-uks", "pbe-rks", "pbe-uks")
                 and precision == "fp64"
                 and model.xc_schedule == "device_fused"
@@ -2146,9 +2144,10 @@ def ks_resource_request(
                         kind="persistent",
                     )
                 )
-            elif direct_semilocal_energy:
+            elif direct_semilocal_host_fock:
                 # Use the same native pageable envelope as the prepared owner.
-                # Leave the established semilocal device inventory unchanged.
+                # Force requests retain the same Direct source and its already
+                # qualified first-order provider capacity.
                 estimates.append(
                     ResourceEstimate(
                         "all KS Direct Fock host envelopes",
