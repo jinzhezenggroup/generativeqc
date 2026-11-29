@@ -238,17 +238,23 @@ def _execute_native_cpu_cbs(
     basis_slots: tuple[BasisSet, BasisSet, BasisSet],
     started: float,
 ) -> CBSResult:
-    """Run and translate one admitted conventional CPU CBS transaction."""
+    """Run and translate one admitted CPU CBS transaction."""
     unrestricted = multiplicity != 1
     calculators = []
     for group in schedule:
+        basis = basis_slots[group.basis_slot]
+        group_options = dict(options)
+        auxiliary_basis = workflow._auxiliary_bases.get(basis.identity)
+        if auxiliary_basis is not None:
+            group_options["density_fitting"] = group.density_fitting
+            group_options["auxiliary_basis"] = auxiliary_basis
         calculator = Calculator(
             method=group.components[0].method,
-            basis=basis_slots[group.basis_slot],
+            basis=basis,
             device="cpu",
             device_id=workflow.device_id,
             precision="fp64",
-            **dict(options),
+            **group_options,
         )
         calculator._preflight_hf_basis(geometry, compute_forces=forces_requested)
         calculators.append(calculator)
@@ -256,6 +262,7 @@ def _execute_native_cpu_cbs(
     library = calculators[0]._library
     context = ctypes.c_void_p()
     systems = []
+    auxiliaries = []
     group_inputs = []
     try:
         descriptor = calculators[0]._context_descriptor()
@@ -275,7 +282,17 @@ def _execute_native_cpu_cbs(
                 context, geometry, charge, multiplicity
             )
             systems.append(system)
-            method = calculator._method_descriptor(systems=(geometry,))
+            auxiliary = None
+            if calculator._auxiliary_basis is not None:
+                auxiliary = calculator._create_native_system(
+                    context,
+                    geometry,
+                    charge,
+                    multiplicity,
+                    calculator._auxiliary_basis,
+                )
+                auxiliaries.append(auxiliary)
+            method = calculator._method_descriptor(auxiliary, systems=(geometry,))
             group_inputs.append((system, method))
         basis_identities = tuple(basis.identity for basis in basis_slots)
         native_result = native_cbs_execute(
@@ -285,10 +302,13 @@ def _execute_native_cpu_cbs(
             basis_identities,
             tuple(group_inputs),
             unrestricted=unrestricted,
-            fitted=False,
+            fitted=bool(workflow._auxiliary_bases),
+            fitted_reference=workflow.hf_reference == "df",
             force_atom_count=len(geometry) if forces_requested else 0,
         )
     finally:
+        for auxiliary in reversed(auxiliaries):
+            library.generativeqc_system_destroy(auxiliary)
         for system in reversed(systems):
             library.generativeqc_system_destroy(system)
         if context.value:
@@ -496,12 +516,15 @@ def _execute_native_cpu_cbs(
                 .ecp_core_electrons
                 for atom in geometry
             ),
-            "density_fitting": False,
+            "density_fitting": bool(workflow._auxiliary_bases),
             "hf_reference": workflow.hf_reference,
             "spin_reference": "uhf" if unrestricted else "rhf",
             "charge": charge,
             "multiplicity": multiplicity,
-            "auxiliary_basis_identities": {},
+            "auxiliary_basis_identities": {
+                identity: basis.identity
+                for identity, basis in workflow._auxiliary_bases.items()
+            },
         },
         time.perf_counter() - started,
         tuple(execution_groups),
@@ -579,10 +602,12 @@ class CCSDTCBSCalculator:
     ) -> None:
         """Bind basis/cardinal snapshots and the shared correlation Hamiltonian.
 
-        Supplying two auxiliary bases selects CUDA correlation-only DF for
-        both MP2 and CCSD(T), retaining conventional RHF references. A distinct
-        correction basis requires its own explicit auxiliary basis. Equal
-        orbital bases must use the same auxiliary snapshot within this model.
+        Supplying two auxiliary bases selects fitted correlation for both MP2
+        and CCSD(T), retaining conventional HF references. CPU native CBS
+        execution currently admits this model for unrestricted UHF/UMP2/UCCSD(T)
+        groups only; restricted and fitted-HF CPU CBS remain unimplemented. A
+        distinct correction basis requires its own explicit auxiliary basis.
+        Equal orbital bases must use the same auxiliary snapshot within this model.
         ``hf_reference="df"`` selects full DF rather than a DF initial guess;
         the supplied auxiliary snapshots then serve both JK and correlation.
         ``preconvergence`` selects bounded DF-CCSD/Lambda auxiliary warmup
@@ -639,10 +664,6 @@ class CCSDTCBSCalculator:
             fitted = tuple(_basis_snapshot(basis) for basis in auxiliary_bases)
             if len(fitted) != 2:
                 raise ValueError("DF-CBS requires two explicit auxiliary bases")
-            if device != "cuda":
-                raise NotImplementedError(
-                    "DF-CBS analytic endpoints currently require CUDA"
-                )
             auxiliaries = {
                 low.basis.identity: fitted[0],
                 high.basis.identity: fitted[1],
@@ -665,12 +686,16 @@ class CCSDTCBSCalculator:
         elif correction_auxiliary_basis is not None:
             raise ValueError("correction_auxiliary_basis requires auxiliary_bases")
         self._auxiliary_bases = MappingProxyType(auxiliaries)
-        if preconvergence == "mixed" and not auxiliaries:
+        if preconvergence == "mixed" and (not auxiliaries or device != "cuda"):
             raise NotImplementedError("mixed CBS preconvergence requires CUDA DF bases")
         if hf_reference not in ("exact", "df"):
             raise ValueError("hf_reference must be 'exact' or 'df'")
         if hf_reference == "df" and not auxiliaries:
             raise ValueError("DF-HF CBS requires explicit auxiliary_bases")
+        if device == "cpu" and hf_reference == "df":
+            raise NotImplementedError(
+                "CPU fitted CBS currently requires hf_reference='exact'"
+            )
         self.hf_reference = hf_reference
         checked_integer(device_id, "CBS device ID", high=2**31 - 1)
         if hf_extrapolation not in ("exponential", "highest"):
@@ -920,6 +945,27 @@ class CCSDTCBSCalculator:
 
             basis_slots = (low.basis, high.basis, self.correction_basis)
             schedule = self._schedules[int(unrestricted)]
+            if self.device == "cpu" and self._auxiliary_bases:
+                if not unrestricted:
+                    raise NotImplementedError(
+                        "CPU fitted CBS currently supports only unrestricted UHF/UMP2/UCCSD(T)"
+                    )
+                if options.get("resource_budget") is not None:
+                    raise NotImplementedError(
+                        "CPU fitted CBS native execution does not accept an external ResourceBudget"
+                    )
+                return _execute_native_cpu_cbs(
+                    self,
+                    geometry,
+                    charge=charge,
+                    multiplicity=multiplicity,
+                    forces_requested=forces_requested,
+                    options=options,
+                    convergence=convergence,
+                    schedule=schedule,
+                    basis_slots=basis_slots,
+                    started=started,
+                )
             if _uses_native_cpu_cbs(self, options, schedule):
                 return _execute_native_cpu_cbs(
                     self,
