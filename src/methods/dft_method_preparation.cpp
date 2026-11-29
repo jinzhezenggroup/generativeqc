@@ -119,22 +119,22 @@ std::optional<SemilocalAdmission> admit_host_split_hybrid(const generativeqc_ks_
   const auto& exchange = input.exchange_terms[0];
   if (exchange.operator_kind != GENERATIVEQC_KS_EXCHANGE_FULL_RANGE || exchange.omega != 0)
     return std::nullopt;
-  const auto match = [&](const std::string_view (&components)[2], double fraction) {
+  const auto match = [&](const std::string_view(&components)[2], double fraction) {
     return exchange.coefficient == fraction && semilocal_component(input, components[0]) == 1.0 &&
            semilocal_component(input, components[1]) == 1.0;
   };
   using namespace dft::generated;
   if (match(m06_2x_stationary_components, m06_2x_stationary_exchange))
-    return SemilocalAdmission{dft::SemilocalFamily::R2scan, 1, 1, m06_2x_stationary_code, false,
-                              &m06_2x_stationary_program};
+    return SemilocalAdmission{dft::SemilocalFamily::R2scan, 1,     1,
+                              m06_2x_stationary_code,       false, &m06_2x_stationary_program};
   if (match(mn15_stationary_components, mn15_stationary_exchange))
-    return SemilocalAdmission{dft::SemilocalFamily::R2scan, 1, 1, mn15_stationary_code, false,
-                              &mn15_stationary_program};
+    return SemilocalAdmission{dft::SemilocalFamily::R2scan, 1,     1,
+                              mn15_stationary_code,         false, &mn15_stationary_program};
   return std::nullopt;
 }
 
 SemilocalAdmission admit_semilocal(const generativeqc_ks_options& input,
-                                  generativeqc_backend backend) {
+                                   generativeqc_backend backend) {
   if (!input.semilocal_components || !input.semilocal_component_count)
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                       "KS execution plan requires semilocal components");

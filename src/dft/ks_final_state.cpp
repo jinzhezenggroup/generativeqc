@@ -59,8 +59,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
       cuda_split_hybrid_variational_model(model.functional, fock, model.spins, model.grid,
                                           model.semilocal_exchange_scale,
                                           model.semilocal_correlation_scale);
-  const auto split_domain = host_split ? model.scf_domain_version
-                                       : (variational ? variational_domain : 4U);
+  const auto split_domain =
+      host_split ? model.scf_domain_version : (variational ? variational_domain : 4U);
 #else
   const bool split_hybrid = host_split;
   const auto split_domain = host_split ? model.scf_domain_version : 4U;
@@ -168,8 +168,7 @@ bool valid_model(const KsFinalStateIdentity& identity) {
           : semilocal_family_domain_version(family);
   if (model.version != 1 || model.scf_domain_version != expected_domain_version ||
       (split_hybrid && !host_split && fock.backend != scf::FockBackend::Cuda) ||
-      !model.tile_points ||
-      !model.owner || (model.spins != 1 && model.spins != 2) ||
+      !model.tile_points || !model.owner || (model.spins != 1 && model.spins != 2) ||
       !((fock.backend == scf::FockBackend::Cpu && model.device == -1) ||
         (fock.backend == scf::FockBackend::Cuda && model.device >= 0)) ||
       identity.determinant.occupied.size() != model.spins ||
