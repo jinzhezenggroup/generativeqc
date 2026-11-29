@@ -259,15 +259,34 @@ class _BaseResponseOperator:
         scale = max(1.0, abs(lhs), abs(rhs))
         return abs(lhs - rhs) / scale
 
-    def to_dense(self) -> typing.Any:
-        """Materialize the operator for tiny explicit-oracle tests only."""
-        if self.dimension > 4096:
-            raise ValueError("dense response materialization is tiny-system only")
-        result = np.empty((self.dimension, self.dimension))
+    def to_dense(
+        self,
+        *,
+        maximum_actions: int = 4096,
+        maximum_numeric_bytes: int = (128 << 20) + (64 << 10),
+    ) -> typing.Any:
+        """Export the diagnostic Jacobian, one operator application per column.
+
+        The two limits bound operator calls and FP64 export panels, not the
+        work or scratch within an operator call. Normal solves stay matrix-free.
+        """
+        if type(maximum_actions) is not int or maximum_actions < 0:
+            raise ValueError("maximum_actions must be a nonnegative integer")
+        if type(maximum_numeric_bytes) is not int or maximum_numeric_bytes < 0:
+            raise ValueError("maximum_numeric_bytes must be a nonnegative integer")
+        dimension = self.dimension
+        if dimension > maximum_actions:
+            raise ValueError("dense response materialization exceeds maximum_actions")
+        # The dense output, input basis vector and transient result column.
+        if 8 * dimension * (dimension + 2) > maximum_numeric_bytes:
+            raise MemoryError(
+                "dense response materialization exceeds maximum_numeric_bytes"
+            )
+        result = np.empty((dimension, dimension))
         # Only the current column is nonzero; reuse one input vector rather
         # than allocating a fresh full-length array for every oracle action.
-        basis = np.zeros(self.dimension)
-        for column in range(self.dimension):
+        basis = np.zeros(dimension)
+        for column in range(dimension):
             basis.fill(0.0)
             basis[column] = 1.0
             result[:, column] = self.apply(basis)
