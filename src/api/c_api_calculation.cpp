@@ -229,6 +229,39 @@ generativeqc_status generativeqc_initial_guess_auto_kind_v2(
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
+/** Private allocation-free query for a fleet sharing one CUDA seed descriptor.
+ * An ineligible item disables the selected provider for the whole fleet; it
+ * never switches providers. Validation errors preserve the caller's output. */
+GENERATIVEQC_API generativeqc_status generativeqc_initial_guess_auto_cuda_fleet_kind_v1(
+    const generativeqc_initial_guess_auto_policy* requests, size_t count, uint32_t selected_kind,
+    uint32_t* resolved_kind) {
+  if (!requests || !count || !resolved_kind ||
+      (selected_kind != GENERATIVEQC_INITIAL_GUESS_MINAO &&
+       selected_kind != GENERATIVEQC_INITIAL_GUESS_HUCKEL))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+
+  const auto query = selected_kind == GENERATIVEQC_INITIAL_GUESS_HUCKEL
+                         ? generativeqc_initial_guess_auto_kind_v2
+                         : generativeqc_initial_guess_auto_kind_v1;
+  bool eligible = true;
+  for (size_t index = 0; index < count; ++index) {
+    const auto& request = requests[index];
+    if (!generativeqc::api::valid_descriptor(&request)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+    if (request.backend != GENERATIVEQC_BACKEND_CUDA || !request.atom_count ||
+        request.method != requests[0].method ||
+        request.precision_mode != requests[0].precision_mode ||
+        request.density_fitting_mode != requests[0].density_fitting_mode ||
+        request.restricted != requests[0].restricted)
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    uint32_t item_kind = 0;
+    const auto status = query(&request, &item_kind);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    eligible = eligible && item_kind == selected_kind;
+  }
+  *resolved_kind = eligible ? selected_kind : 0;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
 generativeqc_status generativeqc_initial_guess_default_kind_v1(
     const generativeqc_initial_guess_auto_policy* request, uint32_t* descriptor_kind) {
   if (!request || !descriptor_kind) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;

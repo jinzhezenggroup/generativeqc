@@ -421,7 +421,7 @@ def _minao_numeric_capacity(
 def initial_guess_for_systems(
     calculator: typing.Any, systems: typing.Any
 ) -> InitialGuessSpec | None:
-    """Delegate CPU defaults per item and apply native CUDA eligibility per batch.
+    """Delegate CPU defaults per item and CUDA selection once per fleet.
 
     Native CPU automatic kinds resolve their provider or Hcore per prepared item.
     CUDA batches share an explicit descriptor, so an unsupported item
@@ -437,20 +437,44 @@ def initial_guess_for_systems(
     from ._api_types import Atom
     from .ecp import resolve_ecp
 
+    requests = []
     for system in systems:
         atoms = tuple(Atom.from_value(atom) for atom in system)
         core_electrons, ecp_terms = resolve_ecp(calculator._basis, atoms)
-        has_ecp = any(core_electrons) or bool(ecp_terms)
-        admitted = _native_automatic_minao_eligible(
-            calculator,
-            restricted=True,
-            has_ecp=has_ecp,
-            atomic_numbers=tuple(atom.atomic_number for atom in atoms),
-            kind=policy.kind,
+        requests.append(
+            _automatic_policy_request(
+                calculator,
+                restricted=True,
+                has_ecp=any(core_electrons) or bool(ecp_terms),
+                atomic_numbers=tuple(atom.atomic_number for atom in atoms),
+            )
         )
-        if not admitted:
-            return None
-    return policy
+    if not requests:
+        return policy
+    library = calculator._library
+    symbol = "generativeqc_initial_guess_auto_cuda_fleet_kind_v1"
+    query = getattr(library, symbol, None)
+    if query is None:
+        raise NotImplementedError(
+            f"native automatic initial-guess policy lacks {symbol}"
+        )
+    descriptor = _native.InitialGuessAutoPolicyDescriptor
+    descriptors = (descriptor * len(requests))(*requests)
+    query.argtypes = [
+        ctypes.POINTER(descriptor),
+        ctypes.c_size_t,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    query.restype = ctypes.c_int
+    selected = policy.native().kind
+    resolved = ctypes.c_uint32(2**32 - 1)
+    _native.check(
+        library, query(descriptors, len(descriptors), selected, ctypes.byref(resolved))
+    )
+    if resolved.value not in (0, selected):
+        raise RuntimeError("unsupported native automatic initial-guess policy")
+    return policy if resolved.value else None
 
 
 def _huckel_numeric_capacity(
