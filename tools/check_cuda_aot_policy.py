@@ -24,7 +24,29 @@ from tools.generativeqc_validation.cuda_aot_policy import (
 
 DECISIONS = ROOT / "manifests/maintenance/cuda_aot_default_decisions.json"
 AUDIT = ROOT / "manifests/maintenance/cuda_aot_capability_audit.json"
-EVIDENCE = ROOT / "manifests/maintenance/cuda_aot_capability_evidence.json"
+EVIDENCE = Path("manifests/maintenance/cuda_aot_capability_evidence.json")
+
+
+def _audit_report(
+    root: Path, source_identity: str, *, verify_compile_inputs: bool = False
+) -> dict:
+    """Render capability and evidence decisions, not a whole-tree source stamp."""
+    report = capability_audit(root / MANIFEST)
+    evidence_path = root / EVIDENCE
+    if evidence_path.exists():
+        evidence = json.loads(evidence_path.read_text())
+        apply_compile_evidence(
+            report, root, evidence, source_identity, verify_inputs=verify_compile_inputs
+        )
+        if "endpoint_smoke" in evidence:
+            apply_endpoint_evidence(
+                report, root, evidence["endpoint_smoke"], source_identity
+            )
+        if "same_binary_card_comparison" in evidence:
+            apply_card_comparison_evidence(
+                report, root, evidence["same_binary_card_comparison"], source_identity
+            )
+    return report
 
 
 def main() -> int:
@@ -41,28 +63,9 @@ def main() -> int:
         source_identity = _source_identity(
             ROOT, _inventory(ROOT, ROOT / "cmake/GenerativeQCSourceIdentity.json")
         )
-        report = capability_audit(ROOT / MANIFEST)
-        report["native_source_identity"] = source_identity
-        if EVIDENCE.exists():
-            evidence = json.loads(EVIDENCE.read_text())
-            apply_compile_evidence(
-                report,
-                ROOT,
-                evidence,
-                source_identity,
-                verify_inputs=args.verify_compile_inputs,
-            )
-            if "endpoint_smoke" in evidence:
-                apply_endpoint_evidence(
-                    report, ROOT, evidence["endpoint_smoke"], source_identity
-                )
-            if "same_binary_card_comparison" in evidence:
-                apply_card_comparison_evidence(
-                    report,
-                    ROOT,
-                    evidence["same_binary_card_comparison"],
-                    source_identity,
-                )
+        report = _audit_report(
+            ROOT, source_identity, verify_compile_inputs=args.verify_compile_inputs
+        )
         rendered = json.dumps(report, indent=2, sort_keys=True) + "\n"
         if args.write_audit:
             AUDIT.write_text(rendered)
