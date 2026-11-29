@@ -172,7 +172,6 @@
     }
   ],
   "manifest_sha256": "f1a7971dceaad2e90fc5ed81d91931c570edc494fa98d527bb404092d964151c",
-  "native_source_identity": "95b3bd6c2837cd684df2a66ad4d0f06275798e01c386ad09f84c7885737bd40b",
   "qualification_boundary": "Static legality is not compile, numerical or endpoint qualification; historical evidence must retain its own source/device identity.",
   "route_features": [
     {

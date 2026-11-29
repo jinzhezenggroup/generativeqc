@@ -65,10 +65,18 @@ the pool. The native owner checks host capacity before copying batch topology
 or creating device providers. A pooled batch defaults to energy-only replay;
 the lease does not admit forces, Hessians, fitted Fock, or corrections.
 
-Budgeted all-electron Direct FP64 CUDA ωB97M-V forces require a native
-stationary capacity receipt for every item. The receipt supports independent
-atom-dependent XC and VV10 grids and admits cached or minimum native force
-workspace. This does not admit budgeted fitted or r²SCAN+rVV10 forces.
+Budgeted all-electron FP64 CUDA ωB97M-V forces require a native stationary
+capacity receipt for every item. Direct and CUDA density-fitted full-range
+J/K are supported, with exact, fitted or automatic independent long-range
+exchange for the fitted provider. Automatic planning bounds the fitted path
+and exact retry without reserving two simultaneously live range providers.
+The stationary receipt supports independent atom-dependent XC and VV10 grids
+and admits cached or minimum native force workspace.
+
+Budgeted all-electron FP64 CUDA r²SCAN+rVV10 RKS and UKS forces use the
+same stationary receipt contract with Direct or density-fitted Coulomb.
+The plan includes the separate nonlocal grid and admits cached or minimum
+native force workspace only when a receipt is available for every item.
 
 An omitted functional resolves to `LDA_X+LDA_C_PW` or
 `GGA_X_PBE+GGA_C_PBE`, with unit coefficients. RKS resolves an unpolarized
