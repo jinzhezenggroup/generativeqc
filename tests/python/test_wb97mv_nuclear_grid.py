@@ -679,6 +679,10 @@ def test_wide_nuclear_tiles_match_reference_actions(family: str) -> None:
     np.testing.assert_allclose(wide["response"], expected, atol=2e-8, rtol=2e-6)
 
 
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+    reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the 102725-point CUDA replay",
+)
 def test_wide_grid_response_above_old_point_bound() -> None:
     """Repeating quadrature points with split weights leaves both actions invariant."""
     if not os.environ.get("GENERATIVEQC_CUDA_WB97MV_GRID_PROBE"):
