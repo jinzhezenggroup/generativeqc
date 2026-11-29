@@ -199,7 +199,8 @@ def _admit(plan: Any) -> tuple[bool, bool, str, str]:
 
     if _match_split(plan):
         return False, True, "libxc-7.0/split-global-hybrid-v1", ""
-    if find_host_range_point(plan) is not None:
+    # The correction check above already admitted D3/D4 independently of SCF.
+    if find_host_range_point(replace(plan, post_scf=())) is not None:
         return True, False, HOST_RANGE_DOMAIN, ""
     if (
         not plan.nonlocal_correlation
