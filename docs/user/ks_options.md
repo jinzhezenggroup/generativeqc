@@ -311,12 +311,16 @@ uses the same two-consumer schedule as an explicit 1024-point SCF tile.
 Nonlocal large strict-FP64, gradient-dependent RKS owners, both Direct and
 density-fitted, independently use 1024 force points on compute capability 8 or newer.
 This requires the same AO/grid
-size and free-memory thresholds, all-electron basis shells through d, 48–128
+size and free-memory thresholds, all-electron basis shells through d, at least 48
 atoms, native stationary admission and no resource promise. Other owners use
 256. An automatic force owner that exceeds an allowance or cannot allocate
 storage drains its controller and retries once at 256 with the same final-state
 token. Explicit bounds never silently shrink. CPU execution uses the SCF tile.
 Neither control changes quadrature, precision or screening thresholds.
+The native stationary force executor may retain phased Becke pair panels when
+the chosen tile fits its device budget and CUDA launch limits. This does not
+require the small-system cooperative kernel to be available. If the panels do
+not fit, the same force uses the bounded geometry path.
 
 An explicit force tile can still differ from the SCF tile:
 
@@ -426,8 +430,8 @@ for their evidence and limits.
 
 When both incremental selectors are **unset**, normal CUDA Standard FP64
 full-range Direct global hybrids automatically select bounded incremental
-J/K proposals for an eligible cold or moved solve. The hybrid domain covers
-64–768 public AOs, 2–96 atoms,
+J/K proposals for an eligible cold or moved solve. The hybrid domain starts at
+64 public AOs and 2 atoms and requires an
 all-electron restricted through-d basis, the canonical default grid and
 qualified energy `1e-9`, density `1e-5` and screening `1e-12` controls.
 The real Direct producer and complete physical/canonical final-state proof
@@ -436,10 +440,14 @@ materializes its own last converged resident density before rebuilding for
 the new coordinates. The first Fock builds a full-density anchor at the new
 geometry, and the solve establishes a fresh physical energy history.
 Restricted pure-Coulomb PBE and r2SCAN owners (including r2SCAN-3c) also admit
-this cold policy at 512–1536 public AOs and 48–128 atoms under the same
+this cold policy from 512 public AOs and 48 atoms under the same
 all-electron, through-d, default-grid, FP64 and resource guards. They use the
 existing bounded proposal controller and retain the full-density energy pair
-and canonical closure. The hybrid size domain is unchanged.
+and canonical closure. There is no fixed upper atom or AO cutoff for either
+operator. Automatic mode uses incremental storage only when it fits in at most
+one sixteenth of the observed free device memory remaining after the known
+ordinary SCF and XC arenas. If it does not fit, or its arena allocation fails,
+the solve retains ordinary full-density builds.
 Native initial guesses, including the default Hückel guess, remain cold solves;
 supplying their density internally does not make them imported warm states.
 

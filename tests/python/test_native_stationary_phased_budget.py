@@ -121,7 +121,7 @@ constexpr size_t stationary_geometry_max_scratch_bytes = 64U << 20;
         + definitions
         + """
 int main() {
-  for (size_t atoms : {2U, 24U, 32U, 47U, 48U, 64U, 96U, 128U})
+  for (size_t atoms : {2U, 24U, 32U, 47U, 48U, 64U, 96U, 128U, 129U, 144U, 300U})
     for (size_t points : {64U, 128U, 256U, 512U})
       for (size_t lanes : {size_t{1}, points}) {
         const size_t pairs = atoms * (atoms - 1) / 2;
@@ -141,9 +141,6 @@ int main() {
         assert(cached_budget >= bounded_budget);
         if (phase) assert(cached_budget - 1 < minimum + centers + phase);
       }
-  assert(native_phased_becke_bytes(129, 256, 256) == 0);
-  assert(native_numeric_bytes(129, 224, 672, 256, 1,
-                              stationary_spin_blocks, 256, true) > 0);
   bool rejected = false;
   try { (void)native_numeric_bytes(std::numeric_limits<size_t>::max(), 224, 672,
                                   256, 1, stationary_spin_blocks, 256, true); }
@@ -161,27 +158,35 @@ int main() {
 
 
 @pytest.mark.parametrize(
-    ("profile", "native_admitted", "force_tile_points"),
+    ("profile", "native_admitted", "force_tile_points", "atom_count"),
     [
         pytest.param(
             profile,
             True,
             None,
-            id=profile,
+            atom_count,
+            id=f"{profile}-{atom_count}",
         )
         for profile in NATIVE_STATIONARY_CUDA_PROFILES
+        for atom_count in (48, 96, 128)
     ]
     + [
-        pytest.param(profile, True, 1024, id=profile + "-force1024")
+        pytest.param(
+            profile, True, 1024, atom_count, id=f"{profile}-force1024-{atom_count}"
+        )
         for profile in ("pbe_rks", "pbe0_rks", "wb97mv_rks")
+        for atom_count in (48, 96, 128)
     ]
+    + [pytest.param("pbe_rks", True, 1024, 144, id="pbe_rks-force1024-144")]
     + [
         # The public upper bound exceeds the geometry lane/scratch cap and
         # must still execute the complete force through its bounded fallback.
-        pytest.param("pbe0_rks", True, 4096, id="pbe0_rks-force4096")
+        pytest.param(
+            "pbe0_rks", True, 4096, atom_count, id=f"pbe0_rks-force4096-{atom_count}"
+        )
+        for atom_count in (48, 96, 128)
     ],
 )
-@pytest.mark.parametrize("atom_count", (48, 96, 128))
 def test_phase_force_matches_energy_derivatives_and_existing_fallback(
     profile: str, native_admitted: bool, force_tile_points: int | None, atom_count: int
 ) -> None:
@@ -350,6 +355,7 @@ def test_phase_creation_respects_budget_and_preserves_failure_cleanup(
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include "runtime/bounded_workspace.hpp"
 using std::size_t;
 struct uint2 { unsigned first, second; };
 struct DeviceAllocationError : std::runtime_error { using std::runtime_error::runtime_error; };
@@ -395,7 +401,7 @@ void stationary_destroy(void* pointer) {
         + """
 int main() {
   char error[256]{};
-  for (size_t atoms : {24U, 48U, 96U, 128U})
+  for (size_t atoms : {24U, 48U, 96U, 128U, 144U, 300U})
     for (size_t lanes : {1U, 256U}) {
       const size_t centers = 48 * atoms * (atoms - 1) / 2;
       const size_t phase = native_phased_becke_bytes(atoms, 256, lanes);
@@ -428,7 +434,9 @@ int main() {
 """
     )
     executable = native_cxx.build_executable(
-        [source], tmp_path / "phase_creation", compile_args=["-std=c++20", "-O0"]
+        [source],
+        tmp_path / "phase_creation",
+        compile_args=["-std=c++20", "-O0", f"-I{ROOT / 'src'}"],
     )
     subprocess.run([str(executable)], check=True, timeout=10)
 
@@ -510,6 +518,7 @@ constexpr size_t stationary_becke_pair_tile_rows = 4, stationary_becke_control_b
 constexpr bool stationary_becke_cooperative_normalize = false;
 constexpr size_t stationary_becke_normalize_max_atoms = 128,
                  stationary_becke_normalize_point_lanes = 1;
+constexpr size_t phase_worker_shared_bytes = 4096;
 constexpr size_t stationary_geometry_max_lanes = 1024,
                  stationary_geometry_max_scratch_bytes = 64U << 20;
 namespace generativeqc_grid_adjoint {
@@ -694,7 +703,9 @@ int main() {
       if (optional_oom) assert(output == std::vector<double>{1.0});
     }
   }
-  const size_t atoms = 96, points = 256;
+  // This shape exceeds the cooperative kernel's extent. A genuine phased
+  // launch can still be admitted, or fail and leave the bounded serial path.
+  const size_t atoms = 144, points = 256;
   const size_t min = allocation(atoms, 224, 672, points, 1, 1, points, false);
   const size_t center = 48 * atoms * (atoms - 1) / 2, phase = phased_allocation(atoms, points);
   auto run = [&](size_t budget, int expected, size_t expected_phase) {
@@ -742,6 +753,9 @@ int main() {
   props.maxThreadsDim[0] = 127;
   assert(run(min + center + phase, 0, 0));
   props.maxThreadsDim[0] = 1024;
+  props.sharedMemPerBlock = phase_worker_shared_bytes + stationary_becke_control_bytes - 1;
+  assert(run(min + center + phase, 0, 0));
+  props.sharedMemPerBlock = 65536;
   props.maxGridSize[1] = int(atoms * (atoms - 1) / 2) - 1;
   assert(run(min + center + phase, 0, 0));
   props.maxGridSize[1] = 65535;

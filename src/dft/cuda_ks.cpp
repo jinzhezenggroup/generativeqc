@@ -2076,7 +2076,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
                      [](const auto& atom) { return atom.ecp_core != 0; });
     const bool auto_incremental = admit_ks_incremental_cold_auto(
-        {options.incremental_direct_jk_auto, n, provider.system().atoms.size(),
+        {options.incremental_direct_jk_auto && !automatic_program, n,
+         provider.system().atoms.size(),
          static_cast<bool>(fock_binding) && !fitted_coulomb && !fitted_exchange && has_exchange &&
              spins == 1 && !has_range_correction && !nonlocal_correlation &&
              scf::direct_jk_incremental_exact_eligible(strategy) &&
@@ -2248,9 +2249,28 @@ struct CudaKsPlan::Impl : KsStateStorage {
     ks_arena_bytes =
         partition(n, spins, history, has_exchange, has_range_correction, incremental_direct_jk,
                   incremental_diis_gram, diis_work_enabled, nullptr);
-    resource.state_device_bytes = sum(ks_arena_bytes, nonlocal_arena_bytes);
     resource.xc_device_bytes =
         host_unfused ? 0 : (admit_ao ? ao_selection_bound.device_bytes : xc_layout.device_bytes);
+    const bool optional_incremental =
+        incremental_direct_jk && auto_incremental && !options.incremental_direct_jk;
+    std::size_t ordinary_arena_bytes{};
+    const auto retire_optional_incremental = [&] {
+      incremental_direct_jk = false;
+      incremental_direct_jk_policy = {};
+      ks_arena_bytes = ordinary_arena_bytes;
+      resource.state_device_bytes = sum(ks_arena_bytes, nonlocal_arena_bytes);
+    };
+    if (optional_incremental) {
+      ordinary_arena_bytes = partition(n, spins, history, has_exchange, has_range_correction, false,
+                                       incremental_diis_gram, diis_work_enabled, nullptr);
+      std::size_t free{}, total{};
+      check(cudaMemGetInfo(&free, &total));
+      const auto concurrent_bytes = sum(resource.xc_device_bytes, nonlocal_arena_bytes);
+      if (!admit_ks_incremental_anchor(sum(ordinary_arena_bytes, concurrent_bytes),
+                                       sum(ks_arena_bytes, concurrent_bytes), free))
+        retire_optional_incremental();
+    }
+    resource.state_device_bytes = sum(ks_arena_bytes, nonlocal_arena_bytes);
     resource.grid_device_bytes = borrow_resident_grid ? resident_grid.device_bytes : 0;
     resource.provider_device_bytes = provider.diagnostic().device_bytes;
     if (range_provider)
@@ -2295,7 +2315,18 @@ struct CudaKsPlan::Impl : KsStateStorage {
       resource.retained_host_numeric_bytes =
           sum(resource.retained_host_numeric_bytes, ao_selection_bound.host_peak_bytes);
     try {
-      check(runtime::resource_cuda_malloc(&arena, ks_arena_bytes));
+      bool host_oom = false;
+      auto arena_status = runtime::resource_cuda_malloc(&arena, ks_arena_bytes, &host_oom);
+      if (optional_incremental && incremental_direct_jk &&
+          arena_status == cudaErrorMemoryAllocation && !host_oom) {
+        // Free memory is a snapshot, so allow one ordinary allocation after a
+        // genuine device allocation miss. Explicit opt-in never downgrades.
+        const auto pending = cudaGetLastError();
+        if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation) check(pending);
+        retire_optional_incremental();
+        arena_status = runtime::resource_cuda_malloc(&arena, ks_arena_bytes);
+      }
+      check(arena_status);
       partition(n, spins, history, has_exchange, has_range_correction, incremental_direct_jk,
                 incremental_diis_gram, diis_work_enabled, arena);
       if (nonlocal_arena_bytes) {
