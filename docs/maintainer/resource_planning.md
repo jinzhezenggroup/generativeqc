@@ -70,12 +70,11 @@ and empty occupied subspaces. The query uses one metadata counter per atom and
 linear work in atoms plus shells; it creates no scientific arrays or GPU state.
 The planner retains all cold seeds and the largest serialized preparation
 workspace alongside the target inventory. This is a conservative numeric bound,
-not a measurement of provider allocations or whole-process memory. Hückel uses
-that checked per-system estimate as its default local cap. An explicit smaller
-cap skips an oversized seed and removes its reservation; a whole-endpoint
-budget still needs to cover every admitted seed. A missing symbol keeps
-old-library portable sizing; a discovered query's rejection is an
-error and never triggers a portable retry.
+not a measurement of provider allocations or whole-process memory. MINAO uses
+the native `generativeqc_resource_minao_numeric_capacity_v1` query for the same
+purpose. For either seed provider, a missing or rejecting sizing query prevents
+planning against that loaded library. Portable bounds are reserved for
+library-free analysis, not for admission of a linked calculation.
 
 Explicit Direct FP64 CPU RHF/RKS plans in the CLI and Python share the native
 cold-start layout. The CLI queries the normalized system; Python passes the
@@ -102,6 +101,10 @@ an aggregate host shortage still rejects the plan. Older libraries missing
 `generativeqc_resource_preliminary_cpu_shape_v2` retain the split policy and
 capacity queries. This does not change the CLI's default core start or
 fitted/CUDA planning.
+
+Hückel uses the checked per-system estimate as its default local cap. An
+explicit smaller cap skips an oversized seed and removes its reservation;
+a whole-endpoint budget still needs to cover every admitted seed.
 
 With an already-loaded library exposing `generativeqc_resource_compose_v1`,
 runtime `plan_resources(..., library=library)`, calculator estimation and
