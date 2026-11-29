@@ -7699,7 +7699,10 @@ generativeqc_cbs_compose_v1. No component equations are reimplemented.
 
 **Inputs.** Current-ABI schedule, extrapolation plan, context, and one validated
 system plus primary method descriptor per unique group in schedule order. Each
-method and fitting mode must match the native schedule. Systems must share
+method and fitting mode must match the native schedule. CPU fitting is limited
+to unrestricted correlation-fitted groups with a conventional UHF reference;
+restricted fitted CCSD(T) and fitted HF references are not admitted. CUDA
+retains its existing fitted modes. Systems must share
 geometry, charge, multiplicity, basis representation, and scalar ECP Hamiltonian;
 basis identities and basis-family consistency remain caller attestations. The
 context selects the existing CPU or CUDA correlated path. CPU/CUDA methods,
