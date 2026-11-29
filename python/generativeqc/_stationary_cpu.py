@@ -552,6 +552,7 @@ def complete_rks_gradient_diagnostic(
                 )
             ),
             native_fitted_integrals=native_fitted_integrals,
+            library=getattr(state._source, "_library", None),
         )
         host_bound = sum(inventory.values())
         if host_bound > max_host_bytes:
