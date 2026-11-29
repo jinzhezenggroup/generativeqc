@@ -17,10 +17,11 @@ Python. Explicit requests and `initial_guess=None` do not query automatic policy
 
 Native CPU automatic admission resolves each item's element, ECP and population
 independently: unsupported items keep Hcore without disabling supported neighbors.
-Resource planning charges only admitted seeds. CUDA admission remains
-conservative at batch scope: an unsupported element or ECP keeps that
-whole batch on Hcore. Where the target has a qualified resource plan, eligible
-items include the same Hückel numeric inventory as an explicit request.
+Resource planning charges only admitted seeds. CUDA admission uses a native
+fleet query: an unsupported element or ECP keeps the whole batch on Hcore
+without selecting a different preliminary provider. Where the target has a
+qualified resource plan, eligible items include the same Hückel numeric
+inventory as an explicit request.
 Only ECP records belonging to atoms actually present in that batch affect this
 decision; an unused ECP-bearing element in a basis snapshot does not disable an
 otherwise admitted automatic seed. Explicit preliminary requests still retain
