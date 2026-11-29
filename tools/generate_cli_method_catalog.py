@@ -192,7 +192,7 @@ def _admit(plan: Any) -> tuple[bool, bool, str, str]:
         return True, cuda, str(record["scf_domain"]), ""
 
     if _match_split(plan):
-        return False, True, "libxc-7.0/split-global-hybrid-v1", ""
+        return not plan.post_scf, True, "libxc-7.0/split-global-hybrid-v1", ""
     if (
         not plan.nonlocal_correlation
         and not plan.post_scf

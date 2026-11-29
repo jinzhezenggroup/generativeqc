@@ -114,7 +114,7 @@ class NativeMethodirProjectionTests(unittest.TestCase):
 
         for name in ("m06-2x-rks", "mn15-uks"):
             with self.subTest(name=name):
-                self.assertFalse(table[name].cpu)
+                self.assertTrue(table[name].cpu)
                 self.assertTrue(table[name].cuda)
 
         for name in (

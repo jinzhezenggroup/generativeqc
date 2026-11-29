@@ -48,6 +48,23 @@ macro(generativeqc_register_host_generated_sources target)
     COMMENT "Generating compiler-owned Direct-HF resident-PSSS schedule")
 
   generativeqc_register_named_ks_catalog(${target})
+  foreach(_method IN ITEMS M06-2X MN15)
+    string(TOLOWER "${_method}" _stem)
+    string(REPLACE "-" "_" _stem "${_stem}")
+    set(_host_point "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_${_stem}_stationary_host.hpp")
+    generativeqc_register_generated_sources(
+      TARGET ${target}
+      ADD_TO_TARGET
+      GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_xc_split_hybrid_stationary.py"
+      OUTPUTS "${_host_point}"
+      DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/split_hybrid_stationary.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/_generated_split_hybrids.py"
+      ARGS --method "${_method}" --output "${_host_point}" --value-only --host)
+  endforeach()
+  # The continued minority-spin coordinate must match the device point's FP64 rounding.
+  set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/methods/dft_method_preparation.cpp"
+    APPEND PROPERTY COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>")
   generativeqc_register_generated_sources(
     NAME generativeqc_gcp_scalar_codegen
     TARGET ${target}
