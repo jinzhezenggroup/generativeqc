@@ -36,21 +36,46 @@ launches for sample 946 (8 atoms, 99,366 points, 15% of GPU kernel time) and
 111.8 s across 341,550 launches for sample 24151 (15 atoms, 168,634 points,
 57% of GPU kernel time). That was 17.9 times the kernel time for 946.
 
-The routing-only `proto-exp4.patch` was measured on top of separate admission
-patches across 16 samples (8–15 atoms and 72–96 AOs). Complete Hessian endpoint
-time dropped by 12–49% in that comparison.
+Branch measurements used one H100 80GB, warm complete endpoints (fresh SCF plus
+Hessian), and paired fresh processes in alternating order. They compare this change
+(`8840ac523`) with its base `5ed5fd4b5`:
 
-| Sample | Baseline (s) | Prototype (s) |
+| Case (base admits it) | Base warm (s) | This change warm (s) |
 | --- | ---: | ---: |
-| 946 | 53.7 | 47.0 |
-| 36160 | 92.2 | 50.5 |
-| 24151 | 230.5 | 117.2 |
+| 8 waters, 24 atoms, 6-31G Cartesian, PBE, 16×12×18 grid (82,944 points), wide route | 413.0–413.5 | 36.0–36.4 |
+| 3 waters, 9 atoms, STO-3G, PBE or B3LYP, Treutler 3 (101,096 points) | 14.76–14.86 | 14.78–14.87 |
 
-Raw Hessians agreed to within `2.0e-13 Eh/bohr^2`. Exact primitive components,
-induced Fock actions and grid mixed contractions were identical. Agreement
-with GPU4PySCF 1.9.0 was unchanged. These are measurements of the supplied
-prototype build. Candidate profiler launch counts and repair usage were
-unavailable for this change.
+Both cases ran three repetitions. The raw Hessians differ by at most
+`1.9e-15 Eh/bohr^2` (8 waters) and `9e-15` (3 waters). Exact primitive
+components, induced Fock actions and grid mixed contractions are identical. The
+3-water case has no measurable change; its receipt does not show which partition
+route it used.
+
+On the 16 HORM molecules (8–15 atoms, 72–96 AOs, B3LYP/6-31G* spherical, Direct
+FP64, Treutler 3, explicit wide lease), the base refuses admission. The
+measurement therefore stacks this change on the admission change `330c6ca10`
+and compares the two. Endpoint time drops by 12–49% across the 16 molecules. For
+example, 946 goes from 53.78 to 47.24 s, 36160 from 92.08 to 50.60 s, and 24151
+from 231.30 to 117.48 s. The raw matrices agree within `2.4e-13 Eh/bohr^2`, and
+the same three work counters are identical.
+
+Re-measured at master `bf0b29d30`:
+
+- The 8-water case takes 36.3–36.4 s warm with this change. Unmodified master took
+  415.6–416.5 s at `59f845ab8`, which already includes every commit that
+  touches the grid geometry here.
+- On the 16 HORM molecules, stacked on the admission change, the range drops
+  from 53.7–228.8 s to 47.0–137.3 s. 946 goes from 53.6–53.7 to 47.0–47.1 s, and
+  24151 from 228.8–229.5 to 115.7–116.2 s.
+- Raw Hessians agree within `2.6e-13 Eh/bohr^2`, with identical work counters.
+
+The open block-local partition change (#3361) removes the point cutoffs from
+the per-action fallback that this change bypasses. With only that change,
+stacked the same way, 946 takes 47.4 s and 24151 takes 119.8–119.9 s, and the
+8-water case takes 49.4–49.5 s. With both changes, these shapes take the tiled
+route, and the times match this change alone (47.1 s and 116.3–116.4 s). The two
+changes are compatible. This route stays faster for these shapes: by about 3% on
+24151 and 26% on the 8-water case.
 
 For `N` atoms and `P` points, the scheduled per-action column visits the
 `P * binom(N, 2)` point-pair domain `3N` times. The tiled fast sweep visits it
@@ -77,4 +102,4 @@ the scaled-row and independent-reference gates.
 
 - `src/dft/cuda_grid_geometry.cu`
 - `docs/maintainer/performance_engineering.md`
-- HORM routing prototype `horm-work/codex/proto-exp4.patch` and its benchmark handoff.
+- The HORM measurements above stack this change on the separate wide-lease admission change for 65–96 AO dense Hessians.
