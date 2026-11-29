@@ -299,6 +299,13 @@ def read_initial_guess_diagnostic(
     if status == _native.STATUS_NOT_IMPLEMENTED:
         return None
     _native.check(library, status)
+    return decode_initial_guess_diagnostic(out)
+
+
+def decode_initial_guess_diagnostic(
+    out: _native.InitialGuessDiagnosticDescriptor,
+) -> dict:
+    """Decode a detached native initial-guess diagnostic descriptor."""
     outcomes = (
         "disabled",
         "existing_density",

@@ -265,6 +265,7 @@ def bases() -> tuple[CBSBasis, CBSBasis]:
 
 @pytest.fixture
 def fake_native(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Exercise compatibility dispatch; real transactions have linked tests."""
     from generativeqc import _native
     from generativeqc._api_types import CcPerformanceResult
 
@@ -356,6 +357,7 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
                 self.method = primary
             return results
 
+    monkeypatch.setattr(cbs_module, "_uses_native_cpu_cbs", lambda *_: False)
     monkeypatch.setattr(cbs_module, "Calculator", FakeCalculator)
     return events
 

@@ -291,6 +291,8 @@ capability authorities, serialization, and status handling.
 - [generativeqc_saddle_progress_v1](#native-c-generativeqc-saddle-progress-v1)
 - [generativeqc_saddle_cancellation_v1](#native-c-generativeqc-saddle-cancellation-v1)
 - [generativeqc_saddle_correct_v1](#native-c-generativeqc-saddle-correct-v1)
+- [generativeqc_cbs_execute_v1](#native-c-generativeqc-cbs-execute-v1)
+- [generativeqc_cbs_execution_result_release_v1](#native-c-generativeqc-cbs-execution-result-release-v1)
 
 (native-c-generativeqc-ks-nonlocal-grid-version-v1)=
 ## generativeqc_ks_nonlocal_grid_version_v1
@@ -7740,3 +7742,77 @@ semantics. Serialize calls sharing callback resources.
 **Units.** Energy Hartree, coordinates/trust radii Bohr, gradients Hartree/Bohr, raw Hessians
 Hartree/Bohr^2; displacement convergence controls and receipts are Angstrom. Curvatures
 are unweighted Cartesian vibrational curvatures, not mass-weighted frequencies.
+
+(native-c-generativeqc-cbs-execute-v1)=
+## generativeqc_cbs_execute_v1
+
+Source: [cbs_execution.h](../../include/generativeqc/cbs_execution.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_cbs_execute_v1 ( generativeqc_context * context , const generativeqc_cbs_execution_descriptor_v1 * descriptor , generativeqc_cbs_execution_result_v1 * output ) ;
+```
+
+**Behavior.** Execute one prepared same-reference owner per scheduled basis group,
+release it before preparing the next, and compose completed observables with
+generativeqc_cbs_compose_v1. No component equations are reimplemented.
+
+**Inputs.** Current-ABI schedule, extrapolation plan, context, and one validated
+system plus primary method descriptor per unique group in schedule order. Each
+method and fitting mode must match the native schedule. Systems must share
+geometry, charge, multiplicity, basis representation, and scalar ECP Hamiltonian;
+basis identities and basis-family consistency remain caller attestations. The
+context selects the existing CPU or CUDA correlated path. CPU/CUDA methods,
+fitting support, and per-group correlation budgets retain ordinary prepare
+semantics. Request energy, or energy and forces. Force mode needs ten output
+xyz blocks disjoint from the result descriptor and a staging cap for fourteen
+xyz blocks. Optional device_resources binds every group to the same CUDA ledger.
+
+**Outputs.** Atomically publishes four composite energies, six role summaries,
+detached group diagnostics, elapsed group times, and optional composite plus
+component forces. Diagnostics are copied before each group owner is destroyed.
+Variable-length precision-work rows remain owned by the result until
+generativeqc_cbs_execution_result_release_v1 is called exactly once.
+
+**Errors.** INVALID_ARGUMENT for inconsistent inputs, ABI_MISMATCH for incompatible
+descriptor headers, OUT_OF_MEMORY for insufficient force staging, and the first
+native preparation/execution/composition failure otherwise. Nonconvergence and
+backend substitution fail the transaction. Result and force storage are unchanged
+on every failure.
+
+**Lifetime.** Borrows inputs and output only for the call. Each calculation and its
+isolated context workspace are destroyed before the next group. No callback,
+Python execution, retry, or group owner survives the call.
+
+**Execution.** Synchronous and serialized by the supplied context lock. The native
+schedule and composer perform host planning/composition; existing method owners
+perform all electronic work.
+
+**Units.** Energies are Hartree, forces Hartree/Bohr, staging bytes, and timing seconds.
+
+(native-c-generativeqc-cbs-execution-result-release-v1)=
+## generativeqc_cbs_execution_result_release_v1
+
+Source: [cbs_execution.h](../../include/generativeqc/cbs_execution.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_cbs_execution_result_release_v1 ( generativeqc_cbs_execution_result_v1 * result ) ;
+```
+
+Release variable-length diagnostic rows returned by one successful CBS transaction.
+Fixed-size summaries and caller-owned force storage are not freed. A result may be
+released once; initialize pointer fields to NULL before execution.
+
+**Behavior.** Release variable-length CBS precision-work rows owned by a completed result.
+
+**Inputs.** A full-size current-ABI result previously returned by generativeqc_cbs_execute_v1.
+
+**Outputs.** All library-owned row pointers are cleared. Fixed diagnostic summaries remain.
+
+**Errors.** ABI_MISMATCH for an incompatible result descriptor; INVALID_ARGUMENT for NULL.
+
+**Lifetime.** Call exactly once for each successful transaction before reusing or discarding
+the result descriptor. Force buffers remain caller-owned.
+
+**Execution.** Synchronous; releases only detached telemetry and no native calculation owner.
+
+**Units.** Event/operator row counts follow the embedded precision-work detail descriptor.
