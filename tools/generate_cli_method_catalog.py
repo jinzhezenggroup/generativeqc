@@ -51,6 +51,12 @@ from generativeqc_compiler.xc.automatic_semilocal import (
     automatic_composition_name,
     automatic_scf_domain,
 )
+from generativeqc_compiler.xc.host_range_point import (
+    DOMAIN as HOST_RANGE_DOMAIN,
+)
+from generativeqc_compiler.xc.host_range_point import (
+    find_point as find_host_range_point,
+)
 from generativeqc_compiler.xc.spec import POINTWISE_BULK_COMPONENTS
 
 
@@ -193,6 +199,8 @@ def _admit(plan: Any) -> tuple[bool, bool, str, str]:
 
     if _match_split(plan):
         return False, True, "libxc-7.0/split-global-hybrid-v1", ""
+    if find_host_range_point(plan) is not None:
+        return True, False, HOST_RANGE_DOMAIN, ""
     if (
         not plan.nonlocal_correlation
         and not plan.post_scf

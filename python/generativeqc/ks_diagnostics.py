@@ -10,6 +10,10 @@ from generativeqc_compiler.xc.density_work import (
     DENSITY_WORK_DOMAIN,
     DENSITY_WORK_DOMAIN_VERSION,
 )
+from generativeqc_compiler.xc.host_range_point import DOMAIN as HOST_RANGE_DOMAIN
+from generativeqc_compiler.xc.host_range_point import (
+    DOMAIN_VERSION as HOST_RANGE_DOMAIN_VERSION,
+)
 from generativeqc_compiler.xc.libxc_work import LIBXC_WORK_DOMAIN_VERSION
 
 from . import _native
@@ -216,6 +220,10 @@ def read_ks_diagnostic(
             domain = CUDA_SPLIT_HYBRID_STATIONARY_DOMAINS[summary.scf_domain_version]
         else:
             raise RuntimeError("native split-hybrid diagnostic domain mismatch")
+    elif expected_domain == HOST_RANGE_DOMAIN:
+        if summary.scf_domain_version != HOST_RANGE_DOMAIN_VERSION:
+            raise RuntimeError("native host range-hybrid diagnostic domain mismatch")
+        domain = HOST_RANGE_DOMAIN
     elif summary.scf_domain_version == CUDA_R2SCAN_STATIONARY_DOMAIN_VERSION:
         domain = CUDA_R2SCAN_STATIONARY_DOMAIN
     elif summary.scf_domain_version in SCF_DOMAIN_BY_VERSION:

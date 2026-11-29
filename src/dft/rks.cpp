@@ -631,8 +631,13 @@ ScfResult run_rks(
          (correction.spec.exchange.approximation == FockApproximation::DensityFitted &&
           strategy.spec.exchange.approximation == FockApproximation::DensityFitted)) &&
         correction.spec.exchange.op == FockOperator::LongRange;
-    if (!primary_exchange || !correction_exchange)
-      throw std::invalid_argument("RSH RKS requires full-range primary K plus a matched LR owner");
+    // LC functionals can have exactly zero short-range HF exchange; their
+    // exact LR owner and Coulomb-only primary are still a complete Fock plan.
+    const bool no_short_range = !strategy.spec.exchange.present &&
+                                strategy.backend == FockBackend::Cpu &&
+                                correction.spec.exchange.approximation == FockApproximation::Exact;
+    if ((!primary_exchange && !no_short_range) || !correction_exchange)
+      throw std::invalid_argument("RSH RKS requires a matched primary and LR owner");
   }
   if (system.electron_count <= 0 || system.electron_count % 2 || system.multiplicity != 1)
     throw std::invalid_argument(std::string(method_name) +
@@ -1181,12 +1186,13 @@ ScfResult run_r2scan_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis
 ScfResult run_semilocal_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
                             const dft::MolecularGrid& grid, const ScfOptions& options,
                             const dft::SemilocalPointProgram& program,
-                            const std::vector<double>* initial_density) {
+                            const std::vector<double>* initial_density,
+                            const PreparedFockPlan* long_range_correction) {
   dft::validate_semilocal_point_program(program);
   if (program.domain_version == 5U)
     throw std::invalid_argument("density-work RKS requires an explicit restricted point program");
-  return run_rks(plan, nullptr, basis, grid, options, initial_density, RksXcEvaluator(program),
-                 program.identifier, nullptr);
+  return run_rks(plan, long_range_correction, basis, grid, options, initial_density,
+                 RksXcEvaluator(program), program.identifier, nullptr);
 }
 
 ScfResult run_semilocal_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis,

@@ -21,6 +21,7 @@
 #include "dft/dispersion/d3_runtime.hpp"
 #include "dft/dispersion/d4_runtime.hpp"
 #include "dft/dispersion/gcp_r2scan3c.hpp"
+#include "dft/host_range_program.hpp"
 #include "dft/r2scan_cuda_selection.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
 #include "generated_native_range_force.hpp"
@@ -825,10 +826,12 @@ class KsPreparedState final : public KsSingleOwnerPort {
       }
     }
     const bool composite = execution_plan_.range_exchange || execution_plan_.nonlocal_correlation;
-    if (composite && (!scf::native_range_force_available ||
-                      execution_plan_.semilocal_family != dft::SemilocalFamily::Wb97mv ||
-                      !execution_plan_.range_exchange || !execution_plan_.nonlocal_correlation ||
-                      !range_strategy_ || !nonlocal_))
+    const bool host_range = dft::generated::host_range_point(execution_plan_.functional) != nullptr;
+    if (composite &&
+        (!scf::native_range_force_available || !execution_plan_.range_exchange ||
+         !range_strategy_ ||
+         (!host_range && (execution_plan_.semilocal_family != dft::SemilocalFamily::Wb97mv ||
+                          !execution_plan_.nonlocal_correlation || !nonlocal_))))
       return false;
     // Auto is not itself a derivative provider. LDA/PBE DF-J and qualified
     // wB97M-V can reuse the explicit CPU owners after the resolved Fock terms
@@ -848,7 +851,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
         strategy.backend == scf::FockBackend::Cpu && system_has_ecp;
     const bool automatic_cpu_fit =
-        (ordinary_df_j || composite) &&
+        (ordinary_df_j || (composite && !host_range)) &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
         strategy.backend == scf::FockBackend::Cpu && (!system_has_ecp || automatic_cpu_pbe_ecp);
     if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
@@ -2949,12 +2952,14 @@ class KsPreparedState final : public KsSingleOwnerPort {
     if (execution_plan_.automatic_program) {
       native = ks_is_unrestricted(execution_plan_)
                    ? scf::run_semilocal_uks(fock_, basis_, grid_, execution_options,
-                                            *execution_plan_.automatic_program, seed)
+                                            *execution_plan_.automatic_program, seed,
+                                            range_correction_.get())
                : execution_plan_.automatic_restricted_program
                    ? scf::run_semilocal_rks(fock_, basis_, grid_, execution_options,
                                             *execution_plan_.automatic_restricted_program, seed)
                    : scf::run_semilocal_rks(fock_, basis_, grid_, execution_options,
-                                            *execution_plan_.automatic_program, seed);
+                                            *execution_plan_.automatic_program, seed,
+                                            range_correction_.get());
     } else if (execution_plan_.generated_split_hybrid)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "generated split-global-hybrid CPU KS is unavailable");
