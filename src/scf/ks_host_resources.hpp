@@ -8,6 +8,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "dft/gga_panel_workspace.hpp"
 #include "dft/host_force_resources.hpp"
 #include "integrals/packed_spherical_eri.hpp"
 #include "scf/cuda/eigensolver_types.hpp"
@@ -231,7 +232,10 @@ inline std::array<std::uint64_t, 16> ks_host_resources(
   const auto tile = shape.grid_points < shape.tile_points ? shape.grid_points : shape.tile_points;
   const auto xc_tile =
       host_xc ? sum({product({8, tile, shape.orbital_aos, shape.first_ao_derivatives ? 4u : 1u}),
-                     product({8, shape.spins, orbital_square})})
+                     product({8, shape.spins, orbital_square}),
+                     shape.first_ao_derivatives
+                         ? dft::gga_panel_bytes(shape.orbital_aos, tile, shape.spins)
+                         : 0})
               : 0;
   constexpr Bytes cache_cap = 64 << 20;
   const auto cache = cpu && shape.first_ao_derivatives && shape.spins == 1 &&
