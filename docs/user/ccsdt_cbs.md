@@ -587,17 +587,19 @@ unrestricted methods.
 The installed native runtime owns extrapolation weights and the six focal-point
 coefficients through
 {ref}`generativeqc_cbs_extrapolation_query_v1 <native-c-generativeqc-cbs-extrapolation-query-v1>`.
-Construction queries this geometry-independent plan and the convergence policy
-from the same normally selected host library, including for CUDA workflows.
-Missing support, a native refusal or a malformed receipt rejects construction
-before electronic execution; Python does not reconstruct a fallback plan.
-This host metadata query neither executes nor admits a molecular backend.
+It also assigns basis groups, component methods, fitting modes and role
+coefficients through
+{ref}`generativeqc_cbs_schedule_query_v1 <native-c-generativeqc-cbs-schedule-query-v1>`.
+Construction queries both plans and the convergence policy from the same
+normally selected host library, including for CUDA workflows. Missing support,
+a native refusal or a malformed receipt rejects construction before electronic
+execution; Python does not reconstruct fallback plans.
 
-Python still owns basis-family/identity validation (including whether the
-correction shares one of the MP2 bases), method/basis grouping, sequential
-component execution and observable composition/publication. Native planning is
-not a complete native CBS endpoint or CLI method, a basis-error estimate, or a
-performance certificate.
+Python retains basis-family and ionic-Hamiltonian validation, endpoint
+preparation and execution, and observable composition/publication. Native CBS
+planning does not execute or admit a molecular backend and is not a complete
+native CBS endpoint or CLI method, a basis-error estimate, or a performance
+certificate.
 
 `CBSBasis` snapshots local records at construction. Modifying a file or the
 caller-owned options dictionary does not change an existing workflow. Keep the

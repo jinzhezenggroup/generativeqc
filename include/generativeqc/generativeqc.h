@@ -1955,6 +1955,62 @@ GENERATIVEQC_API generativeqc_status generativeqc_cbs_extrapolation_query_v1(
     const generativeqc_cbs_extrapolation_descriptor_v1* descriptor,
     generativeqc_cbs_extrapolation_plan_v1* output);
 
+/** Snapshot identities in low, high and correction order. The first two must
+ * differ; correction may reuse either identity. Spin channels is 1 or 2.
+ * fitted_reference requires fitted correlation. */
+typedef struct generativeqc_cbs_schedule_descriptor_v1 {
+  uint32_t struct_size, abi_version;
+  const char* basis_identity[3];
+  uint32_t spin_channels, fitted, fitted_reference;
+} generativeqc_cbs_schedule_descriptor_v1;
+
+/** One native method endpoint and the extrapolation roles it supplies. The
+ * six role bits follow the coefficient order in the CBS extrapolation plan. */
+typedef struct generativeqc_cbs_scheduled_component_v1 {
+  generativeqc_method method;
+  uint32_t role_mask;
+  double coefficient;
+} generativeqc_cbs_scheduled_component_v1;
+
+/** One basis group. Component zero is the primary calculation, followed by
+ * same-reference companions in native execution order. */
+typedef struct generativeqc_cbs_scheduled_group_v1 {
+  uint32_t basis_slot, component_count;
+  generativeqc_density_fitting_mode density_fitting;
+  generativeqc_cbs_scheduled_component_v1 components[3];
+} generativeqc_cbs_scheduled_group_v1;
+
+typedef struct generativeqc_cbs_schedule_v1 {
+  uint32_t struct_size, abi_version;
+  uint32_t correction_slot, group_count;
+  generativeqc_cbs_scheduled_group_v1 groups[3];
+} generativeqc_cbs_schedule_v1;
+
+/** @native-contract generativeqc_cbs_schedule_query_v1
+ * @behavior Build the sequential CBS component schedule from the extrapolation
+ * plan. A method is emitted once per basis even when it supplies multiple roles
+ * or its combined coefficient is zero. The correction slot uses the same basis
+ * identity decision as CBS convergence allocation.
+ * @inputs Current-ABI descriptors; three lowercase SHA-256 identities, distinct
+ * low and high; spin_channels is 1 or 2; fitted and fitted_reference are Boolean,
+ * and a fitted reference requires fitted correlation. Plan weights and
+ * coefficients must be finite and agree under the six-role ordering.
+ * @outputs Atomically publishes primary-first basis groups, fitting modes, six
+ * observable role assignments, and their combined coefficients.
+ * @errors INVALID_ARGUMENT for invalid descriptor values or inconsistent plan
+ * weights; ABI_MISMATCH for incompatible headers; NUMERICAL_FAILURE for nonfinite
+ * plan values or combined coefficients. Errors leave output unchanged.
+ * @lifetime Borrows descriptors and identity strings for this call only; the
+ * result retains no pointers.
+ * @execution Synchronous constant-storage host planning only. It performs no
+ * electronic solve, basis lookup, resource admission, compiler or device work.
+ * @units Coefficients, role masks, basis slots and spin channel counts are
+ * dimensionless.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_cbs_schedule_query_v1(
+    const generativeqc_cbs_schedule_descriptor_v1* descriptor,
+    const generativeqc_cbs_extrapolation_plan_v1* plan, generativeqc_cbs_schedule_v1* output);
+
 /** Six completed component observables in extrapolation-plan role order.
  * Each forces pointer is NULL for energy only, or points to force_count
  * contiguous xyz values. A shared component may supply the same input twice.
