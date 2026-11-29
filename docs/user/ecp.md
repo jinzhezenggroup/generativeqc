@@ -500,6 +500,13 @@ admission.
 See the [CPU LDA DF-J ECP decision](../../.agents/notes/implemented/numerics/2026-11-29-cpu-lda-df-j-ecp.md)
 for the provider proof and independent endpoint gates.
 
+Plain FP64 PBE0 RKS/UKS also supports scalar ECP energy and analytic first
+forces with explicit `density_fitting="cpu"` and an ECP-free auxiliary basis.
+Both J and 25% exact exchange use the streamed full-range fit; the ECP operator
+and its derivative remain in the orbital Hamiltonian. Orbital and auxiliary
+shells must have angular momentum at most f. This PBE0 route does not admit
+Auto, host-capacity promises, added corrections, or higher derivatives.
+
 Native force promotion also revalidates derivative resource capacity. An
 energy-only plan cannot cover forces merely because the prepared provider
 supports them. An insufficient force budget fails before scientific execution;

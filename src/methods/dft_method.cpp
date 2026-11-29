@@ -4292,13 +4292,23 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
       execution_plan.long_range_exchange <= 1;
   const bool revised_nonlocal = execution_plan.semilocal_family == dft::SemilocalFamily::R2scan &&
                                 execution_plan.nonlocal_correlation;
-  // The explicit auxiliary fit supplies only J. The existing CPU one-electron
+  // The fit supplies electron repulsion only. The existing CPU one-electron
   // owner retains the scalar ECP in H and H'; it does not fit the residual.
   const auto supports_fitted_angular = [](const core::System& system) {
     return std::ranges::all_of(system.shells,
                                [](const auto& shell) { return shell.angular_momentum <= 3; });
   };
-  const bool cpu_semilocal_df_j_ecp =
+  const bool cpu_ecp_df_j_profile =
+      (execution_plan.semilocal_family == dft::SemilocalFamily::Lda ||
+       execution_plan.semilocal_family == dft::SemilocalFamily::Pbe) &&
+      execution_plan.full_range_exchange == 0 && options.semilocal_exchange_scale == 1 &&
+      options.semilocal_correlation_scale == 1;
+  const bool cpu_ecp_df_jk_profile =
+      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+      execution_plan.semilocal_family == dft::SemilocalFamily::Pbe &&
+      execution_plan.full_range_exchange == 0.25 && options.semilocal_exchange_scale == 0.75 &&
+      options.semilocal_correlation_scale == 1;
+  const bool cpu_qualified_df_ecp =
       context.requested_backend == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
       (options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
        (options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
@@ -4318,11 +4328,7 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
       !cpu_packed_eri_bytes && !scf::cpu_materialized_df_derivatives_requested() &&
       !execution_plan.range_exchange && !execution_plan.nonlocal_correlation && !dispersion &&
       !execution_plan.d4_correction && !execution_plan.automatic_program &&
-      !execution_plan.generated_split_hybrid &&
-      (execution_plan.semilocal_family == dft::SemilocalFamily::Lda ||
-       execution_plan.semilocal_family == dft::SemilocalFamily::Pbe) &&
-      execution_plan.full_range_exchange == 0 && options.semilocal_exchange_scale == 1 &&
-      options.semilocal_correlation_scale == 1;
+      !execution_plan.generated_split_hybrid && (cpu_ecp_df_j_profile || cpu_ecp_df_jk_profile);
   bool require_streamed_cpu_df = false;
   for (const auto& system : systems) {
     validate_ks_spin_state(execution_plan, system, context.requested_backend);
@@ -4369,17 +4375,16 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
         execution_plan.semilocal_family != dft::SemilocalFamily::Wb97mv && !cuda_canonical_df_ecp &&
         !cuda_range_pbe_df_ecp && !revised_nonlocal && !split_hybrid_df_ecp &&
-        !(cpu_semilocal_df_j_ecp && supports_fitted_angular(system)))
+        !(cpu_qualified_df_ecp && supports_fitted_angular(system)))
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "DFT ECP density fitting is not qualified");
     // Check the incremental ECP builder before constructing any prepared Fock
-    // providers. This bounds ECP setup, not aggregate host usage: explicit
-    // shared CPU DF host promises still exclude ECP until their inventory does.
-    if (cpu_semilocal_df_j_ecp &&
+    // providers. This is the ECP setup bound, not an aggregate host lease.
+    if (cpu_qualified_df_ecp &&
         integrals::ecp_workspace_capacity(system) > dft::cpu_stationary_force_source_bytes)
       throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                         "CPU DF KS ECP preparation exceeds its source budget");
-    require_streamed_cpu_df |= cpu_semilocal_df_j_ecp;
+    require_streamed_cpu_df |= cpu_qualified_df_ecp;
   }
   return std::make_unique<KsPreparedBatch>(
       capabilities, std::move(systems), execution_plan, std::move(options), std::move(grid),
