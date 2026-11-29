@@ -251,6 +251,7 @@ def extract_registrations(
     header_source: str,
     *,
     allow_hybrid_exchange: bool = False,
+    allow_direct_cam: bool = False,
     allow_const_double: bool = True,
 ) -> list[dict[str, Any]]:
     """Extract each registration independently, retaining every rejection.
@@ -258,9 +259,13 @@ def extract_registrations(
     Hybrid exchange owners remain blocked by default.  Build-time split-hybrid
     lowering may opt in only to global HYB_*_X owners whose exact-exchange
     coefficient is defined by Libxc's set_ext_params_*_exx contract.
+    A separate named MethodIR point can opt in to the copy-CAM setter;
+    this imports only semilocal energy, not the external exchange operators.
     """
     if type(allow_hybrid_exchange) is not bool:
         raise TypeError("allow_hybrid_exchange must be bool")
+    if type(allow_direct_cam) is not bool:
+        raise TypeError("allow_direct_cam must be bool")
     text, header = strip_c_comments(c_source), strip_c_comments(header_source)
     definitions = constant_definitions(header, text)
     prefixes = set(re.findall(rf"\b({_IDENTIFIER})\s*\*\s*params\s*;", maple_source))
@@ -286,9 +291,16 @@ def extract_registrations(
                 and raw_family in ("XC_FAMILY_HYB_GGA", "XC_FAMILY_HYB_MGGA")
                 and fields[1] == "XC_EXCHANGE"
             )
+            direct_cam = (
+                allow_direct_cam
+                and raw_family in ("XC_FAMILY_HYB_GGA", "XC_FAMILY_HYB_MGGA")
+                and fields[1] == "XC_EXCHANGE_CORRELATION"
+                and "XC_FLAGS_HYB_CAM" in re.split(r"\s*\|\s*", fields[5])
+            )
             if (
                 raw_family not in ("XC_FAMILY_LDA", "XC_FAMILY_GGA", "XC_FAMILY_MGGA")
                 and not hybrid_exchange
+                and not direct_cam
             ):
                 raise CMetadataError(
                     "non-semilocal family requires MethodIR composition"
@@ -303,7 +315,7 @@ def extract_registrations(
             ):
                 raise CMetadataError("non-XC functional (e.g. kinetic)")
             family = raw_family.removeprefix("XC_FAMILY_").lower()
-            if hybrid_exchange:
+            if hybrid_exchange or direct_cam:
                 family = family.removeprefix("hyb_")
             record.update(
                 family=family, kind=fields[1].removeprefix("XC_"), flags=fields[5]
@@ -337,6 +349,11 @@ def extract_registrations(
                         raise CMetadataError(
                             f"split hybrid exchange requires global exact-exchange setter: {setter}"
                         )
+                elif direct_cam:
+                    if setter != "set_ext_params_cpy_cam":
+                        raise CMetadataError(
+                            f"direct CAM requires the copy-CAM setter: {setter}"
+                        )
                 elif setter != "set_ext_params_cpy":
                     raise CMetadataError(f"custom parameter setter: {setter}")
                 if len(prefixes) != 1:
@@ -353,6 +370,16 @@ def extract_registrations(
                 copy_count = count - 1 if hybrid_exchange else count
                 if hybrid_exchange:
                     record["exact_exchange_parameter"] = repr(float(values[-1]))
+                if direct_cam:
+                    if names[-3:] != ['"_alpha"', '"_beta"', '"_omega"']:
+                        raise CMetadataError(
+                            "copy-CAM requires the alpha/beta/omega suffix"
+                        )
+                    copy_count = count - 3
+                    for name, value in zip(
+                        ("alpha", "beta", "omega"), values[-3:], strict=True
+                    ):
+                        bindings[f"p_a_cam_{name}"] = repr(float(value))
                 layout = parameter_layout(
                     text + "\n" + header,
                     next(iter(prefixes)),
@@ -378,7 +405,7 @@ def extract_registrations(
                     offset += width
                 if offset != copy_count:
                     raise CMetadataError("parameter struct is smaller than copy count")
-            elif any(value != "NULL" for value in params[1:]):
+            elif direct_cam or any(value != "NULL" for value in params[1:]):
                 raise CMetadataError("nonempty zero-parameter contract")
             record.update(bindings=bindings, metadata_status="bound")
         except CMetadataError as error:
