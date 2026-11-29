@@ -117,8 +117,7 @@ inline int copy(void* source, const Span* source_spans, size_t source_count, siz
 /** Stage foreign device storage after the consumer's DLPack readiness event.
  * The caller owns the pointer, stream and event through this synchronous call. */
 inline int upload_device(void* pointer, const Span* spans, size_t count, size_t slot,
-                         const void* source, size_t bytes, void* ready, char* error,
-                         size_t size) {
+                         const void* source, size_t bytes, void* ready, char* error, size_t size) {
   if (!pointer || !ready || (!source && bytes)) {
     error_text(error, size, "null resident device upload argument");
     return 1;
@@ -151,8 +150,8 @@ inline int upload_device(void* pointer, const Span* spans, size_t count, size_t 
     cuda_check(cudaStreamWaitEvent(ctx.stream, static_cast<cudaEvent_t>(ready), 0));
     waiting = true;
     if (bytes)
-      cuda_check(cudaMemcpyAsync(ctx.arena + span.offset, source, bytes,
-                                 cudaMemcpyDeviceToDevice, ctx.stream));
+      cuda_check(cudaMemcpyAsync(ctx.arena + span.offset, source, bytes, cudaMemcpyDeviceToDevice,
+                                 ctx.stream));
     cuda_check(cudaStreamSynchronize(ctx.stream));
     return 0;
   } catch (const std::exception& failure) {
