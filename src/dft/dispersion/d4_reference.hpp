@@ -23,8 +23,6 @@
 
 namespace generativeqc::dft::dispersion {
 
-// A deliberately bounded scalar baseline, not a promoted GPU schedule.
-inline constexpr int kD4MaximumAtoms = 256;
 inline constexpr int kD4MaximumReferences = 7;
 inline constexpr std::size_t kD4TableElementCount = 86u;
 inline constexpr std::size_t kD4TableReferenceCount = 262u;

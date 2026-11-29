@@ -3213,12 +3213,11 @@ class Calculator:
         return self._dispersion_method_ir
 
     def _ordinary_cpu_direct_context(self) -> bool:
-        """Check output-policy prerequisites; native code admits the actual lease."""
+        """Match the base graph for Direct quotes independently of seed policy."""
         return (
             self._device_name == "cpu"
             and self._density_fitting_mode == _native.DENSITY_FITTING_NONE
             and self._precision_mode == _native.PRECISION_FP64
-            and self._initial_guess is None
             and self._auxiliary_basis is None
             and not self._cpu_packed_eri_maximum_bytes
             and (
@@ -3230,11 +3229,12 @@ class Calculator:
         )
 
     def _direct_cpu_native_d4(self) -> bool:
-        """A sealed Direct correction quote requires a complete catalog graph."""
+        """Match the complete correction graph and its seed-free admission scope."""
         from ._named_ks import direct_cpu_d4_program
 
         return (
             self._ordinary_cpu_direct_context()
+            and self._initial_guess is None
             and direct_cpu_d4_program(self._library, self._resource_dispersion_graph())
             is not None
         )

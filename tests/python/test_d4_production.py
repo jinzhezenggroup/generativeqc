@@ -175,16 +175,25 @@ def test_public_named_pbe_d4_force_changed_geometry_replay() -> None:
     np.testing.assert_allclose(replay.forces, fresh.forces, atol=2.0e-9, rtol=0.0)
 
 
-def test_public_named_pbe_d4_global_resource_plan_fails_closed() -> None:
+def test_public_named_pbe_d4_global_resource_plan_enforces_capacity() -> None:
+    """The public alias budgets both KS and D4 and cannot underquote either."""
     atoms = [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))]
-    calculator = Calculator(
-        method="pbe-d4-rks",
-        basis="sto-3g",
-        device="cpu",
-        resource_budget=ResourceBudget(host_bytes=1 << 30),
+    calculator = Calculator(method="pbe-d4-rks", basis="sto-3g", device="cpu")
+    quote = calculator.estimate_resources([atoms]).require_feasible()
+    assert {request.name for request in quote.requests} == {"ks", "d4"}
+    exact_bytes = quote.peak_bytes["host"]
+    exact = calculator.estimate_resources(
+        [atoms], budget=ResourceBudget(host_bytes=exact_bytes)
+    ).require_feasible()
+    assert (
+        calculator.estimate_resources(
+            [atoms], budget=ResourceBudget(host_bytes=exact_bytes - 1)
+        ).status
+        == "infeasible"
     )
-    with pytest.raises(NotImplementedError, match="KS planning supports"):
-        calculator.estimate_resources([atoms])
+    with calculator.prepare_batch([atoms], resource_plan=exact) as batch:
+        item = batch.execute(properties=("energy", "forces"), strict=True).items[0]
+    assert item.converged and item.dispersion is not None and item.forces is not None
 
 
 def test_production_cuda_matches_cpu_and_replay_accounting() -> None:
