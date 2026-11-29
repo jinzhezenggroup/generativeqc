@@ -28,6 +28,105 @@ from generativeqc_compiler.xc.user_expression_program import (
 FORMULA = "-rho_a**4/7 + rho_b**3/5 + rho_a*rho_b/3 + rho_a/11 + 2"
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "0 * (rho_a/rho_b)",
+        "rho_a/(1 + sigma_ab)",
+        "xp.log1p(-rho_a)",
+        "xp.pow(sigma_ab, 4/3)",
+        "xp.pow(rho_b, rho_a)",
+        "xp.expm1(10000)",
+        "xp.expm1(rho_a, where=rho_b)",
+        "xp.__dict__(rho_a)",
+    ],
+)
+def test_nonpolynomial_language_rejects_unproven_domains_and_dynamic_python(
+    source: str,
+) -> None:
+    with pytest.raises(ValueError):
+        xc.expression(source, ingredients=("rho", "sigma"), language="semilocal")
+
+
+def test_native_nonpolynomial_meta_gga_dual_derivatives_and_domain(
+    compiler: CppCompilerAdapter, tmp_path: Path
+) -> None:
+    formula = xc.expression(
+        "rho_a**(4/3) + xp.pow(rho_b, 4/3) + sigma_ab/(1+rho_a+rho_b)"
+        " + xp.log1p(tau_a+tau_b) + xp.expm1(tau_a/8)",
+        ingredients=("rho", "sigma", "tau"),
+        language="semilocal",
+    )
+    assert xc.UserExpression.loads(formula.dumps()).to_payload() == formula.to_payload()
+    native = xc.compile_expression(
+        xc.expression_program(formula), compiler=compiler, cache=tmp_path
+    )
+    # Hand-derived derivatives, not another call into the graph or codegen.
+    point = np.array([0.37, 0.02, 0.18, -0.01, 0.015, 0.11, 0.009])
+    alpha, beta, _, cross, _, tau_a, tau_b = point
+    cbrt = np.cbrt(point[:2])
+    denominator = 1 + alpha + beta
+    tau_denominator = 1 + tau_a + tau_b
+    expected_energy = (
+        np.dot(point[:2], cbrt)
+        + cross / denominator
+        + np.log1p(tau_a + tau_b)
+        + np.expm1(tau_a / 8)
+    )
+    gradient = np.zeros(7)
+    gradient[:2] = 4 * cbrt / 3 - cross / denominator**2
+    gradient[3] = 1 / denominator
+    gradient[5:] = 1 / tau_denominator
+    gradient[5] += np.exp(tau_a / 8) / 8
+    hessian = np.zeros((7, 7))
+    hessian[:2, :2] = 2 * cross / denominator**3
+    hessian[(0, 1), (0, 1)] += 4 / (9 * cbrt**2)
+    hessian[:2, 3] = hessian[3, :2] = -1 / denominator**2
+    hessian[5:, 5:] = -1 / tau_denominator**2
+    hessian[5, 5] += np.exp(tau_a / 8) / 64
+    values = native.evaluate(point[:, None])[:, 0]
+    np.testing.assert_allclose(
+        values,
+        [expected_energy, *gradient, *hessian[np.triu_indices(7)]],
+        rtol=4e-15,
+        atol=2e-17,
+    )
+    for row, value in ((2, -0.1), (3, -1), (4, -0.2), (5, -0.1), (6, np.inf)):
+        bad = point.copy()
+        bad[row] = value
+        with pytest.raises(ValueError):
+            native.evaluate(bad[:, None])
+
+
+def test_fractional_power_ad_orders_and_hidden_overflow(
+    compiler: CppCompilerAdapter, tmp_path: Path
+) -> None:
+    slater = xc.expression("rho_a**(4/3) + rho_b**(4/3)", language="semilocal")
+    first = xc.compile_expression(
+        xc.expression_program(slater, order=1), compiler=compiler, cache=tmp_path
+    )
+    second = xc.compile_expression(
+        xc.expression_program(slater), compiler=compiler, cache=tmp_path
+    )
+    minority = np.array([[1e-225, 1e-150, 1.0], [0.0, 0.0, 0.0]])
+    np.testing.assert_allclose(
+        first.evaluate(minority),
+        [minority[0] * np.cbrt(minority[0]), 4 * np.cbrt(minority[0]) / 3, np.zeros(3)],
+        rtol=2e-13,
+        atol=0,
+    )
+    with pytest.raises(ArithmeticError, match="no result published"):
+        second.evaluate(minority)
+    assert np.isfinite(second.point(rho_a=1e-225, rho_b=1e-225)).all()
+    buried = xc.expression("rho_b/(1 + rho_a**4)", language="semilocal")
+    point = xc.compile_expression(
+        xc.expression_program(buried, order=0), compiler=compiler, cache=tmp_path
+    )
+    with pytest.raises(ArithmeticError, match="no result published"):
+        point.point(rho_a=1e100, rho_b=1.0)
+    assert point.point(rho_a=0.0, rho_b=1.0)[0] == 1.0
+
+
 def oracle(a: float, b: float) -> np.ndarray:
     # Hand derivatives, independently evaluated at 70-digit Decimal precision.
     with localcontext() as context:

@@ -1830,8 +1830,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
         (spins == 1 && (occupations[0] != occupations[1] || provider.system().multiplicity != 1)))
       throw std::invalid_argument("CUDA KS occupations do not match the spin/orbital space");
     // Direct native construction must enforce the public admission boundary as
-    // well. Raw Libxc work coefficients cannot certify empty-spin birth Fock.
-    if (automatic_program && spins == 2 && (!occupations[0] || !occupations[1]))
+    // well. Raw Libxc work coefficients cannot certify empty-spin birth Fock;
+    // explicitly compiled formulas differentiate the original physical inputs.
+    if (automatic_program && functional != user_expression::kFunctionalCode && spins == 2 &&
+        (!occupations[0] || !occupations[1]))
       throw std::invalid_argument(
           "automatic CUDA KS has no empty-spin physical-birth derivative qualification; "
           "both spin occupations must be nonzero");

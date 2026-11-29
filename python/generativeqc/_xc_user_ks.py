@@ -15,7 +15,7 @@ from . import _native
 if TYPE_CHECKING:
     from pathlib import Path
 
-SCF_DOMAIN = "user-expression/semilocal-polynomial-v1"
+SCF_DOMAIN = "user-expression/physical-semilocal-v1"
 DOMAIN_VERSION = 6
 FUNCTIONAL_CODE = 0x58435531
 

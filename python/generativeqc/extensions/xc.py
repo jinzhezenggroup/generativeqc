@@ -89,9 +89,10 @@ def expression(
     *,
     name: str = "user-expression",
     ingredients: tuple[str, ...] = ("rho",),
+    language: str = "polynomial",
 ) -> UserExpression:
-    """Seal a bounded spin-resolved semilocal polynomial; no native admission."""
-    return UserExpression(source, name=name, ingredients=ingredients)
+    """Seal a bounded spin-resolved formula; ``semilocal`` enables audited intrinsics."""
+    return UserExpression(source, name=name, ingredients=ingredients, language=language)
 
 
 def expression_program(

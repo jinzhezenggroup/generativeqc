@@ -1,9 +1,10 @@
 # Custom XC scalar expression contract
 
-`generativeqc.extensions.xc.expression(source, *, name="user-expression", ingredients=("rho",))`
+`generativeqc.extensions.xc.expression(source, *, name="user-expression", ingredients=("rho",), language="polynomial")`
 captures a restricted string declaration once as an immutable `UserExpression`.
-Density-only declarations retain schema `generativeqc.xc-expression.v2`.
-Explicit gradient and kinetic-density declarations use schema v3.
+Polynomial declarations retain schema `generativeqc.xc-expression.v2` for rho
+or v3 for gradient and kinetic-density layouts. The optional semilocal language
+uses v4 for every layout.
 It accepts neither Python functions nor Array API callbacks, decorators, foreign
 `Expr` objects, or caller-owned graphs. The parser does not execute user code and
 is not a general security sandbox for arbitrary Python.
@@ -59,16 +60,32 @@ numerical and scientific qualification; a successful point call grants none.
 (xc-expression-errors)=
 ## Language and bounds
 
-Allowed syntax is numeric integer/float literals, declared feature names, parentheses,
+The default `language="polynomial"` supports numeric integer/float literals,
+declared feature names, parentheses,
 unary `+`/`-`, addition, subtraction, multiplication, division by a nonzero
 constant expression, and powers with a constant integer exponent in 0..4.
 The conservative declared total polynomial degree must be at most 8, including
-subexpressions later eliminated by simplification. Division by densities,
-fractional/negative powers, functions, comparisons, Boolean operations, conditionals,
-attributes, indexing, assignment, comprehensions and loops are rejected.
-Thus common physical formulas with fractional density powers are unsupported.
-No global names or mutable captured state are available, and nothing is called
-inside SCF.
+subexpressions later eliminated by simplification.
+
+`language="semilocal"` adds `**` and `xp.pow(base, exponent)` with a constant
+rational exponent (absolute value at most 4 and reduced denominator at most
+1024), division by a proven nonzero expression, and the scalar Array API
+spellings `xp.log1p` and `xp.expm1`. The compiler lowers these spellings directly
+to existing scalar Graph operations; it never imports or calls a Python `xp`
+object. Other calls, arbitrary Python functions, conditionals, indexing,
+assignment and globals are rejected in both languages. The semilocal complexity
+budget charges the absolute exponent rounded up for noninteger powers and sums
+the operands' costs for division; for polynomial expressions it is the degree.
+
+The sign analysis requires a provably nonnegative base for fractional powers,
+a positive base for negative fractional powers, and a provably nonnegative
+argument to `xp.log1p`. It deliberately rejects some formulas with mathematically
+safe but unproven domains. Molecular admission applies the same checks to the
+first derivatives at vacuum and at zero minority spin. Thus `rho_a**(4/3)`
+is admitted for energy and first derivatives, while `rho_a**(1/2)` is
+representable but not a molecular method. A standalone second derivative of
+`rho_a**(4/3)` requires positive `rho_a`; a request at zero fails, not clips.
+Any nonfinite intermediate in an emitted semilocal program invalidates the point.
 
 Limits are 4096 source characters, 256 AST nodes (including operator/context
 nodes), depth 32 with the expression root at depth zero, 512 pre-canonical Graph
@@ -108,7 +125,8 @@ or qualification. Mathematical changes surviving canonicalization change identit
 `to_payload()` and `xc.inspect()` return detached audit copies. Serialization
 retains original source, name, canonical payload and semantic identity; `loads`
 rebuilds and verifies their relation rather than trusting supplied graph nodes.
-Only the corresponding v2 or v3 canonical envelope is accepted. Prototype v1 envelopes and
+Only the corresponding v2/v3 polynomial or v4 semilocal envelope is accepted.
+Prototype v1 envelopes and
 noncanonical node orderings are rejected, rather than silently rehashed or
 reinterpreted; explicitly reconstruct a declaration from its source when needed.
 Copying and process replay preserve identity. Audit source provenance is separate
@@ -117,7 +135,7 @@ from semantic identity, so equal mathematics may retain different declarations.
 (xc-expression-backends)=
 ## Capability boundary
 
-The sealed declaration's `evaluate` endpoint is a diagnostic CPU scalar call.
+The sealed declaration's rho-only `evaluate` endpoint is a diagnostic CPU scalar call.
 It neither compiles code nor grants native SCF, force, response or CUDA admission.
 Explicit compiled CPU point/batch programs use the separate API below;
 compilation alone does not qualify a formula scientifically.
@@ -130,7 +148,6 @@ derivative recipe. It uses canonical Graph differentiation, associative
 canonicalization and small-integer power lowering. Exported graphs and audit
 payloads are detached. The declaration's identity and replay semantics remain
 unchanged; program identity additionally records the output contract and graph.
-The standalone callable below remains rho-only.
 
 ```python
 from pathlib import Path
@@ -170,18 +187,19 @@ header or compiled artifacts fail explicitly. No checkout fallback repairs an
 installed package with a missing asset. A cache miss also reports missing or
 failed compiler/cache prerequisites instead of choosing an interpreter.
 
-Rows are energy density (hartree/bohr^3), then `d/d rho_a`, `d/d rho_b`, then the
-packed upper Hessian `(aa, ab, bb)`. Order zero returns one row, order one three,
-order two six. Batch input is strictly a float64 ndarray of shape `(2, npoint)`;
-noncontiguous inputs are copied. Each call validates both declared inputs even
-for a constant expression. Finite nonnegative rho includes vacuum and zero
-minority spin at every order. Built-in XC's separate interior-v1 validation is
-unchanged; inputs are never padded with sigma/tau.
+Rows are energy density (hartree/bohr^3), then derivatives in declared feature
+order, then the packed row-major upper Hessian. For `n` features, orders zero,
+one and two return `1`, `1+n` and `1+n+n*(n+1)/2` rows respectively. Batch input
+is a float64 ndarray of shape `(n, npoint)`; noncontiguous inputs are copied.
+`point()` takes precisely the named features of the declaration. All rows are
+validated even for a constant expression: `sigma_ab` may be signed but must
+satisfy the gradient Gram bound, up to a binary64 rounding tolerance. Built-in
+XC's separate interior-v1 validation is unchanged.
 
 The adapter bounds batches to 65,536 points, derivative graphs to 8,192 nodes,
 derivative exact coefficients to 512 bits and generated source to 262,144 bytes.
-At order two the input snapshot and output scratch together contain at most
-4 MiB of FP64 data; publication adds at most 3 MiB of immutable output bytes.
+For the largest layout (seven features), order two holds up to 21.5 MiB of
+FP64 input snapshot and output scratch plus 18 MiB of immutable published output.
 These bounds exclude compiler-process memory and Python/graph metadata. Empty
 batches return the correctly shaped empty result. Nonfinite/negative input,
 wrong dtype/shape, excessive budgets or nonfinite output fail explicitly. No
@@ -195,6 +213,7 @@ tests exercise the complete endpoints; a custom polynomial is not thereby a
 physically calibrated XC functional. `formula.capability()` remains the sealed
 declaration's qualification report, separate from an individual compiled artifact.
 
+(xc-expression-method)=
 ### Native CPU self-consistent energy and forces
 
 Compile explicitly once, then pass the compiled method to `Calculator`:
@@ -205,9 +224,10 @@ from generativeqc import Calculator
 from generativeqc.extensions import xc
 from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 
+# Spin-scaled Slater exchange. This example does not include correlation.
 formula = xc.expression(
-    "-rho_a*rho_b/70 - (rho_a**2 + rho_b**2)/110 + sigma_ab/300",
-    ingredients=("rho", "sigma"),
+    "-0.9305257363491002 * (xp.pow(rho_a, 4/3) + xp.pow(rho_b, 4/3))",
+    language="semilocal",
 )
 method = xc.compile_expression_method(
     formula, compiler=CppCompilerAdapter("c++"), cache=Path(".cache/user-xc"),
@@ -247,8 +267,11 @@ Neither `method.compose(..., xc=formula)` nor a bare `UserExpression` grants
 molecular execution. The end-to-end gates in
 `tests/python/test_xc_user_expression_scf.py` compare hand-derived XC energy and
 physical Fock at the native density and reconverged central differences of
-complete forces. These are qualification of the bounded execution path, not
-scientific calibration of arbitrary user polynomials.
+complete forces. The Slater and tail-regularized PBE exchange controls compare
+energy, physical Fock and density with separately converged Libxc-backed SCF.
+The explicit `1e-24 bohr^-3` density shift in the PBE control makes its
+expression differentiable at zero spin; it is neither a silent runtime floor
+nor an implementation of PBE correlation.
 
 ### Native CUDA self-consistent energy and forces
 
@@ -266,8 +289,9 @@ calculator = Calculator(method=method, basis="sto-3g", device="cuda")
 ```
 
 CUDA accepts an architecture-matched `sm_120` module and uses the same
-Direct, strict-FP64, all-electron contract. Both UKS spin channels must be
-occupied on CUDA. Analytic forces additionally require an s/p orbital basis,
+Direct, strict-FP64, all-electron contract. For explicitly compiled user
+formulas the original features, including an empty UKS spin, enter the evaluator
+without Libxc work-density projection. Analytic forces also require an s/p orbital basis,
 a three-iteration grid partition and a packaged staged stationary consumer
 for the requested ingredient layout and spin. With a reduced build inventory,
 an energy-only CUDA calculation can work even when no force consumer is linked;

@@ -727,9 +727,10 @@ void validate_ks_spin_state(const NativeKsExecutionPlan& execution_plan, const c
   // Automatic providers export interior derivatives at projected Libxc work
   // inputs. At an empty spin these are not derivatives of the original-density
   // weighted energy under a physical spin birth. Preserve that point contract,
-  // but do not advertise a complete CUDA KS Fock for this unqualified boundary.
+  // but don't advertise complete CUDA KS at that boundary. User programs
+  // differentiate the unprojected spin features, including the empty spin.
   if (backend == GENERATIVEQC_BACKEND_CUDA && execution_plan.automatic_program &&
-      system.electron_count == spin_excess)
+      !execution_plan.user_point && system.electron_count == spin_excess)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "automatic CUDA KS has no empty-spin physical-birth derivative "
                       "qualification; both spin occupations must be nonzero");

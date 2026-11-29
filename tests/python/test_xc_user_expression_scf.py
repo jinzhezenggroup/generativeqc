@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from shutil import copyfile, which
+from time import perf_counter
 from typing import Any
 
 import numpy as np
@@ -24,6 +25,16 @@ from generativeqc_compiler.method.ks_execution import compile_ks_execution_plan
 FORMULA = "-rho_a*rho_b/70 - (rho_a**2 + rho_b**2)/110"
 SIGMA = " + (sigma_aa + sigma_bb)/300 + sigma_ab*(rho_a + rho_b)/500"
 TAU = " + tau_a/200 + tau_b/180 + (rho_a*tau_a + rho_b*tau_b)/1000"
+# Spin scaling of the Dirac/Slater exchange energy per volume, in atomic units.
+SLATER = "-0.9305257363491002*(xp.pow(rho_a, 4/3) + rho_b**(4/3))"
+# Keep the test source differentiable at a completely empty spin. The explicit
+# shift changes exchange only in the extreme tail; no runtime clips the inputs.
+PBE_FACTOR = 0.2195149727645171 / (0.804 * 4 * (6 * np.pi**2) ** (2 / 3))
+PBE_EXCHANGE = " + ".join(
+    f"-0.9305257363491002*rho_{spin}**(4/3)"
+    f"*(1.804-0.804/(1+{PBE_FACTOR}*sigma_{spin * 2}/(1e-24+rho_{spin})**(8/3)))"
+    for spin in ("a", "b")
+)
 CASES = [
     pytest.param("unpolarized", ("He", "H"), 1, 1, ((0.3, 0.2, 1.8),), id="heh+"),
     pytest.param("polarized", ("Li", "H"), 1, 2, ((0.3, 0.2, 2.7),), id="lih+"),
@@ -59,9 +70,10 @@ def compile_method(
         formula: str = FORMULA,
         ingredients: tuple[str, ...] = ("rho",),
         cuda_compiler: CudaCompilerAdapter | None = None,
+        language: str = "polynomial",
     ) -> xc.CompiledExpressionMethod:
         return xc.compile_expression_method(
-            xc.expression(formula, ingredients=ingredients),
+            xc.expression(formula, ingredients=ingredients, language=language),
             compiler=compiler,
             cache=cache,
             spin=spin,
@@ -143,6 +155,29 @@ def _independent_reference(
     return evaluate, overlap
 
 
+def _libcint_basis(basis: Any, elements: tuple[str, ...]) -> dict:
+    """Reuse the contracted basis parameters, not the native AO evaluator."""
+    from pyscf import gto
+
+    return {
+        symbol: [
+            [
+                shell.angular_momentum,
+                *[
+                    list(map(float, row))
+                    for row in zip(shell.exponents, *shell.coefficients, strict=True)
+                ],
+            ]
+            for shell in next(
+                element.shells
+                for element in basis.elements
+                if element.atomic_number == gto.charge(symbol)
+            )
+        ]
+        for symbol in elements
+    }
+
+
 @pytest.mark.parametrize("spin,elements,charge,multiplicity,position", CASES)
 @pytest.mark.parametrize(
     "ingredients,formula",
@@ -173,23 +208,7 @@ def test_native_user_xc_stationary_molecular_energy_and_forces(
     )
     basis = resolve_record(_native.load_library(), "sto-3g", "cartesian")
     calculator = Calculator(method=model, basis=basis, density_tolerance=1e-8)
-    reference_basis = {
-        symbol: [
-            [
-                shell.angular_momentum,
-                *[
-                    list(map(float, row))
-                    for row in zip(shell.exponents, *shell.coefficients, strict=True)
-                ],
-            ]
-            for shell in next(
-                element.shells
-                for element in basis.elements
-                if element.atomic_number == pyscf.gto.charge(symbol)
-            )
-        ]
-        for symbol in elements
-    }
+    reference_basis = _libcint_basis(basis, elements)
     assert calculator.method_ir == model.method_ir
     assert compile_ks_execution_plan(calculator.method_ir).required_lowerers == (
         "user-expression-xc",
@@ -207,8 +226,7 @@ def test_native_user_xc_stationary_molecular_energy_and_forces(
             assert item.converged and item.executed_backend == "cpu_reference"
             assert item.ks_diagnostic.physical_residual_max < 2e-8
             assert (
-                item.ks_diagnostic.scf_domain
-                == "user-expression/semilocal-polynomial-v1"
+                item.ks_diagnostic.scf_domain == "user-expression/physical-semilocal-v1"
             )
             moved_atoms = list(zip(elements, geometry, strict=True))
             molecule = pyscf.gto.M(
@@ -323,6 +341,113 @@ def test_user_xc_cannot_use_compatibility_forces(
         assert result.converged
 
 
+@pytest.mark.parametrize("spin,elements,charge,multiplicity,position", CASES[1:5])
+@pytest.mark.parametrize(
+    "source,ingredients,libxc_name",
+    [
+        pytest.param(SLATER, ("rho",), "LDA_X", id="slater"),
+        pytest.param(PBE_EXCHANGE, ("rho", "sigma"), "GGA_X_PBE", id="pbe_exchange"),
+    ],
+)
+def test_user_formula_matches_libxc_exchange(
+    compile_method: Callable[..., xc.CompiledExpressionMethod],
+    spin: str,
+    elements: tuple[str, ...],
+    charge: int,
+    multiplicity: int,
+    position: tuple[tuple[float, ...], ...],
+    source: str,
+    ingredients: tuple[str, ...],
+    libxc_name: str,
+) -> None:
+    pyscf = pytest.importorskip("pyscf")
+    from pyscf import dft
+
+    model = compile_method(
+        spin=spin, formula=source, ingredients=ingredients, language="semilocal"
+    )
+    coords = np.array([(0.1, -0.2, 0.0), *position])
+    atoms = list(zip(elements, coords, strict=True))
+    basis = resolve_record(_native.load_library(), "sto-3g", "cartesian")
+    reference_basis = _libcint_basis(basis, elements)
+    custom = Calculator(method=model, basis=basis, density_tolerance=1e-8)
+    with custom.prepare_batch(
+        [atoms], charges=[charge], multiplicities=[multiplicity], warm_start=False
+    ) as test_batch:
+        for geometry in (coords, coords + GEOMETRY_SHIFT[: len(coords)]):
+            test = test_batch.execute(
+                [geometry], properties=("energy", "forces"), strict=True
+            ).items[0]
+            assert test.converged
+            assert test.ks_diagnostic.physical_residual_max < 2e-8
+            assert 0 < len(test.ks_diagnostic.history) < 30
+            ref_atoms = list(zip(elements, geometry, strict=True))
+            with NativeAO(
+                ref_atoms,
+                basis=custom._basis,
+                charge=charge,
+                multiplicity=multiplicity,
+            ) as ao:
+                state = StationaryKsState.from_native(
+                    test_batch, ao, allow_reference_domain=True
+                )
+                try:
+                    molecule = pyscf.gto.M(
+                        atom=ref_atoms,
+                        basis=reference_basis,
+                        unit="Bohr",
+                        charge=charge,
+                        spin=multiplicity - 1,
+                        verbose=0,
+                    )
+                    # Compare independently converged libcint + Libxc with the
+                    # same quadrature, not two different grid definitions.
+                    restricted = spin == "unpolarized"
+                    reference = dft.RKS(molecule) if restricted else dft.UKS(molecule)
+                    reference.xc = libxc_name
+                    reference.small_rho_cutoff = 0
+                    reference.grids.coords = state.grid.points
+                    reference.grids.weights = state.grid.weights
+                    reference.conv_tol = 1e-12
+                    reference.kernel()
+                    assert reference.converged
+                    assert test.energy == pytest.approx(reference.e_tot, abs=2e-9)
+                    density = np.asarray(reference.make_rdm1())
+                    fock = np.asarray(reference.get_fock(dm=density))
+                    if test.ks_diagnostic.occupations[1] == 0 and not restricted:
+                        # Libxc's projected empty-spin point can produce a
+                        # nonzero Vxc. For these spin-separable formulas the
+                        # exact physical birth Fock is just hcore + total J.
+                        fock[1] = reference.get_hcore() + reference.get_j(dm=density[0])
+                    np.testing.assert_allclose(
+                        state.density,
+                        density[None] if restricted else density,
+                        atol=5e-8,
+                        rtol=0,
+                    )
+                    np.testing.assert_allclose(
+                        state.fock,
+                        fock[None] if restricted else fock,
+                        atol=2e-8,
+                        rtol=0,
+                    )
+                finally:
+                    state._source.close()
+            offset = np.zeros_like(geometry)
+            offset[-1, -1] = 2e-4
+            plus, minus = [
+                test_batch.execute(
+                    [geometry + direction * offset], properties=("energy",), strict=True
+                )
+                .items[0]
+                .energy
+                for direction in (1, -1)
+            ]
+            assert test.forces[-1, -1] == pytest.approx((minus - plus) / 4e-4, abs=7e-7)
+    with pytest.raises(ValueError, match="proven positive.*vacuum and zero spin"):
+        compile_method(spin=spin, formula="rho_a**(1/2)", language="semilocal")
+
+
 def test_prepared_user_xc_retains_loaded_module_across_geometry(
     compile_method: Callable[..., xc.CompiledExpressionMethod],
     tmp_path: Path,
@@ -348,15 +473,29 @@ def test_prepared_user_xc_retains_loaded_module_across_geometry(
     not os.environ.get("GENERATIVEQC_TEST_USER_XC_NVCC"),
     reason="explicit CUDA user-XC build and scheduled GPU are required",
 )
-@pytest.mark.parametrize("spin,elements,charge,multiplicity,position", CASES[:2])
+@pytest.mark.parametrize("spin,elements,charge,multiplicity,position", CASES[:3])
 @pytest.mark.parametrize(
-    "ingredients,formula",
+    "ingredients,formula,language",
     [
-        (("rho",), FORMULA),
-        (("rho", "sigma"), FORMULA + SIGMA),
-        (("rho", "sigma", "tau"), FORMULA + SIGMA + TAU),
+        (("rho",), FORMULA, "polynomial"),
+        (("rho", "sigma"), FORMULA + SIGMA, "polynomial"),
+        (("rho", "sigma", "tau"), FORMULA + SIGMA + TAU, "polynomial"),
+        (("rho",), SLATER, "semilocal"),
+        (("rho", "sigma"), SLATER + " + sigma_ab/(1000 + rho_a + rho_b)", "semilocal"),
+        (
+            ("rho", "sigma", "tau"),
+            SLATER + SIGMA + " + xp.log1p(tau_a + tau_b)/500",
+            "semilocal",
+        ),
     ],
-    ids=("lda", "gga", "meta_gga"),
+    ids=(
+        "lda",
+        "gga",
+        "meta_gga",
+        "slater",
+        "nonpolynomial_gga",
+        "nonpolynomial_meta_gga",
+    ),
 )
 def test_user_xc_cuda_native_energy_and_forces(
     compile_method: Callable[..., xc.CompiledExpressionMethod],
@@ -368,14 +507,22 @@ def test_user_xc_cuda_native_energy_and_forces(
     position: tuple[tuple[float, ...], ...],
     ingredients: tuple[str, ...],
     formula: str,
+    language: str,
+    request: pytest.FixtureRequest,
 ) -> None:
+    import resource
+
     monkeypatch.setenv("GENERATIVEQC_PROFILE", "off")
     target = cuda_target_info(os.environ["GENERATIVEQC_TEST_USER_XC_ARCH"])
     compiler = CudaCompilerAdapter(
         Path(os.environ["GENERATIVEQC_TEST_USER_XC_NVCC"]), target
     )
     model = compile_method(
-        spin=spin, cuda_compiler=compiler, ingredients=ingredients, formula=formula
+        spin=spin,
+        cuda_compiler=compiler,
+        ingredients=ingredients,
+        formula=formula,
+        language=language,
     )
     energy_and_forces = ("energy", "forces")
     positions = np.array([(0.1, -0.2, 0.0), *position])
@@ -398,29 +545,47 @@ def test_user_xc_cuda_native_energy_and_forces(
         values = (ctypes.c_uint64 * 9)()
         _native.check(batch._library, capacity(batch._batch, 0, values, len(values)))
         assert 0 < max(values) < (1 << 30)
-        for geometry in (
-            positions,
-            positions + [[0.01, 0.02, -0.03], [0.04, -0.02, 0.01]],
+        for index, geometry in enumerate(
+            (
+                positions,
+                positions + [[0.01, 0.02, -0.03], [0.04, -0.02, 0.01]],
+            )
         ):
+            begin = perf_counter()
             gpu = batch.execute(
                 [geometry], properties=energy_and_forces, strict=True
             ).items[0]
+            elapsed = perf_counter() - begin
+            host_peak_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
             with monkeypatch.context() as reference_environment:
                 cpu_library = os.environ.get("GENERATIVEQC_TEST_USER_XC_CPU_LIBRARY")
                 if cpu_library:
                     reference_environment.setenv("GENERATIVEQC_LIBRARY", cpu_library)
                 cpu = Calculator(method=model, basis="sto-3g", density_tolerance=1e-8)
-                reference = cpu.singlepoint(
-                    list(zip(elements, geometry, strict=True)),
-                    charge=charge,
-                    multiplicity=multiplicity,
-                    properties=energy_and_forces,
-                )
+                geometry_atoms = list(zip(elements, geometry, strict=True))
+                with cpu.prepare_batch(
+                    [geometry_atoms],
+                    charges=[charge],
+                    multiplicities=[multiplicity],
+                    warm_start=False,
+                ) as cpu_batch:
+                    reference = cpu_batch.execute(
+                        properties=energy_and_forces, strict=True
+                    ).items[0]
+                    empty_spin = (
+                        spin == "polarized"
+                        and reference.ks_diagnostic.occupations[1] == 0
+                    )
+                    if empty_spin:
+                        cpu_fock = _physical_fock(
+                            cpu_batch, cpu, geometry_atoms, charge, multiplicity
+                        )
             assert gpu.converged and gpu.executed_backend == "cuda"
             assert gpu.ks_diagnostic.physical_residual_max < 2e-8
             assert gpu.energy == pytest.approx(reference.energy, abs=2e-9)
             np.testing.assert_allclose(gpu.forces, reference.forces, atol=2e-7, rtol=0)
-            assert batch.ks_transport_diagnostics[0].iterations > 0
+            transport = batch.ks_transport_diagnostics[0]
+            assert transport.iterations > 0
             receipt = read_automatic_artifact_diagnostic(batch)
             assert (
                 receipt["point_expression_identity"]
@@ -438,6 +603,30 @@ def test_user_xc_cuda_native_energy_and_forces(
             work = receipt["staged_point_work"]
             assert work["tile_bytes"] > 0 and work["launches"] > 0
             assert work["points"] == gpu.ks_diagnostic.grid_points
+            # Linux worker RSS is a process high-water mark, not an estimate
+            # of CUDA allocations or a per-calculator host memory claim.
+            request.node.user_properties.append(
+                (
+                    f"geometry_{index}",
+                    str(
+                        {
+                            "energy_forces_seconds": elapsed,
+                            "process_peak_rss_kib": host_peak_kib,
+                            "transport": transport.to_payload(),
+                            "fock_builds": gpu.ks_diagnostic.fock_builds,
+                            "workspace": workspace,
+                            "stationary_xc_work": work,
+                        }
+                    ),
+                )
+            )
+            if empty_spin:
+                # A zero density makes total energy blind to a wrong empty-spin
+                # potential. Verify that block at the initial and moved geometry.
+                cuda_fock = _physical_fock(
+                    batch, cuda, geometry_atoms, charge, multiplicity
+                )
+                np.testing.assert_allclose(cuda_fock[1], cpu_fock[1], atol=3e-8, rtol=0)
             offset = np.zeros_like(geometry)
             offset[-1, -1] = 2e-4
             high, low = (
@@ -449,6 +638,20 @@ def test_user_xc_cuda_native_energy_and_forces(
                 for sign in (1, -1)
             )
             assert gpu.forces[-1, -1] == pytest.approx(-(high - low) / 4e-4, abs=7e-7)
+
+
+def _physical_fock(
+    batch: Any, calculator: Calculator, atoms: list, charge: int, multiplicity: int
+) -> np.ndarray:
+    """Download the final physical matrix only for scientific validation."""
+    with NativeAO(
+        atoms, basis=calculator._basis, charge=charge, multiplicity=multiplicity
+    ) as ao:
+        state = StationaryKsState.from_native(batch, ao, allow_reference_domain=True)
+        try:
+            return state.fock.copy()
+        finally:
+            state._source.close()
 
 
 @pytest.mark.parametrize(

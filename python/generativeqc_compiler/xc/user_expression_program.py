@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import TYPE_CHECKING
@@ -28,6 +29,8 @@ def _check_graph(graph: Graph) -> None:
     for node in graph.nodes:
         if node.operation == "constant":
             value = node.payload
+            if type(value) is float and math.isfinite(value):
+                continue
             if (
                 not isinstance(value, Fraction)
                 or max(value.numerator.bit_length(), value.denominator.bit_length())

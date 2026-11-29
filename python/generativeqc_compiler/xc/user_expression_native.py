@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from hashlib import sha256
+from math import isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -20,7 +21,7 @@ from generativeqc_compiler.dft.xc_point_cuda import (
 )
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
 
-from .user_expression import FEATURES
+from .user_expression import require_physical_domain
 from .user_expression_program import MAX_POINTS, UserExpressionProgram
 
 if TYPE_CHECKING:
@@ -41,8 +42,19 @@ def _scalar_body(program: UserExpressionProgram) -> list[str]:
         graph, {key: f"rho[{i}]" for i, key in enumerate(program.features)}
     )
     emitter.emit(roots)
+    # A reciprocal or other downstream operation may hide an overflow. The
+    # bounded nonpolynomial grammar checks every reachable FP64 intermediate.
+    checks = []
+    if program.expression.language == "semilocal":
+        checks = [
+            f"    if (!std::isfinite({emitter.names[index]})) "
+            "{ values[0] = std::numeric_limits<double>::quiet_NaN(); return; }"
+            for index in graph.topological_order(roots)
+            if graph.nodes[index].operation not in ("constant", "variable")
+        ]
     return [
         *emitter.lines,
+        *checks,
         *(
             f"    values[{row}] = {emitter.reference(root)};"
             for row, root in enumerate(roots)
@@ -54,15 +66,11 @@ def emit_native(program: UserExpressionProgram) -> tuple[str, dict]:
     """Emit canonical scalar roots into the independently owned point runtime."""
     if type(program) is not UserExpressionProgram:
         raise TypeError("native expression requires UserExpressionProgram")
-    if program.features != FEATURES:
-        raise NotImplementedError(
-            "standalone native point compilation currently requires rho only"
-        )
     lines = [
-        "// Generated bounded user LDA polynomial; no Libxc or SCF admission.",
+        "// Generated user XC scalar program; no Libxc or SCF admission.",
         '#include "xc_user_expression_point.hpp"',
         'extern "C" int xc_user_expression(const double* input, size_t input_count, double* output, size_t output_count, size_t npoint) noexcept {',
-        f"  return generativeqc::dft::user_expression::points<{len(program.outputs)}, {MAX_POINTS}>(",
+        f"  return generativeqc::dft::user_expression::points<{len(program.features)}, {len(program.outputs)}, {MAX_POINTS}>(",
         "      input, input_count, output, output_count, npoint,",
         "      [](const double* rho, double* values) noexcept {",
         *_scalar_body(program),
@@ -75,12 +83,24 @@ def emit_native(program: UserExpressionProgram) -> tuple[str, dict]:
         raise ValueError("native expression exceeds source budget")
     header = asset_path(RUNTIME_HEADER).read_text(encoding="utf-8")
     return source, {
-        "schema": "generativeqc.xc-expression-native.v2",
+        "schema": "generativeqc.xc-expression-native.v3",
         "program": program.to_payload(),
         "source_sha256": sha256(source.encode()).hexdigest(),
         "runtime_headers": {RUNTIME_HEADER: sha256(header.encode()).hexdigest()},
         "max_source_bytes": MAX_SOURCE_BYTES,
     }
+
+
+def _validate_molecular_program(program: UserExpressionProgram) -> None:
+    """A molecular formula must have vacuum energy zero and finite first derivatives."""
+    graph, roots = program.scalar_graph()
+    if program.expression.language == "semilocal":
+        require_physical_domain(graph, roots, program.features)
+    vacuum = dict.fromkeys(program.features, 0.0)
+    if graph.evaluate(roots[0], vacuum) != 0.0:
+        raise ValueError("molecular user XC energy density must vanish at vacuum")
+    if not all(isfinite(graph.evaluate(root, vacuum)) for root in roots[1:]):
+        raise ValueError("molecular user XC derivatives must be finite at vacuum")
 
 
 def compile_ks_point(
@@ -91,9 +111,7 @@ def compile_ks_point(
         raise TypeError("KS requires an order-one user-expression program")
     if not isinstance(compiler, CppCompilerAdapter):
         raise TypeError("KS requires a C++ compiler adapter")
-    graph, root = program.expression.scalar_graph()
-    if graph.evaluate(root, dict.fromkeys(program.features, 0.0)) != 0.0:
-        raise ValueError("molecular user XC energy density must vanish at vacuum")
+    _validate_molecular_program(program)
     mask = {2: 1, 5: 7, 7: 15}[len(program.features)]
     source = "\n".join(
         [
@@ -153,9 +171,7 @@ def compile_ks_cuda_point(
         raise TypeError("CUDA KS requires an order-one user-expression program")
     if not isinstance(compiler, CudaCompilerAdapter):
         raise TypeError("CUDA user XC requires a CUDA compiler adapter")
-    graph, root = program.expression.scalar_graph()
-    if graph.evaluate(root, dict.fromkeys(program.features, 0.0)) != 0.0:
-        raise ValueError("molecular user XC energy density must vanish at vacuum")
+    _validate_molecular_program(program)
     expression = program.expression.identity
     architecture = compiler.target.architecture
     mask, terms = {2: (1, 1), 5: (7, 4), 7: (15, 5)}[len(program.features)]
@@ -226,7 +242,7 @@ void launch_stationary(cudaStream_t stream, const double* features, std::size_t 
 }}
 extern "C" const CudaXcPointProgram* xc_user_expression_cuda_point_v1() noexcept {{
   static const CudaXcPointProgram program{{
-    "user-expression CUDA semilocal polynomial", "{expression}", "@source_identity@",
+    "user-expression CUDA semilocal", "{expression}", "@source_identity@",
     user_expression::kFunctionalCode, {mask}, user_expression::kDomainVersion, {terms},
     launch, nullptr, {{}}, "{expression}", nullptr, launch_stationary}};
   return &program;
