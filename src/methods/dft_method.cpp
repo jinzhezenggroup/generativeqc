@@ -841,12 +841,17 @@ class KsPreparedState final : public KsSingleOwnerPort {
                                options_.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
                                (execution_plan_.semilocal_family == dft::SemilocalFamily::Lda ||
                                 execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe);
+    const bool system_has_ecp = !system_.ecp_terms.empty() ||
+                                std::any_of(system_.atoms.begin(), system_.atoms.end(),
+                                            [](const auto& atom) { return atom.ecp_core != 0; });
+    const bool automatic_cpu_pbe_ecp =
+        ordinary_df_j && execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe &&
+        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
+        strategy.backend == scf::FockBackend::Cpu && system_has_ecp;
     const bool automatic_cpu_fit =
         (ordinary_df_j || composite) &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
-        strategy.backend == scf::FockBackend::Cpu && system_.ecp_terms.empty() &&
-        std::none_of(system_.atoms.begin(), system_.atoms.end(),
-                     [](const auto& atom) { return atom.ecp_core != 0; });
+        strategy.backend == scf::FockBackend::Cpu && (!system_has_ecp || automatic_cpu_pbe_ecp);
     if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
         (options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
          options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
@@ -4296,7 +4301,18 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
   };
   const bool cpu_pbe_df_ecp =
       context.requested_backend == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
-      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+      (options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
+       (options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
+        options.resolved_fock_build &&
+        options.resolved_fock_build->backend == scf::FockBackend::Cpu &&
+        options.resolved_fock_build->precision == scf::FockPrecision::Float64 &&
+        options.resolved_fock_build->spec.coulomb.present &&
+        options.resolved_fock_build->spec.coulomb.coefficient == 1.0 &&
+        options.resolved_fock_build->spec.coulomb.approximation ==
+            scf::FockApproximation::DensityFitted &&
+        options.resolved_fock_build->spec.coulomb.op == scf::FockOperator::FullRange &&
+        options.resolved_fock_build->spec.coulomb.omega == 0.0 &&
+        !options.resolved_fock_build->spec.exchange.present)) &&
       options.precision_mode == GENERATIVEQC_PRECISION_FP64 && auxiliary && !has_ecp(*auxiliary) &&
       supports_fitted_angular(*auxiliary) &&
       (!options.preliminary_guess || options.preliminary_guess->automatic_cpu) &&
