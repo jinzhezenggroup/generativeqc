@@ -33,7 +33,9 @@ print(calculator.ks_options.to_payload())
 ```
 
 For linked, all-electron FP64 CPU LDA/PBE RKS/UKS, `density_fitting="cpu"`
-supports `ResourceBudget(host_bytes=...)` for energy or energy plus forces.
+and `density_fitting="auto"` share the native DF-J force path when Auto
+selects that CPU provider. Both support `ResourceBudget(host_bytes=...)`
+for energy or energy plus forces.
 Use `properties=("energy", "forces")` to quote the force plan, which requires
 native prepared derivatives and `ks_export=True` for batch replay. An energy
 plan cannot be upgraded to forces. Native preparation checks the modeled host

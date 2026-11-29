@@ -36,6 +36,8 @@ def cli() -> Path:
         ("pbe0-uks", "none"),
         ("b3lyp-rks", "none"),
         ("pbe-rks", "cpu"),
+        ("pbe-rks", "auto"),
+        ("pbe-uks", "auto"),
         ("pbe0-uks", "cpu"),
     ],
 )
