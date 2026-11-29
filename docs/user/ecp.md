@@ -631,10 +631,11 @@ fallback is used. Changed geometries acquire fresh states; a failed gradient
 publishes no force, closes its snapshot, and does not poison neighboring items.
 
 The additional staging bounds are 512 MiB device and 256 MiB host, reserved by
-the KS resource plan. Shared admission also requires at most 16 AOs, 8 atoms,
-128 primitives, 128 ECP terms, 100 million ECP quadrature pair-samples,
-2 million primitive records, 1 million XC points and 100 million grid pair
-visits. Work/byte rejection precedes derivative compilation/provider execution;
+the KS resource plan. CUDA dense export is admitted by its numeric workspace
+and is subject to the native index bounds. Admission allows at most 100 million
+ECP quadrature pair-samples and separately at most 100 million radial term
+visits, 2 million primitive records, 1 million XC points and 100 million grid
+pair visits. Work/byte rejection precedes derivative compilation/provider execution;
 energy preparation and final-state export occur first. A plan's byte feasibility
 does not promise scientific convergence or work admission. Budgeted batch
 `resource_diagnostics["generated_force"]` reports successful per-item work and
