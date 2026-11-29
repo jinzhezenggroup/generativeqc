@@ -34,6 +34,7 @@ static_assert(sizeof(PartitionPair) == 9 * sizeof(double));
 constexpr std::size_t unpacked_cartesian_atoms = 30;
 // Both product planes and all radial jets fit in 48 KiB for this extent.
 constexpr std::size_t shared_wide_cartesian_atoms = 36;
+constexpr std::size_t cartesian_point_tile_limit = 65535;
 __host__ __device__ constexpr std::size_t wide_point_words(std::size_t matrix) {
   // Two right-dual panels and an int exponent for each scaled prefix.
   return 4 * matrix + (matrix + 1) / 2;
@@ -45,12 +46,15 @@ struct CartesianPair {
 static_assert(sizeof(CartesianPair) == 13 * sizeof(double));
 bool batched_cartesian(const CudaGridGeometryShape& shape, const CudaGridGeometryOptions& options) {
   return options.cache_cartesian_weights && shape.atoms > 1 &&
-         shape.atoms <= cuda_grid_cartesian_atoms && shape.points <= 65535 &&
+         shape.atoms <= cuda_grid_cartesian_atoms && shape.points <= cartesian_point_tile_limit &&
          9 * shape.atoms + 1 <= 12 * shape.nao &&
          13 * (shape.atoms - 1) <= 8 * std::min(shape.points, options.point_tile);
 }
 bool tiled_cartesian(const CudaGridGeometryShape& shape, const CudaGridGeometryOptions& options) {
-  return options.cache_cartesian_weights && shape.atoms > cuda_grid_cartesian_atoms &&
+  // Batched rows stop at 65,535 points. The tiled column can span the full
+  // grid by launching successive point ranges, even for a single warp of atoms.
+  return options.cache_cartesian_weights && shape.atoms > 1 &&
+         (shape.atoms > cuda_grid_cartesian_atoms || shape.points > cartesian_point_tile_limit) &&
          shape.atoms <= cuda_grid_tiled_cartesian_atoms && shape.points <= UINT_MAX &&
          6 * shape.atoms <= 8 * shape.nao;
 }
@@ -162,7 +166,7 @@ bool layout(const CudaGridGeometryShape& shape, const CudaGridGeometryOptions& o
         candidate.bytes <= options.max_workspace_bytes) {
       if (shape.atoms <= shared_wide_cartesian_atoms) {
         candidate.wide_shared = true;
-        candidate.wide_tile = std::min(shape.points, std::size_t{65535});
+        candidate.wide_tile = std::min(shape.points, cartesian_point_tile_limit);
         plan = candidate;
         return true;
       }
@@ -665,17 +669,21 @@ __global__ void cartesian_partition_rows(
   constexpr auto shared_slots = wide && !block_local ? 1 : shared_atoms * shared_atoms;
   constexpr auto slope_slots = packed_pairs ? 1 : shared_slots;
   constexpr auto product_slots = wide ? shared_atoms : 1;
+  constexpr auto exponent_slots = wide && !block_local ? shared_atoms : 1;
   static_assert(!wide || (compact && packed_pairs));
   static_assert(!block_local || wide);
+  // The shared switch plane is later reused for three rows per atom,
+  // including the two-atom case where the active pair matrix has only four slots.
+  static_assert(!block_local || shared_slots >= 3 * shared_atoms);
   static_assert((2 * shared_slots + slope_slots + product_slots) * sizeof(RightDual) +
-                    3 * shared_atoms * sizeof(ad::Jet) <=
+                    3 * shared_atoms * sizeof(ad::Jet) + exponent_slots * sizeof(int) <=
                 48 * 1024);
   const auto slots = wide ? atoms : shared_atoms;
   __shared__ ad::Jet norm[shared_atoms][3];
   __shared__ RightDual shared_prefix[shared_slots], shared_switches[shared_slots];
   __shared__ RightDual slopes[slope_slots];
   __shared__ RightDual atom_products[product_slots];
-  __shared__ int exponents[wide && !block_local ? shared_atoms : 1];
+  __shared__ int exponents[exponent_slots];
   auto* prefix = shared_prefix;
   auto* switches = shared_switches;
   int* prefix_exponents = nullptr;

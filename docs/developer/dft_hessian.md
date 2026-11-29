@@ -2681,11 +2681,20 @@ bindings and insufficient workspace retain the ordered streaming schedule.
 All optional storage remains inside the existing integral and aggregate budgets;
 batching does not relax component, group, projection or reduction work limits.
 
-Moving Becke geometry uses a 1024-point tile cap to expose independent points
-across several CTAs rather than repeatedly running a partially occupied CTA.
+Per-action moving Becke geometry uses a 1024-point tile cap to expose independent
+points across several CTAs.
 The complete per-tile distance/product/exponent scratch is included in checked
 workspace admission. Explicit smaller `CudaGridGeometryOptions::point_tile`
 values retain the same pointwise AD and summation order.
+
+With resident AO jets and enough workspace for cached Cartesian weight rows,
+the batched column covers eligible grids of up to 32 atoms and 65,535 points.
+The tiled column covers 33–96 atoms and also takes grids of 2–32 atoms above
+65,535 points. For at most 36 atoms it uses shared memory and launches successive
+tiles of up to 65,535 points. Larger atom counts use bounded global scratch.
+The tiled column queues scaled repairs across the entire grid within the
+configured pair-work budget. If the column cannot be admitted, the Hessian can
+use per-action geometry.
 
 Native VV10 response uses a 256-point pair-tile cap (clamped to the grid extent
 for storage). Smaller explicit `CudaWb97mvGridOptions::pair_tile_points` values
