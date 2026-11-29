@@ -43,6 +43,7 @@ def planning_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     receipts: list[tuple[int, ...]] = []
     descriptors: list[Any] = []
     limits: list[tuple[int, int]] = []
+    ragged_elements: list[tuple[int, ...]] = []
 
     def stationary(
         descriptor: Any, shape: Any, count: int, output: Any, size: int
@@ -70,8 +71,28 @@ def planning_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         output[:] = receipts[index]
         return _native.STATUS_SUCCESS
 
+    def ragged_stationary(
+        descriptor: Any,
+        shape: Any,
+        shape_count: int,
+        elements: Any,
+        element_count: int,
+        output: Any,
+        output_count: int,
+    ) -> int:
+        assert shape_count == 7 and element_count == shape[0] and output_count == 9
+        ragged_elements.append(tuple(elements))
+        return stationary(descriptor, shape, shape_count, output, output_count)
+
     def limit(batch: Any, index: int, maximum: int) -> int:
         limits.append((index, maximum))
+        return _native.STATUS_SUCCESS
+
+    def fitted_fock(
+        shape: Any, shape_count: int, output: Any, output_count: int
+    ) -> int:
+        assert shape_count == 14 and output_count == 3
+        output[:] = (4096, 8192, 2048)
         return _native.STATUS_SUCCESS
 
     return SimpleNamespace(
@@ -82,9 +103,12 @@ def planning_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         generativeqc_resource_quadrature_cuda_v1=quadrature,
         generativeqc_resource_ks_matrix_provider_cuda_v1=matrix,
         generativeqc_resource_ks_stationary_cuda_v1=stationary,
+        generativeqc_resource_ks_stationary_cuda_v2=ragged_stationary,
+        generativeqc_resource_prepared_df_fock_cuda_v1=fitted_fock,
         generativeqc_ks_batch_stationary_cuda_capacity_v1=prepared,
         generativeqc_ks_batch_stationary_cuda_limit_v1=limit,
         receipts=receipts,
+        ragged_elements=ragged_elements,
         descriptors=descriptors,
         limits=limits,
     )
@@ -246,6 +270,133 @@ def test_ragged_stationary_inventory_passes_ordered_atomic_numbers(
         _native.MethodDescriptor(),
     )
     assert receipt is not None and receipt["minimum"] == planning_library.receipts[0][4]
+
+
+@pytest.mark.parametrize("density_fitted", (False, True), ids=("direct", "df-j"))
+def test_rvv10_force_budget_uses_ragged_native_receipts(
+    planning_library: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    density_fitted: bool,
+) -> None:
+    """Budget canonical rVV10 force owners from their ordered native receipts."""
+    fleet_calls: list[tuple[list[Any], Any]] = []
+
+    def fleet(
+        library: Any,
+        items: Any,
+        stationary: list[Any],
+        *,
+        fock: Any = None,
+        **options: Any,
+    ) -> tuple[list[dict[str, int]], dict[str, int]]:
+        assert all(item is not None for item in stationary)
+        fleet_calls.append((stationary, fock))
+        device = [
+            {
+                "state": 1024,
+                "xc": 2048,
+                "coulomb": 4096 if fock is None else fock[index].retained,
+                "setup": 8192,
+                "quadrature_setup": 1024,
+                "matrix_provider": 512,
+                "nonlocal_host": 256,
+            }
+            for index, _ in enumerate(items)
+        ]
+        return device, {
+            "state": sum(item["state"] for item in device),
+            "xc": sum(item["xc"] for item in device),
+            "coulomb": sum(item["coulomb"] for item in device),
+            "matrix_provider": sum(item["matrix_provider"] for item in device),
+            "setup_extra": 1024,
+            "minimum": sum(item["minimum"] for item in stationary),
+            "cached": sum(item["cached"] for item in stationary),
+        }
+
+    monkeypatch.setattr(resources_ks, "_native_cuda_fleet_inventory", fleet)
+    radial_calls: list[tuple[int, str]] = []
+
+    def radial_fock(
+        library: Any, item: Any, *, memory_budget: int, radial_model: int
+    ) -> tuple[Any, str]:
+        radial_calls.append((radial_model, "direct"))
+        return resources_ks._CudaFockCapacity(4096, 8192, 0, 2048), "direct"
+
+    monkeypatch.setattr(resources_ks, "_native_radial_fock_inventory", radial_fock)
+    systems = [H2, HE]
+    ragged_grid = GridSpec.treutler(1)
+    options = KsOptions(grid=ragged_grid, nonlocal_grid=ragged_grid)
+    request = resources_ks.ks_resource_request(
+        systems,
+        method="r2scan+rvv10-rks",
+        backend="cuda",
+        library=planning_library,
+        ks_options=options,
+        include_forces=True,
+        _fitted=(None, 0, 1e-10) if density_fitted else None,
+    )
+    assert not request.unsupported_reason
+    assert "forces" in request.identity.observables
+    assert planning_library.ragged_elements == [(1, 1), (2,)]
+    assert len(fleet_calls) == 1
+    assert fleet_calls[0][1] is not None
+    assert radial_calls == ([] if density_fitted else [(0, "direct")] * len(systems))
+    if density_fitted:
+        assert all(owner.retained > 0 for owner in fleet_calls[0][1])
+
+    cached = plan_resources([request], ResourceBudget()).require_feasible()
+    stationary_bytes = {
+        dict(candidate.decisions)["cuda_stationary_cache"]: next(
+            estimate.bytes
+            for estimate in candidate.estimates
+            if estimate.name == "all native KS stationary CUDA consumers"
+        )
+        for candidate in request.candidates
+        if "cuda_stationary_cache" in dict(candidate.decisions)
+    }
+    exact = (
+        cached.peak_bytes["device"]
+        - stationary_bytes["cached"]
+        + stationary_bytes["minimum"]
+    )
+    assert (
+        plan_resources([request], ResourceBudget(device_bytes=exact - 1)).status
+        == "infeasible"
+    )
+    plan = plan_resources(
+        [request], ResourceBudget(device_bytes=exact)
+    ).require_feasible()
+    assert plan.peak_bytes["device"] == exact
+    selected = next(
+        candidate
+        for candidate in request.candidates
+        if candidate.name == dict(plan.selections)["ks"]
+    )
+    assert dict(selected.decisions)["cuda_stationary_cache"] == "minimum"
+    assert all(
+        "force device staging cap" not in estimate.name
+        for estimate in selected.estimates
+    )
+
+
+def test_rvv10_force_budget_requires_native_stationary_receipt(
+    planning_library: SimpleNamespace,
+) -> None:
+    """An available fitted Fock quote alone cannot admit nonlocal forces."""
+    del planning_library.generativeqc_resource_ks_stationary_cuda_v1
+    del planning_library.generativeqc_resource_ks_stationary_cuda_v2
+    request = resources_ks.ks_resource_request(
+        [H2],
+        backend="cuda",
+        method="r2scan+rvv10-rks",
+        include_forces=True,
+        library=planning_library,
+        _fitted=(None, 0, 1e-10),
+    )
+    assert not request.candidates
+    assert request.unsupported_reason == (
+        "budgeted CUDA nonlocal forces require a native stationary inventory"
+    )
 
 
 def test_stationary_reservations_remain_inside_native_ledger_limit(

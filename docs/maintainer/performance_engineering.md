@@ -28,7 +28,10 @@ nor qualifies a default. The optional
 binds source, target and per-kernel resource logs. Observed resources are not
 resource admission or device numerical qualification. After native source
 changes, those measurements become explicitly historical and no longer annotate
-current feature cells. `--verify-compile-inputs` is an opt-in reproduction of
+current feature cells. The checker recomputes current source identity for
+evidence and promotion checks, but the checked-in report does not stamp it:
+refresh the audit when capabilities or evidence status change, not when only
+unrelated source bytes change. `--verify-compile-inputs` is an opt-in reproduction of
 source-matched acquisition inputs, never a required generated-source fingerprint.
 An optional same-binary card diagnostic replays two complete oracle campaigns
 and requires identical source/ELF identities, distinct physical devices and the

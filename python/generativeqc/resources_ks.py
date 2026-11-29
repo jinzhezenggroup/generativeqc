@@ -1474,7 +1474,11 @@ def ks_resource_request(
         raise NotImplementedError(
             "CUDA nonlocal KS inventory requires FP64 and fused order-3 grids"
         )
-    native_nonlocal_forces = wb97mv and include_forces
+    # The canonical r²SCAN+rVV10 force owner supports fitted Coulomb only;
+    # ωB97M-V has a separate radial Fock receipt including fitted exchange.
+    native_nonlocal_forces = include_forces and (
+        wb97mv or (rvv10 and not fitted_exchange)
+    )
     if cuda_nonlocal and include_forces and not native_nonlocal_forces:
         raise NotImplementedError(
             "CUDA nonlocal KS resource planning does not cover forces"
