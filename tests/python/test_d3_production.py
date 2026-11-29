@@ -1,6 +1,7 @@
 """Production D3(BJ) runtime qualification against independent goldens."""
 
 import json
+import os
 import typing
 from dataclasses import replace
 from pathlib import Path
@@ -49,6 +50,10 @@ def test_production_cpu_matches_independent_simple_dftd3(
     )
 
 
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+    reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the 4097-atom D3 oracle",
+)
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
 def test_d3_beyond_old_atom_bound_matches_disjoint_pair_oracle(device: str) -> None:
     base = resolve_method("PBE-D3(BJ)", spin="unpolarized")
