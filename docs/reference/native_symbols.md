@@ -124,6 +124,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_batch_get_device_resources](#native-c-generativeqc-batch-get-device-resources)
 - [generativeqc_batch_destroy](#native-c-generativeqc-batch-destroy)
 - [generativeqc_batch_get_system_count](#native-c-generativeqc-batch-get-system-count)
+- [generativeqc_batch_get_item_failure_detail_v1](#native-c-generativeqc-batch-get-item-failure-detail-v1)
 - [generativeqc_batch_get_last_shell_class_profile](#native-c-generativeqc-batch-get-last-shell-class-profile)
 - [generativeqc_batch_get_last_ppps_queue_profile](#native-c-generativeqc-batch-get-last-ppps-queue-profile)
 - [generativeqc_batch_get_last_eigensolver_diagnostics](#native-c-generativeqc-batch-get-last-eigensolver-diagnostics)
@@ -3552,6 +3553,33 @@ Return the number of original input systems in this prepared batch.
 
 **Execution.** Synchronous; serialize calls involving the same owner/context, including queries
 and destruction. No concurrent execute/query or destroy/use is supported.
+
+(native-c-generativeqc-batch-get-item-failure-detail-v1)=
+## generativeqc_batch_get_item_failure_detail_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_batch_get_item_failure_detail_v1 ( const generativeqc_batch * batch , uint32_t index , char * detail , size_t detail_capacity , size_t * required_size ) ;
+```
+
+**Behavior.** Read a failed item's native detail from the latest completed batch replay.
+
+**Inputs.** A live batch, zero-based original input index, caller-owned byte buffer and capacity,
+and a nonnull required_size. Use NULL and zero capacity to query the size without copying.
+
+**Outputs.** Writes the required byte count including the NUL terminator when detail is available.
+SUCCESS copies the full string when a buffer is supplied.
+
+**Errors.** NOT_IMPLEMENTED means no detail is available and sets required_size to zero.
+INVALID_ARGUMENT means invalid pointers, index, or capacity. A short buffer stays unchanged
+and required_size reports the needed capacity.
+
+**Lifetime.** Every replay invalidates the previous detail, including a replay rejected during
+validation. Copied text belongs to the caller and survives replay and destruction.
+
+**Execution.** Synchronous; serialize queries, both calls of a size-query/copy pair, and all
+other operations involving the same batch or context.
 
 (native-c-generativeqc-batch-get-last-shell-class-profile)=
 ## generativeqc_batch_get_last_shell_class_profile

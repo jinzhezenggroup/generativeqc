@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -300,6 +301,7 @@ static generativeqc_status prepare_batch(
     candidate->flags = flags;
     candidate->atom_counts = std::move(atom_counts);
     candidate->last_fock_builds.resize(system_count);
+    candidate->item_failure_details.resize(system_count);
     candidate->precision.resize(system_count);
     candidate->incremental_direct_jk.resize(system_count);
     candidate->precision_work.resize(system_count);
@@ -494,6 +496,27 @@ void generativeqc_batch_destroy(generativeqc_batch* batch) {
 
 uint32_t generativeqc_batch_get_system_count(const generativeqc_batch* batch) {
   return batch == nullptr ? 0 : static_cast<std::uint32_t>(batch->plan->size());
+}
+
+generativeqc_status generativeqc_batch_get_item_failure_detail_v1(
+    const generativeqc_batch* batch, uint32_t index, char* detail, size_t detail_capacity,
+    size_t* required_size) {
+  if (!batch || index >= batch->item_failure_details.size() || !required_size ||
+      (!detail && detail_capacity))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  *required_size = 0;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  const auto& message = batch->item_failure_details[index];
+  if (batch->plan->execution_lifecycle().state() !=
+          generativeqc::runtime::CompiledExecutionState::Warm ||
+      message.empty())
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  *required_size = message.size() + 1;
+  if (detail) {
+    if (detail_capacity < *required_size) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    std::memcpy(detail, message.c_str(), *required_size);
+  }
+  return GENERATIVEQC_STATUS_SUCCESS;
 }
 
 generativeqc_status generativeqc_batch_get_scf_diagnostic(const generativeqc_batch* batch,
@@ -1023,6 +1046,7 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
   // replay, so it belongs to the same serialized operation as execution.
   std::lock_guard<std::recursive_mutex> context_lock(batch->context->mutex);
   batch->context->last_detail.clear();
+  for (auto& detail : batch->item_failure_details) detail.clear();
   std::optional<generativeqc::runtime::DeviceResourceScope> resource_scope;
   generativeqc::api::PreparedPublication publication(*batch->plan);
   std::fill(batch->precision_work.begin(), batch->precision_work.end(), std::nullopt);
@@ -1174,6 +1198,8 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
       const bool valid_force_buffer =
           omit_forces || (output.forces != nullptr && output.force_count >= required_forces);
       output.status = valid_force_buffer ? item.status : GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      if (valid_force_buffer && item.status != GENERATIVEQC_STATUS_SUCCESS && !item.detail.empty())
+        batch->item_failure_details[i] = std::move(item.detail);
       if (output.status == GENERATIVEQC_STATUS_SUCCESS)
         batch->dispersion[i] = std::move(item.calculation.dispersion);
       if (output.status == GENERATIVEQC_STATUS_SUCCESS ||

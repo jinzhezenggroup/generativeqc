@@ -1,10 +1,11 @@
 """Coordinate shape and real-value admission before prepared native replay."""
 
+import ctypes
 import typing
 
 import numpy as np
 import pytest
-from generativeqc import Calculator
+from generativeqc import Calculator, _native
 
 XYZ = np.array([[0.0, 0.0, -0.7], [0.0, 0.0, 0.7]])
 SYSTEM = [("H", position) for position in XYZ]
@@ -76,6 +77,77 @@ def test_wrong_atom_count_keeps_native_per_item_failure_isolation(
     with Calculator(device="cpu").prepare_batch([SYSTEM, SYSTEM]) as prepared:
         result = prepared.execute([invalid, XYZ])
         assert result.failure_indices == (0,)
+        assert result.items[0].status_message == "invalid argument"
+        assert result.items[0].status_detail is None
         assert result.items[0].forces is None
         assert result.items[1].succeeded
         assert result.items[1].energy == pytest.approx(-1.11671432506255, abs=2e-9)
+
+
+def test_native_item_failure_details_survive_copy_and_clear_on_replay() -> None:
+    calculator = Calculator(method="lda-rks", basis="sto-3g", device="cpu")
+    detail = "invalid batch item coordinates"
+    with calculator.prepare_batch([SYSTEM] * 3) as prepared:
+        library = prepared._library
+        handle = prepared._batch
+        getter = library.generativeqc_batch_get_item_failure_detail_v1
+        size = ctypes.c_size_t()
+        required = ctypes.byref(size)
+        assert getter(handle, 0, None, 0, required) == _native.STATUS_NOT_IMPLEMENTED
+
+        result = prepared.execute([XYZ[:1], None, [0.0]], properties=("energy",))
+        assert result.failure_indices == (0, 2)
+        for index in result.failure_indices:
+            assert result.items[index].status_message == "invalid argument"
+            assert result.items[index].status_detail == detail
+        assert result.items[1].status_detail is None
+        assert getter(handle, 1, None, 0, required) == _native.STATUS_NOT_IMPLEMENTED
+        assert getter(handle, 3, None, 0, required) == _native.STATUS_INVALID_ARGUMENT
+        with pytest.raises(RuntimeError) as caught:
+            result.raise_for_failures()
+        assert str(caught.value) == (
+            f"batched item failures: 0: invalid argument ({detail}); "
+            f"2: invalid argument ({detail})"
+        )
+
+        assert getter(handle, 2, None, 0, required) == _native.STATUS_SUCCESS
+        capacity = size.value
+        assert capacity == len(detail.encode()) + 1
+        buffer = ctypes.create_string_buffer(b"x" * capacity, capacity)
+        assert (
+            getter(handle, 2, buffer, capacity - 1, required)
+            == _native.STATUS_INVALID_ARGUMENT
+        )
+        assert size.value == capacity
+        assert buffer.raw == b"x" * capacity
+        assert getter(handle, 2, buffer, capacity, required) == _native.STATUS_SUCCESS
+        assert buffer.raw == detail.encode() + b"\0"
+
+        assert (
+            library.generativeqc_batch_execute(handle, None, 0, None, 0)
+            == _native.STATUS_INVALID_ARGUMENT
+        )
+        for index in result.failure_indices:
+            assert (
+                getter(handle, index, None, 0, required) == _native.STATUS_NOT_IMPLEMENTED
+            )
+            assert size.value == 0
+        assert prepared.execute(strict=True, properties=("energy",)).succeeded
+    assert buffer.value.decode() == result.items[2].status_detail == detail
+
+
+def test_native_item_failure_with_older_library_symbol_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calculator = Calculator(method="lda-rks", basis="sto-3g", device="cpu")
+    with calculator.prepare_batch([SYSTEM]) as prepared:
+        monkeypatch.setattr(
+            prepared._library, "generativeqc_batch_get_item_failure_detail_v1", None
+        )
+        result = prepared.execute([XYZ[:1]], properties=("energy",))
+    assert result.failure_indices == (0,)
+    assert result.items[0].status_message == "invalid argument"
+    assert result.items[0].status_detail is None
+    with pytest.raises(RuntimeError) as caught:
+        result.raise_for_failures()
+    assert str(caught.value) == "batched item failures: 0: invalid argument"

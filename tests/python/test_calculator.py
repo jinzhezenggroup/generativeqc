@@ -954,6 +954,7 @@ def test_dft_prepared_batch_preserves_order_isolates_failures_and_rebuilds_geome
         calculator.singlepoint(moved).energy, abs=2.0e-10
     )
     assert changed.items[1].status_message == "invalid argument"
+    assert changed.items[1].status_detail == "invalid batch item coordinates"
     assert changed_warm.items[0].warm_start_used
     # The malformed neighbor never mutates its valid fixed-geometry snapshot.
     assert changed_warm.items[1].warm_start_used
