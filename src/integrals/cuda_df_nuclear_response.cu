@@ -86,11 +86,18 @@ bool reserve_directional_tape(Layout& layout, std::size_t groups, std::size_t at
 }
 struct SpWindow {
   struct ActiveSpan {
+    std::uint32_t atom{};
     std::uint32_t offset{}, count{};
+    std::size_t radials{};
   };
   std::size_t first{}, stop{}, radials{}, projections{}, projection_reductions{};
-  std::array<std::size_t, 96> atom_radials{};
-  std::array<ActiveSpan, 96> active{};
+  std::vector<ActiveSpan> active;
+
+  const ActiveSpan* span(std::uint32_t atom) const {
+    const auto entry = std::lower_bound(active.begin(), active.end(), atom,
+                                        [](const auto& span, auto id) { return span.atom < id; });
+    return entry != active.end() && entry->atom == atom ? &*entry : nullptr;
+  }
 };
 struct Schedule {
   Layout layout;
@@ -101,6 +108,7 @@ struct Schedule {
   std::vector<Tile> tiles;
   std::array<std::vector<std::size_t>, 150> closure;
   std::vector<SpWindow> sp_windows;
+  std::uint32_t active_sp_count{};
 };
 cudaError_t schedule(const CudaDfNuclearShape& shape, std::span<const Shell> orbital,
                      std::span<const Shell> auxiliary, const CudaDfNuclearOptions& options,
@@ -140,11 +148,10 @@ cudaError_t schedule(const CudaDfNuclearShape& shape, std::span<const Shell> orb
     return cudaErrorInvalidValue;
   const bool batch_sp = options.batch_cartesian_sp;
   const auto small_angular = [](const Shell& shell) { return shell.angular <= 1; };
-  if (batch_sp &&
-      (options.range_omega != 0 || shape.atoms > 96 || !options.retain_directional_source ||
-       shape.nao != shape.cartesian_nao || shape.naux != shape.cartesian_naux ||
-       !std::all_of(orbital.begin(), orbital.end(), small_angular) ||
-       !std::all_of(auxiliary.begin(), auxiliary.end(), small_angular)))
+  if (batch_sp && (options.range_omega != 0 || !options.retain_directional_source ||
+                   shape.nao != shape.cartesian_nao || shape.naux != shape.cartesian_naux ||
+                   !std::all_of(orbital.begin(), orbital.end(), small_angular) ||
+                   !std::all_of(auxiliary.begin(), auxiliary.end(), small_angular)))
     return cudaErrorNotSupported;
   const auto pairs = [batch_sp](std::size_t shells, std::size_t& result) {
     if (!multiply(shells, shells + batch_sp, result)) return false;
@@ -344,7 +351,10 @@ cudaError_t schedule(const CudaDfNuclearShape& shape, std::span<const Shell> orb
     if (indexed.reserve(3 * groups, sizeof(std::uint32_t), indexed.active_sp_groups) &&
         indexed.bytes <= options.max_workspace_bytes)
       plan = indexed;
-    std::uint32_t active_offset{};
+    // One reusable lookup during planning, and only actual incidences retained
+    // per window. Each group contributes at most three distinct atom entries.
+    std::vector<int> slot(shape.atoms, -1);
+    std::vector<std::uint32_t> offsets(plan.active_sp_groups ? shape.atoms : 0);
     for (std::size_t first = 0; first < groups;) {
       SpWindow window{};
       window.first = window.stop = first;
@@ -362,23 +372,41 @@ cudaError_t schedule(const CudaDfNuclearShape& shape, std::span<const Shell> orb
         for (unsigned center = 0; center < device.centers; ++center) {
           const auto atom = device.atoms[center];
           if (std::find(device.atoms, device.atoms + center, atom) == device.atoms + center) {
-            window.atom_radials[atom] += group.radials;
-            ++window.active[atom].count;
+            auto& local = slot[atom];
+            if (local < 0) {
+              local = static_cast<int>(window.active.size());
+              window.active.push_back({static_cast<std::uint32_t>(atom)});
+            }
+            auto& span = window.active[local];
+            span.radials += group.radials;
+            ++span.count;
           }
         }
       }
       first = window.stop;
-      result.sp_windows.push_back(window);
+      for (const auto& span : window.active) {
+        slot[span.atom] = -1;
+        if (plan.active_sp_groups) offsets[span.atom] += span.count;
+      }
+      std::sort(window.active.begin(), window.active.end(),
+                [](const auto& lhs, const auto& rhs) { return lhs.atom < rhs.atom; });
+      result.sp_windows.push_back(std::move(window));
     }
     // Adjacent windows for one atom share a contiguous active list, so a
     // JVP can batch across those windows without moving the retained tape.
-    if (plan.active_sp_groups)
-      for (std::size_t atom = 0; atom < shape.atoms; ++atom)
-        for (auto& window : result.sp_windows) {
-          auto& span = window.active[atom];
-          span.offset = active_offset;
-          active_offset += span.count;
+    if (plan.active_sp_groups) {
+      // At most 3 * groups indices, below uint32 by the group encoding guard.
+      for (auto& offset : offsets) {
+        const auto count = offset;
+        offset = result.active_sp_count;
+        result.active_sp_count += count;
+      }
+      for (auto& window : result.sp_windows)
+        for (auto& span : window.active) {
+          span.offset = offsets[span.atom];
+          offsets[span.atom] += span.count;
         }
+    }
     plan.work.workspace_bytes = plan.bytes;
     plan.work.groups = groups;
     return cudaSuccess;
@@ -1039,12 +1067,12 @@ struct CudaDfNuclearResponse::Impl {
         const auto* task = groups + first;
         const auto& descriptor = schedule.descriptors[first];
         const auto closure = schedule.groups[first].closure;
-        auto radials = atom < 0 ? window.radials : window.atom_radials[atom];
+        const auto* active = atom < 0 ? nullptr : window.span(atom);
+        auto radials = atom < 0 ? window.radials : active ? active->radials : 0;
         const auto indexed = atom >= 0 && plan.active_sp_groups;
-        auto active_count = indexed ? window.active[atom].count : count;
+        auto active_count = indexed ? (active ? active->count : 0) : count;
         const auto* active_groups =
-            indexed ? at<std::uint32_t>(plan.active_sp_groups) + window.active[atom].offset
-                    : nullptr;
+            indexed && active ? at<std::uint32_t>(plan.active_sp_groups) + active->offset : nullptr;
         auto projections = window.projections;
         auto projection_reductions = window.projection_reductions;
         if constexpr (!Contract) {
@@ -1054,12 +1082,17 @@ struct CudaDfNuclearResponse::Impl {
           // window boundaries and ordered scatter, independent of this choice.
           while (indexed && direction_only && position < schedule.sp_windows.size()) {
             const auto& next = schedule.sp_windows[position];
-            const auto additional = next.active[atom].count;
+            const auto* next_active = next.span(atom);
+            const auto additional = next_active ? next_active->count : 0;
             if (schedule.groups[next.first].closure != closure ||
                 additional > plan.batch_width - active_count)
               break;
-            active_count += additional;
-            radials += next.atom_radials[atom];
+            if (next_active) {
+              if (!active_groups)
+                active_groups = at<std::uint32_t>(plan.active_sp_groups) + next_active->offset;
+              active_count += additional;
+              radials += next_active->radials;
+            }
             projections += next.projections;
             projection_reductions += next.projection_reductions;
             ++position;
@@ -1091,8 +1124,9 @@ struct CudaDfNuclearResponse::Impl {
         // from inactive groups. Keep fixed-weight slots in the original
         // scatter order and zero the inactive slots without launching a warp
         // for every group. Non-unit directions retain the all-group path.
-        const auto* project_groups = direction_only || FixedWeights ? active_groups : nullptr;
-        const auto project_count = project_groups ? active_count : count;
+        const bool indexed_projection = indexed && (direction_only || FixedWeights);
+        const auto* project_groups = indexed_projection ? active_groups : nullptr;
+        const auto project_count = indexed_projection ? active_count : count;
         if (!project_count) continue;
         if constexpr (FixedWeights) {
           if (project_groups && project_count != count) {
@@ -1343,16 +1377,16 @@ cudaError_t CudaDfNuclearResponse::prepare(const CudaDfNuclearShape& shape,
     std::vector<std::uint32_t> active_groups;
     if (plan.active_sp_groups) {
       try {
-        const auto& last = state->schedule.sp_windows.back().active[shape.atoms - 1];
-        active_groups.resize(last.offset + last.count);
+        active_groups.resize(state->schedule.active_sp_count);
+        std::vector<std::uint32_t> cursor(shape.atoms);
         for (const auto& window : state->schedule.sp_windows) {
-          auto cursor = window.active;
+          for (const auto& span : window.active) cursor[span.atom] = span.offset;
           for (auto index = window.first; index < window.stop; ++index) {
             const auto& group = state->schedule.descriptors[index];
             for (unsigned center = 0; center < group.centers; ++center) {
               const auto atom = group.atoms[center];
               if (std::find(group.atoms, group.atoms + center, atom) == group.atoms + center)
-                active_groups[cursor[atom].offset++] = index;
+                active_groups[cursor[atom]++] = index;
             }
           }
         }
