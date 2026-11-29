@@ -243,8 +243,8 @@ class PreparedBatch:
         Charges and multiplicities default to zero and one per system. Explicit
         sequences must match the nonempty batch; an optional resource plan must
         match the requested systems, method, and calculator budget. A shared
-        host cap additionally requires a supported CPU DF plan, an explicit
-        linked Direct CPU Hessian workspace, or a Direct CUDA LDA/PBE energy plan.
+        host cap additionally requires an admitted CPU KS, Direct CPU Hessian,
+        or Direct CUDA KS resource plan.
         """
         if not systems:
             raise ValueError("a batch requires at least one system")
@@ -335,6 +335,8 @@ class PreparedBatch:
         self._dense_force_plan = False
         self._cpu_df_plan = False
         self._cpu_df_force_plan = False
+        self._cpu_direct_host_plan = False
+        self._cpu_direct_host_force_plan = False
         self._cuda_ks_host_plan = False
         from ._cpu_force_resources import qualified_direct_semilocal_context
 
@@ -409,6 +411,22 @@ class PreparedBatch:
             # Implicit calculator budgets also create a plan here; its force
             # authority has the same preparation and replay requirements.
             self._dense_force_plan = native_dense_force_request(request)
+            if (
+                host_resources is not None
+                and host_hessian_workspace_bytes is None
+                and not self._cpu_df_plan
+                and calculator._device_name == "cpu"
+                and request.name == "ks"
+                and request.identity.backend == "cpu"
+            ):
+                from ._named_ks import select_named_program
+
+                native_graph = calculator.method_ir
+                resource_native_name = resource_native_name or select_named_program(
+                    self._library,
+                    native_graph,
+                    _native.BACKEND_CPU_REFERENCE,
+                )
             dispersion_request = calculator._dispersion_resource_request(
                 self._systems,
                 request,
@@ -523,11 +541,42 @@ class PreparedBatch:
             and _hessian_request is None
             and _cold_rks_fock is None
         )
+        direct_host_observables = (
+            frozenset(request.identity.observables)
+            if self.resource_plan is not None
+            else frozenset()
+        )
+        self._cpu_direct_host_force_plan = "forces" in direct_host_observables
+        self._cpu_direct_host_plan = (
+            host_resources is not None
+            and self.resource_plan is not None
+            and calculator._device_name == "cpu"
+            and request.name == "ks"
+            and request.identity.backend == "cpu"
+            and direct_host_observables
+            in (frozenset({"energy"}), frozenset({"energy", "forces"}))
+            and not self._cpu_df_plan
+            and not calculator._cpu_packed_eri_maximum_bytes
+            and host_hessian_budget is None
+            and _hessian_request is None
+            and _cold_rks_fock is None
+            and dispersion_request is None
+            and resource_native_name is not None
+            and (
+                not self._cpu_direct_host_force_plan
+                or (self._dense_force_plan and ks_export)
+            )
+        )
+        if not self._cpu_direct_host_plan:
+            self._cpu_direct_host_force_plan = False
         if host_resources is not None and not (
-            self._cpu_df_plan or host_hessian_budget or self._cuda_ks_host_plan
+            self._cpu_df_plan
+            or host_hessian_budget
+            or self._cpu_direct_host_plan
+            or self._cuda_ks_host_plan
         ):
             raise NotImplementedError(
-                "shared host resources require a supported CPU KS or Direct CUDA KS energy plan"
+                "shared host resources require a supported CPU KS, CPU Hessian, or Direct CUDA KS plan"
             )
         self._model_signature = calculator._model_signature()
         fixed_cuda_d4 = (
@@ -654,6 +703,19 @@ class PreparedBatch:
                 )
 
             def prepare() -> typing.Any:
+                cpu_direct_host_budget = None
+                if self._cpu_direct_host_plan:
+                    from generativeqc_compiler.common.resources import MAX_BYTES
+
+                    cpu_direct_host_budget = (
+                        self.resource_plan.budget.limits().get("host", MAX_BYTES),
+                        _native.PROPERTY_ENERGY
+                        | (
+                            _native.PROPERTY_FORCES
+                            if self._cpu_direct_host_force_plan
+                            else 0
+                        ),
+                    )
                 if self._cuda_ks_host_plan:
                     from generativeqc_compiler.common.resources import MAX_BYTES
 
@@ -729,6 +791,11 @@ class PreparedBatch:
                             ),
                             **(
                                 {"host_resources": shared} if shared is not None else {}
+                            ),
+                            **(
+                                {"cpu_direct_host_budget": cpu_direct_host_budget}
+                                if cpu_direct_host_budget is not None
+                                else {}
                             ),
                             **(
                                 {
@@ -808,7 +875,9 @@ class PreparedBatch:
                     self.resource_diagnostics,
                     context=(
                         self._context
-                        if host_hessian_budget is not None or self._cuda_ks_host_plan
+                        if host_hessian_budget is not None
+                        or self._cuda_ks_host_plan
+                        or self._cpu_direct_host_plan
                         else None
                     ),
                 )
@@ -1666,6 +1735,14 @@ class PreparedBatch:
         if compute_forces and self._cuda_ks_host_plan:
             raise NotImplementedError(
                 "force replay is outside the admitted CUDA KS host budget"
+            )
+        if (
+            compute_forces
+            and self._cpu_direct_host_plan
+            and not self._cpu_direct_host_force_plan
+        ):
+            raise NotImplementedError(
+                "force replay is outside the admitted Direct CPU KS host budget"
             )
         if compute_forces and self._host_hessian_workspace_bytes is not None:
             raise NotImplementedError(
