@@ -502,6 +502,14 @@ def test_compatibility_ecp_and_fragment_component_parity(
     monkeypatch: typing.Any,
     record_property: typing.Any,
 ) -> None:
+    check_spd_paired_endpoint("spherical", monkeypatch, record_property)
+
+
+def check_spd_paired_endpoint(
+    representation: str,
+    monkeypatch: typing.Any,
+    record_property: typing.Any,
+) -> None:
     """Same-runner complete batches, exact budgets, replay and failure recovery.
 
     The shared mathematical source cache is populated by the numerical gates;
@@ -549,7 +557,7 @@ def test_compatibility_ecp_and_fragment_component_parity(
             patch.setattr(_stationary_cpu, "complete_rks_gradient_diagnostic", selected)
             test_public_ecp_budgeted_ragged_replay_and_failure_recovery(
                 "pbe-rks",
-                "spherical",
+                representation,
                 measurements.__setitem__,
                 d_shell=True,
                 component_execution=strategy,
