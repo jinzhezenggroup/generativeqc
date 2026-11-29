@@ -828,8 +828,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
     if (composite && (!scf::native_range_force_available ||
                       execution_plan_.semilocal_family != dft::SemilocalFamily::Wb97mv ||
                       !execution_plan_.range_exchange || !execution_plan_.nonlocal_correlation ||
-                      !range_strategy_ || !nonlocal_ ||
-                      execution_plan_.range_omega != scf::native_range_force_omega))
+                      !range_strategy_ || !nonlocal_))
       return false;
     // Auto is not itself a derivative provider. Match the actual CPU fit and
     // the existing stationary profile before sharing the explicit fit owner.

@@ -20,7 +20,7 @@ template <class Program>
 int range_exchange_records(const double* packed, std::size_t natom, std::size_t nprimitive,
                            std::size_t nao, const std::int64_t* indices, const double* weights,
                            std::size_t count, bool independent_slots, double* output,
-                           std::uint64_t* visits) {
+                           std::uint64_t* visits, Program program = {}) {
   using namespace generativeqc::scf::cuda_execution;
   // Only a bounded quartet page is fixed. Molecular indices and publication
   // storage scale with the actual input, using checked packed-buffer offsets.
@@ -120,7 +120,7 @@ int range_exchange_records(const double* packed, std::size_t natom, std::size_t 
                       if (evaluations == std::numeric_limits<std::uint64_t>::max()) return 1;
                       ++evaluations;
                       const auto result =
-                          Program::evaluate(exponents, centers, angular, masks[seed]);
+                          program.evaluate(exponents, centers, angular, masks[seed]);
                       const double derivative[3]{result.derivative_x, result.derivative_y,
                                                  result.derivative_z};
                       if (!std::isfinite(result.value)) return 2;

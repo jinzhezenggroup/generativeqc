@@ -4,15 +4,19 @@ from .direct_cartesian_contraction_cuda import emit_direct_cartesian_cpu_header
 from .range_separation import CoulombKernel, CoulombKernelFamily
 
 
-def _emit_primitive_program(radial: CoulombKernel) -> str:
+def _emit_primitive_program(radial: CoulombKernel | CoulombKernelFamily) -> str:
     """Share the full/SR/LR Cartesian recurrence and its forward derivative."""
+    family = radial.family if isinstance(radial, CoulombKernel) else radial
     range_name = {
         CoulombKernelFamily.FULL_RANGE: "Full",
         CoulombKernelFamily.LONG_RANGE: "Long",
         CoulombKernelFamily.SHORT_RANGE: "Short",
-    }[CoulombKernelFamily(radial.family)]
+    }[CoulombKernelFamily(family)]
+    omega_default = (
+        f" = {float(radial.omega).hex()}" if isinstance(radial, CoulombKernel) else ""
+    )
     dispatch = "\n".join(
-        f"    case {order}: return evaluate_order<{order}>(exponents, centers, angular, mask);"
+        f"    case {order}: return evaluate_order<{order}>(exponents, centers, angular, mask, omega);"
         for order in range(13)
     )
     return (
@@ -24,7 +28,7 @@ using namespace generativeqc::scf::cuda_execution;
 struct Program {
   template <unsigned Order>
   static Dual3 evaluate_order(const double* exponents, const double* centers,
-                             const Angular* angular, unsigned mask) {
+                             const Angular* angular, unsigned mask, double omega) {
     Vec3<Dual3> positions[4];
     for (unsigned slot = 0; slot < 4; ++slot) {
       const double seed = (mask & (1U << slot)) ? 1.0 : 0.0;
@@ -35,10 +39,10 @@ struct Program {
     return primitive_eri_cartesian<Order>(
         exponents[0], positions[0], angular[0], exponents[1], positions[1], angular[1],
         exponents[2], positions[2], angular[2], exponents[3], positions[3], angular[3],
-        generativeqc::integrals::CoulombRange::@RANGE@, @OMEGA@);
+        generativeqc::integrals::CoulombRange::@RANGE@, omega);
   }
   static Dual3 evaluate(const double* exponents, const double* centers,
-                        const Angular* angular, unsigned mask) {
+                        const Angular* angular, unsigned mask, double omega@OMEGA_DEFAULT@) {
     unsigned order = 0;
     for (unsigned slot = 0; slot < 4; ++slot) order += angular_total(angular[slot]);
     switch (order) {
@@ -49,7 +53,7 @@ struct Program {
 };
 }
 """.replace("@RANGE@", range_name)
-        .replace("@OMEGA@", float(radial.omega).hex())
+        .replace("@OMEGA_DEFAULT@", omega_default)
         .replace("@DISPATCH@", dispatch)
     )
 
@@ -81,6 +85,35 @@ extern "C" int generativeqc_range_exchange_cpu(
       independent_slots, output, visits);
 }
 """.replace("generativeqc_range_exchange_cpu", entry_name)
+    )
+
+
+def emit_runtime_long_range_exchange_cpu(*, entry_name: str) -> str:
+    """Carry one validated LR omega per derivative page without global state."""
+    if not entry_name.isidentifier() or not entry_name.isascii():
+        raise ValueError("range exchange entry must be an ASCII C identifier")
+    return (
+        _emit_primitive_program(CoulombKernelFamily.LONG_RANGE)
+        + r"""
+namespace {
+struct RuntimeLongRange {
+  double omega;
+  Dual3 evaluate(const double* exponents, const double* centers, const Angular* angular,
+                 unsigned mask) const {
+    return Program::evaluate(exponents, centers, angular, mask, omega);
+  }
+};
+}
+extern "C" int @ENTRY@(
+    const double* packed, std::size_t natom, std::size_t nprimitive, std::size_t nao,
+    const std::int64_t* indices, const double* weights, std::size_t count,
+    bool independent_slots, double* output, std::uint64_t* visits, double omega) {
+  if (!std::isfinite(omega) || omega <= 0.0) return 1;
+  return generativeqc::integrals::range_exchange_records(
+      packed, natom, nprimitive, nao, indices, weights, count,
+      independent_slots, output, visits, RuntimeLongRange{omega});
+}
+""".replace("@ENTRY@", entry_name)
     )
 
 

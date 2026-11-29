@@ -291,7 +291,7 @@ std::vector<double> cpu_stationary_range_correction(const PreparedFockPlan& targ
   const dft::AoBasis basis(target.system());
   const auto n = basis.nao, matrix = n * n, nc = 3 * basis.natom;
   const bool uks = primary.spec.spin == FockSpin::Unrestricted;
-  if (!native_range_force_available || term.omega != native_range_force_omega ||
+  if (!native_range_force_available || !std::isfinite(term.omega) || term.omega <= 0.0 ||
       correction.backend != FockBackend::Cpu || correction.spec.coulomb.present ||
       correction.spec.spin != primary.spec.spin || !term.present ||
       term.op != FockOperator::LongRange || term.approximation != FockApproximation::Exact ||
@@ -316,7 +316,7 @@ std::vector<double> cpu_stationary_range_correction(const PreparedFockPlan& targ
     std::uint64_t visits[2]{};
     if (generativeqc_native_range_force_cpu(basis.packed.data(), basis.natom, basis.nprimitive, n,
                                             indices.data(), weights.data(), weights.size(), false,
-                                            partial.data(), visits))
+                                            partial.data(), visits, term.omega))
       throw std::runtime_error("native CPU range derivative failed");
     for (std::size_t c = 0; c < nc; ++c) result[c] += partial[c];
     indices.clear();
