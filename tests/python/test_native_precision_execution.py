@@ -12,11 +12,15 @@ from typing import Any
 import pytest
 from generativeqc import _native
 from generativeqc._precision_execution import (
+    CandidateAction,
+    CandidateRetryPolicy,
     PrecisionEvent,
     PrecisionOutcome,
     _Callback,
     _Context,
     _Receipt,
+    decide_candidate_action,
+    require_candidate_action,
     run_precision_schedule,
 )
 from generativeqc._precision_seed_lease import precision_seed_lease_bytes_fit
@@ -89,6 +93,62 @@ def test_seed_lease_policy_rejects_invalid_byte_counts(
 ) -> None:
     with pytest.raises(ValueError, match="nonnegative uint64"):
         precision_seed_lease_bytes_fit(library, value, 0, 1)
+
+
+@pytest.mark.parametrize(
+    ("policy", "status", "expected"),
+    (
+        (
+            CandidateRetryPolicy.DISABLED,
+            _native.STATUS_SUCCESS,
+            CandidateAction.VALIDATE,
+        ),
+        (
+            CandidateRetryPolicy.DISABLED,
+            _native.STATUS_NUMERICAL_FAILURE,
+            CandidateAction.PRESERVE_FAILURE,
+        ),
+        (
+            CandidateRetryPolicy.BUDGET_FOCK,
+            _native.STATUS_NUMERICAL_FAILURE,
+            CandidateAction.RETRY_FP64,
+        ),
+        (
+            CandidateRetryPolicy.BUDGET_FOCK,
+            _native.STATUS_OUT_OF_MEMORY,
+            CandidateAction.PRESERVE_FAILURE,
+        ),
+        (
+            CandidateRetryPolicy.BUDGET_FOCK,
+            _native.STATUS_INVALID_ARGUMENT,
+            CandidateAction.PRESERVE_FAILURE,
+        ),
+        (
+            CandidateRetryPolicy.BUDGET_FOCK,
+            _native.STATUS_NOT_CONVERGED,
+            CandidateAction.PRESERVE_FAILURE,
+        ),
+    ),
+)
+def test_native_candidate_action_is_typed_and_fail_closed(
+    library: Any,
+    policy: CandidateRetryPolicy,
+    status: int,
+    expected: CandidateAction,
+) -> None:
+    assert decide_candidate_action(library, status, policy) == expected
+
+
+def test_candidate_action_requires_the_selected_native_symbol() -> None:
+    with pytest.raises(
+        NotImplementedError, match="required precision candidate-action"
+    ):
+        require_candidate_action(SimpleNamespace())
+
+
+def test_candidate_action_rejects_unknown_native_status(library: Any) -> None:
+    with pytest.raises(RuntimeError, match="error 1"):
+        decide_candidate_action(library, 11, CandidateRetryPolicy.BUDGET_FOCK)
 
 
 @pytest.mark.parametrize("retry", (False, True))
