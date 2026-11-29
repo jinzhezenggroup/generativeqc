@@ -19,6 +19,7 @@ from generativeqc._precision_execution import (
     _Receipt,
     run_precision_schedule,
 )
+from generativeqc._precision_seed_lease import precision_seed_lease_bytes_fit
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -61,6 +62,33 @@ def test_public_sdk_exception_and_execution_contract(
         ),
     )
     subprocess.run([str(executable)], check=True, timeout=30)
+
+
+@pytest.mark.parametrize(
+    ("required", "optional", "maximum", "expected"),
+    (
+        (80, 20, 100, True),
+        (80, 21, 100, False),
+        (100, 0, 100, True),
+        (1, 0, 0, False),
+        ((1 << 64) - 1, 0, (1 << 64) - 1, True),
+        ((1 << 64) - 1, 1, (1 << 64) - 1, False),
+    ),
+)
+def test_native_seed_lease_policy_enforces_inclusive_overflow_safe_caps(
+    library: Any, required: int, optional: int, maximum: int, expected: bool
+) -> None:
+    assert (
+        precision_seed_lease_bytes_fit(library, required, optional, maximum) is expected
+    )
+
+
+@pytest.mark.parametrize("value", (-1, 1 << 64, True, 1.5))
+def test_seed_lease_policy_rejects_invalid_byte_counts(
+    library: Any, value: Any
+) -> None:
+    with pytest.raises(ValueError, match="nonnegative uint64"):
+        precision_seed_lease_bytes_fit(library, value, 0, 1)
 
 
 @pytest.mark.parametrize("retry", (False, True))

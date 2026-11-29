@@ -2,9 +2,19 @@
 #include <span>
 
 #include "api/error.hpp"
+#include "api/precision_seed_lease.h"
 #include "runtime/observable_comparison.hpp"
 #include "runtime/precision_admission.hpp"
 #include "runtime/precision_execution.hpp"
+#include "runtime/precision_seed_lease.hpp"
+
+extern "C" GENERATIVEQC_API int32_t generativeqc_internal_precision_seed_lease_bytes_fit_v1(
+    uint64_t required_bytes, uint64_t optional_bytes, uint64_t maximum_bytes) {
+  return generativeqc::runtime::precision_seed_lease_bytes_fit(required_bytes, optional_bytes,
+                                                               maximum_bytes)
+             ? 1
+             : 0;
+}
 
 extern "C" generativeqc_status generativeqc_precision_execution_run_v1(
     const generativeqc_precision_execution_context_v1* context,
