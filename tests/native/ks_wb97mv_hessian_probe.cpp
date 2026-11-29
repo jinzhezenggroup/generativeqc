@@ -24,9 +24,11 @@
 #include "dft/cuda_stationary_controller.hpp"
 #include "dft/semilocal_family.hpp"
 #include "generativeqc/ks_hessian.h"
+#include "integrals/coulomb_derivative_envelope.hpp"
 #include "methods/named_ks_catalog.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/resource_ledger.hpp"
+#include "scf/cuda/direct_response_row_capacity.hpp"
 #include "scf/cuda_density_fitting_device.hpp"
 #include "scf/cuda_direct_jk_device.hpp"
 
@@ -71,10 +73,59 @@ void grid_topology(dft::CudaKsGridReference& grid, const char* offsets, const ch
   array(radii, download(geometry.atomic_radii, atoms));
 }
 
-void probe_response_pairs(bool include_exchange, bool wide) {
+/** Exercise stitched windows and certified zeros without a large CI fixture. */
+void prepare_windowed_rows(scf::CudaDirectJkPlan* plan, const core::System& system, std::size_t nao,
+                           std::size_t budget, std::string& detail) {
+  using Envelope = integrals::CoulombDerivativeEnvelope;
+  std::vector<double> norms(nao * nao);
+  std::size_t mu = 0;
+  for (const auto& left : system.shells) {
+    const auto left_count = 2 * left.angular_momentum + 1;
+    std::size_t nu = 0;
+    for (const auto& right : system.shells) {
+      const auto right_count = 2 * right.angular_momentum + 1;
+      const auto bound = Envelope::pair(left, right, system.atoms[left.atom_index].position,
+                                        system.atoms[right.atom_index].position);
+      require(bound.has_value(), "missing omission certificate");
+      for (unsigned first = 0; first < left_count; ++first)
+        for (unsigned second = 0; second < right_count; ++second)
+          norms[(mu + first) * nao + nu + second] = (*bound)[0];
+      nu += right_count;
+    }
+    mu += left_count;
+  }
+  scf::DirectResponseRowCapacity capacity;
+  require(scf::direct_response_row_capacity(nao, budget, SIZE_MAX, capacity),
+          "could not price the windowed fixture");
+  const auto before = scf::cuda_direct_jk_plan_diagnostic(plan).device_bytes;
+  std::size_t bytes{}, products{};
+  const auto prepare = [&](std::size_t allowance, std::size_t work) {
+    return scf::prepare_cuda_direct_jk_windowed_response_rows(plan, allowance, work, norms, bytes,
+                                                              products, detail);
+  };
+  require(prepare(capacity.row_bytes + capacity.certificate_bytes - 1, SIZE_MAX) ==
+                  GENERATIVEQC_STATUS_SUCCESS &&
+              !bytes && !products &&
+              prepare(budget, capacity.products - 1) == GENERATIVEQC_STATUS_SUCCESS && !bytes &&
+              !products && scf::cuda_direct_jk_plan_diagnostic(plan).device_bytes == before,
+          "refused windowed fixture changed ownership: " + detail);
+  const auto allowance = capacity.row_bytes + capacity.certificate_bytes + 127 * sizeof(double);
+  require(capacity.replaces_overlapping_tables(allowance) &&
+              prepare(allowance, capacity.products) == GENERATIVEQC_STATUS_SUCCESS &&
+              bytes == capacity.row_bytes && products == capacity.products,
+          "could not admit the short-tail windowed fixture: " + detail);
+  const auto after = scf::cuda_direct_jk_plan_diagnostic(plan);
+  require(after.device_bytes == before + bytes && !after.resident_value_bytes &&
+              after.resident_values_submitted == capacity.canonical_values &&
+              after.resident_values_completed > 0 &&
+              after.resident_values_completed < after.resident_values_submitted,
+          "windowed fixture did not certify omissions or kept a canonical lease");
+}
+
+void probe_response_pairs(bool include_exchange, bool wide, bool windowed) {
   core::System system;
   for (std::uint32_t atom = 0; atom < (wide ? 26U : 8U); ++atom) {
-    const auto site = static_cast<double>(atom);
+    const auto site = windowed && atom == 7 ? 92.0 : static_cast<double>(atom);
     system.atoms.push_back({1, {site * 1.1, 0.2 * (atom % 3), -0.3 * (atom % 2)}});
     system.shells.push_back({atom, 0, {{0.75, 1.0}}});
     system.shells.push_back({atom, 1, {{0.45, 1.0}}});
@@ -96,42 +147,46 @@ void probe_response_pairs(bool include_exchange, bool wide) {
           detail);
   const std::unique_ptr<scf::CudaDirectJkPlan, decltype(&scf::destroy_cuda_direct_jk_plan)> plan(
       raw_plan, scf::destroy_cuda_direct_jk_plan);
-  require(scf::prepare_cuda_direct_jk_resident_values(plan.get(), budget, detail) ==
-              GENERATIVEQC_STATUS_SUCCESS,
-          detail);
-  const auto original = scf::cuda_direct_jk_plan_diagnostic(plan.get());
-  const auto before = original.device_bytes;
-  std::size_t bytes{}, products{};
-  require(
-      scf::prepare_cuda_direct_jk_response_pairs(plan.get(), include_exchange, 1, SIZE_MAX, bytes,
-                                                 products, detail) == GENERATIVEQC_STATUS_SUCCESS &&
-          !bytes && !products &&
-          scf::cuda_direct_jk_plan_diagnostic(plan.get()).device_bytes == before,
-      "short response pair budget changed the plan");
-  require(
-      scf::prepare_cuda_direct_jk_response_pairs(plan.get(), include_exchange, budget, 1, bytes,
-                                                 products, detail) == GENERATIVEQC_STATUS_SUCCESS &&
-          !bytes && !products,
-      "response pair layout ignored product limit");
-  require(scf::retire_cuda_direct_jk_response_values(plan.get(), detail) !=
-                  GENERATIVEQC_STATUS_SUCCESS &&
-              scf::cuda_direct_jk_plan_diagnostic(plan.get()).device_bytes == before,
-          "refused response rows must leave the canonical source owned by the plan");
-  require(scf::prepare_cuda_direct_jk_response_pairs(plan.get(), include_exchange, budget, SIZE_MAX,
-                                                     bytes, products,
-                                                     detail) == GENERATIVEQC_STATUS_SUCCESS &&
-              bytes && products &&
-              scf::cuda_direct_jk_plan_diagnostic(plan.get()).device_bytes == before + bytes,
-          "response pair allocation not published: " + detail);
-  if (wide) {
-    require(scf::retire_cuda_direct_jk_response_values(plan.get(), detail) ==
+  if (windowed) {
+    prepare_windowed_rows(plan.get(), system, shape.nbf, budget, detail);
+  } else {
+    require(scf::prepare_cuda_direct_jk_resident_values(plan.get(), budget, detail) ==
                 GENERATIVEQC_STATUS_SUCCESS,
             detail);
-    const auto retired = scf::cuda_direct_jk_plan_diagnostic(plan.get());
-    require(original.resident_value_bytes && !retired.resident_value_bytes &&
-                retired.device_bytes == before + bytes - original.resident_value_bytes &&
-                retired.resident_values_completed == original.resident_values_completed,
-            "retiring the redundant value table changed live bytes or lost completed work");
+    const auto original = scf::cuda_direct_jk_plan_diagnostic(plan.get());
+    const auto before = original.device_bytes;
+    std::size_t bytes{}, products{};
+    require(scf::prepare_cuda_direct_jk_response_pairs(plan.get(), include_exchange, 1, SIZE_MAX,
+                                                       bytes, products,
+                                                       detail) == GENERATIVEQC_STATUS_SUCCESS &&
+                !bytes && !products &&
+                scf::cuda_direct_jk_plan_diagnostic(plan.get()).device_bytes == before,
+            "short response pair budget changed the plan");
+    require(scf::prepare_cuda_direct_jk_response_pairs(plan.get(), include_exchange, budget, 1,
+                                                       bytes, products,
+                                                       detail) == GENERATIVEQC_STATUS_SUCCESS &&
+                !bytes && !products,
+            "response pair layout ignored product limit");
+    require(scf::retire_cuda_direct_jk_response_values(plan.get(), detail) !=
+                    GENERATIVEQC_STATUS_SUCCESS &&
+                scf::cuda_direct_jk_plan_diagnostic(plan.get()).device_bytes == before,
+            "refused response rows must leave the canonical source owned by the plan");
+    require(scf::prepare_cuda_direct_jk_response_pairs(plan.get(), include_exchange, budget,
+                                                       SIZE_MAX, bytes, products,
+                                                       detail) == GENERATIVEQC_STATUS_SUCCESS &&
+                bytes && products &&
+                scf::cuda_direct_jk_plan_diagnostic(plan.get()).device_bytes == before + bytes,
+            "response pair allocation not published: " + detail);
+    if (wide) {
+      require(scf::retire_cuda_direct_jk_response_values(plan.get(), detail) ==
+                  GENERATIVEQC_STATUS_SUCCESS,
+              detail);
+      const auto retired = scf::cuda_direct_jk_plan_diagnostic(plan.get());
+      require(original.resident_value_bytes && !retired.resident_value_bytes &&
+                  retired.device_bytes == before + bytes - original.resident_value_bytes &&
+                  retired.resident_values_completed == original.resident_values_completed,
+              "retiring the redundant value table changed live bytes or lost completed work");
+    }
   }
   const auto elements = shape.nbf * shape.nbf;
   Storage storage;
@@ -1086,8 +1141,10 @@ void run(bool unrestricted, const std::string& mode, bool full) {
 int main(int argc, char** argv) {
   try {
     const auto mode = argc == 2 ? std::string_view(argv[1]) : std::string_view{};
-    if (mode == "coulomb-pairs" || mode == "hybrid-pairs" || mode == "coulomb-pairs-wide") {
-      probe_response_pairs(mode == "hybrid-pairs", mode == "coulomb-pairs-wide");
+    if (mode == "coulomb-pairs" || mode == "hybrid-pairs" || mode == "coulomb-pairs-wide" ||
+        mode == "coulomb-pairs-windowed") {
+      probe_response_pairs(mode == "hybrid-pairs", mode == "coulomb-pairs-wide",
+                           mode == "coulomb-pairs-windowed");
       return 0;
     }
     require(argc == 3 || argc == 4, "usage: probe rks|uks direct|df[-spherical][-ecp] [full]");

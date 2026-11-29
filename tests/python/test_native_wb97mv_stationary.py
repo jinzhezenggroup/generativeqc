@@ -139,7 +139,13 @@ def _native(
 
 
 @pytest.mark.parametrize(
-    "mode", ("coulomb-pairs", "hybrid-pairs", "coulomb-pairs-wide")
+    "mode",
+    ("coulomb-pairs", "hybrid-pairs", "coulomb-pairs-wide")
+    + (
+        ("coulomb-pairs-windowed",)
+        if os.getenv("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1"
+        else ()
+    ),
 )
 def test_resident_response_pairs_against_libcint(mode: str) -> None:
     """A bounded pair layout preserves every AO output for a general density."""
@@ -159,7 +165,15 @@ def test_resident_response_pairs_against_libcint(mode: str) -> None:
     result = json.loads(completed.stdout)
     molecule = gto.M(
         atom=[
-            ("H", (site * 1.1, 0.2 * (site % 3), -0.3 * (site % 2)))
+            (
+                "H",
+                (
+                    (92.0 if mode == "coulomb-pairs-windowed" and site == 7 else site)
+                    * 1.1,
+                    0.2 * (site % 3),
+                    -0.3 * (site % 2),
+                ),
+            )
             for site in range(26 if mode == "coulomb-pairs-wide" else 8)
         ],
         basis={"H": [[0, [0.75, 1.0]], [1, [0.45, 1.0]]]},

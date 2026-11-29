@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -20,6 +21,7 @@
 #include "response/wb97mv_fock_response.cuh"
 #include "runtime/cuda_component_trace.hpp"
 #include "runtime/resource_cuda.cuh"
+#include "scf/cuda/direct_response_row_capacity.hpp"
 #include "scf/cuda_density_fitting_basis.hpp"
 #include "scf/cuda_density_fitting_device.hpp"
 #include "scf/cuda_direct_jk_device.hpp"
@@ -34,13 +36,15 @@ namespace {
  * Fill both triangles in the public Cartesian AO order (shell-major). */
 std::vector<double> certified_coulomb_norms(const core::System& system, std::size_t nao) {
   using Envelope = integrals::CoulombDerivativeEnvelope;
-  if (system.basis_representation != core::kCartesianBasis || nao > 256) return {};
+  if (system.basis_representation != core::kCartesianBasis) return {};
   std::vector<std::size_t> offsets{0};
   for (const auto& shell : system.shells) {
     if (shell.angular_momentum > 1 || shell.primitives.size() > 16 ||
         shell.atom_index >= system.atoms.size())
       return {};
-    offsets.push_back(offsets.back() + 2 * shell.angular_momentum + 1);
+    const auto components = 2 * shell.angular_momentum + 1;
+    if (components > nao - offsets.back()) return {};
+    offsets.push_back(offsets.back() + components);
   }
   if (offsets.back() != nao) return {};
   std::vector<double> norms(nao * nao);
@@ -503,7 +507,7 @@ struct CudaKsWb97mvResponse::Impl {
   ActionCounts* action_counts{};
   std::uint64_t grid_actions{};
   std::size_t pair_product_bound{};
-  bool ready{}, used{}, reference_audit_pending{};
+  bool ready{}, used{}, reference_audit_pending{}, direct_pair_rows_only{};
   const char* failure_check{};
 
   Impl(methods::PreparedBatch& owner, std::size_t index, CudaKsFinalStateToken token,
@@ -575,6 +579,13 @@ struct CudaKsWb97mvResponse::Impl {
     return failed[0] || failed[1] || failed[2] ? cudaErrorInvalidValue : cudaSuccess;
   }
 
+  bool can_defer_coulomb_audit() const {
+    const auto& spec = source.primary->strategy().spec;
+    return options.audit_after_resident_admission && options.defer_resident_integrals &&
+           options.grid.wide_cartesian_grid && !fitted && !source.correction && source.spins == 1 &&
+           spec.coulomb.present && !spec.exchange.present;
+  }
+
   generativeqc_status prepare_resident(std::string& detail, bool repeated_rhs = false,
                                        bool dense_only = false) {
     if (!direct) return GENERATIVEQC_STATUS_SUCCESS;
@@ -582,7 +593,6 @@ struct CudaKsWb97mvResponse::Impl {
     auto remaining = std::min(options.max_resident_integral_bytes,
                               options.max_device_bytes - receipt.device_bytes);
     const auto required = scf::cuda_direct_jk_resident_value_bytes(direct);
-    if (!required || required > remaining) return GENERATIVEQC_STATUS_SUCCESS;
     const auto optional = [&](generativeqc_status result) -> generativeqc_status {
       if (result != GENERATIVEQC_STATUS_OUT_OF_MEMORY) return result;
       // Optional allocation refusal is not a numerical fallback. Retire only
@@ -594,19 +604,45 @@ struct CudaKsWb97mvResponse::Impl {
       return GENERATIVEQC_STATUS_SUCCESS;
     };
     const auto& spec = source.primary->strategy().spec;
+    const auto max_products = static_cast<std::size_t>(std::min<std::uint64_t>(
+        options.max_direct_eri_evaluations, std::numeric_limits<std::size_t>::max()));
+    scf::DirectResponseRowCapacity capacity;
     std::vector<double> norms;
     if (dense_only && repeated_rhs && options.grid.wide_cartesian_grid && source.nao > 96 &&
         !fitted && !source.correction && source.spins == 1 && spec.coulomb.present &&
-        !spec.exchange.present) {
-      // Even all nAO² omitted terms would contribute at most
-      // 2^-54 ||D||_max for nAO <= 256. This induced-norm budget applies
-      // to signed response panels as well as positive reference densities.
+        !spec.exchange.present &&
+        scf::direct_response_row_capacity(source.nao, remaining, max_products, capacity)) {
       try {
         norms = certified_coulomb_norms(source.primary->system(), source.nao);
       } catch (const std::bad_alloc&) {
         // This metadata is optional; the identical slot layout remains exact.
       }
     }
+    if (!norms.empty() &&
+        (direct_pair_rows_only || capacity.replaces_overlapping_tables(remaining))) {
+      const auto status = scf::prepare_cuda_direct_jk_windowed_response_rows(
+          direct, remaining, max_products, norms, receipt.resident_pair_bytes, pair_product_bound,
+          detail);
+      if (status != GENERATIVEQC_STATUS_SUCCESS) {
+        const auto recovered = optional(status);
+        if (recovered != GENERATIVEQC_STATUS_SUCCESS) return recovered;
+      }
+      if (pair_product_bound) {
+        const auto diagnostic = scf::cuda_direct_jk_plan_diagnostic(direct);
+        receipt.resident_integral_bytes = receipt.resident_pair_bytes;
+        receipt.resident_source_evaluations = diagnostic.resident_values_completed;
+        receipt.device_bytes = arena_bytes + grid_provider_bytes + diagnostic.device_bytes;
+        return GENERATIVEQC_STATUS_SUCCESS;
+      }
+    }
+    // The provisional bound did not admit the generic Direct producer. Do
+    // not schedule canonical replay (including the reference audit) on refusal.
+    if (direct_pair_rows_only) {
+      detail =
+          "physical response Direct ERI work exceeds its explicit bound without Coulomb pair rows";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    if (!required || required > remaining) return GENERATIVEQC_STATUS_SUCCESS;
     auto result =
         fitted ? scf::prepare_cuda_direct_jk_range_resident_values(
                      direct, remaining, (1U << 28) - 1, scf::FockOperator::LongRange,
@@ -623,8 +659,6 @@ struct CudaKsWb97mvResponse::Impl {
       const auto allowance =
           std::min(options.max_resident_integral_bytes - receipt.resident_integral_bytes,
                    options.max_device_bytes - receipt.device_bytes);
-      const auto max_products = static_cast<std::size_t>(std::min<std::uint64_t>(
-          options.max_direct_eri_evaluations, std::numeric_limits<std::size_t>::max()));
       result = scf::prepare_cuda_direct_jk_response_pairs(direct, spec.exchange.present, allowance,
                                                           max_products, receipt.resident_pair_bytes,
                                                           pair_product_bound, detail);
@@ -889,8 +923,17 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
     const auto quartic = product(product(cartesian, cartesian), product(cartesian, cartesian));
     const auto direct_actions =
         unsigned(!owner->fitted) + unsigned(owner->source.correction && !owner->fitted_range);
-    require(product(direct_actions, quartic) <= options.max_direct_eri_evaluations,
-            "physical response Direct ERI work exceeds its explicit bound");
+    owner->direct_pair_rows_only =
+        product(direct_actions, quartic) > options.max_direct_eri_evaluations;
+    if (owner->direct_pair_rows_only) {
+      scf::DirectResponseRowCapacity capacity;
+      require(!separate && owner->can_defer_coulomb_audit() && cartesian == grid_shape.nao &&
+                  scf::direct_response_row_capacity(
+                      grid_shape.nao,
+                      std::min(options.max_resident_integral_bytes, options.max_device_bytes),
+                      options.max_direct_eri_evaluations, capacity),
+              "physical response Direct ERI work exceeds its explicit bound");
+    }
     std::size_t terms{}, matrix_terms{}, bytes{}, total_terms{}, total_matrix_terms{};
     const auto admit = [&](const maps::Extents& extent, auto workspace, auto work) {
       check(workspace(extent, bytes));
@@ -1098,12 +1141,7 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
       check(cudaGetLastError());
       reference_potential = owner->potential;
     }
-    const auto& spec = owner->source.primary->strategy().spec;
-    owner->reference_audit_pending =
-        options.audit_after_resident_admission && options.defer_resident_integrals &&
-        options.grid.wide_cartesian_grid && !separate && !owner->fitted &&
-        !owner->source.correction && grid_shape.spins == 1 && spec.coulomb.present &&
-        !spec.exchange.present;
+    owner->reference_audit_pending = !separate && owner->can_defer_coulomb_audit();
     if (!owner->reference_audit_pending)
       check(owner->evaluate(lease.density, reference_potential, owner->source.hcore, false));
     check(owner->authenticate(lease.stream));
@@ -1362,24 +1400,35 @@ bool CudaKsWb97mvResponse::can_seed_direct_operator(
     const response::CudaCpksShape& shape) const noexcept {
   if (!impl_ || !impl_->ready || !impl_->options.grid.wide_cartesian_grid || impl_->fitted ||
       !impl_->direct || shape.spins != 1 || shape.nao != impl_->source.nao || shape.nao <= 96 ||
-      shape.nao > 256 || !shape.occupied[0] || shape.occupied[0] >= shape.nao ||
+      !shape.occupied[0] || shape.occupied[0] >= shape.nao ||
       impl_->source.primary->strategy().spec.exchange.present || impl_->source.correction ||
       impl_->expected.identity.model.nonlocal_correlation ||
       !impl_->options.grid.supports_wide_cartesian_grid())
     return false;
-  // NAO is bounded above before forming either product. The two AO-to-OV
-  // transforms run once per lower-triangle AO pair and once per OV rotation.
+  scf::DirectResponseRowCapacity capacity;
+  const auto max_products = static_cast<std::size_t>(std::min<std::uint64_t>(
+      impl_->options.max_direct_eri_evaluations, std::numeric_limits<std::size_t>::max()));
+  if (!scf::direct_response_row_capacity(shape.nao, impl_->options.max_resident_integral_bytes,
+                                         max_products, capacity))
+    return false;
   const auto occupied = shape.occupied[0], rotations = occupied * (shape.nao - occupied);
-  const auto pairs = shape.nao * (shape.nao + 1) / 2;
+  const auto pairs = capacity.pairs;
   const auto tiles = 1 + (occupied - 1) / direct_occupied_tile;
   const auto points = impl_->reference.shape().points;
   const auto axes =
       impl_->options.grid.functional_code == semilocal_family_code(SemilocalFamily::R2scan) ? 5 : 4;
+  // The two AO-to-OV contractions run once per pair and once per OV rotation.
+  // Occupied tiles repeat the packed-input gather, not the GEMM terms.
+  const auto within = [](std::size_t limit, std::initializer_list<std::size_t> factors) {
+    for (const auto factor : factors) limit /= factor;
+    return limit != 0;
+  };
   return points >= 4096 &&
-         points <= complete_fitted_product_limit / (axes * rotations * rotations) &&
-         (pairs + rotations) * shape.nao * (shape.nao * occupied + rotations) <=
-             direct_transform_product_limit &&
-         (pairs * tiles + rotations) * shape.nao * shape.nao <= direct_transform_gather_limit;
+         within(complete_fitted_product_limit,
+                {points, static_cast<std::size_t>(axes), rotations, rotations}) &&
+         within(direct_transform_product_limit,
+                {pairs + rotations, shape.nao, shape.nao * occupied + rotations}) &&
+         within(direct_transform_gather_limit, {pairs * tiles + rotations, shape.nao, shape.nao});
 }
 
 bool CudaKsWb97mvResponse::has_transition_builder() const noexcept {
