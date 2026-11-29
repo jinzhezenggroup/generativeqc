@@ -2154,7 +2154,7 @@ def ks_resource_request(
                     )
                 )
             if (
-                (_fitted is not None and not native_nonlocal_forces)
+                (_fitted is not None and not include_forces)
                 or range_pbe
                 or (cuda_nonlocal and not include_forces)
                 or (automatic_cuda and not automatic_cuda_force_model)
