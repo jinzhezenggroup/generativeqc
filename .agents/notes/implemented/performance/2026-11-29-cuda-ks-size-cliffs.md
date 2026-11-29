@@ -1,6 +1,6 @@
 # Decision: Size CUDA KS fast paths by their allocations and launches
 
-Status: implemented  
+Status: implemented
 Date: 2026-11-29
 
 ## Problem

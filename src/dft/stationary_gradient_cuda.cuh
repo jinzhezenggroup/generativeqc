@@ -356,7 +356,8 @@ __global__ void stationary_grid_owners(const size_t* offsets, size_t atoms, size
 constexpr size_t phase_worker_threads = 128;
 constexpr size_t phase_worker_shared_bytes =
     ((sizeof(StationaryPointValue) + sizeof(double) - 1) / sizeof(double) +
-     3 * phase_worker_threads) * sizeof(double);
+     3 * phase_worker_threads) *
+    sizeof(double);
 
 void launch_geometry(Owner& owner, cudaStream_t stream, generativeqc::dft::GridTaskView view,
                      const double* work, const int64_t* ao_atoms, const int64_t* owners,
@@ -408,7 +409,7 @@ void launch_geometry(Owner& owner, cudaStream_t stream, generativeqc::dft::GridT
   }
   const bool phase_ao_only = phased_active && owner.becke_threads_per_point == 1;
   const auto ao_threads = phase_ao_only ? phase_worker_threads : owner.becke_threads_per_point;
-  const auto ao_shared = phase_ao_only                 ? phase_worker_shared_bytes
+  const auto ao_shared = phase_ao_only ? phase_worker_shared_bytes
                          : owner.becke_threads_per_point > 1
                              ? owner.becke_shared_bytes - stationary_becke_control_bytes
                              : 0;
@@ -464,24 +465,21 @@ void launch_geometry(Owner& owner, cudaStream_t stream, generativeqc::dft::GridT
       owner.restricted_point_count += view.npoint;
     }
     ++owner.launches;
-    geometry_cooperative_kernel<true, double>
-        <<<geometry_lanes, ao_threads, ao_shared, stream>>>(
-            view, work, ao_atoms, owners, owner_offset, points_per_atom, centers, na, weights, raw,
-            external, external_stride, external_offset, geometry_lanes, partial, scratch,
-            center_pairs, error, phased.seeds, false, radii, phase_ao_capacity);
+    geometry_cooperative_kernel<true, double><<<geometry_lanes, ao_threads, ao_shared, stream>>>(
+        view, work, ao_atoms, owners, owner_offset, points_per_atom, centers, na, weights, raw,
+        external, external_stride, external_offset, geometry_lanes, partial, scratch, center_pairs,
+        error, phased.seeds, false, radii, phase_ao_capacity);
     cuda_check(cudaPeekAtLastError());
   } else if (phase_ao_only || owner.becke_threads_per_point > 1)
     // The template flag denotes a fully prepared phased-Becke seed, not merely
     // an external XC value. Staged points still need geometry_point_setup to
     // form that seed and either publish it or contract inline partition motion.
     // Selecting <true> here silently drops Becke response on nonphased tiles.
-    geometry_cooperative_kernel<false, double>
-        <<<geometry_lanes, ao_threads, ao_shared, stream>>>(
-            view, work, ao_atoms, owners, owner_offset, points_per_atom, centers, na, weights, raw,
-            external, external_stride, external_offset, geometry_lanes, partial, scratch,
-            center_pairs, error, phased.seeds,
-            !external && stationary_restricted_point_selected(restricted_point), radii,
-            phase_ao_capacity);
+    geometry_cooperative_kernel<false, double><<<geometry_lanes, ao_threads, ao_shared, stream>>>(
+        view, work, ao_atoms, owners, owner_offset, points_per_atom, centers, na, weights, raw,
+        external, external_stride, external_offset, geometry_lanes, partial, scratch, center_pairs,
+        error, phased.seeds, !external && stationary_restricted_point_selected(restricted_point),
+        radii, phase_ao_capacity);
   else
     geometry_kernel<double>
         <<<blocks(geometry_lanes, owner.geometry_threads), owner.geometry_threads, 0, stream>>>(
@@ -796,9 +794,8 @@ int stationary_configure_phased_becke_v1(void* pointer, size_t bytes, char* erro
     // Phased partition response uses ordinary CUDA kernels. Admission depends
     // on their launch dimensions and retained byte budget, not a GPU model.
     // Allow for the widest normalization (one warp per point) and index setup.
-    if (property.maxThreadsPerBlock < 128 || property.maxThreadsDim[0] < 128 ||
-        pairs > grid_y || owner->atoms > grid_y || owner->atoms > grid_x ||
-        owner->points > grid_x ||
+    if (property.maxThreadsPerBlock < 128 || property.maxThreadsDim[0] < 128 || pairs > grid_y ||
+        owner->atoms > grid_y || owner->atoms > grid_x || owner->points > grid_x ||
         (owner->becke_threads_per_point == 1 &&
          phase_worker_shared_bytes + stationary_becke_control_bytes >
              size_t(property.sharedMemPerBlock)))
