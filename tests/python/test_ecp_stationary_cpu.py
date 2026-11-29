@@ -133,7 +133,7 @@ def ecp_auxiliary_basis(representation: str) -> tuple[dict[str, typing.Any], Bas
     return raw_auxiliary, auxiliary
 
 
-@pytest.mark.parametrize("method", ["pbe-rks", "pbe-uks"])
+@pytest.mark.parametrize("method", ["lda-rks", "lda-uks", "pbe-rks", "pbe-uks"])
 @pytest.mark.parametrize("representation", ["cartesian", "spherical"])
 @pytest.mark.parametrize("density_fitting", ["cpu", "auto"])
 def test_native_cpu_df_j_preserves_the_ecp_hamiltonian(
@@ -171,6 +171,7 @@ def test_native_cpu_df_j_preserves_the_ecp_hamiltonian(
             multiplicity=spin + 1,
         ) as ao,
     ):
+        assert prepared._native_dft_force_eligible(0)
         cold, warm = (
             prepared.execute(strict=True, properties=("energy", "forces")).items[0]
             for _ in range(2)
@@ -218,8 +219,8 @@ def test_native_cpu_df_j_preserves_the_ecp_hamiltonian(
         np.testing.assert_allclose(result.forces, -expected_gradient, atol=1e-7, rtol=0)
 
 
-@pytest.mark.parametrize("method", ["lda-rks", "pbe0-rks"])
-def test_cpu_ecp_density_fitting_auto_rejects_non_pbe_df_j(method: str) -> None:
+@pytest.mark.parametrize("method", ["pbe0-rks", "r2scan-rks"])
+def test_cpu_ecp_density_fitting_auto_rejects_other_profiles(method: str) -> None:
     atoms, orbital, _ = fixture(representation="spherical")
     _, auxiliary = ecp_auxiliary_basis("spherical")
     calculator = Calculator(

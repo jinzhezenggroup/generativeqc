@@ -483,11 +483,11 @@ for f-shell ECP records and rejects explicit force requests; it cannot enter
 the narrower Python compatibility consumer. Standalone all-electron CPU
 defaults are unchanged. The native C method registry is unchanged.
 
-CPU FP64 PBE RKS/UKS also accepts scalar ECPs with Coulomb density fitting
+CPU FP64 LDA/PBE RKS/UKS also accepts scalar ECPs with Coulomb density fitting
 when you select `density_fitting="cpu"` or `density_fitting="auto"` and provide
 an explicit ECP-free auxiliary basis. Auto is admitted only when native
 preparation resolves to the CPU FP64 full-range Coulomb-only DF-J provider for
-plain PBE; other Auto ECP models remain unsupported. The prepared native CPU owner
+plain LDA or PBE; other Auto ECP models remain unsupported. The prepared native CPU owner
 used by Python, the SDK and CLI fits only J; the residual ECP operator and
 its derivative remain in the orbital one-electron Hamiltonian. The force
 includes both orbital and auxiliary-center motion and the metric derivative.
@@ -497,7 +497,7 @@ host-capacity promises still exclude ECP systems. Neither other fitted
 functionals, fitted exchange, corrections nor higher derivatives inherit this
 admission.
 
-See the [CPU Auto ECP decision](../../.agents/notes/implemented/numerics/2026-11-29-cpu-auto-pbe-df-j-ecp.md)
+See the [CPU LDA DF-J ECP decision](../../.agents/notes/implemented/numerics/2026-11-29-cpu-lda-df-j-ecp.md)
 for the provider proof and independent endpoint gates.
 
 Native force promotion also revalidates derivative resource capacity. An
