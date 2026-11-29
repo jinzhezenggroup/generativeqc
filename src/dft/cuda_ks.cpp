@@ -460,6 +460,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
   // Eligible strict solves may replace the conservative AO-maximum margin
   // only with a successful complete canonical final-state proof.
   bool early_final_probe_requested{}, standard_convergence_model{}, standard_nonlocal_model{};
+  bool default_model_grid{};
   bool strict_convergence{};
   mutable std::optional<CudaKsFinalStateToken> cached_final_token;
   KsFinalStateDiagnostic final_validation_diagnostic;
@@ -774,8 +775,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     phase_source_screening = mixed_source_proposal_screening(
         mixed_source_coarse_screening_requested,
         mixed_source && budget_stationarity && has_exchange && !has_range_correction &&
-            !nonlocal_correlation && standard_convergence_model && spins == 1 &&
-            maximum_angular <= 2 && configured_chunk_width() == 1,
+            !nonlocal_correlation && standard_convergence_model && default_model_grid &&
+            spins == 1 && maximum_angular <= 2 && configured_chunk_width() == 1,
         source_strategy.screening_tolerance);
     const char* combined_source = std::getenv("GENERATIVEQC_KS_COMBINED_RANGE_SOURCE");
     const bool combine_source_requested =
@@ -966,6 +967,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
   bool standard_stationarity_allowance_active() const noexcept {
     return standard_ks_stationarity_allowance(
         standard_convergence_active(), standard_nonlocal_model, options.export_physical_reference);
+  }
+
+  bool standard_nonlocal_proposal_model() const noexcept {
+    return default_model_grid && standard_nonlocal_model;
   }
 
   double physical_stationarity_tolerance() const noexcept {
@@ -1986,23 +1991,28 @@ struct CudaKsPlan::Impl : KsStateStorage {
          provider.system().ecp_terms.empty() &&
              std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
                           [](const auto& atom) { return atom.ecp_core != 0; })});
-    early_final_probe_requested = early_final_probe_default_model(
-        functional, options.semilocal_exchange_scale, options.semilocal_correlation_scale,
-        exchange_coefficient, grid_spec == default_grid_spec());
+    const auto default_grid = default_grid_spec();
+    const bool default_xc_grid = grid_spec == default_grid;
+    // Grid-qualified optimizations retain their preparation domain. The
+    // Standard stopping model describes the operator on the selected grids.
+    default_model_grid =
+        default_xc_grid && (!nonlocal_correlation || nonlocal_grid.spec() == default_grid);
+    const bool probe_composition =
+        early_final_probe_composition(functional, options.semilocal_exchange_scale,
+                                      options.semilocal_correlation_scale, exchange_coefficient);
+    early_final_probe_requested = default_xc_grid && probe_composition;
     // Primitive 450 is the complete M06-2X functional. Its solver error is
     // qualified separately from the retained default-grid error; exact mixing
     // and the complete final-state proof remain required.
     standard_convergence_model =
-        early_final_probe_requested ||
+        probe_composition ||
         (functional == (0x20000U | 450U) && options.semilocal_exchange_scale == 1.0 &&
-         options.semilocal_correlation_scale == 1.0 && exchange_coefficient == -0.27 &&
-         grid_spec == default_grid_spec());
+         options.semilocal_correlation_scale == 1.0 && exchange_coefficient == -0.27);
     // Resolve the complete canonical model from the compiler-owned catalog.
     // A point-family/name match alone cannot authorize a custom RSH or VV10.
     const auto* standard_nonlocal = methods::named_ks::find_method("wb97m-v-rks");
     if (standard_nonlocal && functional == semilocal_family_code(SemilocalFamily::Wb97mv) &&
         options.semilocal_exchange_scale == 1.0 && options.semilocal_correlation_scale == 1.0 &&
-        grid_spec == default_grid_spec() && nonlocal_grid.spec() == default_grid_spec() &&
         nonlocal_correlation && range_correction &&
         nonlocal_domain == nlc::Vv10DensityDomain::MolecularV1 &&
         nonlocal_correlation->parameters() ==
@@ -2740,7 +2750,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // warm performs no proposals.
     incremental_proposals_active = incremental_direct_jk && incremental_proposals_requested &&
                                    provider.strategy().screening_tolerance > 0.0 &&
-                                   standard_convergence_active();
+                                   default_model_grid && standard_convergence_active();
     runtime::cuda_trace::trace_counter("incremental_proposals", incremental_proposals_active);
     runtime::cuda_trace::trace_counter(
         "incremental_refresh_interval",
@@ -2764,11 +2774,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
         (!precision_schedule.any_lower_precision() || budget_fock) && !incremental_direct_jk &&
         !use_warm && options.max_iterations > 2;
     nonlocal_outer_active = outer_requested && nonlocal_initialization;
+    const bool nonlocal_proposal_model = standard_nonlocal_proposal_model();
+    const bool standard_stopping = standard_convergence_active();
     const auto* rms_handoff = std::getenv("GENERATIVEQC_VV10_RMS_HANDOFF");
-    nonlocal_rms_handoff = admit_nonlocal_rms_handoff(
-                               nonlocal_outer_active, standard_nonlocal_model,
-                               standard_convergence_active(), fitted_coulomb, fitted_exchange) &&
-                           (!rms_handoff || std::string_view(rms_handoff) == "1");
+    nonlocal_rms_handoff =
+        admit_nonlocal_rms_handoff(nonlocal_outer_active, nonlocal_proposal_model,
+                                   standard_stopping, fitted_coulomb, fitted_exchange) &&
+        (!rms_handoff || std::string_view(rms_handoff) == "1");
     fast_anchor_active = fast_anchor_arena && nonlocal_outer_active &&
                          configured_chunk_width() == 1 && !runtime::active_device_resource_ledger;
     fast_anchor_ready = pending_fast_delta = false;
@@ -2808,12 +2820,11 @@ struct CudaKsPlan::Impl : KsStateStorage {
     const auto* cold_seed_stage_selection = std::getenv("GENERATIVEQC_VV10_COLD_SEED_STAGE");
     const bool cold_seed_stage =
         (cold_seed_stage_selection && std::string_view(cold_seed_stage_selection) == "1") ||
-        !skip_nonlocal_cold_seed_stage(standard_nonlocal_model, standard_convergence_active());
+        !skip_nonlocal_cold_seed_stage(nonlocal_proposal_model, standard_stopping);
     nonlocal_seed_stage =
         nonlocal_initialization && (!outer_requested || (native_cold_seed && cold_seed_stage));
-    nonlocal_inner_residual_tolerance = standard_nonlocal_model && standard_convergence_active()
-                                            ? physical_stationarity_tolerance()
-                                            : 1e-9;
+    nonlocal_inner_residual_tolerance =
+        nonlocal_proposal_model && standard_stopping ? physical_stationarity_tolerance() : 1e-9;
     nonlocal_frozen_stage = pending_nonlocal_frozen = false;
     nonlocal_anchor_generation = 0;
     nonlocal_inner_iterations = nonlocal_exact_epoch_iterations = 0;
@@ -4757,7 +4768,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
     } else if (nonlocal_outer_active && !converged) {
       output.converged = false;
       is_active = output.iterations < options.max_iterations;
-      const double target_residual_gate = standard_nonlocal_model && standard_convergence_active()
+      const bool standard_nonlocal_proposals =
+          standard_nonlocal_proposal_model() && standard_convergence_active();
+      const double target_residual_gate = standard_nonlocal_proposals
                                               ? physical_stationarity_tolerance()
                                               : std::min(1e-9, options.density_tolerance);
       if (confirm_nonlocal_stationary_density || physical.maximum_residual < target_residual_gate ||
@@ -4768,9 +4781,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
       } else {
         nonlocal_frozen_stage = true;
         nonlocal_inner_iterations = 0;
-        nonlocal_inner_residual_tolerance = nonlocal_inner_tolerance(
-            budget_stationarity || (standard_nonlocal_model && standard_convergence_active()),
-            physical.maximum_residual, options.density_tolerance);
+        nonlocal_inner_residual_tolerance =
+            nonlocal_inner_tolerance(budget_stationarity || standard_nonlocal_proposals,
+                                     physical.maximum_residual, options.density_tolerance);
         // The just-computed target Fock is also the first exact Fock of this
         // fixed-potential inner problem. Retain that one valid DIIS entry.
       }
@@ -5264,8 +5277,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // the same resident validation products as an ordinary solve; the earlier
     // delta trajectory does not require exporting matrices to re-prove them.
     const bool ordinary_final_operator =
-        !incremental_direct_jk ||
-        (standard_convergence_active() && final_closure && incremental_energy_full_builds >= 2);
+        !incremental_direct_jk || (default_model_grid && standard_convergence_active() &&
+                                   final_closure && incremental_energy_full_builds >= 2);
     const bool full_range_global_hybrid =
         has_exchange && restricted_global_hybrid_exchange_coefficient(exchange_coefficient) &&
         !has_range_correction && !nonlocal_correlation && ordinary_final_operator &&

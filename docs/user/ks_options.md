@@ -505,11 +505,9 @@ full-density builds. For ordinary RKS, the qualifying full-density build is
 already the final physical audit; UKS and ECP retain their separate corrective
 closure. A fresh solve resets this refinement phase.
 
-All-electron RKS owners admitted to the existing Standard stopping and complete
-resident final-state validation policies can use bounded screened ΔD proposals.
-ΔD admission adds no functional-name restriction: J/K linearity is independent
-of XC family, while the ordinary Standard model/grid and resource guards still
-apply.
+All-electron RKS owners on the default grid that qualify for Standard stopping
+and complete resident final-state validation can use bounded screened ΔD
+proposals. ΔD admission inherits the Standard model and resource guards.
 These proposals retain their rolling anchors. The requested rebuild interval
 bounds each proposal chain, capped at eight;
 zero also selects this finite cap. These operators only propose SCF steps:

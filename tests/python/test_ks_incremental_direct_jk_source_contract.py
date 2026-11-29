@@ -123,7 +123,7 @@ def test_incremental_final_operator_requires_completed_physical_closure(
     """Execute the admission predicate instead of pinning its internal spelling.
 
     The real CUDA E/F regression exercises final-state reading end to end;
-    this host truth table additionally covers rejected incomplete histories.
+    this host truth table additionally covers grid admission and incomplete histories.
     """
     ks = _source("src/dft/cuda_ks.cpp")
     begin = ks.index("const bool ordinary_final_operator =")
@@ -134,7 +134,7 @@ def test_incremental_final_operator_requires_completed_physical_closure(
 #include <cassert>
 #include <initializer_list>
 struct Consumer {
-  bool incremental_direct_jk, standard, final_closure;
+  bool incremental_direct_jk, default_model_grid, standard, final_closure;
   unsigned incremental_energy_full_builds;
   bool standard_convergence_active() const { return standard; }
   bool admitted() const {
@@ -146,15 +146,15 @@ struct Consumer {
 };
 int main() {
   for (bool incremental : {false, true})
-    for (bool standard : {false, true})
-      for (bool closed : {false, true})
-        for (unsigned full_builds : {0U, 1U, 2U, 3U}) {
-          Consumer consumer{incremental, standard, closed, full_builds};
-          bool expected = !incremental;
-          if (incremental && standard && closed && full_builds > 1U)
-            expected = true;
-          assert(consumer.admitted() == expected);
-        }
+    for (bool default_grid : {false, true})
+      for (bool standard : {false, true})
+        for (bool closed : {false, true})
+          for (unsigned full_builds : {0U, 1U, 2U, 3U}) {
+            Consumer consumer{incremental, default_grid, standard, closed, full_builds};
+            const bool expected = !incremental ||
+                (default_grid && standard && closed && full_builds > 1U);
+            assert(consumer.admitted() == expected);
+          }
 }
 """,
         encoding="utf-8",
