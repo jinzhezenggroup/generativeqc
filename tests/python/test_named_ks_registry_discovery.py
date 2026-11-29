@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ctypes
+import os
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -91,6 +93,86 @@ def test_catalog_miss_keeps_unsupported_composite_and_unknown_name_contract(
         method_capabilities(name)
     with pytest.raises(ValueError, match="unknown method"):
         method_capabilities("no-such-functional-rks")
+
+
+def test_cuda_calculator_resolves_named_identity_from_selected_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from generativeqc import Calculator, _named_ks
+    from generativeqc._named_ks import CorrectionRole, _CatalogBindingV2
+    from generativeqc_compiler.method import resolve_method
+
+    graph = resolve_method("PBE", spin="unpolarized")
+    identifier = graph.identifier.encode("utf-8")
+    identity = graph.identity.encode("ascii")
+    selected_backends: list[int] = []
+
+    def lookup(
+        selector: bytes, selector_size: int, backend: int, output: object
+    ) -> int:
+        assert selector[:selector_size] == b"pbe-rks"
+        selected_backends.append(backend)
+        binding = ctypes.cast(output, ctypes.POINTER(_CatalogBindingV2)).contents
+        binding.identifier = identifier
+        binding.identity = identity
+        binding.spin = 1
+        binding.correction_role = CorrectionRole.NONE
+        binding.facade_carrier = _native.METHOD_PBE_RKS
+        return _native.STATUS_SUCCESS
+
+    library = SimpleNamespace(generativeqc_ks_catalog_lookup_v2=lookup)
+    monkeypatch.setattr(_native, "load_library", lambda **_kwargs: library)
+
+    def compiler_selector_fallback(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("native CUDA catalog hit used the compiler selector resolver")
+
+    def cpu_execution_policy(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("CUDA identity lookup used the CPU execution-policy ABI")
+
+    class ReachedKsResolution(Exception):
+        pass
+
+    def stop_after_catalog(*_args: Any, **_kwargs: Any) -> None:
+        assert _kwargs["_named_graph"].identity == graph.identity
+        assert _kwargs["_named_policy"] is None
+        raise ReachedKsResolution
+
+    monkeypatch.setattr(ks, "resolve_ks_method", compiler_selector_fallback)
+    monkeypatch.setattr(_named_ks, "select_execution_policy", cpu_execution_policy)
+    monkeypatch.setattr(ks, "resolve_ks_options", stop_after_catalog)
+    with pytest.raises(ReachedKsResolution):
+        Calculator(method="pbe-rks", basis="sto-3g", device="cuda")
+
+    assert selected_backends == [_native.BACKEND_CUDA]
+
+
+def test_cuda_catalog_bound_composite_preserves_methodir_endpoint() -> None:
+    """Catalog identity does not change the constructor or execution boundaries."""
+    if os.environ.get("GENERATIVEQC_DFT_CUDA_TEST") != "1":
+        pytest.skip("requires an allocated CUDA device")
+    assert os.environ.get("SLURM_JOB_ID")
+
+    from generativeqc import Calculator, GridSpec, KsOptions, ResourceBudget
+    from generativeqc_compiler.method import resolve_method
+
+    options = {
+        "device": "cuda",
+        "initial_guess": None,
+        "ks_options": KsOptions(grid=GridSpec(8, 4, 8)),
+    }
+    atoms = [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]
+    budget = ResourceBudget(host_bytes=1 << 30, device_bytes=1 << 30)
+    named = Calculator(method="r2scan-3c", **options)
+    explicit = Calculator(method=resolve_method("R2SCAN-3c"), **options)
+    # A canonical bound graph passes the constructor's correction-shape gate;
+    # the per-geometry execution budget is a separate capability.
+    budgeted = Calculator(method="r2scan-3c", resource_budget=budget, **options)
+    assert budgeted.method_ir.identity == explicit.method_ir.identity
+    actual = named.singlepoint(atoms, properties=("energy",))
+    expected = explicit.singlepoint(atoms, properties=("energy",))
+    assert actual.converged and expected.converged
+    assert actual.executed_backend == expected.executed_backend == "cuda"
+    assert actual.energy == pytest.approx(expected.energy, abs=2e-9, rel=0)
 
 
 @pytest.mark.parametrize("failure", ["missing", "refusal", "non-dft-carrier"])
