@@ -163,8 +163,19 @@ class NativeMethodirProjectionTests(unittest.TestCase):
                         },
                     )
                     self.assertEqual(row.exchange, ((1, 0.2, 0.0),))
-            for method in ("b3lyp-mcm1", "b3p86-nwchem"):
-                self.assertFalse(table[f"{method}-{suffix}"].cpu)
+
+    def test_signed_hybrids_keep_the_subtracted_component(self) -> None:
+        table = {row.name: row for row in rows()}
+        for suffix in ("rks", "uks"):
+            for method, component, weight, exchange in (
+                ("b3lyp-mcm1", "LDA_C_VWN_RPA", -0.1779, 0.1986),
+                ("b3p86-nwchem", "LDA_C_PZ", -0.81, 0.20),
+            ):
+                with self.subTest(method=method, spin=suffix):
+                    row = table[f"{method}-{suffix}"]
+                    self.assertTrue(row.cpu)
+                    self.assertEqual(dict(row.components)[component], weight)
+                    self.assertEqual(row.exchange, ((1, exchange, 0.0),))
 
     def test_render_is_deterministic_and_complete(self) -> None:
         catalog = rows()

@@ -58,8 +58,7 @@ std::optional<double> semilocal_component(const generativeqc_ks_options& input,
   std::optional<double> value;
   for (std::uint32_t i = 0; i < input.semilocal_component_count; ++i) {
     const auto& term = input.semilocal_components[i];
-    if (!term.component_id || !*term.component_id || !std::isfinite(term.coefficient) ||
-        term.coefficient < 0.0)
+    if (!term.component_id || !*term.component_id || !std::isfinite(term.coefficient))
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT, "invalid KS semilocal component");
     if (std::string_view(term.component_id) == component_id) {
       if (value)
@@ -95,6 +94,12 @@ std::optional<SemilocalAdmission> admit_curated_semilocal(const generativeqc_ks_
         break;
       }
       if (metadata.component_coefficients_are_native_scales) {
+        // Native scales are nonnegative. Signed combinations must instead pass
+        // the automatic registry's exact match on the whole electronic graph.
+        if (*coefficient < 0.0) {
+          matches = false;
+          break;
+        }
         if (i == 0)
           exchange_scale = *coefficient;
         else if (i == 1)
