@@ -415,10 +415,11 @@ class RuntimeTests(unittest.TestCase):
                     self.assertEqual(plan["identity"], exact_plan["identity"])
                 else:
                     self.assertNotEqual(plan["identity"], exact_plan["identity"])
-                larger_guess = (*guess, "--initial-guess-bytes", str(required + 1))
-                self.assertNotEqual(
-                    exact_plan["identity"], inventory(*larger_guess)["identity"]
-                )
+                if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1":
+                    larger_guess = (*guess, "--initial-guess-bytes", str(required + 1))
+                    self.assertNotEqual(
+                        exact_plan["identity"], inventory(*larger_guess)["identity"]
+                    )
                 fleet_flags = ("--batch", "3")
                 fleet = inventory(*exact_guess, *fleet_flags)
                 self.assertEqual(

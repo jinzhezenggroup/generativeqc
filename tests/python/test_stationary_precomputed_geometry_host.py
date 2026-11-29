@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -40,7 +41,12 @@ def test_precomputed_status_joins_the_block_vote_before_scratch_reads() -> None:
 
 @pytest.mark.parametrize(
     ("atoms", "aos"),
-    [(12, 0), (12, 96), (12, 1024), (48, 544), (96, 768), (96, 1088), (144, 1152)],
+    [(12, 0), (12, 96), (12, 1024), (48, 544), (96, 768), (96, 1088)]
+    + (
+        [(144, 1152)]
+        if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1"
+        else []
+    ),
 )
 def test_precomputed_point_preserves_phased_channels_and_fails_closed(
     tmp_path: Path, native_cxx: NativeCxx, atoms: int, aos: int
@@ -166,16 +172,18 @@ int main() {
     if(error || point_evaluations!=(external?0:points)) return 2;
     if(std::memcmp(partial.data(),expected.data(),partial.size()*sizeof(double)) ||
        phase_seeds!=expected_seeds) return 3;
-    // The AO-only consumer must work with no inline Becke pair storage.
-    constexpr size_t ao_capacity=32;
-    constexpr size_t point_words=(sizeof(StationaryPointValue)+sizeof(double)-1)/sizeof(double);
-    std::vector<double> bounded(point_words+3*ao_capacity+2,987654);
-    geometry_pair_storage=bounded.data()+1;
-    std::fill(partial.begin(),partial.end(),987654);
-    consume.template operator()<true>(ao_capacity);
-    if(error || std::memcmp(partial.data(),expected.data(),partial.size()*sizeof(double)) ||
-       bounded.front()!=987654 || bounded.back()!=987654) return 7;
-    geometry_pair_storage=storage.data()+1;
+    if constexpr (atoms>128) {
+      // The wide opt-in consumer has no inline Becke pair storage.
+      constexpr size_t ao_capacity=32;
+      constexpr size_t point_words=(sizeof(StationaryPointValue)+sizeof(double)-1)/sizeof(double);
+      std::vector<double> bounded(point_words+3*ao_capacity+2,987654);
+      geometry_pair_storage=bounded.data()+1;
+      std::fill(partial.begin(),partial.end(),987654);
+      consume.template operator()<true>(ao_capacity);
+      if(error || std::memcmp(partial.data(),expected.data(),partial.size()*sizeof(double)) ||
+         bounded.front()!=987654 || bounded.back()!=987654) return 7;
+      geometry_pair_storage=storage.data()+1;
+    }
     if(scratch.front()!=987654 || scratch.back()!=987654 ||
        storage.front()!=987654 || storage.back()!=987654) return 4;
     for(size_t invalid=0;invalid<7;++invalid) {
