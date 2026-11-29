@@ -113,4 +113,53 @@ inline int copy(void* source, const Span* source_spans, size_t source_count, siz
     return 1;
   }
 }
+
+/** Stage foreign device storage after the consumer's DLPack readiness event.
+ * The caller owns the pointer, stream and event through this synchronous call. */
+inline int upload_device(void* pointer, const Span* spans, size_t count, size_t slot,
+                         const void* source, size_t bytes, void* ready, char* error,
+                         size_t size) {
+  if (!pointer || !ready || (!source && bytes)) {
+    error_text(error, size, "null resident device upload argument");
+    return 1;
+  }
+  auto& ctx = *static_cast<Context*>(pointer);
+  std::unique_lock<std::mutex> lock(ctx.mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    error_text(error, size, "resident plan is busy");
+    return 1;
+  }
+  generativeqc::runtime::CudaDeviceScope guard(ctx.device, std::nothrow);
+  if (guard.status() != cudaSuccess) {
+    error_text(error, size, cudaGetErrorString(guard.status()));
+    return 1;
+  }
+  bool waiting = false;
+  try {
+    ctx.check_device();
+    const auto span = checked(spans, count, slot, bytes);
+    if (span.offset > ctx.metrics.owned_device_bytes ||
+        bytes > ctx.metrics.owned_device_bytes - span.offset)
+      throw std::invalid_argument("resident span exceeds allocation");
+    if (bytes) {
+      cudaPointerAttributes attributes{};
+      cuda_check(cudaPointerGetAttributes(&attributes, source));
+      if (attributes.type != cudaMemoryTypeDevice || attributes.device != ctx.device ||
+          attributes.devicePointer != source)
+        throw std::invalid_argument("resident device upload requires local CUDA device memory");
+    }
+    cuda_check(cudaStreamWaitEvent(ctx.stream, static_cast<cudaEvent_t>(ready), 0));
+    waiting = true;
+    if (bytes)
+      cuda_check(cudaMemcpyAsync(ctx.arena + span.offset, source, bytes,
+                                 cudaMemcpyDeviceToDevice, ctx.stream));
+    cuda_check(cudaStreamSynchronize(ctx.stream));
+    return 0;
+  } catch (const std::exception& failure) {
+    // A later submission error must not free a lease still read by queued work.
+    if (waiting) cudaStreamSynchronize(ctx.stream);
+    error_text(error, size, failure.what());
+    return 1;
+  }
+}
 }  // namespace generativeqc_resident

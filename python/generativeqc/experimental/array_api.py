@@ -43,6 +43,7 @@ from generativeqc_compiler.tensor import (
 
 from . import _array_api_eager as _eager
 from . import _array_api_symbolic as _symbolic_backend
+from ._array_api_cuda_interop import upload_cuda_dlpack
 from ._array_api_eager import Array
 from ._array_api_molecular import MolecularModel
 
@@ -72,6 +73,17 @@ newaxis = None
 _symbolic_functions = {
     name: getattr(_symbolic_backend, name, None) for name in _eager.FUNCTION_NAMES
 }
+_symbolic_functions.update(
+    {
+        "linalg.diagonal": _namespace.diagonal,
+        "linalg.outer": _namespace.outer,
+        "linalg.trace": _symbolic_backend.linalg_trace,
+        "linalg.matmul": _symbolic_backend.matmul,
+        "linalg.matrix_transpose": _symbolic_backend.matrix_transpose,
+        "linalg.tensordot": _symbolic_backend.tensordot,
+        "linalg.vecdot": _symbolic_backend.vecdot,
+    }
+)
 
 
 def _contains_symbolic(values: object) -> builtins.bool:
@@ -1420,19 +1432,74 @@ def vjp(
     )
 
 
+_CAPTURE_HELPERS = {
+    "asarray": (
+        "tensorir-identity-or-real-cast",
+        "bool|float32|float64",
+        {"device": "None-only", "copy": "False forbids a dtype conversion"},
+    ),
+    "can_cast": ("static-dtype-query", "bool|float32|float64", {}),
+    "finfo": ("static-dtype-query", "float32|float64", {}),
+    "isdtype": ("static-dtype-query", "bool|float32|float64", {}),
+    "result_type": ("static-dtype-query", "bool|float32|float64", {}),
+}
+_NONSTANDARD_EAGER_EXTENSIONS = frozenset({"linalg.eig", "linalg.eigvals"})
+
+
+def _standard_operation_matrix(
+    compiler_matrix: dict[str, dict[str, object]],
+) -> dict[str, dict[str, object]]:
+    """Inventory eager functions, including explicitly unavailable capture paths."""
+    extension_names = (
+        f"{extension}.{name}"
+        for extension, module in (("linalg", linalg), ("fft", fft))
+        for name, operation in vars(module).items()
+        if not name.startswith("_")
+        and inspect.isfunction(operation)
+        and operation.__module__ == module.__name__
+    )
+    matrix = {}
+    standard = set(_eager.FUNCTION_NAMES).union(extension_names)
+    for name in sorted(standard - _NONSTANDARD_EAGER_EXTENSIONS):
+        bounded = compiler_matrix.get(name)
+        if bounded is None:
+            capture, dtypes, keywords = _CAPTURE_HELPERS.get(
+                name, ("unsupported", "", {})
+            )
+            bounded = {
+                "capture": capture,
+                "dtypes": dtypes,
+                "device": "None-only" if dtypes else "unsupported",
+                "audited_keywords": dict(keywords),
+                "ad": "real-identity-or-cast"
+                if name == "asarray"
+                else "not-applicable",
+                "native_cpu": False,
+                "native_cpu_dtypes": (),
+                "native_cuda": False,
+                "native_cuda_dtypes": (),
+            }
+        matrix[name] = {**bounded, "eager": "array-api-2025.12", "eager_device": "cpu"}
+    return matrix
+
+
 def capabilities() -> dict[str, object]:
     """Report eager standard support separately from compiler qualification.
 
-    Compiler metadata and operation_matrix describe only the bounded symbolic
-    subset. Eager dtypes/functions/devices and namespace discovery describe CPU
-    execution. Native/AD metadata names explicit compiler paths, not full
-    standard coverage or GPU eager-array conformance.
+    The operation_matrix describes only the bounded symbolic subset; the
+    standard_operation_matrix also shows eager-only core and extension functions.
+    Native/AD metadata names qualified paths, not full standard coverage or
+    GPU eager-array conformance.
     """
     report = _compiler_capabilities()
     report.update(
         {
             "compiled_functions": report["functions"],
             "compiled_array_namespace_protocol": False,
+            "standard_operation_matrix_schema": "generativeqc.array-api-standard-operations.v1",
+            "standard_operation_matrix": _standard_operation_matrix(
+                report["operation_matrix"]
+            ),
             "public_api_version": API_VERSION,
             "surface": "array-api-standard-eager-with-bounded-tensorir-capture",
             "stability": "experimental",
@@ -1505,6 +1572,9 @@ def capabilities() -> dict[str, object]:
             "eager_functions": tuple(_eager.FUNCTION_NAMES),
             "eager_device": "cpu",
             "eager_extensions": ("linalg", "fft"),
+            "nonstandard_eager_extension_functions": tuple(
+                sorted(_NONSTANDARD_EAGER_EXTENSIONS)
+            ),
         }
     )
     return report
@@ -1692,6 +1762,7 @@ __all__ = [
     "unique_inverse",
     "unique_values",
     "unstack",
+    "upload_cuda_dlpack",
     "value_and_grad",
     "var",
     "vecdot",

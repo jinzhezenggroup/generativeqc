@@ -517,6 +517,11 @@ never manually extracts/reuses a capsule. A signature-verified legacy one-argume
 consumer is supported; otherwise `copy=False` is required. Imported storage can
 be shared with the producer: keep the protocol owners alive and do not race
 writes across consumers. Device relocation needs a separate explicit copy.
+`upload_cuda_dlpack` explicitly copies a same-device CUDA input into a named
+`PreparedResident` slot without host staging. The imported view and its
+readiness event are held until the resident copy completes; the resident owns
+its copy independently of the producer. See the
+[Array API guide](../user/experimental_array_api.md) for admission requirements.
 
 `MolecularModel` settings are immutable. Compiled source owners retain native method
 workspaces, not reusable energies for changed geometries. Eager molecular calls

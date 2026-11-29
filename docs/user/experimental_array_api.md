@@ -278,6 +278,36 @@ control tensors; unary plus does not turn them into numeric data.
 form, and `permute_dims` accepts negative axes; all reuse existing TensorIR
 reshape, transpose, broadcast and gather semantics.
 
+Captured `concat` and `stack` accept a static list or tuple of 1–64 generic
+arrays. `concat` joins on a signed axis (`None` flattens each input in row-major
+order); the other dimensions must match. `stack` inserts a signed axis and
+requires identical input shapes. Empty dimensions are allowed. The reference
+backend accepts Boolean-only inputs or finite real inputs with float32/float64
+promotion. Native CPU forward execution accepts Boolean-only or float64-only
+joins; float64 supports first-order JVP and VJP. Explicit native CUDA accepts
+finite float32/float64, including explicit promotion, and first-order JVP/VJP;
+it rejects Boolean joins. Scientific index domains are not reinterpreted.
+
+Captured `linalg.diagonal` and `linalg.trace` operate on the last two axes of
+real arrays. Generic matrices may be rectangular or batched and take a static
+signed `offset`; off-matrix diagonals are empty and sum to zero. The static
+gather is limited to 65,536 diagonal entries per matrix. Scientific matrices
+require zero offset and identical row/column index domains. A generic trace
+accepts an explicit real `dtype`; that cast must also be admitted by the chosen
+backend. `linalg.outer` takes two real vectors. The `linalg` aliases for
+`matmul`, `matrix_transpose`, `tensordot` and `vecdot` follow their top-level
+capture contracts. Solvers, decompositions and FFT remain eager-only.
+
+Ordinary `compile(backend="cuda")` uses explicit host input/output staging.
+For a `PreparedResident` TensorIR plan, `upload_cuda_dlpack(resident, name,
+source)` instead accepts an exact-shape, exact-dtype CUDA float32/float64 producer
+through CuPy. Both devices must match, and storage must be aligned and
+C-contiguous. The resident stream waits on the DLPack consumer stream, stages an
+explicit device-to-device copy, and finishes before the call returns. No host
+array is copied or retained. The existing resident finite/symmetry checks run
+before executing the program. This does not expose the resident output arena as
+DLPack or change eager CPU support.
+
 Captured `repeat` accepts a static nonnegative Python integer count and a signed
 axis, or `axis=None` to flatten in row-major order. Scalar inputs use `axis=None`.
 It composes reshape/broadcast without an elementwise static gather map; per-element
