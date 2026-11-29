@@ -299,8 +299,9 @@ struct MatrixOwner {
         matrix_bytes(mul(values, sizeof(double))),
         error_offset(matrix_bytes),
         owned_bytes(matrix_bytes + sizeof(int)) {
-    if (!rows || !columns || rows > 12288 || columns > 12288)
-      throw std::invalid_argument("invalid Hessian matrix dimensions");
+    if (!rows || !columns) throw std::invalid_argument("invalid Hessian matrix dimensions");
+    // The checked matrix product bounds every column offset. Device memory,
+    // not the length of either axis, limits the owned dense matrix.
     if (owned_bytes > budget) throw std::bad_alloc();
     validate_target(device, major, minor);
     device_id = device;
