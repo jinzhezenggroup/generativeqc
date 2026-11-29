@@ -14,11 +14,13 @@ from generativeqc_compiler.xc.user_expression import UserExpression
 from generativeqc_compiler.xc.user_expression_program import UserExpressionProgram
 
 from generativeqc._xc_user_expression import NativeUserExpression
+from generativeqc._xc_user_ks import CompiledExpressionMethod
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
 
 API_VERSION = 1
 Coefficient = int | str | Fraction
@@ -82,9 +84,14 @@ def named(identifier: str, *, spin: str = "unpolarized") -> FunctionalSpec:
     return _functional(identifier, spin=spin)
 
 
-def expression(source: str, *, name: str = "user-expression") -> UserExpression:
-    """Seal a bounded spin-resolved LDA polynomial string; no native admission."""
-    return UserExpression(source, name=name)
+def expression(
+    source: str,
+    *,
+    name: str = "user-expression",
+    ingredients: tuple[str, ...] = ("rho",),
+) -> UserExpression:
+    """Seal a bounded spin-resolved semilocal polynomial; no native admission."""
+    return UserExpression(source, name=name, ingredients=ingredients)
 
 
 def expression_program(
@@ -107,6 +114,45 @@ def compile_expression(
     factory adds no functional catalogue, SCF, force, response or CUDA admission.
     """
     return NativeUserExpression(program, compiler=compiler, cache=cache)
+
+
+def compile_expression_method(
+    formula: UserExpression,
+    *,
+    compiler: CppCompilerAdapter,
+    cache: str | Path,
+    spin: str = "unpolarized",
+    cuda_compiler: CudaCompilerAdapter | None = None,
+) -> CompiledExpressionMethod:
+    """Explicitly compile a semilocal expression for native RKS or UKS.
+
+    Pass the result as ``Calculator(method=...)``. The same order-one scalar
+    program supplies the electronic Fock and moving-grid nuclear forces. Pass
+    ``cuda_compiler`` to also emit a device point module; the native build and
+    prepared system must separately admit CUDA energy or analytic forces.
+    """
+    from generativeqc_compiler.method.spec import MethodIR, UserExpressionXCPrimitive
+    from generativeqc_compiler.xc.user_expression_native import (
+        compile_ks_cuda_point,
+        compile_ks_point,
+    )
+
+    primitive = UserExpressionXCPrimitive(formula)
+    graph = MethodIR(formula.name, spin, (primitive,))
+    program = expression_program(formula, order=1)
+    artifact = compile_ks_point(program, compiler=compiler, cache=cache)
+    cuda = (
+        compile_ks_cuda_point(program, compiler=cuda_compiler, cache=cache)
+        if cuda_compiler is not None
+        else None
+    )
+    return CompiledExpressionMethod(
+        graph,
+        artifact.library,
+        artifact.metadata["binary_sha256"],
+        cuda.library if cuda else None,
+        cuda.metadata["binary_sha256"] if cuda else None,
+    )
 
 
 def inspect(spec: FunctionalSpec | UserExpression) -> dict:
@@ -180,6 +226,7 @@ def capability(
 __all__ = [
     "API_VERSION",
     "Coefficient",
+    "CompiledExpressionMethod",
     "FunctionalSpec",
     "NativeUserExpression",
     "UnsupportedXC",
@@ -187,6 +234,7 @@ __all__ = [
     "UserExpressionProgram",
     "capability",
     "compile_expression",
+    "compile_expression_method",
     "compose",
     "expression",
     "expression_program",

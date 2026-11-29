@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from generativeqc_compiler.common.provenance import canonical_hash
 
 from .program import output_set
-from .user_expression import FEATURES, UserExpression
+from .user_expression import UserExpression
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -40,7 +40,7 @@ def _check_graph(graph: Graph) -> None:
 class UserExpressionProgram:
     """Immutable recipe; exported graphs are detached, never retained handles.
 
-    Outputs are energy, two feature derivatives, and the packed upper Hessian.
+    Outputs are energy, the feature gradient, and the packed upper Hessian.
     These feature derivatives do not constitute SCF or nuclear-force admission.
     """
 
@@ -49,8 +49,8 @@ class UserExpressionProgram:
 
     @property
     def features(self) -> tuple[str, ...]:
-        """Return the two immutable declared spin-density ingredient names."""
-        return FEATURES
+        """Return the immutable declared spin-resolved feature names."""
+        return self.expression.features
 
     def __post_init__(self) -> None:
         """Validate the sealed declaration, derivative order and graph budgets."""
@@ -67,7 +67,7 @@ class UserExpressionProgram:
     def scalar_graph(self) -> tuple[Graph, tuple[Expr, ...]]:
         """Differentiate and canonicalize with the existing mathematical owner."""
         graph, energy = self.expression.scalar_graph()
-        variables = tuple(graph.variable(name) for name in FEATURES)
+        variables = tuple(graph.variable(name) for name in self.features)
         derivatives = {(): energy}
         for output in self.outputs:
             for depth in range(1, len(output) + 1):

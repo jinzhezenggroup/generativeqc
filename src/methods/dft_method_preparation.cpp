@@ -16,6 +16,7 @@
 #include "dft/global_hybrid_fock.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
 #include "dft/xc.hpp"
+#include "dft/xc_user_expression_ks_abi.hpp"
 #include "generated_method_parameters.hpp"
 #include "libxc_semilocal_cpu/generated_libxc_semilocal_registry.hpp"
 #include "methods/method.hpp"
@@ -166,6 +167,7 @@ SemilocalAdmission admit_semilocal(const generativeqc_ks_options& input) {
 }
 
 std::string_view expected_scf_domain(const NativeKsExecutionPlan& plan) noexcept {
+  if (plan.user_point) return dft::user_expression::kScfDomain;
   if (plan.automatic_program)
     return ks_scf_domain_version(plan) == 5U ? dft::generated::kAutomaticDensityLibxcScfDomain
                                              : dft::generated::kAutomaticLibxcScfDomain;
@@ -238,13 +240,25 @@ std::size_t ks_fitted_radial_budget(std::size_t bytes, bool split, bool long_ran
 }
 
 scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
-                            generativeqc_backend backend, NativeKsExecutionPlan& execution_plan) {
+                            generativeqc_backend backend, NativeKsExecutionPlan& execution_plan,
+                            std::shared_ptr<const dft::SemilocalPointProgram> user_point) {
   if (!std::isfinite(descriptor.energy_tolerance) || !std::isfinite(descriptor.density_tolerance) ||
       !std::isfinite(descriptor.screening_tolerance))
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT, "DFT tolerances must be finite");
   scf::ScfOptions options = common_scf_options(descriptor);
 
   const auto legacy_plan = legacy_ks_execution_plan(descriptor.method);
+  if (user_point &&
+      ((backend != GENERATIVEQC_BACKEND_CPU_REFERENCE &&
+        (backend != GENERATIVEQC_BACKEND_CUDA || !user_point->cuda_program)) ||
+       !descriptor.ks_options ||
+       (descriptor.method != GENERATIVEQC_METHOD_LDA_RKS &&
+        descriptor.method != GENERATIVEQC_METHOD_LDA_UKS) ||
+       checked_density_fitting_mode(descriptor) != GENERATIVEQC_DENSITY_FITTING_NONE ||
+       checked_precision_mode(descriptor) != GENERATIVEQC_PRECISION_FP64 ||
+       descriptor.density_fitting_auxiliary_basis || descriptor.initial_guess))
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "user XC requires admitted Direct FP64 KS without preliminary SCF");
   const generativeqc_ks_options* ks_input = nullptr;
   SemilocalAdmission semilocal;
   if (descriptor.ks_options) {
@@ -281,14 +295,27 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
     if ((ks_input->spin_channels != 1 && ks_input->spin_channels != 2) ||
         (ks_input->exchange_terms == nullptr) != (ks_input->exchange_term_count == 0))
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT, "invalid compiler KS execution plan");
-    semilocal = admit_semilocal(*ks_input);
+    if (user_point) {
+      if (ks_input->struct_size != sizeof(generativeqc_ks_options) ||
+          ks_input->spin_channels != legacy_plan->spin_channels ||
+          ks_input->semilocal_component_count || ks_input->exchange_term_count ||
+          ks_input->semilocal_range_omega || ks_input->has_nonlocal_correlation)
+        throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                          "user XC cannot be combined with a built-in KS composition");
+      dft::validate_semilocal_point_program(*user_point);
+      semilocal.functional = dft::user_expression::kFunctionalCode;
+      semilocal.automatic_program = user_point.get();
+    } else {
+      semilocal = admit_semilocal(*ks_input);
+    }
     execution_plan = {ks_input->spin_channels, semilocal.family, true,
                       descriptor.method == GENERATIVEQC_METHOD_PBE_D4_RKS};
     execution_plan.functional = semilocal.functional;
     execution_plan.generated_split_hybrid = semilocal.generated_split_hybrid;
     execution_plan.automatic_program = semilocal.automatic_program;
     execution_plan.automatic_restricted_program = semilocal.automatic_restricted_program;
-    if (execution_plan.automatic_program) {
+    execution_plan.user_point = std::move(user_point);
+    if (execution_plan.automatic_program && !execution_plan.user_point) {
       if ((backend != GENERATIVEQC_BACKEND_CPU_REFERENCE && backend != GENERATIVEQC_BACKEND_CUDA) ||
           ks_input->has_nonlocal_correlation != 0)
         throw MethodError(

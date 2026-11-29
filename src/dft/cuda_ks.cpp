@@ -35,6 +35,7 @@
 #include "dft/r2scan_rvv10_model.hpp"
 #include "dft/split_hybrid_cuda_selection.hpp"
 #include "dft/xc.hpp"
+#include "dft/xc_user_expression_ks_abi.hpp"
 #include "generated_libxc_semilocal_cuda_registry.hpp"
 #include "generated_split_hybrid_registry.cuh"
 #include "generativeqc/generativeqc.hpp"
@@ -1680,7 +1681,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
   Impl(const scf::PreparedFockPlan& plan, const AoBasis& basis, const MolecularGrid& grid,
        const scf::ScfOptions& control, std::uint32_t functional, std::size_t tile,
        const scf::ResolvedFockBuild* range, nlc::Vv10Plan* nonlocal, nlc::Vv10DensityDomain domain,
-       CudaXcPreparationBudget xc_budget, const scf::PreparedFockPlan* separate_range_provider)
+       CudaXcPreparationBudget xc_budget, const scf::PreparedFockPlan* separate_range_provider,
+       const CudaXcPointProgram* user_program)
       : provider(plan),
         range_provider(separate_range_provider),
         basis(basis),
@@ -1692,7 +1694,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         range_correction(range ? std::optional<scf::ResolvedFockBuild>(*range) : std::nullopt),
         nonlocal_correlation(nonlocal),
         nonlocal_domain(domain) {
-    automatic_program = generated::automatic_cuda_point_entry(functional);
+    automatic_program =
+        user_program ? user_program : generated::automatic_cuda_point_entry(functional);
     if (!curated_cuda_ks_functional(functional) &&
         !generated::split_hybrid_registered(functional) && !automatic_program)
       throw std::invalid_argument("CUDA KS functional has no qualified device implementation");
@@ -1867,9 +1870,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
     if (resident_grid && resident_grid.device != device)
       throw std::invalid_argument("CUDA KS resident grid belongs to a different device");
     const bool borrow_resident_grid = static_cast<bool>(resident_grid);
-    xc_layout = cuda_xc_layout(basis, grid, point_functional(), spins == 2, tile,
-                               CudaXcAoPrecision::Fp64, options.semilocal_exchange_scale,
-                               options.semilocal_correlation_scale, borrow_resident_grid);
+    xc_layout =
+        cuda_xc_layout(basis, grid, point_functional(), spins == 2, tile, CudaXcAoPrecision::Fp64,
+                       options.semilocal_exchange_scale, options.semilocal_correlation_scale,
+                       borrow_resident_grid, user_program);
     if (options.nonlocal_grid)
       nonlocal_xc_layout = cuda_xc_layout(
           basis, nonlocal_grid, semilocal_family_code(SemilocalFamily::Pbe), spins == 2, tile,
@@ -2390,9 +2394,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
       if (!host_unfused) {
         // Device-fused XC setup drains this same stream.
         xc = std::make_unique<CudaXcPlan>(
-            basis, grid, point_functional(), spins == 2, tile, xc_arena, resource.xc_device_bytes,
-            stream, CudaXcAoPrecision::Fp64, options.semilocal_exchange_scale,
-            options.semilocal_correlation_scale, borrow_resident_grid);
+            xc_layout, basis.packed, grid.points(), grid.weights(), xc_arena,
+            resource.xc_device_bytes, stream,
+            borrow_resident_grid ? grid.cuda_view() : CudaMolecularGridView{});
         if (options.nonlocal_grid) {
           resource.xc_device_bytes = sum(resource.xc_device_bytes, nonlocal_xc_layout.device_bytes);
           resource.grid_device_bytes =
@@ -5025,6 +5029,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // A snapshot must describe the same XC composition that built its Fock matrix.
     identity.model.semilocal_exchange_scale = options.semilocal_exchange_scale;
     identity.model.semilocal_correlation_scale = options.semilocal_correlation_scale;
+    if (functional == user_expression::kFunctionalCode && automatic_program)
+      identity.model.user_expression_identity = automatic_program->expression_identity;
     return identity;
   }
 
@@ -5474,10 +5480,11 @@ CudaKsPlan::CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis,
                        const scf::ResolvedFockBuild* range_correction,
                        nlc::Vv10Plan* nonlocal_correlation, nlc::Vv10DensityDomain nonlocal_domain,
                        CudaXcPreparationBudget xc_budget,
-                       const scf::PreparedFockPlan* range_provider)
+                       const scf::PreparedFockPlan* range_provider,
+                       const CudaXcPointProgram* user_program)
     : impl_(std::make_unique<Impl>(fock, basis, grid, options, functional_code, tile_points,
                                    range_correction, nonlocal_correlation, nonlocal_domain,
-                                   xc_budget, range_provider)) {}
+                                   xc_budget, range_provider, user_program)) {}
 
 CudaKsPlan::CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis,
                        const MolecularGrid& grid, const scf::ScfOptions& options,

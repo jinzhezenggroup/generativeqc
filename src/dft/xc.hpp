@@ -9,10 +9,12 @@
 #include "dft/ao_grid.hpp"
 #include "dft/density_source.hpp"
 #include "dft/grid.hpp"
+#include "dft/semilocal_point_value.hpp"
 
 namespace generativeqc::dft {
 
 enum class SemilocalFamily : std::uint32_t;
+struct CudaXcPointProgram;
 
 /** LDA tail-v1: exact positive-density formula, analytic zero-density limit,
  * and explicit rejection of negative or non-finite density. No clipping or
@@ -165,14 +167,6 @@ SpinXcIntegral integrate_pbe_uks_scaled(const AoBasis& basis, const MolecularGri
  */
 inline constexpr const char* kB3lypProductionTailPolicy =
     "b3lyp-vwn-rpa-tail-v1/density-vacuum-1e-18";
-struct SemilocalPointValue {
-  double energy{};
-  double rho[2]{};
-  double gradient[2][3]{};
-  /** Coefficient of grad(phi_mu).grad(phi_nu), i.e. vtau/2 when tau is active. */
-  double kinetic[2]{};
-};
-
 using SemilocalPointEvaluator = SemilocalPointValue (*)(const double rho[2],
                                                         const double (&gradient)[2][3],
                                                         const double tau[2]);
@@ -187,6 +181,8 @@ struct SemilocalPointProgram {
   unsigned ingredient_mask{};
   unsigned domain_version{};
   SemilocalPointEvaluator evaluate{};
+  /** Only explicit user artifacts carry a prepared-owner-local CUDA module. */
+  const CudaXcPointProgram* cuda_program{};
 };
 
 /** Restricted coefficients are derivatives with respect to original total

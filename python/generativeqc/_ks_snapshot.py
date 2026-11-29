@@ -38,6 +38,9 @@ from generativeqc_compiler.xc.libxc_work import (
 from generativeqc_compiler.xc.spec import FunctionalSpec
 
 from . import _native
+from ._xc_user_ks import DOMAIN_VERSION as USER_XC_DOMAIN_VERSION
+from ._xc_user_ks import SCF_DOMAIN as USER_XC_SCF_DOMAIN
+from ._xc_user_ks import user_xc
 from .batch import PreparedBatch
 from .ks import (
     SPLIT_HYBRID_SCF_DOMAIN,
@@ -357,7 +360,13 @@ class NativeKsSnapshot:
             self.stationarity_tolerance = allowance.value
             options = self._batch._calculator.ks_options
             functional_code = _native_semilocal_code(options.method_ir)
-            if functional_code >= AUTOMATIC_FUNCTIONAL_CODE_BASE:
+            if user_xc(options.method_ir):
+                if not allow_reference_domain:
+                    raise NotImplementedError(
+                        "user XC snapshots are available for inspection only"
+                    )
+                expected_domain_version = USER_XC_DOMAIN_VERSION
+            elif functional_code >= AUTOMATIC_FUNCTIONAL_CODE_BASE:
                 expected_domain_version = {
                     LIBXC_WORK_DOMAIN: LIBXC_WORK_DOMAIN_VERSION,
                     DENSITY_WORK_DOMAIN: DENSITY_WORK_DOMAIN_VERSION,
@@ -1396,6 +1405,10 @@ class NativeKsSnapshot:
             }
         )
         spec = self.functional
+        expression = user_xc(self.method_ir)
+        functional_identity = (
+            expression.expression.identity if expression else spec.identity
+        )
         composition_identity = (
             {
                 "method_ir": self.method_ir.identity,
@@ -1447,7 +1460,11 @@ class NativeKsSnapshot:
                 f"native-{self.backend}-{coulomb_approximation}-j-"
                 f"{exchange_approximation}-k-fp64"
             )
-        method = self._batch._calculator._method_name
+        method = (
+            f"user-xc:{self.method_ir.identifier}"
+            if expression
+            else self._batch._calculator._method_name
+        )
         provider_payload = {
             "provider": provider_name,
             "owner": owner,
@@ -1462,7 +1479,7 @@ class NativeKsSnapshot:
             model_identity=canonical_hash(
                 {
                     "native_owner": owner,
-                    "functional": spec.identity,
+                    "functional": functional_identity,
                     "scf_domain": self.scf_domain,
                     "grid": grid.identity,
                     **(
@@ -1493,7 +1510,7 @@ class NativeKsSnapshot:
             ),
             grid_identity=grid.identity,
             topology_identity=xc_geometry_topology_identity(basis, grid),
-            functional_identity=spec.identity,
+            functional_identity=functional_identity,
             # The derivative bridge consumes this exact SCF point model;
             # interior-v1 remains a separate diagnostic contract.
             regularization_identity=canonical_hash({"scf_domain": self.scf_domain}),
@@ -1504,7 +1521,9 @@ class NativeKsSnapshot:
             fock_generation=density_generation,
             orbital_generation=orbital_generation,
             spin=self.method_ir.spin,
-            ingredients=spec.ingredients,
+            ingredients=expression.expression.ingredients
+            if expression
+            else spec.ingredients,
         )
         self._identity, self._arrays, self._residual = (
             identity,
@@ -1852,6 +1871,10 @@ class NativeKsSnapshot:
 
     def require_derivative_domain(self) -> None:
         """Disallow the incumbent point and response recipes on reference exports."""
+        if self.scf_domain == USER_XC_SCF_DOMAIN:
+            raise NotImplementedError(
+                "user XC derivatives require the prepared native owner"
+            )
         if self.scf_domain == CUDA_R2SCAN_STATIONARY_DOMAIN:
             raise NotImplementedError(
                 "legacy KS derivatives cannot consume the CUDA r2SCAN variational domain"

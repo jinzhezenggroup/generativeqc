@@ -7,12 +7,27 @@ import json
 import math
 from dataclasses import dataclass, field
 from fractions import Fraction
+from types import MappingProxyType
 
 from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.integral.expr import Expr, Graph
 
 SCHEMA = "generativeqc.xc-expression.v2"
 FEATURES = ("rho_a", "rho_b")
+FEATURE_CONTRACTS = MappingProxyType(
+    {
+        ("rho",): FEATURES,
+        ("rho", "sigma"): (*FEATURES, "sigma_aa", "sigma_ab", "sigma_bb"),
+        ("rho", "sigma", "tau"): (
+            *FEATURES,
+            "sigma_aa",
+            "sigma_ab",
+            "sigma_bb",
+            "tau_a",
+            "tau_b",
+        ),
+    }
+)
 MAX_SOURCE = 4096
 MAX_AST = 256
 MAX_DEPTH = 32
@@ -28,7 +43,7 @@ def _coefficient(value: Fraction) -> Fraction:
     return value
 
 
-def _capture(source: str) -> tuple[Graph, Expr]:
+def _capture(source: str, features: tuple[str, ...]) -> tuple[Graph, Expr]:
     if type(source) is not str:
         raise TypeError(
             "expression requires a string declaration, never a callable or Graph"
@@ -81,7 +96,7 @@ def _capture(source: str) -> tuple[Graph, Expr]:
                 raise ValueError("nonfinite literal")
             constant = _coefficient(Fraction(str(node.value)))
             result, degree = graph.constant(constant), 0
-        elif isinstance(node, ast.Name) and node.id in FEATURES:
+        elif isinstance(node, ast.Name) and node.id in features:
             result, degree = graph.variable(node.id), 1
         elif isinstance(node, ast.UnaryOp) and isinstance(
             node.op, (ast.UAdd, ast.USub)
@@ -124,7 +139,8 @@ def _capture(source: str) -> tuple[Graph, Expr]:
                 )
         else:
             raise ValueError(
-                "unsupported syntax or ingredient; only pure rho_a/rho_b polynomials"
+                "unsupported syntax or ingredient; allowed polynomial features: "
+                + "/".join(features)
             )
         if degree > MAX_DEGREE or len(graph.nodes) > MAX_GRAPH:
             raise ValueError("expression exceeds degree/graph budget")
@@ -142,7 +158,7 @@ def _capture(source: str) -> tuple[Graph, Expr]:
     return graph, root
 
 
-def _payload(graph: Graph, root: Expr) -> dict:
+def _payload(graph: Graph, root: Expr, features: tuple[str, ...]) -> dict:
     graph.node(root)
     keys: dict[int, tuple] = {}
 
@@ -170,7 +186,7 @@ def _payload(graph: Graph, root: Expr) -> dict:
         return indices[identifier]
 
     root_index = visit(root.identifier)
-    return {
+    payload = {
         "schema": SCHEMA,
         "features": list(FEATURES),
         "spin": "collinear-spin-resolved",
@@ -182,6 +198,17 @@ def _payload(graph: Graph, root: Expr) -> dict:
         "nodes": nodes,
         "root": root_index,
     }
+    if features != FEATURES:
+        payload.update(
+            schema="generativeqc.xc-expression.v3",
+            features=list(features),
+            domain="finite physical rho/sigma/tau; finite pointwise results; no clipping",
+            language="semilocal-polynomial-degree-8; constant-division; powers-0..4",
+        )
+        payload["units"]["sigma"] = "bohr^-8"
+        if "tau_a" in features:
+            payload["units"]["tau"] = "bohr^-5"
+    return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,18 +221,34 @@ class UserExpression:
 
     source: str
     name: str = "user-expression"
+    ingredients: tuple[str, ...] = ("rho",)
     _canonical: str = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         """Validate all declarations before sealing their canonical graph."""
         if type(self.name) is not str or not self.name.strip() or len(self.name) > 256:
             raise ValueError("name requires 1..256 characters")
-        graph, root = _capture(self.source)
+        if (
+            type(self.ingredients) is not tuple
+            or any(type(name) is not str for name in self.ingredients)
+            or self.ingredients not in FEATURE_CONTRACTS
+        ):
+            raise ValueError(
+                "ingredients must declare rho, rho/sigma or rho/sigma/tau in order"
+            )
+        graph, root = _capture(self.source, self.features)
         object.__setattr__(
             self,
             "_canonical",
-            json.dumps(_payload(graph, root), sort_keys=True, allow_nan=False),
+            json.dumps(
+                _payload(graph, root, self.features), sort_keys=True, allow_nan=False
+            ),
         )
+
+    @property
+    def features(self) -> tuple[str, ...]:
+        """Return the complete ordered spin-resolved feature signature."""
+        return FEATURE_CONTRACTS[self.ingredients]
 
     @property
     def identity(self) -> str:
@@ -244,7 +287,19 @@ class UserExpression:
             "identity",
         }:
             raise ValueError("invalid expression envelope")
-        result = cls(payload["source"], name=payload["name"])
+        canonical = payload["canonical"]
+        features = canonical.get("features") if type(canonical) is dict else None
+        ingredients = next(
+            (
+                key
+                for key, names in FEATURE_CONTRACTS.items()
+                if list(names) == features
+            ),
+            None,
+        )
+        if ingredients is None:
+            raise ValueError("invalid expression canonical features")
+        result = cls(payload["source"], name=payload["name"], ingredients=ingredients)
         # JSON identity preserves index types; Python equality aliases True/1/1.0.
         if canonical_hash(result.to_payload()) != envelope_hash:
             raise ValueError("expression declaration/canonical identity mismatch")
@@ -274,6 +329,8 @@ class UserExpression:
 
     def evaluate(self, *, rho_a: float, rho_b: float) -> float:
         """Diagnostic CPU point only, in hartree/bohr^3; never a SCF callback."""
+        if self.features != FEATURES:
+            raise NotImplementedError("expression.evaluate is the rho-only diagnostic")
         values = {"rho_a": rho_a, "rho_b": rho_b}
         if any(type(v) not in (int, float) for v in values.values()):
             raise TypeError("point inputs require Python FP64 floats or integers")

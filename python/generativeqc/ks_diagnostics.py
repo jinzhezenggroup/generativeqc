@@ -13,6 +13,8 @@ from generativeqc_compiler.xc.density_work import (
 from generativeqc_compiler.xc.libxc_work import LIBXC_WORK_DOMAIN_VERSION
 
 from . import _native
+from ._xc_user_ks import DOMAIN_VERSION as USER_XC_DOMAIN_VERSION
+from ._xc_user_ks import SCF_DOMAIN as USER_XC_SCF_DOMAIN
 from .ks import AUTOMATIC_SCF_DOMAIN, SPLIT_HYBRID_SCF_DOMAIN
 
 CUDA_R2SCAN_STATIONARY_DOMAIN_VERSION = 0x52325302
@@ -201,7 +203,11 @@ def read_ks_diagnostic(
         return None
     _native.check(library, status)
     # Domain IDs identify numerical policies, independently of method aliases.
-    if expected_domain == DENSITY_WORK_DOMAIN:
+    if expected_domain == USER_XC_SCF_DOMAIN:
+        if summary.scf_domain_version != USER_XC_DOMAIN_VERSION:
+            raise RuntimeError("native user XC diagnostic domain mismatch")
+        domain = USER_XC_SCF_DOMAIN
+    elif expected_domain == DENSITY_WORK_DOMAIN:
         if summary.scf_domain_version != DENSITY_WORK_DOMAIN_VERSION:
             raise RuntimeError("native density-work Libxc diagnostic domain mismatch")
         domain = DENSITY_WORK_DOMAIN

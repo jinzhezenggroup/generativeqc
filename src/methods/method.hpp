@@ -22,6 +22,10 @@ namespace generativeqc::scf {
 struct RksColdFockDamping;
 }
 
+namespace generativeqc::dft {
+struct SemilocalPointProgram;
+}
+
 namespace generativeqc::methods {
 
 namespace named_ks {
@@ -320,7 +324,8 @@ std::unique_ptr<PreparedBatch> prepare_batch(
     const generativeqc_method_descriptor& descriptor, generativeqc_batch_flags flags,
     const core::System* auxiliary_basis = nullptr, const named_ks::Dispersion* dispersion = nullptr,
     std::uint64_t dispersion_bytes = 0, std::uint64_t cpu_packed_eri_bytes = 0,
-    const scf::RksColdFockDamping* cold_damping = nullptr);
+    const scf::RksColdFockDamping* cold_damping = nullptr,
+    std::shared_ptr<const dft::SemilocalPointProgram> user_point = {});
 
 }  // namespace generativeqc::methods
 

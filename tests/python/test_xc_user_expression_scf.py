@@ -1,0 +1,500 @@
+"""Molecular acceptance for explicitly compiled semilocal functionals."""
+
+import ctypes
+import os
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from shutil import copyfile, which
+from typing import Any
+
+import numpy as np
+import pytest
+from generativeqc import Calculator, _native
+from generativeqc._basis_builtin import resolve_record
+from generativeqc._dft_gradient import StationaryKsState
+from generativeqc.automatic_artifacts import read_automatic_artifact_diagnostic
+from generativeqc.extensions import xc
+from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generativeqc_compiler.dft import NativeAO
+from generativeqc_compiler.method.ks_execution import compile_ks_execution_plan
+
+FORMULA = "-rho_a*rho_b/70 - (rho_a**2 + rho_b**2)/110"
+SIGMA = " + (sigma_aa + sigma_bb)/300 + sigma_ab*(rho_a + rho_b)/500"
+TAU = " + tau_a/200 + tau_b/180 + (rho_a*tau_a + rho_b*tau_b)/1000"
+CASES = [
+    pytest.param("unpolarized", ("He", "H"), 1, 1, ((0.3, 0.2, 1.8),), id="heh+"),
+    pytest.param("polarized", ("Li", "H"), 1, 2, ((0.3, 0.2, 2.7),), id="lih+"),
+    pytest.param("polarized", ("H", "H"), 1, 2, ((0.2, 0.1, 1.5),), id="h2+"),
+    pytest.param("unpolarized", ("H", "H"), 0, 1, ((0.2, 0.1, 1.5),), id="h2"),
+    pytest.param(
+        "unpolarized",
+        ("O", "H", "H"),
+        0,
+        1,
+        ((1.5, -0.15, 1.05), (-1.31, -0.13, 1.08)),
+        id="water",
+    ),
+]
+GEOMETRY_SHIFT = np.array(
+    [(0.014, 0.021, -0.012), (-0.031, 0.034, 0.03), (0.041, -0.019, 0.028)]
+)
+
+
+@pytest.fixture(scope="module")
+def compile_method(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Callable[..., xc.CompiledExpressionMethod]:
+    executable = which("c++")
+    if executable is None:
+        pytest.skip("requires a runtime C++ compiler")
+    compiler = CppCompilerAdapter(executable)
+    cache = tmp_path_factory.mktemp("compiled-user-xc")
+
+    def build(
+        *,
+        spin: str = "unpolarized",
+        formula: str = FORMULA,
+        ingredients: tuple[str, ...] = ("rho",),
+        cuda_compiler: CudaCompilerAdapter | None = None,
+    ) -> xc.CompiledExpressionMethod:
+        return xc.compile_expression_method(
+            xc.expression(formula, ingredients=ingredients),
+            compiler=compiler,
+            cache=cache,
+            spin=spin,
+            cuda_compiler=cuda_compiler,
+        )
+
+    return build
+
+
+def _independent_reference(
+    molecule: Any,
+    state: StationaryKsState,
+    scale: float,
+) -> tuple[Callable[..., tuple[float, np.ndarray, float]], np.ndarray]:
+    """Use libcint, NumPy quadrature and hand derivatives rather than XC codegen."""
+    from pyscf import dft, scf
+
+    restricted = state.identity.spin == "unpolarized"
+    ao, *jets = dft.numint.eval_ao(molecule, state.grid.points, deriv=1)
+    jets = np.array(jets)
+    ingredients = state.identity.ingredients
+    weights = state.grid.weights
+    overlap = molecule.intor("int1e_ovlp")
+    hcore = scf.hf.get_hcore(molecule)
+    eri = molecule.intor("int2e")
+
+    def evaluate(density: np.ndarray) -> tuple[float, np.ndarray, float]:
+        total = density[0] if restricted else density.sum(axis=0)
+        spin_density = np.repeat(0.5 * density, 2, axis=0) if restricted else density
+        alpha, beta = np.einsum("pi,sij,pj->sp", ao, spin_density, ao)
+        exc_density = -alpha * beta / 70 - (alpha**2 + beta**2) / 110
+        vrho = np.array([-beta / 70 - alpha / 55, -alpha / 70 - beta / 55])
+        gradient_potential = 0.0
+        kinetic_potential = 0.0
+        if "sigma" in ingredients:
+            grad_a, grad_b = 2 * np.einsum("cpi,sij,pj->scp", jets, spin_density, ao)
+            sigma_ab = np.einsum("cp,cp->p", grad_a, grad_b)
+            exc_density += (
+                np.sum(grad_a**2 + grad_b**2, axis=0) / 300
+                + sigma_ab * (alpha + beta) / 500
+            )
+            vrho += sigma_ab / 500
+            grad_v = np.array(
+                [
+                    grad_a / 150 + grad_b * (alpha + beta) / 500,
+                    grad_b / 150 + grad_a * (alpha + beta) / 500,
+                ]
+            )
+            half = np.einsum("p,scp,cpi,pj->sij", weights, grad_v, jets, ao)
+            gradient_potential = half + half.swapaxes(-1, -2)
+        if "tau" in ingredients:
+            tau_a, tau_b = 0.5 * np.einsum("cpi,sij,cpj->sp", jets, spin_density, jets)
+            exc_density += (
+                tau_a / 200 + tau_b / 180 + (alpha * tau_a + beta * tau_b) / 1000
+            )
+            vrho += np.array([tau_a, tau_b]) / 1000
+            vtau = [1 / 200 + alpha / 1000, 1 / 180 + beta / 1000]
+            kinetic_potential = 0.5 * np.einsum(
+                "p,sp,cpi,cpj->sij", weights, vtau, jets, jets
+            )
+        potential = (
+            np.einsum(
+                "p,sp,pi,pj->sij",
+                weights,
+                vrho,
+                ao,
+                ao,
+            )
+            + gradient_potential
+            + kinetic_potential
+        )
+        exc = scale * (weights @ exc_density)
+        potential *= scale
+        coulomb = np.einsum("ijkl,kl->ij", eri, total)
+        potential = potential.mean(axis=0, keepdims=True) if restricted else potential
+        energy = molecule.energy_nuc() + np.sum(total * (hcore + 0.5 * coulomb)) + exc
+        return energy, hcore + coulomb + potential, exc
+
+    return evaluate, overlap
+
+
+@pytest.mark.parametrize("spin,elements,charge,multiplicity,position", CASES)
+@pytest.mark.parametrize(
+    "ingredients,formula",
+    [
+        (("rho",), FORMULA),
+        (("rho", "sigma"), FORMULA + SIGMA),
+        (("rho", "sigma", "tau"), FORMULA + SIGMA + TAU),
+    ],
+    ids=("lda", "gga", "meta_gga"),
+)
+def test_native_user_xc_stationary_molecular_energy_and_forces(
+    compile_method: Callable[..., xc.CompiledExpressionMethod],
+    monkeypatch: pytest.MonkeyPatch,
+    spin: str,
+    elements: tuple[str, ...],
+    charge: int,
+    multiplicity: int,
+    position: tuple[tuple[float, ...], ...],
+    ingredients: tuple[str, ...],
+    formula: str,
+) -> None:
+    pyscf = pytest.importorskip("pyscf")
+    monkeypatch.setenv("GENERATIVEQC_PROFILE", "off")
+    # Keep the illustrative high-degree sigma terms perturbative at oxygen's core.
+    scale = 0.01 if "O" in elements else 1.0
+    model = compile_method(
+        spin=spin, formula=f"({formula})*{scale}", ingredients=ingredients
+    )
+    basis = resolve_record(_native.load_library(), "sto-3g", "cartesian")
+    calculator = Calculator(method=model, basis=basis, density_tolerance=1e-8)
+    reference_basis = {
+        symbol: [
+            [
+                shell.angular_momentum,
+                *[
+                    list(map(float, row))
+                    for row in zip(shell.exponents, *shell.coefficients, strict=True)
+                ],
+            ]
+            for shell in next(
+                element.shells
+                for element in basis.elements
+                if element.atomic_number == pyscf.gto.charge(symbol)
+            )
+        ]
+        for symbol in elements
+    }
+    assert calculator.method_ir == model.method_ir
+    assert compile_ks_execution_plan(calculator.method_ir).required_lowerers == (
+        "user-expression-xc",
+    )
+    coordinates = np.array([(0.1, -0.2, 0.0), *position])
+    moved = coordinates + GEOMETRY_SHIFT[: len(elements)]
+    atoms = list(zip(elements, coordinates, strict=True))
+    with calculator.prepare_batch(
+        [atoms], charges=[charge], multiplicities=[multiplicity], warm_start=False
+    ) as batch:
+        for geometry in (coordinates, moved):
+            item = batch.execute(
+                [geometry], properties=("energy", "forces"), strict=True
+            ).items[0]
+            assert item.converged and item.executed_backend == "cpu_reference"
+            assert item.ks_diagnostic.physical_residual_max < 2e-8
+            assert (
+                item.ks_diagnostic.scf_domain
+                == "user-expression/semilocal-polynomial-v1"
+            )
+            moved_atoms = list(zip(elements, geometry, strict=True))
+            molecule = pyscf.gto.M(
+                atom=moved_atoms,
+                basis=reference_basis,
+                unit="Bohr",
+                charge=charge,
+                spin=multiplicity - 1,
+                verbose=0,
+            )
+            with NativeAO(
+                moved_atoms,
+                basis=calculator._basis,
+                charge=charge,
+                multiplicity=multiplicity,
+            ) as ao:
+                state = StationaryKsState.from_native(
+                    batch, ao, allow_reference_domain=True
+                )
+                try:
+                    evaluate, overlap = _independent_reference(molecule, state, scale)
+                    np.testing.assert_allclose(
+                        state.overlap, overlap, rtol=0, atol=2e-12
+                    )
+                    energy, fock, exc = evaluate(state.density)
+                    assert item.energy == pytest.approx(energy, abs=3e-9)
+                    assert item.ks_diagnostic.components.xc == pytest.approx(
+                        exc, abs=3e-11
+                    )
+                    np.testing.assert_allclose(state.fock, fock, rtol=0, atol=3e-9)
+                    residual = (
+                        fock @ state.density @ overlap - overlap @ state.density @ fock
+                    )
+                    assert np.linalg.norm(residual) < 1e-7
+                    # Independently diagonalize the physical Fock in the AO metric.
+                    from scipy.linalg import eigh
+
+                    for index, block in enumerate(fock):
+                        _, coefficients = eigh(block, overlap)
+                        occupied = coefficients[
+                            :, : int(np.count_nonzero(state.occupations[index]))
+                        ]
+                        density = occupied @ occupied.T
+                        if spin == "unpolarized":
+                            density *= 2
+                        np.testing.assert_allclose(
+                            state.density[index], density, atol=2e-7, rtol=0
+                        )
+                finally:
+                    state._source.close()
+
+            step = 2e-4
+            numeric = np.zeros_like(geometry)
+            for index in np.ndindex(geometry.shape):
+                offset = np.zeros_like(geometry)
+                offset[index] = step
+                energies = [
+                    batch.execute(
+                        [geometry + sign * offset], properties=("energy",), strict=True
+                    )
+                    .items[0]
+                    .energy
+                    for sign in (1, -1)
+                ]
+                numeric[index] = -(energies[0] - energies[1]) / (2 * step)
+            np.testing.assert_allclose(item.forces, numeric, atol=7e-7, rtol=0)
+            np.testing.assert_allclose(item.forces.sum(axis=0), 0, atol=2e-10, rtol=0)
+
+
+def test_compiled_user_xc_is_explicit_and_distinct(
+    compile_method: Callable[..., xc.CompiledExpressionMethod],
+    tmp_path: Path,
+) -> None:
+    method = compile_method()
+    other = compile_method(formula="-rho_a*rho_b/50")
+    assert method.method_ir.identity != other.method_ir.identity
+    assert method.method_ir.requirements["ingredients"] == ("rho",)
+    with pytest.raises(ValueError, match="must vanish at vacuum"):
+        compile_method(formula="-rho_a*rho_b/50 + 1")
+    with pytest.raises(ValueError, match="explicit.*compilation"):
+        Calculator(method=method.method_ir, basis="sto-3g")
+    with pytest.raises(NotImplementedError, match="explicitly compiled CUDA artifact"):
+        Calculator(method=method, basis="sto-3g", device="cuda")
+    for options in ({"density_fitting": "cpu"}, {"precision": "auto"}):
+        with pytest.raises(NotImplementedError, match="Direct FP64"):
+            Calculator(method=method, basis="sto-3g", **options)
+    atoms = [("H", (0, 0, 0)), ("H", (0, 0, 1.4))]
+    corrupt = tmp_path / "invalid.so"
+    corrupt.write_bytes(b"not a module")
+    for model, diagnostic in (
+        (replace(method, _path=corrupt), "binary identity"),
+        (replace(method, method_ir=other.method_ir), "expression identity"),
+    ):
+        calculator = Calculator(method=model, basis="sto-3g")
+        with pytest.raises((ValueError, RuntimeError), match=diagnostic):
+            calculator.prepare_batch([atoms])
+
+
+def test_user_xc_cannot_use_compatibility_forces(
+    compile_method: Callable[..., xc.CompiledExpressionMethod],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calculator = Calculator(method=compile_method(), basis="sto-3g")
+    atoms = [("H", (0, 0, 0)), ("H", (0, 0, 1.4))]
+    with calculator.prepare_batch([atoms]) as batch:
+        monkeypatch.setattr(
+            batch, "_native_dft_force_eligible", lambda index=None: False
+        )
+        with pytest.raises(NotImplementedError, match="lacks native analytic forces"):
+            batch.execute(properties=("energy", "forces"), strict=True)
+        result = batch.execute(properties=("energy",), strict=True).items[0]
+        assert result.converged
+
+
+def test_prepared_user_xc_retains_loaded_module_across_geometry(
+    compile_method: Callable[..., xc.CompiledExpressionMethod],
+    tmp_path: Path,
+) -> None:
+    method = compile_method()
+    isolated_module = tmp_path / "example.so"
+    copyfile(method._path, isolated_module)
+    calculator = Calculator(
+        method=replace(method, _path=isolated_module), basis="sto-3g"
+    )
+    coordinates = np.array([(0.0, 0.0, 0.0), (0.0, 0.0, 1.4)])
+    with calculator.prepare_batch([[("H", point) for point in coordinates]]) as batch:
+        isolated_module.unlink()
+        for distance in (1.4, 1.5):
+            coordinates[1, 2] = distance
+            result = batch.execute(
+                [coordinates], properties=("energy", "forces"), strict=True
+            ).items[0]
+            assert result.converged and np.isfinite(result.forces).all()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("GENERATIVEQC_TEST_USER_XC_NVCC"),
+    reason="explicit CUDA user-XC build and scheduled GPU are required",
+)
+@pytest.mark.parametrize("spin,elements,charge,multiplicity,position", CASES[:2])
+@pytest.mark.parametrize(
+    "ingredients,formula",
+    [
+        (("rho",), FORMULA),
+        (("rho", "sigma"), FORMULA + SIGMA),
+        (("rho", "sigma", "tau"), FORMULA + SIGMA + TAU),
+    ],
+    ids=("lda", "gga", "meta_gga"),
+)
+def test_user_xc_cuda_native_energy_and_forces(
+    compile_method: Callable[..., xc.CompiledExpressionMethod],
+    monkeypatch: pytest.MonkeyPatch,
+    spin: str,
+    elements: tuple[str, ...],
+    charge: int,
+    multiplicity: int,
+    position: tuple[tuple[float, ...], ...],
+    ingredients: tuple[str, ...],
+    formula: str,
+) -> None:
+    monkeypatch.setenv("GENERATIVEQC_PROFILE", "off")
+    target = cuda_target_info(os.environ["GENERATIVEQC_TEST_USER_XC_ARCH"])
+    compiler = CudaCompilerAdapter(
+        Path(os.environ["GENERATIVEQC_TEST_USER_XC_NVCC"]), target
+    )
+    model = compile_method(
+        spin=spin, cuda_compiler=compiler, ingredients=ingredients, formula=formula
+    )
+    energy_and_forces = ("energy", "forces")
+    positions = np.array([(0.1, -0.2, 0.0), *position])
+    atoms = list(zip(elements, positions, strict=True))
+    cuda = Calculator(
+        method=model, basis="sto-3g", device="cuda", density_tolerance=1e-8
+    )
+    with cuda.prepare_batch(
+        [atoms], charges=[charge], multiplicities=[multiplicity], warm_start=False
+    ) as batch:
+        assert batch._native_dft_force_eligible(0)
+        capacity = batch._library.generativeqc_ks_batch_stationary_cuda_capacity_v1
+        capacity.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.c_size_t,
+        ]
+        capacity.restype = ctypes.c_int
+        values = (ctypes.c_uint64 * 9)()
+        _native.check(batch._library, capacity(batch._batch, 0, values, len(values)))
+        assert 0 < max(values) < (1 << 30)
+        for geometry in (
+            positions,
+            positions + [[0.01, 0.02, -0.03], [0.04, -0.02, 0.01]],
+        ):
+            gpu = batch.execute(
+                [geometry], properties=energy_and_forces, strict=True
+            ).items[0]
+            with monkeypatch.context() as reference_environment:
+                cpu_library = os.environ.get("GENERATIVEQC_TEST_USER_XC_CPU_LIBRARY")
+                if cpu_library:
+                    reference_environment.setenv("GENERATIVEQC_LIBRARY", cpu_library)
+                cpu = Calculator(method=model, basis="sto-3g", density_tolerance=1e-8)
+                reference = cpu.singlepoint(
+                    list(zip(elements, geometry, strict=True)),
+                    charge=charge,
+                    multiplicity=multiplicity,
+                    properties=energy_and_forces,
+                )
+            assert gpu.converged and gpu.executed_backend == "cuda"
+            assert gpu.ks_diagnostic.physical_residual_max < 2e-8
+            assert gpu.energy == pytest.approx(reference.energy, abs=2e-9)
+            np.testing.assert_allclose(gpu.forces, reference.forces, atol=2e-7, rtol=0)
+            assert batch.ks_transport_diagnostics[0].iterations > 0
+            receipt = read_automatic_artifact_diagnostic(batch)
+            assert (
+                receipt["point_expression_identity"]
+                == model.method_ir.primitives[0].expression.identity
+            )
+            assert receipt["force_profile"] == "user-expression"
+            assert receipt["force_schedule"] == "shared-staged"
+            assert receipt["force_completed"]
+            assert receipt["point_artifact"]["sha256"] == model._cuda_sha256
+            assert receipt["force_artifact"] == receipt["force_executable_artifact"]
+            workspace = receipt["capacity"]
+            assert (
+                workspace["device_upper_bytes"] >= workspace["minimum_device_bytes"] > 0
+            )
+            work = receipt["staged_point_work"]
+            assert work["tile_bytes"] > 0 and work["launches"] > 0
+            assert work["points"] == gpu.ks_diagnostic.grid_points
+            offset = np.zeros_like(geometry)
+            offset[-1, -1] = 2e-4
+            high, low = (
+                batch.execute(
+                    [geometry + sign * offset], properties=("energy",), strict=True
+                )
+                .items[0]
+                .energy
+                for sign in (1, -1)
+            )
+            assert gpu.forces[-1, -1] == pytest.approx(-(high - low) / 4e-4, abs=7e-7)
+
+
+@pytest.mark.parametrize(
+    "ingredients,source",
+    [
+        (("rho", "sigma"), FORMULA + SIGMA),
+        (("rho", "sigma", "tau"), FORMULA + SIGMA + TAU),
+    ],
+)
+def test_declared_features_replay_and_dual_derivatives(
+    ingredients: tuple[str, ...],
+    source: str,
+) -> None:
+    formula = xc.expression(source, ingredients=ingredients)
+    assert xc.UserExpression.loads(formula.dumps()).to_payload() == formula.to_payload()
+    program = xc.expression_program(formula, order=2)
+    point = np.array([0.37, 0.02, 0.18, -0.01, 0.015, 0.11, 0.009])[
+        : len(program.features)
+    ]
+    graph, outputs = program.scalar_graph()
+    values = dict(zip(program.features, point, strict=True))
+    observed = [graph.evaluate(output, values) for output in outputs]
+    alpha, beta, sigma_aa, sigma_ab, sigma_bb = point[:5]
+    energy = (
+        -alpha * beta / 70
+        - (alpha**2 + beta**2) / 110
+        + (sigma_aa + sigma_bb) / 300
+        + sigma_ab * (alpha + beta) / 500
+    )
+    gradient = [
+        -beta / 70 - alpha / 55 + sigma_ab / 500,
+        -alpha / 70 - beta / 55 + sigma_ab / 500,
+        1 / 300,
+        (alpha + beta) / 500,
+        1 / 300,
+    ]
+    hessian = np.zeros((len(point), len(point)))
+    hessian[0, 0] = hessian[1, 1] = -1 / 55
+    hessian[0, 1] = hessian[1, 0] = -1 / 70
+    hessian[:2, 3] = hessian[3, :2] = 1 / 500
+    if "tau" in ingredients:
+        tau_a, tau_b = point[5:]
+        energy += tau_a / 200 + tau_b / 180 + (alpha * tau_a + beta * tau_b) / 1000
+        gradient[0] += tau_a / 1000
+        gradient[1] += tau_b / 1000
+        gradient.extend([1 / 200 + alpha / 1000, 1 / 180 + beta / 1000])
+        hessian[0, 5] = hessian[5, 0] = hessian[1, 6] = hessian[6, 1] = 1 / 1000
+    expected = [energy, *gradient, *hessian[np.triu_indices(len(point))]]
+    np.testing.assert_allclose(observed, expected, rtol=5e-15, atol=1e-19)
