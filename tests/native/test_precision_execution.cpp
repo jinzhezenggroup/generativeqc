@@ -106,30 +106,24 @@ void candidate_action_contract() {
     std::uint32_t action;
   };
   const std::array cases{
-      Case{GENERATIVEQC_PRECISION_CANDIDATE_RETRY_DISABLED,
-           GENERATIVEQC_STATUS_SUCCESS,
+      Case{GENERATIVEQC_PRECISION_CANDIDATE_RETRY_DISABLED, GENERATIVEQC_STATUS_SUCCESS,
            GENERATIVEQC_PRECISION_CANDIDATE_ACTION_VALIDATE},
-      Case{GENERATIVEQC_PRECISION_CANDIDATE_RETRY_DISABLED,
-           GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
+      Case{GENERATIVEQC_PRECISION_CANDIDATE_RETRY_DISABLED, GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
            GENERATIVEQC_PRECISION_CANDIDATE_ACTION_PRESERVE_FAILURE},
       Case{GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK,
            GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
            GENERATIVEQC_PRECISION_CANDIDATE_ACTION_RETRY_FP64},
-      Case{GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK,
-           GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+      Case{GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK, GENERATIVEQC_STATUS_OUT_OF_MEMORY,
            GENERATIVEQC_PRECISION_CANDIDATE_ACTION_PRESERVE_FAILURE},
-      Case{GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK,
-           GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+      Case{GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK, GENERATIVEQC_STATUS_INVALID_ARGUMENT,
            GENERATIVEQC_PRECISION_CANDIDATE_ACTION_PRESERVE_FAILURE},
-      Case{GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK,
-           GENERATIVEQC_STATUS_NOT_CONVERGED,
+      Case{GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK, GENERATIVEQC_STATUS_NOT_CONVERGED,
            GENERATIVEQC_PRECISION_CANDIDATE_ACTION_PRESERVE_FAILURE},
   };
   for (const auto& test : cases) {
     generativeqc_precision_candidate_action_context_v1 context{
         sizeof(context), GENERATIVEQC_ABI_VERSION, test.policy, test.status};
-    generativeqc_precision_candidate_action_v1 output{sizeof(output),
-                                                      GENERATIVEQC_ABI_VERSION};
+    generativeqc_precision_candidate_action_v1 output{sizeof(output), GENERATIVEQC_ABI_VERSION};
     require(generativeqc_precision_candidate_action_query_v1(&context, &output) ==
                 GENERATIVEQC_STATUS_SUCCESS,
             "valid candidate-action query failed");
@@ -138,11 +132,10 @@ void candidate_action_contract() {
   }
 
   generativeqc_precision_candidate_action_context_v1 invalid{
-      sizeof(invalid), GENERATIVEQC_ABI_VERSION,
-      GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK,
+      sizeof(invalid), GENERATIVEQC_ABI_VERSION, GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK,
       GENERATIVEQC_STATUS_RESOURCE_LIMIT + 1};
-  generativeqc_precision_candidate_action_v1 output{
-      sizeof(output), GENERATIVEQC_ABI_VERSION, 91, 92};
+  generativeqc_precision_candidate_action_v1 output{sizeof(output), GENERATIVEQC_ABI_VERSION, 91,
+                                                    92};
   require(generativeqc_precision_candidate_action_query_v1(&invalid, &output) ==
               GENERATIVEQC_STATUS_INVALID_ARGUMENT,
           "unknown candidate status was accepted");

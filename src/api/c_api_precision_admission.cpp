@@ -20,8 +20,7 @@ extern "C" generativeqc_status generativeqc_precision_candidate_action_query_v1(
     const generativeqc_precision_candidate_action_context_v1* context,
     generativeqc_precision_candidate_action_v1* output) {
   if (!context || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-  if (!generativeqc::api::valid_descriptor(context) ||
-      !generativeqc::api::valid_descriptor(output))
+  if (!generativeqc::api::valid_descriptor(context) || !generativeqc::api::valid_descriptor(output))
     return GENERATIVEQC_STATUS_ABI_MISMATCH;
   const auto copied = *context;
   if (copied.retry_policy > GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK ||
