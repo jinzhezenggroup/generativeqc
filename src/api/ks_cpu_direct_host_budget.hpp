@@ -4,6 +4,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <string_view>
 
 #include "api/host_resources.hpp"
 #include "api/named_ks_inputs.hpp"
@@ -16,7 +17,7 @@
 
 namespace generativeqc::api {
 
-/** Native admission for ordinary Direct CPU LDA/PBE and restricted PBE0 batches.
+/** Native admission for ordinary Direct CPU LDA/PBE and PBE0/B3LYP batches.
  * The direct primal and optional analytic-force layouts come from the shared
  * KS fleet inventory; Hessian response storage is intentionally not part of
  * this lease. The prepared plan must independently authenticate force support.
@@ -38,12 +39,7 @@ class CpuKsDirectHostAdmission {
     const auto* direct_program =
         program ? methods::named_ks::cpu_df_energy_program(program->identity) : nullptr;
     const auto& method = named.method.base;
-    const auto* restricted_pbe0 = methods::named_ks::find_method("pbe0-rks");
-    // The dense provider stores the same single full-range ERI block for PBE0;
-    // its exact-exchange coefficient does not require a second provider lease.
-    const bool full_range_hybrid = program && restricted_pbe0 && restricted_pbe0->cpu &&
-                                   program->identity == restricted_pbe0->identity &&
-                                   program->spin == restricted_pbe0->spin;
+    const bool full_range_hybrid = program && matches_full_range_hybrid(*program);
     const bool semilocal =
         direct_program && program->spin == direct_program->spin && !program->exchange_count;
     if (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE || !program ||
@@ -54,7 +50,7 @@ class CpuKsDirectHostAdmission {
         (method.initial_guess && method.initial_guess->kind))
       throw methods::MethodError(
           GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-          "shared host lease requires named all-electron Direct CPU LDA/PBE or PBE0 RKS");
+          "shared host lease requires named all-electron Direct CPU LDA/PBE or PBE0/B3LYP");
 
     methods::detail::NativeKsExecutionPlan plan;
     auto options = methods::detail::dft_options(method, backend, plan);
@@ -122,6 +118,20 @@ class CpuKsDirectHostAdmission {
   }
 
  private:
+  /** Exact catalog identities share one dense full-range ERI block for J/K.
+   * A carrier, a hybrid label or an exchange fraction alone is not admission.
+   */
+  static bool matches_full_range_hybrid(const methods::named_ks::Method& program) {
+    constexpr std::string_view names[] = {"pbe0-rks", "pbe0-uks", "b3lyp-rks", "b3lyp-uks"};
+    for (const auto name : names) {
+      const auto* candidate = methods::named_ks::find_method(name);
+      if (candidate && candidate->cpu && program.identity == candidate->identity &&
+          program.spin == candidate->spin)
+        return true;
+    }
+    return false;
+  }
+
   struct OrbitalShape {
     std::uint64_t aos{}, cartesian_aos{}, shells{}, primitives{}, maximum_angular{};
   };
