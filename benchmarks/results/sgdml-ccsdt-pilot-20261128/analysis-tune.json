@@ -151,8 +151,8 @@
    "E_maxabs": 0.00025331399046990555,
    "Erel_maxabs": 1.1915908402215791e-05,
    "Erel_rms": 1.1915908402215791e-05,
-   "F_maxabs": NaN,
-   "F_rms": NaN
+   "F_maxabs": null,
+   "F_rms": null
   },
   "vs_psi4_dfocc": {
    "n": 2,
@@ -188,8 +188,8 @@
    "E_maxabs": 0.00034676018208301684,
    "Erel_maxabs": 6.773764681611283e-06,
    "Erel_rms": 6.773764681611283e-06,
-   "F_maxabs": NaN,
-   "F_rms": NaN
+   "F_maxabs": null,
+   "F_rms": null
   },
   "vs_psi4_dfocc": null,
   "reference_energy_minus_psi4_pk_scf": [
@@ -217,8 +217,8 @@
    "E_maxabs": 0.0007228181256095922,
    "Erel_maxabs": 3.2750965175409874e-06,
    "Erel_rms": 3.2750965175409874e-06,
-   "F_maxabs": NaN,
-   "F_rms": NaN
+   "F_maxabs": null,
+   "F_rms": null
   },
   "vs_psi4_dfocc": {
    "n": 2,
@@ -254,8 +254,8 @@
    "E_maxabs": 0.0008303900342241377,
    "Erel_maxabs": 2.700634667007762e-06,
    "Erel_rms": 2.700634667007762e-06,
-   "F_maxabs": NaN,
-   "F_rms": NaN
+   "F_maxabs": null,
+   "F_rms": null
   },
   "vs_psi4_dfocc": null,
   "reference_energy_minus_psi4_pk_scf": [

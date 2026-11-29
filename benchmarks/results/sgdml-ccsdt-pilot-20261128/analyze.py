@@ -123,7 +123,18 @@ def main() -> None:
                 "vs_psi4_dfocc": stats(agree_e, agree_f) if mode == "full_df" else None,
                 "reference_energy_minus_psi4_pk_scf": ref_diff,
             }
-    print(json.dumps(results, indent=1))
+    # Strict JSON: a statistic over an empty comparison set is null, not NaN.
+    print(json.dumps(strict(results), indent=1, allow_nan=False))
+
+
+def strict(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: strict(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [strict(v) for v in value]
+    return value
 
 
 if __name__ == "__main__":

@@ -15,12 +15,12 @@
   "label_force_slope_minus_1": 4.22676844016312e-05,
   "vs_psi4_conventional": {
    "n": 0,
-   "E_mean": NaN,
-   "E_maxabs": NaN,
-   "Erel_maxabs": NaN,
-   "Erel_rms": NaN,
-   "F_maxabs": NaN,
-   "F_rms": NaN
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
   },
   "vs_psi4_dfocc": {
    "n": 50,
@@ -49,12 +49,12 @@
   "label_force_slope_minus_1": 9.269368383546528e-05,
   "vs_psi4_conventional": {
    "n": 0,
-   "E_mean": NaN,
-   "E_maxabs": NaN,
-   "Erel_maxabs": NaN,
-   "Erel_rms": NaN,
-   "F_maxabs": NaN,
-   "F_rms": NaN
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
   },
   "vs_psi4_dfocc": null,
   "reference_energy_minus_psi4_pk_scf": []
@@ -75,12 +75,12 @@
   "label_force_slope_minus_1": 6.08342982550969e-05,
   "vs_psi4_conventional": {
    "n": 0,
-   "E_mean": NaN,
-   "E_maxabs": NaN,
-   "Erel_maxabs": NaN,
-   "Erel_rms": NaN,
-   "F_maxabs": NaN,
-   "F_rms": NaN
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
   },
   "vs_psi4_dfocc": {
    "n": 50,
@@ -109,12 +109,12 @@
   "label_force_slope_minus_1": -0.0001069597253572363,
   "vs_psi4_conventional": {
    "n": 0,
-   "E_mean": NaN,
-   "E_maxabs": NaN,
-   "Erel_maxabs": NaN,
-   "Erel_rms": NaN,
-   "F_maxabs": NaN,
-   "F_rms": NaN
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
   },
   "vs_psi4_dfocc": null,
   "reference_energy_minus_psi4_pk_scf": []
@@ -135,12 +135,12 @@
   "label_force_slope_minus_1": 4.524900459124126e-05,
   "vs_psi4_conventional": {
    "n": 0,
-   "E_mean": NaN,
-   "E_maxabs": NaN,
-   "Erel_maxabs": NaN,
-   "Erel_rms": NaN,
-   "F_maxabs": NaN,
-   "F_rms": NaN
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
   },
   "vs_psi4_dfocc": {
    "n": 50,
@@ -169,12 +169,12 @@
   "label_force_slope_minus_1": -5.6507832803420754e-05,
   "vs_psi4_conventional": {
    "n": 0,
-   "E_mean": NaN,
-   "E_maxabs": NaN,
-   "Erel_maxabs": NaN,
-   "Erel_rms": NaN,
-   "F_maxabs": NaN,
-   "F_rms": NaN
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
   },
   "vs_psi4_dfocc": null,
   "reference_energy_minus_psi4_pk_scf": []
@@ -195,12 +195,12 @@
   "label_force_slope_minus_1": -2.7514439811526792e-05,
   "vs_psi4_conventional": {
    "n": 0,
-   "E_mean": NaN,
-   "E_maxabs": NaN,
-   "Erel_maxabs": NaN,
-   "Erel_rms": NaN,
-   "F_maxabs": NaN,
-   "F_rms": NaN
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
   },
   "vs_psi4_dfocc": {
    "n": 50,
@@ -229,12 +229,12 @@
   "label_force_slope_minus_1": 3.888420758868527e-05,
   "vs_psi4_conventional": {
    "n": 0,
-   "E_mean": NaN,
-   "E_maxabs": NaN,
-   "Erel_maxabs": NaN,
-   "Erel_rms": NaN,
-   "F_maxabs": NaN,
-   "F_rms": NaN
+   "E_mean": null,
+   "E_maxabs": null,
+   "Erel_maxabs": null,
+   "Erel_rms": null,
+   "F_maxabs": null,
+   "F_rms": null
   },
   "vs_psi4_dfocc": null,
   "reference_energy_minus_psi4_pk_scf": []
