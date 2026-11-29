@@ -2290,6 +2290,38 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_cbs_execute_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/cbs_execution.h",
+      "signature_sha256": "446c62958e6ea66b40d181596fffa29836d54fc4968530a6032d7f74bf1031ab",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_cbs_execution_result_release_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/cbs_execution.h",
+      "signature_sha256": "11d1a4d5ed1ece928f4d9f92c9370d14a402ea116fc8ce0f91cdedeffd4a14a3",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_cbs_extrapolation_query_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",

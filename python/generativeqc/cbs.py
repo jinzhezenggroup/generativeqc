@@ -7,6 +7,7 @@ reference packages and numerical differentiation are not production consumers.
 
 from __future__ import annotations
 
+import ctypes
 import math
 import threading
 import time
@@ -18,12 +19,30 @@ import numpy as np
 
 from . import _native
 from ._api_types import Atom, Result
-from ._cbs_plan import NativeCbsComposer, native_cbs_plan, native_cbs_schedule
+from ._cbs_plan import (
+    NativeCbsComposer,
+    native_cbs_execute,
+    native_cbs_plan,
+    native_cbs_schedule,
+)
 from ._model_resolution import snapshot_basis
+from ._precision_work import (
+    decode_gradient_precision,
+    decode_precision_provenance,
+    decode_precision_work,
+    merge_precision_work,
+    unsupported_precision_work,
+)
+from ._result_translation import (
+    backend_name,
+    cc_performance_result_from_diagnostic,
+    correlation_result_from_diagnostic,
+)
 from .basis import BasisSet
 from .calculator import Calculator
 from .ecp import resolve_ecp
 from .elements import checked_integer, electron_state
+from .initial_guess import decode_initial_guess_diagnostic
 
 if typing.TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -55,6 +74,74 @@ def _basis_snapshot(basis: BasisSet | str | Path) -> BasisSet:
     ):
         raise NotImplementedError("CCSD(T)/CBS requires standard nuclear charges")
     return record
+
+
+def _native_group_precision(diagnostic: typing.Any) -> dict | None:
+    """Decode every detached precision row before the native result is released."""
+    aggregate = (
+        decode_precision_provenance(diagnostic.precision)
+        if diagnostic.precision is not None
+        else None
+    )
+    if diagnostic.precision_work_status == _native.STATUS_SUCCESS:
+        if diagnostic.precision_work is None:
+            raise RuntimeError("CBS omitted its successful precision-work descriptor")
+        detail = decode_precision_work(
+            diagnostic.precision_work,
+            diagnostic.precision_work_events,
+            diagnostic.precision_work_operators,
+        )
+    elif diagnostic.precision_work_status == _native.STATUS_NOT_IMPLEMENTED:
+        detail = unsupported_precision_work()
+    elif diagnostic.precision_work_status == _native.STATUS_PRECISION_UNAVAILABLE:
+        detail = None
+    else:
+        raise RuntimeError("CBS returned an invalid precision-work status")
+    report = merge_precision_work(aggregate, detail)
+    if diagnostic.gradient_precision_status == _native.STATUS_SUCCESS:
+        report = {
+            **(report or {}),
+            "gradient": decode_gradient_precision(diagnostic.gradient_precision),
+        }
+    elif diagnostic.gradient_precision_status not in (
+        _native.STATUS_NOT_IMPLEMENTED,
+        _native.STATUS_PRECISION_UNAVAILABLE,
+    ):
+        raise RuntimeError("CBS returned an invalid gradient-precision status")
+    return report
+
+
+def _native_incremental_direct_jk(diagnostic: typing.Any) -> dict | None:
+    """Decode a copied incremental-JK record, or preserve unavailable as None."""
+    value = diagnostic.incremental_direct_jk
+    if value is None:
+        return None
+    return {
+        "policy_version": value.policy_version,
+        "requested": bool(value.requested),
+        "active": bool(value.active),
+        "quartet_work_counters_valid": bool(value.quartet_work_counters_valid),
+        **{
+            field: getattr(value, field)
+            for field in (
+                "anchor_full_builds",
+                "delta_builds",
+                "periodic_rebuilds",
+                "bypass_full_builds",
+                "post_scf_full_builds",
+                "anchor_updates",
+                "max_abs_delta_density",
+                "full_candidate_shell_quartets",
+                "full_rejected_shell_quartets",
+                "full_admitted_shell_quartets",
+                "full_admitted_quartet_tiles",
+                "delta_candidate_shell_quartets",
+                "delta_rejected_shell_quartets",
+                "delta_admitted_shell_quartets",
+                "delta_admitted_quartet_tiles",
+            )
+        },
+    }
 
 
 @dataclass(frozen=True)
@@ -121,6 +208,303 @@ class CBSResult:
     endpoint_seconds: float
     execution_groups: tuple[dict[str, typing.Any], ...]
     convergence: dict[str, typing.Any] = field(default_factory=dict)
+
+
+def _execute_native_cpu_cbs(
+    workflow: CCSDTCBSCalculator,
+    geometry: tuple[Atom, ...],
+    *,
+    charge: int,
+    multiplicity: int,
+    forces_requested: bool,
+    options: Mapping[str, typing.Any],
+    convergence: dict[str, typing.Any],
+    schedule: tuple[typing.Any, ...],
+    basis_slots: tuple[BasisSet, BasisSet, BasisSet],
+    started: float,
+) -> CBSResult:
+    """Run and translate one admitted conventional CPU CBS transaction."""
+    unrestricted = multiplicity != 1
+    calculators = []
+    for group in schedule:
+        calculator = Calculator(
+            method=group.components[0].method,
+            basis=basis_slots[group.basis_slot],
+            device="cpu",
+            device_id=workflow.device_id,
+            precision="fp64",
+            **dict(options),
+        )
+        calculator._preflight_hf_basis(geometry, compute_forces=forces_requested)
+        calculators.append(calculator)
+
+    library = calculators[0]._library
+    context = ctypes.c_void_p()
+    systems = []
+    group_inputs = []
+    try:
+        descriptor = calculators[0]._context_descriptor()
+        _native.check(
+            library,
+            library.generativeqc_context_create(
+                ctypes.byref(descriptor), ctypes.byref(context)
+            ),
+        )
+        for calculator, group in zip(calculators, schedule, strict=True):
+            # Separate ctypes wrappers can share one loaded native library.
+            if calculator._library._handle != library._handle:
+                raise RuntimeError(
+                    "CBS group calculators selected different native libraries"
+                )
+            system = calculator._create_native_system(
+                context, geometry, charge, multiplicity
+            )
+            systems.append(system)
+            method = calculator._method_descriptor(systems=(geometry,))
+            group_inputs.append((system, method))
+        basis_identities = tuple(basis.identity for basis in basis_slots)
+        native_result = native_cbs_execute(
+            library,
+            context,
+            workflow._plan,
+            basis_identities,
+            tuple(group_inputs),
+            unrestricted=unrestricted,
+            fitted=False,
+            force_atom_count=len(geometry) if forces_requested else 0,
+        )
+    finally:
+        for system in reversed(systems):
+            library.generativeqc_system_destroy(system)
+        if context.value:
+            library.generativeqc_context_destroy(context)
+        for calculator in calculators:
+            calculator.clear_cache()
+
+    expected_backend = "cpu_reference"
+    if len(native_result.groups) != len(schedule) or len(native_result.components) != 6:
+        raise RuntimeError("native CBS transaction returned an incomplete schedule")
+    if not all(math.isfinite(value) for value in native_result.energies):
+        raise RuntimeError(
+            "native CBS transaction returned a nonfinite composite energy"
+        )
+    force_blocks = native_result.forces
+    if forces_requested and (
+        force_blocks is None
+        or force_blocks.shape != (10, len(geometry), 3)
+        or not np.all(np.isfinite(force_blocks))
+    ):
+        raise RuntimeError("native CBS transaction returned invalid force blocks")
+    if not forces_requested and force_blocks is not None:
+        raise RuntimeError("energy-only native CBS returned force storage")
+
+    completed_roles: dict[int, Result] = {}
+    components: list[CBSComponent] = []
+    execution_groups = []
+    for slot, (group, calculator, diagnostic) in enumerate(
+        zip(schedule, calculators, native_result.groups, strict=True)
+    ):
+        if (
+            not math.isfinite(diagnostic.elapsed_seconds)
+            or diagnostic.elapsed_seconds < 0
+        ):
+            raise RuntimeError("native CBS returned an invalid group duration")
+        primary_method = group.components[0].method
+        methods = tuple(item.method for item in group.components)
+        execution_groups.append(
+            {
+                "basis_identity": basis_slots[group.basis_slot].identity,
+                "primary": primary_method,
+                "methods": tuple(sorted(methods)),
+                "elapsed_seconds": diagnostic.elapsed_seconds,
+            }
+        )
+        for scheduled_component in group.components:
+            summary = native_result.components[scheduled_component.roles[0]]
+            if (
+                summary.method_name != scheduled_component.method
+                or summary.basis_slot != slot
+                or backend_name(summary.executed_backend) != expected_backend
+                or not math.isfinite(summary.energy)
+            ):
+                raise RuntimeError(
+                    "native CBS component summary disagrees with its schedule"
+                )
+            component_forces = (
+                force_blocks[4 + scheduled_component.roles[0]].copy()
+                if force_blocks is not None
+                else None
+            )
+            is_primary = scheduled_component.method == primary_method
+            correlation_diagnostic = (
+                diagnostic.primary_correlation
+                if is_primary
+                else diagnostic.mp2_companion
+                if scheduled_component.method in ("mp2", "ump2")
+                else None
+            )
+            correlation = (
+                correlation_result_from_diagnostic(correlation_diagnostic)
+                if correlation_diagnostic is not None
+                else None
+            )
+            cc_performance = None
+            if (
+                is_primary
+                and scheduled_component.method in ("ccsd(t)", "uccsd(t)")
+                and diagnostic.cc_performance is not None
+            ):
+                precision = (
+                    tuple(diagnostic.cc_precision)
+                    if diagnostic.cc_precision_status == _native.STATUS_SUCCESS
+                    else None
+                )
+                response = (
+                    (
+                        tuple(diagnostic.df_response_counters),
+                        tuple(diagnostic.df_response_seconds),
+                    )
+                    if diagnostic.df_response_status == _native.STATUS_SUCCESS
+                    else None
+                )
+                cc_performance = cc_performance_result_from_diagnostic(
+                    diagnostic.cc_performance,
+                    cc_precision=precision,
+                    df_response=response,
+                )
+            scf = diagnostic.scf if is_primary else None
+            initial_guess = (
+                decode_initial_guess_diagnostic(diagnostic.initial_guess)
+                if is_primary and diagnostic.initial_guess is not None
+                else None
+            )
+            result = Result(
+                energy=summary.energy,
+                forces=component_forces,
+                converged=True,
+                iterations=summary.iterations,
+                energy_change=summary.energy_change,
+                density_rms=summary.density_rms,
+                executed_backend=expected_backend,
+                basis_metadata=(
+                    calculator.basis_metadata(
+                        geometry, charge=charge, multiplicity=multiplicity
+                    )
+                    if is_primary
+                    else {}
+                ),
+                accuracy=(
+                    calculator._accuracy_assessment(
+                        geometry, charge, multiplicity, True
+                    )
+                    if is_primary
+                    else None
+                ),
+                precision=_native_group_precision(diagnostic) if is_primary else None,
+                incremental_direct_jk=(
+                    _native_incremental_direct_jk(diagnostic) if is_primary else None
+                ),
+                correlation=correlation,
+                cc_performance=cc_performance,
+                physical_residual_rms=(
+                    scf.physical_residual_rms if scf is not None else None
+                ),
+                initial_guess=initial_guess,
+            )
+            for role_index in scheduled_component.roles:
+                role = _COMPONENT_ROLES[role_index]
+                if not result.converged or not math.isfinite(result.energy):
+                    raise RuntimeError(f"CBS {role} returned an invalid native result")
+                if forces_requested and (
+                    result.forces is None
+                    or result.forces.shape != (len(geometry), 3)
+                    or not np.all(np.isfinite(result.forces))
+                ):
+                    raise RuntimeError(f"CBS {role} returned invalid analytic forces")
+                completed_roles[role_index] = result
+            components.append(
+                CBSComponent(
+                    tuple(
+                        _COMPONENT_ROLES[index] for index in scheduled_component.roles
+                    ),
+                    scheduled_component.method,
+                    basis_slots[group.basis_slot].identity,
+                    scheduled_component.coefficient,
+                    result,
+                    diagnostic.elapsed_seconds,
+                )
+            )
+
+    if set(completed_roles) != set(range(len(_COMPONENT_ROLES))):
+        raise RuntimeError("native CBS schedule omitted an observable role")
+    energy, hf_energy, mp2_energy, delta_energy = native_result.energies
+    forces = force_blocks[0].copy() if force_blocks is not None else None
+    hf_forces = force_blocks[1].copy() if force_blocks is not None else None
+    mp2_forces = force_blocks[2].copy() if force_blocks is not None else None
+    delta_forces = force_blocks[3].copy() if force_blocks is not None else None
+    lambda_request = "fp64" if forces_requested else "not_requested"
+    return CBSResult(
+        energy,
+        forces,
+        hf_energy,
+        mp2_energy,
+        delta_energy,
+        hf_forces,
+        mp2_forces,
+        delta_forces,
+        workflow.hf_weights,
+        workflow.mp2_weights,
+        tuple(components),
+        True,
+        expected_backend,
+        {
+            "mp2": [
+                {
+                    "identity": item.basis.identity,
+                    "name": item.basis.name,
+                    "cardinal": item.cardinal,
+                }
+                for item in workflow.mp2_bases
+            ],
+            "correction": {
+                "identity": workflow.correction_basis.identity,
+                "name": workflow.correction_basis.name,
+            },
+            "representation": workflow.mp2_bases[0].basis.representation,
+            "hf_extrapolation": workflow.hf_extrapolation,
+            "hf_exponent": workflow.hf_exponent,
+            "correlation_exponent": workflow.correlation_exponent,
+            "frozen_core": 0,
+            "ecp_core_electrons": tuple(
+                workflow.mp2_bases[0]
+                .basis.by_element[atom.atomic_number]
+                .ecp_core_electrons
+                for atom in geometry
+            ),
+            "density_fitting": False,
+            "hf_reference": workflow.hf_reference,
+            "spin_reference": "uhf" if unrestricted else "rhf",
+            "charge": charge,
+            "multiplicity": multiplicity,
+            "auxiliary_basis_identities": {},
+        },
+        time.perf_counter() - started,
+        tuple(execution_groups),
+        {
+            **convergence,
+            "arithmetic_request": "fp64",
+            "preconvergence_fallback": None,
+            "preconvergence_selection": "fp64",
+            "arithmetic": "fp64",
+            "lambda_arithmetic_request": lambda_request,
+            "lambda_arithmetic": lambda_request,
+            "limits": dict(convergence["limits"]),
+            "budget": dict(convergence["budget"]) if convergence["budget"] else None,
+            "component_budget": dict(convergence["component_budget"])
+            if convergence["component_budget"]
+            else None,
+        },
+    )
 
 
 class CCSDTCBSCalculator:
@@ -521,6 +905,25 @@ class CCSDTCBSCalculator:
 
             basis_slots = (low.basis, high.basis, self.correction_basis)
             schedule = self._schedules[int(unrestricted)]
+            if (
+                self.device == "cpu"
+                and self.hf_reference == "exact"
+                and not self._auxiliary_bases
+                and options.get("resource_budget") is None
+                and all(group.density_fitting == "none" for group in schedule)
+            ):
+                return _execute_native_cpu_cbs(
+                    self,
+                    geometry,
+                    charge=charge,
+                    multiplicity=multiplicity,
+                    forces_requested=forces_requested,
+                    options=options,
+                    convergence=convergence,
+                    schedule=schedule,
+                    basis_slots=basis_slots,
+                    started=started,
+                )
             completed_roles: dict[int, Result] = {}
             components = []
             execution_groups = []
