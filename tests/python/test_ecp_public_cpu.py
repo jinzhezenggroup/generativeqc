@@ -171,13 +171,6 @@ def assert_ecp_force_work(
 ) -> list[dict[str, typing.Any]]:
     """Native forces own their ledger; only compatibility calls publish here."""
     native = tuple(batch._native_dft_force_eligible(i) for i in (0, 1))
-    selected = getattr(
-        batch._library, "generativeqc_ks_batch_execute_selected_forces_v1", None
-    )
-    # Older libraries without selective execution keep a whole-fleet fallback
-    # when only one member is qualified. A fully native fleet needs no bridge.
-    if any(native) and not all(native) and selected is None:
-        native = (False, False)
     compatibility_indices = tuple(
         i for i, admitted in enumerate(native) if not admitted
     )
@@ -199,6 +192,7 @@ def test_public_ecp_budgeted_ragged_replay_and_failure_recovery(
     record_property: typing.Any,
     d_shell: bool = False,
     component_execution: str = "native",
+    compatibility_only: bool = False,
 ) -> None:
     spin = int(method.endswith("uks"))
     atoms, record, mol = fixture(
@@ -234,12 +228,7 @@ def test_public_ecp_budgeted_ragged_replay_and_failure_recovery(
     with bounded.prepare_batch(
         systems, charges=charges, multiplicities=multiplicities
     ) as batch:
-        if getattr(
-            batch._library, "generativeqc_ks_batch_supported_properties_v1", None
-        ):
-            assert batch._native_dft_force_eligible(), (
-                "ECP and fragment must both be native"
-            )
+        assert batch._native_dft_force_eligible() == (not compatibility_only)
         started = perf_counter()
         cold = batch.execute(strict=True)
         record_property("batch_cold_seconds", perf_counter() - started)
@@ -337,11 +326,8 @@ def test_public_ecp_force_failure_is_transactional_and_closes_snapshot(
 
     with calc.prepare_batch([atoms, fragment]) as batch:
         with monkeypatch.context() as patch:
-            # Exercise the retained old-library consumer explicitly now that
-            # the current prepared ECP owner provides native forces.
-            patch.setattr(
-                batch._library, "generativeqc_ks_batch_supported_properties_v1", None
-            )
+            # Exercise the compatibility admission without removing the ABI.
+            patch.setattr(batch, "_native_dft_force_eligible", lambda index=None: False)
             patch.setattr(_stationary_cpu, "complete_rks_gradient_diagnostic", rejected)
             patch.setattr(NativeKsSnapshot, "ecp_derivatives", forbidden)
             result = batch.execute()
@@ -512,16 +498,10 @@ def check_spd_arbitrary_ordered_weights_against_libcint_energy_differences(
             np.testing.assert_array_equal(zero, 0)
 
 
-def test_legacy_library_retains_ecp_and_fragment_work(
-    monkeypatch: typing.Any, record_property: typing.Any
+def test_compatibility_ecp_and_fragment_component_parity(
+    monkeypatch: typing.Any,
+    record_property: typing.Any,
 ) -> None:
-    """Preserve whole-fleet work and Python/native component parity without v1."""
-    monkeypatch.setattr(
-        _native.load_library(), "generativeqc_ks_batch_execute_selected_forces_v1", None
-    )
-    monkeypatch.setattr(
-        _native.load_library(), "generativeqc_ks_batch_supported_properties_v1", None
-    )
     check_spd_paired_endpoint("spherical", monkeypatch, record_property)
 
 
@@ -535,10 +515,19 @@ def check_spd_paired_endpoint(
     The shared mathematical source cache is populated by the numerical gates;
     cold here means a fresh prepared SCF batch, not a fresh C++ toolchain cache.
     """
-    from generativeqc import _stationary_cpu
+    from generativeqc import _stationary_cpu, resources_ks
+    from generativeqc.batch import PreparedBatch
 
     original = _stationary_cpu.complete_rks_gradient_diagnostic
+    fleet_inventory = resources_ks._native_host_fleet_inventory
     results = {}
+
+    def compatibility_inventory(*args: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        """Do not fund simulated compatibility forces with a native-only quote."""
+        if kwargs.get("dense_forces"):
+            return None
+        return fleet_inventory(*args, **kwargs)
+
     for strategy in ("python", "native"):
         measurements = {}
         gradients = []
@@ -558,9 +547,12 @@ def check_spd_paired_endpoint(
             # This compares the two retained compatibility component consumers;
             # native end-to-end ownership has its own independent force gates.
             patch.setattr(
-                _native.load_library(),
-                "generativeqc_ks_batch_supported_properties_v1",
-                None,
+                PreparedBatch,
+                "_native_dft_force_eligible",
+                lambda self, index=None: False,
+            )
+            patch.setattr(
+                resources_ks, "_native_host_fleet_inventory", compatibility_inventory
             )
             patch.setattr(_stationary_cpu, "complete_rks_gradient_diagnostic", selected)
             test_public_ecp_budgeted_ragged_replay_and_failure_recovery(
@@ -569,6 +561,7 @@ def check_spd_paired_endpoint(
                 measurements.__setitem__,
                 d_shell=True,
                 component_execution=strategy,
+                compatibility_only=True,
             )
         record_property(strategy, measurements)
         results[strategy] = (measurements, gradients)
@@ -664,7 +657,7 @@ def check_cpu_f_ecp_forces_owned_by_prepared_provider(
 def test_cpu_f_ecp_default_requires_native_capability(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An old provider keeps energy-only defaults and cannot enter the s/p/d bridge."""
+    """A native refusal keeps energy-only defaults outside the s/p/d bridge."""
     from generativeqc.batch import PreparedBatch
 
     atoms, record, _ = fixture(f_shell=True, f_on_h=True, compact_f_oracle=True)
@@ -676,7 +669,7 @@ def test_cpu_f_ecp_default_requires_native_capability(
     monkeypatch.setattr(PreparedBatch, "_public_dft_cpu_force", forbidden)
     with calc.prepare_batch([atoms]) as batch:
         monkeypatch.setattr(
-            batch._library, "generativeqc_ks_batch_supported_properties_v1", None
+            PreparedBatch, "_native_dft_force_eligible", lambda self, index=None: False
         )
         assert batch.execute(strict=True).items[0].forces is None
         with pytest.raises(ValueError, match="does not support properties: forces"):

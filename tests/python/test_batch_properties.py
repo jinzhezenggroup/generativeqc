@@ -166,7 +166,8 @@ def test_dft_prepared_native_force_query_fails_closed_without_method_whitelist()
     holder._library.generativeqc_ks_batch_supported_properties_v1 = unavailable
     assert not PreparedBatch._native_dft_force_eligible(holder)
     holder._library = SimpleNamespace()
-    assert not PreparedBatch._native_dft_force_eligible(holder)
+    with pytest.raises(NotImplementedError, match="prepared KS batch property query"):
+        PreparedBatch._native_dft_force_eligible(holder)
 
 
 @pytest.mark.parametrize("method", ["pbe-rks", "pbe0-rks", "b3lyp-rks"])
@@ -191,10 +192,6 @@ def test_cpu_pbe_python_api_consumes_qualified_native_batch_forces(
         Calculator(**options).prepare_batch(SYSTEMS[:1]) as native_batch,
         Calculator(**options).prepare_batch(SYSTEMS[:1]) as python_batch,
     ):
-        if not hasattr(
-            native_batch._library, "generativeqc_ks_batch_supported_properties_v1"
-        ):
-            pytest.skip("current native prepared batch force query is not installed")
 
         def forbidden_python_force(*_args: typing.Any, **_kwargs: typing.Any) -> None:
             pytest.fail("native CPU GGA forces fell back to Python orchestration")

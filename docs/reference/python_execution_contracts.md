@@ -252,6 +252,10 @@ Preparation requires contextual `supports_batch`. Property selection uses the
 calculator's contextual support and rechecks scientific/derivative resource
 admission when needed; changing requested outputs does not change topology or
 scientific identity. Repeated force calls may rebuild response caches.
+For KS forces, the native prepared owner decides admission per item. An
+admitted item stays native even when a neighbor uses a qualified compatibility
+consumer. A missing native capability query or missing selective execution for
+a mixed batch raises before replay; it does not reroute the whole batch.
 A caller-supplied resource plan must match the prepared systems/model/budget.
 Shell-class and inactive-eigensolver profiling are opt-in CUDA diagnostics;
 requesting an unenabled profile raises. Their collection can copy data and
