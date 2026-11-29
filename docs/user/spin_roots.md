@@ -70,10 +70,11 @@ remain subject to the method's ordinary native capability and resource contract.
 ## Spin root values
 
 Coordinates are Bohr, energies/curvatures Hartree, forces Hartree/Bohr, rotations
-radians. The force is minus the nuclear gradient. `SpinRootPolicy` defaults bound
-AO count (32), complete real dimension (128), response plus nonlinear model
-actions (4096), signed rotations (six SCF attempts), and controller numeric memory
-(256 MiB). Numeric memory covers references/response/rotation buffers; native
+radians. The force is minus the nuclear gradient. `SpinRootPolicy` admits by
+response plus nonlinear model actions (4096 by default), signed rotations (six
+SCF attempts), and controller numeric memory (256 MiB by default). Callers may
+also set `maximum_ao` and `maximum_dimension` to impose tighter limits. Numeric
+memory covers references, response, rotation and continuation buffers; native
 SCF/J-K/correlation arenas retain their existing resource contracts. These are work
 and admission limits, not endpoint performance guarantees. Tolerances and policy
 identity are retained with the receipt.

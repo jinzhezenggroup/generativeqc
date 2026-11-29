@@ -37,8 +37,8 @@ class SpinRootPolicy:
     """
 
     recover: bool = True
-    maximum_ao: int = 32
-    maximum_dimension: int = 128
+    maximum_ao: int | None = None
+    maximum_dimension: int | None = None
     maximum_actions: int = 4096
     memory_budget_bytes: int = 256 << 20
     angles: tuple[float, ...] = (0.15, 0.35, 0.65)
@@ -57,12 +57,11 @@ class SpinRootPolicy:
         for name in ("recover", "allow_root_switch"):
             if type(getattr(self, name)) is not bool:
                 raise TypeError(f"{name} must be bool")
-        for name in (
-            "maximum_ao",
-            "maximum_dimension",
-            "maximum_actions",
-            "memory_budget_bytes",
-        ):
+        for name in ("maximum_ao", "maximum_dimension"):
+            value = getattr(self, name)
+            if value is not None and (type(value) is not int or value < 1):
+                raise ValueError(f"{name} must be a positive integer or None")
+        for name in ("maximum_actions", "memory_budget_bytes"):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
                 raise ValueError(f"{name} must be a positive integer")
         angles = tuple(self.angles)
