@@ -77,6 +77,16 @@ class RuntimeTests(unittest.TestCase):
             *arguments,
         )
 
+    def test_builtin_basis_aliases_share_cli_topology_identity(self) -> None:
+        alias = self.resources("--basis", "STO_3G")
+        canonical = self.resources("--basis", "sto-3g")
+        self.assertEqual(alias.returncode, 0, alias.stderr)
+        self.assertEqual(canonical.returncode, 0, canonical.stderr)
+        self.assertEqual(
+            json.loads(alias.stdout)["topology_identity"],
+            json.loads(canonical.stdout)["topology_identity"],
+        )
+
     def test_named_ks_aliases_reuse_complete_programs(self) -> None:
         molecule = SOURCE / "tests/data/h2_bohr.xyz"
         for alias, canonical in (

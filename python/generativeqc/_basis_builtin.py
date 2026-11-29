@@ -45,6 +45,16 @@ class Capacity(ctypes.Structure):
     ]
 
 
+_CATALOG_SELECTION_SYMBOLS = (
+    "generativeqc_builtin_basis_count_v1",
+    "generativeqc_builtin_basis_name_v1",
+    "generativeqc_builtin_basis_resolve_name_v1",
+    "generativeqc_bundled_basis_catalog_sha256",
+    "generativeqc_builtin_basis_query_v1",
+    "generativeqc_system_create_builtin_basis_v1",
+)
+
+
 def is_catalog_record(basis: Any) -> bool:
     """Recognize the immutable built-in record, independent of library support."""
     if type(basis) is not BasisSet:
@@ -95,6 +105,25 @@ def resolve_record(library: Any, selector: str, representation: str) -> BasisSet
             "native builtin basis catalog does not match package metadata"
         )
     return record
+
+
+def resolve_record_if_selected(
+    library: Any, selector: Any, representation: str | None
+) -> BasisSet | None:
+    """Resolve named built-ins natively when the selected library advertises them.
+
+    Libraries with no built-in catalog retain the portable metadata route. A
+    partial catalog or any native refusal is authoritative and is never retried
+    through Python. Explicit records and local JSON paths are not selectors.
+    """
+    if library is None or not isinstance(selector, str) or selector.endswith(".json"):
+        return None
+    if not any(
+        getattr(library, symbol, None) is not None
+        for symbol in _CATALOG_SELECTION_SYMBOLS
+    ):
+        return None
+    return resolve_record(library, selector, representation or "cartesian")
 
 
 def create_system(

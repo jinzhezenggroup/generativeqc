@@ -182,7 +182,7 @@ def _basis_record(
     operator: str = "eri",
     consumer: str | None = None,
 ) -> typing.Any:
-    selected = _snapshot_basis(basis, representation)
+    selected = _resource_basis_snapshot(basis, representation, library)
     mode = (
         selected.representation
         if isinstance(selected, BasisSet)
@@ -229,6 +229,16 @@ def _basis_record(
         record["ecp_terms"] = len(terms)
         record["ecp_core_electrons"] = cores
     return record
+
+
+def _resource_basis_snapshot(
+    basis: typing.Any, representation: typing.Any, library: typing.Any
+) -> typing.Any:
+    """Use an advertised installed basis catalog before portable name metadata."""
+    from ._basis_builtin import resolve_record_if_selected
+
+    selected = resolve_record_if_selected(library, basis, representation)
+    return selected if selected is not None else _snapshot_basis(basis, representation)
 
 
 def _ecp_inventory_owner(library: typing.Any) -> str:
@@ -730,11 +740,11 @@ def hf_resource_request(
     executed_backend = "cpu" if density_fitting in ("cpu", "cpu_reference") else backend
     if density_fitting == "cuda" and backend != "cuda":
         raise ValueError("CUDA DF requires a CUDA backend")
+    selected_basis = _resource_basis_snapshot(basis, basis_representation, library)
     items = []
     for atoms, charge, multiplicity in zip(
         systems, charges, multiplicities, strict=True
     ):
-        selected_basis = _snapshot_basis(basis, basis_representation)
         electrons = electron_state(
             atoms,
             charge=charge,
@@ -747,7 +757,7 @@ def hf_resource_request(
             raise ValueError("RHF requires a closed-shell singlet")
         orbital = _basis_record(
             atoms,
-            basis,
+            selected_basis,
             basis_representation,
             executed_backend,
             charge,
