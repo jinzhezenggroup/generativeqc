@@ -19,6 +19,7 @@ from .projection import (
     ProjectionPolicy,
     ProjectionRejected,
     _immutable,
+    _matrix_workspace_bytes,
     project_density,
 )
 
@@ -173,7 +174,7 @@ def _initialize_from_compatibility(
             workspace = (
                 native_workspace
                 if native_workspace is not None
-                else 256 * (ns * ns + nt * nt + ns * nt)
+                else _matrix_workspace_bytes(ns, nt)
             ) + 4 * state.coordinate_count * 8
             if retained_bytes + workspace > maximum_host_bytes:
                 raise MemoryError("basis projection exceeds maximum_host_bytes")
@@ -236,6 +237,7 @@ def _initialize_from_compatibility(
                         occupied_orbitals=occupied,
                         occupation=1 if spins == 2 else 2,
                         policy=policy,
+                        maximum_host_bytes=maximum_host_bytes - retained_bytes,
                     )
                     for block, occupied in zip(density, occupations, strict=True)
                 ]

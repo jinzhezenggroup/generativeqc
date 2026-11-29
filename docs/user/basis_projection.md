@@ -50,6 +50,14 @@ and phases leave the projected density unchanged. Matrix-only entry points
 validate the numerical state; the prepared interface additionally validates
 the nuclei, core treatment, electron count, spin and model provenance.
 
+The standalone `project_occupied` and `project_density` helpers take
+`maximum_host_bytes` (default 12 GiB) and check dense numeric workspace before
+FP64 staging or eigensolves. The quote covers both square metrics and the
+rectangular cross overlap. Without an explicit `ProjectionPolicy`, there is no
+fixed per-metric AO ceiling; an explicit policy continues to apply its AO
+limit. The default budget fits the former 4096-AO square envelope. It excludes
+caller-owned inputs, Python/allocator overhead and provider-internal storage.
+
 `project_density` reconstructs occupied orbitals by diagonalizing
 `S_ss^(1/2) D_s S_ss^(1/2)` in the retained source metric space. Its eigenvalues
 must match the declared 0/2 or 0/1 occupations. Fractional occupations, wrong
