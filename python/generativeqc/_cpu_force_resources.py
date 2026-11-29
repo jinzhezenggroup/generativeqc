@@ -6,13 +6,10 @@ consumer staging. Python/compiler objects, loaded code, BLAS/runtime internals
 and allocator overhead are excluded; this is not a process RSS bound.
 """
 
+import ctypes
 import typing
 
 from generativeqc_compiler.common.resources import checked_bytes
-from generativeqc_compiler.integral.ecp_policy import (
-    REFINED_POLAR_POINTS,
-    REFINED_RADIAL_POINTS,
-)
 from generativeqc_compiler.integral.first_derivative_schedule import (
     DISPATCH_ROWS,
     DISPATCH_WIDTH,
@@ -26,6 +23,17 @@ CPU_MIXED_DF_INTEGRAL_TERMS = 512
 CPU_DF_FORCE_PRIMITIVE_CAP = 32_000_000
 CPU_DIRECT_SEMILOCAL_FORCE_METHODS = frozenset(
     ("lda-rks", "pbe-rks", "lda-uks", "pbe-uks")
+)
+_INVENTORY_BLOCKS = (
+    "snapshot_and_ao",
+    "xc_tiles",
+    "integral_staging",
+    "range_exchange_providers",
+    "component_dispatch",
+    "tensor_and_grid_arenas",
+    "ecp_provider",
+    "ecp_export_and_contraction",
+    "nonlocal_force",
 )
 
 
@@ -103,82 +111,73 @@ def cpu_force_inventory(
     integral_terms: int = 32,
     range_exchange_sources: int = 0,
     native_fitted_integrals: bool = False,
+    library: typing.Any = None,
 ) -> dict[str, int]:
-    """Conservative simultaneous numeric capacities; no scientific execution.
+    """Read the selected native owner's simultaneous numeric capacity blocks."""
+    from . import _native
 
-    Snapshot factor eight covers native source/state copies, the wire export,
-    immutable copies, decoded grid and identity validation. XC factor 128
-    covers AO jets (at most 10), immutable/BLAS copies, feature coefficients,
-    generated pullback input/output and the previous live tile. Tensor and
-    grid adapters each independently enforce an 8 MiB arena cap. Sum phases
-    rather than relying on Python's timing of releasing previous locals.
-    """
-    n, a, p = basis.nao, basis.natom, basis.nprimitive
-    if type(range_exchange_sources) is not int or not 0 <= range_exchange_sources <= 2:
+    if type(range_exchange_sources) is not int or range_exchange_sources < 0:
         raise ValueError("CPU force range-exchange source count must be 0, 1, or 2")
-    maximum_angular = 3 if native_fitted_integrals else 2
-    if any(shell.angular_momentum > maximum_angular for shell in basis.shells):
-        raise NotImplementedError(
-            f"CPU stationary force resources cover angular momentum <= {maximum_angular}"
-        )
-    maximum_aos = 64 if native_fitted_integrals and not ecp_terms else 16
-    if n > maximum_aos or a > 8 or p > 128 or ecp_terms > 128:
-        raise ValueError("CPU public force dense-export domain exceeded")
-    if grid_points > 1_000_000:
-        raise ValueError("CPU public force grid point work budget exceeded")
-    packed = 3 * a + 2 * p + 16 * n
-    snapshot_values = 256 + 8 * a + 20 * n * n + 8 * n + packed
-    snapshot_values += 6 * grid_points + 5 * ecp_terms
-    # CPU ECP provider consumes the shared generated refined-grid policy.
-    # Both value/derivative grids coexist; one radial shell owns AO samples.
-    sphere = 2 * REFINED_POLAR_POINTS**2
-    ecp = (
-        32 * n * n * (1 + 3 * a)
-        + 32 * n * (sphere + 16)
-        + 384 * (sphere + REFINED_RADIAL_POINTS + n + p + ecp_terms)
-        + 4096
-        if ecp_terms
-        else 0
+    owner = _native.load_library(device="cpu") if library is None else library
+    query = getattr(
+        owner, "generativeqc_resource_ks_cpu_compat_force_inventory_v1", None
     )
-    nonlocal_force = (
-        8 * (40 * grid_points + n * n + 3 * a) if nonlocal_correlation else 0
-    )
+    if query is None:
+        raise NotImplementedError("native library lacks the CPU force inventory")
+    query.argtypes = [
+        *([ctypes.c_size_t] * 6),
+        ctypes.c_uint,
+        *([ctypes.c_size_t] * 4),
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.c_size_t,
+    ]
+    query.restype = ctypes.c_int
+    angular = {shell.angular_momentum for shell in basis.shells}
+    sp_shells = int(0 in angular) | (int(1 in angular) << 1)
+    output = (ctypes.c_uint64 * len(_INVENTORY_BLOCKS))()
+    maximum_size = ctypes.c_size_t(-1).value
 
-    # One operator-frozen generic owner, independent of component count.
-    # 256 KiB covers six Dual3 Hermite arrays, the order-12 simplex, moment
-    # seeds, geometry and reduction stack. Tuple/orbit staging is below.
-    range_provider_bytes = range_exchange_sources * ((256 << 10) + 8 * (12 + 3 * a))
-    # Keep Direct s/p packaged-AOT plans alongside their generic fallback.
-    # Mixed fitted consumers always use the component-independent owner.
-    if not native_fitted_integrals and all(
-        shell.angular_momentum <= 1 for shell in basis.shells
-    ):
-        angular = {shell.angular_momentum for shell in basis.shells}
-        component_labels = sum((value + 1) * (value + 2) // 2 for value in angular)
-        range_provider_bytes += (
-            range_exchange_sources
-            * component_labels**4
-            * (
-                primitive_tile * PRIMITIVE_RANGE_RECORD.size
-                + 3 * 13 * 8
-                + PRIMITIVE_RANGE_RECORD.size
-            )
+    def size(value: int, label: str) -> int:
+        """Check the portable byte width and the selected ABI's input width."""
+        if checked_bytes(value, f"CPU force {label}") > maximum_size:
+            raise ValueError(f"CPU force {label} exceeds the native size width")
+        return value
+
+    status = query(
+        size(basis.nao, "AOs"),
+        size(basis.natom, "atoms"),
+        size(basis.nprimitive, "primitives"),
+        size(grid_points, "grid points"),
+        size(ecp_terms, "ECP terms"),
+        size(max(angular, default=0), "angular momentum"),
+        sp_shells,
+        size(tile_points, "tile points"),
+        size(primitive_tile, "primitive tile"),
+        size(integral_terms, "integral terms"),
+        size(range_exchange_sources, "range-exchange source count"),
+        bool(native_fitted_integrals),
+        bool(nonlocal_correlation),
+        DISPATCH_ROWS * DISPATCH_WIDTH,
+        PRIMITIVE_RANGE_RECORD.size,
+        output,
+        len(output),
+    )
+    if status == 2:
+        raise ValueError("CPU force range-exchange source count must be 0, 1, or 2")
+    if status == 3:
+        raise NotImplementedError(
+            "CPU stationary force resources do not cover this angular momentum"
         )
-    blocks = {
-        "snapshot_and_ao": 8 * 8 * snapshot_values + 1024 * (1 + a + n + p),
-        "xc_tiles": 8 * (128 * tile_points * n + 256 * tile_points + 64 * n * n),
-        "integral_staging": 8 * (40 * primitive_tile + 128 * integral_terms + 256 * a),
-        "range_exchange_providers": range_provider_bytes,
-        # Include construction copies and the retained immutable metadata; the
-        # conservative full s/p/d table also covers smaller component domains.
-        "component_dispatch": 0
-        if native_fitted_integrals
-        else 3 * 8 * (DISPATCH_ROWS * DISPATCH_WIDTH + 3 * n + 46),
-        "tensor_and_grid_arenas": 32 << 20,
-        "ecp_provider": ecp,
-        "ecp_export_and_contraction": 8 * (24 * a * n * n + 24 * a * integral_terms),
-        "nonlocal_force": nonlocal_force,
-    }
-    return {
-        key: checked_bytes(value, "CPU force " + key) for key, value in blocks.items()
-    }
+    if status == 4:
+        raise ValueError("CPU public force dense-export domain exceeded")
+    if status == 5:
+        raise ValueError("CPU public force grid point work budget exceeded")
+    if status == 6:
+        raise ValueError("CPU stationary force byte capacity overflow")
+    if status != 0:
+        raise RuntimeError(f"native CPU force inventory failed ({status})")
+    return dict(zip(_INVENTORY_BLOCKS, output, strict=True))

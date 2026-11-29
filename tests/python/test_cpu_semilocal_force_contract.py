@@ -86,6 +86,9 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     library = SimpleNamespace(
         generativeqc_resource_compose_v1=native.generativeqc_resource_compose_v1,
+        generativeqc_resource_ks_cpu_compat_force_inventory_v1=(
+            native.generativeqc_resource_ks_cpu_compat_force_inventory_v1
+        ),
         generativeqc_method_available=available,
         generativeqc_ks_options_version=Mock(return_value=1),
         generativeqc_ks_resource_inventory_version_v1=Mock(return_value=1),
