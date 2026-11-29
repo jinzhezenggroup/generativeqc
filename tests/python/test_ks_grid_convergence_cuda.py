@@ -98,13 +98,16 @@ def test_grid_preserves_standard_orbital_stopping_and_strict_opt_out(
                     strict=True, properties=("energy", "forces")
                 ).items[0]
                 assert result.converged and result.executed_backend == "cuda"
-                assert errors(result.energy, result.forces, oracle, len(atoms))["passed"]
+                assert errors(result.energy, result.forces, oracle, len(atoms))[
+                    "passed"
+                ]
         finally:
             calculator.clear_cache()
 
         rows = [json.loads(line) for line in trace.read_text().splitlines()]
         checked_orbital_gradient = any(
-            row.get("key") == "physical_orbital_gradient_checks" and row.get("value", 0) > 0
+            row.get("key") == "physical_orbital_gradient_checks"
+            and row.get("value", 0) > 0
             for row in rows
         )
         assert checked_orbital_gradient == (policy == "standard")
