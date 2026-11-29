@@ -49,7 +49,7 @@ struct Owner {
   unsigned becke_primitive_mode{};
   bool becke_binary_scaled_requested = false, becke_binary_scaled_automatic = true;
   // Forward-mode partition derivative without the phased pair panel.
-  bool becke_analytic = true;
+  bool becke_analytic = true, becke_analytic_automatic = true;
   double geometry_tolerance{};
   unsigned long long* becke_zero_seed_points{};
   bool becke_zero_seed_requested = true, becke_zero_seed_configured = false;
@@ -660,6 +660,7 @@ int stationary_create(int device, int major, int minor, size_t na, size_t n, siz
       throw std::invalid_argument(
           "GENERATIVEQC_STATIONARY_BECKE_ROUTE requires phased or analytic");
     p->becke_analytic = !route || std::strcmp(route, "analytic") == 0;
+    p->becke_analytic_automatic = route == nullptr;
     p->aos = n;
     p->primitives = nprimitive;
     p->points = np;
@@ -811,6 +812,12 @@ int stationary_configure_phased_becke_v1(void* pointer, size_t bytes, char* erro
       // Preserve the driver's type before crossing the stationary C ABI.
       throw DeviceRuntimeError(failure.what());
     }
+    // Preserve the established analytic default where the inline schedule was
+    // already qualified. Newly admitted owners retain each unordered pair once
+    // rather than multiplying their partition work. Explicit analytic remains
+    // available on either launch shape.
+    if (owner->becke_analytic_automatic && owner->becke_threads_per_point == 1)
+      owner->becke_analytic = false;
     auto input = phased_input(*owner, owner->points);
     phased_becke_indices<<<owner->atoms, 128, 0, owner->context.stream>>>(
         owner->atoms, const_cast<uint2*>(input.indices));

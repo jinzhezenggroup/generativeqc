@@ -27,7 +27,9 @@ phase panels, causing the stationary force geometry kernel to take about
   fallback's launch shape. Admit them only with full tile lanes, cached center
   geometry, checked bytes, and legal device launch extents. When the inline
   cooperative block is unavailable, the AO producer uses a fixed shared AO
-  panel instead of borrowing that block's pair storage. The independent
+  panel instead of borrowing that block's pair storage. Newly admitted phase
+  owners default to retaining each unordered pair once, rather than the
+  analytic schedule's repeated ordered pair evaluations. The independent
   automatic force-tile rule does not use the cooperative atom limit either.
   Keep the existing bounded force path and automatic tile retry.
 
@@ -46,6 +48,15 @@ and the range-separated/nonlocal endpoints have different costs and acceptance
 contracts. This decision does not qualify changes to them or claim a fleet-wide
 speedup. Revisit the Hückel budget only with complete SCF work/timing and an
 initialization policy that keeps bounded memory and setup work.
+
+## Evidence
+
+A source-generated PBE geometry probe on one Slurm RTX 5090 tested 144 atoms
+and 64 points. The retained-pair route reproduced all bounded force channels
+exactly and evaluated 658,944 pair states versus 1,317,888 for the bounded
+serial route. The explicit analytic route differed by `2.22e-17` or less but
+evaluated 2,635,776 states. These are geometry-only comparisons, not complete
+endpoint wall times.
 
 ## References
 

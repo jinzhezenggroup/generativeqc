@@ -539,6 +539,7 @@ struct Owner {
       synchronizations{};
   bool failed{}, topology_ready{}, becke_normalize_supported{}, becke_normalize_cooperative{},
       becke_binary_scaled_requested{};
+  bool becke_analytic{true}, becke_analytic_automatic{true};
   void *center_pairs{};
 };
 struct NativeOwner {
@@ -728,6 +729,7 @@ int main() {
     if (!status) {
       auto *n = static_cast<NativeOwner *>(out);
       assert(n && n->scientific->phased_bytes == expected_phase);
+      assert(n->scientific->becke_analytic == !expected_phase);
       assert(n->scientific->bytes <= budget);
       stationary_destroy(n->scientific);
       delete n;
