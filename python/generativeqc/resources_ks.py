@@ -54,12 +54,15 @@ _CPU_AO_GRID_CACHE_CAP = 64 << 20
 _CUDA_FITTED_METHODS = frozenset(
     {"pbe-rks", "pbe-uks", "pbe0-rks", "pbe0-uks", "b3lyp-rks", "b3lyp-uks"}
 )
-_CUDA_FITTED_ENERGY_METHODS = _CUDA_FITTED_METHODS | {
-    "lda-rks",
-    "lda-uks",
-    "r2scan-rks",
-    "r2scan-uks",
-}
+_CUDA_FITTED_NATIVE_FORCE_METHODS = frozenset(
+    {
+        "lda-rks",
+        "lda-uks",
+        "r2scan-rks",
+        "r2scan-uks",
+    }
+)
+_CUDA_FITTED_ENERGY_METHODS = _CUDA_FITTED_METHODS | _CUDA_FITTED_NATIVE_FORCE_METHODS
 _CUDA_STATIONARY_INVENTORY_KEYS = (
     "grid_numeric",
     "provider_allowance",
@@ -1420,6 +1423,7 @@ def ks_resource_request(
             "CUDA KS resource planning does not yet cover self-consistent nonlocal correlation"
         )
     fitted_exchange = None
+    requires_native_fitted_force = False
     cpu_df_name = None
     if cpu_fitted:
         from ._named_ks import select_cpu_df_energy_program
@@ -1431,10 +1435,13 @@ def ks_resource_request(
                 "CPU DF KS host resource plans require linked FP64 LDA/PBE energy or forces"
             )
     elif _fitted is not None:
+        requires_native_fitted_force = (
+            include_forces and method in _CUDA_FITTED_NATIVE_FORCE_METHODS
+        )
         # Named corrections lower to an ingredient carrier (e.g. pbe-rks
         # for B3LYP-D4). Match the resolved electronic graph for energy.
         canonical_fitted = (
-            method in _CUDA_FITTED_METHODS
+            method in _CUDA_FITTED_ENERGY_METHODS
             and model.method_ir.identity == resolve_ks_method(method)[0].identity
             if include_forces
             else any(
@@ -2183,6 +2190,10 @@ def ks_resource_request(
             if native_nonlocal_forces and not native_stationary:
                 raise NotImplementedError(
                     "budgeted CUDA nonlocal forces require a native stationary inventory"
+                )
+            if requires_native_fitted_force and not native_stationary:
+                raise NotImplementedError(
+                    "budgeted fitted CUDA LDA and r2SCAN forces require a native stationary inventory"
                 )
             if automatic_cuda and include_forces and not native_stationary:
                 raise NotImplementedError(
