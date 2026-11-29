@@ -25,9 +25,11 @@ from generativeqc_compiler.method.stationary_cuda import (
     QUALIFIED_SPD_AOT_SHARD_WIDTH,
     QUALIFIED_SPD_AOT_SHARDS,
     QUALIFIED_SPD_COMPONENTS,
+    STATIONARY_AOT_BUNDLE_SCHEMA,
     _legacy_profile,
     _profile_stem,
     _qualified_aot_profile,
+    emit_stationary_bundled_wrapper_cuda,
     emit_stationary_component_aot_wrapper_cuda,
     emit_stationary_profile_aot_wrapper_cuda,
     emit_stationary_profile_component_aot_wrapper_cuda,
@@ -38,6 +40,7 @@ from generativeqc_compiler.method.stationary_cuda import (
     stationary_aot_profile_contract_identity,
     stationary_aot_profile_plan_identity,
     stationary_aot_profile_weight_programs,
+    stationary_aot_symbol_prefix,
 )
 
 from tools.write_stationary_aot_reference import REFERENCE_SCHEMA
@@ -135,11 +138,16 @@ def main() -> None:
     parser.add_argument("--functional", type=int, choices=(0, 1, 2))
     parser.add_argument("--spin", choices=("unpolarized", "polarized"))
     parser.add_argument("--profile", choices=AVAILABLE_STATIONARY_AOT_PROFILE_NAMES)
+    parser.add_argument("--bundle", action="store_true")
     parser.add_argument("--iterations", type=int, default=3)
     parser.add_argument("--component-domain", choices=("sp", "spd"), default="sp")
     parser.add_argument("--architecture", action="append", default=[])
     parser.add_argument("--compile-architecture", action="append", default=[])
     args = parser.parse_args()
+    if args.bundle and (args.profile is None or not args.primitive_source):
+        parser.error(
+            "bundle manifests require a named profile and its primitive sources"
+        )
     if args.profile is None:
         if args.functional is None or args.spin is None:
             parser.error("--profile or --functional/--spin is required")
@@ -183,6 +191,10 @@ def main() -> None:
             iterations=args.iterations,
             reference=args.expected_primitives,
         )
+        if args.bundle:
+            expected_wrapper = emit_stationary_bundled_wrapper_cuda(
+                profile, component=True, iterations=args.iterations
+            )
         source_identity = canonical_hash(
             {
                 "wrapper": canonical_hash(expected_wrapper),
@@ -218,7 +230,11 @@ def main() -> None:
         )
         expected = {
             "wrapper": canonical_hash(
-                emit_stationary_profile_aot_wrapper_cuda(
+                emit_stationary_bundled_wrapper_cuda(
+                    profile, component=False, iterations=args.iterations
+                )
+                if args.bundle
+                else emit_stationary_profile_aot_wrapper_cuda(
                     profile, iterations=args.iterations
                 )
             ),
@@ -230,6 +246,11 @@ def main() -> None:
         component_payload = {
             "primitive_source_sha256": [file_hash(args.primitive_source[0])],
         }
+
+    if args.bundle:
+        schema = STATIONARY_AOT_BUNDLE_SCHEMA
+        name = f"{profile}_spd" if component_domain is not None else profile
+        component_payload["symbol_prefix"] = stationary_aot_symbol_prefix(name)
 
     payload = {
         "schema": schema,

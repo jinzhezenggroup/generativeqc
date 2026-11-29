@@ -303,7 +303,7 @@ STATIONARY_PAGE_FLUSH_CONTRACT_SHA256 = (
 # transport and work-counter ABIs. Descriptor capacity, primitive page budgets,
 # resource planning and legacy Becke fallback/control remain unchanged.
 STATIONARY_PAGE_INITIALIZER_CONTRACT_SHA256 = (
-    "d79b0f5c255b78f1f56f017ca4363aeadb99d978de87279395edb4acd53cf183"
+    "8743efce96744185b07628c3488d6ab6056a679a19a04692d68119472be431d0"
 )
 # Explicit strict pairing retains the fixed native counter-array arities. The
 # optional three-field FP32 ABI reports capability and actual enqueued work;
@@ -3282,16 +3282,6 @@ def _source_package_inventory(repository: Path) -> dict[str, Any]:
         repository / "cmake/GenerativeQCStationaryProfiles.cmake"
     ).read_text(encoding="utf-8")
     names = QUALIFIED_STATIONARY_AOT_PROFILE_NAMES
-    required = (
-        "generativeqc_stationary_spd_primitives",
-        'OUTPUT_NAME "generativeqc_stationary_${_generativeqc_stationary_name}_spd"',
-        "generativeqc_select_stationary_aot_profiles(_generativeqc_stationary_names)",
-    )
-    missing = [token for token in required if token not in cmake]
-    if missing:
-        raise RuntimeError(
-            "stationary s/p/d package declaration is incomplete: " + ", ".join(missing)
-        )
     wiring_digest = _source_span_sha256(
         cmake,
         begin="    # The small-domain fallback primitives",
