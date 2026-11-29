@@ -1156,7 +1156,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
         "atoms": 12,
         "aos": 96,
         "primitives": 240,
-        "points": 4096,
+        "points": 8192,
         "tasks": 256,
         "spins": 2,
         "sources": 8,
@@ -1166,7 +1166,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
         "atoms": 128,
         "aos": 2048,
         "primitives": 16384,
-        "points": 4096,
+        "points": (1 << 31) - 1,
         "tasks": 4096,
         "spins": 2,
         "sources": 128,
@@ -1213,7 +1213,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
             == reserve + 16 * aos**2 + 192 * atoms,
             "fitted native reserve",
         )
-        for points in (1, 17, 256, 4096):
+        for points in (1, 17, 256, 8192):
             candidate = {**shape, **basis, "points": points}
             lanes = min(points, 2048, (16 << 20) // (144 * atoms))
             for count in {1, lanes}:
@@ -1317,7 +1317,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
                 )
 
     schedule = module.plan_stationary_cuda_grid_schedule
-    for explicit in (None, 37, 4096):
+    for explicit in (None, 37, 8192):
         for preferred in (256, 1024):
 
             def admit(points: int, requested: int | None = explicit) -> int:
@@ -1352,7 +1352,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
         ("grid_points", 0),
         ("grid_points", 1 << 64),
         ("tile_points", True),
-        ("tile_points", 4097),
+        ("tile_points", 1 << 31),
         ("preferred_tile_points", 0),
     ):
         rejected(
@@ -1429,7 +1429,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
     for field, cap in (
         ("atoms", 128),
         ("grid_points", 1 << 40),
-        ("tile_points", 4096),
+        ("tile_points", (1 << 31) - 1),
         ("max_pending_tiles", 4096),
         ("max_pending_pair_visits", 1 << 40),
     ):

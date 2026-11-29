@@ -27,6 +27,8 @@ STATIONARY_MAX_ATOMS = 128
 # rule below still apply. Keep native allocation admission in parity tests.
 STATIONARY_MAX_AOS = 2048
 STATIONARY_MAX_PRIMITIVES = 16384
+# The downstream CUDA grid contractions use signed 32-bit point extents.
+STATIONARY_MAX_TILE_POINTS = (1 << 31) - 1
 _SIZE_MAX = (1 << 64) - 1
 _TileLayout = TypeVar("_TileLayout")
 
@@ -52,11 +54,17 @@ def plan_stationary_cuda_grid_schedule(
     if type(grid_points) is not int or not 1 <= grid_points <= _SIZE_MAX:
         raise ValueError("stationary CUDA grid_points must be a positive uint64")
     if tile_points is not None and (
-        type(tile_points) is not int or not 1 <= tile_points <= 4096
+        type(tile_points) is not int
+        or not 1 <= tile_points <= STATIONARY_MAX_TILE_POINTS
     ):
-        raise ValueError("stationary CUDA tile_points must be None or in [1,4096]")
-    if type(preferred_tile_points) is not int or not 1 <= preferred_tile_points <= 4096:
-        raise ValueError("stationary CUDA preferred_tile_points must be in [1,4096]")
+        raise ValueError("stationary CUDA tile_points must be None or a positive int32")
+    if (
+        type(preferred_tile_points) is not int
+        or not 1 <= preferred_tile_points <= STATIONARY_MAX_TILE_POINTS
+    ):
+        raise ValueError(
+            "stationary CUDA preferred_tile_points must be a positive int32"
+        )
     candidates = (
         (tile_points,)
         if tile_points is not None
@@ -116,7 +124,7 @@ def plan_stationary_cuda_grid_work(
     for name, value, cap in (
         ("atoms", atoms, STATIONARY_MAX_ATOMS),
         ("grid_points", grid_points, 1 << 40),
-        ("tile_points", tile_points, 4096),
+        ("tile_points", tile_points, STATIONARY_MAX_TILE_POINTS),
         ("max_pending_tiles", max_pending_tiles, 4096),
         ("max_pending_pair_visits", max_pending_pair_visits, 1 << 40),
     ):
@@ -190,7 +198,7 @@ def stationary_cuda_allocation_bytes(
         ("atoms", atoms, STATIONARY_MAX_ATOMS),
         ("aos", aos, STATIONARY_MAX_AOS),
         ("primitives", primitives, STATIONARY_MAX_PRIMITIVES),
-        ("points", points, 4096),
+        ("points", points, STATIONARY_MAX_TILE_POINTS),
         ("tasks", tasks, 4096),
         ("spins", spins, 2),
         ("sources", sources, 128),
