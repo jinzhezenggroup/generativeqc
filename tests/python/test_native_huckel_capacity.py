@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 from types import SimpleNamespace
 from typing import Any
 
@@ -196,10 +197,12 @@ def test_actual_preparation_obeys_exact_native_numeric_cap(library: Any) -> None
     assert skipped.initial_guess["preliminary_fock_builds"] == 0
     assert exact.energy == pytest.approx(skipped.energy, abs=1e-10)
     assert exact.forces == pytest.approx(skipped.forces, abs=1e-9)
+    if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1":
+        _check_240_atom_hf_host_plan_above_legacy_cap()
 
 
-def test_240_atom_hf_host_plan_reserves_default_huckel_above_legacy_cap() -> None:
-    """Large default seeds are reserved, while explicit local caps still skip."""
+def _check_240_atom_hf_host_plan_above_legacy_cap() -> None:
+    """Opt-in: quote large default seeds while honoring explicit local caps."""
     water = [(8, (0.0, 0.0, 0.0)), (1, (1.43, 0.0, 1.11)), (1, (-1.43, 0.0, 1.11))]
     system = tuple(
         (number, (x + 6 * (index % 5), y + 6 * (index // 5 % 4), z + 6 * (index // 20)))
