@@ -31,3 +31,8 @@ endpoint gates must also compare CLI and SDK energy/force with Python fallback
 forbidden, an energy-only replay, and reconverged displaced-energy checks.
 Different ECP, angular, precision, fitted-K or second-order domains need their
 own complete endpoint qualification. Refs #2227.
+
+The Auto exclusion above is superseded only for strict-FP64 CPU PBE DF-J
+scalar-ECP first-force contexts with an explicit ECP-free auxiliary basis; see
+the [narrow Auto follow-up](2026-11-29-cpu-auto-pbe-df-j-ecp.md). The host-budget
+and other-model exclusions remain unchanged.

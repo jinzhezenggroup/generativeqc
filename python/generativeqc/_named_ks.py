@@ -71,6 +71,18 @@ class _ExecutionPolicyResult(ct.Structure):
     ]
 
 
+class _ExecutionPolicyResultV2(ct.Structure):
+    _fields_ = [
+        ("struct_size", ct.c_uint32),
+        ("abi_version", ct.c_uint32),
+        ("backend", ct.c_int32),
+        ("xc_level", ct.c_int32),
+        ("vv10_level", ct.c_int32),
+        ("scf_domain", ct.c_char_p),
+        ("has_nonlocal_correlation", ct.c_uint32),
+    ]
+
+
 @dataclass(frozen=True)
 class NamedModel:
     """Backend-bound role with the separately authenticated public graph view."""
@@ -82,7 +94,7 @@ class NamedModel:
 
 @dataclass(frozen=True)
 class NamedExecutionPolicy:
-    """Detached controls and metadata of an authenticated named CPU program."""
+    """Detached controls and metadata of an authenticated backend-bound program."""
 
     xc_level: int
     vv10_level: int
@@ -93,7 +105,7 @@ class NamedExecutionPolicy:
 def select_execution_policy(
     library: Any, selector: str, identity: str, options: Any
 ) -> NamedExecutionPolicy | None:
-    """Read the native defaults for a previously authenticated named CPU model.
+    """Read the native defaults for an authenticated named CPU model.
 
     An older library with no query retains the existing resolver. A present
     query cannot silently refuse a confirmed binding or change explicit grids.
@@ -133,6 +145,71 @@ def select_execution_policy(
     if (
         output.struct_size != ct.sizeof(_ExecutionPolicyResult)
         or output.abi_version != _native.ABI_VERSION
+        or (
+            output.xc_level != -1 if grid is not None else not 0 <= output.xc_level <= 9
+        )
+        or not -1 <= output.vv10_level <= 9
+        or (grid is not None and grid.version != 4 and output.vv10_level != -1)
+        or output.has_nonlocal_correlation not in (0, 1)
+        or (output.vv10_level >= 0 and not output.has_nonlocal_correlation)
+        or not output.scf_domain
+        or not output.scf_domain.isascii()
+    ):
+        raise RuntimeError("invalid native KS execution policy receipt")
+    return NamedExecutionPolicy(
+        output.xc_level,
+        output.vv10_level,
+        output.scf_domain.decode("ascii"),
+        bool(output.has_nonlocal_correlation),
+    )
+
+
+def select_cuda_execution_policy(
+    library: Any, selector: str, identity: str, options: Any
+) -> NamedExecutionPolicy | None:
+    """Read authenticated CUDA catalog defaults without changing v1's CPU scope.
+
+    Older libraries retain the prior Python resolver. Once v2 is present, a
+    refusal is an error rather than a reason to retry another policy source.
+    """
+    query = getattr(library, "generativeqc_ks_catalog_execution_policy_v2", None)
+    if query is None:
+        return None
+    name, digest = selector.encode("utf-8"), identity.encode("ascii")
+    grid = None if options is None else options.grid
+    output = _ExecutionPolicyResultV2(
+        ct.sizeof(_ExecutionPolicyResultV2), _native.ABI_VERSION, -1, -2, -2
+    )
+    query.argtypes = [
+        ct.c_char_p,
+        ct.c_size_t,
+        ct.c_char_p,
+        ct.c_size_t,
+        ct.c_int32,
+        ct.c_uint32,
+        ct.c_uint32,
+        ct.c_uint32,
+        ct.POINTER(_ExecutionPolicyResultV2),
+    ]
+    query.restype = ct.c_int
+    _native.check(
+        library,
+        query(
+            name,
+            len(name),
+            digest,
+            len(digest),
+            _native.BACKEND_CUDA,
+            options is not None and options.grid_accuracy == "tight",
+            0 if grid is None else grid.version,
+            grid.level if grid is not None and grid.version == 4 else 0,
+            ct.byref(output),
+        ),
+    )
+    if (
+        output.struct_size != ct.sizeof(_ExecutionPolicyResultV2)
+        or output.abi_version != _native.ABI_VERSION
+        or output.backend != _native.BACKEND_CUDA
         or (
             output.xc_level != -1 if grid is not None else not 0 <= output.xc_level <= 9
         )
@@ -440,9 +517,28 @@ def prepare_named_batch(
     cpu_df_host_budget: tuple[int, int] | None = None,
     host_resources: Any = None,
     host_hessian_budget: tuple[int, int] | None = None,
+    cpu_direct_host_budget: tuple[int, int] | None = None,
 ) -> int:
     """Pass controls plus a pinned full identity to the selected library."""
-    if host_hessian_budget is not None:
+    if cpu_direct_host_budget is not None:
+        if (
+            host_resources is None
+            or resources is not None
+            or cold_rks_fock is not None
+            or cpu_df_host_budget is not None
+            or host_hessian_budget is not None
+        ):
+            raise ValueError("incompatible named Direct CPU KS host admission controls")
+        prepare = getattr(
+            library,
+            "generativeqc_internal_ks_batch_prepare_named_ks_with_host_resources_v1",
+            None,
+        )
+        if prepare is None:
+            raise NotImplementedError(
+                "native Direct CPU KS shared host preparation is unavailable"
+            )
+    elif host_hessian_budget is not None:
         if (
             host_resources is None
             or resources is not None
@@ -487,6 +583,8 @@ def prepare_named_batch(
         prepare.argtypes += [ct.c_void_p]
     if host_hessian_budget is not None:
         prepare.argtypes += [ct.c_void_p, ct.c_uint64, ct.c_uint64]
+    if cpu_direct_host_budget is not None:
+        prepare.argtypes += [ct.c_void_p, ct.c_uint64, ct.c_uint32]
     prepare.argtypes += [ct.POINTER(ct.c_void_p)]
     prepare.restype = ct.c_int
     named = _native.NamedKsDescriptor(
@@ -520,6 +618,8 @@ def prepare_named_batch(
         arguments.append(resources)
     if host_hessian_budget is not None:
         arguments.extend((host_resources, *host_hessian_budget))
+    if cpu_direct_host_budget is not None:
+        arguments.extend((host_resources, *cpu_direct_host_budget))
     return prepare(*arguments, output)
 
 

@@ -1,0 +1,42 @@
+{
+ "molecule": "malonaldehyde",
+ "mode": "full_df",
+ "budget_gib": 32,
+ "ids_file_sha256": "7cabe09d2a254027220028356bf82e56d622681fa8423486c4416301a3071b6d",
+ "geometries_sha256": "49d2085e0fa0680f4014199e4eceff5d0baa71282118754cdf78945d9a1b7f9a",
+ "orbital_basis_sha256": "94f2f0a9b631e0685299b8c7bae4b21acfd45a97938885442fa0682fab34636c",
+ "aux_basis_sha256": "67b231557ffb3d5efae693234d5482c09bc289ba9cc7f065ae62c5cf531e86f9",
+ "generativeqc_version": "0.1.0",
+ "library": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/omol25-smoke-d623/build/libgenerativeqc.so",
+ "library_sha256": "a59d559c864d482afb7efe5597e756878cd17400ba1afda77faa9e3b9e53d557",
+ "host": "job-95f33b5b-dec1-4725-9a71-13ec631e451d-worker-0",
+ "python": "3.11.16 (main, Sep  1 2026, 14:18:37) [Clang 22.1.3 ]",
+ "process_start_unix": 1795871603.007605,
+ "import_seconds": 4.9562207935377955,
+ "construct_seconds": 0.8625562703236938,
+ "end_to_end_seconds": 43.4663417218253,
+ "chain": {
+  "sampled": 2,
+  "returned": 2,
+  "converged": 2,
+  "passed_qc": 2
+ },
+ "failures": [],
+ "oom_like_failures": 0,
+ "per_structure_seconds": {
+  "all_p50": 18.80433997977525,
+  "all_p90": 19.035547305084766,
+  "steady_p50": 18.515330823138356,
+  "steady_p90": 18.515330823138356,
+  "steady_mean": 18.515330823138356,
+  "first": 19.093349136412144
+ },
+ "labels_per_gpu_hour_end_to_end": 165.6454100986543,
+ "labels_per_gpu_hour_steady": 194.43346891221242,
+ "peak_device_memory_mib_nvidia_smi": 5209,
+ "repeat_first": {
+  "energy_diff": 0.0,
+  "force_max_diff": 3.907985046680551e-14,
+  "seconds": 18.425993707962334
+ }
+}

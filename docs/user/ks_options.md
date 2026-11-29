@@ -33,7 +33,9 @@ print(calculator.ks_options.to_payload())
 ```
 
 For linked, all-electron FP64 CPU LDA/PBE RKS/UKS, `density_fitting="cpu"`
-supports `ResourceBudget(host_bytes=...)` for energy or energy plus forces.
+and `density_fitting="auto"` share the native DF-J force path when Auto
+selects that CPU provider. Both support `ResourceBudget(host_bytes=...)`
+for energy or energy plus forces.
 Use `properties=("energy", "forces")` to quote the force plan, which requires
 native prepared derivatives and `ks_export=True` for batch replay. An energy
 plan cannot be upgraded to forces. Native preparation checks the modeled host
@@ -57,6 +59,23 @@ The same reservation is available to C and C++ single-system and fleet
 preparation through the named KS descriptor. Checkpoint/export or other
 operations outside the energy/force plan have no capacity guarantee from it.
 
+Prepared batches can also share a host lease for all-electron, strict-FP64,
+Direct CPU LDA/PBE RKS and UKS energy plans, or plans that explicitly include
+native analytic forces. Pass the matching `ResourcePlan` and a
+`HostResources` pool to `Calculator.prepare_batch`; quote force capacity with
+`properties=("energy", "forces")`, and use `ks_export=True` for force replay.
+An energy-only lease cannot be promoted to forces. Native preparation
+recomputes retained and workspace capacity from the actual systems, checks the
+per-plan and shared limits, and verifies prepared force capability before
+returning. Live leases add retained capacity and share the largest workspace;
+preparation and replay serialize that workspace. This modeled reservation
+does not cap process RSS.
+
+This Direct lease excludes fitted or packed ERIs, ECPs, hybrids and range
+exchange, nonlocal or dispersion corrections, preliminary guesses, and
+incremental Direct J/K. If the named native bridge or required prepared
+capability is unavailable, preparation fails rather than using a fallback.
+
 The Python batch interface also accepts a shared `HostResources` pool for
 all-electron Direct FP64 CUDA LDA/PBE RKS and UKS with through-d shells,
 device-fused XC and `initial_guess=None`. Use an explicit
@@ -64,6 +83,31 @@ device-fused XC and `initial_guess=None`. Use an explicit
 the pool. The native owner checks host capacity before copying batch topology
 or creating device providers. A pooled batch defaults to energy-only replay;
 the lease does not admit forces, Hessians, fitted Fock, or corrections.
+
+Budgeted all-electron FP64 CUDA ωB97M-V forces require a native stationary
+capacity receipt for every item. Direct and CUDA density-fitted full-range
+J/K are supported, with exact, fitted or automatic independent long-range
+exchange for the fitted provider. Automatic planning bounds the fitted path
+and exact retry without reserving two simultaneously live range providers.
+The stationary receipt supports independent atom-dependent XC and VV10 grids
+and admits cached or minimum native force workspace.
+
+Budgeted all-electron FP64 CUDA r²SCAN+rVV10 RKS and UKS forces use the
+same stationary receipt contract with Direct or density-fitted Coulomb.
+The plan includes the separate nonlocal grid and admits cached or minimum
+native force workspace only when a receipt is available for every item.
+
+For budgeted ordinary FP64 CUDA density-fitted PBE, PBE0 and B3LYP forces,
+the planner uses native stationary workspace only when all items have a
+linked stationary receipt. It still includes the fitted Fock envelope. A
+missing stationary receipt retains the existing compatibility budget rather
+than treating a Fock quote as force admission. This does not extend shared
+CUDA host-pool admission to derivatives.
+
+Budgeted all-electron FP64 CUDA fitted LDA and r²SCAN forces also use the
+native stationary and fitted Fock receipts. Unlike PBE, PBE0 and B3LYP, these
+two fitted models reject a force plan if any prepared shape lacks a native
+stationary receipt; a fitted energy quote does not authorize a force fallback.
 
 An omitted functional resolves to `LDA_X+LDA_C_PW` or
 `GGA_X_PBE+GGA_C_PBE`, with unit coefficients. RKS resolves an unpolarized

@@ -54,12 +54,15 @@ _CPU_AO_GRID_CACHE_CAP = 64 << 20
 _CUDA_FITTED_METHODS = frozenset(
     {"pbe-rks", "pbe-uks", "pbe0-rks", "pbe0-uks", "b3lyp-rks", "b3lyp-uks"}
 )
-_CUDA_FITTED_ENERGY_METHODS = _CUDA_FITTED_METHODS | {
-    "lda-rks",
-    "lda-uks",
-    "r2scan-rks",
-    "r2scan-uks",
-}
+_CUDA_FITTED_NATIVE_FORCE_METHODS = frozenset(
+    {
+        "lda-rks",
+        "lda-uks",
+        "r2scan-rks",
+        "r2scan-uks",
+    }
+)
+_CUDA_FITTED_ENERGY_METHODS = _CUDA_FITTED_METHODS | _CUDA_FITTED_NATIVE_FORCE_METHODS
 _CUDA_STATIONARY_INVENTORY_KEYS = (
     "grid_numeric",
     "provider_allowance",
@@ -1037,6 +1040,7 @@ def _cuda_stationary_descriptor(
     screening_tolerance: float,
     application_precision_budget: typing.Any = None,
     library: typing.Any = None,
+    fitted: tuple[int, float] | None = None,
 ) -> typing.Any:
     """Serialize the resolved model; native admission owns scientific predicates."""
     from . import _generated_methods, _native
@@ -1058,7 +1062,11 @@ def _cuda_stationary_descriptor(
         energy_tolerance=energy_tolerance,
         density_tolerance=density_tolerance,
         screening_tolerance=screening_tolerance,
-        density_fitting_mode=_native.DENSITY_FITTING_NONE,
+        density_fitting_mode=_native.DENSITY_FITTING_CUDA
+        if fitted is not None
+        else _native.DENSITY_FITTING_NONE,
+        density_fitting_memory_budget_bytes=fitted[0] if fitted is not None else 0,
+        density_fitting_relative_threshold=fitted[1] if fitted is not None else 0,
         precision_mode=_native.PRECISION_FP64
         if precision == "fp64"
         else _native.PRECISION_AUTO,
@@ -1115,7 +1123,14 @@ def _native_cuda_stationary_inventory(
     """
     from . import _native
 
-    query = getattr(library, "generativeqc_resource_ks_stationary_cuda_v1", None)
+    ragged_query = (
+        getattr(library, "generativeqc_resource_ks_stationary_cuda_v2", None)
+        if "nonlocal_grid_points" in item
+        else None
+    )
+    query = ragged_query or getattr(
+        library, "generativeqc_resource_ks_stationary_cuda_v1", None
+    )
     if query is None:
         return None
     orbital = item["orbital"]
@@ -1137,15 +1152,25 @@ def _native_cuda_stationary_inventory(
         *(checked_bytes(value, "CUDA KS stationary shape") for value in dimensions)
     )
     output = (ctypes.c_uint64 * len(_CUDA_STATIONARY_INVENTORY_KEYS))()
+    topology_types = (
+        [ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t] if ragged_query else []
+    )
+    topology_args = ()
+    if ragged_query:
+        numbers = item["electrons"]["atomic_numbers"]
+        topology_args = ((ctypes.c_uint32 * len(numbers))(*numbers), len(numbers))
     query.argtypes = [
         ctypes.POINTER(_native.MethodDescriptor),
         ctypes.POINTER(ctypes.c_uint64),
         ctypes.c_size_t,
+        *topology_types,
         ctypes.POINTER(ctypes.c_uint64),
         ctypes.c_size_t,
     ]
     query.restype = ctypes.c_int
-    status = query(ctypes.byref(descriptor), shape, len(shape), output, len(output))
+    status = query(
+        ctypes.byref(descriptor), shape, len(shape), *topology_args, output, len(output)
+    )
     if status == _native.STATUS_NOT_IMPLEMENTED:
         return None
     _native.check(library, status)
@@ -1398,6 +1423,7 @@ def ks_resource_request(
             "CUDA KS resource planning does not yet cover self-consistent nonlocal correlation"
         )
     fitted_exchange = None
+    requires_native_fitted_force = False
     cpu_df_name = None
     if cpu_fitted:
         from ._named_ks import select_cpu_df_energy_program
@@ -1409,10 +1435,13 @@ def ks_resource_request(
                 "CPU DF KS host resource plans require linked FP64 LDA/PBE energy or forces"
             )
     elif _fitted is not None:
+        requires_native_fitted_force = (
+            include_forces and method in _CUDA_FITTED_NATIVE_FORCE_METHODS
+        )
         # Named corrections lower to an ingredient carrier (e.g. pbe-rks
         # for B3LYP-D4). Match the resolved electronic graph for energy.
         canonical_fitted = (
-            method in _CUDA_FITTED_METHODS
+            method in _CUDA_FITTED_ENERGY_METHODS
             and model.method_ir.identity == resolve_ks_method(method)[0].identity
             if include_forces
             else any(
@@ -1452,7 +1481,12 @@ def ks_resource_request(
         raise NotImplementedError(
             "CUDA nonlocal KS inventory requires FP64 and fused order-3 grids"
         )
-    if cuda_nonlocal and include_forces:
+    # The canonical r²SCAN+rVV10 force owner supports fitted Coulomb only;
+    # ωB97M-V has a separate radial Fock receipt including fitted exchange.
+    native_nonlocal_forces = include_forces and (
+        wb97mv or (rvv10 and not fitted_exchange)
+    )
+    if cuda_nonlocal and include_forces and not native_nonlocal_forces:
         raise NotImplementedError(
             "CUDA nonlocal KS resource planning does not cover forces"
         )
@@ -1699,13 +1733,22 @@ def ks_resource_request(
         "density_tolerance": density_tolerance,
         "screening_tolerance": screening_tolerance,
         "ks_options": model.to_payload(),
-        "outputs": "energy+forces" if cuda_force_inventory or cpu_forces else "energy",
+        "outputs": "energy+forces"
+        if cuda_force_inventory or cpu_forces or native_nonlocal_forces
+        else "energy",
         "inventory_version": 1,
         "schedule": "ordinary-stream-round-robin"
         if backend == "cuda"
         else "serialized-native",
     }
     has_ecp = any(item["orbital"].get("ecp_terms") for item in items)
+    if native_nonlocal_forces and (
+        has_ecp
+        or any(any(item["orbital"].get("ecp_core_electrons", ())) for item in items)
+    ):
+        raise NotImplementedError(
+            "budgeted CUDA nonlocal forces require an all-electron basis"
+        )
     # Serialized generated-force ownership can retain the largest member's
     # arena across the next SCF replay. Charge exactly the execution policy's
     # maximum caps, including a mixed fleet's all-electron and ECP members.
@@ -1799,7 +1842,10 @@ def ks_resource_request(
         precision,
         json.dumps({"items": items}),
         ("energy", "forces")
-        if cuda_force_inventory or cpu_forces or cpu_fitted_forces
+        if cuda_force_inventory
+        or cpu_forces
+        or cpu_fitted_forces
+        or native_nonlocal_forces
         else ("energy",),
         json.dumps(controls, sort_keys=True),
     )
@@ -2115,7 +2161,7 @@ def ks_resource_request(
                     )
                 )
             if (
-                _fitted is not None
+                (_fitted is not None and not include_forces)
                 or range_pbe
                 or (cuda_nonlocal and not include_forces)
                 or (automatic_cuda and not automatic_cuda_force_model)
@@ -2132,12 +2178,23 @@ def ks_resource_request(
                     density_tolerance=density_tolerance,
                     screening_tolerance=screening_tolerance,
                     application_precision_budget=_application_precision_budget,
+                    fitted=(fitted_budget, metric_threshold)
+                    if _fitted is not None
+                    else None,
                 )
                 stationary = [
                     _native_cuda_stationary_inventory(library, item, descriptor)
                     for item in items
                 ]
             native_stationary = all(item is not None for item in stationary)
+            if native_nonlocal_forces and not native_stationary:
+                raise NotImplementedError(
+                    "budgeted CUDA nonlocal forces require a native stationary inventory"
+                )
+            if requires_native_fitted_force and not native_stationary:
+                raise NotImplementedError(
+                    "budgeted fitted CUDA LDA and r2SCAN forces require a native stationary inventory"
+                )
             if automatic_cuda and include_forces and not native_stationary:
                 raise NotImplementedError(
                     "automatic CUDA KS forces require a packaged native stationary "

@@ -14,7 +14,18 @@ from . import _native
 from ._api_types import Atom
 from ._observable_comparison import require_observable_comparison
 from ._precision_candidate import require_candidate_classification
-from ._precision_execution import require_precision_schedule
+from ._precision_execution import (
+    CandidateAction,
+    CandidateRetryPolicy,
+    decide_candidate_action,
+    require_candidate_action,
+    require_precision_schedule,
+)
+from ._precision_seed_lease import (
+    UINT64_MAX,
+    precision_seed_lease_bytes_fit,
+    require_precision_seed_lease_policy,
+)
 from ._warm_seed_native import require_seed_protocol
 from .batch import BatchResult
 from .checkpoint import _resource_check
@@ -53,7 +64,7 @@ class _SeedLease:
         if not batch._warm_state.enabled:
             return
         bound, largest_bound = _seed_capacity(batch)
-        if bound > maximum_bytes:
+        if not precision_seed_lease_bytes_fit(batch._library, bound, 0, maximum_bytes):
             raise MemoryError("precision audit seed staging exceeds maximum_seed_bytes")
         _resource_check(batch, bound, largest_bound)
         from ._warm_seed_native import capture_snapshot
@@ -137,6 +148,8 @@ class PreparedPrecisionBatch:
             )
         self._options = dict(options)
         require_precision_schedule(self._calculator._library)
+        require_candidate_action(self._calculator._library)
+        require_precision_seed_lease_policy(self._calculator._library)
         require_observable_comparison(self._calculator._library)
         require_candidate_classification(self._calculator._library)
         require_seed_protocol(self._calculator._library)
@@ -210,12 +223,15 @@ class PreparedPrecisionBatch:
         # Charge all detached arrays and worst-case validation scratch together
         # against the original plan, before allocating a new native owner.
         if self.resource_plan is not None:
-            leases = [lease for lease in [self._seeds, *self._audit_seeds] if lease]
-            extra = sum(lease.reserved_host_bytes for lease in leases)
             limit = self.resource_plan.budget.limits().get("host")
-            if (
-                limit is not None
-                and self.resource_plan.peak_bytes.get("host", 0) + extra > limit
+            if limit is None:
+                limit = UINT64_MAX
+            if not precision_seed_lease_bytes_fit(
+                self._calculator._library,
+                self.resource_plan.peak_bytes.get("host", 0)
+                + (self._seeds.reserved_host_bytes if self._seeds is not None else 0),
+                sum(seed.reserved_host_bytes for seed in self._audit_seeds if seed),
+                limit,
             ):
                 self._audit_seeds = [None] * self.system_count
         owner = self._calculator.prepare_batch(self._systems, **self._options)
@@ -484,6 +500,8 @@ class PreparedPrecisionBatch:
         with self._facade._lock:
             self._ensure_open()
             require_precision_schedule(self._calculator._library)
+            require_candidate_action(self._calculator._library)
+            require_precision_seed_lease_policy(self._calculator._library)
             require_observable_comparison(self._calculator._library)
             require_candidate_classification(self._calculator._library)
             require_seed_protocol(self._calculator._library)
@@ -540,14 +558,15 @@ class PreparedPrecisionBatch:
                         self._transport = (None,) * self.system_count
                         try:
                             bound, _ = _seed_capacity(self._owner)
-                            if (
-                                bound
-                                + sum(
+                            if not precision_seed_lease_bytes_fit(
+                                self._owner._library,
+                                bound,
+                                sum(
                                     seed.numeric_bytes
                                     for seed in self._audit_seeds
                                     if seed
-                                )
-                                > self._maximum_seed_bytes
+                                ),
+                                self._maximum_seed_bytes,
                             ):
                                 self._audit_seeds = [None] * self.system_count
                             seeds = _SeedLease(self._owner, self._maximum_seed_bytes)
@@ -584,14 +603,14 @@ class PreparedPrecisionBatch:
 
             items = []
             for original in candidate.items:
-                # Retry only numerical failures of the budget-Fock proposal.
-                # Invalid input and exhausted resources must keep their native
-                # failure semantics instead of allocating another owner.
-                retry = (
-                    self._facade._budget_fock
-                    and original.status == _native.STATUS_NUMERICAL_FAILURE
+                action = decide_candidate_action(
+                    self._calculator._library,
+                    original.status,
+                    CandidateRetryPolicy.BUDGET_FOCK
+                    if self._facade._budget_fock
+                    else CandidateRetryPolicy.DISABLED,
                 )
-                if not original.succeeded and not retry:
+                if action == CandidateAction.PRESERVE_FAILURE:
                     items.append(original)
                     continue
                 items.append(

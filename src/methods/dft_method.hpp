@@ -47,12 +47,15 @@ generativeqc_status dft_automatic_artifact_diagnostic(const PreparedBatch& batch
 
 /** Context-qualified additional CUDA force capacity without any CUDA operation.
  * Shapes are atoms, AOs, primitives, grid points, maximum shell l, ECP terms
- * and total ECP core electrons. Model admission is shared with prepared owners;
+ * and total ECP core electrons. Element metadata resolves independent ragged
+ * grid extents through the same native point-count rules as preparation.
+ * Model admission is shared with prepared owners;
  * this metadata alone neither supplies a final token nor evaluates science. */
 generativeqc_status dft_cuda_stationary_capacity(const generativeqc_method_descriptor& descriptor,
                                                  std::span<const std::uint64_t> shape,
                                                  dft::CudaStationaryCapacity& capacity,
-                                                 std::string& detail);
+                                                 std::string& detail,
+                                                 std::span<const std::uint32_t> elements = {});
 
 /** Read the same capacity from an authenticated prepared item, before SCF. */
 generativeqc_status dft_cuda_stationary_capacity(PreparedBatch& batch, std::size_t index,

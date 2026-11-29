@@ -831,15 +831,27 @@ class KsPreparedState final : public KsSingleOwnerPort {
                       !range_strategy_ || !nonlocal_ ||
                       execution_plan_.range_omega != scf::native_range_force_omega))
       return false;
-    // For qualified all-electron wB97M-V, Auto and explicit CPU resolve to
-    // the same fitted provider. Authenticate that provider below rather than
-    // using the request spelling to exclude its native derivative consumer.
+    // Auto is not itself a derivative provider. LDA/PBE DF-J and qualified
+    // wB97M-V can reuse the explicit CPU owners after the resolved Fock terms
+    // and all-electron domain have been authenticated.
     const auto& strategy = fock_.strategy();
+    const auto& spec = strategy.spec;
+    const bool ordinary_df_j = !composite && !execution_plan_.automatic_program &&
+                               !spec.exchange.present &&
+                               options_.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+                               (execution_plan_.semilocal_family == dft::SemilocalFamily::Lda ||
+                                execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe);
+    const bool system_has_ecp = !system_.ecp_terms.empty() ||
+                                std::any_of(system_.atoms.begin(), system_.atoms.end(),
+                                            [](const auto& atom) { return atom.ecp_core != 0; });
+    const bool automatic_cpu_pbe_ecp =
+        ordinary_df_j && execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe &&
+        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
+        strategy.backend == scf::FockBackend::Cpu && system_has_ecp;
     const bool automatic_cpu_fit =
-        composite && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
-        strategy.backend == scf::FockBackend::Cpu && system_.ecp_terms.empty() &&
-        std::none_of(system_.atoms.begin(), system_.atoms.end(),
-                     [](const auto& atom) { return atom.ecp_core != 0; });
+        (ordinary_df_j || composite) &&
+        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
+        strategy.backend == scf::FockBackend::Cpu && (!system_has_ecp || automatic_cpu_pbe_ecp);
     if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
         (options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
          options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
@@ -851,7 +863,6 @@ class KsPreparedState final : public KsSingleOwnerPort {
          std::any_of(system_.shells.begin(), system_.shells.end(),
                      [](const auto& shell) { return shell.angular_momentum > 3; })))
       return false;
-    const auto& spec = strategy.spec;
     if (execution_plan_.spin_channels != (spec.spin == scf::FockSpin::Restricted ? 1u : 2u))
       return false;
     const auto approximation = options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE
@@ -4122,10 +4133,14 @@ bool dft_cuda_stationary_model_available(const generativeqc_method_descriptor& d
 generativeqc_status dft_cuda_stationary_capacity(const generativeqc_method_descriptor& descriptor,
                                                  std::span<const std::uint64_t> shape,
                                                  dft::CudaStationaryCapacity& capacity,
-                                                 std::string& detail) {
+                                                 std::string& detail,
+                                                 std::span<const std::uint32_t> elements) {
   if (shape.size() != 7 || !shape[0] || !shape[1] || !shape[2] ||
       std::any_of(shape.begin(), shape.end(),
-                  [](auto value) { return value > std::numeric_limits<std::size_t>::max(); }))
+                  [](auto value) { return value > std::numeric_limits<std::size_t>::max(); }) ||
+      (!elements.empty() && (elements.size() != shape[0] ||
+                             std::any_of(elements.begin(), elements.end(),
+                                         [](auto number) { return !number || number > 118; }))))
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   try {
     NativeKsExecutionPlan execution_plan;
@@ -4135,23 +4150,24 @@ generativeqc_status dft_cuda_stationary_capacity(const generativeqc_method_descr
                                                          shape[5] == 0 && shape[6] == 0, shape[4],
                                                          shape[1], shape[0]);
     if (!binding) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
-    // This shape-only query has no element inventory. V4's exact count is
-    // checked by the prepared grid/controller; never invent a uniform count.
-    if (grid.version != 4 &&
-        runtime::size_mul(shape[0], dft::grid_points_per_atom(grid)) != shape[3])
+    const auto point_count = [&](const dft::GridSpec& spec) {
+      if (spec.version != 4) return runtime::size_mul(shape[0], dft::grid_points_per_atom(spec));
+      std::size_t points = 0;
+      for (const auto number : elements)
+        points = runtime::size_add(points, dft::grid_atom_point_count(spec, number));
+      return points;
+    };
+    if ((grid.version != 4 || !elements.empty()) && point_count(grid) != shape[3])
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     std::size_t nonlocal_points = 0;
     if (execution_plan.nonlocal_correlation) {
       nonlocal_points = shape[3];
       if (options.nonlocal_grid_spec && *options.nonlocal_grid_spec != grid) {
-        // This ABI has only the XC point count and no element inventory. A
-        // distinct ragged VV10 grid must use the exact prepared-item query.
-        if (options.nonlocal_grid_spec->version == 4) {
-          detail = "distinct atom-dependent nonlocal grid requires prepared capacity";
+        if (options.nonlocal_grid_spec->version == 4 && elements.empty()) {
+          detail = "distinct atom-dependent nonlocal grid requires element metadata";
           return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
         }
-        nonlocal_points =
-            runtime::size_mul(shape[0], dft::grid_points_per_atom(*options.nonlocal_grid_spec));
+        nonlocal_points = point_count(*options.nonlocal_grid_spec);
       }
     }
     const auto candidate = dft::cuda_stationary_capacity(
@@ -4285,7 +4301,18 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
   };
   const bool cpu_pbe_df_ecp =
       context.requested_backend == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
-      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+      (options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
+       (options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
+        options.resolved_fock_build &&
+        options.resolved_fock_build->backend == scf::FockBackend::Cpu &&
+        options.resolved_fock_build->precision == scf::FockPrecision::Float64 &&
+        options.resolved_fock_build->spec.coulomb.present &&
+        options.resolved_fock_build->spec.coulomb.coefficient == 1.0 &&
+        options.resolved_fock_build->spec.coulomb.approximation ==
+            scf::FockApproximation::DensityFitted &&
+        options.resolved_fock_build->spec.coulomb.op == scf::FockOperator::FullRange &&
+        options.resolved_fock_build->spec.coulomb.omega == 0.0 &&
+        !options.resolved_fock_build->spec.exchange.present)) &&
       options.precision_mode == GENERATIVEQC_PRECISION_FP64 && auxiliary && !has_ecp(*auxiliary) &&
       supports_fitted_angular(*auxiliary) &&
       (!options.preliminary_guess || options.preliminary_guess->automatic_cpu) &&

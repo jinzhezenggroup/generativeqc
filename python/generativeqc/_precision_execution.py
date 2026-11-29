@@ -38,6 +38,21 @@ class PrecisionOutcome(IntEnum):
     FAILED = 4
 
 
+class CandidateRetryPolicy(IntEnum):
+    """Native retry permission for an already-executed candidate-fleet item."""
+
+    DISABLED = 0
+    BUDGET_FOCK = 1
+
+
+class CandidateAction(IntEnum):
+    """Native disposition for candidate validation and failure handling."""
+
+    VALIDATE = 0
+    RETRY_FP64 = 1
+    PRESERVE_FAILURE = 2
+
+
 class _Context(ctypes.Structure):
     """Only numerical retry eligibility is supplied by the existing caller."""
 
@@ -63,6 +78,24 @@ class _Receipt(ctypes.Structure):
     ]
 
 
+class _CandidateActionContext(ctypes.Structure):
+    """Versioned candidate status and retry policy supplied to native code."""
+
+    _fields_ = [
+        (name, ctypes.c_uint32)
+        for name in ("struct_size", "abi_version", "retry_policy", "candidate_status")
+    ]
+
+
+class _CandidateActionReceipt(ctypes.Structure):
+    """Typed native result for a prepared candidate-fleet item."""
+
+    _fields_ = [
+        (name, ctypes.c_uint32)
+        for name in ("struct_size", "abi_version", "policy_version", "action")
+    ]
+
+
 _Callback = ctypes.CFUNCTYPE(
     ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)
 )
@@ -77,6 +110,71 @@ def require_precision_schedule(library: Any) -> Any:
             "rebuild or install a current library"
         )
     return query
+
+
+def require_candidate_action(library: Any) -> Any:
+    """Require native candidate-failure policy before prepared-fleet work."""
+    query = getattr(library, "generativeqc_precision_candidate_action_query_v1", None)
+    if query is None:
+        raise NotImplementedError(
+            "native library lacks required precision candidate-action query; "
+            "rebuild or install a current library"
+        )
+    return query
+
+
+def decide_candidate_action(
+    library: Any, candidate_status: int, retry_policy: CandidateRetryPolicy
+) -> CandidateAction:
+    """Ask native policy whether to validate, retry, or preserve a fleet item.
+
+    The query owns the status/policy matrix. Python only transports the selected
+    native action and rejects malformed or internally inconsistent receipts.
+    """
+    if type(candidate_status) is not int or not 0 <= candidate_status < 2**32:
+        raise ValueError("candidate status must be a uint32")
+    if type(retry_policy) is not CandidateRetryPolicy:
+        raise TypeError("retry policy must be a CandidateRetryPolicy")
+    query = require_candidate_action(library)
+    query.argtypes = [
+        ctypes.POINTER(_CandidateActionContext),
+        ctypes.POINTER(_CandidateActionReceipt),
+    ]
+    query.restype = ctypes.c_int
+    context = _CandidateActionContext(
+        ctypes.sizeof(_CandidateActionContext),
+        _native.ABI_VERSION,
+        int(retry_policy),
+        candidate_status,
+    )
+    receipt = _CandidateActionReceipt(
+        ctypes.sizeof(_CandidateActionReceipt), _native.ABI_VERSION
+    )
+    _native.check(library, query(ctypes.byref(context), ctypes.byref(receipt)))
+    try:
+        action = CandidateAction(receipt.action)
+    except ValueError as error:
+        raise RuntimeError(
+            "native precision candidate-action query returned an invalid action"
+        ) from error
+    if (
+        receipt.struct_size != ctypes.sizeof(_CandidateActionReceipt)
+        or receipt.abi_version != _native.ABI_VERSION
+        or receipt.policy_version != 1
+        or (candidate_status == _native.STATUS_SUCCESS)
+        != (action == CandidateAction.VALIDATE)
+        or (
+            action == CandidateAction.RETRY_FP64
+            and (
+                retry_policy != CandidateRetryPolicy.BUDGET_FOCK
+                or candidate_status != _native.STATUS_NUMERICAL_FAILURE
+            )
+        )
+    ):
+        raise RuntimeError(
+            "native precision candidate-action query returned an inconsistent receipt"
+        )
+    return action
 
 
 def run_precision_schedule(

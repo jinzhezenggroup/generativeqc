@@ -2,9 +2,36 @@
 #include <span>
 
 #include "api/error.hpp"
+#include "api/precision_seed_lease.h"
 #include "runtime/observable_comparison.hpp"
 #include "runtime/precision_admission.hpp"
 #include "runtime/precision_execution.hpp"
+#include "runtime/precision_seed_lease.hpp"
+
+extern "C" GENERATIVEQC_API int32_t generativeqc_internal_precision_seed_lease_bytes_fit_v1(
+    uint64_t required_bytes, uint64_t optional_bytes, uint64_t maximum_bytes) {
+  return generativeqc::runtime::precision_seed_lease_bytes_fit(required_bytes, optional_bytes,
+                                                               maximum_bytes)
+             ? 1
+             : 0;
+}
+
+extern "C" generativeqc_status generativeqc_precision_candidate_action_query_v1(
+    const generativeqc_precision_candidate_action_context_v1* context,
+    generativeqc_precision_candidate_action_v1* output) {
+  if (!context || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(context) || !generativeqc::api::valid_descriptor(output))
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  const auto copied = *context;
+  if (copied.retry_policy > GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK ||
+      copied.candidate_status > GENERATIVEQC_STATUS_RESOURCE_LIMIT)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  generativeqc_precision_candidate_action_v1 result{
+      sizeof(result), GENERATIVEQC_ABI_VERSION, 1,
+      generativeqc::runtime::precision_candidate_action(copied)};
+  *output = result;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
 
 extern "C" generativeqc_status generativeqc_precision_execution_run_v1(
     const generativeqc_precision_execution_context_v1* context,

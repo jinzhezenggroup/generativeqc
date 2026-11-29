@@ -2236,25 +2236,30 @@ def test_real_hybrid_lane_starts_curvature_before_ordinary_queues(
 @pytest.mark.parametrize("event", ("pull_request", "merge_group", "schedule"))
 @pytest.mark.parametrize("presence", ("absent", "untracked", "tracked", "missing"))
 @pytest.mark.parametrize("offset", range(3))
-def test_hybrid_tail_priority_preserves_modulo_owners(
+def test_core_b_transfers_preserve_unrelated_slots_and_fresh_priority(
     event: str, presence: str, offset: int, tmp_path: Path
 ) -> None:
-    """Fresh priority follows selection, never creates ownership or hides missing files."""
+    """Whole transfers keep their slots and priority follows the selected owner."""
     fresh = [
         "tests/python/test_global_hybrid_public_hessian.py",
         "tests/python/test_global_hybrid_uks_hessian.py",
     ]
+    transferred = {
+        "tests/python/test_global_hybrid_uks_hessian.py": 2,
+        "tests/python/test_host_nuclear_integrals.py": 0,
+    }
+    measured = sorted(set(fresh) | transferred.keys())
     ordinary = [f"tests/python/test_aaa_{i}.py" for i in range(3 + offset)]
     ordinary += [f"tests/python/test_zzz_{i}.py" for i in range(6)]
     tracked = presence in {"tracked", "missing"}
-    inventory = sorted([*ordinary, *(fresh if tracked else [])])
+    inventory = sorted([*ordinary, *(measured if tracked else [])])
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
     for relative in inventory:
         path = tmp_path / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
     subprocess.run(["git", "add", "tests"], check=True, cwd=tmp_path)
-    for relative in fresh:
+    for relative in measured:
         if presence == "untracked":
             (tmp_path / relative).touch()
         elif presence == "missing":
@@ -2262,14 +2267,18 @@ def test_hybrid_tail_priority_preserves_modulo_owners(
     for bucket, shard in enumerate(("core-a", "core-b", "core-c")):
         distribution, targets, extra = _selection(event, shard, root=tmp_path)
         assert distribution == "worksteal"
-        assert targets == inventory[bucket::3]
+        assert targets == [
+            relative
+            for index, relative in enumerate(inventory)
+            if transferred.get(relative, index % 3) == bucket
+        ]
         assert [
             a.split("=", 1)[1] for a in extra if a.startswith("--ci-fresh-priority=")
         ] == [path for path in fresh if path in targets]
         assert all(
             path not in arg
             for arg in extra
-            for path in fresh
+            for path in measured
             if not arg.startswith("--ci-fresh-priority=")
         )
 

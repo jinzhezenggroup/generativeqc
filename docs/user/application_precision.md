@@ -176,6 +176,11 @@ measured per-call observable error or a
 universal force-error bound. Explicit targets still request a separate complete
 FP64 audit. Numerical failures retain the failed attempt with unknown work
 counts rather than invented zeros, then use bounded strict fallback/audit solves.
+Prepared fleets use a native typed status decision: only
+`STATUS_NUMERICAL_FAILURE` under the budget-Fock policy may select one strict
+FP64 retry. Resource, invalid-input and other native failures keep their
+original status and do not allocate a replacement owner. A missing native
+candidate-action query refuses prepared-fleet work.
 
 Optional source residency follows the existing bounded cold/size, memory and
 free-device-capacity gates. Automatic range sources can retain complete angular
@@ -701,9 +706,9 @@ materialize resident densities. Staging and validation scratch must also fit
 the current `ResourcePlan`'s host headroom; auditors reserve that host storage
 from the same budget, including an explicitly supplied resource plan.
 Prepared precision requires the selected native runtime's complete warm-seed
-capacity, capture, restore, read and destroy protocol. Missing support rejects
-preparation or execution; Python does not reconstruct AO/spin bounds or copy
-legacy descriptors as an older-library fallback.
+capacity, byte admission, capture, restore, read and destroy protocol. Missing
+support rejects preparation or execution; Python does not reconstruct AO/spin
+bounds or copy legacy descriptors as an older-library fallback.
 Unavailable candidate seed transport or insufficient candidate headroom fails
 the affected audited items. Optional audit history falls back to a complete
 cold audit when its storage cannot fit or the supported runtime refuses that

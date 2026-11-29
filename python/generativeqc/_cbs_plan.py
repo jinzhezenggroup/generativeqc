@@ -1,4 +1,4 @@
-"""Transport native CBS coefficients and completed component observables."""
+"""Transport native CBS plans, schedules and completed component observables."""
 
 from __future__ import annotations
 
@@ -47,6 +47,168 @@ class CBSPlan:
     hf_weights: tuple[float, float]
     mp2_weights: tuple[float, float]
     coefficients: tuple[float, ...]
+
+
+class _ScheduleDescriptor(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("basis_identity", ctypes.c_char_p * 3),
+        ("spin_channels", ctypes.c_uint32),
+        ("fitted", ctypes.c_uint32),
+        ("fitted_reference", ctypes.c_uint32),
+    ]
+
+
+class _ScheduledComponent(ctypes.Structure):
+    _fields_ = [
+        ("method", ctypes.c_int32),
+        ("role_mask", ctypes.c_uint32),
+        ("coefficient", ctypes.c_double),
+    ]
+
+
+class _ScheduledGroup(ctypes.Structure):
+    _fields_ = [
+        ("basis_slot", ctypes.c_uint32),
+        ("component_count", ctypes.c_uint32),
+        ("density_fitting", ctypes.c_int32),
+        ("components", _ScheduledComponent * 3),
+    ]
+
+
+class _Schedule(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("correction_slot", ctypes.c_uint32),
+        ("group_count", ctypes.c_uint32),
+        ("groups", _ScheduledGroup * 3),
+    ]
+
+
+@dataclass(frozen=True)
+class CBSScheduledComponent:
+    """One native method and the CBS observable roles it supplies."""
+
+    method: str
+    roles: tuple[int, ...]
+    coefficient: float
+
+
+@dataclass(frozen=True)
+class CBSScheduledGroup:
+    """One basis slot and its primary-first native component order."""
+
+    basis_slot: int
+    density_fitting: str
+    components: tuple[CBSScheduledComponent, ...]
+
+
+_METHOD_NAMES = {
+    _native.METHOD_RHF: "rhf",
+    _native.METHOD_UHF: "uhf",
+    _native.METHOD_MP2: "mp2",
+    _native.METHOD_UMP2: "ump2",
+    _native.METHOD_RCCSD_T: "ccsd(t)",
+    _native.METHOD_DF_RCCSD_T: "df-ccsd(t)",
+    _native.METHOD_UCCSD_T: "uccsd(t)",
+}
+_FITTING_NAMES = {
+    _native.DENSITY_FITTING_NONE: "none",
+    _native.DENSITY_FITTING_CUDA: "cuda",
+    _native.DENSITY_FITTING_CORRELATION_CUDA: "correlation_cuda",
+    _native.DENSITY_FITTING_FULL_CUDA: "full_cuda",
+}
+
+
+def native_cbs_schedule(
+    library: Any,
+    plan: CBSPlan,
+    basis_identities: tuple[str, str, str],
+    *,
+    unrestricted: bool,
+    fitted: bool,
+    fitted_reference: bool = False,
+) -> tuple[int, tuple[CBSScheduledGroup, ...]]:
+    """Require the selected native owner to group every CBS observable role."""
+    query = getattr(library, "generativeqc_cbs_schedule_query_v1", None)
+    if query is None:
+        raise RuntimeError("CBS requires the selected native schedule owner")
+    query.argtypes = [
+        ctypes.POINTER(_ScheduleDescriptor),
+        ctypes.POINTER(_Plan),
+        ctypes.POINTER(_Schedule),
+    ]
+    query.restype = ctypes.c_int
+    identities = tuple(identity.encode("ascii") for identity in basis_identities)
+    descriptor = _ScheduleDescriptor(
+        ctypes.sizeof(_ScheduleDescriptor),
+        _native.ABI_VERSION,
+        (ctypes.c_char_p * 3)(*identities),
+        2 if unrestricted else 1,
+        int(fitted),
+        int(fitted_reference),
+    )
+    plan_wire = _Plan(
+        ctypes.sizeof(_Plan),
+        _native.ABI_VERSION,
+        (ctypes.c_double * 2)(*plan.hf_weights),
+        (ctypes.c_double * 2)(*plan.mp2_weights),
+        (ctypes.c_double * 6)(*plan.coefficients),
+    )
+    receipt = _Schedule(ctypes.sizeof(_Schedule), _native.ABI_VERSION)
+    status = query(
+        ctypes.byref(descriptor), ctypes.byref(plan_wire), ctypes.byref(receipt)
+    )
+    if status != _native.STATUS_SUCCESS:
+        raise RuntimeError(
+            f"selected native CBS schedule rejected the request: {status}"
+        )
+
+    correction_slot = basis_identities.index(basis_identities[2])
+    expected_groups = 3 if correction_slot == 2 else 2
+    if (
+        receipt.struct_size != ctypes.sizeof(_Schedule)
+        or receipt.abi_version != _native.ABI_VERSION
+        or receipt.correction_slot != correction_slot
+        or receipt.group_count != expected_groups
+    ):
+        raise RuntimeError("invalid native CBS schedule receipt")
+
+    groups = []
+    occupied_roles = 0
+    for slot, group in enumerate(receipt.groups[: receipt.group_count]):
+        fitting = _FITTING_NAMES.get(group.density_fitting)
+        if (
+            fitting is None
+            or group.basis_slot != slot
+            or not 2 <= group.component_count <= 3
+        ):
+            raise RuntimeError("invalid native CBS schedule group")
+        components = []
+        seen_methods = set()
+        for component in group.components[: group.component_count]:
+            method = _METHOD_NAMES.get(component.method)
+            mask = component.role_mask
+            if (
+                method is None
+                or method in seen_methods
+                or not 0 < mask < (1 << 6)
+                or occupied_roles & mask
+                or not math.isfinite(component.coefficient)
+            ):
+                raise RuntimeError("invalid native CBS schedule component")
+            roles = tuple(role for role in range(6) if mask & (1 << role))
+            seen_methods.add(method)
+            occupied_roles |= mask
+            components.append(
+                CBSScheduledComponent(method, roles, component.coefficient)
+            )
+        groups.append(CBSScheduledGroup(slot, fitting, tuple(components)))
+    if occupied_roles != (1 << 6) - 1:
+        raise RuntimeError("incomplete native CBS schedule")
+    return correction_slot, tuple(groups)
 
 
 _DoublePointer = ctypes.POINTER(ctypes.c_double)

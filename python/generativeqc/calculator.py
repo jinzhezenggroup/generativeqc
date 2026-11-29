@@ -384,10 +384,11 @@ class Calculator:
                 composite = _COMPOSITE_METHOD_ALIASES.get(canonical_method)
                 carrier_id = _METHODS.get(canonical_method)
                 native_graph = None
-                if device == "cpu" and (
+                if (
                     carrier_id is None
                     or carrier_id in _method_manifest.NATIVE_DFT_METHOD_IDS
                 ):
+                    # Bind named identity to this calculator's selected backend.
                     from ._named_ks import resolve_named_model
                     from .ks import (
                         KsOptions,
@@ -425,7 +426,9 @@ class Calculator:
                     named_model = resolve_named_model(
                         selected_library,
                         canonical_method,
-                        _native.BACKEND_CPU_REFERENCE,
+                        _native.BACKEND_CUDA
+                        if device == "cuda"
+                        else _native.BACKEND_CPU_REFERENCE,
                     )
                     if named_model is not None:
                         native_graph = named_model.graph
@@ -865,9 +868,17 @@ class Calculator:
                     and requested_ks_options._method_ir is None
                 )
             ):
-                from ._named_ks import select_execution_policy
+                from ._named_ks import (
+                    select_cuda_execution_policy,
+                    select_execution_policy,
+                )
 
-                named_policy = select_execution_policy(
+                select_policy = (
+                    select_execution_policy
+                    if device == "cpu"
+                    else select_cuda_execution_policy
+                )
+                named_policy = select_policy(
                     selected_library,
                     canonical_method,
                     discovered_native_graph.identity,
@@ -900,6 +911,12 @@ class Calculator:
                 # promise that a particular resource plan can be prepared.
                 correction_budget_supported = (
                     named_model.correction_role is CorrectionRole.DETACHED
+                    or (
+                        named_model.correction_role is CorrectionRole.BOUND
+                        and cuda_r2scan3c_resource_graph(
+                            self._dispersion_method_ir, device
+                        )
+                    )
                 )
             else:
                 correction_nodes = tuple(
@@ -2183,12 +2200,24 @@ class Calculator:
         """Allow creating an ECP system for a native fitted KS admission check."""
         # A CPU ECP system describes only the orbital Hamiltonian. Let the
         # prepared owner authenticate the actual method, auxiliary and bounds.
+        # Composite methods can share the PBE native carrier, so check the
+        # canonical method name as well as its carrier id before admitting Auto.
+        cpu_auto_pbe_ecp = (
+            self._device_name == "cpu"
+            and self._capabilities.family == "density_functional"
+            and self._density_fitting_mode == _native.DENSITY_FITTING_AUTO
+            and self._precision_mode == _native.PRECISION_FP64
+            and self._auxiliary_basis is not None
+            and self._method_name in ("pbe-rks", "pbe-uks")
+            and self._method in (_native.METHOD_PBE_RKS, _native.METHOD_PBE_UKS)
+        )
         return (
             (
                 self._device_name == "cpu"
                 and self._capabilities.family == "density_functional"
                 and self._density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
             )
+            or cpu_auto_pbe_ecp
             or self._composite_rks_second_order
             or (
                 self._cuda_rks_second_order

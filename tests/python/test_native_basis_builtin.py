@@ -10,6 +10,7 @@ import pytest
 from generativeqc import Atom, Calculator, _basis_builtin, _model_resolution, _native
 from generativeqc._model_resolution import _named_basis_record
 from generativeqc.basis import BasisSet
+from generativeqc.resources_hf import hf_resource_request
 
 
 @pytest.fixture
@@ -69,6 +70,81 @@ def test_builtin_selector_refuses_missing_resolver_and_pack_mismatch() -> None:
     )
     with pytest.raises(RuntimeError, match="does not match package metadata"):
         _basis_builtin.resolve_record(mismatched_library, "sto-3g", "cartesian")
+
+
+def test_hf_resource_alias_uses_installed_catalog_before_python_metadata(
+    native_context: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library, _ = native_context
+    expected = _named_basis_record("sto-3g", "cartesian")
+    native_record = _basis_builtin.resolve_record(library, "STO_3G", "cartesian")
+    assert native_record.identity == expected.identity
+    assert (
+        native_record.provenance.checksum
+        == library.generativeqc_bundled_basis_catalog_sha256().decode("ascii")
+    )
+
+    original = _model_resolution._named_basis_record
+    calls = []
+
+    def canonical_only(name: str, representation: str) -> BasisSet:
+        calls.append((name, representation))
+        assert name == "sto-3g"
+        return original(name, representation)
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", canonical_only)
+    hf_resource_request(
+        [[("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]],
+        basis="STO_3G",
+        library=library,
+    )
+    assert calls == [("sto-3g", "cartesian")]
+
+
+def test_hf_resource_native_basis_refusal_is_final(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    library = SimpleNamespace(
+        generativeqc_builtin_basis_query_v1=object(),
+        generativeqc_builtin_basis_resolve_name_v1=lambda *_args: None,
+    )
+
+    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+        raise AssertionError("native catalog refusal retried Python basis metadata")
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", forbidden)
+    with pytest.raises(NotImplementedError, match="bundled basis.*unavailable"):
+        hf_resource_request([[("H", (0, 0, 0))]], basis="not-bundled", library=library)
+
+
+def test_hf_resource_partial_native_catalog_does_not_fall_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    library = SimpleNamespace(generativeqc_builtin_basis_query_v1=object())
+
+    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+        raise AssertionError("partial catalog retried Python basis metadata")
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", forbidden)
+    with pytest.raises(RuntimeError, match="lacks the built-in basis protocol"):
+        hf_resource_request([[("H", (0, 0, 0))]], basis="sto-3g", library=library)
+
+
+def test_hf_resource_explicit_basis_keeps_caller_owned_data(
+    native_context: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library, _ = native_context
+    explicit = changed_record()
+
+    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+        raise AssertionError("explicit basis selected the built-in catalog")
+
+    monkeypatch.setattr(_basis_builtin, "resolve_record", forbidden)
+    hf_resource_request(
+        [[("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]],
+        basis=explicit,
+        library=library,
+    )
 
 
 def overlap(
