@@ -50,6 +50,13 @@ struct generativeqc_ks_catalog_execution_policy_result_v1 {
   uint32_t has_nonlocal_correlation;
 };
 
+struct generativeqc_ks_catalog_execution_policy_result_v2 {
+  uint32_t struct_size, abi_version;
+  int32_t backend, xc_level, vv10_level;
+  const char* scf_domain;
+  uint32_t has_nonlocal_correlation;
+};
+
 extern "C" {
 /** Query the same selector table used by SDK preparation and the CLI, without
  * opening a context. A successful miss clears all fields after the ABI tags. */
@@ -74,6 +81,17 @@ GENERATIVEQC_API generativeqc_status generativeqc_ks_catalog_execution_policy_v1
     const char* name, size_t name_size, const char* identity, size_t identity_size, uint32_t tight,
     uint32_t explicit_version, uint32_t explicit_level,
     generativeqc_ks_catalog_execution_policy_result_v1* output);
+/** Resolve facade execution defaults for an exact selector/identity present on
+ * the requested backend. This additive query leaves v1 CPU-only. The returned
+ * SCF domain is the catalog's preparation-input domain; any runtime CUDA
+ * specialization remains selected by native execution after its own gates.
+ * Grid levels and nonlocal-grid precedence match v1. The backend is echoed in
+ * the receipt. No system, endpoint or resource admission is performed, and
+ * failure is transactional. */
+GENERATIVEQC_API generativeqc_status generativeqc_ks_catalog_execution_policy_v2(
+    const char* name, size_t name_size, const char* identity, size_t identity_size,
+    generativeqc_backend backend, uint32_t tight, uint32_t explicit_version,
+    uint32_t explicit_level, generativeqc_ks_catalog_execution_policy_result_v2* output);
 /** Backend-neutral method registry transport for compiled public named programs.
  * A successful miss writes zero; invalid inputs leave output
  * unchanged. A carrier identifies a registry row, not contextual admission. */
