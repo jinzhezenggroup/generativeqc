@@ -197,8 +197,10 @@ planner/source tests alone do not qualify a GPU endpoint.
 
 Native compilation requires a C++/CUDA toolchain and a verified compiler-cache
 launcher. `cache`, `max_bytes`, `max_work`, `max_nodes` and `compile_timeout`
-control artifacts, resources and finite compiler lifetime. Forward and
-derivative programs pass the same backend admission. Native CPU supports float64
+control artifacts, resources and finite compiler lifetime. `max_nodes` is a
+positive signed 64-bit budget (default 4096); increasing it does not increase
+the byte, work, or compiler-time budgets. Forward and derivative programs
+pass the same backend admission. Native CPU supports float64
 contractions, shape/index transforms, reductions and finite-domain `exp`, `log`,
 `sqrt` and exact `pow`; CUDA admits float32 and float64 for these scalar functions.
 The materializing CPU backend also accepts one-byte Boolean inputs, constants,
