@@ -616,8 +616,8 @@ and reports zero native force-endpoint calls for this mode.
 ### Integral AD admission and resource limits
 
 This endpoint admits all-electron RHF and UHF with a positive electron count and
-compatible integer spin multiplicity, up to 256 atoms and 256 Cartesian AOs,
-subject to the tighter budgets below. `IntegralHF(method="uhf",
+compatible integer spin multiplicity and native Cartesian index ranges,
+subject to the resource budgets below. `IntegralHF(method="uhf",
 spin_multiplicity=2, ...)` and `IntegralUHF(..., spin_multiplicity=2)` select a
 doublet; `MolecularModel` uses its existing `multiplicity=2` argument. The source algebra admits s/p/d/f/g components; this does not guarantee
 that a complete high-angular basis fits the symbolic or native compile budget.
