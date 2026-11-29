@@ -659,7 +659,7 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
             )
         ),
         "initializer_sha256": (
-            "d79b0f5c255b78f1f56f017ca4363aeadb99d978de87279395edb4acd53cf183"
+            "8743efce96744185b07628c3488d6ab6056a679a19a04692d68119472be431d0"
         ),
         "flush_sha256": (
             "1c2e0bb83a12eed7113825855cbe2164f53366b6bb270dd6c1247b498737c77b"
