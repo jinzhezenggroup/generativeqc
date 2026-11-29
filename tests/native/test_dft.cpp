@@ -154,8 +154,8 @@ void tiled_b3lyp_potential() {
       return integrate_b3lyp_rks(basis, grid, displaced, 63).energy;
     };
     constexpr double step = 1e-5;
-    require(std::abs((energy(step) - energy(-step)) / (2.0 * step) -
-                     2.0 * tiled_rks.potential[1]) < 5e-8,
+    require(std::abs((energy(step) - energy(-step)) / (2.0 * step) - 2.0 * tiled_rks.potential[1]) <
+                5e-8,
             "tiled RKS potential is not the discrete density derivative");
   }
   // Match the existing tolerance-based admission for the beta density even
