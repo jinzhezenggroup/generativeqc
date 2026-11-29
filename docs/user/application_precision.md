@@ -588,8 +588,10 @@ policy. GPU4PySCF needs no convergence or other default-setting changes. Equal
 norm thresholds do not imply equal iterations, algorithms or force errors.
 
 Qualified all-electron FP64 restricted CUDA PBE/PBE0/B3LYP/r2SCAN/M06-2X,
-including the electronic component of r2SCAN-3c, and canonical WB97M-V use the molecular GPU4PySCF-style
-**energy AND orbital-gradient** SCF candidate test: `|delta E| < 1e-9` and
+including the electronic component of r2SCAN-3c, and canonical WB97M-V use the
+molecular GPU4PySCF-style **energy AND orbital-gradient** SCF candidate test on
+default and explicit grids, including independently selected WB97M-V XC and
+VV10 grids. The test requires `|delta E| < 1e-9` and
 `||2 C_vir^T F[D] C_occ||_F < sqrt(1e-9)`. Density change remains diagnostic,
 not an extra SCF candidate gate. The native owner evaluates this norm from
 `X^T(FDS-SDF)X/sqrt(2)` with `X^T S X = I`, without equating AO RMS or AO maximum
@@ -604,15 +606,15 @@ The default candidate test is the same for energy-only and energy+force calls;
 requesting forces does not silently tighten SCF. Full-range physical-reference
 exports retain their stricter contract. Set
 `GENERATIVEQC_CUDA_KS_CONVERGENCE=strict` before preparing an owner to keep the
-historical AO/density stopping policy even with the public default E/D controls.
+historical AO/density stopping policy on any grid with the same public default
+E/D controls.
 Unset or empty selects the qualified default; other values fail closed. This
 control participates in CUDA resource and checkpoint identity. It is independent
 of `GENERATIVEQC_CUDA_RHF_CONVERGENCE` and does not change GPU4PySCF settings.
 Neither the default nor matched SCF thresholds promise `1e-7` force repeatability;
 use an explicit stringent request and independent validation for that task.
-CPU, UKS, custom models
-or grids, mixed arithmetic, chunked owners and missing validation resources
-retain the bounded conservative path.
+CPU, UKS, custom models, mixed arithmetic, chunked owners and owners missing
+validation resources retain the bounded conservative path.
 
 Supplying an explicit `TargetAccuracy`, including with Fast or FP64, requests a complete
 same-backend comparison. Balanced, Strict and `audit_auto` also request these
