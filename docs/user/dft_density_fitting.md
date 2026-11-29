@@ -172,11 +172,11 @@ AO row of temporary scratch; if that optional allocation fails, it retains the
 cached dot-product contraction instead. All auxiliary columns and the original
 per-element accumulation order remain unchanged.
 
-The CPU RSH-DF force domain covers all-electron s/p/d/f orbitals, at most
-8 atoms, 64 AOs and 128 primitives, with native unpruned grids and distinct
-nuclei. Its 256 MiB additional numeric inventory excludes DF response internals,
-Python/compiler objects and opaque BLAS/runtime storage, so it is not a complete
-force or process-memory bound. The fitted consumer also enforces 32,000,000 primitive
+The CPU RSH-DF force domain covers all-electron s/p/d/f orbitals with native
+unpruned grids and distinct nuclei. A shape-based 256 MiB additional numeric
+budget is checked before snapshot export. The inventory excludes DF response
+internals, Python/compiler objects and opaque BLAS/runtime storage, so it is not
+a complete force or process-memory bound. The fitted consumer also enforces 32,000,000 primitive
 records and 100,000,000 grid-pair visits; quadratic VV10 work and, in mixed mode,
 the exact LR quartet traversal are included. These semantic limits describe generated
 consumer work; native DF response work is separately owned and unreported.

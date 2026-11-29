@@ -459,9 +459,13 @@ are 2 million primitive records, 1 million XC points, 100 million grid pair
 visits (including per-tile center-pair validation), and 200 million ECP
 quadrature pair-samples. Both interpreter and compiled consumers enforce these
 limits; directional reference grid work includes all `3*natom` traversals.
-The ECP dense-provider domain is at most 16 AOs, 8 atoms, 128 primitives and
-128 ECP terms. Pair-samples count both fixed CPU provider grids, all ECP
-centers, and triangular AO pairs, including radial shells that may be skipped.
+The CPU dense-provider export is admitted by its byte capacity rather than
+fixed atom, AO, primitive or term counts. Pair-samples count both fixed CPU
+provider grids, all ECP centers, and triangular AO pairs, including radial
+shells that may be skipped. The same work allowance independently bounds
+radial scans of all terms for each active center; the CPU provider shares these
+radial potentials across AO pairs. A standalone diagnostic without a complete
+host budget still limits the ECP provider and its export copies to 256 MiB.
 The returned work ledger reports bounds/budgets and checks the executed
 primitive count before publication. These are semantic work bounds, not FLOP,
 wall-time or total host-memory guarantees.

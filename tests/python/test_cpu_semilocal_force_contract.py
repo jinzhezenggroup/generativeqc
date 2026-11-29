@@ -31,6 +31,7 @@ from generativeqc import (
 from generativeqc import batch as batch_module
 from generativeqc import calculator as calculator_module
 from generativeqc._cpu_force_resources import (
+    CPU_FORCE_HOST_CAP,
     cpu_force_inventory,
     qualified_direct_semilocal_context,
 )
@@ -579,9 +580,9 @@ def test_explicit_force_numeric_caps_stay_closed(
     from generativeqc_compiler import dft
 
     basis = SimpleNamespace(
-        nao=25,
+        nao=800,
         natom=3,
-        nprimitive=22,
+        nprimitive=800,
         shells=(SimpleNamespace(angular_momentum=2),),
     )
 
@@ -595,23 +596,23 @@ def test_explicit_force_numeric_caps_stay_closed(
     monkeypatch.setattr(dft, "NativeAO", lambda *args, **kwargs: AO())
     with (
         calc.prepare_batch([WATER]) as batch,
-        pytest.raises(RuntimeError, match="dense-export domain exceeded"),
+        pytest.raises(RuntimeError, match="additional-host byte budget exceeded"),
     ):
         batch.execute(strict=True, properties=FORCES)
-    with pytest.raises(RuntimeError, match="dense-export domain exceeded"):
+    with pytest.raises(RuntimeError, match="additional-host byte budget exceeded"):
         calc.singlepoint(WATER, properties=FORCES)
     for shape in ((17, 3, 22), (2, 9, 6), (2, 2, 129)):
-        with pytest.raises(ValueError, match="dense-export domain exceeded"):
-            cpu_force_inventory(
-                SimpleNamespace(
-                    nao=shape[0],
-                    natom=shape[1],
-                    nprimitive=shape[2],
-                    shells=basis.shells,
-                ),
-                grid_points=10,
-                ecp_terms=0,
-            )
+        inventory = cpu_force_inventory(
+            SimpleNamespace(
+                nao=shape[0],
+                natom=shape[1],
+                nprimitive=shape[2],
+                shells=basis.shells,
+            ),
+            grid_points=10,
+            ecp_terms=0,
+        )
+        assert 0 < sum(inventory.values()) < CPU_FORCE_HOST_CAP
 
 
 @pytest.mark.parametrize("failure", [MemoryError, ValueError])
