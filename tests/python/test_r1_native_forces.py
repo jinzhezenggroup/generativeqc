@@ -21,6 +21,11 @@ METHODS = [
     ("m06-2x", "M06-2X"),
     ("mn15", "MN15"),
 ]
+CPU_AUTO_METHODS = [
+    (method, functional)
+    for method, functional in METHODS
+    if method in {"pbe0", "pbe50", "b3lyp", "r2scan"}
+]
 H2 = [("H", (0.12, -0.09, -0.71)), ("H", (-0.08, 0.13, 0.79))]
 
 
@@ -103,6 +108,30 @@ def test_all_curated_native_force_routes(
     functional: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _check_curated_native_force_route(
+        device, device if fitted else "none", spin, method, functional, monkeypatch
+    )
+
+
+@pytest.mark.parametrize("spin", [0, 1])
+@pytest.mark.parametrize("method,functional", CPU_AUTO_METHODS)
+def test_auto_cpu_curated_native_force_routes(
+    spin: int, method: str, functional: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Auto and explicit CPU fitting share the qualified prepared force owner."""
+    _check_curated_native_force_route(
+        "cpu", "auto", spin, method, functional, monkeypatch
+    )
+
+
+def _check_curated_native_force_route(
+    device: str,
+    fitting: str,
+    spin: int,
+    method: str,
+    functional: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Both spins and approximations keep the same independent Hamiltonian.
 
     Treutler level zero is an identical, independent quadrature prescription,
@@ -110,6 +139,7 @@ def test_all_curated_native_force_routes(
     domain, including its independent exact LR owner in the mixed DF model.
     """
     require_backend(device)
+    fitted = fitting != "none"
     if fitted and method == "wb97m-v":
         # This fixture's independent oracle retains the mixed exact-LR model.
         monkeypatch.setenv("GENERATIVEQC_DF_RANGE_EXCHANGE", "direct")
@@ -125,7 +155,7 @@ def test_all_curated_native_force_routes(
         basis="sto-3g",
         basis_representation="spherical",
         device=device,
-        density_fitting=device if fitted else "none",
+        density_fitting=fitting,
         ks_options=KsOptions(
             grid=GridSpec.treutler(0),
             nonlocal_grid=GridSpec.treutler(0) if method == "wb97m-v" else None,

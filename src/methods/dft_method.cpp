@@ -831,14 +831,13 @@ class KsPreparedState final : public KsSingleOwnerPort {
                       !range_strategy_ || !nonlocal_ ||
                       execution_plan_.range_omega != scf::native_range_force_omega))
       return false;
-    // Auto is not itself a derivative provider. LDA/PBE DF-J and qualified
-    // wB97M-V can reuse the explicit CPU owners after the resolved Fock terms
-    // and all-electron domain have been authenticated.
+    // Auto is not itself a derivative provider. Match the actual CPU fit and
+    // the existing stationary profile before sharing the explicit fit owner.
     const auto& strategy = fock_.strategy();
     const auto& spec = strategy.spec;
-    const bool ordinary_df_j = !composite && !execution_plan_.automatic_program &&
-                               !spec.exchange.present &&
-                               options_.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+    const bool ordinary_fp64 = !composite && !execution_plan_.automatic_program &&
+                               options_.precision_mode == GENERATIVEQC_PRECISION_FP64;
+    const bool ordinary_df_j = ordinary_fp64 && !spec.exchange.present &&
                                (execution_plan_.semilocal_family == dft::SemilocalFamily::Lda ||
                                 execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe);
     const bool system_has_ecp = !system_.ecp_terms.empty() ||
@@ -848,8 +847,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
         ordinary_df_j && execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
         strategy.backend == scf::FockBackend::Cpu && system_has_ecp;
+    const bool ordinary_uncorrected_auto_fit =
+        ordinary_fp64 && strategy.precision == scf::FockPrecision::Float64 &&
+        !execution_plan_.dispersion.kind && !execution_plan_.d4_correction;
     const bool automatic_cpu_fit =
-        (ordinary_df_j || composite) &&
+        (ordinary_df_j || composite || ordinary_uncorrected_auto_fit) &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
         strategy.backend == scf::FockBackend::Cpu && (!system_has_ecp || automatic_cpu_pbe_ecp);
     if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
