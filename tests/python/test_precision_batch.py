@@ -145,6 +145,39 @@ def test_changed_candidate_action_rejects_before_fleet_execution(
         assert fleet.executions == []
 
 
+def test_missing_audit_seed_action_rejects_before_fleet_preparation_or_execution(
+    fleet: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    facade = PrecisionCalculator(policy="balanced")
+    monkeypatch.setattr(
+        facade._candidate._library,
+        "generativeqc_precision_audit_seed_action_query_v1",
+        None,
+    )
+    with pytest.raises(
+        NotImplementedError, match="required precision audit-seed action query"
+    ):
+        facade.prepare_batch([ATOMS])
+    assert fleet.fleets == [] and fleet.executions == [] and fleet.exports == 0
+
+
+def test_changed_audit_seed_action_rejects_before_fleet_execution(
+    fleet: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    facade = PrecisionCalculator(policy="balanced")
+    with facade.prepare_batch([ATOMS]) as prepared:
+        monkeypatch.setattr(
+            facade._candidate._library,
+            "generativeqc_precision_audit_seed_action_query_v1",
+            None,
+        )
+        with pytest.raises(
+            NotImplementedError, match="required precision audit-seed action query"
+        ):
+            prepared.execute()
+        assert fleet.executions == []
+
+
 def test_missing_observable_protocol_rejects_before_candidate_fleet_work(
     fleet: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -349,6 +382,9 @@ def fleet(backend: Any, monkeypatch: Any, policy_library: Any) -> Any:
             setattr(calculator._library, symbol, getattr(library, symbol))
         calculator._library.generativeqc_precision_candidate_action_query_v1 = (
             policy_library.generativeqc_precision_candidate_action_query_v1
+        )
+        calculator._library.generativeqc_precision_audit_seed_action_query_v1 = (
+            policy_library.generativeqc_precision_audit_seed_action_query_v1
         )
         calculator._library.generativeqc_internal_precision_seed_lease_bytes_fit_v1 = (
             library.generativeqc_internal_precision_seed_lease_bytes_fit_v1
@@ -696,13 +732,15 @@ def test_audit_seed_budget_falls_back_to_full_cold_audit(fleet: Any) -> None:
 
 
 def test_tighter_verification_never_uses_regular_audit_seed(fleet: Any) -> None:
-    """A failed comparison still triggers an independent tighter SCF."""
+    """Fallback stays cold without consuming the auditor's retained history."""
     fleet.fleet_outputs = [
         [item(energy=-1)],
         [item(energy=-1)],
         [item(energy=-2)],
         [item(energy=-1)],
         [item(energy=-1 + 1e-8)],
+        [item(energy=-1)],
+        [item(energy=-1)],
     ]
     with PrecisionCalculator(
         policy=PrecisionPolicy("fp64", target=ENERGY)
@@ -713,6 +751,12 @@ def test_tighter_verification_never_uses_regular_audit_seed(fleet: Any) -> None:
         assert result.items[0].precision_validation.solve_count == 3
         np.testing.assert_array_equal(fleet.executions[3][3][0][0], -1)
         assert fleet.executions[4][3] == [None]
+        prepared.execute(strict=True)
+        candidate_seed = fleet.executions[5][3][0]
+        audit_seed = fleet.executions[6][3][0]
+        assert candidate_seed is not None and audit_seed is not None
+        np.testing.assert_array_equal(candidate_seed[0], np.full(4, -2))
+        np.testing.assert_array_equal(audit_seed[0], np.full(4, -1))
 
 
 def test_snapshot_geometry_and_per_item_audit_failure(fleet: Any) -> None:

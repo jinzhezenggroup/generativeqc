@@ -23,7 +23,11 @@ from ._precision_execution import (
 )
 from ._precision_seed_lease import (
     UINT64_MAX,
+    AuditSeedAction,
+    AuditSeedRole,
+    decide_precision_audit_seed_action,
     precision_seed_lease_bytes_fit,
+    require_precision_audit_seed_action,
     require_precision_seed_lease_policy,
 )
 from ._warm_seed_native import require_seed_protocol
@@ -150,6 +154,7 @@ class PreparedPrecisionBatch:
         require_precision_schedule(self._calculator._library)
         require_candidate_action(self._calculator._library)
         require_precision_seed_lease_policy(self._calculator._library)
+        require_precision_audit_seed_action(self._calculator._library)
         require_observable_comparison(self._calculator._library)
         require_candidate_classification(self._calculator._library)
         require_seed_protocol(self._calculator._library)
@@ -358,12 +363,25 @@ class PreparedPrecisionBatch:
                             require_seed_protocol(owner._library)
                             lease = self._audit_seeds[index]
                             reusable = role == "fp64_audit"
-                            if lease is not None and (
-                                lease.signature != calculator._model_signature()
-                                or lease.systems != (atoms,)
-                            ):
+                            identity_matches = lease is not None and (
+                                lease.signature == calculator._model_signature()
+                                and lease.systems == (atoms,)
+                            )
+                            seed_action = decide_precision_audit_seed_action(
+                                calculator._library,
+                                AuditSeedRole.AUDIT
+                                if reusable
+                                else AuditSeedRole.FALLBACK_VERIFICATION,
+                                seed_present=lease is not None,
+                                identity_matches=identity_matches,
+                            )
+                            if seed_action == AuditSeedAction.DROP_STALE:
                                 self._audit_seeds[index] = lease = None
-                            if reusable and lease is not None:
+                            if seed_action == AuditSeedAction.RESTORE:
+                                if lease is None:
+                                    raise RuntimeError(
+                                        "native audit-seed action requested a missing lease"
+                                    )
                                 lease.restore(owner, updates=self._updates)
                             else:
                                 owner.set_warm_start_updates(self._updates)
@@ -502,6 +520,7 @@ class PreparedPrecisionBatch:
             require_precision_schedule(self._calculator._library)
             require_candidate_action(self._calculator._library)
             require_precision_seed_lease_policy(self._calculator._library)
+            require_precision_audit_seed_action(self._calculator._library)
             require_observable_comparison(self._calculator._library)
             require_candidate_classification(self._calculator._library)
             require_seed_protocol(self._calculator._library)

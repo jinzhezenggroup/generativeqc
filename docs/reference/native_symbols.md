@@ -269,6 +269,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_precision_candidate_query_v1](#native-c-generativeqc-precision-candidate-query-v1)
 - [generativeqc_precision_controls_query_v1](#native-c-generativeqc-precision-controls-query-v1)
 - [generativeqc_precision_candidate_action_query_v1](#native-c-generativeqc-precision-candidate-action-query-v1)
+- [generativeqc_precision_audit_seed_action_query_v1](#native-c-generativeqc-precision-audit-seed-action-query-v1)
 - [generativeqc_precision_execution_callback_v1](#native-c-generativeqc-precision-execution-callback-v1)
 - [generativeqc_precision_execution_run_v1](#native-c-generativeqc-precision-execution-run-v1)
 - [generativeqc_observable_comparison_query_v1](#native-c-generativeqc-observable-comparison-query-v1)
@@ -7099,6 +7100,35 @@ ABI_MISMATCH for incompatible descriptor headers. Output stays unchanged.
 Python policy fallback, resource allocation or implicit retry is performed.
 
 **Units.** Action and status values are dimensionless enum codes.
+
+(native-c-generativeqc-precision-audit-seed-action-query-v1)=
+## generativeqc_precision_audit_seed_action_query_v1
+
+Source: [precision_admission.h](../../include/generativeqc/precision_admission.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_precision_audit_seed_action_query_v1 ( const generativeqc_precision_audit_seed_action_context_v1 * context , generativeqc_precision_audit_seed_action_v1 * output ) ;
+```
+
+**Behavior.** Select whether an independent audit seed is restored, dropped as
+stale, kept unused for a cold verification, or absent for a cold solve.
+A matching audit seed is never restored for fallback verification.
+
+**Inputs.** Nonnull versioned context and output. Role and Boolean facts use the
+declared enums/codes; identity_matches must be zero when no seed is present.
+
+**Outputs.** Transactionally write policy version 1 and one typed action.
+
+**Errors.** INVALID_ARGUMENT for unknown roles, malformed flags, or identity
+facts without a seed; ABI_MISMATCH for incompatible descriptor headers.
+Output stays unchanged on failure.
+
+**Lifetime.** Inputs are copied before output is written; no pointer is retained.
+
+**Execution.** Constant-storage, allocation-free host decision; no solve,
+snapshot read/write, device work, Python fallback, or lease ownership change.
+
+**Units.** Action and role values are dimensionless enum codes.
 
 (native-c-generativeqc-precision-execution-callback-v1)=
 ## generativeqc_precision_execution_callback_v1

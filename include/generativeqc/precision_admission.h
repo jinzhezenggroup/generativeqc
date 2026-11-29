@@ -248,6 +248,47 @@ GENERATIVEQC_API generativeqc_status generativeqc_precision_candidate_action_que
     const generativeqc_precision_candidate_action_context_v1* context,
     generativeqc_precision_candidate_action_v1* output);
 
+enum {
+  GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_AUDIT = 0,
+  GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_FALLBACK_VERIFICATION = 1
+};
+
+enum {
+  GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_COLD = 0,
+  GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_RESTORE = 1,
+  GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_DROP_STALE = 2,
+  GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_KEEP_COLD = 3
+};
+
+/** Facts needed to select the use of an independent audit-seed lease. */
+typedef struct generativeqc_precision_audit_seed_action_context_v1 {
+  uint32_t struct_size, abi_version, role, seed_present, identity_matches;
+} generativeqc_precision_audit_seed_action_context_v1;
+
+/** Typed disposition; the native query never owns or accesses seed storage. */
+typedef struct generativeqc_precision_audit_seed_action_v1 {
+  uint32_t struct_size, abi_version, policy_version, action;
+} generativeqc_precision_audit_seed_action_v1;
+
+/** @native-contract generativeqc_precision_audit_seed_action_query_v1
+ * @behavior Select whether an independent audit seed is restored, dropped as
+ * stale, kept unused for a cold verification, or absent for a cold solve.
+ * A matching audit seed is never restored for fallback verification.
+ * @inputs Nonnull versioned context and output. Role and Boolean facts use the
+ * declared enums/codes; identity_matches must be zero when no seed is present.
+ * @outputs Transactionally write policy version 1 and one typed action.
+ * @errors INVALID_ARGUMENT for unknown roles, malformed flags, or identity
+ * facts without a seed; ABI_MISMATCH for incompatible descriptor headers.
+ * Output stays unchanged on failure.
+ * @lifetime Inputs are copied before output is written; no pointer is retained.
+ * @execution Constant-storage, allocation-free host decision; no solve,
+ * snapshot read/write, device work, Python fallback, or lease ownership change.
+ * @units Action and role values are dimensionless enum codes.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_precision_audit_seed_action_query_v1(
+    const generativeqc_precision_audit_seed_action_context_v1* context,
+    generativeqc_precision_audit_seed_action_v1* output);
+
 /** retry_candidate is 0/1. Only an explicitly retryable candidate callback
  * failure may select one FP64 replacement. All reserved fields are zero. */
 typedef struct generativeqc_precision_execution_context_v1 {
