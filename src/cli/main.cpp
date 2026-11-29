@@ -956,6 +956,57 @@ std::string_view initial_guess_outcome_name(std::uint32_t outcome) {
   }
 }
 
+/** Lease and execute one item through the same named KS owner as SDK/Python
+ * fleet consumers. The run command still publishes one scalar result or fails
+ * before writing output; it never retries without the lease. */
+generativeqc::CalculationResult execute_leased_direct_ks(
+    generativeqc::Context& context, const generativeqc::System& system,
+    generativeqc_method_descriptor method, const RunOptions& options,
+    const generativeqc::cli::CpuHostAdmission& admission, generativeqc_property_flags requested) {
+  const auto& program = *admission.direct_ks_program;
+  const auto& grid = options.grid;
+  generativeqc_ks_options controls{};
+  controls.struct_size = sizeof(controls);
+  controls.abi_version = GENERATIVEQC_ABI_VERSION;
+  controls.grid_version = grid.version;
+  controls.radial_points = grid.radial_points;
+  controls.angular_polar = grid.angular_polar;
+  controls.angular_azimuth = grid.angular_azimuth;
+  controls.partition_iterations = grid.partition_iterations;
+  controls.coincident_tolerance = grid.coincident_tolerance;
+  controls.tile_points = grid.tile_points;
+  controls.force_tile_points = grid.force_tile_points;
+  controls.xc_execution_schedule = GENERATIVEQC_XC_EXECUTION_DEVICE_FUSED;
+  controls.nonlocal_maximum_bytes = options.nonlocal_memory_bytes;
+  method.method = program.carrier;
+  method.ks_options = &controls;
+  generativeqc_named_ks_descriptor named{};
+  named.struct_size = sizeof(named);
+  named.abi_version = GENERATIVEQC_ABI_VERSION;
+  named.name = program.name.data();
+  named.identity = program.identity.data();
+  const generativeqc::HostResources pool(admission.effective_limit_bytes);
+  const std::array<const generativeqc::System*, 1> systems{&system};
+  auto batch = generativeqc::Batch::prepare_named_ks_with_direct_host_resources(
+      context, systems, method, named, pool, admission.effective_limit_bytes, requested, 0);
+  const auto lease = pool.snapshot();
+  if (lease.owner_count != 1 ||
+      lease.retained_bytes + lease.workspace_bytes != admission.peak_bytes)
+    throw std::logic_error("Direct CPU KS host lease disagrees with the quoted host inventory");
+  auto item = std::move(batch.execute({}, options.forces).front());
+  if (item.status != GENERATIVEQC_STATUS_SUCCESS) {
+    const auto* detail = generativeqc_context_get_last_detail(context.get());
+    throw generativeqc::Error(
+        item.status, detail && *detail ? detail : generativeqc_status_message(item.status));
+  }
+  if (!item.converged) generativeqc::check(GENERATIVEQC_STATUS_NOT_CONVERGED);
+  return {
+      item.energy,           options.forces ? std::optional(std::move(item.forces)) : std::nullopt,
+      item.iterations,       item.density_rms,
+      item.executed_backend, item.correlation,
+      item.density_rms,      item.physical_residual_rms};
+}
+
 int run(RunOptions options) {
   const std::vector<generativeqc_atom> atoms = read_xyz(options);
   generativeqc::cli::NativeBasisData basis;
@@ -1053,33 +1104,35 @@ int run(RunOptions options) {
     generativeqc::check(generativeqc_device_resources_create(&inventory, &owner));
     resources.reset(owner);
   }
-  generativeqc::Calculation calculation = [&]() -> generativeqc::Calculation {
-    const auto* row = options.composition;
-    if (!row) return {context, system, method, resources.get()};
-    if (resources)
-      throw UsageError("named KS native preparation does not support --owned-device-bytes");
-    const bool cpu_df_budget =
-        host_admission && options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
-    return generativeqc::prepare_named_ks(
-        context, system, method, std::string(row->name), options.grid,
-        options.nonlocal_memory_bytes, options.dispersion_memory_bytes, row->identity.data(),
-        options.nonlocal_grid, options.cpu_packed_eri_bytes,
-        cpu_df_budget ? host_admission->effective_limit_bytes : 0,
-        cpu_df_budget
-            ? GENERATIVEQC_PROPERTY_ENERGY | (options.forces ? GENERATIVEQC_PROPERTY_FORCES : 0u)
-            : 0u);
-  }();
-  // A method-family name alone never qualifies analytic forces. The exact
-  // prepared model, DF provider, backend and geometry own force admission.
-  if (options.forces && !(calculation.supported_properties() & GENERATIVEQC_PROPERTY_FORCES))
-    throw UsageError(is_dft(options)
-                         ? "native CLI DFT forces are not exposed for this prepared context"
-                         : "analytic forces are unavailable for this prepared context");
   const generativeqc_property_flags requested =
       GENERATIVEQC_PROPERTY_ENERGY | (options.forces ? GENERATIVEQC_PROPERTY_FORCES : 0u);
-  const auto result = calculation.execute(requested);
-  const auto guess =
-      options.initial_guess.kind ? calculation.initial_guess_diagnostic() : std::nullopt;
+  std::optional<generativeqc_initial_guess_diagnostic> guess;
+  const auto result = [&]() -> generativeqc::CalculationResult {
+    if (host_admission && host_admission->direct_ks_program)
+      return execute_leased_direct_ks(context, system, method, options, *host_admission, requested);
+    auto calculation = [&]() -> generativeqc::Calculation {
+      const auto* row = options.composition;
+      if (!row) return {context, system, method, resources.get()};
+      if (resources)
+        throw UsageError("named KS native preparation does not support --owned-device-bytes");
+      const bool cpu_df_budget =
+          host_admission && options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
+      return generativeqc::prepare_named_ks(
+          context, system, method, std::string(row->name), options.grid,
+          options.nonlocal_memory_bytes, options.dispersion_memory_bytes, row->identity.data(),
+          options.nonlocal_grid, options.cpu_packed_eri_bytes,
+          cpu_df_budget ? host_admission->effective_limit_bytes : 0,
+          cpu_df_budget ? requested : 0u);
+    }();
+    // The prepared model, provider, backend and geometry own force admission.
+    if (options.forces && !(calculation.supported_properties() & GENERATIVEQC_PROPERTY_FORCES))
+      throw UsageError(is_dft(options)
+                           ? "native CLI DFT forces are not exposed for this prepared context"
+                           : "analytic forces are unavailable for this prepared context");
+    auto output = calculation.execute(requested);
+    if (options.initial_guess.kind) guess = calculation.initial_guess_diagnostic();
+    return output;
+  }();
   const bool guess_declined =
       options.automatic_initial_guess() && !guess &&
       generativeqc::cli::automatic_preliminary_target_declined(options, atoms, basis);
@@ -1123,11 +1176,14 @@ int run(RunOptions options) {
     }
     std::cout << ",\"energy_hartree\":" << result.energy << ","
               << "\"iterations\":" << result.iterations;
-    if (host_admission)
+    if (host_admission) {
       std::cout << ",\"resource_admission\":{\"modeled_host_peak_bytes\":"
                 << host_admission->peak_bytes
-                << ",\"effective_host_limit_bytes\":" << host_admission->effective_limit_bytes
-                << "}";
+                << ",\"effective_host_limit_bytes\":" << host_admission->effective_limit_bytes;
+      if (host_admission->direct_ks_program)
+        std::cout << ",\"owner\":\"native-direct-cpu-ks-host-lease-v1\"";
+      std::cout << "}";
+    }
     if (guess) {
       std::cout << ",\"initial_guess\":{\"kind\":\"" << options.initial_guess_name << '"';
       if (!resolved_guess.empty()) std::cout << ",\"resolved_kind\":\"" << resolved_guess << '"';
