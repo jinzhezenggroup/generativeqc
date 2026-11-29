@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #include "d4_eeq_oracle_fixtures.hpp"
@@ -393,7 +394,14 @@ struct GpuEval {
 };
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  // CTest runs the small independent oracles without arguments; the large
+  // workspace boundary is a separate invocation of the same executable.
+  const bool large_only = argc == 2 && std::string_view(argv[1]) == "--large-capacity";
+  if (argc != 1 && !large_only) {
+    std::fprintf(stderr, "usage: %s [--large-capacity]\n", argv[0]);
+    return 1;
+  }
   int devices = 0;
   const auto error = cudaGetDeviceCount(&devices);
   if (error == cudaErrorNoDevice || error == cudaErrorInsufficientDriver ||
@@ -402,10 +410,10 @@ int main() {
   try {
     checked(error);
     GpuEval evaluate;
+    if (large_only) return evaluate.large_hessian_case();
     if (const int rc = evaluate.individual_cases()) return rc;
     if (const int rc = evaluate.directional_cases()) return rc;
     if (const int rc = evaluate.complete_hessian_cases()) return rc;
-    if (const int rc = evaluate.large_hessian_case()) return rc;
     return evaluate.ragged_cases();
   } catch (const std::exception& error) {
     std::fprintf(stderr, "CUDA D4 EEQ test: %s\n", error.what());
