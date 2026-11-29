@@ -57,6 +57,23 @@ The same reservation is available to C and C++ single-system and fleet
 preparation through the named KS descriptor. Checkpoint/export or other
 operations outside the energy/force plan have no capacity guarantee from it.
 
+Prepared batches can also share a host lease for all-electron, strict-FP64,
+Direct CPU LDA/PBE RKS and UKS energy plans, or plans that explicitly include
+native analytic forces. Pass the matching `ResourcePlan` and a
+`HostResources` pool to `Calculator.prepare_batch`; quote force capacity with
+`properties=("energy", "forces")`, and use `ks_export=True` for force replay.
+An energy-only lease cannot be promoted to forces. Native preparation
+recomputes retained and workspace capacity from the actual systems, checks the
+per-plan and shared limits, and verifies prepared force capability before
+returning. Live leases add retained capacity and share the largest workspace;
+preparation and replay serialize that workspace. This modeled reservation
+does not cap process RSS.
+
+This Direct lease excludes fitted or packed ERIs, ECPs, hybrids and range
+exchange, nonlocal or dispersion corrections, preliminary guesses, and
+incremental Direct J/K. If the named native bridge or required prepared
+capability is unavailable, preparation fails rather than using a fallback.
+
 The Python batch interface also accepts a shared `HostResources` pool for
 all-electron Direct FP64 CUDA LDA/PBE RKS and UKS with through-d shells,
 device-fused XC and `initial_guess=None`. Use an explicit

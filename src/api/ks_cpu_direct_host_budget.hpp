@@ -1,0 +1,151 @@
+#pragma once
+
+#include <algorithm>
+#include <limits>
+#include <memory>
+#include <mutex>
+
+#include "api/host_resources.hpp"
+#include "api/named_ks_inputs.hpp"
+#include "core/types.hpp"
+#include "methods/dft_method_preparation.hpp"
+#include "methods/method.hpp"
+#include "molecule/basis.hpp"
+#include "runtime/bounded_workspace.hpp"
+#include "scf/ks_host_resources.hpp"
+
+namespace generativeqc::api {
+
+/** Native admission for ordinary Direct CPU LDA/PBE prepared batches.
+ * The direct primal and optional analytic-force layouts come from the shared
+ * KS fleet inventory; Hessian response storage is intentionally not part of
+ * this lease. The prepared plan must independently authenticate force support.
+ */
+class CpuKsDirectHostAdmission {
+ public:
+  CpuKsDirectHostAdmission(const NamedKsInputs& named, generativeqc_backend backend,
+                           const generativeqc_host_resources& resources, std::uint64_t limit,
+                           generativeqc_property_flags properties)
+      : limit_(limit), properties_(properties), shared_(resources.ledger) {
+    constexpr auto energy = GENERATIVEQC_PROPERTY_ENERGY;
+    constexpr auto energy_and_forces = energy | GENERATIVEQC_PROPERTY_FORCES;
+    if (!shared_ || limit_ > std::numeric_limits<std::int64_t>::max() ||
+        (properties_ != energy && properties_ != energy_and_forces))
+      throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                                 "invalid Direct CPU KS host admission controls");
+
+    const auto* program = named.program;
+    const auto* direct_program =
+        program ? methods::named_ks::cpu_df_energy_program(program->identity) : nullptr;
+    const auto& method = named.method.base;
+    // This catalog query is the exact four-program LDA/PBE RKS/UKS whitelist;
+    // graph aliases such as libxc:pbe qualify by identity, never by entry pointer.
+    if (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE || !program || !direct_program ||
+        program->spin != direct_program->spin || program->dispersion.kind ||
+        program->nonlocal.variant || program->exchange_count ||
+        named.selection.cpu_packed_eri_maximum_bytes || named.selection.cpu_df_host_maximum_bytes ||
+        named.selection.cpu_df_host_properties || named.selection.host_resources ||
+        method.density_fitting_auxiliary_basis ||
+        (method.initial_guess && method.initial_guess->kind))
+      throw methods::MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "shared host lease requires named all-electron Direct CPU LDA/PBE KS");
+
+    methods::detail::NativeKsExecutionPlan plan;
+    auto options = methods::detail::dft_options(method, backend, plan);
+    if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
+        options.precision_mode != GENERATIVEQC_PRECISION_FP64 || options.incremental_direct_jk ||
+        options.preliminary_guess || plan.nonlocal_correlation || plan.range_exchange ||
+        plan.dispersion.kind || plan.spin_channels != program->spin)
+      throw methods::MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "shared host lease requires ordinary strict-FP64 Direct CPU KS execution");
+
+    grid_ = methods::detail::ks_grid_options(method, options, plan);
+    first_ao_derivatives_ = plan.semilocal_family != dft::SemilocalFamily::Lda;
+    spins_ = plan.spin_channels;
+    diis_ = options.diis_history;
+    iterations_ = options.max_iterations;
+    tile_ = options.xc_tile_points;
+    execution_ = scf::cpu_ks_host_execution(false, forces());
+  }
+
+  void append(const core::System& system) {
+    if (has_ecp(system))
+      throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                                 "shared Direct CPU KS host lease requires all-electron systems");
+    const auto orbital = describe(system);
+    const scf::CpuKsHostResourceShape shape{system.atoms.size(),
+                                            orbital.aos,
+                                            orbital.cartesian_aos,
+                                            orbital.shells,
+                                            orbital.primitives,
+                                            spins_,
+                                            orbital.maximum_angular,
+                                            0,
+                                            dft::grid_point_count(system, grid_),
+                                            grid_.radial_points,
+                                            grid_.angular_polar,
+                                            tile_,
+                                            diis_,
+                                            iterations_,
+                                            first_ao_derivatives_,
+                                            false,
+                                            0};
+    fleet_.append(shape, 1, execution_);
+    if (fleet_.inventory()[14] > limit_)
+      throw methods::MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                 "native Direct CPU KS host capacity exceeds the local limit");
+  }
+
+  generativeqc_property_flags properties() const noexcept { return properties_; }
+  bool forces() const noexcept { return properties_ & GENERATIVEQC_PROPERTY_FORCES; }
+
+  std::unique_lock<std::mutex> use_workspace() const { return shared_->use_workspace(); }
+
+  std::shared_ptr<runtime::HostResourceLease> reserve() const {
+    const auto inventory = fleet_.inventory();
+    if (inventory[14] > limit_)
+      throw methods::MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                 "native Direct CPU KS host capacity exceeds the local limit");
+    try {
+      return std::make_shared<runtime::HostResourceLease>(shared_, inventory[12], inventory[13]);
+    } catch (const std::bad_alloc&) {
+      throw methods::MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                 "shared host capacity exceeded");
+    }
+  }
+
+ private:
+  struct OrbitalShape {
+    std::uint64_t aos{}, cartesian_aos{}, shells{}, primitives{}, maximum_angular{};
+  };
+
+  static bool has_ecp(const core::System& system) {
+    return !system.ecp_terms.empty() ||
+           std::any_of(system.atoms.begin(), system.atoms.end(),
+                       [](const auto& atom) { return atom.ecp_core != 0; });
+  }
+
+  static OrbitalShape describe(const core::System& system) {
+    OrbitalShape shape{molecule::ao_count(system), molecule::cartesian_ao_count(system),
+                       system.shells.size(), 0, 0};
+    for (const auto& shell : system.shells) {
+      shape.primitives = runtime::size_add(shape.primitives, shell.primitives.size());
+      shape.maximum_angular =
+          std::max<std::uint64_t>(shape.maximum_angular, shell.angular_momentum);
+    }
+    return shape;
+  }
+
+  std::uint64_t limit_;
+  generativeqc_property_flags properties_;
+  std::shared_ptr<runtime::HostResourceLedger> shared_;
+  dft::GridSpec grid_;
+  std::uint64_t spins_{}, diis_{}, iterations_{}, tile_{};
+  bool first_ao_derivatives_{};
+  scf::KsHostExecution execution_{scf::KsHostExecution::cpu};
+  scf::CpuKsHostFleetResources fleet_;
+};
+
+}  // namespace generativeqc::api
