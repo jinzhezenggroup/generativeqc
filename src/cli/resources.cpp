@@ -507,7 +507,8 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
   const bool ks_forces = ks && options.forces;
   const bool cpu_ks_df = cpu_program && !derivative && !packed_cap && !options.nonlocal_grid &&
                          !options.basis_program && !options.initial_guess.kind &&
-                         options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+                         (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
+                          options.density_fitting == GENERATIVEQC_DENSITY_FITTING_AUTO) &&
                          method_generated::cpu_df_energy_program(ks_program->identity);
   if (derivative) {
     plan["property"] = derivative->operation;
@@ -697,7 +698,7 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
     plan["orbital"]["ecp_terms"] = basis.ecp_terms.size();
     plan["orbital"]["ecp_core_electrons"] = basis.core_electrons;
     plan["ecp_workspace"] = ecp_workspace;
-    if (fitted) {
+    if (fitted && !(cpu_ks_df && options.auxiliary_basis_explicit)) {
       plan["diagnostic"] = "ECP density fitting is not qualified";
       return finish();
     }

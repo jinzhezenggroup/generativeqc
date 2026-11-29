@@ -1634,9 +1634,11 @@ def ks_resource_request(
                 raise NotImplementedError(
                     "a fitted KS auxiliary basis must not carry ECPs"
                 )
-            if cpu_fitted and orbital.get("ecp_terms"):
-                raise NotImplementedError("CPU DF KS host resource plans exclude ECPs")
-            if include_forces and orbital.get("ecp_terms"):
+            if cpu_fitted and orbital.get("ecp_terms") and auxiliary_basis is None:
+                raise NotImplementedError(
+                    "CPU DF KS ECP plans require an explicit auxiliary"
+                )
+            if not cpu_fitted and include_forces and orbital.get("ecp_terms"):
                 raise NotImplementedError(
                     "fitted KS ECP resource planning does not cover forces"
                 )
