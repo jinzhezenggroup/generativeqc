@@ -1078,7 +1078,19 @@ CpuHostAdmission admit_cpu_host_budget(const RunOptions& options,
     throw Error(plan.at("status") == "infeasible" ? GENERATIVEQC_STATUS_OUT_OF_MEMORY
                                                   : GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                 plan.at("diagnostic").get<std::string>());
-  return {plan.at("peak_bytes").at("host").get<Bytes>(), plan.at("limits").at("host").get<Bytes>()};
+  const auto* program = resource_ks_program(options);
+  const bool has_ecp =
+      !expanded_basis.ecp_terms.empty() ||
+      std::ranges::any_of(expanded_basis.core_electrons, [](auto core) { return core != 0; });
+  // Match the exact ordinary LDA/PBE graph, not a public name or the PBE spin
+  // carrier (which is also used by hybrid and corrected programs). Other
+  // modeled plans keep their existing behavior until their native lease lands.
+  const bool direct_ks =
+      program && program->cpu && method_generated::cpu_df_energy_program(program->identity) &&
+      options.density_fitting == GENERATIVEQC_DENSITY_FITTING_NONE && !options.initial_guess.kind &&
+      !options.cpu_packed_eri_bytes && !options.nonlocal_grid && !has_ecp;
+  return {plan.at("peak_bytes").at("host").get<Bytes>(), plan.at("limits").at("host").get<Bytes>(),
+          direct_ks ? program : nullptr};
 }
 
 int resources_command(const RunOptions& options, std::span<const generativeqc_atom> atoms,

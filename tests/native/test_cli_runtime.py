@@ -342,6 +342,83 @@ class RuntimeTests(unittest.TestCase):
                 )
                 self.assertFalse(trace.exists())
 
+    def test_direct_cpu_ks_run_enforces_native_host_lease(self) -> None:
+        """The CLI quote and native lease agree for registered and named KS."""
+        fixture = self.root / "heh-lease.xyz"
+        fixture.write_text("2\nBohr\nHe .03 -.02 .01\nH .15 .13 1.5\n")
+        force_available = os.environ.get("GENERATIVEQC_TEST_CPU_FORCE_AOT") != "0"
+        cases = [((), ())]
+        if force_available:
+            cases.extend([((), ("--forces",)), (("--grid-level", "0"), ("--forces",))])
+        for method in KS_INVENTORY_METHODS:
+            spin = (
+                ("--charge", "1") if method.endswith("rks") else ("--multiplicity", "2")
+            )
+            for grid, properties in cases:
+                with self.subTest(method=method, grid=grid, properties=properties):
+                    flags = (
+                        str(fixture),
+                        "--units",
+                        "bohr",
+                        "--method",
+                        method,
+                        *spin,
+                        *grid,
+                        *properties,
+                    )
+                    quoted = self.cli("resources", *flags)
+                    self.assertEqual(quoted.returncode, 0, quoted.stderr)
+                    peak = json.loads(quoted.stdout)["peak_bytes"]["host"]
+                    short_plan = self.cli(
+                        "resources", *flags, "--host-bytes", str(peak - 1)
+                    )
+                    self.assertEqual(short_plan.returncode, 2, short_plan.stderr)
+                    self.assertEqual(
+                        json.loads(short_plan.stdout)["status"], "infeasible"
+                    )
+                    short = self.cli(
+                        "run", *flags, "--host-bytes", str(peak - 1), "--json"
+                    )
+                    self.assertNotEqual(short.returncode, 0)
+                    self.assertEqual(short.stdout, "")
+                    self.assertIn(
+                        "allocation inventory exceeds host budget", short.stderr
+                    )
+                    leased = self.cli(
+                        "run", *flags, "--host-bytes", str(peak), "--json"
+                    )
+                    ordinary = self.cli("run", *flags, "--json")
+                    self.assertEqual(leased.returncode, 0, leased.stderr)
+                    self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                    result, expected = (
+                        json.loads(leased.stdout),
+                        json.loads(ordinary.stdout),
+                    )
+                    self.assertEqual(
+                        result["resource_admission"],
+                        {
+                            "modeled_host_peak_bytes": peak,
+                            "effective_host_limit_bytes": peak,
+                            "owner": "native-direct-cpu-ks-host-lease-v1",
+                        },
+                    )
+                    self.assertEqual(result["backend"], expected["backend"])
+                    self.assertAlmostEqual(
+                        result["energy_hartree"],
+                        expected["energy_hartree"],
+                        delta=1e-11,
+                    )
+                    if properties:
+                        for actual_atom, expected_atom in zip(
+                            result["forces_hartree_per_bohr"],
+                            expected["forces_hartree_per_bohr"],
+                            strict=True,
+                        ):
+                            for actual, reference in zip(
+                                actual_atom, expected_atom, strict=True
+                            ):
+                                self.assertAlmostEqual(actual, reference, delta=1e-9)
+
     def test_preliminary_resource_and_run_share_exact_host_admission(self) -> None:
         """Retain all seeds, serialize source scratch, and honor the explicit cap."""
         molecule = str(SOURCE / "tests/data/h2_bohr.xyz")
