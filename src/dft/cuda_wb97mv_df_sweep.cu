@@ -6,6 +6,7 @@
 
 #include "dft/contracted_coulomb.hpp"
 #include "dft/cuda_wb97mv_df_sweep.hpp"
+#include "runtime/bounded_workspace.hpp"
 #include "runtime/cuda_component_trace.hpp"
 #include "runtime/resource_cuda.cuh"
 
@@ -41,6 +42,13 @@ struct Pool {
   jets::PairJets jet;
   Pair* device{};
 };
+
+bool triangular_groups(std::size_t count, std::size_t& groups) noexcept {
+  std::size_t successor = 0;
+  return runtime::checked_add(count, 1, successor) &&
+         (count % 2 == 0 ? runtime::checked_multiply(count / 2, successor, groups)
+                         : runtime::checked_multiply(count, successor / 2, groups));
+}
 
 __device__ double projection(scf::CudaDfReadonlyBasis basis, Shell shell, unsigned component,
                              bool auxiliary, int* status) {
@@ -211,19 +219,42 @@ cudaError_t cuda_wb97mv_df_frozen_sweep(const scf::CudaDfReadonlyBasis& basis,
                                         const double* charge, CudaDfFrozenTables output,
                                         std::size_t max_scratch_bytes, int* status,
                                         cudaStream_t stream) noexcept {
-  // Bound optional metadata and work before constructing any pair inventory.
-  // This is not an endpoint cap: the bounded raw nuclear replay is unchanged.
+  // Account for both sources before building optional metadata. Refusal keeps
+  // the bounded raw nuclear replay; it does not limit the Hessian endpoint.
   constexpr std::size_t max_source_groups = 16 * 1024 * 1024;
+  using runtime::checked_multiply;
+  std::size_t orbital_pairs = 0, metric_pairs = 0;
   if (!basis || basis.range_omega || orbital.empty() || auxiliary.empty() ||
-      orbital.size() > 4096 || auxiliary.size() > 4096 || basis.atoms > 4096 ||
-      orbital.size() * (orbital.size() + 1) / 2 * auxiliary.size() > max_source_groups)
+      !triangular_groups(orbital.size(), orbital_pairs) ||
+      !triangular_groups(auxiliary.size(), metric_pairs) ||
+      orbital_pairs > max_source_groups / auxiliary.size() || metric_pairs > max_source_groups)
     return cudaErrorNotSupported;
-  const auto supported = [](Shell shell) {
-    return shell.angular <= 1 && shell.primitive_count == 3 &&
+  const auto supported = [&](Shell shell) {
+    return shell.atom < basis.atoms && shell.angular <= 1 && shell.primitive_count == 3 &&
            shell.ao_count == 1 + 2 * shell.angular;
   };
   if (!std::all_of(orbital.begin(), orbital.end(), supported) ||
       !std::all_of(auxiliary.begin(), auxiliary.end(), supported))
+    return cudaErrorNotSupported;
+
+  // The compact keys flatten (owner, atom) into uint32, with the all-ones key
+  // reserved as a sentinel. Fock pair IDs are local to an angular pool.
+  const auto s_shells = static_cast<std::size_t>(std::count_if(
+      orbital.begin(), orbital.end(), [](const Shell& shell) { return shell.angular == 0; }));
+  const auto p_shells = orbital.size() - s_shells;
+  const auto largest_bra =
+      std::max({s_shells * (s_shells + 1) / 2, s_shells * p_shells, p_shells * (p_shells + 1) / 2});
+  if (std::max({basis.atoms, largest_bra, orbital.size() + auxiliary.size()}) >
+      absent / basis.atoms)
+    return cudaErrorNotSupported;
+
+  std::size_t extent = 0, coordinate_bytes = 0, hessian_bytes = 0, fock_bytes = 0, rhs_bytes = 0;
+  if (!checked_multiply(3, basis.atoms, extent) ||
+      !checked_multiply(extent, sizeof(double), coordinate_bytes) ||
+      !checked_multiply(coordinate_bytes, extent, hessian_bytes) ||
+      !checked_multiply(coordinate_bytes, basis.nao, fock_bytes) ||
+      !checked_multiply(fock_bytes, basis.nao, fock_bytes) ||
+      !checked_multiply(coordinate_bytes, basis.naux, rhs_bytes))
     return cudaErrorNotSupported;
 
   bool submitted = false;
@@ -296,15 +327,11 @@ cudaError_t cuda_wb97mv_df_frozen_sweep(const scf::CudaDfReadonlyBasis& basis,
     auto* keys = at.template operator()<Pair>(keys_offset);
     auto* entries = at.template operator()<unsigned>(entries_offset);
     auto* records = at.template operator()<double>(record_offset);
-    const auto zero = [&](double* pointer, std::size_t count) {
-      return cudaMemsetAsync(pointer, 0, count * sizeof(double), stream);
-    };
-    const auto extent = basis.atoms * 3;
     submitted = true;
     if ((error = upload(device_shells, shells)) != cudaSuccess ||
-        (error = zero(output.hessian, extent * extent)) != cudaSuccess ||
-        (error = zero(output.explicit_fock, extent * basis.nao * basis.nao)) != cudaSuccess ||
-        (error = zero(output.auxiliary_rhs, extent * basis.naux)) != cudaSuccess)
+        (error = cudaMemsetAsync(output.hessian, 0, hessian_bytes, stream)) != cudaSuccess ||
+        (error = cudaMemsetAsync(output.explicit_fock, 0, fock_bytes, stream)) != cudaSuccess ||
+        (error = cudaMemsetAsync(output.auxiliary_rhs, 0, rhs_bytes, stream)) != cudaSuccess)
       return error == cudaErrorMemoryAllocation ? cudaErrorUnknown : error;
     const auto prepare = [&](Pool& pool, const Layout& offsets, jets::PairLaunch launch,
                              bool auxiliary_side) {
