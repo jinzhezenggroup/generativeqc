@@ -2200,16 +2200,22 @@ class Calculator:
         """Allow creating an ECP system for a native fitted KS admission check."""
         # A CPU ECP system describes only the orbital Hamiltonian. Let the
         # prepared owner authenticate the actual method, auxiliary and bounds.
-        # Composite methods can share the PBE native carrier, so check the
+        # Composite methods can share a semilocal native carrier, so check the
         # canonical method name as well as its carrier id before admitting Auto.
-        cpu_auto_pbe_ecp = (
+        cpu_auto_semilocal_ecp = (
             self._device_name == "cpu"
             and self._capabilities.family == "density_functional"
             and self._density_fitting_mode == _native.DENSITY_FITTING_AUTO
             and self._precision_mode == _native.PRECISION_FP64
             and self._auxiliary_basis is not None
-            and self._method_name in ("pbe-rks", "pbe-uks")
-            and self._method in (_native.METHOD_PBE_RKS, _native.METHOD_PBE_UKS)
+            and self._method_name in ("lda-rks", "lda-uks", "pbe-rks", "pbe-uks")
+            and self._method
+            in (
+                _native.METHOD_LDA_RKS,
+                _native.METHOD_LDA_UKS,
+                _native.METHOD_PBE_RKS,
+                _native.METHOD_PBE_UKS,
+            )
         )
         return (
             (
@@ -2217,7 +2223,7 @@ class Calculator:
                 and self._capabilities.family == "density_functional"
                 and self._density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
             )
-            or cpu_auto_pbe_ecp
+            or cpu_auto_semilocal_ecp
             or self._composite_rks_second_order
             or (
                 self._cuda_rks_second_order
