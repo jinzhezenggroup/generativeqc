@@ -150,12 +150,69 @@ void candidate_action_contract() {
           "invalid retry policy modified candidate-action output");
 }
 
+void audit_seed_action_contract() {
+  struct Case {
+    std::uint32_t role;
+    std::uint32_t present;
+    std::uint32_t matches;
+    std::uint32_t action;
+  };
+  const std::array cases{
+      Case{GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_AUDIT, 0, 0,
+           GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_COLD},
+      Case{GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_AUDIT, 1, 1,
+           GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_RESTORE},
+      Case{GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_AUDIT, 1, 0,
+           GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_DROP_STALE},
+      Case{GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_FALLBACK_VERIFICATION, 0, 0,
+           GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_COLD},
+      Case{GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_FALLBACK_VERIFICATION, 1, 1,
+           GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_KEEP_COLD},
+      Case{GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_FALLBACK_VERIFICATION, 1, 0,
+           GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_DROP_STALE},
+  };
+  for (const auto& test : cases) {
+    generativeqc_precision_audit_seed_action_context_v1 context{
+        sizeof(context), GENERATIVEQC_ABI_VERSION, test.role, test.present, test.matches};
+    generativeqc_precision_audit_seed_action_v1 output{sizeof(output), GENERATIVEQC_ABI_VERSION};
+    require(generativeqc_precision_audit_seed_action_query_v1(&context, &output) ==
+                GENERATIVEQC_STATUS_SUCCESS,
+            "valid audit-seed action query failed");
+    require(output.policy_version == 1 && output.action == test.action,
+            "native audit-seed action violated role/identity disposition");
+  }
+
+  generativeqc_precision_audit_seed_action_context_v1 invalid{
+      sizeof(invalid), GENERATIVEQC_ABI_VERSION, GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_AUDIT, 0,
+      1};
+  generativeqc_precision_audit_seed_action_v1 output{sizeof(output), GENERATIVEQC_ABI_VERSION, 71,
+                                                     72};
+  require(generativeqc_precision_audit_seed_action_query_v1(&invalid, &output) ==
+              GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "identity match without a seed was accepted");
+  require(output.policy_version == 71 && output.action == 72,
+          "failed audit-seed query modified output");
+  invalid.identity_matches = 0;
+  invalid.seed_present = 2;
+  require(generativeqc_precision_audit_seed_action_query_v1(&invalid, &output) ==
+              GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "malformed audit-seed presence was accepted");
+  invalid.seed_present = 0;
+  invalid.role = GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_FALLBACK_VERIFICATION + 1;
+  require(generativeqc_precision_audit_seed_action_query_v1(&invalid, &output) ==
+              GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "unknown audit-seed role was accepted");
+  require(output.policy_version == 71 && output.action == 72,
+          "invalid audit-seed facts modified output");
+}
+
 }  // namespace
 
 int main() {
   try {
     execute_contract();
     candidate_action_contract();
+    audit_seed_action_contract();
     return 0;
   } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());

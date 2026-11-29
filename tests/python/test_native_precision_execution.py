@@ -23,7 +23,13 @@ from generativeqc._precision_execution import (
     require_candidate_action,
     run_precision_schedule,
 )
-from generativeqc._precision_seed_lease import precision_seed_lease_bytes_fit
+from generativeqc._precision_seed_lease import (
+    AuditSeedAction,
+    AuditSeedRole,
+    decide_precision_audit_seed_action,
+    precision_seed_lease_bytes_fit,
+    require_precision_audit_seed_action,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -93,6 +99,65 @@ def test_seed_lease_policy_rejects_invalid_byte_counts(
 ) -> None:
     with pytest.raises(ValueError, match="nonnegative uint64"):
         precision_seed_lease_bytes_fit(library, value, 0, 1)
+
+
+@pytest.mark.parametrize(
+    ("role", "seed_present", "identity_matches", "expected"),
+    (
+        (AuditSeedRole.AUDIT, False, False, AuditSeedAction.COLD),
+        (AuditSeedRole.AUDIT, True, True, AuditSeedAction.RESTORE),
+        (AuditSeedRole.AUDIT, True, False, AuditSeedAction.DROP_STALE),
+        (
+            AuditSeedRole.FALLBACK_VERIFICATION,
+            False,
+            False,
+            AuditSeedAction.COLD,
+        ),
+        (
+            AuditSeedRole.FALLBACK_VERIFICATION,
+            True,
+            True,
+            AuditSeedAction.KEEP_COLD,
+        ),
+        (
+            AuditSeedRole.FALLBACK_VERIFICATION,
+            True,
+            False,
+            AuditSeedAction.DROP_STALE,
+        ),
+    ),
+)
+def test_native_audit_seed_action_preserves_role_and_identity_policy(
+    library: Any,
+    role: AuditSeedRole,
+    seed_present: bool,
+    identity_matches: bool,
+    expected: AuditSeedAction,
+) -> None:
+    assert (
+        decide_precision_audit_seed_action(
+            library,
+            role,
+            seed_present=seed_present,
+            identity_matches=identity_matches,
+        )
+        == expected
+    )
+
+
+def test_audit_seed_action_requires_native_symbol() -> None:
+    with pytest.raises(NotImplementedError, match="required precision audit-seed"):
+        require_precision_audit_seed_action(SimpleNamespace())
+
+
+def test_audit_seed_action_rejects_inconsistent_identity_facts(library: Any) -> None:
+    with pytest.raises(ValueError, match="cannot match when no seed"):
+        decide_precision_audit_seed_action(
+            library,
+            AuditSeedRole.AUDIT,
+            seed_present=False,
+            identity_matches=True,
+        )
 
 
 @pytest.mark.parametrize(
