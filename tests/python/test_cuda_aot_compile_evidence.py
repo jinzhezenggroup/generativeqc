@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tools.check_cuda_aot_policy import _audit_report
 from tools.generativeqc_validation.cuda_aot_evidence import apply_compile_evidence
 from tools.generativeqc_validation.cuda_aot_policy import MANIFEST, ROOT
 
@@ -123,6 +124,19 @@ def test_old_source_remains_historical_instead_of_blocking_refactors(
     apply_compile_evidence(report, root, retain(bundle, root), "c" * 64)
     assert report["compile_evidence"]["status"] == "historical-source-only"
     assert report["rows"] == before
+
+
+def test_historical_evidence_audit_ignores_unrelated_source_edits() -> None:
+    first = _audit_report(ROOT, digest("first unrelated native source"))
+    second = _audit_report(ROOT, digest("second unrelated native source"))
+
+    assert first == second
+    assert first["compile_evidence"]["status"] == "historical-source-only"
+    assert first["endpoint_smoke_evidence"]["source_status"] == "historical-source-only"
+    assert (
+        first["same_binary_card_comparison"]["secondary"]["source_status"]
+        == "historical-source-only"
+    )
 
 
 @pytest.mark.parametrize(
