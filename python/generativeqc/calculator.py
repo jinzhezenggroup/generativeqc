@@ -3224,6 +3224,35 @@ class Calculator:
             return self.method_ir
         return self._dispersion_method_ir
 
+    def _direct_cpu_pbe0_energy_plan(self, options: typing.Any) -> bool:
+        """Let an explicit request quote energy alone for ordinary native PBE0 RKS.
+
+        Initial guesses add their own resource estimates without changing the
+        requested output. Shared host leases still validate seed eligibility
+        separately in native preparation.
+        """
+        from ._named_ks import select_named_program
+
+        return (
+            self._device_name == "cpu"
+            and self._method_name == "pbe0-rks"
+            and self._density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and self._precision_mode == _native.PRECISION_FP64
+            and self._auxiliary_basis is None
+            and not self._cpu_packed_eri_maximum_bytes
+            and self._resource_dispersion_graph() is None
+            and (
+                not isinstance(self._basis, BasisSet)
+                or not any(
+                    element.ecp_core_electrons for element in self._basis.elements
+                )
+            )
+            and select_named_program(
+                self._library, options.method_ir, _native.BACKEND_CPU_REFERENCE
+            )
+            in (b"libxc:pbe0", b"pbe0-rks")
+        )
+
     def _base_resource_request(
         self,
         systems: typing.Any,
@@ -3313,6 +3342,11 @@ class Calculator:
             output_aware = (
                 self._cpu_packed_eri_maximum_bytes
                 or qualified_direct_semilocal_context(self)
+                or (
+                    properties is not None
+                    and requested == {"energy"}
+                    and self._direct_cpu_pbe0_energy_plan(options)
+                )
                 or cpu_fitted
                 or (
                     self._device_name == "cuda"
@@ -3602,9 +3636,9 @@ class Calculator:
         """Dry-run the active scientific inputs; no solve or warm-state mutation.
 
         Optional direct all-electron CPU semilocal forces reserve their workspace
-        only when explicitly requested in ``properties``. Qualified named CUDA
-        corrections and hybrids can plan energy separately from forces; their
-        energy-only prepared batches cannot replay forces.
+        only when explicitly requested in ``properties``. Ordinary native Direct
+        CPU PBE0 RKS and qualified named CUDA corrections and hybrids can plan
+        explicit energy separately; those energy-only batches cannot replay forces.
         """
         from generativeqc_compiler.common.resources import ResourceBudget
 

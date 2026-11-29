@@ -60,8 +60,8 @@ preparation through the named KS descriptor. Checkpoint/export or other
 operations outside the energy/force plan have no capacity guarantee from it.
 
 Prepared batches can also share a host lease for all-electron, strict-FP64,
-Direct CPU LDA/PBE RKS and UKS energy plans, or plans that explicitly include
-native analytic forces. Pass the matching `ResourcePlan` and a
+Direct CPU LDA/PBE RKS and UKS or PBE0 RKS energy plans, including plans that
+explicitly request native analytic forces. Pass the matching `ResourcePlan` and a
 `HostResources` pool to `Calculator.prepare_batch`; quote force capacity with
 `properties=("energy", "forces")`, and use `ks_export=True` for force replay.
 An energy-only lease cannot be promoted to forces. Native preparation
@@ -71,7 +71,7 @@ returning. Live leases add retained capacity and share the largest workspace;
 preparation and replay serialize that workspace. This modeled reservation
 does not cap process RSS.
 
-This Direct lease excludes fitted or packed ERIs, ECPs, hybrids and range
+This Direct lease excludes fitted or packed ERIs, ECPs, other hybrids and range
 exchange, nonlocal or dispersion corrections, preliminary guesses, and
 incremental Direct J/K. If the named native bridge or required prepared
 capability is unavailable, preparation fails rather than using a fallback.
