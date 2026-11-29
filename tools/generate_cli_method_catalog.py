@@ -27,6 +27,7 @@ from generativeqc_compiler.method._generated_xc_aliases import (
 )
 from generativeqc_compiler.method.bulk_ks import resolve_bulk_ks
 from generativeqc_compiler.method.dispersion import (
+    ChgSpec,
     D3Spec,
     D4Spec,
     DispersionCorrectionPrimitive,
@@ -136,9 +137,14 @@ def _admit(plan: Any) -> tuple[bool, bool, str, str]:
     if plan.post_scf and (
         len(plan.post_scf) != 1
         or not isinstance(plan.post_scf[0], DispersionCorrectionPrimitive)
-        or not isinstance(plan.post_scf[0].specification, (D3Spec, D4Spec))
+        or not isinstance(plan.post_scf[0].specification, (D3Spec, D4Spec, ChgSpec))
     ):
         return False, False, "", "no complete native post-SCF correction owner"
+    if plan.post_scf and isinstance(plan.post_scf[0].specification, ChgSpec):
+        canonical = resolve_method("WB97X-D", spin=plan.method.spin)
+        if plan.method.semantic_payload() != canonical.semantic_payload():
+            return False, False, "", "CHG requires the original ωB97X-D graph"
+        return True, False, HOST_RANGE_DOMAIN, ""
     record = _match_curated(plan)
     if record is not None:
         if (
@@ -199,7 +205,7 @@ def _admit(plan: Any) -> tuple[bool, bool, str, str]:
 
     if _match_split(plan):
         return False, True, "libxc-7.0/split-global-hybrid-v1", ""
-    # The correction check above already admitted D3/D4 independently of SCF.
+    # The correction check above already admitted the geometry owner independently of SCF.
     if find_host_range_point(replace(plan, post_scf=())) is not None:
         return True, False, HOST_RANGE_DOMAIN, ""
     if (
@@ -295,11 +301,12 @@ def _row(identifier: str, spin: str) -> Row:
                     raise NotImplementedError(
                         "named D4 requires the standard EEQ profile"
                     )
-                kind = (
-                    3
-                    if isinstance(spec, D4Spec)
-                    else (1 if spec.damping == "bj" else 2)
-                )
+                if isinstance(spec, ChgSpec):
+                    kind = 4
+                elif isinstance(spec, D4Spec):
+                    kind = 3
+                else:
+                    kind = 1 if spec.damping == "bj" else 2
                 fields = (
                     "s6",
                     "s8",

@@ -18,6 +18,7 @@
 #include "dft/cuda_hessian_semilocal_model.hpp"
 #include "dft/cuda_ks_final_validation_policy.hpp"
 #include "dft/cuda_spd_force_policy.hpp"
+#include "dft/dispersion/chg_pair.hpp"
 #include "dft/dispersion/d3_runtime.hpp"
 #include "dft/dispersion/d4_runtime.hpp"
 #include "dft/dispersion/gcp_r2scan3c.hpp"
@@ -2816,7 +2817,12 @@ class KsPreparedState final : public KsSingleOwnerPort {
   }
 
   void apply_dispersion(Result& result) {
-    if ((!d4_ && !d3_) || !result.convergence.converged) return;
+    if (!result.convergence.converged) return;
+    if (execution_plan_.dispersion.kind == 4) {
+      apply_chg(result);
+      return;
+    }
+    if (!d4_ && !d3_) return;
     std::vector<double> coordinates;
     coordinates.reserve(3 * system_.atoms.size());
     for (const auto& atom : system_.atoms)
@@ -2893,6 +2899,40 @@ class KsPreparedState final : public KsSingleOwnerPort {
                           "nonfinite complete native r2SCAN-3c correction");
       result.dispersion->composite = std::move(combined);
     }
+  }
+
+  /** Add the CHG geometry correction after the stationary electronic force. */
+  void apply_chg(Result& result) const {
+    namespace chg = dft::dispersion::chg;
+    DispersionResult correction{0.0, 0.0, {}, {}, "chg-wb97x-d-v1"};
+    const bool want_gradient = !result.forces.empty();
+    if (want_gradient) correction.gradient.resize(result.forces.size());
+    for (std::size_t first = 0; first < system_.atoms.size(); ++first) {
+      const auto& a = system_.atoms[first];
+      for (std::size_t second = 0; second < first; ++second) {
+        const auto& b = system_.atoms[second];
+        const double dx = a.position[0] - b.position[0];
+        const double dy = a.position[1] - b.position[1];
+        const double dz = a.position[2] - b.position[2];
+        const double distance = std::hypot(dx, dy, dz);
+        if (!std::isfinite(distance) || distance <= 0)
+          throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
+                            "CHG dispersion requires finite, distinct atom positions");
+        const auto value = chg::pair(a.atomic_number, b.atomic_number, distance, want_gradient);
+        correction.two_body_energy += value.energy;
+        if (!want_gradient) continue;
+        const std::array displacement{dx, dy, dz};
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+          const double gradient = value.radial_gradient * (displacement[axis] / distance);
+          correction.gradient[3 * first + axis] += gradient;
+          correction.gradient[3 * second + axis] -= gradient;
+        }
+      }
+    }
+    result.energy += correction.two_body_energy;
+    for (std::size_t index = 0; index < result.forces.size(); ++index)
+      result.forces[index] -= correction.gradient[index];
+    result.dispersion = std::move(correction);
   }
 
   generativeqc_status dispersion_diagnostic(generativeqc_d3_runtime_diagnostic* d3,
@@ -4238,14 +4278,28 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
   options.certify_ks_export = !disable_export;
   if (dispersion) {
     if (!dispersion_bytes || execution_plan.d4_correction || dispersion->kind < 1 ||
-        dispersion->kind > 3)
+        dispersion->kind > 4)
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "invalid or duplicate KS dispersion owner");
     if (options.precision_mode != GENERATIVEQC_PRECISION_FP64)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "named dispersion requires strict FP64");
     execution_plan.dispersion = *dispersion;
-    if (dispersion->composite_profile == 0) {
+    if (dispersion->kind == 4) {
+      if (context.requested_backend != GENERATIVEQC_BACKEND_CPU_REFERENCE)
+        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "CHG requires the host KS backend");
+      for (const auto& system : systems) {
+        if (!std::ranges::all_of(system.atoms, [](const auto& atom) {
+              return dft::dispersion::chg::supports(atom.atomic_number);
+            }))
+          throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                            "CHG dispersion has element parameters only for H through Xe");
+        // The constexpr pair kernel needs no resident tables or pair list.
+        if (system.atoms.size() > dispersion_bytes / systems.size() / (3 * sizeof(double)))
+          throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                            "CHG gradient exceeds its equal-share correction budget");
+      }
+    } else if (dispersion->composite_profile == 0) {
       std::vector<std::uint32_t> atom_counts;
       atom_counts.reserve(systems.size());
       const auto bound = dispersion->kind == 3 ? dft::dispersion::kD4MaximumAtoms

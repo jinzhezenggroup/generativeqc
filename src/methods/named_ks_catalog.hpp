@@ -17,7 +17,7 @@ struct NonlocalCorrelation {
   double b{}, c{}, coefficient{};
 };
 
-/** Compiler-owned, geometry-only correction. Kind: none, D3(BJ), D3(0), D4-EEQ.
+/** Compiler-owned, geometry-only correction. Kind: none, D3(BJ), D3(0), D4-EEQ, CHG.
  * Cutoffs and switching widths are in Bohr; zero denotes no cutoff for D3. */
 struct Dispersion {
   std::uint32_t kind{};
