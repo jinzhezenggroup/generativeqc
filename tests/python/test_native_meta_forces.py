@@ -80,7 +80,7 @@ def test_cuda_rvv10_native_force_replay_and_oracle(
     monkeypatch.setenv("GENERATIVEQC_VV10_COMPONENT_REUSE", "1")
     atoms = [*ATOMS] if spins == 1 else [*ATOMS, ("H", (1.4, 0.1, -0.2))]
     centers = np.asarray([position for _, position in atoms])
-    secondary = GridSpec(6, 3, 6) if spins == 2 else None
+    secondary = GridSpec(6, 3, 6)
     calculator = Calculator(
         method="r2scan+rvv10-rks" if spins == 1 else "r2scan+rvv10-uks",
         basis="sto-3g",
@@ -97,7 +97,53 @@ def test_cuda_rvv10_native_force_replay_and_oracle(
     properties = ("energy", "forces")
     displacement = np.zeros_like(centers)
     displacement[-1] = (0.02, -0.01, 0.03)
-    with calculator.prepare_batch([atoms], multiplicities=[spins]) as batch:
+    cached = calculator.estimate_resources(
+        [atoms], multiplicities=[spins], properties=properties
+    ).require_feasible()
+    stationary_bytes = {
+        dict(candidate.decisions)["cuda_stationary_cache"]: next(
+            estimate.bytes
+            for estimate in candidate.estimates
+            if estimate.name == "all native KS stationary CUDA consumers"
+        )
+        for candidate in cached.requests[0].candidates
+        if "cuda_stationary_cache" in dict(candidate.decisions)
+    }
+    assert 0 < stationary_bytes["minimum"] <= stationary_bytes["cached"]
+    exact = (
+        cached.peak_bytes["device"]
+        - stationary_bytes["cached"]
+        + stationary_bytes["minimum"]
+    )
+    assert (
+        calculator.estimate_resources(
+            [atoms],
+            multiplicities=[spins],
+            properties=properties,
+            budget=ResourceBudget(device_bytes=exact - 1),
+        ).status
+        == "infeasible"
+    )
+    plan = calculator.estimate_resources(
+        [atoms],
+        multiplicities=[spins],
+        properties=properties,
+        budget=ResourceBudget(device_bytes=exact),
+    ).require_feasible()
+    selected = next(
+        candidate
+        for candidate in plan.requests[0].candidates
+        if candidate.name == dict(plan.selections)["ks"]
+    )
+    assert dict(selected.decisions)["cuda_stationary_cache"] == "minimum"
+    assert plan.peak_bytes["device"] == exact
+    assert all(
+        "force device staging cap" not in estimate.name
+        for estimate in selected.estimates
+    )
+    with calculator.prepare_batch(
+        [atoms], multiplicities=[spins], resource_plan=plan
+    ) as batch:
         assert batch._native_dft_force_eligible()
         cold = batch.execute(properties=properties, strict=True).items[0]
         warm = batch.execute(properties=properties, strict=True).items[0]
@@ -107,6 +153,12 @@ def test_cuda_rvv10_native_force_replay_and_oracle(
             [centers + displacement], properties=properties, strict=True
         ).items[0]
         assert moved.executed_backend == "cuda"
+        assert (
+            batch.resource_diagnostics["observation"]["device_ledger"]["admission"][
+                "combined_peak_bytes"
+            ]
+            <= exact
+        )
 
     size = len(atoms)
     fixture = {
