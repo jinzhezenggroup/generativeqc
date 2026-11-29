@@ -26,12 +26,22 @@ def main() -> None:
             f'{{"{name}", {float(value).hex()}}}' for name, value in spec.components
         )
         exchange = {term.operator: float(term.coefficient) for term in plan.exchange}
+        nlc = plan.nonlocal_correlation
+        if nlc is not None and nlc.spec.variant != "vv10":
+            raise ValueError("host compiled nonlocal points currently require VV10")
+        nonlocal_cpp = (
+            f"nlc::Vv10Parameters{{nlc::Vv10Variant::vv10, {float(nlc.spec.b).hex()}, "
+            f"{float(nlc.spec.c).hex()}, {float(nlc.coefficient).hex()}}}"
+            if nlc is not None
+            else "std::nullopt"
+        )
         programs.append(
             f"inline constexpr generativeqc_ks_semilocal_component kTerms_{key}[]{{{terms}}};"
         )
         recipes.append(
             f"{{0x{key}U, &kPoint_{key}, kTerms_{key}, {float(spec.range_omega).hex()}, "
-            f"{exchange.get('short-range', 0.0).hex()}, {exchange['long-range'].hex()}}}"
+            f"{exchange.get('short-range', 0.0).hex()}, {exchange.get('long-range', 0.0).hex()}, "
+            f"{nonlocal_cpp}}}"
         )
     text = "\n".join(
         (

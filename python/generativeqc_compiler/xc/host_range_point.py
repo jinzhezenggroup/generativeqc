@@ -1,4 +1,4 @@
-"""Host variational points for compiler-owned range compositions."""
+"""Host variational points for compiler-owned range and VV10 compositions."""
 
 from __future__ import annotations
 
@@ -31,8 +31,11 @@ _METHODS = (
     "TUNED-CAM-B3LYP",
     "WB97",
     "WB97X",
+    "WB97X-V",
+    "B97M-V",
+    "GAS22",
 )
-_DIRECT_METHODS = frozenset(("WB97", "WB97X"))
+_DIRECT_METHODS = frozenset(("WB97", "WB97X", "WB97X-V", "B97M-V", "GAS22"))
 
 
 @dataclass(frozen=True)
@@ -63,13 +66,16 @@ def matches(point: RangePoint, plan: KsExecutionPlan) -> bool:
         and a.range_omega == b.range_omega
         and tuple((t.operator, t.coefficient, t.omega) for t in plan.exchange)
         == tuple((t.operator, t.coefficient, t.omega) for t in canonical.exchange)
-        and plan.nonlocal_correlation is None
+        and plan.nonlocal_correlation == canonical.nonlocal_correlation
     )
 
 
 def find_point(plan: KsExecutionPlan) -> RangePoint | None:
     """Share exact recipe matching between the native catalog and Python SDK."""
-    if not plan.semilocal.functional.range_omega or plan.post_scf:
+    if (
+        not (plan.semilocal.functional.range_omega or plan.nonlocal_correlation)
+        or plan.post_scf
+    ):
         return None
     return next((point for point in points() if matches(point, plan)), None)
 
@@ -82,7 +88,18 @@ def emit_point(point: RangePoint) -> str:
         if weight != 1:
             raise ValueError("direct Libxc point requires one unit-weight component")
         program = build_named_direct_program(component)
-        if program.features != spec.features[: len(program.features)]:
+        projected = tuple(
+            name for name in program.features if not name.startswith("lapl_")
+        )
+        laplacians = tuple(
+            var
+            for name, var in zip(program.features, program.variables, strict=True)
+            if name.startswith("lapl_")
+        )
+        if projected != spec.features[: len(projected)] or any(
+            var.identifier in program.graph.topological_order((program.energy,))
+            for var in laplacians
+        ):
             raise ValueError("direct Libxc point has incompatible feature coordinates")
         graph, raw_energy = program.graph, program.energy
         variables = tuple(graph.variable(name) for name in spec.features)
@@ -90,8 +107,8 @@ def emit_point(point: RangePoint) -> str:
     else:
         graph, raw_energy, variables = build_energy_expression(spec)
         source_identity = spec.identity
-    names = ("ra", "rb", "ax", "ay", "az", "bx", "by", "bz")
-    ra, rb, ax, ay, az, bx, by, bz = physical = tuple(
+    names = ("ra", "rb", "ax", "ay", "az", "bx", "by", "bz", "ta", "tb")
+    ra, rb, ax, ay, az, bx, by, bz, tau_a, tau_b = physical = tuple(
         graph.variable(f"host_{name}") for name in names
     )
     total = ra + rb
@@ -112,8 +129,8 @@ def emit_point(point: RangePoint) -> str:
         smooth_floor(sa, grad_limit),
         cross,
         smooth_floor(sb, grad_limit),
-        graph.constant(0),
-        graph.constant(0),
+        tau_a,
+        tau_b,
     )
     (energy,) = graph.replace_subexpressions(
         (raw_energy,), dict(zip(variables, transport, strict=True))
@@ -128,23 +145,29 @@ def emit_point(point: RangePoint) -> str:
                 "rho[0]",
                 "rho[1]",
                 *(f"grad[{spin}][{axis}]" for spin in range(2) for axis in range(3)),
+                "tau[0]",
+                "tau[1]",
             ),
             strict=True,
         )
     )
     emitter = ScalarCEmitter(graph, bindings, coalesce_branches=True)
     emitter.emit(roots)
-    energy_ref, va, vb, gax, gay, gaz, gbx, gby, gbz = map(emitter.reference, roots)
+    energy_ref, va, vb, gax, gay, gaz, gbx, gby, gbz, vta, vtb = map(
+        emitter.reference, roots
+    )
     body = "\n".join(emitter.lines)
     digest = canonical_hash(
         {"point": body, "source": source_identity, "domain": DOMAIN}
     )
     symbol = f"host_range_{point.code:x}"
+    ingredient_mask = 15 if "tau" in spec.ingredients else 7
+    tau_arg = "tau" if ingredient_mask == 15 else ""
     return f"""inline SemilocalPointValue {symbol}(const double rho[2],
-    const double (&grad)[2][3], const double[2]) {{
+    const double (&grad)[2][3], const double {tau_arg}[2]) {{
 {body}
-  return {{{energy_ref}, {{{va}, {vb}}}, {{{{{gax}, {gay}, {gaz}}}, {{{gbx}, {gby}, {gbz}}}}}, {{}}}};
+  return {{{energy_ref}, {{{va}, {vb}}}, {{{{{gax}, {gay}, {gaz}}}, {{{gbx}, {gby}, {gbz}}}}}, {{0.5 * {vta}, 0.5 * {vtb}}}}};
 }}
 inline constexpr SemilocalPointProgram kPoint_{point.code:x}{{
-    "{spec.identifier}", "{digest}", 7U, {DOMAIN_VERSION}U, {symbol}}};
+    "{spec.identifier}", "{digest}", {ingredient_mask}U, {DOMAIN_VERSION}U, {symbol}}};
 """

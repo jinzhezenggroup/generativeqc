@@ -21,6 +21,9 @@ from generativeqc import Calculator, GridSpec, KsOptions, evaluate_d4_correction
         ("tuned-cam-b3lyp", 434),
         ("wb97", 463),
         ("wb97x", 464),
+        ("wb97x-v", 466),
+        ("b97m-v", 254),
+        ("gas22", 658),
     ),
 )
 @pytest.mark.parametrize("charge", (0, 1), ids=("rks", "uks"))
@@ -40,12 +43,17 @@ def test_cpu_range_hybrid_force(functional: str, libxc_id: int, charge: int) -> 
     # would conflate finite-grid effects with derivative or coefficient errors.
     level = 4
     reference.grids.level = level
+    nlc_grid = None
+    if reference.do_nlc():
+        # VV10 is an independent quadrature; keep the direct pair oracle small.
+        reference.nlcgrids.level = 1
+        nlc_grid = GridSpec.treutler(1)
     reference.conv_tol = 1.0e-12
     reference.kernel()
     assert reference.converged
 
     suffix = "uks" if charge else "rks"
-    options = KsOptions(grid=GridSpec.treutler(level))
+    options = KsOptions(grid=GridSpec.treutler(level), nonlocal_grid=nlc_grid)
     calculation = Calculator(
         method=f"{functional}-{suffix}",
         basis="sto-3g",

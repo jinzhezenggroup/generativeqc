@@ -1,7 +1,9 @@
 #pragma once
 
+#include <optional>
 #include <span>
 
+#include "dft/nonlocal_correlation/vv10_parameters.hpp"
 #include "dft/xc.hpp"
 #include "generativeqc/generativeqc.h"
 
@@ -13,6 +15,7 @@ struct HostRangePoint {
   const SemilocalPointProgram* program;
   std::span<const generativeqc_ks_semilocal_component> components;
   double omega, sr, lr;
+  std::optional<nlc::Vv10Parameters> nonlocal;
 };
 
 /** Registry of linked host point programs; never authorizes a changed recipe. */
