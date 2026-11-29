@@ -100,7 +100,7 @@ def _native(
     )
     assert completed.returncode == 0, completed.stderr
     receipt = json.loads(completed.stdout)
-    if cache_mode in {"screened-table", "indexed-table"}:
+    if cache_mode in {"screened-table", "indexed-table", "wide-indexed-table"}:
         assert receipt == {"screened_table": True} and not result.exists()
         return (), receipt
     if reject:
@@ -163,6 +163,24 @@ def test_indexed_frozen_jk_matches_dense_replay(
         direction=np.zeros((4, 3)),
     )
     _native(fixture, tmp_path, part=part, cache_mode="indexed-table")
+    if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1":
+        # Two pairs alias if truncated to eight bits. Empty centers keep the
+        # quartet census identical while exercising the actual dense layout.
+        ids = np.array([0, 256, 255, 511])
+        centers = np.zeros((512, 3))
+        centers[ids] = fixture["centers"]
+        numbers = np.ones(512, dtype=np.int64)
+        numbers[ids] = fixture["numbers"]
+        fixture.update(
+            numbers=numbers,
+            centers=centers,
+            shells=[
+                (ids[atom], angular, radial)
+                for atom, angular, radial in fixture["shells"]
+            ],
+            direction=np.zeros_like(centers),
+        )
+        _native(fixture, tmp_path, part=part, cache_mode="wide-indexed-table")
 
 
 def _oracle(fixture: dict, part: str) -> tuple:

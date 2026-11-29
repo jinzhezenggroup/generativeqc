@@ -924,6 +924,17 @@ bool admits_compact_frozen(const Schedule& window) {
          window.plan.reduction_entry_count <= UINT32_MAX;
 }
 
+/** Share the original 64-bit owner record between the four atom IDs and the
+ * projected offset. Compact admission already proves the offset fits uint32. */
+unsigned frozen_owner_atom_bits(const Schedule& window, std::size_t atoms) {
+  if (!window.plan.frozen_value_offsets || !atoms) return 0;
+  const auto atom_bits = std::max(8U, static_cast<unsigned>(std::bit_width(atoms - 1)));
+  if (atom_bits >= 16) return 0;
+  const auto& last = window.groups.back().device;
+  const auto last_offset = last.projected_offset + last.quartets * 41 - 1;
+  return std::bit_width(last_offset) <= 64 - 4 * atom_bits ? atom_bits : 0;
+}
+
 template <class Emit>
 bool visit_active_atoms(const Schedule& window, const DeviceGroup& group, Emit&& emit) {
   for (unsigned slot = 0; slot < 4; ++slot) {
@@ -1991,30 +2002,37 @@ __device__ std::size_t lower_group(const ReductionEntry* entries, std::size_t be
  * upload. Encode its atom tests and projected offsets in the original slots
  * once per window rather than gathering group descriptors once per atom. */
 __global__ void encode_frozen_owners(const DeviceGroup* groups, ReductionEntry* entries,
-                                     std::size_t count, const int* status) {
+                                     std::size_t count, unsigned atom_bits, const int* status) {
   if (*status) return;
   for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < count;
        index += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
     const auto entry = entries[index];
     const auto& group = groups[entry.group];
-    std::uint32_t atom_bytes{};
+    const auto offset = group.projected_offset + entry.packed_offset;
+    std::uint64_t packed = std::uint64_t(offset) << (4 * atom_bits);
 #pragma unroll
     for (unsigned slot = 0; slot < 4; ++slot)
-      atom_bytes |= static_cast<std::uint32_t>(group.atoms[slot]) << (8 * slot);
-    const auto offset = group.projected_offset + entry.packed_offset;
-    entries[index] = {
-        atom_bytes, static_cast<std::uint8_t>(offset), static_cast<std::uint8_t>(offset >> 8),
-        static_cast<std::uint8_t>(offset >> 16), static_cast<std::uint8_t>(offset >> 24)};
+      packed |= std::uint64_t(group.atoms[slot]) << (atom_bits * slot);
+    entries[index] = {static_cast<std::uint32_t>(packed), static_cast<std::uint8_t>(packed >> 32),
+                      static_cast<std::uint8_t>(packed >> 40),
+                      static_cast<std::uint8_t>(packed >> 48),
+                      static_cast<std::uint8_t>(packed >> 56)};
   }
+}
+
+__device__ std::uint32_t frozen_owner_high_word(ReductionEntry entry) {
+  return std::uint32_t(entry.incidence) | (std::uint32_t(entry.first) << 8) |
+         (std::uint32_t(entry.second) << 16) | (std::uint32_t(entry.packed_offset) << 24);
 }
 
 /** Keep the significant entries in owner and projection order. Each owner
  * uses its original range as a capacity, so warps need no global scan and
  * no atomic allocation. The energy owner is not part of a frozen column. */
+template <bool wide>
 __global__ void compact_frozen_owners(const DeviceGroup* groups, const std::size_t* offsets,
                                       const ReductionEntry* entries, std::size_t owners,
                                       long long atom, std::uint32_t* counts, std::uint32_t* values,
-                                      bool encoded, const int* status) {
+                                      unsigned atom_bits, const int* status) {
   if (*status) return;
   const unsigned lane = threadIdx.x % 32;
   for (std::size_t owner = (blockIdx.x * blockDim.x + threadIdx.x) / 32; owner < owners;
@@ -2024,10 +2042,19 @@ __global__ void compact_frozen_owners(const DeviceGroup* groups, const std::size
     for (auto begin = first; begin < end; begin += 32) {
       const auto index = begin + lane;
       ReductionEntry entry{};
+      std::uint64_t packed{};
       bool active = false;
       if (index < end) {
         entry = entries[index];
-        if (encoded) {
+        if constexpr (wide) {
+          packed = (std::uint64_t(frozen_owner_high_word(entry)) << 32) | entry.group;
+          const auto atom_mask = (1U << atom_bits) - 1;
+          unsigned matches = 0;
+#pragma unroll
+          for (unsigned slot = 0; slot < 4; ++slot)
+            matches += ((packed >> (slot * atom_bits)) & atom_mask) == unsigned(atom);
+          active = matches != 0 && matches != 4;
+        } else if (atom_bits) {
           const auto matches = __vcmpeq4(entry.group, 0x01010101U * unsigned(atom));
           active = matches != 0 && matches != UINT32_MAX;
         } else {
@@ -2037,12 +2064,14 @@ __global__ void compact_frozen_owners(const DeviceGroup* groups, const std::size
       const auto mask = __ballot_sync(0xffffffffU, active);
       if (active) {
         const auto rank = __popc(mask & ((1U << lane) - 1));
-        const auto offset =
-            encoded
-                ? (std::uint32_t(entry.incidence) | (std::uint32_t(entry.first) << 8) |
-                   (std::uint32_t(entry.second) << 16) | (std::uint32_t(entry.packed_offset) << 24))
-                : groups[entry.group].projected_offset + entry.packed_offset;
-        values[first + count + rank] = static_cast<std::uint32_t>(offset);
+        if constexpr (wide) {
+          values[first + count + rank] = static_cast<std::uint32_t>(packed >> (4 * atom_bits));
+        } else {
+          values[first + count + rank] =
+              atom_bits ? frozen_owner_high_word(entry)
+                        : static_cast<std::uint32_t>(groups[entry.group].projected_offset +
+                                                     entry.packed_offset);
+        }
       }
       count += __popc(mask);
     }
@@ -2330,7 +2359,7 @@ cudaError_t run_batched(const Schedule& selected, CudaWb97mvJkShape shape, char*
                         const aot::FactorizedPairGeometry* prepared = nullptr,
                         const ActiveComponentAtom* active_atom = nullptr,
                         const aot::FactorizedActiveComponent* active_tasks = nullptr,
-                        bool encoded_owners = false,
+                        unsigned owner_atom_bits = 0,
                         const FrozenProjectionSpan* projection_spans = nullptr) {
   auto error = cudaSuccess;
   const auto& plan = selected.plan;
@@ -2347,8 +2376,12 @@ cudaError_t run_batched(const Schedule& selected, CudaWb97mvJkShape shape, char*
   const auto owners = plan.panels + 3 * shape.atoms;
   const auto packed_blocks = std::min<std::size_t>((owners + 3) / 4, 65535);
   if (compact && first_atom_axis) {
-    compact_frozen_owners<<<packed_blocks, 128, 0, stream>>>(
-        groups, offsets, entries, owners, atom, counts, values, encoded_owners, status);
+    if (owner_atom_bits > 8)
+      compact_frozen_owners<true><<<packed_blocks, 128, 0, stream>>>(
+          groups, offsets, entries, owners, atom, counts, values, owner_atom_bits, status);
+    else
+      compact_frozen_owners<false><<<packed_blocks, 128, 0, stream>>>(
+          groups, offsets, entries, owners, atom, counts, values, owner_atom_bits, status);
     if ((error = cudaGetLastError()) != cudaSuccess) return error;
   }
   if (active_atom && !reuse) {
@@ -3034,13 +3067,16 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
                               window.active_tasks.size() * sizeof(*tasks), cudaMemcpyHostToDevice,
                               stream);
     if (error == cudaSuccess && upload_complete) error = cudaEventRecord(upload_complete, stream);
-    const bool encoded_owners = window.plan.frozen_value_offsets && shape.atoms <= 256;
-    if (error == cudaSuccess && encoded_owners) {
+    const auto owner_atom_bits = frozen_owner_atom_bits(window, shape.atoms);
+    if (error == cudaSuccess && owner_atom_bits) {
       const auto count = window.plan.reduction_entry_count;
       encode_frozen_owners<<<blocks(count), 128, 0, stream>>>(
           reinterpret_cast<const DeviceGroup*>(base + window.plan.groups),
-          reinterpret_cast<ReductionEntry*>(base + window.plan.reduction_entries), count, status);
+          reinterpret_cast<ReductionEntry*>(base + window.plan.reduction_entries), count,
+          owner_atom_bits, status);
       error = cudaGetLastError();
+      if (error == cudaSuccess && owner_atom_bits > 8)
+        state.work.dispatched_wide_frozen_owners = true;
     }
     aot::FactorizedPairGeometry* prepared = nullptr;
     if (error == cudaSuccess && window.plan.paired_radial_cache &&
@@ -3074,7 +3110,7 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
                             hvp + column * coordinates,
                             has_anchor ? table + anchor * plan.panels : nullptr,
                             has_anchor ? hvp + anchor * coordinates : nullptr, axis == 0, prepared,
-                            active, indexed ? tasks : nullptr, encoded_owners, spans);
+                            active, indexed ? tasks : nullptr, owner_atom_bits, spans);
       }
     }
     return error;

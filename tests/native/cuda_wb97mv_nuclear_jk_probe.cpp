@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <climits>
 #include <cmath>
@@ -75,10 +76,12 @@ void screened_table(const core::System& system, const CudaWb97mvJkShape& shape,
                     std::span<const integrals::CudaOneElectronShell> shells,
                     CudaWb97mvJkOptions options, const CudaWb97mvJkReference& reference,
                     Storage& storage, double* motion, double* density, double* delta,
-                    CudaWb97mvJkOutput output, bool expect_indexed = false) {
+                    CudaWb97mvJkOutput output, bool expect_indexed, bool expect_wide) {
   using Failure = CudaWb97mvJkAdmissionFailure;
+  // The certificate also budgets its per-atom ledgers, including empty slots.
   const auto certificate = integrals::coulomb_derivative_omissions(
-      system, integrals::CoulombDerivativeOmissions::max_bound, 200, expect_indexed);
+      system, integrals::CoulombDerivativeOmissions::max_bound,
+      std::max(std::size_t{200}, shape.atoms), expect_indexed);
   require(certificate.size() != 0, "fixture requires certified omissions");
   std::size_t bytes{};
   check(cuda_wb97mv_jk_workspace(shape, shells, options, bytes));
@@ -168,6 +171,10 @@ void screened_table(const core::System& system, const CudaWb97mvJkShape& shape,
     require(retained_work.indexed_component_blocks &&
                 replay_work.indexed_component_blocks == retained_work.indexed_component_blocks,
             "fixture did not exercise indexed dispatch in retained and replayed sweeps");
+  if (expect_wide)
+    require(
+        retained_work.dispatched_wide_frozen_owners && replay_work.dispatched_wide_frozen_owners,
+        "fixture did not exercise wide owners in retained and replayed sweeps");
   require(replay_work.component_evaluations == retained_work.component_evaluations &&
               replay_work.projection_terms_bound == retained_work.projection_terms_bound &&
               replay_work.reduction_terms == retained_work.reduction_terms &&
@@ -214,7 +221,22 @@ void screened_table(const core::System& system, const CudaWb97mvJkShape& shape,
   for (std::size_t entry = 0; const auto value : download(table, values))
     require(std::abs(value - screened_values[entry++]) < 1e-13,
             "wider window changed the frozen table");
+  // The manual sparse-center fixture only needs exact actions for shell-bearing
+  // centers. Every other column is identically zero for this J/K component.
+  std::vector<bool> shell_center;
+  if (expect_wide) {
+    shell_center.resize(shape.atoms);
+    for (const auto& shell : system.shells) shell_center[shell.atom_index] = true;
+  }
   for (std::size_t column = 0; column < coordinates; ++column) {
+    if (expect_wide && !shell_center[column / 3]) {
+      for (std::size_t entry = 0; entry < panels; ++entry)
+        require(screened_values[column * panels + entry] == 0, "empty center changed frozen Fock");
+      for (std::size_t entry = 0; entry < coordinates; ++entry)
+        require(screened_values[coordinates * panels + column * coordinates + entry] == 0,
+                "empty center changed frozen HVP");
+      continue;
+    }
     std::vector<double> unit(coordinates);
     unit[column] = 1;
     check(cudaMemcpyAsync(motion, unit.data(), coordinates * sizeof(double), cudaMemcpyHostToDevice,
@@ -248,8 +270,10 @@ void screened_table(const core::System& system, const CudaWb97mvJkShape& shape,
 void run(const char* source, const char* result, const std::string& cache_mode) {
   std::ifstream input(source, std::ios::binary);
   const auto header = read<std::uint64_t>(input, 7);
-  require(header[0] > 0 && header[0] <= 8 && header[1] > 0 && header[1] <= 8 && header[2] <= 1 &&
-              header[3] >= 1 && header[3] <= 2 && header[4] <= 6 && header[6] <= 6,
+  const bool wide_indexed = cache_mode == "wide-indexed-table";
+  require(header[0] > 0 && header[0] <= (wide_indexed ? 512U : 8U) && header[1] > 0 &&
+              header[1] <= 8 && header[2] <= 1 && header[3] >= 1 && header[3] <= 2 &&
+              header[4] <= 6 && header[6] <= 6,
           "invalid fixture header");
   core::System system;
   system.basis_representation = header[2] ? core::kSphericalBasis : core::kCartesianBasis;
@@ -383,9 +407,9 @@ void run(const char* source, const char* result, const std::string& cache_mode) 
     return CudaWb97mvJkOutput{buffers[0], buffers[1], buffers[2], buffers[3], buffers[4]};
   };
   const auto output = outputs(pointers);
-  if (cache_mode == "screened-table" || cache_mode == "indexed-table") {
+  if (cache_mode == "screened-table" || cache_mode == "indexed-table" || wide_indexed) {
     screened_table(system, shape, shells, options, reference, storage, motion, density, delta,
-                   output, cache_mode == "indexed-table");
+                   output, cache_mode != "screened-table", wide_indexed);
     return;
   }
   CudaWb97mvNuclearJk response;
@@ -692,7 +716,7 @@ int main(int argc, char** argv) {
                 mode == "projection-budgeted" || mode == "tiled" || mode == "resident-cap-tiled" ||
                 mode == "resident-cap-fallback" || mode == "fresh-batch-budgeted" ||
                 mode == "fresh-retained" || mode == "fresh-streamed" || mode == "screened-table" ||
-                mode == "indexed-table",
+                mode == "indexed-table" || mode == "wide-indexed-table",
             "invalid cache mode");
     run(argv[1], argv[2], mode);
     return 0;

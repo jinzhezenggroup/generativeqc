@@ -124,6 +124,8 @@ struct CudaWb97mvJkWork {
   /** Cache fill work and primitive components consuming prepared geometry. */
   std::uint64_t prepared_geometry_records_bound{}, prepared_geometry_components{};
   std::uint64_t indexed_component_blocks{};
+  /** A compact window was dispatched with more than eight bits per atom index. */
+  bool dispatched_wide_frozen_owners{};
 };
 
 /** The source census is the only admission failure a certified omission can retry. */
