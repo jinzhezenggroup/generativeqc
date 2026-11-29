@@ -141,9 +141,130 @@ def test_complete_components_and_composite_against_independent_oracle(
             assert component.result.correlation.ccsd_t_triples_energy == pytest.approx(
                 reference["triples_energy"], abs=1e-9
             )
+            assert component.result.cc_performance is not None
+            assert component.result.precision is not None
+            # Conventional restricted CC publishes its reference residual in
+            # the correlation diagnostic, not the optional generic SCF field.
+            assert 0 <= component.result.correlation.reference_residual < 1e-8
     if cbs_case["case"] == "water-algebra":
         assert abs(oracle["components"]["correction_ccsdt"]["triples_energy"]) > 1e-5
     np.testing.assert_allclose(result.forces.sum(axis=0), 0, atol=2e-7, rtol=0)
+
+
+def test_direct_native_transaction_against_independent_oracle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run the new single-call C ABI directly, without Python solve dispatch."""
+    from generativeqc import Atom
+    from generativeqc._cbs_plan import native_cbs_execute
+
+    case = json.loads((REFERENCES / "water-algebra.json").read_text())
+    low = load_basis(REFERENCES / case["low_basis"])
+    high = load_basis(REFERENCES / case["high_basis"])
+    workflow = CCSDTCBSCalculator((CBSBasis(low, 2), CBSBasis(high, 3)), policy="tight")
+    atoms = tuple(Atom.from_value(atom) for atom in case["atoms"])
+    basis_slots = (low, high, workflow.correction_basis)
+    identities = (low.identity, high.identity, workflow.correction_basis.identity)
+    schedule = workflow._schedules[0]
+    calculators = []
+    for group in schedule:
+        primary = group.components[0].method
+        basis = basis_slots[group.basis_slot]
+        options = dict(workflow._options)
+        if group.density_fitting != "none":
+            options["density_fitting"] = group.density_fitting
+            options["auxiliary_basis"] = workflow._auxiliary_bases[basis.identity]
+        calculators.append(
+            Calculator(
+                method=primary,
+                basis=basis,
+                device="cpu",
+                precision="fp64",
+                **options,
+            )
+        )
+
+    def forbidden_python_solve(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("native CBS transaction called Python calculation dispatch")
+
+    monkeypatch.setattr(Calculator, "singlepoint", forbidden_python_solve)
+    monkeypatch.setattr(Calculator, "singlepoint_components", forbidden_python_solve)
+    library = calculators[0]._library
+    context = ctypes.c_void_p()
+    descriptor = calculators[0]._context_descriptor()
+    _native.check(
+        library,
+        library.generativeqc_context_create(
+            ctypes.byref(descriptor), ctypes.byref(context)
+        ),
+    )
+    systems = []
+    auxiliaries = []
+    try:
+        group_inputs = []
+        for calculator, group in zip(calculators, schedule, strict=True):
+            calculator._preflight_hf_basis(atoms, compute_forces=True)
+            system = calculator._create_native_system(
+                context, atoms, case["charge"], case["multiplicity"]
+            )
+            systems.append(system)
+            auxiliary = None
+            if calculator._auxiliary_basis is not None:
+                auxiliary = calculator._create_native_system(
+                    context,
+                    atoms,
+                    case["charge"],
+                    case["multiplicity"],
+                    calculator._auxiliary_basis,
+                )
+                auxiliaries.append(auxiliary)
+            method = calculator._method_descriptor(auxiliary, systems=(atoms,))
+            group_inputs.append((system, method))
+
+        receipt = native_cbs_execute(
+            library,
+            context,
+            workflow._plan,
+            identities,
+            tuple(group_inputs),
+            unrestricted=False,
+            fitted=False,
+            force_atom_count=len(atoms),
+        )
+    finally:
+        for owner in reversed(auxiliaries):
+            library.generativeqc_system_destroy(owner)
+        for owner in reversed(systems):
+            library.generativeqc_system_destroy(owner)
+        library.generativeqc_context_destroy(context)
+
+    oracle = case["reference"]
+    assert len(receipt.groups) == len(schedule) == 2
+    assert receipt.energies[0] == pytest.approx(oracle["energy"], abs=1e-9)
+    forces = receipt.forces
+    assert forces is not None
+    np.testing.assert_allclose(forces[0], oracle["forces"], atol=2e-6, rtol=0)
+    for role, name in enumerate(
+        (
+            "hf_low",
+            "hf_high",
+            "mp2_low",
+            "mp2_high",
+            "correction_ccsdt",
+            "mp2_low",
+        )
+    ):
+        expected = oracle["components"][name]
+        assert receipt.components[role].energy == pytest.approx(
+            expected["energy"], abs=1e-9
+        )
+        np.testing.assert_allclose(
+            forces[4 + role], expected["forces"], atol=2e-6, rtol=0
+        )
+    assert receipt.groups[0].primary_correlation is not None
+    assert receipt.groups[0].mp2_companion is not None
+    assert receipt.groups[1].primary_correlation is not None
+    assert receipt.groups[1].mp2_companion is None
 
 
 def test_native_component_rejection_revokes_diagnostic_and_recovers(
@@ -325,12 +446,23 @@ def test_tiny_native_budget_rejects_and_independent_workflow_recovers(
     assert result.energy == pytest.approx(record["reference"]["energy"], abs=1e-9)
 
 
-def test_physical_pair_cpu_energy() -> None:
-    """Keep physical CBS energy coverage in routine CPU CI without large force replay."""
+def test_physical_pair_cpu_energy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Qualify the public native transaction without a Python component loop."""
     record = json.loads((REFERENCES / "h2-dz-tz.json").read_text())
     low = load_basis(REFERENCES / record["low_basis"])
     high = load_basis(REFERENCES / record["high_basis"])
+
+    def forbidden_component_dispatch(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("conventional CPU CBS used the Python component loop")
+
+    monkeypatch.setattr(
+        Calculator, "singlepoint_components", forbidden_component_dispatch
+    )
+    monkeypatch.setattr(Calculator, "singlepoint", forbidden_component_dispatch)
     result = CCSDTCBSCalculator((CBSBasis(low, 2), CBSBasis(high, 3))).singlepoint(
         record["atoms"], properties=("energy",)
     )
     assert result.energy == pytest.approx(record["reference"]["energy"], abs=1e-9)
+    assert len(result.execution_groups) == 2
+    assert result.forces is None
+    assert all(component.result.forces is None for component in result.components)

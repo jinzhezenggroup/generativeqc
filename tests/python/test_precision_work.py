@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from generativeqc import _native
 from generativeqc._precision_work import (
+    decode_precision_work,
     merge_precision_work,
     query_gradient_precision,
     query_precision_work,
@@ -201,6 +202,130 @@ def test_decoder_preserves_execution_rows_without_certifying_them() -> None:
             "arithmetic_mode": "mixed",
             "count": 23,
         }
+    ]
+
+
+def test_detached_cbs_decoder_preserves_all_variable_length_rows() -> None:
+    detail = _native.PrecisionWorkDetail(
+        ctypes.sizeof(_native.PrecisionWorkDetail), _native.ABI_VERSION
+    )
+    detail.detail_version = _native.PRECISION_WORK_DETAIL_VERSION
+    detail.complete = 1
+    detail.operator_inventory_complete = 1
+    detail.event_count = 2
+    detail.operator_count = 2
+    events = (_native.PrecisionWorkEvent * 2)()
+    events[0].kind = _native.PRECISION_EVENT_MIXED_FOCK
+    events[0].phase = _native.PRECISION_PHASE_SCF
+    events[0].sequence = 4
+    events[1].kind = _native.PRECISION_EVENT_FINAL_AUDIT
+    events[1].phase = _native.PRECISION_PHASE_FINALIZATION
+    events[1].sequence = 5
+    operators = (_native.PrecisionOperatorRecord * 2)()
+    for index, kind in enumerate(
+        (_native.PRECISION_OPERATOR_COULOMB_J, _native.PRECISION_OPERATOR_EXCHANGE_K)
+    ):
+        operators[index].kind = kind
+        operators[index].storage_dtype = _native.PRECISION_DTYPE_FP64
+        operators[index].compute_dtype = _native.PRECISION_DTYPE_FP32
+        operators[index].accumulation_dtype = _native.PRECISION_DTYPE_FP64
+        operators[index].reduction_dtype = _native.PRECISION_DTYPE_FP64
+        operators[index].arithmetic_mode = _native.PRECISION_ARITHMETIC_MIXED
+        operators[index].count = 7 + index * 4
+
+    decoded = decode_precision_work(detail, events, operators)
+    assert [item["sequence"] for item in decoded["scf_fock_timeline"]] == [4, 5]
+    assert [item["count"] for item in decoded["operators"]] == [7, 11]
+    assert [item["name"] for item in decoded["operators"]] == [
+        "coulomb_j",
+        "exchange_k",
+    ]
+
+
+def test_native_cbs_transport_detaches_variable_rows_before_release() -> None:
+    """CBS result rows remain intact after the native release invalidates storage."""
+    from generativeqc._cbs_plan import CBSPlan, _ExecutionResult, native_cbs_execute
+
+    event_rows = (_native.PrecisionWorkEvent * 2)()
+    for index, sequence in enumerate((4, 5)):
+        event_rows[index].struct_size = ctypes.sizeof(_native.PrecisionWorkEvent)
+        event_rows[index].abi_version = _native.ABI_VERSION
+        event_rows[index].kind = _native.PRECISION_EVENT_STRICT_FOCK
+        event_rows[index].phase = _native.PRECISION_PHASE_SCF
+        event_rows[index].sequence = sequence
+    operator_rows = (_native.PrecisionOperatorRecord * 3)()
+    for index, count in enumerate((13, 17, 19)):
+        operator_rows[index].struct_size = ctypes.sizeof(
+            _native.PrecisionOperatorRecord
+        )
+        operator_rows[index].abi_version = _native.ABI_VERSION
+        operator_rows[index].kind = _native.PRECISION_OPERATOR_COULOMB_J
+        operator_rows[index].count = count
+
+    class NativeFunction:
+        def __init__(self, function: Any) -> None:
+            self.function = function
+
+        def __call__(self, *arguments: Any) -> int:
+            return self.function(*arguments)
+
+    def execute(_context: Any, _request: Any, output_pointer: Any) -> int:
+        result = ctypes.cast(output_pointer, ctypes.POINTER(_ExecutionResult)).contents
+        result.group_count = 1
+        group = result.groups[0]
+        group.precision_work_status = _native.STATUS_SUCCESS
+        group.precision_work.struct_size = ctypes.sizeof(_native.PrecisionWorkDetail)
+        group.precision_work.abi_version = _native.ABI_VERSION
+        group.precision_work.event_count = len(event_rows)
+        group.precision_work.operator_count = len(operator_rows)
+        group.precision_work_events = ctypes.cast(
+            event_rows, ctypes.POINTER(_native.PrecisionWorkEvent)
+        )
+        group.precision_work_operators = ctypes.cast(
+            operator_rows, ctypes.POINTER(_native.PrecisionOperatorRecord)
+        )
+        group.gradient_precision_status = _native.STATUS_NOT_IMPLEMENTED
+        group.cc_precision_status = _native.STATUS_NOT_IMPLEMENTED
+        group.df_response_status = _native.STATUS_NOT_IMPLEMENTED
+        return _native.STATUS_SUCCESS
+
+    release_calls = 0
+
+    def release(_output_pointer: Any) -> int:
+        nonlocal release_calls
+        release_calls += 1
+        event_rows[0].sequence = 999
+        operator_rows[0].count = 999
+        return _native.STATUS_SUCCESS
+
+    library = SimpleNamespace(
+        generativeqc_cbs_execute_v1=NativeFunction(execute),
+        generativeqc_cbs_execution_result_release_v1=NativeFunction(release),
+    )
+    method = _native.MethodDescriptor()
+    result = native_cbs_execute(
+        library,
+        ctypes.c_void_p(1),
+        CBSPlan((0.5, 0.5), (0.5, 0.5), (1.0,) * 6),
+        ("low", "high", "correction"),
+        ((ctypes.c_void_p(2), method),),
+        unrestricted=False,
+        fitted=False,
+    )
+
+    assert release_calls == 1
+    assert event_rows[0].sequence == 999
+    assert operator_rows[0].count == 999
+    assert [event.sequence for event in result.groups[0].precision_work_events] == [
+        4,
+        5,
+    ]
+    assert [
+        operator.count for operator in result.groups[0].precision_work_operators
+    ] == [
+        13,
+        17,
+        19,
     ]
 
 

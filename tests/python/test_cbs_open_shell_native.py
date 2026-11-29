@@ -318,8 +318,17 @@ def test_open_shell_analytic_force_against_independent_energy_differences(
 
 def test_complete_open_shell_cbs_analytic_force(
     compact_bases: tuple[CBSBasis, CBSBasis],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Complete shared-reference force groups obey the independently weighted energy."""
+
+    def forbidden_component_dispatch(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("conventional CPU CBS used the Python component loop")
+
+    monkeypatch.setattr(
+        Calculator, "singlepoint_components", forbidden_component_dispatch
+    )
+    monkeypatch.setattr(Calculator, "singlepoint", forbidden_component_dispatch)
     calculator = CCSDTCBSCalculator(
         compact_bases,
         device="cpu",
@@ -357,6 +366,101 @@ def test_complete_open_shell_cbs_analytic_force(
         rtol=0,
     )
     np.testing.assert_allclose(actual.forces.sum(axis=0), 0, atol=2e-9, rtol=0)
+
+
+def test_native_unrestricted_cbs_transaction_against_pyscf(
+    compact_bases: tuple[CBSBasis, CBSBasis],
+) -> None:
+    """Exercise native UHF/UMP2/UCCSD(T) grouping against independent PySCF."""
+    from generativeqc._cbs_plan import native_cbs_execute
+
+    workflow = CCSDTCBSCalculator(
+        compact_bases,
+        device="cpu",
+        calculator_options={
+            "initial_guess": None,
+            "max_iterations": 300,
+            "energy_tolerance": 1e-13,
+            "density_tolerance": 1e-11,
+            "ccsd_max_iterations": 200,
+            "ccsd_energy_tolerance": 1e-13,
+            "ccsd_residual_tolerance": 1e-11,
+        },
+    )
+    basis_slots = (
+        compact_bases[0].basis,
+        compact_bases[1].basis,
+        workflow.correction_basis,
+    )
+    identities = tuple(basis.identity for basis in basis_slots)
+    schedule = workflow._schedules[1]
+    atoms = tuple(Atom.from_value(atom) for atom in ATOMS)
+    options = dict(workflow._options)
+    options.pop("_correlation_convergence_budget", None)
+    calculators = tuple(
+        Calculator(
+            method=group.components[0].method,
+            basis=basis_slots[group.basis_slot],
+            device="cpu",
+            precision="fp64",
+            **options,
+        )
+        for group in schedule
+    )
+    library = calculators[0]._library
+    context = ctypes.c_void_p()
+    context_descriptor = calculators[0]._context_descriptor()
+    _native.check(
+        library,
+        library.generativeqc_context_create(
+            ctypes.byref(context_descriptor), ctypes.byref(context)
+        ),
+    )
+    systems = []
+    try:
+        group_inputs = []
+        for calculator in calculators:
+            system = calculator._create_native_system(context, atoms, 0, 2)
+            systems.append(system)
+            method = calculator._method_descriptor(systems=(atoms,))
+            group_inputs.append((system, method))
+        receipt = native_cbs_execute(
+            library,
+            context,
+            workflow._plan,
+            identities,
+            tuple(group_inputs),
+            unrestricted=True,
+            fitted=False,
+        )
+    finally:
+        for system in reversed(systems):
+            library.generativeqc_system_destroy(system)
+        library.generativeqc_context_destroy(context)
+
+    assert receipt.forces is None
+    low_oracle = independent_components(compact_bases[0].basis, 0, 2)
+    high_oracle = independent_components(compact_bases[1].basis, 0, 2, include_cc=False)
+    expected_roles = (
+        low_oracle["uhf"],
+        high_oracle["uhf"],
+        low_oracle["ump2"],
+        high_oracle["ump2"],
+        low_oracle["uccsd(t)"],
+        low_oracle["ump2"],
+    )
+    assert len(receipt.groups) == 2
+    for summary, expected in zip(receipt.components, expected_roles, strict=True):
+        assert summary.energy == pytest.approx(expected, abs=1e-8)
+    assert receipt.energies[0] == pytest.approx(
+        sum(
+            weight * energy
+            for weight, energy in zip(
+                workflow._plan.coefficients, expected_roles, strict=True
+            )
+        ),
+        abs=1e-8,
+    )
 
 
 @pytest.mark.parametrize("density_fitting", ("none", "correlation_cuda", "full_cuda"))

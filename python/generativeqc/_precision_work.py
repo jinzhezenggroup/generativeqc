@@ -1,16 +1,20 @@
 """Low-level decoder for versioned native precision-work records.
 
-This module deliberately does not infer events from aggregate counters. The
-Calculator/PreparedBatch facade can merge this dictionary with its aggregate
-record after the active execution-owner changes have landed.
+This module deliberately does not infer events from aggregate counters. It
+decodes both live-owner queries and detached native transaction receipts, then
+merges explicit execution detail with the aggregate record without upgrading
+either source's completeness.
 """
 
 from __future__ import annotations
 
 import ctypes
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import _native
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 _EVENT_KINDS = {
     _native.PRECISION_EVENT_MIXED_FOCK: "mixed_fock",
@@ -64,7 +68,7 @@ def _unknown(value: int) -> str:
     return f"unknown:{int(value)}"
 
 
-def _unsupported() -> dict[str, Any]:
+def unsupported_precision_work() -> dict[str, Any]:
     return {
         "detail_version": None,
         "complete": False,
@@ -77,53 +81,33 @@ def _unsupported() -> dict[str, Any]:
     }
 
 
-def merge_precision_work(
-    aggregate: dict[str, Any] | None, detail: dict[str, Any] | None
-) -> dict[str, Any] | None:
-    """Merge execution detail without inventing or upgrading any evidence."""
-
-    if aggregate is None:
-        return detail
-    if detail is None:
-        return aggregate
+def decode_precision_provenance(value: _native.PrecisionProvenance) -> dict[str, Any]:
+    """Decode an already-detached fixed-size precision provenance record."""
     return {
-        **aggregate,
-        **detail,
-        "native_provenance": dict(aggregate),
+        "policy_version": value.policy_version,
+        "requested_mode": "auto"
+        if value.requested_mode == _native.PRECISION_AUTO
+        else "fp64",
+        "effective_bits": value.effective_bits,
+        "mixed_precision_fock_threshold": value.mixed_precision_fock_threshold,
+        "strict_refinement_applied": bool(value.strict_refinement_applied),
+        "mixed_precision_reserved_error": value.mixed_precision_reserved_error,
+        "refinement_iterations": value.refinement_iterations,
+        "mixed_stage_fock_builds": value.mixed_stage_fock_builds,
+        "strict_stage_fock_builds": value.strict_stage_fock_builds,
+        "post_scf_fock_builds": value.post_scf_fock_builds,
+        "execution_retries": value.execution_retries,
+        "mixed_admission_census": value.mixed_admission_census,
+        "final_residual_audits": value.final_residual_audits,
+        "skipped_final_fock_builds": value.skipped_final_fock_builds,
+        "operator_work_counters_valid": bool(value.operator_work_counters_valid),
     }
 
 
-def query_gradient_precision(
-    library: object, handle: object, index: int | None = None
-) -> dict[str, Any] | None:
-    """Decode actual completed mixed-gradient work, never infer it from SCF.
-
-    Uninstrumented KS calls report weighted dispatch policy rather than
-    inventing counts or zero retries. V3 can publish explicitly collected
-    per-item counts, including the direct-HF production consumer.
-    Whole-gradient retries replace all sources at the identical strict token.
-    """
-    name = (
-        "generativeqc_calculation_gradient_precision"
-        if index is None
-        else "generativeqc_batch_gradient_precision"
-    )
-    version = 3
-    getter = getattr(library, f"{name}_v3", None)
-    if getter is None:
-        version = 2
-        getter = getattr(library, f"{name}_v2", None)
-    if getter is None:
-        version = 1
-        getter = getattr(library, f"{name}_v1", None)
-    if getter is None:
-        return None
-    values = (ctypes.c_uint64 * {1: 5, 2: 6, 3: 10}[version])()
-    arguments = (handle,) if index is None else (handle, index)
-    status = getter(*arguments, values, len(values))
-    if status in (_native.STATUS_PRECISION_UNAVAILABLE, _native.STATUS_NOT_IMPLEMENTED):
-        return None
-    _native.check(library, status)
+def decode_gradient_precision(
+    values: Sequence[int], version: int = 3
+) -> dict[str, Any]:
+    """Decode detached gradient counters using the existing versioned schema."""
     qualification = int(values[5]) if version >= 2 else 1
     collected = version == 3 and bool(values[6])
     all_weighted_retried = (
@@ -167,10 +151,7 @@ def query_gradient_precision(
             "numerical_fallbacks",
             *(["unselected_weighted_schedules"] if qualification == 5 else []),
             *(
-                [
-                    "df_metric_and_response_weights",
-                    "generic_df_derivatives",
-                ]
+                ["df_metric_and_response_weights", "generic_df_derivatives"]
                 if qualification == 7
                 else []
             ),
@@ -188,57 +169,12 @@ def query_gradient_precision(
     }
 
 
-def query_precision_work(
-    library: object, handle: object, index: int | None = None
-) -> dict[str, Any] | None:
-    """Return verbatim decoded detail, or None when no completed run exists.
-
-    An older library or unsupported detail version returns an explicit
-    unversioned/incomplete dictionary. Unknown enum values remain visible as
-    ``unknown:<integer>`` so downstream acceptance fails closed.
-    """
-
-    name = (
-        "generativeqc_calculation_get_precision_work"
-        if index is None
-        else "generativeqc_batch_get_precision_work"
-    )
-    getter = getattr(library, name, None)
-    if getter is None:
-        return _unsupported()
-    detail = _native.PrecisionWorkDetail(
-        ctypes.sizeof(_native.PrecisionWorkDetail), _native.ABI_VERSION
-    )
-    arguments = (
-        (handle, _native.PRECISION_WORK_DETAIL_VERSION)
-        if index is None
-        else (handle, index, _native.PRECISION_WORK_DETAIL_VERSION)
-    )
-    status = getter(*arguments, ctypes.byref(detail), None, 0, None, 0)
-    if status == _native.STATUS_PRECISION_UNAVAILABLE:
-        return None
-    if status == _native.STATUS_NOT_IMPLEMENTED:
-        return _unsupported()
-    _native.check(library, status)
-
-    events = (_native.PrecisionWorkEvent * detail.event_count)()
-    for event in events:
-        event.struct_size = ctypes.sizeof(_native.PrecisionWorkEvent)
-        event.abi_version = _native.ABI_VERSION
-    operators = (_native.PrecisionOperatorRecord * detail.operator_count)()
-    for operator in operators:
-        operator.struct_size = ctypes.sizeof(_native.PrecisionOperatorRecord)
-        operator.abi_version = _native.ABI_VERSION
-    status = getter(
-        *arguments,
-        ctypes.byref(detail),
-        events if detail.event_count else None,
-        detail.event_count,
-        operators if detail.operator_count else None,
-        detail.operator_count,
-    )
-    _native.check(library, status)
-
+def decode_precision_work(
+    detail: _native.PrecisionWorkDetail,
+    events: Sequence[_native.PrecisionWorkEvent],
+    operators: Sequence[_native.PrecisionOperatorRecord],
+) -> dict[str, Any]:
+    """Decode copied detail rows without relying on a live native owner."""
     identity = (
         int(detail.owner_id),
         int(detail.returned_solve_epoch),
@@ -294,3 +230,107 @@ def query_precision_work(
         "scf_fock_timeline": timeline,
         "operators": census,
     }
+
+
+def merge_precision_work(
+    aggregate: dict[str, Any] | None, detail: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Merge execution detail without inventing or upgrading any evidence."""
+
+    if aggregate is None:
+        return detail
+    if detail is None:
+        return aggregate
+    return {
+        **aggregate,
+        **detail,
+        "native_provenance": dict(aggregate),
+    }
+
+
+def query_gradient_precision(
+    library: object, handle: object, index: int | None = None
+) -> dict[str, Any] | None:
+    """Decode actual completed mixed-gradient work, never infer it from SCF.
+
+    Uninstrumented KS calls report weighted dispatch policy rather than
+    inventing counts or zero retries. V3 can publish explicitly collected
+    per-item counts, including the direct-HF production consumer.
+    Whole-gradient retries replace all sources at the identical strict token.
+    """
+    name = (
+        "generativeqc_calculation_gradient_precision"
+        if index is None
+        else "generativeqc_batch_gradient_precision"
+    )
+    version = 3
+    getter = getattr(library, f"{name}_v3", None)
+    if getter is None:
+        version = 2
+        getter = getattr(library, f"{name}_v2", None)
+    if getter is None:
+        version = 1
+        getter = getattr(library, f"{name}_v1", None)
+    if getter is None:
+        return None
+    values = (ctypes.c_uint64 * {1: 5, 2: 6, 3: 10}[version])()
+    arguments = (handle,) if index is None else (handle, index)
+    status = getter(*arguments, values, len(values))
+    if status in (_native.STATUS_PRECISION_UNAVAILABLE, _native.STATUS_NOT_IMPLEMENTED):
+        return None
+    _native.check(library, status)
+    return decode_gradient_precision(values, version)
+
+
+def query_precision_work(
+    library: object, handle: object, index: int | None = None
+) -> dict[str, Any] | None:
+    """Return verbatim decoded detail, or None when no completed run exists.
+
+    An older library or unsupported detail version returns an explicit
+    unversioned/incomplete dictionary. Unknown enum values remain visible as
+    ``unknown:<integer>`` so downstream acceptance fails closed.
+    """
+
+    name = (
+        "generativeqc_calculation_get_precision_work"
+        if index is None
+        else "generativeqc_batch_get_precision_work"
+    )
+    getter = getattr(library, name, None)
+    if getter is None:
+        return unsupported_precision_work()
+    detail = _native.PrecisionWorkDetail(
+        ctypes.sizeof(_native.PrecisionWorkDetail), _native.ABI_VERSION
+    )
+    arguments = (
+        (handle, _native.PRECISION_WORK_DETAIL_VERSION)
+        if index is None
+        else (handle, index, _native.PRECISION_WORK_DETAIL_VERSION)
+    )
+    status = getter(*arguments, ctypes.byref(detail), None, 0, None, 0)
+    if status == _native.STATUS_PRECISION_UNAVAILABLE:
+        return None
+    if status == _native.STATUS_NOT_IMPLEMENTED:
+        return unsupported_precision_work()
+    _native.check(library, status)
+
+    events = (_native.PrecisionWorkEvent * detail.event_count)()
+    for event in events:
+        event.struct_size = ctypes.sizeof(_native.PrecisionWorkEvent)
+        event.abi_version = _native.ABI_VERSION
+    operators = (_native.PrecisionOperatorRecord * detail.operator_count)()
+    for operator in operators:
+        operator.struct_size = ctypes.sizeof(_native.PrecisionOperatorRecord)
+        operator.abi_version = _native.ABI_VERSION
+    status = getter(
+        *arguments,
+        ctypes.byref(detail),
+        events if detail.event_count else None,
+        detail.event_count,
+        operators if detail.operator_count else None,
+        detail.operator_count,
+    )
+    _native.check(library, status)
+
+    return decode_precision_work(detail, events, operators)
