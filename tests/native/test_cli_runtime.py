@@ -989,7 +989,7 @@ class RuntimeTests(unittest.TestCase):
                         self.assertEqual(controls["density_tolerance"], density)
                         self.assertEqual(controls["screening_tolerance"], 1e-14)
                         self.assertEqual(controls["max_iterations"], 100)
-                        if backend != "cpu":
+                        if backend == "cuda":
                             self.assertEqual(
                                 json.loads(run.stderr),
                                 {
@@ -997,6 +997,8 @@ class RuntimeTests(unittest.TestCase):
                                     "screening_tolerance": 1e-14,
                                 },
                             )
+                        elif backend == "cuda-df":
+                            self.assertEqual(run.stderr, "")
 
     def test_canonical_json_matches_python(self) -> None:
         generator = random.Random(20261011)
@@ -1435,10 +1437,57 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(diagnostic["status"], "infeasible")
             self.assertEqual(diagnostic["selection"], least_excess.name)
 
+    def test_budgeted_cuda_df_above_legacy_ao_limits_without_gpu(self) -> None:
+        """The CLI composes the real DF inventory without loading any CUDA provider."""
+        geometry = self.root / "water33.xyz"
+        # Distinct nonoverlapping centers; planning needs only the basis topology.
+        sites = [
+            f"{element} {molecule * 8 + offset} {height} 0"
+            for molecule in range(33)
+            for element, offset, height in (("O", 0, 0), ("H", -1, 1), ("H", 1, 1))
+        ]
+        geometry.write_text(
+            f"{len(sites)}\nsynthetic waters\n" + "\n".join(sites) + "\n"
+        )
+        self.env["GENERATIVEQC_DF_VALUE_STORAGE"] = "auto"
+        self.env["GENERATIVEQC_DF_EXCHANGE"] = "auto"
+        arguments = (
+            "resources",
+            str(geometry),
+            "--units",
+            "bohr",
+            "--backend",
+            "cuda",
+            "--basis",
+            "def2-svp",
+            "--auxiliary-basis",
+            "def2-svp",
+            "--density-fitting",
+            "cuda",
+        )
+        unbudgeted = self.cli(*arguments)
+        self.assertEqual(unbudgeted.returncode, 2, unbudgeted.stderr)
+        self.assertIn(
+            "explicitly budgeted RHF", json.loads(unbudgeted.stdout)["diagnostic"]
+        )
+
+        budgeted = (*arguments, "--density-fitting-memory-bytes", str(2 << 30))
+        result = self.cli(*budgeted)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        plan = json.loads(result.stdout)
+        self.assertGreater(plan["orbital"]["nbf"], 768)
+        self.assertGreater(plan["auxiliary"]["nbf"], 768)
+        self.assertEqual(plan["selection"], "cuda-df-source")
+        peak = plan["peak_bytes"]["device"]
+        for limit, code in ((peak, 0), (peak - 1, 2)):
+            checked = self.cli(*budgeted, "--device-bytes", str(limit))
+            self.assertEqual(checked.returncode, code, checked.stdout + checked.stderr)
+            self.assertEqual(
+                json.loads(checked.stdout)["peak_bytes"], plan["peak_bytes"]
+            )
+
     def test_cuda_df_shared_source_owner_and_byte_caps_without_gpu(self) -> None:
-        """Actual CLI/DF composition; only the CUDA availability gate is synthetic."""
-        if sys.platform != "linux":
-            self.skipTest("host-only interposition fixture requires Linux")
+        """Actual CLI/DF composition with no device initialization."""
         sys.path.insert(0, str(SOURCE / "python"))
         try:
             from generativeqc.resources_hf_df import cuda_df_candidates
@@ -1448,7 +1497,6 @@ class RuntimeTests(unittest.TestCase):
 
         library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
         orbital = {"nbf": 2, "cartesian_nbf": 2, "shells": 2, "primitives": 6}
-        self.env["LD_PRELOAD"] = str(PROFILE_PROBE)
         for storage in ("auto", "dense", "packed", "packed-single"):
             for exchange in ("auto", "occupied"):
                 controls = {
