@@ -1,0 +1,33 @@
+{
+ "molecule": "ethanol",
+ "sample": "test:863",
+ "variant": "ae_df",
+ "basis": "cc-pvtz",
+ "settings": {
+  "basis": "cc-pvtz",
+  "reference": "rhf",
+  "cc_type": "conv",
+  "qc_module": "ccenergy",
+  "e_convergence": 1e-10,
+  "d_convergence": 1e-10,
+  "r_convergence": 1e-09,
+  "ints_tolerance": 1e-14,
+  "maxiter": 200,
+  "freeze_core": false,
+  "scf_type": "df"
+ },
+ "total_energy": -154.81649475996488,
+ "scf_energy": -154.11012456526132,
+ "ccsd_correlation_energy": -0.6818911457043394,
+ "triples_energy": -0.02444618141401508,
+ "frozen_docc": 0,
+ "nmo": 174,
+ "nalpha": 13,
+ "wall_seconds": 265.31751802936196,
+ "threads": 8,
+ "psi4": "1.10.2",
+ "host": "qz-cpu-notebook (redacted)",
+ "cpu_model": "INTEL(R) XEON(R) GOLD 6530",
+ "qcel_bohr2angstroms": 0.52917721067,
+ "qcel_hartree2kcalmol": 627.5094737775374
+}
