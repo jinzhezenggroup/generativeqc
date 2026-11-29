@@ -16,6 +16,8 @@ struct CpuHessianHostAdmission {
 
 struct CpuHostAdmission {
   std::uint64_t peak_bytes, effective_limit_bytes;
+  // Non-null when the native Direct KS owner can enforce this exact inventory.
+  const method_generated::Method* direct_ks_program{};
 };
 
 /** Apply the dry-run inventory before SCF setup. An explicit initial guess can
