@@ -498,9 +498,10 @@ uint32_t generativeqc_batch_get_system_count(const generativeqc_batch* batch) {
   return batch == nullptr ? 0 : static_cast<std::uint32_t>(batch->plan->size());
 }
 
-generativeqc_status generativeqc_batch_get_item_failure_detail_v1(
-    const generativeqc_batch* batch, uint32_t index, char* detail, size_t detail_capacity,
-    size_t* required_size) {
+generativeqc_status generativeqc_batch_get_item_failure_detail_v1(const generativeqc_batch* batch,
+                                                                  uint32_t index, char* detail,
+                                                                  size_t detail_capacity,
+                                                                  size_t* required_size) {
   if (!batch || index >= batch->item_failure_details.size() || !required_size ||
       (!detail && detail_capacity))
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;

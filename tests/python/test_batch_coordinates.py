@@ -129,7 +129,8 @@ def test_native_item_failure_details_survive_copy_and_clear_on_replay() -> None:
         )
         for index in result.failure_indices:
             assert (
-                getter(handle, index, None, 0, required) == _native.STATUS_NOT_IMPLEMENTED
+                getter(handle, index, None, 0, required)
+                == _native.STATUS_NOT_IMPLEMENTED
             )
             assert size.value == 0
         assert prepared.execute(strict=True, properties=("energy",)).succeeded

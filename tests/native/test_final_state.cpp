@@ -306,9 +306,9 @@ void explicit_stationarity_budget() {
   fixture.limits.stationarity_tolerance = 1e-10;
   require(!accept_final_state_products(fixture.id, 2, fixture.limits, legacy, detail),
           "explicit physical allowance failed to constrain canonical density");
-  require(detail ==
-              "final state failed: maximum_density_error 1e-09 > 1e-10 (requested canonicality)",
-          detail.c_str());
+  require(
+      detail == "final state failed: maximum_density_error 1e-09 > 1e-10 (requested canonicality)",
+      detail.c_str());
 }
 
 void final_state_failure_details() {
