@@ -10,6 +10,7 @@
 #include "molecule/basis.hpp"
 #include "runtime/bounded_workspace.hpp"
 #include "scf/cuda/direct_constants.hpp"
+#include "scf/ks_cuda_schedule_host_capacity.hpp"
 
 namespace generativeqc::scf::cuda_execution {
 
@@ -38,6 +39,7 @@ bool make_direct_force_resident_bra_schedule(const HostBatch& host,
                                              std::vector<std::uint32_t>& ket_pairs,
                                              std::size_t& bra_primitive_pair_capacity,
                                              std::size_t byte_budget, bool include_tasks) {
+  static_assert(kResidentPsssThreads >= kKsMinimumResidentPsssKetChunk);
   tasks.clear();
   ket_pairs.clear();
   bra_primitive_pair_capacity = 0U;

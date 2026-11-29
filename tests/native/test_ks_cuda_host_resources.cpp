@@ -5,6 +5,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "scf/ks_direct_fock_host_capacity.hpp"
 #include "scf/ks_host_resources.hpp"
 
 extern "C" int generativeqc_resource_ks_cuda_host_fleet_v1(const std::uint64_t*, std::size_t,
@@ -94,6 +95,33 @@ void test_consumer_lifetimes_and_rollback() {
           "CPU force allowance must remain transient, not inherit CUDA retained policy");
 }
 
+void test_large_cuda_shape_retains_a_bounded_schedule() {
+  using namespace generativeqc::scf;
+  // Size of the authenticated water96 spherical def2-SVP Direct request,
+  // without replaying the solver merely to exercise its planning authority.
+  constexpr KsHostResourceShape water{96, 768, 800,  384, 704, 1,    2,     0, 1078336,
+                                      3,  0,   1024, 8,   100, true, false, 0};
+  constexpr std::uint64_t host_limit = 64ULL << 30;
+  const auto inventory = ks_host_resources(water, KsHostExecution::cuda_fused);
+  const auto orbital = df_source_capacity::shape(water.atoms, water.shells, water.primitives,
+                                                 water.orbital_aos, water.cartesian_aos);
+  const auto provider = cuda_ks_direct_fock_host_capacity(orbital, 256ULL << 20, 128ULL << 20);
+  require(4 * (inventory[13] + std::max(inventory[14], inventory[15]) + provider) <= host_limit,
+          "bounded water96 host inventory exceeds the original fourfold 64 GiB envelope");
+
+  // Use a deliberately adverse split for the modeled schedule. Every resident
+  // entry must remain covered even if a future policy uses the smallest chunk.
+  constexpr std::size_t pairs = water.shells * (water.shells + 1) / 2;
+  constexpr std::size_t bras = pairs / 2 + 1;
+  constexpr std::size_t kets = pairs - bras;
+  constexpr auto chunks =
+      (kets + kKsMinimumResidentPsssKetChunk - 1) / kKsMinimumResidentPsssKetChunk;
+  const auto schedule = cuda_ks_shell_schedule_host_capacity(pairs);
+  require(schedule >= 2 * (bras * chunks * sizeof(cuda_execution::PsssResidentTask) +
+                           kets * sizeof(std::uint32_t)),
+          "resident bounded force candidate is missing from the host quote");
+}
+
 void test_transactional_bridge() {
   constexpr std::uint64_t sentinel = 314159;
   constexpr std::uint64_t allowance = (128U + 256U) << 20;
@@ -153,5 +181,6 @@ void test_transactional_bridge() {
 int main() {
   test_storage_domains();
   test_consumer_lifetimes_and_rollback();
+  test_large_cuda_shape_retains_a_bounded_schedule();
   test_transactional_bridge();
 }
