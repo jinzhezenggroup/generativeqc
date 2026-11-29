@@ -849,6 +849,11 @@ void test_cpu_shell_eri_cache() {
   generativeqc::System system(context, atoms, "sto-3g");
   auto method = generativeqc::default_method_descriptor("pbe-rks");
   auto grid = controls();
+  grid.grid_version = 1;
+  grid.radial_points = 8;
+  grid.angular_polar = 4;
+  grid.angular_azimuth = 8;
+  grid.force_tile_points = 400;
   method.ks_options = &grid;
   generativeqc_named_ks_descriptor named{};
   named.struct_size = offsetof(generativeqc_named_ks_descriptor, cpu_shell_eri_cache_maximum_bytes);
