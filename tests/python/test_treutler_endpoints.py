@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc import Atom, Calculator, GridSpec, KsOptions
+from generativeqc import Atom, Calculator, GridSpec, HostResources, KsOptions
 
 WATER = [
     ("O", (0.0, 0.0, 0.0)),
@@ -132,6 +132,48 @@ def require_endpoint(device: str) -> None:
         and os.environ.get("GENERATIVEQC_RESOURCE_CUDA_TEST") == "1"
     ):
         pytest.skip("requires an explicitly allocated Slurm GPU")
+
+
+def test_direct_cpu_pbe0_host_lease_against_pyscf(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check budgeted native energy and forces against independent PySCF."""
+    require_endpoint("cpu")
+    calculator = Calculator(
+        method="pbe0-rks",
+        basis="sto-3g",
+        basis_representation="spherical",
+        device="cpu",
+        density_fitting="none",
+        initial_guess=None,
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+        screening_tolerance=1e-13,
+        max_iterations=100,
+    )
+    properties = ("energy", "forces")
+    plan = calculator.estimate_resources(
+        [WATER], properties=properties
+    ).require_feasible()
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("budgeted PBE0 forces used the Python compatibility controller")
+
+    with HostResources(plan.peak_bytes["host"]) as pool:
+        with calculator.prepare_batch(
+            [WATER], resource_plan=plan, host_resources=pool
+        ) as batch:
+            monkeypatch.setattr(batch, "_public_dft_cpu_force", forbidden)
+            assert batch._native_dft_force_eligible()
+            actual = batch.execute(properties=properties, strict=True).items[0]
+        assert pool.snapshot().owner_count == 0
+
+    expected_energy, expected_forces = reference(
+        calculator, fitted=False, functional="PBE0"
+    )
+    assert actual.converged
+    assert actual.energy == pytest.approx(expected_energy, abs=2e-8)
+    np.testing.assert_allclose(actual.forces, expected_forces, atol=3e-7, rtol=0)
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

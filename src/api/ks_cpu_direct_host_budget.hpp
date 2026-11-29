@@ -16,7 +16,7 @@
 
 namespace generativeqc::api {
 
-/** Native admission for ordinary Direct CPU LDA/PBE prepared batches.
+/** Native admission for ordinary Direct CPU LDA/PBE and restricted PBE0 batches.
  * The direct primal and optional analytic-force layouts come from the shared
  * KS fleet inventory; Hessian response storage is intentionally not part of
  * this lease. The prepared plan must independently authenticate force support.
@@ -38,18 +38,23 @@ class CpuKsDirectHostAdmission {
     const auto* direct_program =
         program ? methods::named_ks::cpu_df_energy_program(program->identity) : nullptr;
     const auto& method = named.method.base;
-    // This catalog query is the exact four-program LDA/PBE RKS/UKS whitelist;
-    // graph aliases such as libxc:pbe qualify by identity, never by entry pointer.
-    if (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE || !program || !direct_program ||
-        program->spin != direct_program->spin || program->dispersion.kind ||
-        program->nonlocal.variant || program->exchange_count ||
-        named.selection.cpu_packed_eri_maximum_bytes || named.selection.cpu_df_host_maximum_bytes ||
-        named.selection.cpu_df_host_properties || named.selection.host_resources ||
-        method.density_fitting_auxiliary_basis ||
+    const auto* restricted_pbe0 = methods::named_ks::find_method("pbe0-rks");
+    // The dense provider stores the same single full-range ERI block for PBE0;
+    // its exact-exchange coefficient does not require a second provider lease.
+    const bool full_range_hybrid = program && restricted_pbe0 && restricted_pbe0->cpu &&
+                                   program->identity == restricted_pbe0->identity &&
+                                   program->spin == restricted_pbe0->spin;
+    const bool semilocal =
+        direct_program && program->spin == direct_program->spin && !program->exchange_count;
+    if (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE || !program ||
+        (!semilocal && !full_range_hybrid) || program->dispersion.kind ||
+        program->nonlocal.variant || named.selection.cpu_packed_eri_maximum_bytes ||
+        named.selection.cpu_df_host_maximum_bytes || named.selection.cpu_df_host_properties ||
+        named.selection.host_resources || method.density_fitting_auxiliary_basis ||
         (method.initial_guess && method.initial_guess->kind))
       throw methods::MethodError(
           GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-          "shared host lease requires named all-electron Direct CPU LDA/PBE KS");
+          "shared host lease requires named all-electron Direct CPU LDA/PBE or PBE0 RKS");
 
     methods::detail::NativeKsExecutionPlan plan;
     auto options = methods::detail::dft_options(method, backend, plan);
