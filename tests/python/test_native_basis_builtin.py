@@ -101,6 +101,139 @@ def test_hf_resource_alias_uses_installed_catalog_before_python_metadata(
     assert calls == [("sto-3g", "cartesian")]
 
 
+def test_ks_resource_alias_uses_installed_catalog_before_python_metadata(
+    native_context: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep KS basis metadata tied to the selected library's canonical pack."""
+    from generativeqc.resources_ks import ks_resource_request
+
+    library, _ = native_context
+    canonical_record = _named_basis_record("sto-3g", "cartesian")
+    original = _model_resolution._named_basis_record
+    calls = []
+
+    def canonical_only(name: str, representation: str) -> BasisSet:
+        calls.append((name, representation))
+        assert name == "sto-3g"
+        return original(name, representation)
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", canonical_only)
+    atoms = [[("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]]
+    alias = ks_resource_request(
+        atoms, method="pbe-rks", basis="STO_3G", backend="cpu", library=library
+    )
+    assert calls == [("sto-3g", "cartesian")]
+
+    canonical = ks_resource_request(
+        atoms,
+        method="pbe-rks",
+        basis=canonical_record,
+        backend="cpu",
+        library=library,
+    )
+    assert alias.identity == canonical.identity
+    assert alias.candidates == canonical.candidates
+
+
+@pytest.mark.parametrize(
+    ("library", "error_type", "message"),
+    (
+        (
+            SimpleNamespace(generativeqc_builtin_basis_resolve_name_v1=lambda *_: None),
+            NotImplementedError,
+            "bundled basis.*unavailable",
+        ),
+        (
+            SimpleNamespace(generativeqc_builtin_basis_query_v1=object()),
+            RuntimeError,
+            "lacks the built-in basis protocol",
+        ),
+    ),
+)
+def test_ks_resource_catalog_refusal_never_retries_python(
+    monkeypatch: pytest.MonkeyPatch,
+    library: typing.Any,
+    error_type: type[Exception],
+    message: str,
+) -> None:
+    """An advertised catalog owns both selector misses and ABI completeness."""
+    from generativeqc.resources_ks import ks_resource_request
+
+    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+        raise AssertionError("KS catalog refusal retried Python basis metadata")
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", forbidden)
+    with pytest.raises(error_type, match=message):
+        ks_resource_request(
+            [[("H", (0, 0, 0))]],
+            method="pbe-rks",
+            basis="not-a-bundled-basis",
+            backend="cpu",
+            library=library,
+        )
+
+
+def test_ks_resource_explicit_basis_keeps_caller_owned_data(
+    native_context: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit same-name records do not become catalog selectors."""
+    from generativeqc.resources_ks import ks_resource_request
+
+    library, _ = native_context
+    explicit = changed_record()
+
+    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+        raise AssertionError("explicit KS basis selected the built-in catalog")
+
+    monkeypatch.setattr(_basis_builtin, "resolve_record", forbidden)
+    request = ks_resource_request(
+        [[("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]],
+        method="pbe-rks",
+        basis=explicit,
+        backend="cpu",
+        library=library,
+    )
+    assert request.candidates
+
+
+def test_prepared_ks_builtin_basis_matches_explicit_record_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prepared PBE uses native catalog creation without changing custom data."""
+    builtin = Calculator(
+        method="pbe-rks", basis="STO_3G", device="cpu", initial_guess=None
+    )
+    record = _named_basis_record("sto-3g", "cartesian")
+    explicit_record = replace(
+        record,
+        provenance=replace(record.provenance, source="explicit test record"),
+    )
+    explicit = Calculator(
+        method="pbe-rks", basis=explicit_record, device="cpu", initial_guess=None
+    )
+    original_create = _basis_builtin.create_system
+    created = []
+
+    def observe_create(*args: typing.Any, **kwargs: typing.Any) -> ctypes.c_void_p:
+        created.append(args[2].name)
+        return original_create(*args, **kwargs)
+
+    monkeypatch.setattr(_basis_builtin, "create_system", observe_create)
+    atoms = [[("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]]
+    with builtin.prepare_batch(atoms) as builtin_batch:
+        builtin_result = builtin_batch.execute(strict=True).items[0]
+    assert created == ["sto-3g"]
+
+    with explicit.prepare_batch(atoms) as explicit_batch:
+        explicit_result = explicit_batch.execute(strict=True).items[0]
+    assert created == ["sto-3g"]
+    assert builtin_result.energy == explicit_result.energy
+    assert (
+        builtin_result.basis_metadata["orbital"]["mathematical_identity"]
+        == explicit_result.basis_metadata["orbital"]["mathematical_identity"]
+    )
+
+
 def test_hf_resource_native_basis_refusal_is_final(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
