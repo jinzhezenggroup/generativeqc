@@ -83,6 +83,9 @@ from ._stationary_nonlocal_cuda import (
 from .nonlocal_runtime import _ResidentNonlocalForceOwner
 
 _COMPOSITE_EXTERNAL_SOURCES = COMPOSITE_STATIONARY_CUDA_EXTERNAL_SOURCES
+# Preserve the previous worst-case dense VV10 domain. Only the nonlocal grid
+# creates this quadratic work; a distinct semilocal grid is traversed in tiles.
+_MAX_NONLOCAL_DENSE_PAIRS = 16_000_000_000_000
 
 
 def _plan_for_state(state: typing.Any) -> StationaryGradientPlan:
@@ -362,9 +365,12 @@ class PreparedCompositeStationaryCudaGradient:
         stationary_cuda_requires_native_integrals(
             atoms=na, aos=n, primitives=basis.nprimitive
         )
-        if not 1 <= npnt <= 4_000_000 or not 1 <= nonlocal_points <= 4_000_000:
+        if not npnt or not nonlocal_points:
+            raise ValueError("composite stationary CUDA requires nonempty grids")
+        nonlocal_dense_pairs = nonlocal_points * nonlocal_points
+        if nonlocal_dense_pairs > _MAX_NONLOCAL_DENSE_PAIRS:
             raise ValueError(
-                "composite stationary CUDA stationary shape exceeds its bounded domain"
+                "composite stationary CUDA nonlocal pair work budget exceeded"
             )
         if any(shell.angular_momentum > 3 for shell in basis.shells):
             raise NotImplementedError(
@@ -697,7 +703,7 @@ class PreparedCompositeStationaryCudaGradient:
                 "nonlocal_feature_collection_point_visits": 0,
                 "nonlocal_feature_d2h_bytes": 0,
                 "nonlocal_seed_h2d_bytes": 0,
-                "nonlocal_dense_pair_capacity": npnt * npnt,
+                "nonlocal_dense_pair_capacity": nonlocal_dense_pairs,
                 "nonlocal_seed_generation": None,
                 "nonlocal_active_count_scope": "not evaluated on exact response reuse",
                 "grid_owner_source": "retained-density-only-response",

@@ -331,7 +331,10 @@ options = KsOptions(
 Larger tiles reduce submission/map counts but can include more local AO
 summands. They are not universally faster, and map reservation bytes are not
 complete endpoint peak memory. The complete force arena and nonlocal sub-budget
-still apply; a request below the required memory fails admission. A tile bound
+still apply; a request below the required memory fails admission. When the
+composite CUDA force owner uses separate grids, the semilocal grid is admitted
+by the combined capacity plan, while the dense pair-work bound applies only
+to the grid used for VV10/rVV10. A tile bound
 may be clamped to the available grid point count. Explicit SCF tiles are preserved. Generated CUDA fallback owners also
 honor an explicit force tile; without one they retain their existing force
 planner. C and C++ callers set `generativeqc_ks_options.force_tile_points` or

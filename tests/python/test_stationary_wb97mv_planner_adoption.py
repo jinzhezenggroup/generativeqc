@@ -9,6 +9,13 @@ from generativeqc import _stationary_composite_cuda as r
 from test_geometry_response_precision import harness as harness  # noqa: PLC0414
 
 
+class _PointCount:
+    """Represent grid extent without materializing points in the planner test."""
+
+    def __len__(self) -> int:
+        return 4_000_001
+
+
 @pytest.mark.parametrize("split", [False, True])
 def test_planner_semantics_and_owner_cleanup_execute(
     harness: NS, monkeypatch: pytest.MonkeyPatch, split: bool
@@ -18,6 +25,7 @@ def test_planner_semantics_and_owner_cleanup_execute(
     geometry_resets = []
     old_grid, old_sources = r.CudaGrid, r._CudaSources
     old_join = r.resident_nonlocal_geometry
+    old_layout = r.plan_composite_stationary_cuda_resources
     features = r.plan_stationary_feature_leases(h.prepared)
     features.features = ("rho", "gradient", "compiler-owned-sentinel")
 
@@ -52,11 +60,19 @@ def test_planner_semantics_and_owner_cleanup_execute(
         captures.append(("join", kwargs))
         return old_join(**kwargs)
 
+    def layout(*args: Any, **kwargs: Any) -> Any:
+        assert kwargs["grid_points"] == len(h.state.grid.points) + (
+            len(h.source.nonlocal_grid.points) if split else 0
+        )
+        return old_layout(*args, **kwargs)
+
     monkeypatch.setattr(r, "CudaGrid", Grid)
     monkeypatch.setattr(r, "_CudaSources", Sources)
     monkeypatch.setattr(r, "resident_nonlocal_geometry", join)
     monkeypatch.setattr(r, "resident_split_nonlocal_geometry", join)
+    monkeypatch.setattr(r, "plan_composite_stationary_cuda_resources", layout)
     if split:
+        h.state.grid.points = _PointCount()
         h.source.nonlocal_grid = NS(points=np.ones((4, 3)), weights=np.ones(4))
         h.source.nonlocal_grid_spec = NS(
             partition_iterations=2, coincident_tolerance=2e-12
@@ -87,6 +103,11 @@ def test_planner_semantics_and_owner_cleanup_execute(
     h.prepared.identity = "changed-prepared-plan"
     assert not h.run()[1]["prepared_execution_reused"]
     h.events.clear()
+    if split:
+        h.source.nonlocal_grid.points = _PointCount()
+        with pytest.raises(ValueError, match="nonlocal pair work budget"):
+            h.run()
+        assert "acquire" not in h.events and "integral" not in h.events
     h.owner.close()
     assert h.events.index("drain") < h.events.index("release")
 
