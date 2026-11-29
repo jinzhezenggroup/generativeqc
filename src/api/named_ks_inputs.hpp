@@ -55,6 +55,7 @@ inline const methods::named_ks::Method& named_ks_program(
  * No pointer in this temporary survives the native prepared owner's copy. */
 struct NamedKsInputs {
   generativeqc_ks_nonlocal_grid_options storage{};
+  generativeqc_ks_exchange_provider_options exchange{};
   generativeqc_ks_options nonlocal_grid{};
   methods::detail::ApplicationPrecisionMethodOptions method{};
   const generativeqc_named_ks_descriptor selection;
@@ -71,15 +72,21 @@ struct NamedKsInputs {
     if (method.base.method != program->carrier)
       throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                                  "named KS identity or spin carrier mismatch");
-    auto& ks = storage.base.base;
+    auto& ks = input.ks_options && input.ks_options->struct_size == sizeof(exchange)
+                   ? exchange.base
+                   : storage.base.base;
     if (input.ks_options) {
       const auto size = input.ks_options->struct_size;
       if (input.ks_options->abi_version != GENERATIVEQC_ABI_VERSION ||
           (size != sizeof(generativeqc_ks_options) &&
-           size != sizeof(generativeqc_ks_precision_options) && size != sizeof(storage)))
+           size != sizeof(generativeqc_ks_precision_options) && size != sizeof(storage) &&
+           size != sizeof(exchange)))
         throw methods::MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH,
                                    "unknown named KS controls ABI");
-      std::memcpy(&storage, input.ks_options, size);
+      if (size == sizeof(exchange))
+        std::memcpy(&exchange, input.ks_options, size);
+      else
+        std::memcpy(&storage, input.ks_options, size);
     } else {
       ks.struct_size = sizeof(ks);
       ks.abi_version = GENERATIVEQC_ABI_VERSION;

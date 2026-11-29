@@ -100,6 +100,16 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                                   model.semilocal_exchange_scale,
                                   model.semilocal_correlation_scale);
   const bool cuda_scaled_global_hybrid = scalable_semilocal && cuda_matched_global_hybrid;
+  const bool cuda_pbe0_cosx =
+      fock.backend == scf::FockBackend::Cuda &&
+      fock.schedule == scf::FockSchedule::CudaIndependent && fock.spec.derivative_order == 1 &&
+      family == SemilocalFamily::Pbe && !model.range_correction && !model.nonlocal_correlation &&
+      model.semilocal_exchange_scale == 0.75 && model.semilocal_correlation_scale == 1.0 &&
+      fock.spec.coulomb.approximation == scf::FockApproximation::DensityFitted &&
+      fock.spec.exchange.present &&
+      fock.spec.exchange.approximation == scf::FockApproximation::SeminumericalCosx &&
+      fock.spec.exchange.coefficient == (model.spins == 1 ? -0.125 : -0.25) &&
+      fock.spec.exchange.cosx == scf::make_cosx_v1_spec(6, 4, 8, 3, 1e-12);
   // Ordinary semilocal K remains Direct-only; global hybrids, regardless of
   // whether their XC is GGA or meta-GGA, use the same exact/DF provider rule.
   const bool cuda_primary_exchange =
@@ -152,8 +162,9 @@ bool valid_model(const KsFinalStateIdentity& identity) {
         (fock.backend == scf::FockBackend::Cuda && model.device >= 0)) ||
       identity.determinant.occupied.size() != model.spins ||
       (fock.spec.spin == scf::FockSpin::Restricted ? 1U : 2U) != model.spins ||
-      fock.precision != scf::FockPrecision::Float64 || fock.spec.derivative_order != 0 ||
-      !fock.spec.coulomb.present || fock.spec.coulomb.coefficient != 1.0 ||
+      fock.precision != scf::FockPrecision::Float64 ||
+      (fock.spec.derivative_order != 0 && !cuda_pbe0_cosx) || !fock.spec.coulomb.present ||
+      fock.spec.coulomb.coefficient != 1.0 ||
       (fock.spec.coulomb.approximation != scf::FockApproximation::Exact &&
        fock.spec.coulomb.approximation != scf::FockApproximation::DensityFitted) ||
       fock.spec.coulomb.op != scf::FockOperator::FullRange ||
@@ -166,7 +177,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
       (fock.spec.exchange.present &&
        (fock.spec.exchange.op != scf::FockOperator::FullRange ||
         (fock.spec.exchange.approximation != scf::FockApproximation::Exact &&
-         fock.spec.exchange.approximation != scf::FockApproximation::DensityFitted) ||
+         fock.spec.exchange.approximation != scf::FockApproximation::DensityFitted &&
+         !cuda_pbe0_cosx) ||
         fock.spec.exchange.coefficient >= 0)) ||
       (family_metadata && model.nonlocal_correlation &&
        !family_metadata->native_nonlocal_correlation && !revised) ||
@@ -179,8 +191,9 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                    model.grid.partition_iterations != 3 ||
                    (model.nonlocal_grid && model.nonlocal_grid->partition_iterations != 3))) ||
       (!canonical_global_hybrid && !wb97mv &&
-       (!scalable_semilocal || (fock.backend == scf::FockBackend::Cuda &&
-                                !cuda_scaled_global_hybrid && !cuda_range_exchange)) &&
+       (!scalable_semilocal ||
+        (fock.backend == scf::FockBackend::Cuda && !cuda_scaled_global_hybrid &&
+         !cuda_range_exchange && !cuda_pbe0_cosx)) &&
        (model.semilocal_exchange_scale != 1 || model.semilocal_correlation_scale != 1 ||
         (fock.spec.exchange.present && !cuda_primary_exchange && !cuda_range_exchange) ||
         (model.range_correction && !cuda_range_exchange))) ||
@@ -191,7 +204,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
          (!fock.spec.exchange.present ||
           fock.spec.exchange.coefficient !=
               -hybrid.exact_exchange / (model.spins == 1 ? 2.0 : 1.0))) ||
-        (fock.backend == scf::FockBackend::Cuda && !cuda_matched_global_hybrid))))
+        (fock.backend == scf::FockBackend::Cuda && !cuda_matched_global_hybrid &&
+         !cuda_pbe0_cosx))))
     return false;
   try {
     if (wb97mv) {

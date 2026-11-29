@@ -188,6 +188,11 @@ class KsOptions:
     of the SCF tile (1..4096 points). None preserves the existing force policy.
     It changes neither scientific controls nor CPU tiling and remains subject to
     the complete native force arena and nonlocal memory budgets.
+
+    ``exchange_provider="cosx-v1"`` requests versioned full-range COSX K,
+    rather than the default exchange provider. Native preparation admits only
+    uncorrected FP64 CUDA PBE0 with explicit CUDA RI-J. This path uses native
+    host XC with separate XC and COSX grids.
     """
 
     functional: FunctionalSpec | None = None
@@ -201,6 +206,7 @@ class KsOptions:
     # force bound is independent of SCF and remains subject to arena admission.
     force_tile_points: int | None = None
     xc_schedule: str = "device_fused"
+    exchange_provider: str | None = None
     scf_domain: str = SCF_DOMAIN
     # Finite capacity for the full-grid pair/force owners. Actual allocation is
     # shape-sized; a caller-specified smaller cap remains a hard admission gate.
@@ -224,6 +230,14 @@ class KsOptions:
 
     def __post_init__(self) -> None:
         """Validate exclusive functional/composition inputs, grid, schedule, and budget."""
+        if self.exchange_provider not in (None, "cosx-v1"):
+            raise ValueError("KS exchange_provider must be None or 'cosx-v1'")
+        if self.exchange_provider and (
+            self.nonlocal_grid is not None or self._precision_budget is not None
+        ):
+            raise ValueError(
+                "COSX-v1 does not support these nonlocal or precision controls"
+            )
         if self._precision_budget is not None and (
             not isinstance(self._precision_budget, tuple)
             or len(self._precision_budget) != 3
@@ -305,7 +319,7 @@ class KsOptions:
     @property
     def uses_host_xc_schedule(self) -> bool:
         """Report whether the selected XC schedule runs outside device-fused execution."""
-        return self.xc_schedule != "device_fused"
+        return self.exchange_provider is not None or self.xc_schedule != "device_fused"
 
     @property
     def has_nonlocal_correlation(self) -> bool:
@@ -349,6 +363,9 @@ class KsOptions:
         }
         if self._precision_budget is not None:
             payload["application_precision_budget"] = self._precision_budget
+        if self.exchange_provider is not None:
+            payload["exchange_provider"] = self.exchange_provider
+            payload["xc_schedule"] = "host_unfused"
         if self.force_tile_points is not None:
             payload["force_tile_points"] = self.force_tile_points
         if self.has_separate_nonlocal_grid:
@@ -1324,7 +1341,7 @@ def profiled_ks_selection(
 
     if (
         options is None
-        or options.xc_schedule != "device_fused"
+        or options.uses_host_xc_schedule
         or options.tile_points is not None
         or diagnostics.get("source") != "local"
     ):
@@ -1485,7 +1502,9 @@ def native_ks_options(
             descriptor._nonlocal_grid_owner = nonlocal_descriptor
 
     descriptor_type = (
-        _native.NonlocalGridKsOptionsDescriptor
+        _native.ExchangeProviderKsOptionsDescriptor
+        if options.exchange_provider is not None
+        else _native.NonlocalGridKsOptionsDescriptor
         if split_grid
         else _native.ApplicationPrecisionKsOptionsDescriptor
         if options._precision_budget is not None
@@ -1514,6 +1533,8 @@ def native_ks_options(
     )
     descriptor._domain_owner = domain
     descriptor._radii_owner = radii
+    if options.exchange_provider == "cosx-v1":
+        descriptor.exchange_provider = 1
     bind_nonlocal_grid(descriptor)
     if options._precision_budget is not None:
         descriptor.application_energy_budget = options._precision_budget[0]

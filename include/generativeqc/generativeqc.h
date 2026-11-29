@@ -720,6 +720,25 @@ typedef struct generativeqc_ks_options {
   uint64_t force_tile_points;
 } generativeqc_ks_options;
 
+/** Explicit full-range exchange execution provider, independent of MethodIR. */
+typedef int32_t generativeqc_ks_exchange_provider;
+enum {
+  GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT = 0,
+  /** CUDA FP64 PBE0, RI-J and version-1 full-range COSX K. */
+  GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1 = 1,
+};
+
+/** Size-tagged explicit exchange policy. Set base.struct_size to sizeof this
+ * descriptor and reserved to zero. COSX-v1 requires explicit CUDA RI-J. Its
+ * independent grid is reference-v1 (6 radial, 4 polar, 8 azimuth nodes,
+ * 3 Becke iterations, 1e-12 Bohr coincidence tolerance, unit radii). K is
+ * symmetrized, overlap-unfitted and unscreened. This is not an AUTO policy. */
+typedef struct generativeqc_ks_exchange_provider_options {
+  generativeqc_ks_options base;
+  generativeqc_ks_exchange_provider exchange_provider;
+  uint32_t reserved;
+} generativeqc_ks_exchange_provider_options;
+
 /** Size-tagged execution allowances for KS preparation. base.struct_size is
  * sizeof(generativeqc_ks_precision_options); base.abi_version is unchanged.
  * Zero allowances retain strict FP64 execution. Nonzero finite, nonnegative

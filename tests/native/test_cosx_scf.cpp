@@ -1,6 +1,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -11,6 +12,7 @@
 #include "dft/cosx_reference.hpp"
 #include "dft/cosx_scf.hpp"
 #include "dft/xc.hpp"
+#include "generativeqc/ks.hpp"
 #include "molecule/basis.hpp"
 #include "scf/fock_prepared.hpp"
 #include "scf/mean_field.hpp"
@@ -221,6 +223,65 @@ void verify_pbe0_uks(int device) {
           "COSX PBE0 UKS endpoint disagrees with independent PBE + RI-J/COSX-K assembly");
 }
 
+void verify_public_pbe0(int device, bool unrestricted) {
+  using namespace generativeqc;
+  const int charge = unrestricted ? 1 : 0;
+  const unsigned multiplicity = unrestricted ? 2 : 1;
+  const auto reference_system = hydrogen_dimer(charge, multiplicity);
+  const auto strategy =
+      pbe0_strategy(unrestricted ? scf::FockSpin::Unrestricted : scf::FockSpin::Restricted);
+  dft::PreparedCosxFockPlan reference(reference_system, &reference_system, strategy, 16, device);
+  const dft::AoBasis basis(reference_system);
+  const dft::MolecularGrid grid(reference_system, pbe_grid_spec());
+  auto controls = options();
+  controls.semilocal_exchange_scale = 0.75;
+  controls.xc_tile_points = 31;
+  const auto expected = unrestricted ? scf::run_pbe0_cosx_uks(reference, basis, grid, controls)
+                                     : scf::run_pbe0_cosx_rks(reference, basis, grid, controls);
+  require(expected.converged, "internal COSX value reference did not converge");
+
+  generativeqc_context_descriptor context_options{};
+  context_options.struct_size = sizeof(context_options);
+  context_options.abi_version = GENERATIVEQC_ABI_VERSION;
+  context_options.backend = GENERATIVEQC_BACKEND_CUDA;
+  context_options.device_id = device;
+  Context context(context_options);
+  generativeqc_method_descriptor method{};
+  method.struct_size = sizeof(method);
+  method.abi_version = GENERATIVEQC_ABI_VERSION;
+  method.method = unrestricted ? GENERATIVEQC_METHOD_PBE_UKS : GENERATIVEQC_METHOD_PBE_RKS;
+  method.max_iterations = controls.max_iterations;
+  method.diis_history = controls.diis_history;
+  method.energy_tolerance = controls.energy_tolerance;
+  method.density_tolerance = controls.density_tolerance;
+  method.precision_mode = GENERATIVEQC_PRECISION_FP64;
+  method.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CUDA;
+  const KsGrid public_grid{1, 12, 6, 12, 3, 1e-12, controls.xc_tile_points};
+  const auto solve = [&](double separation, generativeqc_property_flags properties) {
+    const std::array<generativeqc_atom, 2> atoms{{{1, 0, 0, -0.7}, {1, 0, 0, separation - 0.7}}};
+    System system(context, atoms, "sto-3g", charge, multiplicity, GENERATIVEQC_BASIS_CARTESIAN);
+    method.density_fitting_auxiliary_basis = system.get();
+    auto calculation = prepare_named_ks(
+        context, system, method, unrestricted ? "pbe0-uks" : "pbe0-rks", public_grid, 0, 0, nullptr,
+        std::nullopt, 0, 0, 0, nullptr, GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1);
+    auto result = calculation.execute(properties);
+    // Calculation::execute throws on nonconvergence.
+    require(result.executed_backend == GENERATIVEQC_BACKEND_CUDA,
+            "public COSX solve did not execute on CUDA");
+    return result;
+  };
+  const auto actual = solve(1.4, GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES);
+  require(std::abs(actual.energy - expected.energy) < 5e-9 && actual.forces &&
+              actual.forces->size() == 6,
+          "public COSX energy differs from the existing model or lacks forces");
+  const double step = 1e-3;
+  const double derivative = (solve(1.4 + step, GENERATIVEQC_PROPERTY_ENERGY).energy -
+                             solve(1.4 - step, GENERATIVEQC_PROPERTY_ENERGY).energy) /
+                            (2 * step);
+  require(std::abs(actual.forces->at(5) + derivative) < 4e-6,
+          "public COSX analytic force differs from same-model energy finite differences");
+}
+
 void verify_rhf(int device) {
   using namespace generativeqc;
   const auto system = hydrogen_dimer(0, 1);
@@ -365,6 +426,8 @@ int main() {
     verify_uhf(0);
     verify_pbe0_rks(0);
     verify_pbe0_uks(0);
+    verify_public_pbe0(0, false);
+    verify_public_pbe0(0, true);
     std::cout << "prepared COSX HF/PBE0 value and analytic-force SCF PASS\n";
     return EXIT_SUCCESS;
   } catch (const std::exception& error) {

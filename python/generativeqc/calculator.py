@@ -899,6 +899,28 @@ class Calculator:
             )
         elif ks_options is not None:
             raise ValueError("ks_options requires a supported RKS/UKS method")
+        cosx_v1 = (
+            self._ks_options is not None
+            and self._ks_options.exchange_provider == "cosx-v1"
+        )
+        if cosx_v1 and (
+            device != "cuda"
+            or self._precision_mode != _native.PRECISION_FP64
+            or density_fitting_mode != _native.DENSITY_FITTING_CUDA
+            or auxiliary_basis is None
+            or self._dispersion_method_ir is not None
+            or resource_budget is not None
+        ):
+            raise NotImplementedError(
+                "COSX-v1 requires uncorrected FP64 CUDA PBE0 with explicit CUDA RI-J "
+                "and no shared resource budget"
+            )
+        if cosx_v1:
+            if self._initial_guess is not None:
+                raise NotImplementedError(
+                    "COSX-v1 supports only the native Hcore cold guess"
+                )
+            self._automatic_initial_guess = False
         if self._dispersion_method_ir is not None and resource_budget is not None:
             from ._named_ks import CorrectionRole, cuda_r2scan3c_resource_graph
 
@@ -1575,6 +1597,10 @@ class Calculator:
                     )
                 )
                 or density_fitted_force
+                or (
+                    self._ks_options is not None
+                    and self._ks_options.exchange_provider == "cosx-v1"
+                )
             )
             and not (
                 self._device_name == "cuda"
@@ -4730,6 +4756,7 @@ class Calculator:
                     precision=item.precision,
                     physical_residual_rms=item.physical_residual_rms,
                     ks_diagnostic=item.ks_diagnostic,
+                    exchange_provider=item.exchange_provider,
                     initial_guess=item.initial_guess,
                     ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
                     dispersion=item.dispersion,
@@ -5018,6 +5045,9 @@ class Calculator:
                 cc_performance=cc_performance,
                 physical_residual_rms=physical_residual_rms,
                 ks_diagnostic=ks_diagnostic,
+                exchange_provider=self._ks_options.exchange_provider
+                if self._ks_options
+                else None,
                 initial_guess=read_initial_guess_diagnostic(self._library, calculation),
                 ks_transport_diagnostic=ks_transport_diagnostic,
             )

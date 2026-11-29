@@ -231,7 +231,9 @@ ScfResult run_uks_impl(
       strategy.backend == FockBackend::Cuda && strategy.spec.exchange.present &&
       strategy.spec.exchange.op == FockOperator::FullRange && strategy.spec.exchange.omega == 0.0 &&
       strategy.spec.exchange.approximation == FockApproximation::SeminumericalCosx;
-  if (strategy.spec.spin != FockSpin::Unrestricted || strategy.spec.derivative_order != 0 ||
+  if (strategy.spec.spin != FockSpin::Unrestricted ||
+      (strategy.spec.derivative_order != 0 &&
+       !(cosx_primary && strategy.spec.derivative_order == 1)) ||
       !strategy.spec.coulomb.present || strategy.spec.coulomb.coefficient != 1.0 ||
       (!ordinary_primary && !cosx_primary))
     throw std::invalid_argument(
@@ -652,7 +654,7 @@ ScfResult run_pbe0_cosx_uks(dft::PreparedCosxFockPlan& plan, const dft::AoBasis&
   const auto& strategy = plan.strategy();
   const bool pbe0_exchange =
       strategy.backend == FockBackend::Cuda && strategy.spec.spin == FockSpin::Unrestricted &&
-      strategy.spec.derivative_order == 0 && strategy.spec.coulomb.present &&
+      strategy.spec.derivative_order <= 1 && strategy.spec.coulomb.present &&
       strategy.spec.coulomb.coefficient == 1.0 && strategy.spec.exchange.present &&
       strategy.spec.exchange.op == FockOperator::FullRange && strategy.spec.exchange.omega == 0.0 &&
       strategy.spec.exchange.approximation == FockApproximation::SeminumericalCosx;

@@ -246,6 +246,7 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
 
   const auto legacy_plan = legacy_ks_execution_plan(descriptor.method);
   const generativeqc_ks_options* ks_input = nullptr;
+  bool cosx_v1 = false;
   SemilocalAdmission semilocal;
   if (descriptor.ks_options) {
     ks_input = descriptor.ks_options;
@@ -254,10 +255,21 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
       throw MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH, "KS execution-plan ABI mismatch");
     if (ks_input->struct_size != sizeof(generativeqc_ks_options) &&
         ks_input->struct_size != sizeof(generativeqc_ks_precision_options) &&
-        ks_input->struct_size != sizeof(generativeqc_ks_nonlocal_grid_options))
+        ks_input->struct_size != sizeof(generativeqc_ks_nonlocal_grid_options) &&
+        ks_input->struct_size != sizeof(generativeqc_ks_exchange_provider_options))
       throw MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH,
                         "unknown or incomplete KS options extension");
-    if (ks_input->struct_size >= sizeof(generativeqc_ks_precision_options)) {
+    if (ks_input->struct_size == sizeof(generativeqc_ks_exchange_provider_options)) {
+      const auto& policy =
+          *reinterpret_cast<const generativeqc_ks_exchange_provider_options*>(ks_input);
+      if (policy.reserved ||
+          (policy.exchange_provider != GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT &&
+           policy.exchange_provider != GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1))
+        throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT, "unknown KS exchange provider");
+      cosx_v1 = policy.exchange_provider == GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1;
+    }
+    if (ks_input->struct_size == sizeof(generativeqc_ks_precision_options) ||
+        ks_input->struct_size == sizeof(generativeqc_ks_nonlocal_grid_options)) {
       const auto& application =
           *reinterpret_cast<const generativeqc_ks_precision_options*>(ks_input);
       const std::array<double, 3> legacy_budget{application.energy, application.maximum_force,
@@ -514,6 +526,30 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
                         "DFT density fitting requires FP64 execution");
     fock.coulomb.approximation = scf::FockApproximation::DensityFitted;
     if (fock.exchange.present) fock.exchange.approximation = scf::FockApproximation::DensityFitted;
+  }
+  if (cosx_v1) {
+    if (options.preliminary_guess)
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "COSX-v1 supports only the native Hcore cold guess");
+    if (backend != GENERATIVEQC_BACKEND_CUDA || precision_mode != GENERATIVEQC_PRECISION_FP64 ||
+        mode != GENERATIVEQC_DENSITY_FITTING_CUDA || !descriptor.density_fitting_auxiliary_basis ||
+        execution_plan.semilocal_family != dft::SemilocalFamily::Pbe ||
+        execution_plan.automatic_program || execution_plan.generated_split_hybrid ||
+        execution_plan.range_exchange || execution_plan.nonlocal_correlation ||
+        execution_plan.d4_correction || execution_plan.full_range_exchange != 0.25 ||
+        options.semilocal_exchange_scale != 0.75 || options.semilocal_correlation_scale != 1.0 ||
+        options.screening_tolerance != 1e-12 ||
+        options.density_fitting_relative_threshold != 1e-10 ||
+        options.application_precision_budget != std::array<double, 3>{})
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "COSX-v1 requires all-electron FP64 CUDA PBE0 with explicit CUDA RI-J "
+                        "and default screening and metric thresholds");
+    // Reserve first derivatives with the value owner; energy and force replay
+    // must never select separate exchange grids or fitted Coulomb models.
+    fock.derivative_order = 1;
+    fock.exchange.approximation = scf::FockApproximation::SeminumericalCosx;
+    fock.exchange.cosx = scf::make_cosx_v1_spec(6, 4, 8, 3, 1e-12);
+    execution_plan.cosx_v1 = true;
   }
   options.resolved_fock_build = scf::resolve_fock_build(
       fock, backend == GENERATIVEQC_BACKEND_CUDA ? scf::FockBackend::Cuda : scf::FockBackend::Cpu,

@@ -252,6 +252,7 @@ void print_usage(std::ostream& out) {
          "  --initial-guess-bytes N   Preliminary numeric cap; 0 selects native 256 MiB default\n"
          "  --precision fp64|auto    Native precision admission (default: fp64)\n"
          "  --density-fitting-threshold F --density-fitting-memory-bytes N\n"
+         "  --exchange-provider cosx-v1  Explicit PBE0 RI-J/COSX-K on CUDA FP64\n"
          "  --correlation-memory-bytes N --mp2-denominator-threshold F\n"
          "  --nonlocal-memory-bytes N --dispersion-memory-bytes N\n"
          "  --ccsd-max-iterations N --ccsd-diis-history N\n"
@@ -504,6 +505,8 @@ generativeqc_method_descriptor method_descriptor(
   descriptor.density_tolerance = convergence.density_tolerance;
   // Canonical correlated methods require the unscreened reference operator.
   descriptor.screening_tolerance = is_gfn2(options) || is_correlated(options) ? 0.0 : 1.0e-14;
+  if (options.exchange_provider == GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1)
+    descriptor.screening_tolerance = 1e-12;
   if (options.max_iterations) descriptor.max_iterations = *options.max_iterations;
   if (options.screening_tolerance) descriptor.screening_tolerance = *options.screening_tolerance;
   descriptor.density_fitting_mode = options.density_fitting;
@@ -604,6 +607,10 @@ RunOptions parse_run(int argc, char** argv,
       else
         throw UsageError("--density-fitting must be none, cpu, cuda, or auto");
       options.density_fitting_explicit = true;
+    } else if (option == "--exchange-provider") {
+      if (lower(std::string(value())) != "cosx-v1")
+        throw UsageError("--exchange-provider must be cosx-v1");
+      options.exchange_provider = GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1;
     } else if (option == "--auxiliary-basis") {
       options.auxiliary_basis_name = std::string(value());
       if (!generativeqc::cli::is_local_basis(options.auxiliary_basis_name)) {
@@ -863,7 +870,8 @@ RunOptions parse_run(int argc, char** argv,
   if (singlepoint && !options.host_bytes &&
       (options.host_reserve_bytes || options.headroom_fraction != 0))
     throw UsageError("host budget margins require run --host-bytes");
-  if ((options.grid_explicit || options.nonlocal_grid || options.cpu_packed_eri_bytes) &&
+  if ((options.grid_explicit || options.nonlocal_grid || options.cpu_packed_eri_bytes ||
+       options.exchange_provider != GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT) &&
       !options.composition && is_dft(options)) {
     // A registered carrier may share its public name with a complete compiled
     // composition. Explicit grids must reach that same native scientific owner,
@@ -874,6 +882,9 @@ RunOptions parse_run(int argc, char** argv,
       options.method = compiled->carrier;
     }
   }
+  if (options.exchange_provider != GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT &&
+      (!singlepoint || !options.composition || options.nonlocal_grid))
+    throw UsageError("--exchange-provider cosx-v1 requires a named PBE0 single point");
   // A derivative dry-run uses the same native grid as hessian/hvp, even
   // for registered methods that do not have a materialized CLI composition.
   if ((options.grid_explicit || options.nonlocal_grid) && !options.composition &&
@@ -1067,7 +1078,8 @@ int run(RunOptions options) {
         cpu_df_budget ? host_admission->effective_limit_bytes : 0,
         cpu_df_budget
             ? GENERATIVEQC_PROPERTY_ENERGY | (options.forces ? GENERATIVEQC_PROPERTY_FORCES : 0u)
-            : 0u);
+            : 0u,
+        nullptr, options.exchange_provider);
   }();
   // A method-family name alone never qualifies analytic forces. The exact
   // prepared model, DF provider, backend and geometry own force admission.
@@ -1109,6 +1121,8 @@ int run(RunOptions options) {
               << "\"backend\":\"" << backend_name(result.executed_backend) << "\"";
     if (options.composition)
       std::cout << ",\"method_ir_identity\":\"" << options.composition->identity << "\"";
+    if (options.exchange_provider == GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1)
+      std::cout << ",\"exchange_provider\":\"cosx-v1\"";
     if (!is_gfn2(options)) {
       std::cout << ",\"basis\":\"" << json_escape(options.basis_name) << "\","
                 << "\"representation\":\"" << representation_name(options.representation)
@@ -1182,6 +1196,8 @@ int run(RunOptions options) {
               << "backend: " << backend_name(result.executed_backend) << '\n';
     if (options.composition)
       std::cout << "method_ir_identity: " << options.composition->identity << '\n';
+    if (options.exchange_provider == GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1)
+      std::cout << "exchange_provider: cosx-v1\n";
     if (!is_gfn2(options)) {
       std::cout << "basis: " << options.basis_name << '\n'
                 << "representation: " << representation_name(options.representation) << '\n'
