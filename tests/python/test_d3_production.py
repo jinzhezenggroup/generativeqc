@@ -2,11 +2,13 @@
 
 import json
 import typing
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 from generativeqc import D3CorrectionBatch, evaluate_d3_correction
+from generativeqc_compiler.method import DispersionCorrectionPrimitive, resolve_method
 
 _DATA = json.loads(
     (Path(__file__).resolve().parents[1] / "data" / "d3_bj_reference.json").read_text()
@@ -49,7 +51,21 @@ def test_production_cpu_matches_independent_simple_dftd3(
 
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
 def test_d3_beyond_old_atom_bound_matches_disjoint_pair_oracle(device: str) -> None:
-    method = "PBE-D3(BJ)"
+    base = resolve_method("PBE-D3(BJ)", spin="unpolarized")
+    method = replace(
+        base,
+        primitives=tuple(
+            replace(
+                primitive,
+                specification=replace(
+                    primitive.specification, cn_cutoff=40.0, pair_cutoff=60.0
+                ),
+            )
+            if isinstance(primitive, DispersionCorrectionPrimitive)
+            else primitive
+            for primitive in base.primitives
+        ),
+    )
     if device == "cuda":
         try:
             with D3CorrectionBatch(method, [_system(_DFT_FIXTURES[0])], device=device):
