@@ -184,6 +184,28 @@ extern "C" generativeqc_status generativeqc_ks_catalog_lookup_v2(
   return catalog_binding(name, name_size, backend, output);
 }
 
+namespace {
+struct CatalogExecutionPolicyValues {
+  std::int32_t xc_level;
+  std::int32_t vv10_level;
+  std::uint32_t has_nonlocal_correlation;
+};
+
+CatalogExecutionPolicyValues catalog_execution_policy_values(
+    const generativeqc::methods::named_ks::Method& entry, std::uint32_t tight,
+    std::uint32_t explicit_version, std::uint32_t explicit_level) noexcept {
+  using generativeqc::dft::kDefaultTreutlerLevel;
+  using generativeqc::dft::kTightTreutlerLevel;
+  const auto default_level = tight ? kTightTreutlerLevel : kDefaultTreutlerLevel;
+  const auto level = explicit_version ? explicit_level : default_level;
+  const bool treutler = !explicit_version || explicit_version == 4;
+  const std::uint32_t nonlocal = entry.nonlocal.variant != 0;
+  const bool split = nonlocal && treutler && level != kDefaultTreutlerLevel;
+  return {explicit_version ? -1 : static_cast<std::int32_t>(level),
+          split ? static_cast<std::int32_t>(kDefaultTreutlerLevel) : -1, nonlocal};
+}
+}  // namespace
+
 extern "C" generativeqc_status generativeqc_ks_catalog_execution_policy_v1(
     const char* name, std::size_t name_size, const char* identity, std::size_t identity_size,
     std::uint32_t tight, std::uint32_t explicit_version, std::uint32_t explicit_level,
@@ -202,19 +224,43 @@ extern "C" generativeqc_status generativeqc_ks_catalog_execution_policy_v1(
   if (!entry || !entry->cpu || entry->identity != digest)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
 
-  using generativeqc::dft::kDefaultTreutlerLevel;
-  using generativeqc::dft::kTightTreutlerLevel;
-  const auto default_level = tight ? kTightTreutlerLevel : kDefaultTreutlerLevel;
-  const auto level = explicit_version ? explicit_level : default_level;
-  const bool treutler = !explicit_version || explicit_version == 4;
-  const std::uint32_t nonlocal = entry->nonlocal.variant != 0;
-  const bool split = nonlocal && treutler && level != kDefaultTreutlerLevel;
+  const auto values =
+      catalog_execution_policy_values(*entry, tight, explicit_version, explicit_level);
+  *output = {sizeof(*output),   GENERATIVEQC_ABI_VERSION, values.xc_level,
+             values.vv10_level, entry->domain.data(),     values.has_nonlocal_correlation};
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+extern "C" generativeqc_status generativeqc_ks_catalog_execution_policy_v2(
+    const char* name, std::size_t name_size, const char* identity, std::size_t identity_size,
+    generativeqc_backend backend, std::uint32_t tight, std::uint32_t explicit_version,
+    std::uint32_t explicit_level, generativeqc_ks_catalog_execution_policy_result_v2* output) {
+  if (!output || output->struct_size != sizeof(*output) ||
+      output->abi_version != GENERATIVEQC_ABI_VERSION || !name || !name_size || name_size > 256 ||
+      !identity || identity_size != 64 ||
+      (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE && backend != GENERATIVEQC_BACKEND_CUDA) ||
+      tight > 1 || explicit_version > 4 ||
+      (explicit_version == 4 ? explicit_level > 9 : explicit_level != 0) ||
+      !disjoint(output, sizeof(*output), name, name_size) ||
+      !disjoint(output, sizeof(*output), identity, identity_size))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const std::string_view selector(name, name_size), digest(identity, identity_size);
+  if (selector.find('\0') != std::string_view::npos || !valid_method_identity(digest))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const auto* entry = generativeqc::methods::named_ks::find_method(selector);
+  if (!entry || !(backend == GENERATIVEQC_BACKEND_CUDA ? entry->cuda : entry->cpu) ||
+      entry->identity != digest)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+
+  const auto values =
+      catalog_execution_policy_values(*entry, tight, explicit_version, explicit_level);
   *output = {sizeof(*output),
              GENERATIVEQC_ABI_VERSION,
-             explicit_version ? -1 : static_cast<std::int32_t>(level),
-             split ? static_cast<std::int32_t>(kDefaultTreutlerLevel) : -1,
+             static_cast<std::int32_t>(backend),
+             values.xc_level,
+             values.vv10_level,
              entry->domain.data(),
-             nonlocal};
+             values.has_nonlocal_correlation};
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
