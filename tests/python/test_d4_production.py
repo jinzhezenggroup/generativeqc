@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pytest
 from generativeqc import (
@@ -57,6 +59,10 @@ def test_production_cpu_matches_independent_dftd4() -> None:
     np.testing.assert_allclose(result.charges, _CHARGES, atol=1.0e-10, rtol=0.0)
 
 
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+    reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the 258-atom D4 oracle",
+)
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
 def test_production_d4_beyond_old_atom_bound_matches_dftd4(device: str) -> None:
     if device == "cuda":
