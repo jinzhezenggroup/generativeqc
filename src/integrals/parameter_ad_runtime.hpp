@@ -18,7 +18,7 @@ GQC_AD_FN bool finite(double x) { return std::isfinite(x); }
 GQC_AD_FN bool zero(double x) { return x == 0; }
 // Generated topology: nat, nshell, nprim, nao, ncomponent, shell_atom,
 // shell_begin, ao_shell, ao_component, ao_scale, normalize(shell, x, seed, out).
-constexpr std::size_t n2 = nao * nao;
+constexpr std::size_t n2 = std::size_t(nao) * nao;
 constexpr std::size_t n4 = n2 * n2;
 constexpr std::size_t value_count = 2 * n2 + n4 + 1;
 constexpr std::size_t scratch_count = 7 * nprim + 2 * parameter_tape_nodes;

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 
 #include "api/handles.hpp"
@@ -15,6 +16,25 @@
 #include "scf/reference/mean_field.hpp"
 #include "scf/solver/mean_field_driver.hpp"
 
+namespace {
+// Bound all numeric extents by an addressable span before using them for pointer
+// arithmetic. Direct HF does not reserve or require a representable dense ERI.
+constexpr auto kIntegralAdSpanLimit =
+    static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max());
+
+std::size_t integral_ad_sum(std::size_t lhs, std::size_t rhs) {
+  if (rhs > kIntegralAdSpanLimit || lhs > kIntegralAdSpanLimit - rhs)
+    throw std::invalid_argument("integral AD numeric byte count overflows addressable storage");
+  return lhs + rhs;
+}
+
+std::size_t integral_ad_product(std::size_t count, std::size_t extent) {
+  if (extent && count > kIntegralAdSpanLimit / extent)
+    throw std::invalid_argument("integral AD numeric byte count overflows addressable storage");
+  return count * extent;
+}
+}  // namespace
+
 extern "C" GENERATIVEQC_API int generativeqc_integral_ad_rhf_v1(
     const generativeqc_system* system, const double* overlap, const double* hcore,
     const double* eri, std::size_t n, double nuclear, unsigned iterations, unsigned diis_history,
@@ -22,8 +42,8 @@ extern "C" GENERATIVEQC_API int generativeqc_integral_ad_rhf_v1(
     double* weighted, double* receipt, char* detail, std::size_t detail_size) {
   try {
     if (!system || !overlap || !hcore || !eri || !density || !weighted || !receipt || !detail ||
-        !detail_size || !n || n > 256 || iterations == 0 || iterations > 10000 ||
-        diis_history == 0 || diis_history > 32 || !(energy_tolerance > 0) ||
+        !detail_size || !n || n > std::numeric_limits<int>::max() || iterations == 0 ||
+        iterations > 10000 || diis_history == 0 || diis_history > 32 || !(energy_tolerance > 0) ||
         !std::isfinite(energy_tolerance) || !(density_tolerance > 0) ||
         !std::isfinite(density_tolerance))
       throw std::invalid_argument("invalid integral AD SCF arguments");
@@ -36,14 +56,18 @@ extern "C" GENERATIVEQC_API int generativeqc_integral_ad_rhf_v1(
       throw std::invalid_argument("integral AD requires all-electron Cartesian RHF");
     // Includes the caller's dense integrals and this owner's copy, DIIS, final
     // validation, and publication. This bounds numeric arrays, not process RSS.
-    if (budget < sizeof(double) * (2 * n * n * n * n + 128 * n * n + 32 * n))
+    const auto n2 = integral_ad_product(n, n);
+    const auto n4 = integral_ad_product(n2, n2);
+    const auto matrices = integral_ad_sum(integral_ad_product(128, n2), integral_ad_product(32, n));
+    if (budget <
+        integral_ad_product(sizeof(double), integral_ad_sum(integral_ad_product(2, n4), matrices)))
       throw std::invalid_argument("integral AD SCF exceeds numeric byte budget");
     using namespace generativeqc;
     integrals::IntegralData values;
     values.nbf = n;
-    values.overlap.assign(overlap, overlap + n * n);
-    values.hcore.assign(hcore, hcore + n * n);
-    values.eri.assign(eri, eri + n * n * n * n);
+    values.overlap.assign(overlap, overlap + n2);
+    values.hcore.assign(hcore, hcore + n2);
+    values.eri.assign(eri, eri + n4);
     values.nuclear_repulsion = nuclear;
     scf::PreparedFockPlan plan(molecule, std::move(values));
     scf::ScfOptions options;
@@ -158,11 +182,16 @@ struct IntegralHFState {
                   std::size_t budget, SourceFock source_fock = nullptr,
                   const double* parameters = nullptr, std::size_t parameter_count = 0,
                   std::size_t max_source_builds = 0)
-      : n(n), n2(n * n), budget(budget), unrestricted(unrestricted), device(device) {
-    if (!system || !values || !n || n > 256 || (unrestricted != 0 && unrestricted != 1) ||
-        (backend != 0 && backend != 1) || device < 0 || !iterations || iterations > 10000 ||
-        !diis_history || diis_history > 32 || !std::isfinite(energy_tolerance) ||
-        energy_tolerance <= 0 || !std::isfinite(density_tolerance) || density_tolerance <= 0)
+      : n(n),
+        n2(integral_ad_product(n, n)),
+        budget(budget),
+        unrestricted(unrestricted),
+        device(device) {
+    if (!system || !values || !n || n > std::numeric_limits<int>::max() ||
+        (unrestricted != 0 && unrestricted != 1) || (backend != 0 && backend != 1) || device < 0 ||
+        !iterations || iterations > 10000 || !diis_history || diis_history > 32 ||
+        !std::isfinite(energy_tolerance) || energy_tolerance <= 0 ||
+        !std::isfinite(density_tolerance) || density_tolerance <= 0)
       throw std::invalid_argument("invalid integral AD HF arguments");
     molecule = system->data;
     const int electrons = molecule.electron_count, spin = molecule.multiplicity - 1;
@@ -171,22 +200,28 @@ struct IntegralHFState {
         molecule.basis_representation != core::kCartesianBasis ||
         molecule::ao_count(molecule) != n || std::size_t((electrons + spin) / 2) > n)
       throw std::invalid_argument("integral AD requires all-electron Cartesian HF occupations");
-    if (source_fock) {
-      if (backend || !parameters || !parameter_count || parameter_count > 1000000 ||
-          !max_source_builds)
-        throw std::invalid_argument("invalid direct integral AD provider");
+    if (source_fock && (backend || !parameters || !parameter_count || parameter_count > 1000000 ||
+                        !max_source_builds))
+      throw std::invalid_argument("invalid direct integral AD provider");
+    const auto n4 = source_fock ? 0 : integral_ad_product(n2, n2);
+    // Reserve shared solver workspace separately from all live integral/state
+    // copies; a response solve cannot borrow the caller's array allowance.
+    if (backend) {
+      const auto elements = integral_ad_sum(n4, integral_ad_sum(integral_ad_product(41, n2), n));
+      device_budget =
+          integral_ad_sum(integral_ad_product(sizeof(double), elements), (2u << 20) + 5);
+    }
+    const auto matrices = integral_ad_sum(integral_ad_product(400, n2), integral_ad_product(64, n));
+    const auto elements =
+        integral_ad_sum(integral_ad_product(4, source_fock ? parameter_count : n4), matrices);
+    numeric = integral_ad_sum(integral_ad_product(sizeof(double), elements),
+                              integral_ad_product(3, device_budget));
+    selected_backend = backend ? scf::FockBackend::Cuda : scf::FockBackend::Cpu;
+    if (budget < numeric) throw std::invalid_argument("integral AD HF exceeds numeric byte budget");
+    if (source_fock)
       source = std::make_shared<Source>(
           Source{source_fock, std::vector<double>(parameters, parameters + parameter_count), 0,
                  max_source_builds});
-    }
-    const auto n4 = n2 * n2;
-    // Reserve shared solver workspace separately from all live integral/state
-    // copies; a response solve cannot borrow the caller's array allowance.
-    device_budget = backend ? sizeof(double) * (n4 + 41 * n2 + n) + (2u << 20) + 5 : 0;
-    numeric = sizeof(double) * ((source ? 4 * parameter_count : 4 * n4) + 400 * n2 + 64 * n) +
-              3 * device_budget;
-    selected_backend = backend ? scf::FockBackend::Cuda : scf::FockBackend::Cpu;
-    if (budget < numeric) throw std::invalid_argument("integral AD HF exceeds numeric byte budget");
     plan = std::make_unique<scf::PreparedFockPlan>(molecule, unpack(values),
                                                    scf::FockSpin::Unrestricted, selected_backend,
                                                    device, device_budget, builder());

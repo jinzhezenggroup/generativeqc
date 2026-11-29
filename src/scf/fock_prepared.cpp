@@ -221,9 +221,15 @@ struct PreparedFockPlan::Impl {
     spec.derivative_order = 0;
     diagnostic.strategy = resolve_fock_build(spec, backend, 0.0);
     const auto n = molecule::ao_count(system);
-    if (!n || n != exact.nbf || n > 256 || exact.overlap.size() != n * n ||
-        exact.hcore.size() != n * n ||
-        (external_builder ? !exact.eri.empty() : exact.eri.size() != n * n * n * n) ||
+    const auto max_extent = std::numeric_limits<std::size_t>::max();
+    if (!n || n != exact.nbf || n > max_extent / n)
+      throw std::invalid_argument("external HF integral layout is invalid");
+    const auto matrix_size = n * n;
+    // The streamed provider has no dense ERI and need not form its extent.
+    const bool valid_eri = external_builder ? exact.eri.empty()
+                                            : matrix_size <= max_extent / matrix_size &&
+                                                  exact.eri.size() == matrix_size * matrix_size;
+    if (exact.overlap.size() != matrix_size || exact.hcore.size() != matrix_size || !valid_eri ||
         exact.ncoord != 0 || !exact.overlap_derivative.empty() || !exact.hcore_derivative.empty() ||
         !exact.eri_derivative.empty())
       throw std::invalid_argument("external HF integral layout is invalid");

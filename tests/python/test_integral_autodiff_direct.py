@@ -1,5 +1,6 @@
 """Streamed HF integral AD: independent numerics, capacity and work admission."""
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +15,34 @@ from test_integral_autodiff_second import (
     _oracle,
     require_native_library,  # noqa: F401
 )
+
+
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+    reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the 258-AO native JIT replay",
+)
+def test_direct_admission_above_256_atoms_and_aos(tmp_path: Path) -> None:
+    """An explicitly budgeted direct owner need not allocate the dense ERI."""
+    count = 258
+    elements = ("H",) * count
+    shells = tuple(Shell(atom, 0, (Primitive(1.0, 1.0),)) for atom in range(count))
+    options = {"basis": shells, "integral_storage": "direct", "cache": tmp_path}
+    with pytest.raises(ValueError, match="max_work"):
+        IntegralHF(elements, max_bytes=400 << 20, **options)
+    assert not list(tmp_path.iterdir())
+
+    owner = IntegralHF(elements, max_bytes=400 << 20, max_work=1 << 36, **options)
+    try:
+        assert owner.nao == count
+        assert owner.numeric_peak_bytes < (400 << 20)
+        geometry = np.zeros((count, 3))
+        geometry[:, 0] = np.arange(count) * 2.0
+        with pytest.raises(
+            ValueError, match="dense integral publication exceeds max_bytes"
+        ):
+            owner.integrals(geometry)
+    finally:
+        owner.close()
 
 
 @pytest.mark.parametrize("method", ["rhf", "uhf"])
