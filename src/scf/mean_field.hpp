@@ -99,7 +99,7 @@ ScfResult run_semilocal_rks(const PreparedFockPlan& plan, const dft::AoBasis& ba
                             const dft::SemilocalPointProgram& program,
                             const std::vector<double>* initial_density = nullptr,
                             const PreparedFockPlan* long_range_correction = nullptr,
-                           dft::nlc::Vv10Plan* nonlocal = nullptr);
+                            dft::nlc::Vv10Plan* nonlocal = nullptr);
 
 /** Restricted total-density counterpart with a separately bound point ABI. */
 ScfResult run_semilocal_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
@@ -185,7 +185,7 @@ ScfResult run_semilocal_uks(const PreparedFockPlan& plan, const dft::AoBasis& ba
                             const dft::SemilocalPointProgram& program,
                             const std::vector<double>* initial_density = nullptr,
                             const PreparedFockPlan* long_range_correction = nullptr,
-                           dft::nlc::Vv10Plan* nonlocal = nullptr);
+                            dft::nlc::Vv10Plan* nonlocal = nullptr);
 
 ScfResult run_b3lyp_uks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
                         const dft::MolecularGrid& grid, const ScfOptions& options,

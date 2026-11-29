@@ -80,9 +80,7 @@ def test_cpu_range_hybrid_force(functional: str, libxc_id: int, charge: int) -> 
         expected_gradient += correction["gradient"]
     assert result.energy == pytest.approx(expected_energy, abs=2.0e-6, rel=0)
     assert result.forces is not None
-    np.testing.assert_allclose(
-        result.forces, -expected_gradient, atol=4.0e-6, rtol=0
-    )
+    np.testing.assert_allclose(result.forces, -expected_gradient, atol=4.0e-6, rtol=0)
     step = 2.0e-4
     energies = [
         calculation.singlepoint(
