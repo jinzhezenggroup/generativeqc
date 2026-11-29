@@ -23,7 +23,7 @@ from tools.generativeqc_validation.cuda_aot_policy import (
 )
 
 DECISIONS = ROOT / "manifests/maintenance/cuda_aot_default_decisions.json"
-AUDIT = ROOT / "manifests/maintenance/cuda_aot_capability_audit.json"
+AUDIT_OUTPUT = ROOT / "build/reports/cuda_aot_capability_audit.json"
 EVIDENCE = Path("manifests/maintenance/cuda_aot_capability_evidence.json")
 
 
@@ -50,9 +50,16 @@ def _audit_report(
 
 
 def main() -> int:
-    """Refresh only unmeasured audit data, never a promotion or its baseline."""
+    """Validate capabilities and evidence; optionally write the generated report."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--write-audit", action="store_true")
+    parser.add_argument(
+        "--write-audit",
+        nargs="?",
+        const=AUDIT_OUTPUT,
+        type=Path,
+        metavar="PATH",
+        help="Write the generated report (default: build/reports/cuda_aot_capability_audit.json)",
+    )
     parser.add_argument(
         "--verify-compile-inputs",
         action="store_true",
@@ -66,16 +73,14 @@ def main() -> int:
         report = _audit_report(
             ROOT, source_identity, verify_compile_inputs=args.verify_compile_inputs
         )
-        rendered = json.dumps(report, indent=2, sort_keys=True) + "\n"
-        if args.write_audit:
-            AUDIT.write_text(rendered)
-        elif AUDIT.read_text() != rendered:
-            raise ValueError(
-                "CUDA AOT audit is stale; run --write-audit (not qualification)"
-            )
         result = check_defaults(
             ROOT, json.loads(DECISIONS.read_text()), source_identity=source_identity
         )
+        if args.write_audit is not None:
+            args.write_audit.parent.mkdir(parents=True, exist_ok=True)
+            args.write_audit.write_text(
+                json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
     except (ValueError, TypeError, KeyError, OSError, OverflowError) as error:
         print(f"CUDA AOT policy rejected: {error}", file=sys.stderr)
         return 1

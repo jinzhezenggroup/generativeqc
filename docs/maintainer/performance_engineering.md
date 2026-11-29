@@ -10,8 +10,7 @@ rules for CUDA, generated integrals, response, DFT, and post-HF execution.
 
 `AOT_PROFILE=auto` resolves already declared production choices; it does not
 run an autotuner. The generated
-[capability audit](../../manifests/maintenance/cuda_aot_capability_audit.json)
-separates shared force mathematics, changed Fock mappings, extra consumers,
+CUDA AOT capability audit separates shared force mathematics, changed Fock mappings, extra consumers,
 precision contracts and optional route packaging for SM80/A100, SM90/H100 and
 SM120/RTX5090. A static target-plan acceptance is not an NVCC resource result,
 independent GPU numerical acceptance, or cold/warm/moved endpoint measurement.
@@ -21,17 +20,18 @@ and device identities. Existing provisional selections are retained, not
 retroactively certified.
 
 Run `PYTHONPATH=python:. python tools/check_cuda_aot_policy.py` in the source
-checkout. `--write-audit` refreshes the current static inventory and replays
-integrity-checked retained observations; it neither acquires new measurements
-nor qualifies a default. The optional
+checkout. CI runs the same evidence and default-policy checks without writing a
+report. To inspect the report, use `--write-audit` to write
+`build/reports/cuda_aot_capability_audit.json`, or `--write-audit PATH` to choose
+another destination. Generating it neither acquires new measurements nor
+qualifies a default. The optional
 [compile evidence](../../manifests/maintenance/cuda_aot_capability_evidence.json)
 binds source, target and per-kernel resource logs. Observed resources are not
 resource admission or device numerical qualification. After native source
 changes, those measurements become explicitly historical and no longer annotate
 current feature cells. The checker recomputes current source identity for
-evidence and promotion checks, but the checked-in report does not stamp it:
-refresh the audit when capabilities or evidence status change, not when only
-unrelated source bytes change. `--verify-compile-inputs` is an opt-in reproduction of
+evidence and promotion checks. The report is derived from the checkout rather
+than tracked in Git. `--verify-compile-inputs` is an opt-in reproduction of
 source-matched acquisition inputs, never a required generated-source fingerprint.
 An optional same-binary card diagnostic replays two complete oracle campaigns
 and requires identical source/ELF identities, distinct physical devices and the
