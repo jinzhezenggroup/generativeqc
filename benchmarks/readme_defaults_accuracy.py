@@ -4,12 +4,16 @@ Fresh tighter direct calculations at two denser XC grids give one common target
 for Direct and DF endpoints, with a separate VV10 grid-stability check.
 They never supply production densities or timings.
 Small CPU/PySCF spot checks independently validate the GPU oracle implementation.
+The optional HF DF reference is a separate receipt: agreement with a fitted
+Hamiltonian does not erase the approximation error against the Direct target.
 """
 
 from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
+import json
 import os
 from pathlib import Path
 from time import perf_counter
@@ -47,10 +51,28 @@ def errors(energy: float, forces: Any, reference: dict, atoms: int) -> dict:
     }
 
 
-def solve(method: str, atoms: Any, *, backend: str, level: int) -> dict:
-    """Recompute a complete strict direct endpoint in a fresh reference owner."""
+def solve(
+    method: str,
+    atoms: Any,
+    *,
+    backend: str,
+    level: int,
+    hf_df_reference: Path | None = None,
+) -> dict:
+    """Recompute a strict endpoint; a frozen HF auxiliary table selects matched DF."""
     from pyscf import dft, gto, scf
 
+    fitted = hf_df_reference is not None
+    if fitted and (method != "hf" or backend != "cpu"):
+        raise ValueError("matched HF DF reference requires CPU HF")
+    if hf_df_reference is not None:
+        reference = json.loads(hf_df_reference.read_text())
+        auxiliary = reference["basis"]
+        basis_checksum = hashlib.sha256(
+            json.dumps(auxiliary, sort_keys=True).encode()
+        ).hexdigest()
+        if not auxiliary or basis_checksum != reference["basis_sha256"]:
+            raise ValueError("frozen HF DF auxiliary basis checksum differs")
     cp = None
     if backend == "cuda":
         import cupy as cp
@@ -66,6 +88,8 @@ def solve(method: str, atoms: Any, *, backend: str, level: int) -> dict:
         engine = hf.RHF(mol) if method == "hf" else rks.RKS(mol)
     else:
         engine = scf.RHF(mol) if method == "hf" else dft.RKS(mol)
+    if fitted:
+        engine = engine.density_fit(auxbasis=auxiliary)
     engine.conv_tol = 1e-11
     engine.conv_tol_grad = 1e-7
     engine.direct_scf_tol = 1e-14
@@ -91,6 +115,8 @@ def solve(method: str, atoms: Any, *, backend: str, level: int) -> dict:
     gradient = engine.nuc_grad_method()
     if method != "hf":
         gradient.grid_response = True
+    if fitted:
+        gradient.auxbasis_response = True
     forces = -gradient.kernel()
     forces = cp.asnumpy(forces) if cp is not None else np.asarray(forces)
     if method == "r2scan-3c":
@@ -120,6 +146,13 @@ def solve(method: str, atoms: Any, *, backend: str, level: int) -> dict:
             "force_grid_response": None if method == "hf" else gradient.grid_response,
         },
     }
+    if fitted:
+        record.update(
+            mode="df",
+            auxiliary_basis_sha256=basis_checksum,
+            auxiliary_aos=engine.with_df.auxmol.nao_nr(),
+            auxbasis_response=True,
+        )
     del gradient, engine, mol
     gc.collect()
     if cp is not None:
@@ -133,9 +166,16 @@ def main() -> None:
     parser.add_argument("--method", required=True, choices=METHODS)
     parser.add_argument("--atoms", required=True, type=int, choices=(3, 12, 48, 96))
     parser.add_argument("--backend", choices=("cpu", "cuda"), default="cuda")
+    parser.add_argument(
+        "--hf-df-reference", type=Path, help="frozen HF reference basis JSON"
+    )
     parser.add_argument("--output", required=True, type=raw_output_path)
     parser.add_argument("--source-revision", required=True)
     args = parser.parse_args()
+    if args.hf_df_reference is not None and (
+        args.method != "hf" or args.backend != "cpu"
+    ):
+        parser.error("--hf-df-reference requires --method hf --backend cpu")
     if not (os.environ.get("SLURM_JOB_ID") or os.environ.get("LSB_JOBID")):
         parser.error("qualification requires a finite Slurm or LSF allocation")
     if args.output.exists():
@@ -176,12 +216,25 @@ def main() -> None:
         "status": "running",
         "samples": [],
     }
+    if args.hf_df_reference is not None:
+        # Never let a fitted receipt replace the default Direct target.
+        record.update(
+            schema="generativeqc.hf-df-matched-oracle.v1",
+            mode="df",
+            auxiliary_reference_sha256=digest(args.hf_df_reference),
+        )
     save(args.output, record)
     try:
         levels = (5,) if args.method == "hf" or args.backend == "cpu" else (4, 5)
         for level in levels:
             record["samples"].append(
-                solve(args.method, atoms, backend=args.backend, level=level)
+                solve(
+                    args.method,
+                    atoms,
+                    backend=args.backend,
+                    level=level,
+                    hf_df_reference=args.hf_df_reference,
+                )
             )
             save(args.output, record)
         if len(record["samples"]) == 2:

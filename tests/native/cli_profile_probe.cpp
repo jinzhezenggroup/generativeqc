@@ -34,8 +34,7 @@ extern "C" const char* generativeqc_get_source_identity() {
   return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 }
 
-// Admit the synthetic small topology so pure DF scalar planning can be compared
-// with the independent Python inventory, without any CUDA allocation/probe.
+// Synthetic Direct-HF provider leaf; fitted HF does not query it.
 extern "C" int generativeqc_resource_small_hf_cuda_v2(std::size_t nbf, std::size_t, std::size_t,
                                                       std::size_t, const std::uint8_t*,
                                                       const std::size_t*, std::size_t history,

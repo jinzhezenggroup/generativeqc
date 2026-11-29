@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -368,6 +370,36 @@ def test_shared_observable_gates_keep_force_maximum_and_rms_separate() -> None:
     )
     observed[0, 0] = np.nan
     assert not errors(-75, observed, reference, 96)["passed"]
+
+
+def test_hf_df_oracle_uses_explicit_auxiliary_basis_and_gradient(
+    tmp_path: Path,
+) -> None:
+    from benchmarks.readme_defaults_accuracy import solve
+
+    pytest.importorskip("pyscf")
+    from pyscf import gto, scf
+
+    atoms = [("H", (0, 0, 0)), ("H", (0, 0, 1.4))]
+    basis = {"H": gto.basis.load("sto-3g", "H")}
+    fingerprint = hashlib.sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()
+    reference = tmp_path / "reference.json"
+    reference.write_text(json.dumps({"basis": basis, "basis_sha256": fingerprint}))
+    result = solve("hf", atoms, backend="cpu", level=5, hf_df_reference=reference)
+    molecule = gto.M(atom=atoms, unit="Bohr", basis="def2-svp", verbose=0)
+    oracle = scf.RHF(molecule).density_fit(auxbasis=basis)
+    oracle.conv_tol = 1e-12
+    assert result["energy"] == pytest.approx(oracle.kernel(), abs=1e-9, rel=0)
+    gradient = oracle.nuc_grad_method()
+    gradient.auxbasis_response = True
+    np.testing.assert_allclose(result["forces"], -gradient.kernel(), atol=1e-7, rtol=0)
+    assert result["mode"] == "df"
+    assert result["auxiliary_basis_sha256"] == fingerprint
+    assert result["auxiliary_aos"] == 2
+    assert result["auxbasis_response"] is True
+    reference.write_text(json.dumps({"basis": basis, "basis_sha256": "not the basis"}))
+    with pytest.raises(ValueError, match="checksum differs"):
+        solve("hf", atoms, backend="cpu", level=5, hf_df_reference=reference)
 
 
 @pytest.mark.parametrize("destination_kind", ["retained", "alias", "traversal"])

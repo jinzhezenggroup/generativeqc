@@ -180,6 +180,10 @@ topologies by orbital/electron/primitive compatibility, checks Cartesian,
 auxiliary and atom dimensions, and composes the existing source-upload, DIIS
 and tile-planner leaves. Python packs scalar metadata and renders labels;
 it does not choose tile capacities or recompute the fleet's numeric bounds.
+The CUDA HF DF `resources` plan is a host-only shape query, even in a CPU-only
+build; a feasible quote is not a statement about CUDA availability. Explicitly
+budgeted RHF uses checked indexing and phase capacities rather than a fixed AO
+ceiling. Large unbudgeted and large UHF requests remain outside this envelope.
 
 The owner preserves resident/recomputed alternatives, explicit packed and
 packed-single selection, occupied/automatic exchange reservations, requested
