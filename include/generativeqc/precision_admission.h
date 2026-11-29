@@ -289,6 +289,39 @@ GENERATIVEQC_API generativeqc_status generativeqc_precision_audit_seed_action_qu
     const generativeqc_precision_audit_seed_action_context_v1* context,
     generativeqc_precision_audit_seed_action_v1* output);
 
+enum {
+  GENERATIVEQC_PRECISION_AUDIT_SEED_CAPTURE_SKIP = 0,
+  GENERATIVEQC_PRECISION_AUDIT_SEED_CAPTURE_RETAIN = 1
+};
+
+/** Facts used to decide whether a successful independent endpoint may retain a seed. */
+typedef struct generativeqc_precision_audit_seed_capture_context_v1 {
+  uint32_t struct_size, abi_version, role, audit_succeeded, warm_start_updates;
+} generativeqc_precision_audit_seed_capture_context_v1;
+
+/** Typed optional-retention decision; storage and budget admission remain caller-owned. */
+typedef struct generativeqc_precision_audit_seed_capture_v1 {
+  uint32_t struct_size, abi_version, policy_version, decision;
+} generativeqc_precision_audit_seed_capture_v1;
+
+/** @native-contract generativeqc_precision_audit_seed_capture_query_v1
+ * @behavior Decide whether to try retaining an independent audit seed after a
+ * successful regular FP64 audit with warm-start updates enabled. Fallback
+ * verification and disabled updates never retain or replace audit history.
+ * @inputs Nonnull versioned context and output. Role is one of the declared
+ * audit-seed roles; success and update facts are Boolean codes.
+ * @outputs Transactionally write policy version 1 and RETAIN or SKIP.
+ * @errors INVALID_ARGUMENT for unknown roles or malformed Boolean facts;
+ * ABI_MISMATCH for incompatible descriptor headers. Output stays unchanged.
+ * @lifetime Inputs are copied before output is written; no pointer is retained.
+ * @execution Constant-storage, allocation-free host decision; no solve,
+ * snapshot read/write, resource allocation, Python fallback or lease ownership.
+ * @units Role and decision values are dimensionless enum codes.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_precision_audit_seed_capture_query_v1(
+    const generativeqc_precision_audit_seed_capture_context_v1* context,
+    generativeqc_precision_audit_seed_capture_v1* output);
+
 /** retry_candidate is 0/1. Only an explicitly retryable candidate callback
  * failure may select one FP64 replacement. All reserved fields are zero. */
 typedef struct generativeqc_precision_execution_context_v1 {

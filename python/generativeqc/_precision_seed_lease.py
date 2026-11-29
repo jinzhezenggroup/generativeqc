@@ -11,6 +11,7 @@ from . import _native
 UINT64_MAX = (1 << 64) - 1
 _LEASE_POLICY = "generativeqc_internal_precision_seed_lease_bytes_fit_v1"
 _AUDIT_SEED_ACTION = "generativeqc_precision_audit_seed_action_query_v1"
+_AUDIT_SEED_CAPTURE = "generativeqc_precision_audit_seed_capture_query_v1"
 
 
 class AuditSeedRole(IntEnum):
@@ -27,6 +28,13 @@ class AuditSeedAction(IntEnum):
     RESTORE = 1
     DROP_STALE = 2
     KEEP_COLD = 3
+
+
+class AuditSeedCapture(IntEnum):
+    """Native decision to retain or skip optional independent audit history."""
+
+    SKIP = 0
+    RETAIN = 1
 
 
 class _AuditSeedActionContext(ct.Structure):
@@ -50,6 +58,30 @@ class _AuditSeedActionReceipt(ct.Structure):
     _fields_ = [
         (name, ct.c_uint32)
         for name in ("struct_size", "abi_version", "policy_version", "action")
+    ]
+
+
+class _AuditSeedCaptureContext(ct.Structure):
+    """Versioned facts about the independent solve and warm-update option."""
+
+    _fields_ = [
+        (name, ct.c_uint32)
+        for name in (
+            "struct_size",
+            "abi_version",
+            "role",
+            "audit_succeeded",
+            "warm_start_updates",
+        )
+    ]
+
+
+class _AuditSeedCaptureReceipt(ct.Structure):
+    """Typed optional seed-retention decision from native policy."""
+
+    _fields_ = [
+        (name, ct.c_uint32)
+        for name in ("struct_size", "abi_version", "policy_version", "decision")
     ]
 
 
@@ -154,3 +186,69 @@ def decide_precision_audit_seed_action(
             "native precision audit-seed query returned an inconsistent receipt"
         )
     return action
+
+
+def require_precision_audit_seed_capture(library: Any) -> Any:
+    """Require native ownership of independent audit-history capture eligibility."""
+    query = getattr(library, _AUDIT_SEED_CAPTURE, None)
+    if query is None:
+        raise NotImplementedError(
+            "native library lacks required precision audit-seed capture query"
+        )
+    return query
+
+
+def decide_precision_audit_seed_capture(
+    library: Any,
+    role: AuditSeedRole,
+    *,
+    audit_succeeded: bool,
+    warm_start_updates: bool,
+) -> AuditSeedCapture:
+    """Ask native policy whether the successful solve may retain seed history.
+
+    The Python owner supplies endpoint and explicit-option facts, then performs
+    optional snapshot staging only when native policy returns RETAIN.
+    """
+    if type(role) is not AuditSeedRole:
+        raise TypeError("audit seed role must be an AuditSeedRole")
+    if type(audit_succeeded) is not bool or type(warm_start_updates) is not bool:
+        raise TypeError("audit success and warm-start update facts must be bools")
+    query = require_precision_audit_seed_capture(library)
+    query.argtypes = [
+        ct.POINTER(_AuditSeedCaptureContext),
+        ct.POINTER(_AuditSeedCaptureReceipt),
+    ]
+    query.restype = ct.c_int
+    context = _AuditSeedCaptureContext(
+        ct.sizeof(_AuditSeedCaptureContext),
+        _native.ABI_VERSION,
+        int(role),
+        int(audit_succeeded),
+        int(warm_start_updates),
+    )
+    receipt = _AuditSeedCaptureReceipt(
+        ct.sizeof(_AuditSeedCaptureReceipt), _native.ABI_VERSION
+    )
+    _native.check(library, query(ct.byref(context), ct.byref(receipt)))
+    try:
+        decision = AuditSeedCapture(receipt.decision)
+    except ValueError as error:
+        raise RuntimeError(
+            "native precision audit-seed capture query returned an invalid decision"
+        ) from error
+    expected = (
+        AuditSeedCapture.RETAIN
+        if role == AuditSeedRole.AUDIT and audit_succeeded and warm_start_updates
+        else AuditSeedCapture.SKIP
+    )
+    if (
+        receipt.struct_size != ct.sizeof(_AuditSeedCaptureReceipt)
+        or receipt.abi_version != _native.ABI_VERSION
+        or receipt.policy_version != 1
+        or decision != expected
+    ):
+        raise RuntimeError(
+            "native precision audit-seed capture query returned an inconsistent receipt"
+        )
+    return decision
