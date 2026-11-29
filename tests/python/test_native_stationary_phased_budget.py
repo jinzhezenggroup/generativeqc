@@ -441,7 +441,7 @@ int main() {
     subprocess.run([str(executable)], check=True, timeout=10)
 
 
-def test_phase_allocation_driver_fault_is_not_a_seed_retry(
+def test_phase_admission_and_allocation_error_boundaries(
     tmp_path: Path, native_cxx: NativeCxx
 ) -> None:
     """Execute real allocation/error boundaries against inert CUDA operations.
@@ -515,9 +515,9 @@ constexpr size_t native_phased_becke_min_atoms = 48, stationary_spin_blocks = 1,
 constexpr size_t stationary_becke_retained_max_atoms = 32, stationary_becke_max_atoms = 128;
 constexpr size_t stationary_becke_pair_tile_rows = 4, stationary_becke_control_bytes = 16,
                  stationary_becke_threads = 32;
-constexpr bool stationary_becke_cooperative_normalize = false;
+constexpr bool stationary_becke_cooperative_normalize = true;
 constexpr size_t stationary_becke_normalize_max_atoms = 128,
-                 stationary_becke_normalize_point_lanes = 1;
+                 stationary_becke_normalize_point_lanes = 4;
 constexpr size_t phase_worker_shared_bytes = 4096;
 constexpr size_t stationary_geometry_max_lanes = 1024,
                  stationary_geometry_max_scratch_bytes = 64U << 20;
@@ -565,14 +565,18 @@ struct cudaFuncAttributes {
   int maxThreadsPerBlock = 1024;
   size_t sharedSizeBytes = 0;
 };
-template <class F> int cudaFuncGetAttributes(cudaFuncAttributes *, F) { return 0; }
+template <bool> void phased_becke_normalize_cooperative() {}
+cudaFuncAttributes plain_attributes, scaled_attributes;
+int cudaFuncGetAttributes(cudaFuncAttributes *out, void (*kernel)()) {
+  *out = kernel == phased_becke_normalize_cooperative<true> ? scaled_attributes : plain_attributes;
+  return 0;
+}
 size_t blocks(size_t x, size_t n) { return (x + n - 1) / n; }
 struct Input {
   const uint2 *indices;
 };
 Input phased_input(Owner &o, size_t) { return {reinterpret_cast<uint2 *>(o.phased_storage.get())}; }
 void phased_becke_indices(size_t, uint2 *) {}
-template <bool> void phased_becke_normalize_cooperative() {}
 namespace generativeqc_stationary_cuda {}
 """
     source = prefix + "\n".join(
@@ -777,6 +781,49 @@ int main() {
   select_status = 71;
   assert(run(min + center + phase, 4, 0));
   select_status = 0;
+
+  // Exercise the public configurator directly: native_create's preflight
+  // would otherwise hide an omitted exact-budget check in this entry point.
+  char error[256]{};
+  auto configure = [&](size_t count, size_t headroom, bool scaled, bool normalize, int status) {
+    Owner owner;
+    owner.atoms = count;
+    owner.points = owner.geometry_lanes = points;
+    owner.center_pairs = &owner;
+    owner.bytes = 4096;
+    owner.byte_budget = owner.bytes + headroom;
+    owner.becke_binary_scaled_requested = scaled;
+    const auto requested = phased_allocation(count, points);
+    assert(stationary_configure_phased_becke_v1(&owner, requested, error, sizeof(error)) == status);
+    assert(owner.phased_bytes == (status == 0 ? requested : 0));
+    assert(owner.bytes == 4096 + owner.phased_bytes);
+    assert(owner.becke_normalize_supported == normalize);
+    assert(owner.becke_normalize_cooperative == normalize);
+  };
+  constexpr size_t normalize_atoms = 96;
+  const auto normalize_bytes = phased_allocation(normalize_atoms, points);
+  configure(normalize_atoms, normalize_bytes - 1, false, false, 1);
+  configure(normalize_atoms, normalize_bytes, false, true, 0);
+  configure(atoms, phase, false, false, 0);
+  props.maxThreadsDim[1] = 31;
+  configure(normalize_atoms, normalize_bytes, false, false, 0);
+  props.maxThreadsDim[1] = 32;
+  configure(normalize_atoms, normalize_bytes, false, true, 0);
+  plain_attributes.maxThreadsPerBlock = 127;
+  configure(normalize_atoms, normalize_bytes, false, false, 0);
+  configure(normalize_atoms, normalize_bytes, true, false, 0);
+  plain_attributes.maxThreadsPerBlock = 128;
+  plain_attributes.sharedSizeBytes = props.sharedMemPerBlock + 1;
+  configure(normalize_atoms, normalize_bytes, false, false, 0);
+  plain_attributes.sharedSizeBytes = props.sharedMemPerBlock;
+  configure(normalize_atoms, normalize_bytes, true, true, 0);
+  scaled_attributes.maxThreadsPerBlock = 127;
+  configure(normalize_atoms, normalize_bytes, true, false, 0);
+  scaled_attributes.maxThreadsPerBlock = 128;
+  scaled_attributes.sharedSizeBytes = props.sharedMemPerBlock + 1;
+  configure(normalize_atoms, normalize_bytes, true, false, 0);
+  assert(!live_allocations);
+
   alloc_status = 71;
   const int expect = 4;
   const auto mapped = map_public_status(expect);
