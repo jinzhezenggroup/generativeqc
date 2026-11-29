@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 
 #include "api/handles.hpp"
 #include "integrals/ecp_cuda.hpp"
@@ -263,14 +264,24 @@ void errors_and_recovery() {
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  // Keep the routine failure/recovery path free of the wide value calculation.
+  const bool large_only = argc == 2 && std::string_view(argv[1]) == "--large-capacity";
+  if (argc != 1 && !large_only) {
+    std::cerr << "usage: " << argv[0] << " [--large-capacity]\n";
+    return 1;
+  }
   int devices = 0;
   if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
     std::cout << "CUDA device unavailable\n";
     return 77;
   }
   try {
-    value_only_index_extent();
+    if (large_only) {
+      value_only_index_extent();
+      std::cout << "CUDA ECP wide value-only index extent PASS\n";
+      return 0;
+    }
     allocation_failure_origin();
     errors_and_recovery();
     std::cout << "ECP CUDA error categories, partial cleanup and recovery PASS\n";
