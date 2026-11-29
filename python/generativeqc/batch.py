@@ -1189,6 +1189,7 @@ class PreparedBatch:
                         basis.natom,
                         density_fitted=density_fitted,
                         hamiltonian=source.hamiltonian,
+                        library=self._library,
                     )
                 tile_policy = "budget-auto" if tile_points is None else "fixed"
                 policy_tile_points = tile_points
