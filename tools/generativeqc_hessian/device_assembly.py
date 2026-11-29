@@ -238,8 +238,8 @@ class CudaHVPAccumulator:
             self._ensure_open()
             if type(device_pointer) is not int or device_pointer <= 0:
                 raise ValueError("compact device contribution pointer must be positive")
-            indices = np.ascontiguousarray(output_indices, dtype=np.uint32)
-            atoms = np.ascontiguousarray(center_atoms, dtype=np.uint32)
+            indices = np.asarray(output_indices)
+            atoms = np.asarray(center_atoms)
             if (
                 indices.ndim != 1
                 or not 1 <= indices.size <= 12
@@ -247,6 +247,16 @@ class CudaHVPAccumulator:
                 or not 1 <= atoms.size <= 4
             ):
                 raise ValueError("invalid compact HVP mapping")
+            # Reject wraparound before the native layer checks the compact bounds.
+            for mapping in (indices, atoms):
+                if mapping.dtype != np.uint32 and (
+                    not np.issubdtype(mapping.dtype, np.integer)
+                    or int(mapping.min()) < 0
+                    or int(mapping.max()) > np.iinfo(np.uint32).max
+                ):
+                    raise ValueError("invalid compact HVP mapping")
+            indices = np.ascontiguousarray(indices, dtype=np.uint32)
+            atoms = np.ascontiguousarray(atoms, dtype=np.uint32)
             self._call(
                 "scatter",
                 self._handle,
