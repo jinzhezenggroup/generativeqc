@@ -1,5 +1,6 @@
 """Exercise snapshot decoding with typed methods and a host-only wire fixture."""
 
+import ctypes
 from types import MethodType, SimpleNamespace
 
 import numpy as np
@@ -114,18 +115,31 @@ def _decode_fixture(
         spins,
         len(values),
     )
+
+    def shared_nonlocal_grid(
+        batch: object, handle: object, values: object, capacity: int, count: object
+    ) -> int:
+        """Report the explicit native result for no separate quadrature."""
+        assert values is None and capacity == 0
+        ctypes.cast(count, ctypes.POINTER(ctypes.c_size_t))[0] = 0
+        return 0
+
     source = SimpleNamespace(
         metadata=metadata,
         values=values,
         backend="cpu",
         # The real snapshot owner binds the versioned domain before decode.
         scf_domain=options.scf_domain,
-        _library=SimpleNamespace(),
+        _library=SimpleNamespace(
+            generativeqc_ks_snapshot_nonlocal_grid_v1=shared_nonlocal_grid,
+        ),
         _batch=SimpleNamespace(
+            _batch=None,
             _calculator=SimpleNamespace(ks_options=options, _method_name=carrier),
             _snapshot_grid_cache=None,
         ),
         _density_fitting_requested=False,
+        _handle=None,
         check_current=lambda: None,
         fock_provider_proof=lambda: ("exact", None, 0.0),
     )
