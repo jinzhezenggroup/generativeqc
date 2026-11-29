@@ -13,10 +13,13 @@ requests even when the additional host inventory fit.
 Use checked arithmetic for the reported shape inventory. Keep the existing
 256 MiB additional host budget before snapshot export; keep the work budgets
 for exact LR quartets, grid pairs and nonlocal correlation before derivative
-execution. Native fitted response resources remain owned separately. Dense
-Direct and scalar-ECP qualification, angular/component checks, fitted source
-identity and all numerical gates are unchanged. The change does not promise
-that every memory-admitted system can complete within a practical runtime.
+execution. Native fitted response resources remain owned separately. The
+all-electron Direct compatibility route uses the same checked inventory and
+its existing two-million-record guard (including full quartet passes), not a
+16-AO/eight-atom/128-primitive proxy. The scalar-ECP dense provider retains
+its separate qualification; angular/component checks, fitted source identity
+and all numerical gates are unchanged. The change does not promise that every
+memory-admitted system can complete within a practical runtime.
 
 The existing CI cases now check host-budget refusal before snapshot export
 and overflowing fitted AO extents without partial publication. Large endpoint

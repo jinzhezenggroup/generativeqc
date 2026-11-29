@@ -346,6 +346,11 @@ for paired E+F validation and the limits of the retained configuration evidence.
 
 ## Prepared identity and ABI
 
+When an all-electron Direct CPU calculation uses the compatibility force
+consumer, its checked numeric inventory must fit the 256 MiB additional host
+budget before state export. Orbital angular support and the primitive and grid
+work budgets still apply; passing the host quote alone does not admit execution.
+
 ### CUDA Direct integral forces
 
 Full-range exact-Direct FP64 force workers use generated relative-coordinate

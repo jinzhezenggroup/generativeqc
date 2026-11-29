@@ -482,10 +482,9 @@ GENERATIVEQC_API int generativeqc_resource_ks_cpu_compat_force_inventory_v1(
     return 1;
   if (range_sources > 2) return 2;
   if (maximum_angular > (fitted ? 3U : 2U)) return 3;
-  // The all-electron fitted route doesn't export dense integral derivatives.
-  // Its owned arrays and semantic work are admitted independently of shape.
-  if ((!fitted || ecp_terms) && (aos > 16 || atoms > 8 || primitives > 128 || ecp_terms > 128))
-    return 4;
+  // All-electron derivative staging is tiled; actual integral and grid work
+  // is checked separately. Only the dense ECP provider needs this shape gate.
+  if (ecp_terms && (aos > 16 || atoms > 8 || primitives > 128 || ecp_terms > 128)) return 4;
   if (grid_points > 1'000'000) return 5;
 
   using generativeqc::runtime::size_add;
@@ -530,7 +529,7 @@ GENERATIVEQC_API int generativeqc_resource_ks_cpu_compat_force_inventory_v1(
         size_mul(8, size_add(size_add(size_mul(40, primitive_tile), size_mul(128, integral_terms)),
                              size_mul(256, atoms))),
         range_bytes,
-        fitted ? 0 : size_mul(3 * 8, size_add(dispatch_entries, 3 * aos + 46)),
+        fitted ? 0 : size_mul(3 * 8, size_add(dispatch_entries, size_add(size_mul(3, aos), 46))),
         32U << 20,
         ecp,
         size_mul(192, size_mul(atoms, size_add(square, integral_terms))),
