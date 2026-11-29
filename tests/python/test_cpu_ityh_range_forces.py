@@ -24,6 +24,7 @@ from generativeqc import Calculator, GridSpec, KsOptions, evaluate_d4_correction
         ("wb97x-v", 466),
         ("b97m-v", 254),
         ("gas22", 658),
+        ("wb97x-d3", 399),
     ),
 )
 @pytest.mark.parametrize("charge", (0, 1), ids=("rks", "uks"))
@@ -63,12 +64,24 @@ def test_cpu_range_hybrid_force(functional: str, libxc_id: int, charge: int) -> 
     result = calculation.singlepoint(
         atoms, charge=charge, multiplicity=charge + 1, properties=("energy", "forces")
     )
-    assert result.energy == pytest.approx(reference.e_tot, abs=2.0e-6, rel=0)
-    assert result.forces is not None
     reference_gradient = reference.nuc_grad_method()
     reference_gradient.grid_response = True
+    expected_energy = reference.e_tot
+    expected_gradient = reference_gradient.kernel()
+    if functional == "wb97x-d3":
+        dftd3 = pytest.importorskip("dftd3.interface")
+        correction = dftd3.DispersionModel(
+            np.array([3, 1], dtype=np.int32), np.array([atom[1] for atom in atoms])
+        ).get_dispersion(
+            dftd3.ZeroDampingParam(s6=1, s8=1, rs6=1.281, rs8=1.094, alp=14, s9=0),
+            grad=True,
+        )
+        expected_energy += float(correction["energy"])
+        expected_gradient += correction["gradient"]
+    assert result.energy == pytest.approx(expected_energy, abs=2.0e-6, rel=0)
+    assert result.forces is not None
     np.testing.assert_allclose(
-        result.forces, -reference_gradient.kernel(), atol=4.0e-6, rtol=0
+        result.forces, -expected_gradient, atol=4.0e-6, rtol=0
     )
     step = 2.0e-4
     energies = [

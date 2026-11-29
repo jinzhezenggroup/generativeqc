@@ -34,8 +34,9 @@ _METHODS = (
     "WB97X-V",
     "B97M-V",
     "GAS22",
+    "WB97X-D3",
 )
-_DIRECT_METHODS = frozenset(("WB97", "WB97X", "WB97X-V", "B97M-V", "GAS22"))
+_DIRECT_METHODS = frozenset(("WB97", "WB97X", "WB97X-V", "B97M-V", "GAS22", "WB97X-D3"))
 
 
 @dataclass(frozen=True)
