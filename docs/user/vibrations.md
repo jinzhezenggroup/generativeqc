@@ -52,8 +52,11 @@ molecules have `3N-6`. A single atom has no vibrations, distinct diatomics are
 linear, and coincident-only multiatom geometries are rejected. Near-linear
 decisions retain the ratio, singular values and threshold in diagnostics.
 
-Dense analysis rejects inputs exceeding `maximum_coordinates=600` before
-converting the Hessian. This dimension bound is not a process-memory budget.
+Dense analysis checks capacity before converting the Hessian. The default
+128 MiB budget covers modeled dense arrays, not process RSS or BLAS workspace.
+Use `maximum_numeric_bytes` to set a different budget, or
+`maximum_coordinates` to impose an explicit geometry limit instead. If both
+are supplied, both limits apply.
 
 (harmonic-analysis-modes)=
 ## Signed modes and visualization
