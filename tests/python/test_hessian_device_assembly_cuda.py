@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes as ct
 import os
 import shutil
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +18,10 @@ from tools.generativeqc_hessian import (
     rhf_hessian,
     rhf_hvp,
     rhf_hvp_many,
+)
+from tools.generativeqc_hessian.device_assembly import (
+    CudaHVPAccumulator,
+    compile_hvp_assembly,
 )
 from tools.generativeqc_posthf.sources import NativeSource
 from tools.generativeqc_validation.hessian_fixtures import fixture_inputs
@@ -44,6 +50,59 @@ def h2_case() -> object:
         vector = np.random.default_rng(1802).normal(size=(state.nat, 3))
         vector /= np.linalg.norm(vector)
         yield state, vector
+
+
+def test_large_hvp_assembly_uses_requested_byte_budget(
+    compiler: CudaCompilerAdapter, tmp_path: Path
+) -> None:
+    artifact = compile_hvp_assembly(compiler, tmp_path)
+    natoms = 4097
+    # Three Cartesian arrays (result, coordinates, direction), charges and status.
+    budget = (3 * 3 + 1) * natoms * ct.sizeof(ct.c_double) + ct.sizeof(ct.c_int)
+    with pytest.raises(MemoryError):
+        CudaHVPAccumulator(artifact, natoms=natoms, budget_bytes=budget - 1)
+    largest_extent = ct.c_size_t(-1).value
+    with pytest.raises(ValueError, match="native size_t"):
+        CudaHVPAccumulator(artifact, natoms=largest_extent + 1)
+    with pytest.raises(ValueError, match="size overflow"):
+        # The first array fits in size_t, but the combined layout cannot fit.
+        CudaHVPAccumulator(artifact, natoms=largest_extent // 24)
+
+    coords = np.zeros((natoms, 3))
+    coords[:, 0] = np.arange(natoms)
+    charges = np.zeros(natoms)
+    charged_atoms = [0, 1, natoms - 2, natoms - 1]
+    charges[charged_atoms] = [1.0, 2.0, 3.0, 4.0]
+    direction = np.zeros_like(coords)
+    direction[charged_atoms] = np.arange(12).reshape(4, 3) / 10
+
+    # On the x axis, the independent Coulomb pair Hessian is diag(2, -1, -1)/r^3.
+    expected = np.zeros_like(coords)
+    for first, second in combinations(charged_atoms, 2):
+        factor = charges[first] * charges[second] / (second - first) ** 3
+        pair = factor * (direction[first] - direction[second]) * [2, -1, -1]
+        expected[first] += pair
+        expected[second] -= pair
+
+    with (
+        CudaHVPAccumulator(artifact, natoms=natoms, budget_bytes=budget) as source,
+        CudaHVPAccumulator(artifact, natoms=natoms, budget_bytes=budget) as owner,
+    ):
+        source.reset_nuclear(coords, charges, direction)
+        owner.reset_nuclear(coords, charges, direction)
+        np.testing.assert_allclose(source.finish(), expected, rtol=1e-13, atol=1e-13)
+        pointer, count = source.device_output()
+        assert count == 3 * natoms
+        assert owner.diagnostics["owned_device_bytes"] == budget
+        owner.add_device(pointer, coefficient=0.5)
+        with pytest.raises(ValueError, match="compact HVP mapping"):
+            owner.scatter_device(pointer, [0], [2**32 + natoms - 1])
+        owner.scatter_device(pointer, [0, 1, 2], [natoms - 1], coefficient=0.25)
+        expected_combined = 1.5 * expected
+        expected_combined[-1] += 0.25 * expected[0]
+        np.testing.assert_allclose(
+            owner.finish(), expected_combined, rtol=1e-13, atol=1e-13
+        )
 
 
 def _cuda_kwargs(compiler: CudaCompilerAdapter) -> dict[str, object]:

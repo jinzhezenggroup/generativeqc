@@ -105,7 +105,8 @@ __global__ void scatter_kernel(const double* source, Mapping mapping, double coe
       atomicCAS(error, 0, 1);
       continue;
     }
-    const auto atom = mapping.center_atoms[center];
+    // The ABI passes 32-bit atom IDs, but Cartesian offsets can be wider.
+    const auto atom = static_cast<std::size_t>(mapping.center_atoms[center]);
     const double value = coefficient * source[i];
     if (!isfinite(value)) {
       atomicCAS(error, 0, 1);
@@ -123,7 +124,8 @@ __global__ void validate_kernel(const double* values, std::size_t count, int* er
 
 struct Owner {
   std::size_t natoms{}, coordinates{}, result_bytes{}, coord_bytes{}, charge_bytes{};
-  std::size_t direction_offset{}, charge_offset{}, error_offset{}, owned_bytes{};
+  std::size_t result_offset{}, coord_offset{}, direction_offset{}, charge_offset{}, error_offset{},
+      owned_bytes{};
   std::uint64_t h2d_bytes{}, d2h_bytes{}, synchronizations{}, dense_adds{}, scatters{};
   int device_id{-1};
   std::mutex mutex;
@@ -136,11 +138,15 @@ struct Owner {
         result_bytes(mul(coordinates, sizeof(double))),
         coord_bytes(result_bytes),
         charge_bytes(mul(atoms, sizeof(double))) {
-    if (!atoms || atoms > 4096) throw std::invalid_argument("invalid HVP atom count");
-    direction_offset = result_bytes + coord_bytes;
-    charge_offset = direction_offset + result_bytes;
-    error_offset = charge_offset + charge_bytes;
-    owned_bytes = error_offset + sizeof(int);
+    if (!atoms) throw std::invalid_argument("invalid HVP atom count");
+    // Charge all four arrays and the aligned status word to the same lease.
+    generativeqc::runtime::WorkspaceLayout layout;
+    if (!layout.append<double>(coordinates, result_offset) ||
+        !layout.append<double>(coordinates, coord_offset) ||
+        !layout.append<double>(coordinates, direction_offset) ||
+        !layout.append<double>(natoms, charge_offset) || !layout.append<int>(1, error_offset))
+      throw std::invalid_argument("HVP assembly size overflow");
+    owned_bytes = layout.bytes();
     if (owned_bytes > budget) throw std::bad_alloc();
     validate_target(device, major, minor);
     device_id = device;
@@ -150,8 +156,8 @@ struct Owner {
 
   unsigned char* base() { return arena.get(); }
   int* error() { return reinterpret_cast<int*>(base() + error_offset); }
-  double* result() { return reinterpret_cast<double*>(base()); }
-  double* coords() { return reinterpret_cast<double*>(base() + result_bytes); }
+  double* result() { return reinterpret_cast<double*>(base() + result_offset); }
+  double* coords() { return reinterpret_cast<double*>(base() + coord_offset); }
   double* direction() { return reinterpret_cast<double*>(base() + direction_offset); }
   double* charges() { return reinterpret_cast<double*>(base() + charge_offset); }
 

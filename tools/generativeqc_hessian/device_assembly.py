@@ -83,8 +83,8 @@ class CudaHVPAccumulator:
     ) -> None:
         self._lock = threading.RLock()
         self._handle = ct.c_void_p()
-        if type(natoms) is not int or not 0 < natoms <= 4096:
-            raise ValueError("natoms must be a positive bounded integer")
+        if type(natoms) is not int or not 0 < natoms <= ct.c_size_t(-1).value:
+            raise ValueError("natoms must be a positive native size_t")
         if type(device_id) is not int or not 0 <= device_id < 2**31:
             raise ValueError("device_id must be a nonnegative int32")
         if type(budget_bytes) is not int or not 0 < budget_bytes < 2**63:
@@ -226,8 +226,8 @@ class CudaHVPAccumulator:
             self._ensure_open()
             if type(device_pointer) is not int or device_pointer <= 0:
                 raise ValueError("compact device contribution pointer must be positive")
-            indices = np.ascontiguousarray(output_indices, dtype=np.uint32)
-            atoms = np.ascontiguousarray(center_atoms, dtype=np.uint32)
+            indices = np.asarray(output_indices)
+            atoms = np.asarray(center_atoms)
             if (
                 indices.ndim != 1
                 or not 1 <= indices.size <= 12
@@ -235,6 +235,16 @@ class CudaHVPAccumulator:
                 or not 1 <= atoms.size <= 4
             ):
                 raise ValueError("invalid compact HVP mapping")
+            # Native checks the mapping bounds; reject wraparound before casting.
+            for mapping in (indices, atoms):
+                if mapping.dtype != np.uint32 and (
+                    not np.issubdtype(mapping.dtype, np.integer)
+                    or int(mapping.min()) < 0
+                    or int(mapping.max()) > np.iinfo(np.uint32).max
+                ):
+                    raise ValueError("invalid compact HVP mapping")
+            indices = np.ascontiguousarray(indices, dtype=np.uint32)
+            atoms = np.ascontiguousarray(atoms, dtype=np.uint32)
             self._call(
                 "scatter",
                 self._handle,
