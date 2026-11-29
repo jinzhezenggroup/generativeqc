@@ -379,6 +379,26 @@ def test_rvv10_force_budget_uses_ragged_native_receipts(
     )
 
 
+def test_rvv10_force_budget_requires_native_stationary_receipt(
+    planning_library: SimpleNamespace,
+) -> None:
+    """An available fitted Fock quote alone cannot admit nonlocal forces."""
+    del planning_library.generativeqc_resource_ks_stationary_cuda_v1
+    del planning_library.generativeqc_resource_ks_stationary_cuda_v2
+    request = resources_ks.ks_resource_request(
+        [H2],
+        backend="cuda",
+        method="r2scan+rvv10-rks",
+        include_forces=True,
+        library=planning_library,
+        _fitted=(None, 0, 1e-10),
+    )
+    assert not request.candidates
+    assert request.unsupported_reason == (
+        "budgeted CUDA nonlocal forces require a native stationary inventory"
+    )
+
+
 def test_stationary_reservations_remain_inside_native_ledger_limit(
     planning_library: SimpleNamespace,
 ) -> None:
