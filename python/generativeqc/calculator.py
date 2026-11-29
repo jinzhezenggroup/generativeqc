@@ -3213,8 +3213,9 @@ class Calculator:
     def _direct_cpu_pbe0_energy_plan(self, options: typing.Any) -> bool:
         """Let an explicit request quote energy alone for ordinary native PBE0 RKS.
 
-        This is an output policy, not lease admission. The native prepared owner
-        still validates the exact system, operators and requested host capacity.
+        Initial guesses add their own resource estimates without changing the
+        requested output. Shared host leases still validate seed eligibility
+        separately in native preparation.
         """
         from ._named_ks import select_named_program
 
@@ -3223,7 +3224,6 @@ class Calculator:
             and self._method_name == "pbe0-rks"
             and self._density_fitting_mode == _native.DENSITY_FITTING_NONE
             and self._precision_mode == _native.PRECISION_FP64
-            and self._initial_guess is None
             and self._auxiliary_basis is None
             and not self._cpu_packed_eri_maximum_bytes
             and self._resource_dispersion_graph() is None

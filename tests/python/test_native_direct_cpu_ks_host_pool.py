@@ -188,26 +188,44 @@ def test_direct_cpu_ks_host_leases_compose_and_release() -> None:
         assert empty.owner_count == empty.retained_bytes == empty.workspace_bytes == 0
 
 
-def test_direct_cpu_pbe0_explicit_unshared_energy_keeps_default_replay() -> None:
+@pytest.mark.parametrize(
+    "guess_options", [{"initial_guess": None}, {}], ids=["core", "auto"]
+)
+def test_direct_cpu_pbe0_explicit_unshared_energy_keeps_default_replay(
+    guess_options: dict[str, Any],
+) -> None:
     """An explicit quote binds replay without changing the legacy default quote."""
     calculator = Calculator(
         method="pbe0-rks",
         basis="sto-3g",
         device="cpu",
         density_fitting="none",
-        initial_guess=None,
         ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
+        **guess_options,
     )
+    assert (calculator.initial_guess is None) == ("initial_guess" in guess_options)
     default = calculator.estimate_resources([H2]).require_feasible()
     assert set(default.requests[0].identity.observables) == {"energy", "forces"}
     energy = calculator.estimate_resources(
         [H2], properties=("energy",)
     ).require_feasible()
+    assert set(energy.requests[0].identity.observables) == {"energy"}
     assert energy.peak_bytes["host"] < default.peak_bytes["host"]
+    exact = energy.peak_bytes["host"]
+    energy = calculator.estimate_resources(
+        [H2], properties=("energy",), budget=ResourceBudget(host_bytes=exact)
+    ).require_feasible()
     with calculator.prepare_batch([H2], resource_plan=energy) as batch:
         assert batch.execute(strict=True).items[0].forces is None
         with pytest.raises(NotImplementedError, match="energy-only resource plans"):
             batch.execute(properties=("energy", "forces"))
+    if calculator.initial_guess is not None:
+        with HostResources(exact) as pool:
+            with pytest.raises(NotImplementedError, match="shared host lease requires"):
+                calculator.prepare_batch(
+                    [H2], resource_plan=energy, host_resources=pool
+                )
+            assert pool.snapshot().owner_count == 0
 
 
 def test_direct_cpu_ks_host_admission_rejects_unlisted_method() -> None:
