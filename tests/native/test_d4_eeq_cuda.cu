@@ -76,9 +76,10 @@ __global__ void pullback_kernel(int atoms, const std::int32_t* numbers, const do
 __global__ void d4_hessian_kernel(int atoms, const std::int32_t* numbers, const double* xyz,
                                   const double* direction, double charge, D4Parameters parameters,
                                   D4Tables tables, EEQTables eeq_tables, double* scratch,
-                                  double* gradient, double* action, D4Status* status) {
+                                  std::size_t scratch_count, double* gradient, double* action,
+                                  D4Status* status) {
   *status = d4_eeq_direction(atoms, numbers, xyz, direction, charge, parameters, tables, eeq_tables,
-                             scratch, d4_eeq_direction_workspace_elements(atoms), gradient, action);
+                             scratch, scratch_count, gradient, action);
 }
 
 __global__ void ragged_kernel(const std::int32_t* z, const double* xyz, const double* total_charge,
@@ -196,7 +197,7 @@ struct GpuEval {
       d4_hessian_kernel<<<1, 1>>>(fixture.atoms, z.ptr, xyz.ptr, direction_device.ptr,
                                   fixture.total_charge, fixture.parameters,
                                   d4_tables(fixture.profile), eeq_tables(), scratch_device.ptr,
-                                  gradient.ptr, action_device.ptr, status.ptr);
+                                  scratch.size(), gradient.ptr, action_device.ptr, status.ptr);
       checked(cudaGetLastError());
       D4Status result{};
       status.download(&result, 1);
@@ -209,6 +210,76 @@ struct GpuEval {
           return 16;
     }
     std::puts("CUDA complete D4-BJ/ATM/EEQ Hessian action tests passed");
+    return 0;
+  }
+
+  int large_hessian_case() {
+    const auto& water = kEEQOracleFixtures.front();
+    const auto& pbe = kEEQOracleFixtures[1];
+    constexpr int count = 258, coordinates = 3 * count;
+    std::vector<std::int32_t> numbers(count);
+    std::vector<double> xyz(coordinates), direction(coordinates);
+    for (int copy = 0; copy < count / water.atoms; ++copy) {
+      const double shift[]{73.17 * (copy % 6), 75.21 * ((copy / 6) % 5), 78.43 * (copy / 30)};
+      for (int atom = 0; atom < water.atoms; ++atom) {
+        const int index = copy * water.atoms + atom;
+        numbers[index] = water.z[atom];
+        for (int axis = 0; axis < 3; ++axis) {
+          const int coordinate = 3 * index + axis;
+          xyz[coordinate] = shift[axis] + water.xyz[3 * atom + axis];
+          direction[coordinate] = 0.37 * std::sin(0.13 + 0.71 * coordinate);
+        }
+      }
+    }
+    const auto capacity = d4_eeq_direction_workspace_elements(count);
+    if (!capacity) return 20;
+    std::vector<double> cpu_gradient(coordinates), cpu_action(coordinates), scratch(capacity);
+    if (d4_eeq_direction(count, numbers.data(), xyz.data(), direction.data(), 0.0, pbe.parameters,
+                         eeq_d4_host_tables(pbe.profile), eeq2019_host_tables(), scratch.data(),
+                         capacity, cpu_gradient.data(), cpu_action.data()) != D4Status::success)
+      return 21;
+    Buffer<std::int32_t> numbers_device(count);
+    Buffer<double> xyz_device(coordinates), direction_device(coordinates), scratch_device(capacity),
+        gradient_device(coordinates), action_device(coordinates);
+    numbers_device.upload(numbers.data(), count);
+    xyz_device.upload(xyz.data(), coordinates);
+    direction_device.upload(direction.data(), coordinates);
+    const auto run = [&](std::size_t elements) {
+      d4_hessian_kernel<<<1, 1>>>(count, numbers_device.ptr, xyz_device.ptr, direction_device.ptr,
+                                  0.0, pbe.parameters, d4_tables(pbe.profile), eeq_tables(),
+                                  scratch_device.ptr, elements, gradient_device.ptr,
+                                  action_device.ptr, status.ptr);
+      checked(cudaGetLastError());
+      D4Status result{};
+      status.download(&result, 1);
+      return result;
+    };
+    std::vector<double> gpu_gradient(coordinates, 17.0), gpu_action(coordinates, 19.0);
+    gradient_device.upload(gpu_gradient.data(), coordinates);
+    action_device.upload(gpu_action.data(), coordinates);
+    if (run(capacity - 1) != D4Status::invalid_argument) return 22;
+    gradient_device.download(gpu_gradient.data(), coordinates);
+    action_device.download(gpu_action.data(), coordinates);
+    if (!std::all_of(gpu_gradient.begin(), gpu_gradient.end(),
+                     [](double value) { return value == 17.0; }) ||
+        !std::all_of(gpu_action.begin(), gpu_action.end(),
+                     [](double value) { return value == 19.0; }))
+      return 23;
+    if (run(capacity) != D4Status::success) return 24;
+    gradient_device.download(gpu_gradient.data(), coordinates);
+    action_device.download(gpu_action.data(), coordinates);
+    for (int coordinate = 0; coordinate < coordinates; ++coordinate)
+      if (!near(gpu_gradient[coordinate], cpu_gradient[coordinate], 2e-12) ||
+          !near(gpu_action[coordinate], cpu_action[coordinate], 2e-12))
+        return 25;
+    // dftd4 3.7.0 PBE + ATM, centered differences of analytic gradients (step 5e-5 bohr).
+    // Include the last center so a truncated scatter cannot pass the boundary case.
+    if (!near(gpu_gradient[2], 5.9008393355207335e-05, 2e-12) ||
+        !near(gpu_gradient[773], -2.9563756479696875e-05, 2e-12) ||
+        !near(gpu_action[2], -1.5230081049257124e-05, 2e-10) ||
+        !near(gpu_action[773], -4.8055361439482808e-06, 2e-10))
+      return 26;
+    std::puts("258-atom CUDA D4 Hessian action and workspace boundary passed");
     return 0;
   }
 
@@ -334,6 +405,7 @@ int main() {
     if (const int rc = evaluate.individual_cases()) return rc;
     if (const int rc = evaluate.directional_cases()) return rc;
     if (const int rc = evaluate.complete_hessian_cases()) return rc;
+    if (const int rc = evaluate.large_hessian_case()) return rc;
     return evaluate.ragged_cases();
   } catch (const std::exception& error) {
     std::fprintf(stderr, "CUDA D4 EEQ test: %s\n", error.what());
