@@ -111,7 +111,7 @@ __global__ void scatter_kernel(const double* source, Mapping mapping, double coe
       atomicCAS(error, 0, 1);
       continue;
     }
-    atomicAdd(output + 3 * atom + axis, value);
+    atomicAdd(output + 3 * static_cast<std::size_t>(atom) + axis, value);
   }
 }
 
@@ -136,7 +136,10 @@ struct Owner {
         result_bytes(mul(coordinates, sizeof(double))),
         coord_bytes(result_bytes),
         charge_bytes(mul(atoms, sizeof(double))) {
-    if (!atoms || atoms > 4096) throw std::invalid_argument("invalid HVP atom count");
+    if (!atoms || atoms - 1 > std::numeric_limits<std::uint32_t>::max())
+      throw std::invalid_argument("invalid HVP atom index extent");
+    if (result_bytes > (std::numeric_limits<std::size_t>::max() - charge_bytes - sizeof(int)) / 3)
+      throw std::invalid_argument("HVP assembly size overflow");
     direction_offset = result_bytes + coord_bytes;
     charge_offset = direction_offset + result_bytes;
     error_offset = charge_offset + charge_bytes;
@@ -165,11 +168,15 @@ struct Owner {
   }
 
   void reset_nuclear(const double* host_coords, const double* host_charges,
-                     const double* host_direction, std::size_t atoms) {
+                     const double* host_direction, std::size_t atoms, std::uint64_t max_pairs) {
     std::lock_guard<std::mutex> lock(mutex);
-    generativeqc::runtime::CudaDeviceScope device_scope(device_id);
     if (!host_coords || !host_charges || !host_direction || atoms != natoms)
       throw std::invalid_argument("HVP nuclear input shape mismatch");
+    // The compact atom ABI limits natoms to 2^32, so the widened product fits.
+    const auto pairs = static_cast<std::uint64_t>(natoms) * (natoms - 1) / 2;
+    if (pairs > max_pairs)
+      throw std::invalid_argument("nuclear HVP work exceeds max_nuclear_pairs");
+    generativeqc::runtime::CudaDeviceScope device_scope(device_id);
     for (std::size_t i = 0; i < coordinates; ++i)
       if (!std::isfinite(host_coords[i]) || !std::isfinite(host_direction[i]))
         throw std::invalid_argument("HVP nuclear coordinates/direction must be finite");
@@ -422,16 +429,14 @@ extern "C" int generativeqc_hvp_assembly_output_device_v1(void* handle, const do
       detail, size);
 }
 
-extern "C" int generativeqc_hvp_assembly_reset_nuclear_v1(void* handle, const double* coords,
-                                                          const double* charges,
-                                                          const double* direction,
-                                                          std::size_t natoms, char* detail,
-                                                          std::size_t size) {
+extern "C" int generativeqc_hvp_assembly_reset_nuclear_v2(
+    void* handle, const double* coords, const double* charges, const double* direction,
+    std::size_t natoms, std::uint64_t max_pairs, char* detail, std::size_t size) {
   using namespace generativeqc::integrals::hvp_assembly;
   return boundary(
       [&] {
         if (!handle) throw std::invalid_argument("null HVP assembly handle");
-        static_cast<Owner*>(handle)->reset_nuclear(coords, charges, direction, natoms);
+        static_cast<Owner*>(handle)->reset_nuclear(coords, charges, direction, natoms, max_pairs);
       },
       detail, size);
 }
