@@ -39,6 +39,15 @@ _KEYS = (
 )
 
 
+def cpu_native_only_request(request: ResourceRequest) -> bool:
+    """A complete Direct KS quote has no standalone correction peer."""
+    return (
+        request.name == "d4"
+        and request.identity.backend == "cpu"
+        and json.loads(request.identity.schedule).get("cpu_force_peer") == "forbidden"
+    )
+
+
 def with_native_xc_capacity(
     request: Any,
     calculator: Any,
@@ -289,6 +298,7 @@ def d4_resource_request(
     last_phase: int = 0,
     library: Any = None,
     _native_ks: bool = False,
+    _cpu_native_only: bool = False,
 ) -> ResourceRequest:
     """Describe admitted per-item D4 owners using the already selected library.
 
@@ -332,6 +342,7 @@ def d4_resource_request(
         or (composite and not hasattr(library, "generativeqc_resource_ks_gcp_cuda_v1"))
         or (
             backend == "cpu"
+            and not _cpu_native_only
             and not hasattr(library, "generativeqc_resource_d4_layout_v1")
         )
     ):
@@ -371,6 +382,13 @@ def d4_resource_request(
     )
     if backend == "cuda":
         exclusions += ("CUDA driver/context/modules and pool/page retention",)
+    elif _cpu_native_only:
+        identity = replace(
+            identity,
+            schedule=json.dumps(
+                {**controls, "cpu_force_peer": "forbidden"}, sort_keys=True
+            ),
+        )
     unsupported = None
     if composite and any(z < 1 or z > 18 for system in numbers for z in system):
         unsupported = "canonical r2SCAN-3c gCP supports only H-Ar"
@@ -415,7 +433,7 @@ def d4_resource_request(
             kind="persistent",
         ),
     ]
-    if backend == "cpu":
+    if backend == "cpu" and not _cpu_native_only:
         compatibility = _standalone_d4_inventory(
             counts, backend, library, maximum_bytes
         )
@@ -429,7 +447,7 @@ def d4_resource_request(
                 kind="persistent",
             )
         )
-    else:
+    elif backend == "cuda":
         estimates.append(
             ResourceEstimate(
                 "D4 retained CUDA owner",

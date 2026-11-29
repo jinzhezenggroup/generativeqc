@@ -351,14 +351,14 @@ class PreparedBatch:
             )
             if ks_request is not None:
                 self._planned_properties = ks_request.identity.observables
-        self._cpu_hybrid_energy_plan = (
+        self._cpu_native_energy_plan = (
             (resource_plan is not None or calculator._resource_budget is not None)
             and frozenset(self._planned_properties or ()) == {"energy"}
-            and calculator._direct_cpu_hybrid_energy_plan(self._effective_ks_options)
+            and calculator._direct_cpu_sealed_energy_plan(self._effective_ks_options)
         )
         prepared_properties = (
             calculator._resource_properties(self._planned_properties)
-            if self._output_aware_cpu_forces or self._cpu_hybrid_energy_plan
+            if self._output_aware_cpu_forces or self._cpu_native_energy_plan
             else calculator._capabilities.supported_properties
         )
         for atoms in self._systems:
@@ -551,6 +551,12 @@ class PreparedBatch:
             if self.resource_plan is not None
             else frozenset()
         )
+        direct_host_correction = False
+        if host_resources is not None and dispersion_request is not None:
+            from .resources_d4 import cpu_native_only_request
+
+            direct_host_correction = cpu_native_only_request(dispersion_request)
+
         self._cpu_direct_host_force_plan = "forces" in direct_host_observables
         self._cpu_direct_host_plan = (
             host_resources is not None
@@ -565,7 +571,7 @@ class PreparedBatch:
             and host_hessian_budget is None
             and _hessian_request is None
             and _cold_rks_fock is None
-            and dispersion_request is None
+            and (dispersion_request is None or direct_host_correction)
             and resource_native_name is not None
             and (
                 not self._cpu_direct_host_force_plan
@@ -907,7 +913,10 @@ class PreparedBatch:
                     raise NotImplementedError(
                         "native dense force plans require native derivatives for every prepared item"
                     )
-            if native_name is not None and calculator._dispersion_method_ir is not None:
+            if native_name is not None and (
+                calculator._dispersion_method_ir is not None
+                or (dispersion_request is not None and calculator._device_name == "cpu")
+            ):
                 from ._named_ks import NativeKsDispersion
 
                 self._native_dispersion = NativeKsDispersion(self, native_graph)
@@ -1704,7 +1713,7 @@ class PreparedBatch:
         if properties is None and (
             self._host_hessian_workspace_bytes is not None
             or self._cuda_ks_host_plan
-            or self._cpu_hybrid_energy_plan
+            or self._cpu_native_energy_plan
         ):
             properties = ("energy",)
         if (
@@ -1751,9 +1760,9 @@ class PreparedBatch:
             raise NotImplementedError(
                 "force replay is outside the admitted Direct CPU KS host budget"
             )
-        if compute_forces and self._cpu_hybrid_energy_plan:
+        if compute_forces and self._cpu_native_energy_plan:
             raise NotImplementedError(
-                "Direct CPU hybrid energy-only resource plans cannot replay forces"
+                "Direct CPU native energy-only resource plans cannot replay forces"
             )
         if compute_forces and self._host_hessian_workspace_bytes is not None:
             raise NotImplementedError(

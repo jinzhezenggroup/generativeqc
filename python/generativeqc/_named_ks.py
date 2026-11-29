@@ -255,6 +255,26 @@ def select_named_program(library: Any, graph: Any, backend: int) -> bytes | None
     return selected.value
 
 
+def direct_cpu_d4_program(library: Any, graph: Any) -> bytes | None:
+    """Identify a complete native correction with a qualified Direct envelope."""
+    if graph is None:
+        return None
+    program = select_named_program(library, graph, _native.BACKEND_CPU_REFERENCE)
+    return (
+        program
+        if program
+        in (
+            b"libxc:pbe-d4(bj-eeq-atm)",
+            b"libxc-uks:pbe-d4(bj-eeq-atm)",
+            b"libxc:pbe0-d4(bj-eeq-atm)",
+            b"libxc-uks:pbe0-d4(bj-eeq-atm)",
+            b"b3lyp-d4(bj-eeq-atm)-rks",
+            b"b3lyp-d4(bj-eeq-atm)-uks",
+        )
+        else None
+    )
+
+
 def select_cpu_df_energy_program(library: Any, graph: Any) -> bytes | None:
     """Ask the shared CLI/native catalog which exact graph admits CPU DF sizing."""
     query = getattr(library, "generativeqc_ks_cpu_df_energy_program_v1", None)

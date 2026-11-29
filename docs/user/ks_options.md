@@ -71,10 +71,13 @@ returning. Live leases add retained capacity and share the largest workspace;
 preparation and replay serialize that workspace. This modeled reservation
 does not cap process RSS.
 
+Ordinary named D4 versions of PBE, PBE0, and B3LYP RKS/UKS add the retained D4
+capacity to the same lease, with a separate equal-share dispersion cap. The
+budgeted owner cannot create a separate compatibility force correction.
 This Direct lease excludes fitted or packed ERIs, ECPs, other hybrids and range
-exchange, nonlocal or dispersion corrections, preliminary guesses, and
-incremental Direct J/K. If the named native bridge or required prepared
-capability is unavailable, preparation fails rather than using a fallback.
+exchange, nonlocal or other dispersion corrections, preliminary guesses, and
+incremental Direct J/K. Missing native preparation or force support fails
+closed instead of falling back.
 
 The Python batch interface also accepts a shared `HostResources` pool for
 all-electron Direct FP64 CUDA LDA/PBE RKS and UKS with through-d shells,
