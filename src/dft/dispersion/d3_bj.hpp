@@ -37,7 +37,8 @@ inline D3Tables d3_host_tables() {
 }
 
 GENERATIVEQC_D3_HD inline std::size_t d3_workspace_elements(std::size_t atoms) {
-  return atoms <= kD3MaximumAtomsPerSystem ? 16 * atoms : 0;
+  constexpr auto maximum_atoms = static_cast<std::size_t>(-1) / (16 * sizeof(double));
+  return atoms <= maximum_atoms ? 16 * atoms : 0;
 }
 
 namespace d3_detail {
@@ -177,8 +178,9 @@ GENERATIVEQC_D3_HD inline D3Status evaluate_d3_bj(std::size_t n, const std::int3
                                                   std::size_t workspace_elements, double* energy,
                                                   double* gradient) {
   using namespace d3_detail;
-  if (!z || !xyz || !workspace || !energy || n == 0 || n > kD3MaximumAtomsPerSystem ||
-      workspace_elements < d3_workspace_elements(n) || !valid_parameters(parameters))
+  const auto required = d3_workspace_elements(n);
+  if (!z || !xyz || !workspace || !energy || !required || workspace_elements < required ||
+      !valid_parameters(parameters))
     return D3Status::invalid_argument;
   if (!tables.elements || !tables.pairs || !tables.reference_cn || !tables.reference_c6)
     return D3Status::invalid_argument;

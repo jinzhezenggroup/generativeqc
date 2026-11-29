@@ -21,8 +21,7 @@ using runtime::size_mul;
 constexpr std::size_t slots = 7, maximum_inputs = 128;
 
 std::size_t pairs(std::size_t atoms) {
-  if (!atoms || atoms > kD3MaximumAtomsPerSystem)
-    throw std::invalid_argument("D3 column atom count outside 1..4096");
+  if (!atoms) throw std::invalid_argument("D3 column requires a nonempty system");
   return atoms % 2 ? size_mul(atoms, (atoms - 1) / 2) : size_mul(atoms / 2, atoms - 1);
 }
 

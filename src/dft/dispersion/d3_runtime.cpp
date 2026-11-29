@@ -14,6 +14,12 @@ std::uint64_t static_table_bytes() {
          sizeof(d3_data::kReferenceC6);
 }
 
+std::uint64_t add_bytes(std::uint64_t lhs, std::uint64_t rhs) {
+  if (rhs > std::numeric_limits<std::uint64_t>::max() - lhs)
+    throw std::overflow_error("D3 fleet resource extent overflow");
+  return lhs + rhs;
+}
+
 }  // namespace
 
 D3ResourceUsage d3_resource_usage(generativeqc_backend backend, std::uint64_t systems,
@@ -21,11 +27,12 @@ D3ResourceUsage d3_resource_usage(generativeqc_backend backend, std::uint64_t sy
   constexpr auto maximum_count = std::numeric_limits<std::uint32_t>::max();
   if ((backend != GENERATIVEQC_BACKEND_CPU_REFERENCE && backend != GENERATIVEQC_BACKEND_CUDA) ||
       !systems || systems > maximum_count || !atoms || atoms > maximum_count || !maximum_atoms ||
-      maximum_atoms > kD3MaximumAtomsPerSystem || atoms < maximum_atoms + systems - 1 ||
-      atoms > systems * maximum_atoms)
+      maximum_atoms > atoms || atoms < maximum_atoms + systems - 1 ||
+      atoms > systems * maximum_atoms ||
+      atoms > std::numeric_limits<std::size_t>::max() / (3 * sizeof(double)) ||
+      !d3_workspace_elements(maximum_atoms) ||
+      (backend == GENERATIVEQC_BACKEND_CUDA && systems > std::numeric_limits<std::int32_t>::max()))
     throw std::invalid_argument("invalid D3 resource shape");
-  // The validated uint32 aggregate and per-system bound keep every capacity
-  // and their sum below signed int64, including on a 32-bit consumer.
   D3ResourceUsage r{};
   r.total_atoms = atoms;
   r.system_count = static_cast<std::uint32_t>(systems);
@@ -56,20 +63,21 @@ D3ResourceUsage ks_d3_resource_usage(generativeqc_backend backend,
   D3ResourceUsage total{};
   total.system_count = static_cast<std::uint32_t>(atom_counts.size());
   std::uint64_t largest_owner = 0;
-  // Validated uint32 item counts and D3's per-item atom cap bound all sums
-  // below signed int64, even though the fleet need not fit one ragged owner.
+  // A retained owner per system can have a larger aggregate than a ragged batch.
   for (const auto atoms : atom_counts) {
     const auto item = d3_resource_usage(backend, 1, atoms, atoms);
-    total.plan_host_bytes += item.plan_host_bytes;
-    total.execution_host_bytes += item.execution_host_bytes;
-    total.device_bytes += item.device_bytes;
-    total.table_bytes += item.table_bytes;
-    total.workspace_bytes += item.workspace_bytes;
-    total.total_atoms += atoms;
+    total.plan_host_bytes = add_bytes(total.plan_host_bytes, item.plan_host_bytes);
+    total.execution_host_bytes = add_bytes(total.execution_host_bytes, item.execution_host_bytes);
+    total.device_bytes = add_bytes(total.device_bytes, item.device_bytes);
+    total.table_bytes = add_bytes(total.table_bytes, item.table_bytes);
+    total.workspace_bytes = add_bytes(total.workspace_bytes, item.workspace_bytes);
+    total.total_atoms = add_bytes(total.total_atoms, atoms);
     total.maximum_atoms = std::max(total.maximum_atoms, atoms);
     largest_owner = std::max(largest_owner,
                              item.plan_host_bytes + item.execution_host_bytes + item.device_bytes);
   }
+  if (largest_owner > std::numeric_limits<std::uint64_t>::max() / total.system_count)
+    throw std::overflow_error("D3 per-owner budget extent overflow");
   total.maximum_bytes = largest_owner * total.system_count;
   return total;
 }
@@ -97,11 +105,6 @@ std::unique_ptr<D3Plan> D3Plan::prepare(generativeqc_backend backend, int device
     }
     const auto count = static_cast<std::size_t>(offsets[i + 1] - offsets[i]);
     maximum_atoms = std::max(maximum_atoms, count);
-    if (count > kD3MaximumAtomsPerSystem) {
-      status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
-      detail = "D3 system exceeds the production per-system atom bound";
-      return nullptr;
-    }
   }
   for (auto z : atomic_numbers) {
     if (z < 1 || z > 86) {

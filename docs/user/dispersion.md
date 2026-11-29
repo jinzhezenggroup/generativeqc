@@ -107,6 +107,9 @@ The subtraction is only a sign convention: the correction owner publishes
 `dispersion_memory_budget_bytes` bounds the retained correction owner
 independently of the electronic SCF state; the default is 256 MiB. It is a
 capacity plan, not a process-RSS or free-VRAM guarantee.
+D3 capacity follows the selected owner's actual storage, indexing and launch
+limits. Fitting in memory does not imply that pair work or optional ATM
+triple work is inexpensive.
 
 `ResourceBudget` and `estimate_resources()` aggregate the separate D3(BJ) owner.
 Composite D4 and gCP planning remain fail-closed: `estimate_resources()` for a

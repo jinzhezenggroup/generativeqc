@@ -20,7 +20,7 @@ def library() -> typing.Any:
 
 
 @pytest.mark.parametrize("backend", ("cpu", "cuda"))
-@pytest.mark.parametrize("counts", ((1,), (2,), (2, 1, 4), (1,) * 4100, (4096, 1)))
+@pytest.mark.parametrize("counts", ((1,), (2,), (2, 1, 4), (1,) * 4100, (4097, 1)))
 def test_native_matches_independent_portable_inventory_without_provider_loading(
     library: typing.Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -97,16 +97,15 @@ def test_discovered_native_failure_never_retries_portable(
         )
 
 
-@pytest.mark.parametrize("systems", (((1, 87),), ((1,) * 4097,)))
 def test_unsupported_domain_precedes_any_native_capacity_query(
-    monkeypatch: pytest.MonkeyPatch, systems: tuple[tuple[int, ...], ...]
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
         pytest.fail("unsupported D3 systems reached capacity sizing")
 
     monkeypatch.setattr(resources_d3, "_d3_inventory", forbidden)
     request = resources_d3.d3_resource_request(
-        systems,
+        ((1, 87),),
         method=resolve_method("PBE-D3(BJ)", spin="unpolarized"),
         library=SimpleNamespace(generativeqc_resource_d3_layout_v1=forbidden),
     )

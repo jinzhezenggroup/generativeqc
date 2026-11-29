@@ -47,6 +47,46 @@ def test_production_cpu_matches_independent_simple_dftd3(
     )
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_d3_beyond_old_atom_bound_matches_disjoint_pair_oracle(device: str) -> None:
+    method = "PBE-D3(BJ)"
+    if device == "cuda":
+        try:
+            with D3CorrectionBatch(method, [_system(_DFT_FIXTURES[0])], device=device):
+                pass
+        except (RuntimeError, NotImplementedError) as error:
+            pytest.skip(f"CUDA D3 runtime unavailable: {error}")
+
+    # Disjoint H2 dimers beyond all cutoffs, plus one separated spectator.
+    # The independent simple-dftd3 1.7.0 PBE/BJ energy and gradient are additive.
+    dimers = 2048
+    numbers = np.ones(2 * dimers + 1, dtype=np.int32)
+    coordinates = np.zeros((numbers.size, 3))
+    coordinates[:, 0] = 128 * (np.arange(numbers.size) // 2)
+    coordinates[1::2, 0] += 1.4
+    systems = [(numbers, coordinates)]
+    with D3CorrectionBatch(method, systems, device=device) as batch:
+        receipt = batch.diagnostic()
+        budget = (
+            receipt.plan_host_bytes
+            + receipt.execution_host_bytes
+            + receipt.device_bytes
+        )
+    with pytest.raises(RuntimeError, match="maximum_bytes"):
+        D3CorrectionBatch(method, systems, device=device, maximum_bytes=budget - 1)
+    with D3CorrectionBatch(
+        method, systems, device=device, maximum_bytes=budget
+    ) as batch:
+        result = batch.execute()[0]
+
+    assert result.ok and result.backend == device
+    assert result.energy == pytest.approx(dimers * -9.15801956165086e-5, abs=5e-12)
+    expected = np.zeros_like(coordinates)
+    expected[:-1:2, 0] = 2.318541436984869e-5
+    expected[1::2, 0] = -expected[0, 0]
+    np.testing.assert_allclose(result.gradient, expected, atol=2e-12, rtol=0.0)
+
+
 def test_production_ragged_replay_diagnostics_budget_and_lifetime() -> None:
     first, second = _DFT_FIXTURES[0], _DFT_FIXTURES[1]
     systems = [_system(first), _system(second)]

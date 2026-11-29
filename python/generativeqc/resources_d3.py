@@ -21,7 +21,6 @@ from generativeqc_compiler.common.resources import (
 )
 from generativeqc_compiler.method import D3Spec, DispersionCorrectionPrimitive, MethodIR
 
-_D3_MAXIMUM_ATOMS_PER_SYSTEM = 4096
 _D3_ELEMENT_COUNT = 86
 _D3_PAIR_COUNT = 86 * 87 // 2
 _D3_REFERENCE_CN_COUNT = 237
@@ -262,7 +261,6 @@ def d3_resource_request(
     atomic_numbers = _normalized_atomic_numbers(systems)
     counts = tuple(len(system) for system in atomic_numbers)
     total_atoms = checked_bytes(sum(counts), "D3 total atom count")
-    maximum_atoms = max(counts)
     native_layout_available = getattr(library, _D3_LAYOUT_SYMBOL, None) is not None
     require_native_layout = backend == "cpu" and library is not None and not _native_ks
 
@@ -305,13 +303,10 @@ def d3_resource_request(
     unsupported = None
     if any(z < 1 or z > 86 for system in atomic_numbers for z in system):
         unsupported = "production D3(BJ) supports atomic numbers 1 through 86"
-    elif maximum_atoms > _D3_MAXIMUM_ATOMS_PER_SYSTEM:
-        unsupported = (
-            "production D3(BJ) supports at most "
-            f"{_D3_MAXIMUM_ATOMS_PER_SYSTEM} atoms per system"
-        )
     elif len(counts) > 2**32 - 1 or total_atoms > 2**32 - 1:
         unsupported = "production D3(BJ) ragged offsets require uint32 atom counts"
+    elif backend == "cuda" and not _native_ks and len(counts) > 2**31 - 1:
+        unsupported = "CUDA D3(BJ) needs one launch block per ragged system"
     elif require_native_layout and not native_layout_available:
         unsupported = (
             f"selected CPU library lacks the D3 layout query {_D3_LAYOUT_SYMBOL}"

@@ -19,11 +19,13 @@ int main() {
   using namespace generativeqc::dft::dispersion;
   try {
     for (int backend : {0, 1}) {
+      const auto largest_batch = backend ? std::uint64_t{INT32_MAX} : std::uint64_t{UINT32_MAX};
       for (const auto shape : {std::array<std::uint64_t, 3>{1, 2, 2},
                                {3, 7, 4},
                                {4100, 4100, 1},
                                {2, 4097, 4096},
-                               {UINT32_MAX, UINT32_MAX, 1}}) {
+                               {1, 4097, 4097},
+                               {largest_batch, largest_batch, 1}}) {
         std::array<std::uint64_t, 6> values{};
         require(generativeqc_resource_d3_layout_v1(backend, shape[0], shape[1], shape[2],
                                                    values.data(), values.size()) == 0,
@@ -47,7 +49,6 @@ int main() {
                              {2, 1, 1},
                              {2, 6, 2},
                              {2, 2, 2},
-                             {1, 4097, 4097},
                              {maximum, 1, 1},
                              {1, maximum, 1},
                              {1, 1, maximum}}) {

@@ -14,7 +14,8 @@ namespace generativeqc::dft::dispersion {
  * writes per-atom reference jets, the second writes local CN cotangents and
  * direct forces, and the third applies the mixed CN pullback. */
 GENERATIVEQC_D3_RESPONSE_HD inline std::size_t d3_hessian_workspace_elements(std::size_t atoms) {
-  return atoms <= kD3MaximumAtomsPerSystem ? 24 * atoms : 0;
+  constexpr auto maximum_atoms = static_cast<std::size_t>(-1) / (24 * sizeof(double));
+  return atoms <= maximum_atoms ? 24 * atoms : 0;
 }
 
 /** The native KS owner shares one CN graph between its pair and optional ATM

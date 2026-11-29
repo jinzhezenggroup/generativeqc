@@ -492,7 +492,16 @@ def test_dense_normalization_underflow_is_not_promoted(native: Any) -> None:
         native.host_d3_destroy(owner)
 
 
-@pytest.mark.parametrize("atoms", [0, 4097, np.iinfo(np.uintp).max])
+def test_plan_reports_checked_pair_inventory_across_old_atom_boundary(
+    native: Any,
+) -> None:
+    before, after = (np.empty(4, dtype=np.uintp) for _ in range(2))
+    assert native.host_d3_plan(4096, before.ctypes.data_as(SIZE_POINTER)) == 0
+    assert native.host_d3_plan(4097, after.ctypes.data_as(SIZE_POINTER)) == 0
+    assert after[0] > before[0]
+
+
+@pytest.mark.parametrize("atoms", [0, np.iinfo(np.uintp).max])
 def test_plan_refuses_unrealizable_atom_extents(native: Any, atoms: int) -> None:
     output = np.full(4, 875, dtype=np.uintp)
     assert native.host_d3_plan(atoms, output.ctypes.data_as(SIZE_POINTER)) != 0

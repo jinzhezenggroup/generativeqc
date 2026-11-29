@@ -71,12 +71,8 @@ generativeqc_status generativeqc_d3_batch_prepare(generativeqc_context* context,
 
   std::lock_guard<std::recursive_mutex> lock(context->mutex);
   try {
-    std::vector<std::uint32_t> offsets;
-    std::vector<std::int32_t> atomic_numbers;
-    std::vector<double> coordinates;
-    offsets.reserve(static_cast<std::size_t>(system_count) + 1);
-    offsets.push_back(0);
     std::uint64_t total_atoms = 0;
+    std::uint64_t maximum_atoms = 0;
 
     for (std::uint32_t system = 0; system < system_count; ++system) {
       const auto& input = systems[system];
@@ -86,15 +82,36 @@ generativeqc_status generativeqc_d3_batch_prepare(generativeqc_context* context,
         return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
       }
       total_atoms += input.atom_count;
+      maximum_atoms = std::max(maximum_atoms, static_cast<std::uint64_t>(input.atom_count));
       if (total_atoms > std::numeric_limits<std::uint32_t>::max()) {
         context->last_detail = "D3 ragged fleet exceeds the public offset domain";
         return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
       }
+    }
+    const auto usage = generativeqc::dft::dispersion::d3_resource_usage(
+        context->state.executed_backend, system_count, total_atoms, maximum_atoms);
+    if (!model->maximum_bytes) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    if (usage.plan_host_bytes + usage.execution_host_bytes + usage.device_bytes >
+        model->maximum_bytes) {
+      context->last_detail = "D3 production plan exceeds maximum_bytes";
+      return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    }
+
+    // Allocate only after the complete ragged correction fits the requested lease.
+    std::vector<std::uint32_t> offsets;
+    std::vector<std::int32_t> atomic_numbers;
+    std::vector<double> coordinates;
+    offsets.reserve(static_cast<std::size_t>(system_count) + 1);
+    atomic_numbers.reserve(static_cast<std::size_t>(total_atoms));
+    coordinates.reserve(3 * static_cast<std::size_t>(total_atoms));
+    offsets.push_back(0);
+    for (std::uint32_t system = 0; system < system_count; ++system) {
+      const auto& input = systems[system];
       atomic_numbers.insert(atomic_numbers.end(), input.atomic_numbers,
                             input.atomic_numbers + input.atom_count);
       coordinates.insert(coordinates.end(), input.coordinates,
-                         input.coordinates + 3u * input.atom_count);
-      offsets.push_back(static_cast<std::uint32_t>(total_atoms));
+                         input.coordinates + 3 * static_cast<std::size_t>(input.atom_count));
+      offsets.push_back(static_cast<std::uint32_t>(atomic_numbers.size()));
     }
 
     using generativeqc::dft::dispersion::D3Damping;

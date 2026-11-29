@@ -52,7 +52,7 @@ namespace generativeqc::api {
 
 void CpuKsHostAdmission::append_direct_d3(const core::System& system) {
   using namespace dft::dispersion;
-  if (system.atoms.size() > kD3MaximumAtomsPerSystem ||
+  if (system.atoms.size() > std::numeric_limits<std::uint32_t>::max() ||
       std::ranges::any_of(system.atoms, [](const auto& atom) {
         return atom.atomic_number < 1 || atom.atomic_number > 86;
       }))
