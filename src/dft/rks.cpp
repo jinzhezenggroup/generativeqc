@@ -1188,7 +1188,7 @@ ScfResult run_semilocal_rks(const PreparedFockPlan& plan, const dft::AoBasis& ba
                             const dft::SemilocalPointProgram& program,
                             const std::vector<double>* initial_density,
                             const PreparedFockPlan* long_range_correction,
-                           dft::nlc::Vv10Plan* nonlocal) {
+                            dft::nlc::Vv10Plan* nonlocal) {
   dft::validate_semilocal_point_program(program);
   if (program.domain_version == 5U)
     throw std::invalid_argument("density-work RKS requires an explicit restricted point program");

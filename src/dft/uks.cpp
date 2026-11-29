@@ -629,7 +629,7 @@ ScfResult run_semilocal_uks(const PreparedFockPlan& plan, const dft::AoBasis& ba
                             const dft::SemilocalPointProgram& program,
                             const std::vector<double>* initial_density,
                             const PreparedFockPlan* long_range_correction,
-                           dft::nlc::Vv10Plan* nonlocal) {
+                            dft::nlc::Vv10Plan* nonlocal) {
   dft::validate_semilocal_point_program(program);
   return run_uks_impl(plan, long_range_correction, basis, grid, options, SpinXcEvaluator(program),
                       program.identifier, initial_density, nonlocal,
