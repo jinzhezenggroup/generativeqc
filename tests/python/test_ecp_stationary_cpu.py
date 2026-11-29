@@ -96,17 +96,10 @@ def reference(
     )
 
 
-@pytest.mark.parametrize("method", ["pbe-rks", "pbe-uks"])
-@pytest.mark.parametrize("representation", ["cartesian", "spherical"])
-def test_native_cpu_df_j_preserves_the_ecp_hamiltonian(
-    method: str, representation: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Compare the native force to an independent moving-grid and moving-fit oracle."""
+def ecp_auxiliary_basis(representation: str) -> tuple[dict[str, typing.Any], BasisSet]:
+    """Build the shared ECP-free Na/H auxiliary fixture for CPU DF tests."""
     from pyscf import gto
 
-    forbid_python_force(monkeypatch)
-    spin = int(method.endswith("uks"))
-    atoms, orbital, molecule = fixture(spin=spin, representation=representation)
     raw_auxiliary = {
         symbol: gto.basis.load("def2-svp", symbol) for symbol in ("Na", "H")
     }
@@ -137,10 +130,27 @@ def test_native_cpu_df_j_preserves_the_ecp_hamiltonian(
         ),
         representation=representation,
     )
+    return raw_auxiliary, auxiliary
+
+
+@pytest.mark.parametrize("method", ["pbe-rks", "pbe-uks"])
+@pytest.mark.parametrize("representation", ["cartesian", "spherical"])
+@pytest.mark.parametrize("density_fitting", ["cpu", "auto"])
+def test_native_cpu_df_j_preserves_the_ecp_hamiltonian(
+    method: str,
+    representation: str,
+    density_fitting: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Compare the native force to an independent moving-grid and moving-fit oracle."""
+    forbid_python_force(monkeypatch)
+    spin = int(method.endswith("uks"))
+    atoms, orbital, molecule = fixture(spin=spin, representation=representation)
+    raw_auxiliary, auxiliary = ecp_auxiliary_basis(representation)
     calculator = Calculator(
         basis=orbital,
         auxiliary_basis=auxiliary,
-        density_fitting="cpu",
+        density_fitting=density_fitting,
         method=method,
         device="cpu",
         ks_options=KsOptions(grid=GRID),
@@ -169,6 +179,10 @@ def test_native_cpu_df_j_preserves_the_ecp_hamiltonian(
         try:
             assert state._source.hamiltonian == "scalar-semilocal-ecp"
             assert state._source.ecp_cores == (10, 0)
+            coulomb, exchange, threshold = state._source.fock_provider_proof()
+            assert coulomb == "density-fitted"
+            assert exchange is None
+            assert threshold == calculator._density_fitting_relative_threshold
             expected_energy, expected_gradient = reference(
                 molecule, state, method, auxiliary=raw_auxiliary
             )
@@ -202,6 +216,24 @@ def test_native_cpu_df_j_preserves_the_ecp_hamiltonian(
         assert result.executed_backend == "cpu_reference"
         assert abs(result.energy - expected_energy) < 2e-8
         np.testing.assert_allclose(result.forces, -expected_gradient, atol=1e-7, rtol=0)
+
+
+@pytest.mark.parametrize("method", ["lda-rks", "pbe0-rks"])
+def test_cpu_ecp_density_fitting_auto_rejects_non_pbe_df_j(method: str) -> None:
+    atoms, orbital, _ = fixture(representation="spherical")
+    _, auxiliary = ecp_auxiliary_basis("spherical")
+    calculator = Calculator(
+        basis=orbital,
+        auxiliary_basis=auxiliary,
+        method=method,
+        device="cpu",
+        density_fitting="auto",
+        ks_options=KsOptions(grid=GRID),
+    )
+    with pytest.raises(
+        NotImplementedError, match="ECP density-fitting execution is not yet validated"
+    ):
+        calculator.prepare_batch([atoms])
 
 
 @pytest.mark.parametrize("method", ["lda-rks", "pbe-rks", "lda-uks", "pbe-uks"])

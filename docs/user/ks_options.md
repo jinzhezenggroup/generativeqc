@@ -59,6 +59,23 @@ The same reservation is available to C and C++ single-system and fleet
 preparation through the named KS descriptor. Checkpoint/export or other
 operations outside the energy/force plan have no capacity guarantee from it.
 
+Prepared batches can also share a host lease for all-electron, strict-FP64,
+Direct CPU LDA/PBE RKS and UKS energy plans, or plans that explicitly include
+native analytic forces. Pass the matching `ResourcePlan` and a
+`HostResources` pool to `Calculator.prepare_batch`; quote force capacity with
+`properties=("energy", "forces")`, and use `ks_export=True` for force replay.
+An energy-only lease cannot be promoted to forces. Native preparation
+recomputes retained and workspace capacity from the actual systems, checks the
+per-plan and shared limits, and verifies prepared force capability before
+returning. Live leases add retained capacity and share the largest workspace;
+preparation and replay serialize that workspace. This modeled reservation
+does not cap process RSS.
+
+This Direct lease excludes fitted or packed ERIs, ECPs, hybrids and range
+exchange, nonlocal or dispersion corrections, preliminary guesses, and
+incremental Direct J/K. If the named native bridge or required prepared
+capability is unavailable, preparation fails rather than using a fallback.
+
 The Python batch interface also accepts a shared `HostResources` pool for
 all-electron Direct FP64 CUDA LDA/PBE RKS and UKS with through-d shells,
 device-fused XC and `initial_guess=None`. Use an explicit
@@ -79,6 +96,13 @@ Budgeted all-electron FP64 CUDA r²SCAN+rVV10 RKS and UKS forces use the
 same stationary receipt contract with Direct or density-fitted Coulomb.
 The plan includes the separate nonlocal grid and admits cached or minimum
 native force workspace only when a receipt is available for every item.
+
+For budgeted ordinary FP64 CUDA density-fitted PBE, PBE0 and B3LYP forces,
+the planner uses native stationary workspace only when all items have a
+linked stationary receipt. It still includes the fitted Fock envelope. A
+missing stationary receipt retains the existing compatibility budget rather
+than treating a Fock quote as force admission. This does not extend shared
+CUDA host-pool admission to derivatives.
 
 An omitted functional resolves to `LDA_X+LDA_C_PW` or
 `GGA_X_PBE+GGA_C_PBE`, with unit coefficients. RKS resolves an unpolarized

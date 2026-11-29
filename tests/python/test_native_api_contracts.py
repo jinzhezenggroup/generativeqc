@@ -85,17 +85,23 @@ class NativeContractTests(unittest.TestCase):
 
     def test_repository_coverage_and_reference(self) -> None:
         declarations = validate(ROOT)
-        # Exact current inventory is a reviewed audit, not a wildcard allowance.
-        self.assertEqual(sum(d.kind == "c-function" for d in declarations), 190)
-        self.assertEqual(sum(d.kind == "c-callback" for d in declarations), 7)
-        self.assertEqual(sum(d.kind == "cpp-type" for d in declarations), 13)
-        self.assertEqual(sum(d.kind == "cpp-operation" for d in declarations), 70)
+        reviewed = json.loads((ROOT / MANIFEST).read_text(encoding="utf-8"))[
+            "declarations"
+        ]
+        self.assertEqual(len(declarations), len(reviewed))
         self.assertEqual(
-            (ROOT / REFERENCE).read_text(encoding="utf-8"), render(declarations)
+            {entry.name: entry.kind for entry in declarations},
+            {name: entry["kind"] for name, entry in reviewed.items()},
         )
+        self.assertEqual(
+            {entry.kind for entry in declarations},
+            {"c-function", "c-callback", "cpp-type", "cpp-operation"},
+        )
+        reference = render(declarations)
+        self.assertEqual((ROOT / REFERENCE).read_text(encoding="utf-8"), reference)
         self.assertEqual(len({d.anchor for d in declarations}), len(declarations))
         for d in declarations:
-            self.assertIn(f"({d.anchor})=", render(declarations))
+            self.assertIn(f"({d.anchor})=", reference)
 
     def test_minimal_reviewed_source(self) -> None:
         self.assertEqual(len(validate(self.root)), 3)

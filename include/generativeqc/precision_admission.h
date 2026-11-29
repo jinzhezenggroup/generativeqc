@@ -206,6 +206,48 @@ enum {
   GENERATIVEQC_PRECISION_EXECUTION_FAILED = 4
 };
 
+enum {
+  GENERATIVEQC_PRECISION_CANDIDATE_RETRY_DISABLED = 0,
+  GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK = 1
+};
+
+enum {
+  GENERATIVEQC_PRECISION_CANDIDATE_ACTION_VALIDATE = 0,
+  GENERATIVEQC_PRECISION_CANDIDATE_ACTION_RETRY_FP64 = 1,
+  GENERATIVEQC_PRECISION_CANDIDATE_ACTION_PRESERVE_FAILURE = 2
+};
+
+/** Inputs to the native prepared-fleet retry decision. candidate_status is a
+ * known generativeqc_status value; unknown values are rejected rather than
+ * widened into numerical retry eligibility. */
+typedef struct generativeqc_precision_candidate_action_context_v1 {
+  uint32_t struct_size, abi_version, retry_policy, candidate_status;
+} generativeqc_precision_candidate_action_context_v1;
+
+/** Typed action for a completed native candidate-fleet item. */
+typedef struct generativeqc_precision_candidate_action_v1 {
+  uint32_t struct_size, abi_version, policy_version, action;
+} generativeqc_precision_candidate_action_v1;
+
+/** @native-contract generativeqc_precision_candidate_action_query_v1
+ * @behavior Select validation, one strict FP64 retry, or preservation of the
+ * original native failure for a prepared application-precision candidate.
+ * Only GENERATIVEQC_STATUS_NUMERICAL_FAILURE may use the budget-Fock retry
+ * policy.
+ * @inputs Nonnull versioned context and output. Retry policy is disabled or
+ * budget-Fock; candidate_status is a public native status code.
+ * @outputs Transactionally write policy version 1 and one typed action.
+ * @errors INVALID_ARGUMENT for an unknown policy/status or malformed flags;
+ * ABI_MISMATCH for incompatible descriptor headers. Output stays unchanged.
+ * @lifetime Inputs are copied before output is written; no pointer is retained.
+ * @execution Constant-storage, allocation-free host decision; no solve, device,
+ * Python policy fallback, resource allocation or implicit retry is performed.
+ * @units Action and status values are dimensionless enum codes.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_precision_candidate_action_query_v1(
+    const generativeqc_precision_candidate_action_context_v1* context,
+    generativeqc_precision_candidate_action_v1* output);
+
 /** retry_candidate is 0/1. Only an explicitly retryable candidate callback
  * failure may select one FP64 replacement. All reserved fields are zero. */
 typedef struct generativeqc_precision_execution_context_v1 {

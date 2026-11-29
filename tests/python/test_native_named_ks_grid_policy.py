@@ -14,6 +14,7 @@ def library(monkeypatch: pytest.MonkeyPatch) -> ct.CDLL:
     """Require the source-built projection; never qualify the old resolver here."""
     loaded = _native.load_library(device="cpu")
     assert hasattr(loaded, "generativeqc_ks_catalog_execution_policy_v1")
+    assert hasattr(loaded, "generativeqc_ks_catalog_execution_policy_v2")
     monkeypatch.setattr(_native, "load_library", lambda **_: loaded)
     return loaded
 
@@ -68,6 +69,96 @@ def test_authenticated_named_constructor_owns_grid_and_domain_metadata(
         assert calculator._ks_options.grid is options.grid
     if options is not None and options.nonlocal_grid is not None:
         assert calculator._ks_options.nonlocal_grid is options.nonlocal_grid
+
+
+@pytest.mark.parametrize(
+    ("options", "primary_level", "secondary"),
+    [
+        (None, 3, None),
+        (KsOptions(grid_accuracy="tight"), 4, GridSpec.treutler(3)),
+        (
+            KsOptions(grid_accuracy="tight", nonlocal_grid=GridSpec.treutler(2)),
+            4,
+            GridSpec.treutler(2),
+        ),
+        (
+            KsOptions(grid=GridSpec.treutler(2), nonlocal_grid=GridSpec.treutler(1)),
+            2,
+            GridSpec.treutler(1),
+        ),
+    ],
+)
+def test_cuda_authenticated_named_defaults_use_backend_policy_v2(
+    library: ct.CDLL,
+    monkeypatch: pytest.MonkeyPatch,
+    options: KsOptions | None,
+    primary_level: int,
+    secondary: GridSpec | None,
+) -> None:
+    def forbidden(*_args: Any, **_kwargs: Any) -> NoReturn:
+        pytest.fail("authenticated CUDA defaults reentered the compiler resolver")
+
+    monkeypatch.setattr(Calculator, "_initialize_execution", lambda self, **_: None)
+    monkeypatch.setattr(_named_ks, "select_execution_policy", forbidden)
+    monkeypatch.setattr(GridPolicy, "resolve", forbidden)
+    monkeypatch.setattr(ks, "_scf_domain_for_ir", forbidden)
+    calculator = Calculator(
+        method="r2scan+rvv10-rks",
+        device="cuda",
+        ks_options=options,
+        initial_guess=None,
+    )
+
+    assert calculator._library is library
+    assert calculator._ks_options.grid == GridSpec.treutler(primary_level)
+    assert calculator._ks_options.nonlocal_grid == secondary
+    assert calculator._ks_options.scf_domain == ks.SCF_DOMAIN
+    if options is not None and options.nonlocal_grid is not None:
+        assert calculator._ks_options.nonlocal_grid is options.nonlocal_grid
+
+
+def test_cuda_policy_refusal_never_retries_python_defaults(
+    library: ct.CDLL, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: Any) -> int:
+        return _native.STATUS_INVALID_ARGUMENT
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> NoReturn:
+        pytest.fail("refused CUDA catalog policy reentered the compiler resolver")
+
+    monkeypatch.setattr(Calculator, "_initialize_execution", lambda self, **_: None)
+    monkeypatch.setattr(library, "generativeqc_ks_catalog_execution_policy_v2", refuse)
+    monkeypatch.setattr(GridPolicy, "resolve", forbidden)
+    with pytest.raises(RuntimeError, match="GENERATIVEQC error 1:"):
+        Calculator(method="r2scan+rvv10-rks", device="cuda", initial_guess=None)
+
+
+def test_cuda_older_library_retains_python_default_compatibility(
+    library: ct.CDLL, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Calculator, "_initialize_execution", lambda self, **_: None)
+    monkeypatch.setattr(library, "generativeqc_ks_catalog_execution_policy_v2", None)
+    calculator = Calculator(method="pbe-rks", device="cuda", initial_guess=None)
+    assert calculator._ks_options.grid == GridSpec.treutler(3)
+    assert calculator._ks_options.scf_domain == ks.SCF_DOMAIN
+
+
+def test_cuda_explicit_composition_does_not_borrow_catalog_defaults(
+    library: ct.CDLL, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def forbidden(*_args: Any, **_kwargs: Any) -> NoReturn:
+        pytest.fail("an explicit CUDA graph used the named-default policy")
+
+    monkeypatch.setattr(Calculator, "_initialize_execution", lambda self, **_: None)
+    monkeypatch.setattr(_named_ks, "select_cuda_execution_policy", forbidden)
+    calculator = Calculator(
+        method="pbe-rks",
+        device="cuda",
+        ks_options=KsOptions(composition=resolve_method("PBE")),
+        initial_guess=None,
+    )
+    assert calculator._library is library
+    assert calculator._ks_options.grid == GridSpec.treutler(3)
 
 
 def test_explicit_composition_does_not_borrow_named_grid_policy(
