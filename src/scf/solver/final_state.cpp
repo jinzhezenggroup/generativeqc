@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <iterator>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -250,7 +251,7 @@ bool accept_final_state_products(const FinalStateIdentity& current, std::size_t 
     const auto append_number = [&](double value) {
       char buffer[64];
       const auto [end, error] =
-          std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::scientific);
+          std::to_chars(std::begin(buffer), std::end(buffer), value, std::chars_format::scientific);
       if (error == std::errc{})
         detail.append(buffer, end);
       else
