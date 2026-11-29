@@ -156,6 +156,10 @@ and 2 use rational-Legendre radial and Legendre-trapezoid angular rules, with
 an equal-radius Becke partition; version 3 adds `radial-v1` angular pruning.
 Their element radii scale radial points and Jacobians. These legacy grids
 remain available for reproducibility and elements outside the new table.
+Both unpruned and pruned grids support the same radial and polar Legendre
+orders (1–512). Azimuth rings require at least three points and must fit the
+descriptor's `uint32_t` field. Larger grids still have to fit the full point
+count and resource budgets; pruning does not silently clip either axis.
 
 The native descriptor layout is unchanged. Version 4 stores level in
 `radial_points` and requires both angular fields to be zero. A null radius
