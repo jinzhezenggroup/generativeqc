@@ -398,6 +398,10 @@ core_hotspots_a=(
   tests/python/test_cuda_xc_point_contract.py
   tests/python/test_uccsd_solver.py
   tests/python/test_cc_triples_tiles.py
+  # Merge queue run 46213897120 measured 388 worker-seconds from this
+  # module in core-b, which later timed out in runs 46216623085 and
+  # 46218022615. Move the whole file to core-a without removing its slot.
+  tests/python/test_host_nuclear_integrals.py
 )
 core_hotspots_b=(
   # After precision/defaults integration, run 41183809495 exhausted core-a
@@ -443,6 +447,9 @@ core_hotspots_c=(
   # Keep the complete order-five probe independent of corrected Lambda.
   tests/python/test_cc_canonical_denominators.py
   tests/python/test_direct_order5_sources.py
+  # The same queue measured 515 worker-seconds for this fresh UKS suite
+  # in core-b. Its opted-in worker priority follows it to core-c.
+  tests/python/test_global_hybrid_uks_hessian.py
 )
 case "${GENERATIVEQC_CI_SHARD}" in
   core-a|core-b|core-c)
