@@ -13,7 +13,7 @@ namespace generativeqc::dft::dispersion {
 /** One LU factorization, four augmented vectors, and linear response scratch.
  * No Cartesian-by-charge Jacobian or three-index derivative is retained. */
 GENERATIVEQC_EEQ_RESPONSE_HD inline std::size_t eeq_direction_workspace_elements(int atoms) {
-  if (atoms < 1 || atoms > kEEQMaximumAtoms) return 0;
+  if (atoms < 1 || atoms > kD4MaximumAtoms) return 0;
   const auto count = static_cast<std::size_t>(atoms);
   const auto extent = count + 1;
   return extent * extent + 4 * extent + 10 * count;
@@ -56,7 +56,7 @@ GENERATIVEQC_EEQ_RESPONSE_HD D4Status eeq_directional_pullback(
     SeedProvider seeds, double* gradient, double* action) {
   using namespace eeq_detail;
   namespace scalar = ::generativeqc::generated::dispersion;
-  if (atoms < 1 || atoms > kEEQMaximumAtoms || !tables.elements || !tables.charge_elements ||
+  if (atoms < 1 || atoms > kD4MaximumAtoms || !tables.elements || !tables.charge_elements ||
       tables.element_count != kD4TableElementCount)
     return D4Status::unsupported;
   const auto capacity = eeq_direction_workspace_elements(atoms);
@@ -102,7 +102,7 @@ GENERATIVEQC_EEQ_RESPONSE_HD D4Status eeq_directional_pullback(
   double* slope_dot = cn_dot + atoms;
   double* candidate_gradient = slope_dot + atoms;
   double* candidate_action = candidate_gradient + 3 * atoms;
-  int pivots[kEEQMaximumAtoms + 1]{};
+  int pivots[kD4MaximumAtoms + 1]{};
   auto status = factor_charge_system(atoms, numbers, xyz, total_charge, tables, raw_cn, rhs_slope,
                                      lu, charges, pivots);
   if (status != D4Status::success) return status;

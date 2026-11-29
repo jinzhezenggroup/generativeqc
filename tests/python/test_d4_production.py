@@ -57,6 +57,55 @@ def test_production_cpu_matches_independent_dftd4() -> None:
     np.testing.assert_allclose(result.charges, _CHARGES, atol=1.0e-10, rtol=0.0)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_production_d4_beyond_old_atom_bound_matches_dftd4(device: str) -> None:
+    if device == "cuda":
+        try:
+            with D4CorrectionBatch("PBE-D4(BJ-EEQ-ATM)", [_system()], device=device):
+                pass
+        except (RuntimeError, NotImplementedError) as error:
+            pytest.skip(f"CUDA D4 runtime unavailable: {error}")
+
+    # An 86-water lattice in bohr; dftd4 3.7.0, PBE with ATM, charge zero.
+    centers = np.indices((5, 5, 4)).reshape(3, -1).T[:86] * 6.5
+    water = np.array([[0.0, 0.0, 0.0], [1.430, 1.107, 0.0], [1.430, -1.107, 0.0]])
+    coordinates = (centers[:, None, :] + water).reshape(-1, 3)
+    numbers = np.tile([8, 1, 1], len(centers)).astype(np.int32)
+    systems = [(numbers, coordinates, 0.0)]
+    model = "PBE-D4(BJ-EEQ-ATM)"
+    with D4CorrectionBatch(model, systems, device=device) as batch:
+        diagnostic = batch.diagnostic()
+        budget = (
+            diagnostic.plan_host_bytes
+            + diagnostic.execution_host_bytes
+            + diagnostic.device_bytes
+        )
+    with pytest.raises(RuntimeError, match="maximum_bytes"):
+        D4CorrectionBatch(model, systems, device=device, maximum_bytes=budget - 1)
+    with D4CorrectionBatch(
+        model, systems, device=device, maximum_bytes=budget
+    ) as batch:
+        result = batch.execute()[0]
+
+    assert result.ok and result.backend == device
+    assert result.energy == pytest.approx(-0.13168787184579414, abs=2e-11)
+    assert result.gradient.shape == coordinates.shape
+    np.testing.assert_allclose(
+        result.gradient[[0, 65, 255, 256, 257]],
+        [
+            [-1.0793642080458491e-4, -1.7768713828223082e-4, -1.949525719107632e-4],
+            [8.34367663176458e-6, -7.357269780955755e-5, -3.4740200998522408e-6],
+            [2.740694046916396e-4, 1.828039345494906e-4, 1.5757204634625952e-4],
+            [6.808602706397831e-5, 3.742084674291126e-5, 3.1359814055802655e-5],
+            [4.7942201451209734e-5, 4.909757839940458e-5, 3.072848232667537e-5],
+        ],
+        atol=2e-11,
+        rtol=0.0,
+    )
+    np.testing.assert_allclose(result.gradient.sum(axis=0), 0.0, atol=2e-11)
+    assert float(result.charges.sum()) == pytest.approx(0.0, abs=2e-11)
+
+
 def test_production_replay_identity_resources_and_changed_geometry() -> None:
     with D4CorrectionBatch("PBE-D4(BJ-EEQ-ATM)", [_system()], device="cpu") as batch:
         before = batch.diagnostic()
