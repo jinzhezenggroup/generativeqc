@@ -305,7 +305,7 @@ def test_cpu_force_inventory_overflow_does_not_publish_partial_blocks() -> None:
     output = (ctypes.c_uint64 * len(marker))(*marker)
     assert (
         query(
-            3,
+            1 << 34,  # Squaring a fitted AO extent of this size would wrap size_t.
             3,
             6,
             11,
@@ -314,16 +314,16 @@ def test_cpu_force_inventory_overflow_does_not_publish_partial_blocks() -> None:
             1,
             256,
             128,
-            1 << 57,
+            32,
             0,
-            0,
+            1,
             0,
             9,
             224,
             output,
             len(output),
         )
-        != 0
+        == 6  # Native capacity overflow, not rejection by the old shape gate.
     )
     assert tuple(output) == marker
 
@@ -363,14 +363,14 @@ def test_mixed_df_admits_df_shells_with_constant_range_capacity(angular: int) ->
     )
     assert sum(inventory.values()) < CPU_FORCE_HOST_CAP
     basis.nao = 64
-    cpu_force_inventory(
+    previous = cpu_force_inventory(
         basis, grid_points=11, ecp_terms=0, native_fitted_integrals=True
     )
-    basis.nao = 65
-    with pytest.raises(ValueError, match="dense-export"):
-        cpu_force_inventory(
-            basis, grid_points=11, ecp_terms=0, native_fitted_integrals=True
-        )
+    basis.nao, basis.natom, basis.nprimitive = 65, 9, 129
+    wider = cpu_force_inventory(
+        basis, grid_points=11, ecp_terms=0, native_fitted_integrals=True
+    )
+    assert sum(previous.values()) < sum(wider.values()) < CPU_FORCE_HOST_CAP
 
 
 def test_mixed_df_rejects_g_shells_before_derivative_execution() -> None:

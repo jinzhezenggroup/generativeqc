@@ -1427,7 +1427,7 @@ class PreparedBatch:
             raise NotImplementedError(
                 "public CPU forces require a qualified ECP or all-electron owner"
             )
-        if len(atoms) > 8:
+        if not density_fitted_all_electron and len(atoms) > 8:
             raise ValueError("CPU public force dense-export domain exceeded")
         with NativeAO(
             atoms,
