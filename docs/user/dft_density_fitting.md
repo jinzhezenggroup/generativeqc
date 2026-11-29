@@ -9,13 +9,13 @@ choose an appropriate fitting basis for scientific production calculations.
 For the explicit mode and auxiliary-basis requirements of CPU PBE with scalar
 ECPs, see [public CPU semilocal ECP forces](ecp.md#public-cpu-semilocal-ecp-forces).
 
-## Explicit COSX exchange for PBE0
+## Explicit COSX exchange for global hybrids
 
 `KsOptions(exchange_provider="cosx-v1")` selects RI-J plus seminumerical
-full-range K for `pbe0-rks` or `pbe0-uks`. It changes the exchange
-approximation, not the PBE0 coefficients or MethodIR identity. Omitting it
-preserves the ordinary exact or fitted K provider. Neither fitting `auto`
-nor any other default selects COSX.
+full-range K for `pbe0-rks`, `pbe0-uks`, `b3lyp-rks` or `b3lyp-uks`. It
+changes the exchange approximation, not the functional's coefficients or
+MethodIR identity. Omitting it preserves the ordinary exact or fitted K
+provider. Neither fitting `auto` nor any other default selects COSX.
 
 ```python
 from generativeqc import Calculator, KsOptions
@@ -45,10 +45,10 @@ The distinct COSX K grid is reference-v1, 6 radial × 4 polar × 8 azimuth
 nodes per atom, unit radii, 3 Becke iterations and a `1e-12` Bohr coincidence
 tolerance. K is symmetrized, overlap-unfitted and unscreened. The RI-J relative
 metric cutoff is `1e-10`; the native integral screening control is `1e-12`.
-The separately configured PBE XC grid accepts Treutler levels 0–3 or the
+The separately configured XC grid accepts Treutler levels 0–3 or the
 reference grid up to 32 × 16 × 32 nodes per atom, with 3 Becke iterations.
 
-Native host SCF control and PBE XC are paired with CUDA RI-J/COSX value and
+Native host SCF control and functional-specific XC are paired with CUDA RI-J/COSX value and
 response providers; the one-electron/Pulay and nuclear force assembly is
 native host work. This is not a fully resident CUDA path. Energy and analytic
 forces use the same prepared model, including on warm and moved replay.

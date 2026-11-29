@@ -912,7 +912,7 @@ class Calculator:
             or resource_budget is not None
         ):
             raise NotImplementedError(
-                "COSX-v1 requires uncorrected FP64 CUDA PBE0 with explicit CUDA RI-J "
+                "COSX-v1 requires uncorrected FP64 CUDA KS with explicit CUDA RI-J "
                 "and no shared resource budget"
             )
         if cosx_v1:

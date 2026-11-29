@@ -6497,7 +6497,7 @@ selects the force schedule independently with automatic SCF tiling.
 Source: [ks.hpp](../../include/generativeqc/ks.hpp)
 
 ```cpp
-inline Calculation prepare_named_ks ( Context & context , const System & system , generativeqc_method_descriptor method , const std :: string & name , KsGrid grid = { } , std :: uint64_t nonlocal_bytes = 256 ull < < 20 , std :: uint64_t dispersion_bytes = 256 ull < < 20 , const char * identity = nullptr , std :: optional < KsGrid > nonlocal_grid = std :: nullopt , std :: uint64_t packed_eri_bytes = 0 , std :: uint64_t cpu_df_host_bytes = 0 , generativeqc_property_flags cpu_df_host_properties = 0 , const generativeqc_host_resources * host_resources = nullptr )
+inline Calculation prepare_named_ks ( Context & context , const System & system , generativeqc_method_descriptor method , const std :: string & name , KsGrid grid = { } , std :: uint64_t nonlocal_bytes = 256 ull < < 20 , std :: uint64_t dispersion_bytes = 256 ull < < 20 , const char * identity = nullptr , std :: optional < KsGrid > nonlocal_grid = std :: nullopt , std :: uint64_t packed_eri_bytes = 0 , std :: uint64_t cpu_df_host_bytes = 0 , generativeqc_property_flags cpu_df_host_properties = 0 , const generativeqc_host_resources * host_resources = nullptr , generativeqc_ks_exchange_provider exchange_provider = GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT )
 ```
 
 **Behavior.** Prepare a catalog KS graph, including range exchange, nonlocal correlation and
@@ -6512,6 +6512,8 @@ zero keeps the ordinary provider. Forces still use the prepared derivative owner
 cpu_df_host_bytes and cpu_df_host_properties optionally admit a named CPU
 semilocal DF-J calculation against an effective modeled host limit. Pass
 host_resources to additionally reserve from a shared cap.
+exchange_provider explicitly selects a versioned full-range K provider;
+COSX-v1 uses CUDA RI-J and a separate, fixed COSX grid for qualified global hybrids.
 
 **Outputs.** Returns one owned Calculation.
 

@@ -38,18 +38,30 @@ def _h2(distance: float) -> list[tuple[str, tuple[float, float, float]]]:
 
 
 @pytest.mark.parametrize(
-    "method,charge,multiplicity", [("pbe0-rks", 0, 1), ("pbe0-uks", 1, 2)]
+    "method,charge,multiplicity",
+    [("pbe0-rks", 0, 1), ("pbe0-uks", 1, 2), ("b3lyp-rks", 0, 1), ("b3lyp-uks", 1, 2)],
 )
 def test_cosx_public_energy_force_and_replay(
     method: str, charge: int, multiplicity: int
 ) -> None:
     calculator = _calculator(method)
     properties = ("energy", "forces")
-    distance = 1.45
+    distance = 1.80 if method.startswith("b3lyp") else 1.45
+
+    def geometry(separation: float) -> list[tuple[str, tuple[float, float, float]]]:
+        if method.startswith("b3lyp"):
+            # Asymmetric water also exercises orbital-p response; its cation
+            # has distinct, nonempty alpha and beta densities.
+            return [
+                ("O", (0.0, 0.0, 0.0)),
+                ("H", (1.75, 0.0, -0.45)),
+                ("H", (0.05, 0.1, separation)),
+            ]
+        return _h2(separation)
 
     def cold(separation: float, requested: tuple[str, ...] = properties) -> Result:
         return calculator.singlepoint(
-            _h2(separation),
+            geometry(separation),
             charge=charge,
             multiplicity=multiplicity,
             properties=requested,
@@ -68,11 +80,11 @@ def test_cosx_public_energy_force_and_replay(
             minus = cold(distance - step, ("energy",))
             assert plus.converged and minus.converged
             assert plus.forces is None and minus.forces is None
-            assert initial.forces[1, 2] == pytest.approx(
+            assert initial.forces[-1, 2] == pytest.approx(
                 -(plus.energy - minus.energy) / (2 * step), abs=4e-6
             )
         with calculator.prepare_batch(
-            [_h2(distance)],
+            [geometry(distance)],
             charges=[charge],
             multiplicities=[multiplicity],
             warm_start=True,
@@ -95,8 +107,11 @@ def test_cosx_public_energy_force_and_replay(
                 with pytest.raises(ValueError, match="stale"):
                     snapshot.check_current()
             moved_distance = distance + 0.07
+            moved_coordinates = np.array(
+                [coordinates for _, coordinates in geometry(moved_distance)]
+            )
             moved = owner.execute(
-                [np.array([[0.0, 0.0, 0.0], [0.0, 0.0, moved_distance]])],
+                [moved_coordinates],
                 properties=properties,
                 strict=True,
             ).items[0]
@@ -105,11 +120,11 @@ def test_cosx_public_energy_force_and_replay(
             assert moved.energy == pytest.approx(fresh.energy, abs=5e-10)
             np.testing.assert_allclose(moved.forces, fresh.forces, atol=5e-9)
             failed = owner.execute(
-                [np.zeros((2, 3))], properties=properties, strict=False
+                [np.zeros_like(moved_coordinates)], properties=properties, strict=False
             ).items[0]
             assert not failed.succeeded and failed.forces is None
             recovered = owner.execute(
-                [np.array([[0.0, 0.0, 0.0], [0.0, 0.0, moved_distance]])],
+                [moved_coordinates],
                 properties=properties,
                 strict=True,
             ).items[0]
@@ -127,6 +142,7 @@ def test_cosx_refuses_unqualified_requests() -> None:
         _calculator("pbe0-rks", density_fitting="auto")
     for method, options in (
         ("pbe-rks", {}),
+        ("wb97m-v-rks", {}),
         ("pbe0-rks", {"density_fitting_memory_budget_bytes": 1}),
     ):
         calculator = _calculator(method, **options)

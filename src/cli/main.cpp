@@ -252,7 +252,7 @@ void print_usage(std::ostream& out) {
          "  --initial-guess-bytes N   Preliminary numeric cap; 0 selects native 256 MiB default\n"
          "  --precision fp64|auto    Native precision admission (default: fp64)\n"
          "  --density-fitting-threshold F --density-fitting-memory-bytes N\n"
-         "  --exchange-provider cosx-v1  Explicit PBE0 RI-J/COSX-K on CUDA FP64\n"
+         "  --exchange-provider cosx-v1  Explicit PBE0/B3LYP RI-J/COSX-K on CUDA FP64\n"
          "  --correlation-memory-bytes N --mp2-denominator-threshold F\n"
          "  --nonlocal-memory-bytes N --dispersion-memory-bytes N\n"
          "  --ccsd-max-iterations N --ccsd-diis-history N\n"
@@ -884,7 +884,7 @@ RunOptions parse_run(int argc, char** argv,
   }
   if (options.exchange_provider != GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT &&
       (!singlepoint || !options.composition || options.nonlocal_grid))
-    throw UsageError("--exchange-provider cosx-v1 requires a named PBE0 single point");
+    throw UsageError("--exchange-provider cosx-v1 requires a named KS single point");
   // A derivative dry-run uses the same native grid as hessian/hvp, even
   // for registered methods that do not have a materialized CLI composition.
   if ((options.grid_explicit || options.nonlocal_grid) && !options.composition &&

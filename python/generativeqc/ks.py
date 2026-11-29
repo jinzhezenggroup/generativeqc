@@ -191,8 +191,8 @@ class KsOptions:
 
     ``exchange_provider="cosx-v1"`` requests versioned full-range COSX K,
     rather than the default exchange provider. Native preparation admits only
-    uncorrected FP64 CUDA PBE0 with explicit CUDA RI-J. This path uses native
-    host XC with separate XC and COSX grids.
+    uncorrected FP64 CUDA PBE0 and B3LYP with explicit CUDA RI-J. This path
+    uses native host XC with separate XC and COSX grids.
     """
 
     functional: FunctionalSpec | None = None

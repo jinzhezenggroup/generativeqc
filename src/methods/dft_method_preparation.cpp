@@ -13,6 +13,7 @@
 
 #include "core/types.hpp"
 #include "dft/application_precision.hpp"
+#include "dft/cosx_ks_model.hpp"
 #include "dft/global_hybrid_fock.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
 #include "dft/xc.hpp"
@@ -533,22 +534,22 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
                         "COSX-v1 supports only the native Hcore cold guess");
     if (backend != GENERATIVEQC_BACKEND_CUDA || precision_mode != GENERATIVEQC_PRECISION_FP64 ||
         mode != GENERATIVEQC_DENSITY_FITTING_CUDA || !descriptor.density_fitting_auxiliary_basis ||
-        execution_plan.semilocal_family != dft::SemilocalFamily::Pbe ||
+        !dft::cosx_ks_family_admitted(execution_plan.semilocal_family) ||
         execution_plan.automatic_program || execution_plan.generated_split_hybrid ||
         execution_plan.range_exchange || execution_plan.nonlocal_correlation ||
-        execution_plan.d4_correction || execution_plan.full_range_exchange != 0.25 ||
-        options.semilocal_exchange_scale != 0.75 || options.semilocal_correlation_scale != 1.0 ||
+        execution_plan.d4_correction || !cuda_matched_global_hybrid ||
         options.screening_tolerance != 1e-12 ||
         options.density_fitting_relative_threshold != 1e-10 ||
         options.application_precision_budget != std::array<double, 3>{})
-      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "COSX-v1 requires all-electron FP64 CUDA PBE0 with explicit CUDA RI-J "
-                        "and default screening and metric thresholds");
+      throw MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "COSX-v1 requires a qualified full-range hybrid (PBE0 or B3LYP), "
+          "FP64 CUDA, explicit CUDA RI-J and default screening and metric thresholds");
     // Reserve first derivatives with the value owner; energy and force replay
     // must never select separate exchange grids or fitted Coulomb models.
     fock.derivative_order = 1;
     fock.exchange.approximation = scf::FockApproximation::SeminumericalCosx;
-    fock.exchange.cosx = scf::make_cosx_v1_spec(6, 4, 8, 3, 1e-12);
+    fock.exchange.cosx = dft::public_cosx_v1_spec();
     execution_plan.cosx_v1 = true;
   }
   options.resolved_fock_build = scf::resolve_fock_build(

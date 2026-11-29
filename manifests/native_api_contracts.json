@@ -1233,7 +1233,7 @@
     "generativeqc::prepare_named_ks": {
       "kind": "cpp-operation",
       "header": "include/generativeqc/ks.hpp",
-      "signature_sha256": "e585e8406570174de6db55ab5e26c215e6a433c9348d1d0be57c44209355b57d",
+      "signature_sha256": "587a83bdd10ab76964bb78b8e0a272b6372e681e27dffc543a96dbcea2ea19f1",
       "required_facets": [
         "behavior",
         "errors",

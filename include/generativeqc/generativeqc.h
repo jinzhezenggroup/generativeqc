@@ -724,7 +724,7 @@ typedef struct generativeqc_ks_options {
 typedef int32_t generativeqc_ks_exchange_provider;
 enum {
   GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT = 0,
-  /** CUDA FP64 PBE0, RI-J and version-1 full-range COSX K. */
+  /** CUDA FP64 PBE0/B3LYP, RI-J and version-1 full-range COSX K. */
   GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1 = 1,
 };
 

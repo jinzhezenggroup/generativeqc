@@ -55,7 +55,7 @@ struct KsGrid {
  * semilocal DF-J calculation against an effective modeled host limit. Pass
  * host_resources to additionally reserve from a shared cap.
  * exchange_provider explicitly selects a versioned full-range K provider;
- * COSX-v1 uses CUDA RI-J and a separate, fixed COSX grid.
+ * COSX-v1 uses CUDA RI-J and a separate, fixed COSX grid for qualified global hybrids.
  * @outputs Returns one owned Calculation.
  * @lifetime All inputs are copied at preparation; context must outlive the calculation.
  * @errors Throws Error on unsupported methods, identity mismatch or native admission failure.

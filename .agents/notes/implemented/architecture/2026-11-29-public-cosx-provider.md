@@ -28,3 +28,6 @@ accuracy recommendation or evidence of a performance gain. Grid/fitting
 variants and any default promotion need separate numerical and performance
 qualification. The GPU endpoint tests use cold displaced energy finite
 differences rather than comparing to a different exchange approximation.
+
+The [global-hybrid binding](2026-11-29-cosx-global-hybrid-binding.md) supersedes
+the PBE0-only admission described here.

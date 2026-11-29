@@ -2775,7 +2775,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
                                                                   frame.weighted_density[0], two);
       const auto xc = dft::stationary_curated_xc_derivative(
           basis_, grid_, frame.density, options_.stationary_tile_points(),
-          dft::SemilocalFamily::Pbe, options_.semilocal_exchange_scale,
+          execution_plan_.semilocal_family, options_.semilocal_exchange_scale,
           options_.semilocal_correlation_scale);
       if (xc.gradient.size() != forces.size())
         throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR, "COSX force source shape mismatch");
@@ -3020,8 +3020,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
 #if GENERATIVEQC_HAS_CUDA
     if (cosx_) {
       native = ks_is_unrestricted(execution_plan_)
-                   ? scf::run_pbe0_cosx_uks(*cosx_, basis_, grid_, execution_options, seed)
-                   : scf::run_pbe0_cosx_rks(*cosx_, basis_, grid_, execution_options, seed);
+                   ? scf::run_global_hybrid_cosx_uks(*cosx_, basis_, grid_, execution_options,
+                                                     execution_plan_.semilocal_family, seed)
+                   : scf::run_global_hybrid_cosx_rks(*cosx_, basis_, grid_, execution_options,
+                                                     execution_plan_.semilocal_family, seed);
     } else
 #endif
         if (execution_plan_.automatic_program) {
