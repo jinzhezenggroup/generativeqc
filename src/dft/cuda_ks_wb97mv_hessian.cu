@@ -1701,7 +1701,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
         auto allocation = cudaErrorMemoryAllocation;
         bool host_oom{};
         if (source_bytes <= owner->remaining && frozen_bytes <= owner->remaining - source_bytes) {
-          allocation = runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes, &host_oom);
+          allocation = runtime::resource_cuda_malloc(
+              reinterpret_cast<void**>(&owner->frozen_exact), frozen_bytes, &host_oom);
           if (allocation == cudaErrorMemoryAllocation && !host_oom) (void)cudaGetLastError();
         }
         if (allocation == cudaErrorMemoryAllocation && !host_oom) {
