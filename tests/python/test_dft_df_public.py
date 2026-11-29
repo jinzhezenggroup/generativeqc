@@ -336,16 +336,24 @@ def pyscf_energy_gradient(
     return mf.e_tot, np.asarray(gradient.kernel())
 
 
+@pytest.mark.parametrize("density_fitting", ("cpu", "auto"))
+@pytest.mark.parametrize(
+    "model,functional", (("lda", "LDA_X,LDA_C_PW"), ("pbe", "PBE"))
+)
 @pytest.mark.parametrize("unrestricted", (False, True))
 def test_cpu_df_force_host_budget(
-    unrestricted: bool, monkeypatch: pytest.MonkeyPatch
+    unrestricted: bool,
+    model: str,
+    functional: str,
+    density_fitting: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The exact force plan publishes the same native result and work as baseline."""
     from generativeqc._dft_gradient import StationaryKsState
     from generativeqc_compiler.common.resources import ResourceBudget
     from generativeqc_compiler.dft import NativeAO
 
-    method = "pbe-uks" if unrestricted else "pbe-rks"
+    method = f"{model}-{'uks' if unrestricted else 'rks'}"
     atoms = (
         [
             ("O", (0.0, 0.0, 0.12)),
@@ -358,18 +366,18 @@ def test_cpu_df_force_host_budget(
     charge = 1 if unrestricted else 0
     multiplicity = 2 if unrestricted else 1
     basis_name = "sto-3g" if unrestricted else "def2-svp"
-    calc = Calculator(
-        method=method,
-        device="cpu",
-        basis=basis_name,
-        basis_representation="spherical",
-        auxiliary_basis=None if unrestricted else "def2-tzvp",
-        density_fitting="cpu",
-        initial_guess=None,
-        ks_options=KsOptions(grid=GridSpec.treutler(0)),
-        energy_tolerance=1e-12,
-        density_tolerance=1e-10,
-    )
+    calculator_options: dict[str, Any] = {
+        "method": method,
+        "device": "cpu",
+        "basis": basis_name,
+        "basis_representation": "spherical",
+        "auxiliary_basis": None if unrestricted else "def2-tzvp",
+        "initial_guess": None,
+        "ks_options": KsOptions(grid=GridSpec.treutler(0)),
+        "energy_tolerance": 1e-12,
+        "density_tolerance": 1e-10,
+    }
+    calc = Calculator(density_fitting=density_fitting, **calculator_options)
     properties = ("energy", "forces")
     options = {
         "charges": [charge],
@@ -401,8 +409,16 @@ def test_cpu_df_force_host_budget(
             "force plan attempted compatibility derivatives or early allocation"
         )
 
-    with calc.prepare_batch([atoms], **options) as batch:
+    reference = Calculator(density_fitting="cpu", **calculator_options)
+    with reference.prepare_batch([atoms], **options) as batch:
+        monkeypatch.setattr(batch, "_public_dft_cpu_force", forbidden)
         expected = batch.execute(strict=True, properties=properties).items[0]
+    if density_fitting == "auto":
+        with calc.prepare_batch([atoms], **options) as batch:
+            monkeypatch.setattr(batch, "_public_dft_cpu_force", forbidden)
+            unbudgeted = batch.execute(strict=True, properties=properties).items[0]
+        assert unbudgeted.energy == expected.energy
+        np.testing.assert_array_equal(unbudgeted.forces, expected.forces)
     with (
         calc.prepare_batch([atoms], resource_plan=exact, **options) as batch,
         NativeAO(
@@ -418,7 +434,7 @@ def test_cpu_df_force_host_budget(
         state = StationaryKsState.from_native(batch, basis, allow_reference_domain=True)
         try:
             energy, gradient = pyscf_energy_gradient(
-                calc, state, atoms, multiplicity, "PBE", charge=charge
+                calc, state, atoms, multiplicity, functional, charge=charge
             )
         finally:
             state._source.close()
