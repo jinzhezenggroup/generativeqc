@@ -34,6 +34,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_scf_effort_verify_v1](#native-c-generativeqc-scf-effort-verify-v1)
 - [generativeqc_correlation_convergence_query_v1](#native-c-generativeqc-correlation-convergence-query-v1)
 - [generativeqc_cbs_extrapolation_query_v1](#native-c-generativeqc-cbs-extrapolation-query-v1)
+- [generativeqc_cbs_schedule_query_v1](#native-c-generativeqc-cbs-schedule-query-v1)
 - [generativeqc_cbs_compose_v1](#native-c-generativeqc-cbs-compose-v1)
 - [generativeqc_cbs_convergence_query_v1](#native-c-generativeqc-cbs-convergence-query-v1)
 - [generativeqc_hf_plan_query_v1](#native-c-generativeqc-hf-plan-query-v1)
@@ -879,6 +880,41 @@ solve, basis lookup, Python/compiler, device work, callback or implicit retry.
 
 **Units.** Exponents, cardinal numbers, weights and coefficients are dimensionless.
 Complete component energies/forces retain Hartree and Hartree/Bohr units.
+
+(native-c-generativeqc-cbs-schedule-query-v1)=
+## generativeqc_cbs_schedule_query_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_cbs_schedule_query_v1 ( const generativeqc_cbs_schedule_descriptor_v1 * descriptor , const generativeqc_cbs_extrapolation_plan_v1 * plan , generativeqc_cbs_schedule_v1 * output ) ;
+```
+
+**Behavior.** Build the sequential CBS component schedule from the extrapolation
+plan. A method is emitted once per basis even when it supplies multiple roles
+or its combined coefficient is zero. The correction slot uses the same basis
+identity decision as CBS convergence allocation.
+
+**Inputs.** Current-ABI descriptors; three lowercase SHA-256 identities, distinct
+low and high; spin_channels is 1 or 2; fitted and fitted_reference are Boolean,
+and a fitted reference requires fitted correlation. Plan weights and
+coefficients must be finite and agree under the six-role ordering.
+
+**Outputs.** Atomically publishes primary-first basis groups, fitting modes, six
+observable role assignments, and their combined coefficients.
+
+**Errors.** INVALID_ARGUMENT for invalid descriptor values or inconsistent plan
+weights; ABI_MISMATCH for incompatible headers; NUMERICAL_FAILURE for nonfinite
+plan values or combined coefficients. Errors leave output unchanged.
+
+**Lifetime.** Borrows descriptors and identity strings for this call only; the
+result retains no pointers.
+
+**Execution.** Synchronous constant-storage host planning only. It performs no
+electronic solve, basis lookup, resource admission, compiler or device work.
+
+**Units.** Coefficients, role masks, basis slots and spin channel counts are
+dimensionless.
 
 (native-c-generativeqc-cbs-compose-v1)=
 ## generativeqc_cbs_compose_v1

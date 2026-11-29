@@ -3,6 +3,7 @@
 #include <cmath>
 #include <limits>
 #include <new>
+#include <string_view>
 #include <vector>
 
 #include "core/cbs_extrapolation.hpp"
@@ -187,6 +188,90 @@ extern "C" generativeqc_status generativeqc_cbs_extrapolation_query_v1(
   } catch (...) {
     return GENERATIVEQC_STATUS_INTERNAL_ERROR;
   }
+}
+
+extern "C" generativeqc_status generativeqc_cbs_schedule_query_v1(
+    const generativeqc_cbs_schedule_descriptor_v1* descriptor,
+    const generativeqc_cbs_extrapolation_plan_v1* plan, generativeqc_cbs_schedule_v1* output) {
+  if (!descriptor || !plan || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const auto valid = [](const auto& header) {
+    return header.struct_size >= sizeof(header) && header.abi_version == GENERATIVEQC_ABI_VERSION;
+  };
+  if (!valid(*descriptor) || !valid(*plan) || !valid(*output))
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  if ((descriptor->spin_channels != 1 && descriptor->spin_channels != 2) ||
+      descriptor->fitted > 1 || descriptor->fitted_reference > descriptor->fitted)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+
+  std::array<std::string_view, 3> identities{};
+  for (std::size_t slot = 0; slot < identities.size(); ++slot) {
+    if (!descriptor->basis_identity[slot]) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    const std::string_view identity(descriptor->basis_identity[slot]);
+    if (identity.size() != 64 ||
+        identity.find_first_not_of("0123456789abcdef") != std::string_view::npos)
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    identities[slot] = identity;
+  }
+  if (identities[0] == identities[1]) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const auto finite = [](double value) { return std::isfinite(value); };
+  if (!std::ranges::all_of(plan->coefficients, finite) ||
+      !std::ranges::all_of(plan->hf_weights, finite) ||
+      !std::ranges::all_of(plan->mp2_weights, finite))
+    return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+  if (plan->coefficients[4] != 1.0 || plan->coefficients[5] != -1.0)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  for (std::size_t basis = 0; basis < 2; ++basis) {
+    if (plan->coefficients[basis] != plan->hf_weights[basis] - plan->mp2_weights[basis] ||
+        plan->coefficients[2 + basis] != plan->mp2_weights[basis])
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+
+  const bool unrestricted = descriptor->spin_channels == 2;
+  const auto hf = unrestricted ? GENERATIVEQC_METHOD_UHF : GENERATIVEQC_METHOD_RHF;
+  const auto mp2 = unrestricted ? GENERATIVEQC_METHOD_UMP2 : GENERATIVEQC_METHOD_MP2;
+  const auto ccsdt = unrestricted         ? GENERATIVEQC_METHOD_UCCSD_T
+                     : descriptor->fitted ? GENERATIVEQC_METHOD_DF_RCCSD_T
+                                          : GENERATIVEQC_METHOD_RCCSD_T;
+  generativeqc_cbs_schedule_v1 result{};
+  result.struct_size = sizeof(result);
+  result.abi_version = GENERATIVEQC_ABI_VERSION;
+  result.correction_slot =
+      static_cast<std::uint32_t>(std::ranges::find(identities, identities[2]) - identities.begin());
+  result.group_count = result.correction_slot == 2 ? 3 : 2;
+
+  // Role indices match the stable six-coefficient order in the public plan.
+  const std::array role_slots{0U, 1U, 0U, 1U, result.correction_slot, result.correction_slot};
+  const std::array role_methods{hf, hf, mp2, mp2, ccsdt, mp2};
+  for (std::uint32_t slot = 0; slot < result.group_count; ++slot) {
+    auto& group = result.groups[slot];
+    group.basis_slot = slot;
+    const auto primary = slot == result.correction_slot ? ccsdt : mp2;
+    if (!descriptor->fitted) {
+      group.density_fitting = GENERATIVEQC_DENSITY_FITTING_NONE;
+    } else if (descriptor->fitted_reference) {
+      group.density_fitting = GENERATIVEQC_DENSITY_FITTING_FULL_CUDA;
+    } else if (primary == GENERATIVEQC_METHOD_DF_RCCSD_T) {
+      group.density_fitting = GENERATIVEQC_DENSITY_FITTING_CUDA;
+    } else {
+      group.density_fitting = GENERATIVEQC_DENSITY_FITTING_CORRELATION_CUDA;
+    }
+    const auto append = [&](generativeqc_method method) {
+      generativeqc_cbs_scheduled_component_v1 component{method, 0, 0};
+      for (std::size_t role = 0; role < role_methods.size(); ++role) {
+        if (role_slots[role] != slot || role_methods[role] != method) continue;
+        component.role_mask |= 1U << role;
+        component.coefficient += plan->coefficients[role];
+      }
+      if (component.role_mask) group.components[group.component_count++] = component;
+      return std::isfinite(component.coefficient);
+    };
+    const auto companions = unrestricted ? std::array{hf, mp2} : std::array{mp2, hf};
+    if (!append(primary)) return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    for (const auto method : companions)
+      if (method != primary && !append(method)) return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+  }
+  *output = result;
+  return GENERATIVEQC_STATUS_SUCCESS;
 }
 
 extern "C" generativeqc_status generativeqc_cbs_compose_v1(

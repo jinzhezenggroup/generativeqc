@@ -18,7 +18,7 @@ import numpy as np
 
 from . import _native
 from ._api_types import Atom, Result
-from ._cbs_plan import NativeCbsComposer, native_cbs_plan
+from ._cbs_plan import NativeCbsComposer, native_cbs_plan, native_cbs_schedule
 from ._model_resolution import snapshot_basis
 from .basis import BasisSet
 from .calculator import Calculator
@@ -30,6 +30,16 @@ if typing.TYPE_CHECKING:
     from pathlib import Path
 
     from .precision_policy import PrecisionPolicy
+
+
+_COMPONENT_ROLES = (
+    "hf_low",
+    "hf_high",
+    "mp2_low",
+    "mp2_high",
+    "correction_ccsdt",
+    "correction_mp2",
+)
 
 
 def _basis_snapshot(basis: BasisSet | str | Path) -> BasisSet:
@@ -328,14 +338,29 @@ class CCSDTCBSCalculator:
         self.mp2_weights = self._plan.mp2_weights
         self.hf_weights = self._plan.hf_weights
 
+        identities = (low.basis.identity, high.basis.identity, small.identity)
+        correction_role, restricted_schedule = native_cbs_schedule(
+            policy_library,
+            self._plan,
+            identities,
+            unrestricted=False,
+            fitted=bool(self._auxiliary_bases),
+            fitted_reference=hf_reference == "df",
+        )
+        unrestricted_correction, unrestricted_schedule = native_cbs_schedule(
+            policy_library,
+            self._plan,
+            identities,
+            unrestricted=True,
+            fitted=bool(self._auxiliary_bases),
+            fitted_reference=hf_reference == "df",
+        )
+        if unrestricted_correction != correction_role:
+            raise RuntimeError("native CBS schedules disagree on basis identity")
+        self._schedules = (restricted_schedule, unrestricted_schedule)
+
         from ._correlation_convergence import cbs_convergence_policy
 
-        # Basis identity is a frontend fact; budget allocation is native policy.
-        correction_role = (
-            low.basis.identity,
-            high.basis.identity,
-            small.identity,
-        ).index(small.identity)
         convergence = cbs_convergence_policy(
             policy_library,
             self._plan,
@@ -402,38 +427,6 @@ class CCSDTCBSCalculator:
                 },
             },
         }
-
-    def _terms(self, *, unrestricted: bool = False) -> tuple:
-        """Use one set of component weights for composition and error allocation."""
-        low, high = self.mp2_bases
-        coefficients = self._plan.coefficients
-        hf = "uhf" if unrestricted else "rhf"
-        mp2 = "ump2" if unrestricted else "mp2"
-        ccsdt = (
-            "uccsd(t)"
-            if unrestricted
-            else "df-ccsd(t)"
-            if self._auxiliary_bases
-            else "ccsd(t)"
-        )
-        return (
-            ("hf_low", hf, low.basis, coefficients[0]),
-            (
-                "hf_high",
-                hf,
-                high.basis,
-                coefficients[1],
-            ),
-            ("mp2_low", mp2, low.basis, coefficients[2]),
-            ("mp2_high", mp2, high.basis, coefficients[3]),
-            (
-                "correction_ccsdt",
-                ccsdt,
-                self.correction_basis,
-                coefficients[4],
-            ),
-            ("correction_mp2", mp2, self.correction_basis, coefficients[5]),
-        )
 
     def singlepoint(
         self,
@@ -526,30 +519,22 @@ class CCSDTCBSCalculator:
                     "all CBS orbital bases must use the same ECP Hamiltonian"
                 )
 
-            terms = self._terms(unrestricted=unrestricted)
-            mp2_method = "ump2" if unrestricted else "mp2"
-            ccsdt_method = next(
-                method for role, method, _, _ in terms if role == "correction_ccsdt"
-            )
-            completed: dict[tuple[str, str], tuple[Result, float]] = {}
-            groups = {basis.identity: basis for _, _, basis, _ in terms}
+            basis_slots = (low.basis, high.basis, self.correction_basis)
+            schedule = self._schedules[int(unrestricted)]
+            completed_roles: dict[int, Result] = {}
+            components = []
             execution_groups = []
             warmup_requested = False
             automatic_warmup = False
             warmup_fallback = None
-            for identity, basis in groups.items():
+            for group in schedule:
+                basis = basis_slots[group.basis_slot]
+                identity = basis.identity
                 component_started = time.perf_counter()
-                primary = (
-                    ccsdt_method
-                    if identity == self.correction_basis.identity
-                    else mp2_method
-                )
-                requested = {
-                    method
-                    for _, method, record, _ in terms
-                    if record.identity == identity
-                }
-                companions = tuple(sorted(requested - {primary}))
+                primary = group.components[0].method
+                requested_methods = tuple(item.method for item in group.components)
+                requested = set(requested_methods)
+                companions = requested_methods[1:]
                 calculator = Calculator(
                     method=primary,
                     basis=basis,
@@ -563,16 +548,10 @@ class CCSDTCBSCalculator:
                     ),
                     **(
                         {
-                            "density_fitting": (
-                                "full_cuda"
-                                if self.hf_reference == "df"
-                                else "cuda"
-                                if primary == "df-ccsd(t)"
-                                else "correlation_cuda"
-                            ),
+                            "density_fitting": group.density_fitting,
                             "auxiliary_basis": self._auxiliary_bases[identity],
                         }
-                        if self._auxiliary_bases
+                        if group.density_fitting != "none"
                         else {}
                     ),
                     **options,
@@ -600,31 +579,29 @@ class CCSDTCBSCalculator:
                         raise RuntimeError(
                             "CBS native group returned incomplete components"
                         )
-                    for method, result in results.items():
-                        role = next(
-                            role
-                            for role, candidate, record, _ in terms
-                            if candidate == method and record.identity == identity
-                        )
-                        if (
-                            not result.converged
-                            or result.executed_backend != expected_backend
-                        ):
-                            raise RuntimeError(
-                                f"CBS {role} did not complete on {self.device}"
-                            )
-                        if not math.isfinite(result.energy):
-                            raise RuntimeError(
-                                f"CBS {role} returned a nonfinite energy"
-                            )
-                        if forces_requested and (
-                            result.forces is None
-                            or result.forces.shape != (len(geometry), 3)
-                            or not np.all(np.isfinite(result.forces))
-                        ):
-                            raise RuntimeError(
-                                f"CBS {role} returned invalid analytic forces"
-                            )
+                    for component in group.components:
+                        result = results[component.method]
+                        for role_index in component.roles:
+                            role = _COMPONENT_ROLES[role_index]
+                            if (
+                                not result.converged
+                                or result.executed_backend != expected_backend
+                            ):
+                                raise RuntimeError(
+                                    f"CBS {role} did not complete on {self.device}"
+                                )
+                            if not math.isfinite(result.energy):
+                                raise RuntimeError(
+                                    f"CBS {role} returned a nonfinite energy"
+                                )
+                            if forces_requested and (
+                                result.forces is None
+                                or result.forces.shape != (len(geometry), 3)
+                                or not np.all(np.isfinite(result.forces))
+                            ):
+                                raise RuntimeError(
+                                    f"CBS {role} returned invalid analytic forces"
+                                )
                 finally:
                     calculator.clear_cache()
                 elapsed = time.perf_counter() - component_started
@@ -636,31 +613,25 @@ class CCSDTCBSCalculator:
                         "elapsed_seconds": elapsed,
                     }
                 )
-                for method, result in results.items():
-                    completed[(method, identity)] = result, elapsed
+                for item in group.components:
+                    result = results[item.method]
+                    for role_index in item.roles:
+                        completed_roles[role_index] = result
+                    components.append(
+                        CBSComponent(
+                            tuple(_COMPONENT_ROLES[index] for index in item.roles),
+                            item.method,
+                            identity,
+                            item.coefficient,
+                            result,
+                            elapsed,
+                        )
+                    )
 
-            components = tuple(
-                CBSComponent(
-                    roles=tuple(
-                        role
-                        for role, method, basis, _ in terms
-                        if (method, basis.identity) == key
-                    ),
-                    method=key[0],
-                    basis_identity=key[1],
-                    coefficient=math.fsum(
-                        weight
-                        for _, method, basis, weight in terms
-                        if (method, basis.identity) == key
-                    ),
-                    result=result,
-                    elapsed_seconds=elapsed,
-                )
-                for key, (result, elapsed) in completed.items()
-            )
-            ordered = tuple(
-                completed[(method, basis.identity)][0] for _, method, basis, _ in terms
-            )
+            if set(completed_roles) != set(range(len(_COMPONENT_ROLES))):
+                raise RuntimeError("CBS native schedule omitted an observable role")
+            ordered = tuple(completed_roles[role] for role in range(6))
+            components = tuple(components)
             energies, force_blocks = self._compose(
                 tuple(result.energy for result in ordered),
                 tuple(result.forces for result in ordered)
