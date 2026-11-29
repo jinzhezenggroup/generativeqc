@@ -914,10 +914,12 @@ Python adapts the existing electronic owners to these operations, validates arra
 shape/representation, transports detached diagnostics and publishes native
 classification/measurement receipts. Existing gradient producers still own
 their actual model/provider/basis/budget eligibility and physical state binding.
-Initial prepared fleet execution, eligibility and independent candidate/auditor
-seed history also retain their existing Python owners. These bounded native
-contracts are not a standalone native precision endpoint, SDK/CLI parity, or a
-new scientific qualification.
+For prepared independent audits, a native typed query selects whether a matching
+audit seed is restored, kept unused for a cold fallback verification, or dropped
+as stale. Python continues to own snapshots, solver callbacks, seed staging and
+cleanup; no seed storage crosses between candidate and auditor owners. These
+bounded native contracts are not a standalone native precision endpoint, SDK/CLI
+parity, or a new scientific qualification.
 
 Endpoint workspaces are released before starting the next audit owner, so a
 retained candidate does not double the resident resource budget. Returned

@@ -3562,6 +3562,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_precision_audit_seed_action_query_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/precision_admission.h",
+      "signature_sha256": "052f5dc75c92df4b1dc138140b533900880a58c71780f0805c6d59812793fba7",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_precision_candidate_action_query_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/precision_admission.h",
