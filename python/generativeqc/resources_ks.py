@@ -1528,7 +1528,11 @@ def ks_resource_request(
             density_tolerance=density_tolerance,
             screening_tolerance=screening_tolerance,
         )
-    selected = _snapshot_basis(basis, basis_representation)
+    from ._basis_builtin import resolve_record_if_selected
+
+    selected = resolve_record_if_selected(library, basis, basis_representation)
+    if selected is None:
+        selected = _snapshot_basis(basis, basis_representation)
     if _fitted is not None:
         auxiliary_basis, fitted_budget, metric_threshold = _fitted
         checked_bytes(fitted_budget, "DF native memory budget")
