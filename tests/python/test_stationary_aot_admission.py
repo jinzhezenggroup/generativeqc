@@ -77,6 +77,7 @@ def test_altered_semilocal_composition_does_not_alias_a_packaged_plan() -> None:
         "json",
         "plan",
         "contract",
+        "prefix",
         "precision",
         "target",
         "binary",
@@ -102,11 +103,12 @@ def test_hybrid_aot_admission_without_generation(
     profile = stationary_cuda._qualified_aot_profile(profile_name)
     domain = stationary_cuda.QUALIFIED_SPD_COMPONENTS if component else None
     name = f"{profile_name}_spd" if component else profile_name
-    library = tmp_path / f"libgenerativeqc_stationary_{name}.so"
+    library = tmp_path / "libgenerativeqc_stationary_force.so"
     library.write_bytes(b"opaque binary, checked but never executed")
     manifest = tmp_path / f"generativeqc_stationary_{name}.json"
     metadata = {
-        "schema": f"generativeqc.stationary-cuda-aot.v{3 if component else 2}",
+        "schema": stationary_cuda.STATIONARY_AOT_BUNDLE_SCHEMA,
+        "symbol_prefix": stationary_cuda.stationary_aot_symbol_prefix(name),
         "functional": profile.functional,
         "spin": profile.spin,
         "plan_identity": profile.plan.identity,
@@ -137,6 +139,14 @@ def test_hybrid_aot_admission_without_generation(
         metadata["plan_identity"] = "wrong plan"
     elif failure == "contract":
         metadata["contract_identity"] = "stale contract"
+    elif failure == "prefix":
+        other_domain = profile_name if component else f"{profile_name}_spd"
+        metadata["symbol_prefix"] = stationary_cuda.stationary_aot_symbol_prefix(
+            other_domain
+        )
+        metadata["manifest_integrity_sha256"] = (
+            stationary_cuda.stationary_aot_manifest_integrity(metadata)
+        )
     elif failure == "precision":
         metadata["compile_contract"]["fmad"] = True
     elif failure == "binary":
@@ -196,6 +206,7 @@ def test_hybrid_aot_admission_without_generation(
             "json": (json.JSONDecodeError, None),
             "plan": (ValueError, "plan_identity"),
             "contract": (ValueError, "contract_identity"),
+            "prefix": (ValueError, "symbol_prefix"),
             "precision": (ValueError, "precision contract"),
             "target": (NotImplementedError, "sm_80"),
             "binary": (ValueError, "binary integrity"),

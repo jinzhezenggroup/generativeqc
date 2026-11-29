@@ -258,11 +258,12 @@ def test_stationary_aot_loader_checks_plan_target_and_binary_identity(
     plan = StationaryGradientPlan(
         resolve_method("PBE", spin=spin), StationaryMeanField(SCF_POINT_MODEL)
     )
-    library = tmp_path / "libgenerativeqc_stationary_pbe_rks.so"
+    library = tmp_path / "libgenerativeqc_stationary_force.so"
     library.write_bytes(b"aot-binary")
     manifest = tmp_path / "generativeqc_stationary_pbe_rks.json"
     payload = {
-        "schema": "generativeqc.stationary-cuda-aot.v2",
+        "schema": "generativeqc.stationary-cuda-aot.v4",
+        "symbol_prefix": "generativeqc_aot_pbe_rks_",
         "weight_programs": {
             name: "0" * 64 for name in ("one_electron", "coulomb", "overlap_pulay")
         },
@@ -454,13 +455,14 @@ def test_global_hybrid_stationary_aot_loader_uses_profile_plan_identity(
 
     profile = _qualified_aot_profile(profile_name)
     plan = profile.plan
-    library = tmp_path / f"libgenerativeqc_stationary_{profile_name}.so"
+    library = tmp_path / "libgenerativeqc_stationary_force.so"
     library.write_bytes(b"hybrid-aot-binary")
     manifest = tmp_path / f"generativeqc_stationary_{profile_name}.json"
     manifest.write_text(
         json.dumps(
             {
-                "schema": "generativeqc.stationary-cuda-aot.v2",
+                "schema": "generativeqc.stationary-cuda-aot.v4",
+                "symbol_prefix": f"generativeqc_aot_{profile_name}_",
                 "weight_programs": {
                     name: "0" * 64
                     for name in (

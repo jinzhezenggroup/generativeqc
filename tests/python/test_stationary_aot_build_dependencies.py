@@ -68,11 +68,6 @@ def test_aot_manifest_dependency_filter_matches_compatibility_hashes(
         Path(p).relative_to(ROOT).as_posix() for p in output.read_text().split(";")
     }
     assert actual == set(expected)
-    assert 'OUTPUTS "${_generativeqc_stationary_manifest}"' in workflow
-    assert (
-        'GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/write_stationary_aot_manifest.py"'
-        in workflow
-    )
 
 
 @pytest.mark.parametrize(

@@ -68,6 +68,7 @@ from generativeqc_compiler.method.stationary_cuda import (
     load_stationary_aot_artifact,
     plan_stationary_cuda_primitive_demand,
     qualified_sp_requests,
+    stationary_aot_bundle_fingerprint,
     stationary_runtime_sources,
 )
 from generativeqc_compiler.method.stationary_gradient import (
@@ -584,6 +585,17 @@ class _Fp32GeometryUnavailable(NotImplementedError):
     """Optional mixed transport/proof absent; not a numerical or driver failure."""
 
 
+class _PackagedStationarySymbols:
+    """Present the logical force ABI for one profile in the shared library."""
+
+    def __init__(self, library: ct.CDLL, prefix: str) -> None:
+        self._library = library
+        self._prefix = prefix
+
+    def __getattr__(self, name: str) -> typing.Any:
+        return getattr(self._library, self._prefix + name)
+
+
 class _CudaSources:
     """Serialized finite owner; bounded AO tasks expand primitives only on CUDA.
 
@@ -635,13 +647,24 @@ class _CudaSources:
             becke_primitive = _resolve_becke_primitive_policy(becke_primitive)
         self.source_names = source_names
         self.integral_derivatives = integral_derivatives
-        if file_hash(artifact.library) != artifact.metadata["binary_sha256"]:
+        packaged = artifact.metadata.get("artifact_kind") == "packaged-aot"
+        digest = (
+            stationary_aot_bundle_fingerprint(artifact.library)[0]
+            if packaged
+            else file_hash(artifact.library)
+        )
+        if digest != artifact.metadata["binary_sha256"]:
             raise ValueError("stationary CUDA binary hash mismatch")
         self.artifact = artifact
         self.timeline = timeline
         self.profile_device = False
         self.handle = ct.c_void_p()
-        self.library = lib = ct.CDLL(str(artifact.library))
+        binary = ct.CDLL(str(artifact.library))
+        self.library = lib = (
+            _PackagedStationarySymbols(binary, artifact.metadata["symbol_prefix"])
+            if packaged
+            else binary
+        )
         configure_normalize = getattr(
             lib, "stationary_configure_becke_normalize_v1", None
         )

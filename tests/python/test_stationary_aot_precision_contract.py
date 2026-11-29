@@ -34,10 +34,11 @@ def test_stationary_aot_rejects_unqualified_precision_contract(
     plan = StationaryGradientPlan(
         resolve_method("PBE"), StationaryMeanField(SCF_POINT_MODEL)
     )
-    library = tmp_path / "libgenerativeqc_stationary_pbe_rks.so"
+    library = tmp_path / "libgenerativeqc_stationary_force.so"
     library.write_bytes(b"test artifact: never loaded as native code")
     metadata = {
-        "schema": "generativeqc.stationary-cuda-aot.v2",
+        "schema": "generativeqc.stationary-cuda-aot.v4",
+        "symbol_prefix": "generativeqc_aot_pbe_rks_",
         "functional": 1,
         "spin": "unpolarized",
         "plan_identity": plan.identity,
