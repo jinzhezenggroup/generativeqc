@@ -52,6 +52,10 @@ def h2_case() -> object:
         yield state, vector
 
 
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+    reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the large HVP CUDA probe",
+)
 def test_large_hvp_assembly_uses_requested_byte_budget(
     compiler: CudaCompilerAdapter, tmp_path: Path
 ) -> None:
