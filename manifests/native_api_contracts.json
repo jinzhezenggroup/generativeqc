@@ -2322,6 +2322,38 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_cbs_execute_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/cbs_execution.h",
+      "signature_sha256": "446c62958e6ea66b40d181596fffa29836d54fc4968530a6032d7f74bf1031ab",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_cbs_execution_result_release_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/cbs_execution.h",
+      "signature_sha256": "11d1a4d5ed1ece928f4d9f92c9370d14a402ea116fc8ce0f91cdedeffd4a14a3",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_cbs_extrapolation_query_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",
@@ -3518,6 +3550,38 @@
       "kind": "c-function",
       "header": "include/generativeqc/precision_admission.h",
       "signature_sha256": "6945ff9d9fc440989c85bea62f87c2346b513c061aecd69b9a5714e420557808",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_precision_audit_seed_action_query_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/precision_admission.h",
+      "signature_sha256": "052f5dc75c92df4b1dc138140b533900880a58c71780f0805c6d59812793fba7",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_precision_audit_seed_capture_query_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/precision_admission.h",
+      "signature_sha256": "2369d9bcb1f47d9bc0224886c5218f294250213e8a7a48a6cefc40c0857f70bf",
       "required_facets": [
         "behavior",
         "errors",

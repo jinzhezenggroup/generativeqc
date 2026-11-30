@@ -1,0 +1,30 @@
+{
+ "default": {
+  "seconds": 6.553956810384989,
+  "cycles": 15,
+  "converged": true,
+  "dE_vs_tightest": 1.4802026271354407e-10,
+  "dF_max_vs_tightest": 3.3546226814173963e-06
+ },
+ "tight-1e-12": {
+  "seconds": 2.7312774918973446,
+  "cycles": 18,
+  "converged": true,
+  "dE_vs_tightest": -2.2737367544323206e-13,
+  "dF_max_vs_tightest": 1.5373545636521158e-07
+ },
+ "tight-1e-12-grad-1e-8": {
+  "seconds": 3.395895140245557,
+  "cycles": 24,
+  "converged": true,
+  "dE_vs_tightest": -3.865352482534945e-12,
+  "dF_max_vs_tightest": 2.3941124638326983e-09
+ },
+ "tight-1e-14-grad-1e-10": {
+  "seconds": 6.228290714323521,
+  "cycles": 50,
+  "converged": false,
+  "dE_vs_tightest": 0.0,
+  "dF_max_vs_tightest": 0.0
+ }
+}

@@ -5,6 +5,7 @@ import typing
 from types import SimpleNamespace
 
 import pytest
+from conftest import cuda_force_limits_query
 from generativeqc import Calculator, KsOptions, _native, resources_ks
 
 H2 = [(1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7))]
@@ -14,6 +15,7 @@ def _inventory_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     library = SimpleNamespace(
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_ks_options_version=lambda: 1,
+        generativeqc_resource_ks_cuda_force_limits_v1=cuda_force_limits_query,
     )
     monkeypatch.setattr(resources_ks, "_cuda_library_identity", lambda _: {})
     monkeypatch.setattr(

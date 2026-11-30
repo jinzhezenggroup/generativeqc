@@ -2290,8 +2290,8 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
           required, tensor::CudaMatrixProductBinding::kPreparationHostBytes +
                         tensor::CudaStructuredProductBinding::kPreparationHostBytes);
       if (options.preliminary_guess)
-        // The seed owner independently refuses work above this declared bound.
-        required = posthf::checked_add(required, options.preliminary_guess->maximum_numeric_bytes);
+        required = posthf::checked_add(
+            required, hf_cuda_cold_seed_host_bytes(systems.front(), *options.preliminary_guess));
     }
     resident_values = std::make_unique<RhfResidentValues>(resources.stream_);
     const auto resident_status = resident_values->prepare(
