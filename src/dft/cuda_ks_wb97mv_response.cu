@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "dft/cuda_hessian_semilocal_model.hpp"
+#include "dft/cuda_ks_fitted_coulomb_work.hpp"
 #include "dft/cuda_ks_grid_reference.hpp"
 #include "dft/cuda_ks_projection_capacity.hpp"
 #include "dft/cuda_ks_wb97mv_model.hpp"
@@ -909,6 +910,19 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
     const auto admit_map = [&](auto workspace, auto work) { admit(owner->shape, workspace, work); };
     const bool whiten_primary =
         owner->fitted && owner->source.primary->strategy().spec.exchange.present;
+    if (grid_shape.spins == 1)
+      admit_map(maps::workspace_rks_assemble, maps::work_rks_assemble);
+    else
+      admit_map(maps::workspace_uks_assemble, maps::work_uks_assemble);
+    FittedCoulombWork blas_work;
+    const auto shared_affine_terms = total_terms, shared_matrix_terms = total_matrix_terms;
+    const bool try_fitted_coulomb_blas =
+        owner->options.grid.wide_cartesian_grid && owner->fitted && !whiten_primary &&
+        grid_shape.spins == 1 && !owner->source.correction &&
+        quote_fitted_coulomb_work(owner->matrix, owner->fitted.naux, blas_work) &&
+        blas_work.affine_terms <= options.max_affine_term_visits - shared_affine_terms &&
+        blas_work.matrix_products <= options.max_matrix_terms - shared_matrix_terms;
+    bool require_fitted_coulomb_blas = false;
     if (owner->fitted) {
       if (whiten_primary) {
         if (grid_shape.spins == 1)
@@ -916,7 +930,22 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
         else
           admit_map(maps::workspace_uks_fitted, maps::work_uks_fitted);
       } else if (grid_shape.spins == 1) {
-        admit_map(maps::workspace_rks_fitted_coulomb, maps::work_rks_fitted_coulomb);
+        if (try_fitted_coulomb_blas) {
+          // Keep the generated fallback only if its own work and layout fit.
+          // Otherwise this owner must prepare BLAS before either audit or replay.
+          if (maps::workspace_rks_fitted_coulomb(owner->shape, bytes) == cudaSuccess &&
+              maps::work_rks_fitted_coulomb(owner->shape, terms, matrix_terms) &&
+              terms <= options.max_affine_term_visits - total_terms &&
+              matrix_terms <= options.max_matrix_terms - total_matrix_terms) {
+            total_terms += terms;
+            total_matrix_terms += matrix_terms;
+            owner->map_bytes = std::max(owner->map_bytes, bytes);
+          } else {
+            require_fitted_coulomb_blas = true;
+          }
+        } else {
+          admit_map(maps::workspace_rks_fitted_coulomb, maps::work_rks_fitted_coulomb);
+        }
       } else {
         admit_map(maps::workspace_uks_fitted_coulomb, maps::work_uks_fitted_coulomb);
       }
@@ -926,10 +955,6 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
       else
         admit_map(maps::workspace_uks_exact, maps::work_uks_exact);
     }
-    if (grid_shape.spins == 1)
-      admit_map(maps::workspace_rks_assemble, maps::work_rks_assemble);
-    else
-      admit_map(maps::workspace_uks_assemble, maps::work_uks_assemble);
     if (owner->fitted_range) {
       if (grid_shape.spins == 1)
         admit(owner->range_shape, maps::workspace_rks_fitted_range, maps::work_rks_fitted_range);
@@ -952,11 +977,6 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
       check(cuda_wb97mv_grid_workspace(owner->vv10_reference.shape(), vv10_options, vv10_bytes));
     }
     Layout layout;
-    const bool try_fitted_coulomb_blas = owner->options.grid.wide_cartesian_grid && owner->fitted &&
-                                         !whiten_primary && grid_shape.spins == 1 &&
-                                         !owner->source.correction &&
-                                         owner->matrix <= std::numeric_limits<int>::max() &&
-                                         owner->fitted.naux <= std::numeric_limits<int>::max();
     const auto grid_offset = layout.add(owner->grid_bytes / sizeof(double));
     const auto vv10_offset = layout.add(vv10_bytes / sizeof(double));
     const auto map_offset = layout.add(owner->map_bytes / sizeof(double));
@@ -1083,8 +1103,21 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
     // the provider's bounded workspace before any CPKS action is captured.
     if (try_fitted_coulomb_blas &&
         fitted_provider_bytes <= options.max_device_bytes - owner->receipt.device_bytes &&
-        owner->fitted_coulomb_blas.prepare(owner->stream))
+        owner->fitted_coulomb_blas.prepare(owner->stream)) {
       owner->receipt.device_bytes += fitted_provider_bytes;
+      owner->receipt.affine_reference_terms = owner->receipt.affine_action_terms =
+          shared_affine_terms + blas_work.affine_terms;
+      owner->receipt.matrix_reference_terms = owner->receipt.matrix_action_terms =
+          shared_matrix_terms + blas_work.matrix_products;
+      runtime::cuda_trace::trace_counter("fitted_coulomb_blas_affine_terms",
+                                         blas_work.affine_terms);
+      runtime::cuda_trace::trace_counter("fitted_coulomb_blas_products", blas_work.matrix_products);
+    } else if (require_fitted_coulomb_blas) {
+      detail =
+          "physical fitted Coulomb response requires the leased BLAS provider "
+          "because generated replay exceeds its work or layout bound";
+      return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    }
     if (!options.defer_resident_integrals) {
       result = owner->prepare_resident(detail);
       if (result != GENERATIVEQC_STATUS_SUCCESS) return result;
