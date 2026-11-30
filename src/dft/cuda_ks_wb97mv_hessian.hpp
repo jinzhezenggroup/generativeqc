@@ -55,6 +55,12 @@ struct CudaKsWb97mvHessianOptions {
   integrals::CudaEcpNuclearOptions ecp{};
 };
 
+inline constexpr std::size_t cuda_hessian_wide_resident_cpks_bytes = 64ULL << 20;
+
+inline bool has_wide_dense_cuda_hessian_lease(const CudaKsWb97mvHessianOptions& options) noexcept {
+  return options.max_resident_cpks_bytes >= cuda_hessian_wide_resident_cpks_bytes;
+}
+
 /** Resolve the finite wide dense work profile for callers that explicitly
  * reserve larger grid, integral and aggregate device arenas. The backend still
  * charges each actual allocation and retains its own numerical/work gates. */
@@ -67,13 +73,52 @@ inline void configure_wide_dense_cuda_hessian(CudaKsWb97mvHessianOptions& option
   options.induced.max_direct_eri_evaluations = 1ULL << 27;
   options.induced.max_resident_integral_bytes = 1ULL << 30;
   options.one_electron.max_parallel_workspace_bytes = 768ULL << 20;
-  options.max_resident_cpks_bytes = 64ULL << 20;
+  options.max_resident_cpks_bytes = cuda_hessian_wide_resident_cpks_bytes;
   options.ordinary_frozen_exact_target_bytes = 32ULL << 20;
   options.ordinary_frozen_core_target_bytes = 64ULL << 20;
   options.exact.max_frozen_replay_candidates = 1ULL << 24;
   options.exact.max_primitive_component_evaluations = 1ULL << 31;
   options.exact.max_projection_terms = 1ULL << 31;
   options.exact.max_reduction_terms = 1ULL << 33;
+}
+
+/** Enable the 65–96 AO grid retry with factored adjoints within the existing arenas. */
+inline void configure_factored_dense_cuda_hessian(CudaKsWb97mvHessianOptions& options) noexcept {
+  // The factored plan cannot replay without both AO adjoint panels.
+  // Quote their actual footprint with the unchanged grid and work limits.
+  options.grid.max_nuclear_adjoint_bytes = options.grid.max_workspace_bytes;
+  if (!has_wide_dense_cuda_hessian_lease(options)) return;
+
+  options.grid.max_nuclear_affine_terms = 1ULL << 37;
+  options.geometry.max_ao_jet_values = 1ULL << 29;
+  options.geometry.max_ao_primitive_terms = 1ULL << 31;
+}
+
+template <class Prepare, class PrepareScreened>
+generativeqc_status admit_cuda_hessian_exact_jk(const CudaWb97mvJkOptions& options,
+                                                bool allow_screened, bool allow_wide_factored,
+                                                Prepare&& prepare,
+                                                PrepareScreened&& prepare_screened) {
+  CudaWb97mvJkAdmissionFailure failure{};
+  auto status = prepare(options, &failure);
+  if (status == GENERATIVEQC_STATUS_INVALID_ARGUMENT && allow_screened &&
+      failure == CudaWb97mvJkAdmissionFailure::canonical_source_limit)
+    status = prepare_screened(options);
+
+  // Exhaust the ordinary and certified routes before widening the unscreened census.
+  if (status == GENERATIVEQC_STATUS_INVALID_ARGUMENT && allow_wide_factored) {
+    auto wide = options;
+    wide.max_source_groups = 1ULL << 22;
+    wide.max_groups = 1ULL << 22;
+    wide.max_primitive_component_evaluations = 1ULL << 36;
+    wide.max_projection_terms = 1ULL << 36;
+    wide.max_reduction_terms = 1ULL << 37;
+    wide.source_tile = 4096;
+    wide.max_batch_workspace_bytes = 384ULL << 20;
+    wide.max_batch_projection_bytes = 96ULL << 20;
+    status = prepare(wide, nullptr);
+  }
+  return status;
 }
 
 /** Select the storage contract before any workspace is admitted.

@@ -2479,6 +2479,24 @@ storage is reserved before admitting tile scratch. Disabling `source_tile` keeps
 the original fail-closed ordered admission. Diagnostics expose source groups,
 streaming tiles, source builds and frozen derivative contractions.
 
+Dense restricted semilocal Hessians with 65–96 AOs can retry the grid planner
+with factored adjoints when the initial layout is refused. The required nuclear
+adjoint allowance uses the shared grid workspace capacity (#3342) for both
+profiles. The ordinary retry retains the `2^34` affine-term limit. The explicit
+wide dense profile requires at least 8 GiB of aggregate response capacity,
+4 GiB of grid-response capacity and 3 GiB of exact-integral capacity. For the
+retry it raises the affine-term limit to `2^37` and permits moving geometry up
+to `2^29` spatial jet values and `2^31` AO primitive terms.
+
+On the same retry with full-range Direct J/K, exact preparation tries the
+ordinary caps first, then the existing certified dense-only route on an
+eligible canonical source refusal. If neither admits the shape, the wide
+profile can retry unscreened with `2^22` canonical sources and ordered groups,
+`2^36` primitive component evaluations and projection terms, and `2^37`
+reduction terms. Batching uses 4096-source tiles, with 384 MiB of batch
+workspace and 96 MiB for the projection tile. The existing grid, integral and
+aggregate arenas still bound all allocations.
+
 Moving-grid preparation can admit the actual shell-derived AO primitive and
 polynomial incidences instead of multiplying every AO by every primitive in the
 molecule. The tighter bound is checked against device AoBasis records before
