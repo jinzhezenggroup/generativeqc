@@ -21,7 +21,8 @@ namespace generativeqc::runtime {
  * host CUDA double as its mocked providers. Real ledger admission is tested
  * separately at the public CUDA endpoint. */
 template <class T>
-inline cudaError_t resource_cuda_malloc(T** output, std::size_t bytes) {
+inline cudaError_t resource_cuda_malloc(T** output, std::size_t bytes, bool* host_oom = nullptr) {
+  if (host_oom) *host_oom = false;
   return cudaMalloc(reinterpret_cast<void**>(output), bytes);
 }
 inline cudaError_t resource_cuda_free(void* pointer) { return cudaFree(pointer); }
