@@ -98,7 +98,8 @@ void validate_bound_basis(const Method&, const core::System&) { std::abort(); }
 namespace detail {
 // Any entry into the DF host admission path violates this metadata-only probe.
 scf::ScfOptions dft_options(const generativeqc_method_descriptor&, generativeqc_backend,
-                            NativeKsExecutionPlan&) {
+                            NativeKsExecutionPlan&,
+                            std::shared_ptr<const dft::SemilocalPointProgram>) {
   std::abort();
 }
 dft::GridSpec ks_grid_options(const generativeqc_method_descriptor&, scf::ScfOptions&,

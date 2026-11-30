@@ -32,6 +32,8 @@ PREFIX = r"""
 #include <vector>
 #include "dft/global_hybrid_fock.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
+#include "dft/xc_user_expression_ks_abi.hpp"
+namespace user_expression = generativeqc::dft::user_expression;
 using generativeqc::dft::kCudaR2scanVariational;
 using generativeqc::dft::kCudaR2scanVariationalDomain;
 using generativeqc::dft::r2scan_rvv10_model_matches;
@@ -77,7 +79,8 @@ struct Model {unsigned version=1,functional=1,scf_domain_version=1,tile_points=2
  std::optional<scf::Fock> range_correction;
  std::optional<nlc::Vv10Parameters> nonlocal_correlation;
  std::optional<Grid> nonlocal_grid;
- nlc::Vv10DensityDomain nonlocal_density_domain=nlc::Vv10DensityDomain::MolecularV1;};
+ nlc::Vv10DensityDomain nonlocal_density_domain=nlc::Vv10DensityDomain::MolecularV1;
+ std::string user_expression_identity;};
 struct KsFinalStateIdentity {
  Model model;
  struct {scf::Fock model;std::vector<unsigned> occupied{1};} determinant;
@@ -176,6 +179,20 @@ int main(int argc,char** argv) {
    else if(mode=="rsh-scaled")state.model.semilocal_exchange_scale=0.75;
    else if(mode=="rsh-nonlocal")state.model.nonlocal_correlation.emplace();
    state.model.range_correction=correction;
+ }
+ if(mode.rfind("user-",0)==0) {
+   f.backend=scf::FockBackend::Cpu;
+   f.spec.exchange.present=false;
+   state.model.device=-1;
+   state.model.user_expression_identity.assign(64,'a');
+   if(mode!="user-builtin") {
+     state.model.functional=user_expression::kFunctionalCode;
+     state.model.scf_domain_version=user_expression::kDomainVersion;
+   }
+   if(mode=="user-missing")state.model.user_expression_identity.clear();
+   else if(mode=="user-nonhex")state.model.user_expression_identity.back()='g';
+   else if(mode=="user-exchange")f.spec.exchange.present=true;
+   else if(mode=="user-fitted")f.spec.coulomb.approximation=scf::FockApproximation::DensityFitted;
  }
  if(valid_model(state)!=expected) {std::cerr<<mode<<" functional="<<functional<<" spins="<<spins;return 1;}
 }
@@ -314,6 +331,32 @@ def test_final_identity_binds_complete_rsh_correction(
 ) -> None:
     result = subprocess.run(
         [str(model_probe), mode, "1", str(spins), str(int(accepted))],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("spins", (1, 2))
+@pytest.mark.parametrize(
+    "mode,accepted",
+    [
+        ("user-exact", True),
+        ("user-missing", False),
+        ("user-nonhex", False),
+        ("user-exchange", False),
+        ("user-fitted", False),
+        ("user-builtin", False),
+    ],
+)
+def test_final_identity_keeps_user_expression_separate_from_builtin_models(
+    model_probe: Path, mode: str, spins: int, accepted: bool
+) -> None:
+    """Exercise the compiled gate for both the custom and built-in records."""
+    result = subprocess.run(
+        [str(model_probe), mode, "0", str(spins), str(int(accepted))],
         check=False,
         capture_output=True,
         text=True,

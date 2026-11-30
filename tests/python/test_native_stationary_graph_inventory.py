@@ -122,6 +122,7 @@ def test_prepared_admission_retains_graph_and_capacity(
     _generate_stationary_nlc_parameters(tmp_path)
     source = tmp_path / "graph_admission.cpp"
     source.write_text(
+        "#include <memory>\n"
         '#include "scf/types.hpp"\n'
         '#include "scf/fock_precision.hpp"\n'
         '#include "dft/grid.hpp"\n'
@@ -175,6 +176,8 @@ struct NativeKsExecutionPlan {
   double full_range_exchange{}, short_range_exchange{}, long_range_exchange{}, range_omega{};
   dft::nlc::Vv10Parameters nonlocal_parameters{};
   dft::SemilocalFamily semilocal_family{dft::SemilocalFamily::Pbe};
+  bool user_point{};
+  std::shared_ptr<const dft::CudaStationaryBinding> user_stationary;
 };
 unsigned ks_xc_functional_code(const NativeKsExecutionPlan& plan) { return plan.functional; }
 unsigned ks_scf_domain_version(const NativeKsExecutionPlan& plan) { return plan.domain; }
