@@ -485,12 +485,13 @@ class RuntimeTests(unittest.TestCase):
                 exact_plan = inventory(*exact_guess)
                 exact_layout = exact_plan["initial_guess_inventory"]
                 self.assertEqual(exact_layout["maximum_numeric_bytes"], required)
-                if kind in {"huckel", "auto"}:
+                if kind in {"minao", "huckel", "auto"}:
                     # The identity hashes the resolved inventory, not the
                     # spelling of an equivalent default or explicit cap.
                     self.assertEqual(guess_layout["maximum_numeric_bytes"], required)
                     self.assertEqual(plan["identity"], exact_plan["identity"])
                 else:
+                    self.assertEqual(guess_layout["maximum_numeric_bytes"], 256 << 20)
                     self.assertNotEqual(plan["identity"], exact_plan["identity"])
                 if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1":
                     larger_guess = (*guess, "--initial-guess-bytes", str(required + 1))
