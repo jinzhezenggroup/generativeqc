@@ -124,9 +124,9 @@ def workload() -> dict:
 
 def test_tiles_are_bounded_distinct_and_do_not_repeat_baseline() -> None:
     args = SimpleNamespace(
-        xc_tiles=[256, 128, 128, 512, 1024], full=False, max_candidates=2
+        xc_tiles=[256, 128, 128, 8192, 1024], full=False, max_candidates=2
     )
-    assert _dft_autotune.candidate_tiles(args, 256) == [128, 512]
+    assert _dft_autotune.candidate_tiles(args, 256) == [128, 8192]
     args.xc_tiles, args.full, args.max_candidates = None, True, 3
     assert _dft_autotune.candidate_tiles(args, 128) == [64, 256, 512]
     args.xc_tiles = [True]

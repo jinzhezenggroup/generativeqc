@@ -1,0 +1,14 @@
+[0/2] Re-checking globbed directories...
+[1/7] Generating GenerativeQC build identity
+[2/7] Building CXX object CMakeFiles/generativeqc.dir/src/api/c_api_precision_admission.cpp.o
+[3/7] Building CXX object CMakeFiles/generativeqc.dir/src/api/c_api_precision_candidate.cpp.o
+/data/jzzeng/gqc-2227-r4-seed-restack-f27646a/src/api/c_api_precision_candidate.cpp: In function ‘generativeqc_status generativeqc_precision_candidate_query_v1(const generativeqc_precision_candidate_context_v1*, const generativeqc_precision_admission_context_v1*, const generativeqc_precision_provenance*, const generativeqc_precision_work_detail*, const generativeqc_precision_work_event*, const generativeqc_precision_operator_record*, generativeqc_precision_candidate_v1*)’:
+/data/jzzeng/gqc-2227-r4-seed-restack-f27646a/src/api/c_api_precision_candidate.cpp:45:90: warning: missing initializer for member ‘generativeqc_precision_admission_v1::policy_version’ [-Wmissing-field-initializers]
+   45 |   generativeqc_precision_admission_v1 admitted{sizeof(admitted), GENERATIVEQC_ABI_VERSION};
+      |                                                                                          ^
+/data/jzzeng/gqc-2227-r4-seed-restack-f27646a/src/api/c_api_precision_candidate.cpp:45:90: warning: missing initializer for member ‘generativeqc_precision_admission_v1::budget_fock’ [-Wmissing-field-initializers]
+/data/jzzeng/gqc-2227-r4-seed-restack-f27646a/src/api/c_api_precision_candidate.cpp:45:90: warning: missing initializer for member ‘generativeqc_precision_admission_v1::strict_warm’ [-Wmissing-field-initializers]
+/data/jzzeng/gqc-2227-r4-seed-restack-f27646a/src/api/c_api_precision_candidate.cpp:45:90: warning: missing initializer for member ‘generativeqc_precision_admission_v1::standard_fallback’ [-Wmissing-field-initializers]
+[4/7] Building CXX object CMakeFiles/generativeqc.dir/src/api/c_api_tuning.cpp.o
+[5/7] Linking CXX shared library libgenerativeqc.so.0.1.0
+[6/7] Creating library symlink libgenerativeqc.so.0 libgenerativeqc.so

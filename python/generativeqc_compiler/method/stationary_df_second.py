@@ -118,18 +118,23 @@ def fitted_coulomb_charge_maps(nao: int, naux: int, spins: int) -> dict[str, Pro
     def field(name: str, indices: tuple[Index, ...] = ()) -> Node:
         return input_tensor(name, TensorSpec(indices, role="input"))
 
-    def pair(name: str) -> Node:
-        return _symmetric_pair(field(name, pairs), (1, 0, 2), "ijp->ijp")
+    def symmetric_ao(node: Node) -> Node:
+        return _symmetric_pair(node, (1, 0), "ij->ij")
 
     whitening = field("whitening", (first, second))
 
     def charge(density: Node, source: Node) -> Node:
-        return einsum("ij,ijp->p", density, source)
+        # AO symmetrization is self-adjoint: contract against the projected
+        # density instead of materializing a symmetric AO-pair × auxiliary panel.
+        return einsum("ij,ijp->p", symmetric_ao(density), source)
 
     def fock(source: Node, fitted: Node) -> Node:
-        return broadcast(einsum("ijp,p->ij", source, fitted), panel, (1, 2))
+        # The auxiliary contraction commutes with AO symmetrization.
+        return broadcast(
+            symmetric_ao(einsum("ijp,p->ij", source, fitted)), panel, (1, 2)
+        )
 
-    values = pair("three_center")
+    values = field("three_center", pairs)
     total = reduce_sum(field("density", panel), (0,))
     rhs = charge(total, values)
     fitted = field("accepted_charge", (second,))
@@ -140,7 +145,7 @@ def fitted_coulomb_charge_maps(nao: int, naux: int, spins: int) -> dict[str, Pro
         "fock": einsum(",sij->sij", fock_seed, fock(values, fitted)),
         "weight_three_center": einsum(",ij,p->ijp", seed, total, fitted),
     }
-    delta_values = pair("d_three_center")
+    delta_values = field("d_three_center", pairs)
     delta_total = reduce_sum(field("d_density", panel), (0,))
     delta_metric = _symmetric_pair(field("d_metric", (first, second)), (1, 0), "pq->pq")
     fixed_rhs = charge(total, delta_values)

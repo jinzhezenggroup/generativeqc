@@ -105,8 +105,11 @@ def _preflight(
     occupied = (electrons["nalpha"], electrons["nbeta"])
     dimension = sum(count * (n - count) for count in occupied)
     if (
-        n > policy.maximum_ao
-        or dimension > policy.maximum_dimension
+        (policy.maximum_ao is not None and n > policy.maximum_ao)
+        or (
+            policy.maximum_dimension is not None
+            and dimension > policy.maximum_dimension
+        )
         or 2 * dimension + 1 > policy.maximum_actions
     ):
         raise SpinRootUnqualified(
@@ -235,16 +238,51 @@ def stable_singlepoint(
         work = _Work(policy.maximum_actions)
         retained_numeric_bytes = 0
         if previous is not None:
-            if (
-                2 * (initial.reference.numeric_bytes + initial.workspace_bytes)
-                > policy.memory_budget_bytes
-            ):
+            cold_bytes = initial.reference.numeric_bytes + initial.workspace_bytes
+            available = (
+                policy.memory_budget_bytes
+                - cold_bytes
+                - previous.reference.numeric_bytes
+            )
+            if cold_bytes > available:
                 raise SpinRootUnqualified(
                     "root continuation staging exceeds numeric budget"
                 )
             from . import _projection_native
             from .projection import ProjectionPolicy
 
+            source_ao = previous.reference.overlap.shape[0]
+            target_ao = initial.reference.overlap.shape[0]
+            # The cross overlap stays live across both projections. Reserve
+            # Python-side conversions and detached spin seed panels separately
+            # from the native projection owner's shape query.
+            cross_bytes = 8 * source_ao * target_ao
+            staging_bytes = 8 * (2 * source_ao**2 + 6 * target_ao**2) + cross_bytes
+            projection_budget = available - cross_bytes - staging_bytes
+            if projection_budget < cold_bytes:
+                raise SpinRootUnqualified(
+                    "root continuation projection exceeds numeric budget"
+                )
+            projection_policy = ProjectionPolicy(
+                maximum_ao=policy.maximum_ao or max(source_ao, target_ao)
+            )
+            for count in occupied:
+                if count:
+                    required = _projection_native.numeric_capacity(
+                        calculator._library,
+                        source_ao,
+                        target_ao,
+                        count,
+                        projection_policy,
+                    )
+                    if required is None:
+                        raise SpinRootUnqualified(
+                            "root continuation requires a native metric projection capacity query"
+                        )
+                    if required > projection_budget:
+                        raise SpinRootUnqualified(
+                            "root continuation projection exceeds numeric budget"
+                        )
             cross = cross_overlap(
                 calculator,
                 calculator,
@@ -252,10 +290,9 @@ def stable_singlepoint(
                 source_atoms=previous.reference.atoms,
                 charge=charge,
                 multiplicity=multiplicity,
-                maximum_bytes=policy.memory_budget_bytes,
+                maximum_bytes=available,
             )
             seed = []
-            projection_policy = ProjectionPolicy(maximum_ao=policy.maximum_ao)
             for spin, count in enumerate(occupied):
                 if count == 0:
                     seed.append(np.zeros_like(initial.reference.overlap))
@@ -269,6 +306,7 @@ def stable_singlepoint(
                     occupied=None,
                     occupation=1,
                     policy=projection_policy,
+                    maximum_bytes=projection_budget,
                 )
                 if projection is None or projection.execution_owner != "native_cpu":
                     raise SpinRootUnqualified(
@@ -286,7 +324,10 @@ def stable_singlepoint(
             continued = solve(seed, proposal.energy)
             # ExitStack still retains the closed cold model's Python buffers.
             retained_numeric_bytes = (
-                initial.reference.numeric_bytes + initial.workspace_bytes
+                cold_bytes
+                + previous.reference.numeric_bytes
+                + cross.nbytes
+                + staging_bytes
             )
             initial.close()
             initial = continued
