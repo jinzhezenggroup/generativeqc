@@ -9,6 +9,7 @@
 #include "integrals/ecp.hpp"
 #include "integrals/ecp_cuda.hpp"
 #include "molecule/basis.hpp"
+#include "runtime/bounded_workspace.hpp"
 
 extern "C" {
 generativeqc_status generativeqc_system_create_ecp(generativeqc_context* context,
@@ -21,12 +22,17 @@ generativeqc_status generativeqc_system_create_ecp(generativeqc_context* context
   if (!context || !descriptor || !system || !core_electrons || !terms || term_count == 0)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (!generativeqc::api::valid_descriptor(descriptor)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
-  if (!descriptor->atoms || !descriptor->shells || descriptor->atom_count > 128 ||
-      term_count > 4096)
+  if (!descriptor->atoms || !descriptor->atom_count || !descriptor->shells ||
+      !descriptor->shell_count)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   // The nested system constructor and error detail share this context lock.
   std::lock_guard<std::recursive_mutex> context_lock(context->mutex);
   try {
+    // The handle only owns metadata. Consumers enforce their own workspace and
+    // indexing limits when they know which CPU or CUDA operation will run.
+    std::vector<generativeqc::core::EcpTerm> owned;
+    if (term_count > owned.max_size())
+      throw std::invalid_argument("ECP term count exceeds native storage extent");
     std::int64_t removed = 0;
     std::vector<bool> local(descriptor->atom_count, false), present(descriptor->atom_count, false);
     for (unsigned a = 0; a < descriptor->atom_count; ++a) {
@@ -38,7 +44,7 @@ generativeqc_status generativeqc_system_create_ecp(generativeqc_context* context
       if (descriptor->shells[s].angular_momentum > generativeqc::generated::ecp_max_orbital_angular)
         throw std::invalid_argument(
             "scalar ECP execution currently supports orbital s/p/d/f shells");
-    std::vector<generativeqc::core::EcpTerm> owned;
+    owned.reserve(term_count);
     for (std::size_t i = 0; i < term_count; ++i) {
       const auto& t = terms[i];
       if (t.atom_index >= descriptor->atom_count || core_electrons[t.atom_index] == 0 ||
@@ -88,9 +94,15 @@ generativeqc_status generativeqc_system_ecp_integrals(generativeqc_context* cont
           radial_points, polar_points, context->last_detail);
       if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     }
-    const auto n = generativeqc::molecule::ao_count(system->data);
-    const auto count = 2 * n * n * (1 + (derivatives ? 3 * system->data.atoms.size() : 0));
-    if (output_count != count) throw std::invalid_argument("ECP output buffer size mismatch");
+    using generativeqc::runtime::checked_add;
+    using generativeqc::runtime::checked_multiply;
+    const auto nao = generativeqc::molecule::ao_count(system->data);
+    std::size_t matrix = 0, panels = 0, count = 0;
+    if ((derivatives && !checked_multiply(3, system->data.atoms.size(), panels)) ||
+        !checked_add(panels, 1, panels) || !checked_multiply(panels, 2, panels) ||
+        !checked_multiply(nao, nao, matrix) || !checked_multiply(matrix, panels, count) ||
+        output_count != count)
+      throw std::invalid_argument("ECP output buffer size mismatch or overflow");
     generativeqc::integrals::EcpData result;
     if (context->state.executed_backend == GENERATIVEQC_BACKEND_CUDA &&
         !system->data.ecp_terms.empty()) {

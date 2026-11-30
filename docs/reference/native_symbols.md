@@ -272,6 +272,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_precision_controls_query_v1](#native-c-generativeqc-precision-controls-query-v1)
 - [generativeqc_precision_candidate_action_query_v1](#native-c-generativeqc-precision-candidate-action-query-v1)
 - [generativeqc_precision_audit_seed_action_query_v1](#native-c-generativeqc-precision-audit-seed-action-query-v1)
+- [generativeqc_precision_audit_seed_capture_query_v1](#native-c-generativeqc-precision-audit-seed-capture-query-v1)
 - [generativeqc_precision_execution_callback_v1](#native-c-generativeqc-precision-execution-callback-v1)
 - [generativeqc_precision_execution_run_v1](#native-c-generativeqc-precision-execution-run-v1)
 - [generativeqc_observable_comparison_query_v1](#native-c-generativeqc-observable-comparison-query-v1)
@@ -7191,6 +7192,34 @@ snapshot read/write, device work, Python fallback, or lease ownership change.
 
 **Units.** Action and role values are dimensionless enum codes.
 
+(native-c-generativeqc-precision-audit-seed-capture-query-v1)=
+## generativeqc_precision_audit_seed_capture_query_v1
+
+Source: [precision_admission.h](../../include/generativeqc/precision_admission.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_precision_audit_seed_capture_query_v1 ( const generativeqc_precision_audit_seed_capture_context_v1 * context , generativeqc_precision_audit_seed_capture_v1 * output ) ;
+```
+
+**Behavior.** Decide whether to try retaining an independent audit seed after a
+successful regular FP64 audit with warm-start updates enabled. Fallback
+verification and disabled updates never retain or replace audit history.
+
+**Inputs.** Nonnull versioned context and output. Role is one of the declared
+audit-seed roles; success and update facts are Boolean codes.
+
+**Outputs.** Transactionally write policy version 1 and RETAIN or SKIP.
+
+**Errors.** INVALID_ARGUMENT for unknown roles or malformed Boolean facts;
+ABI_MISMATCH for incompatible descriptor headers. Output stays unchanged.
+
+**Lifetime.** Inputs are copied before output is written; no pointer is retained.
+
+**Execution.** Constant-storage, allocation-free host decision; no solve,
+snapshot read/write, resource allocation, Python fallback or lease ownership.
+
+**Units.** Role and decision values are dimensionless enum codes.
+
 (native-c-generativeqc-precision-execution-callback-v1)=
 ## generativeqc_precision_execution_callback_v1
 
@@ -7745,7 +7774,8 @@ A nonstationary input requires an already negative target mode, not minimum esca
 All controls are explicit, finite and positive; coordinate triples are finite Bohr.
 project_rigid_motions is zero or one. The optional initial_mode has count values.
 All numerical output pointers and detail are required and must not overlap inputs
-or one another. coordinate_count<=max_coordinates<=300. detail_capacity>=1.
+or one another. coordinate_count must fit max_coordinates and the checked numeric budget.
+detail_capacity>=1.
 evaluator is required; progress and cancelled may be NULL. Callbacks bind one fixed
 physical model/state policy; this mathematical owner does not establish their chemistry.
 

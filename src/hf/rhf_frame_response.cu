@@ -707,9 +707,10 @@ static RHFFrameResponseResult rhf_frame_response_cuda_attempt(
   if (options.orbital_screening_tolerance > 0) total = checked_add(total, bytes(checked_mul(o, v)));
   if (total > options.maximum_bytes)
     throw std::length_error("RHF frame response exceeds complete numeric budget");
-  const auto df_derivative_budget =
-      options.df_reference ? std::min<std::size_t>((options.maximum_bytes - total) / 2, 1ULL << 30)
-                           : 0;
+  // Share the remaining endpoint budget with the prepared contraction binding
+  // and optional inverse. The generated DF derivative already bounds the host
+  // and device workspaces within its share, including the fixed metric panels.
+  const auto df_derivative_budget = options.df_reference ? (options.maximum_bytes - total) / 2 : 0;
   total = checked_add(total, df_derivative_budget);
   RHFFrameResponseResult result;
   const auto binding_bytes = checked_add(kProviderAllowance, maps::prepared_host_bytes());

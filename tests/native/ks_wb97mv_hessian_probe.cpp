@@ -177,7 +177,7 @@ void probe_response_pairs(bool include_exchange, bool wide, bool windowed) {
                 bytes && products &&
                 scf::cuda_direct_jk_plan_diagnostic(plan.get()).device_bytes == before + bytes,
             "response pair allocation not published: " + detail);
-    if (wide) {
+    if (wide && !include_exchange) {
       require(scf::retire_cuda_direct_jk_response_values(plan.get(), detail) ==
                   GENERATIVEQC_STATUS_SUCCESS,
               detail);
@@ -1142,8 +1142,8 @@ int main(int argc, char** argv) {
   try {
     const auto mode = argc == 2 ? std::string_view(argv[1]) : std::string_view{};
     if (mode == "coulomb-pairs" || mode == "hybrid-pairs" || mode == "coulomb-pairs-wide" ||
-        mode == "coulomb-pairs-windowed") {
-      probe_response_pairs(mode == "hybrid-pairs", mode == "coulomb-pairs-wide",
+        mode == "hybrid-pairs-wide" || mode == "coulomb-pairs-windowed") {
+      probe_response_pairs(mode.starts_with("hybrid"), mode.ends_with("-wide"),
                            mode == "coulomb-pairs-windowed");
       return 0;
     }

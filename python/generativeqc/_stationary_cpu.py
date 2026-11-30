@@ -369,19 +369,14 @@ def _admit_work(
     ):
         if actual > budget:
             raise ValueError(f"{label} work budget exceeded")
-    ecp_samples = 0
+    ecp_samples = ecp_term_visits = 0
     if state._source.hamiltonian == "scalar-semilocal-ecp":
-        # Explicit dense-provider domain bounds radial term/AO preparation as
-        # well as pair sampling. This does not claim a host memory budget.
-        if (
-            n > 16
-            or natom > 8
-            or basis.nprimitive > 128
-            or len(state._source.ecp_terms) > 128
-        ):
-            raise ValueError("ECP diagnostic dense-export domain exceeded")
+        active_centers = sum(core > 0 for core in state._source.ecp_cores)
+        ecp_terms = len(state._source.ecp_terms)
+        if ecp_terms > np.iinfo(np.intc).max:
+            raise ValueError("ECP term count exceeds the native radial index range")
         ecp_samples = (
-            sum(core > 0 for core in state._source.ecp_cores)
+            active_centers
             * (n * (n + 1) // 2)
             * 2
             * (
@@ -391,6 +386,13 @@ def _admit_work(
         )
         if ecp_samples > max_ecp_pair_samples:
             raise ValueError("ECP quadrature pair-sample work budget exceeded")
+        # The CPU provider shares the radial potentials with every AO pair.
+        # Each layer scans all terms even when only one center uses them.
+        ecp_term_visits = (
+            active_centers * (COARSE_RADIAL_POINTS + REFINED_RADIAL_POINTS) * ecp_terms
+        )
+        if ecp_term_visits > max_ecp_pair_samples:
+            raise ValueError("ECP radial term work budget exceeded")
     return {
         "ordered_pairs": n * n,
         "ordered_quartets": n**4 if quartet_passes else 0,
@@ -415,6 +417,7 @@ def _admit_work(
         "grid_pair_work_bound": grid_pair_work,
         "grid_pair_work_budget": max_grid_pair_visits,
         "ecp_quadrature_pair_samples": ecp_samples,
+        "ecp_radial_term_visit_bound": ecp_term_visits,
         "ecp_pair_sample_budget": max_ecp_pair_samples,
     }
 
@@ -552,6 +555,7 @@ def complete_rks_gradient_diagnostic(
                 )
             ),
             native_fitted_integrals=native_fitted_integrals,
+            library=getattr(state._source, "_library", None),
         )
         host_bound = sum(inventory.values())
         if host_bound > max_host_bytes:
@@ -560,6 +564,29 @@ def complete_rks_gradient_diagnostic(
             additional_host_numeric_bound=host_bound,
             additional_host_budget=max_host_bytes,
         )
+    elif state._source.hamiltonian == "scalar-semilocal-ecp":
+        from ._cpu_force_resources import CPU_FORCE_HOST_CAP
+        from .resources_hf import _ecp_workspace
+
+        # Diagnostics without a complete-host promise still bound the native
+        # ECP provider and the mutable/immutable copies of its dense export.
+        ecp_bytes = (
+            _ecp_workspace(
+                {
+                    "atoms": basis.natom,
+                    "orbital": {
+                        "nbf": basis.nao,
+                        "cartesian_nbf": basis.nao,
+                        "primitives": basis.nprimitive,
+                        "ecp_terms": len(state._source.ecp_terms),
+                    },
+                },
+                library=getattr(state._source, "_library", None),
+            )
+            + 96 * basis.natom * basis.nao**2
+        )
+        if ecp_bytes > CPU_FORCE_HOST_CAP:
+            raise ValueError("CPU ECP derivative export byte budget exceeded")
     # Consume the exact graph proven by the live snapshot. Re-resolving the
     # descriptive method alias here would discard custom/global-hybrid
     # coefficients and split energy/Fock semantics from the derivative.

@@ -3014,17 +3014,11 @@ def _plan_stationary_cuda_tile(
 
         from .resources_hf import _ecp_workspace
 
-        # Dense export/contraction is a deliberately small diagnostic domain.
-        if (
-            n > 16
-            or na > 8
-            or basis.nprimitive > 128
-            or len(state._source.ecp_terms) > 128
-        ):
-            raise ValueError("ECP diagnostic dense-export domain exceeded")
+        active_pairs = sum(core > 0 for core in state._source.ecp_cores) * (
+            n * (n + 1) // 2
+        )
         ecp_pair_samples = (
-            sum(core > 0 for core in state._source.ecp_cores)
-            * (n * (n + 1) // 2)
+            active_pairs
             * 2
             * (
                 COARSE_RADIAL_POINTS * COARSE_POLAR_POINTS**2
@@ -3033,6 +3027,14 @@ def _plan_stationary_cuda_tile(
         )
         if ecp_pair_samples > max_ecp_pair_samples:
             raise ValueError("ECP quadrature pair-sample work budget exceeded")
+        # The native checked grids scan every term once per radial/AO pair,
+        # including terms that belong to a different ECP center.
+        term_count = len(state._source.ecp_terms)
+        term_visits = (
+            active_pairs * (COARSE_RADIAL_POINTS + REFINED_RADIAL_POINTS) * term_count
+        )
+        if term_visits > max_ecp_pair_samples:
+            raise ValueError("ECP radial term work budget exceeded")
         ecp_workspace = _ecp_workspace(
             {
                 "atoms": na,
@@ -3040,10 +3042,11 @@ def _plan_stationary_cuda_tile(
                     "nbf": n,
                     "cartesian_nbf": n,
                     "primitives": basis.nprimitive,
-                    "ecp_terms": len(state._source.ecp_terms),
+                    "ecp_terms": term_count,
                 },
             },
             cuda=True,
+            library=getattr(state._source, "_library", None),
         )
         for name in ("ecp_local", "ecp_nonlocal"):
             tensor_plans[name] = plan_cuda(
@@ -3528,8 +3531,7 @@ def _complete_rks_cuda_gradient_diagnostic(
         return layout, work
 
     requested_tile_points = tile_points
-    from . import _cuda_force_resources
-    from ._cuda_force_resources import DF_FORCE_DEVICE_CAP, DF_FORCE_HOST_CAP
+    from ._cuda_force_resources import expanded_cuda_force_tile
 
     # Large fitted grids need both a larger AO tile and the phased Becke cache.
     # A larger tile under the original small cap can evict that cache and lose
@@ -3542,25 +3544,22 @@ def _complete_rks_cuda_gradient_diagnostic(
         and callable(getattr(state._source, "stationary_integral_device_reserve", None))
     )
     preferred_tile_points = 512
-    if large_fitted:
-        preferred_tile_points = (
-            1024
-            if max_device_bytes >= DF_FORCE_DEVICE_CAP
-            and max_host_bytes >= DF_FORCE_HOST_CAP
-            else 256
-        )
-    if (
+    direct_candidate = (
         not large_fitted
         and not ecp
-        and na >= _cuda_force_resources.DIRECT_FORCE_MIN_ATOMS
         and callable(getattr(state._source, "cuda_integral_derivatives", None))
-        and max_device_bytes >= DF_FORCE_DEVICE_CAP
-        and max_host_bytes >= DF_FORCE_HOST_CAP
+    )
+    if (large_fitted or direct_candidate) and expanded_cuda_force_tile(
+        na,
+        density_fitted=large_fitted,
+        hamiltonian="scalar-semilocal-ecp" if ecp else "all-electron",
+        device_bytes=max_device_bytes,
+        host_bytes=max_host_bytes,
+        library=getattr(state._source, "_library", None),
     ):
-        # Large Direct owners can otherwise fall to 256 points when the
-        # original host cap cannot hold both AO staging and phased geometry.
-        # The shared dry search retains smaller tiles on any capacity refusal.
         preferred_tile_points = 1024
+    elif large_fitted:
+        preferred_tile_points = 256
     layout, grid_work, ao_capacity_fallback = _plan_stationary_optional_ao_schedule(
         grid_points=len(state.grid.points),
         tile_points=tile_points,

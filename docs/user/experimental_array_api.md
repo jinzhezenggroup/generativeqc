@@ -197,8 +197,10 @@ planner/source tests alone do not qualify a GPU endpoint.
 
 Native compilation requires a C++/CUDA toolchain and a verified compiler-cache
 launcher. `cache`, `max_bytes`, `max_work`, `max_nodes` and `compile_timeout`
-control artifacts, resources and finite compiler lifetime. Forward and
-derivative programs pass the same backend admission. Native CPU supports float64
+control artifacts, resources and finite compiler lifetime. `max_nodes` is a
+positive signed 64-bit budget (default 4096); increasing it does not increase
+the byte, work, or compiler-time budgets. Forward and derivative programs
+pass the same backend admission. Native CPU supports float64
 contractions, shape/index transforms, reductions and finite-domain `exp`, `log`,
 `sqrt` and exact `pow`; CUDA admits float32 and float64 for these scalar functions.
 The materializing CPU backend also accepts one-byte Boolean inputs, constants,
@@ -616,8 +618,8 @@ and reports zero native force-endpoint calls for this mode.
 ### Integral AD admission and resource limits
 
 This endpoint admits all-electron RHF and UHF with a positive electron count and
-compatible integer spin multiplicity, up to 256 atoms and 256 Cartesian AOs,
-subject to the tighter budgets below. `IntegralHF(method="uhf",
+compatible integer spin multiplicity and native Cartesian index ranges,
+subject to the resource budgets below. `IntegralHF(method="uhf",
 spin_multiplicity=2, ...)` and `IntegralUHF(..., spin_multiplicity=2)` select a
 doublet; `MolecularModel` uses its existing `multiplicity=2` argument. The source algebra admits s/p/d/f/g components; this does not guarantee
 that a complete high-angular basis fits the symbolic or native compile budget.
@@ -779,10 +781,12 @@ second order binds directional gradient sources to existing response solvers. A 
 compiled owner's source bindings; it is not a standalone TensorIR executable
 with only the user's original inputs.
 
-Configuration requires a nonempty tuple of at most 256 nuclei, a valid
-method-specific electron/spin occupation, an admitted Gaussian basis, float64
-coordinates, finite positive tolerances and bounded iteration counts. Restricted
-RHF specifically requires a positive even electron count and singlet multiplicity.
+Configuration requires a nonempty tuple of nuclei whose count fits the native
+system descriptor, a valid method-specific electron/spin occupation, an admitted
+Gaussian basis, float64 coordinates, finite positive tolerances and bounded
+iteration counts. The tensor and scientific owners independently admit the actual
+shape and resource demand; the frontend imposes no fixed nucleus ceiling.
+Restricted RHF requires a positive even electron count and singlet multiplicity.
 Scientifically annotated coordinates must use complete, spin-independent `atom`
 and `cartesian` index spaces; matching AO/orbital extents do not authorize a
 nuclear-coordinate binding. These domains survive native snapshots and AD.
@@ -790,11 +794,14 @@ Density fitting, unrestricted methods and ECPs are admitted *only* when the
 selected native Calculator supports the exact requested basis, backend and
 analytic derivative; the generic interface does not create missing scientific
 capabilities. Nested molecular dependencies in geometry remain unsupported.
-Capture admits at most 16 distinct molecular sources. Native
-nonconvergence, basis/derivative/resource errors propagate without publication
-or fallback. `resource_budget` is the existing `ResourceBudget` for native method
-preflight; the compiler's `max_bytes`/`max_work`/`max_nodes` bound **tensor algebra**,
-not the independent SCF/J/K endpoint's work or resident memory.
+For each specialization, capture checks the combined source geometry graphs
+against `max_nodes`, and the source metadata and numeric snapshots against
+`max_bytes`, independently of the tensor algebra plan. Repeated identical
+sources share one record; there is no fixed limit on distinct sources. Native
+nonconvergence and basis, derivative, or resource errors propagate without
+publication or fallback. `resource_budget` remains the `ResourceBudget` for
+native method preflight. The compiler budgets do not bound native SCF/J/K work
+or resident memory.
 
 `backend="cuda"` must be selected on both `MolecularModel` and `compile`/AD, with the same
 logical `device`. The interface stages host coordinates/results, not resident

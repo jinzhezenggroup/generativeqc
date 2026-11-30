@@ -159,7 +159,7 @@ class _NativeSpinModel:
         self._closed = False
         self._signature = calculator._model_signature()
         n = basis.nao
-        if n > policy.maximum_ao:
+        if policy.maximum_ao is not None and n > policy.maximum_ao:
             raise SpinRootUnqualified("native root AO domain exceeds policy")
         try:
             self.batch = calculator.prepare_batch(
