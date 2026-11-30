@@ -209,6 +209,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc::HostResources::HostResources](#native-cpp-generativeqc-hostresources-hostresources)
 - [generativeqc::HostResources::snapshot](#native-cpp-generativeqc-hostresources-snapshot)
 - [generativeqc::HostResources::get](#native-cpp-generativeqc-hostresources-get)
+- [generativeqc::KsDiagnostics](#native-cpp-generativeqc-ksdiagnostics)
 - [generativeqc::Calculation](#native-cpp-generativeqc-calculation)
 - [generativeqc::Calculation::Calculation](#native-cpp-generativeqc-calculation-calculation)
 - [generativeqc::Calculation::Calculation-host-resources](#native-cpp-generativeqc-calculation-calculation-host-resources)
@@ -218,6 +219,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc::Calculation::operator=-copy](#native-cpp-generativeqc-calculation-copy-assignment-copy)
 - [generativeqc::Calculation::Calculation-move](#native-cpp-generativeqc-calculation-calculation-move)
 - [generativeqc::Calculation::supported_properties](#native-cpp-generativeqc-calculation-supported-properties)
+- [generativeqc::Calculation::ks_diagnostics](#native-cpp-generativeqc-calculation-ks-diagnostics)
 - [generativeqc::Calculation::initial_guess_diagnostic](#native-cpp-generativeqc-calculation-initial-guess-diagnostic)
 - [generativeqc::Calculation::execute](#native-cpp-generativeqc-calculation-execute)
 - [generativeqc::BatchItemResult](#native-cpp-generativeqc-batchitemresult)
@@ -5688,6 +5690,23 @@ const generativeqc_host_resources * get ( ) const noexcept
 
 **Lifetime.** The wrapper must outlive uses of the borrowed handle.
 
+(native-cpp-generativeqc-ksdiagnostics)=
+## generativeqc::KsDiagnostics
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+struct KsDiagnostics
+```
+
+**Behavior.** Own the last physical KS summary and iteration history copied by Calculation.
+
+**Outputs.** summary carries aggregate diagnostics; iterations contains physical SCF rows in report order.
+
+**Lifetime.** Values remain valid independently of the Calculation and its Context.
+
+**Units.** Energies are in Hartree; density and residual conventions follow the native records.
+
 (native-cpp-generativeqc-calculation)=
 ## generativeqc::Calculation
 
@@ -5877,6 +5896,29 @@ remains borrowed by this wrapper during the call.
 **Errors.** Throws Error if the native context query fails.
 
 **Execution.** Synchronous, Python-free; serialize against execute/destruction.
+
+(native-cpp-generativeqc-calculation-ks-diagnostics)=
+## generativeqc::Calculation::ks_diagnostics
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+[[ nodiscard ]] std :: optional < KsDiagnostics > ks_diagnostics ( ) const
+```
+
+**Behavior.** Copy the last completed KS summary and its physical iteration history.
+
+**Inputs.** Live Calculation; non-KS or execution without a completed record returns nullopt.
+
+**Outputs.** Owns the summary and all history rows; no native buffers remain borrowed.
+
+**Lifetime.** The result survives later execution and owner destruction.
+
+**Errors.** Throws Error on query failure other than NOT_IMPLEMENTED; allocation can throw.
+
+**Execution.** Synchronous; serialize with execution and destruction of the same owner.
+
+**Units.** Energies in Hartree; see native descriptor for density and residual semantics.
 
 (native-cpp-generativeqc-calculation-initial-guess-diagnostic)=
 ## generativeqc::Calculation::initial_guess_diagnostic

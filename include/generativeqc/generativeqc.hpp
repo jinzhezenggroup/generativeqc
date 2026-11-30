@@ -544,7 +544,12 @@ class HostResources {
       handle_{nullptr, generativeqc_host_resources_destroy_v1};
 };
 
-/** Owned diagnostics from the most recent physical KS solve. */
+/** @native-contract generativeqc::KsDiagnostics
+ * @behavior Own the last physical KS summary and iteration history copied by Calculation.
+ * @outputs summary carries aggregate diagnostics; iterations contains physical SCF rows in report order.
+ * @lifetime Values remain valid independently of the Calculation and its Context.
+ * @units Energies are in Hartree; density and residual conventions follow the native records.
+ */
 struct KsDiagnostics {
   generativeqc_ks_diagnostic summary{};
   std::vector<generativeqc_ks_iteration> iterations;

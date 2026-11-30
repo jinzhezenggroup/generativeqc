@@ -19,28 +19,37 @@ def package(site: Path, output: Path) -> None:
         raise ValueError("Pages output must be outside the input site")
     binary = site / "generativeqc_web.wasm"
     size = binary.stat().st_size
-    with binary.open("rb") as source:
-        with TemporaryFile() as compressed:
-            with gzip.GzipFile(fileobj=compressed, mode="wb", compresslevel=6, mtime=0) as gzip_stream:
-                shutil.copyfileobj(source, gzip_stream)
-            if not 0 < compressed.tell() <= 64 * PART_BYTES:
-                raise ValueError("WASM package exceeds the manifest's 64-part limit")
-            compressed.seek(0)
-            # Immutable paths must identify the served bytes, not just the
-            # decoded binary: a different zlib build can emit different gzip.
-            version = hashlib.file_digest(compressed, "sha256").hexdigest()
-            compressed.seek(0)
-            # A fresh directory avoids including obsolete versions or upload state.
-            shutil.copytree(site, output, ignore=shutil.ignore_patterns(binary.name))
-            shard_dir = output / "engine" / version
-            shard_dir.mkdir(parents=True)
-            parts = []
-            while payload := compressed.read(PART_BYTES):
-                (shard_dir / f"part-{len(parts):02d}").write_bytes(payload)
-                digest = base64.b64encode(hashlib.sha256(payload).digest()).decode("ascii")
-                parts.append({"bytes": len(payload), "integrity": f"sha256-{digest}"})
-    manifest = {"schema": 1, "version": version, "encoding": "gzip", "decodedBytes": size, "parts": parts}
-    (output / "engine-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    with binary.open("rb") as source, TemporaryFile() as compressed:
+        with gzip.GzipFile(
+            fileobj=compressed, mode="wb", compresslevel=6, mtime=0
+        ) as gzip_stream:
+            shutil.copyfileobj(source, gzip_stream)
+        if not 0 < compressed.tell() <= 64 * PART_BYTES:
+            raise ValueError("WASM package exceeds the manifest's 64-part limit")
+        compressed.seek(0)
+        # Immutable paths must identify the served bytes, not just the
+        # decoded binary: a different zlib build can emit different gzip.
+        version = hashlib.file_digest(compressed, "sha256").hexdigest()
+        compressed.seek(0)
+        # A fresh directory avoids including obsolete versions or upload state.
+        shutil.copytree(site, output, ignore=shutil.ignore_patterns(binary.name))
+        shard_dir = output / "engine" / version
+        shard_dir.mkdir(parents=True)
+        parts = []
+        while payload := compressed.read(PART_BYTES):
+            (shard_dir / f"part-{len(parts):02d}").write_bytes(payload)
+            digest = base64.b64encode(hashlib.sha256(payload).digest()).decode("ascii")
+            parts.append({"bytes": len(payload), "integrity": f"sha256-{digest}"})
+    manifest = {
+        "schema": 1,
+        "version": version,
+        "encoding": "gzip",
+        "decodedBytes": size,
+        "parts": parts,
+    }
+    (output / "engine-manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
     shutil.copyfile(Path(__file__).with_name("_headers"), output / "_headers")
 
 
