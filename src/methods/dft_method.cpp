@@ -4242,13 +4242,14 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     if (dispersion->composite_profile == 0) {
       std::vector<std::uint32_t> atom_counts;
       atom_counts.reserve(systems.size());
-      const auto bound = dispersion->kind == 3 ? dft::dispersion::kD4MaximumAtoms
-                                               : dft::dispersion::kD3MaximumAtomsPerSystem;
       for (const auto& system : systems) {
-        if (system.atoms.size() > bound)
+        const auto count = system.atoms.size();
+        if (dispersion->kind == 3 ? !dft::dispersion::d4_runtime_atom_count_indexable(
+                                        context.requested_backend, count)
+                                  : count > dft::dispersion::kD3MaximumAtomsPerSystem)
           throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                            "dispersion system exceeds the production per-system atom bound");
-        atom_counts.push_back(static_cast<std::uint32_t>(system.atoms.size()));
+                            "dispersion topology exceeds the provider's atom indexing range");
+        atom_counts.push_back(static_cast<std::uint32_t>(count));
       }
       const auto correction_cap =
           dispersion->kind == 3

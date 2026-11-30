@@ -884,7 +884,7 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
     // D3/D4 owner for its complete fleet, including replicated CUDA tables;
     // standalone ragged-owner sizing would undercount that retained storage.
     // The native correction owner covers both energy and analytic forces.
-    if (atoms.size() > std::numeric_limits<std::uint32_t>::max() || (d4 && atoms.size() > 256) ||
+    if (atoms.size() > std::numeric_limits<std::uint32_t>::max() ||
         std::any_of(atoms.begin(), atoms.end(), [](const auto& atom) {
           return atom.atomic_number < 1 || atom.atomic_number > 86;
         })) {
