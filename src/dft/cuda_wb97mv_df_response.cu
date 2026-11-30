@@ -37,6 +37,7 @@ struct Plan {
   } fock_only, weights_only;
   bool fit_charge{};
   bool split_coulomb_action{};
+  bool combined_action{};
   bool reserve(std::size_t count, std::size_t& offset) {
     offset = bytes;
     std::size_t increment{};
@@ -127,10 +128,18 @@ cudaError_t plan(const CudaWb97mvDfShape& shape, const CudaWb97mvDfOptions& opti
         result.action_terms > options.max_affine_term_visits)
       return cudaErrorInvalidValue;
   }
+  const bool allow_split =
+      options.split_coulomb_action && result.fit_charge && !options.spectral_metric;
   const auto selected = [&](auto reference_ws, auto reference_work, auto response_ws,
                             auto response_work) {
-    return admit(reference_ws, reference_work, result.reference_terms) &&
-           admit(response_ws, response_work, result.action_terms);
+    if (!admit(reference_ws, reference_work, result.reference_terms)) return false;
+    const auto reference_plan = result;
+    if (admit(response_ws, response_work, result.action_terms)) {
+      result.combined_action = true;
+      return true;
+    }
+    result = reference_plan;
+    return allow_split;
   };
   if (result.fit_charge) {
     if (!admit(shape.spins == 1 ? METRIC_LEAF(options, workspace_rks_fit_charge)
@@ -171,12 +180,21 @@ cudaError_t plan(const CudaWb97mvDfShape& shape, const CudaWb97mvDfOptions& opti
                                               METRIC_LEAF(options, workspace_uks_response_coulomb),
                                               METRIC_LEAF(options, work_uks_response_coulomb)));
   if (!supported) return cudaErrorInvalidValue;
-  if (options.split_coulomb_action && result.fit_charge && !options.spectral_metric) {
+  if (allow_split) {
+    const auto combined_map_bytes = result.map_bytes;
     const auto partition = [&](auto workspace, auto work, Plan::Work& charge) {
       std::size_t bytes{};
-      return workspace(extents, bytes) == cudaSuccess &&
-             work(extents, charge.affine, charge.products) && bytes <= result.map_bytes &&
-             charge.affine <= result.action_terms && charge.products <= result.matrix_action_terms;
+      if (workspace(extents, bytes) != cudaSuccess ||
+          !work(extents, charge.affine, charge.products))
+        return false;
+      if (result.combined_action)
+        return bytes <= combined_map_bytes && charge.affine <= result.action_terms &&
+               charge.products <= result.matrix_action_terms;
+      if (charge.affine > options.max_affine_term_visits ||
+          charge.products > options.max_matrix_terms)
+        return false;
+      result.map_bytes = std::max(result.map_bytes, bytes);
+      return true;
     };
     const bool rks = shape.spins == 1;
     result.split_coulomb_action =
@@ -189,6 +207,14 @@ cudaError_t plan(const CudaWb97mvDfShape& shape, const CudaWb97mvDfOptions& opti
                 : maps::workspace_uks_response_coulomb_weights,
             rks ? maps::work_rks_response_coulomb_weights : maps::work_uks_response_coulomb_weights,
             result.weights_only);
+    if (!result.combined_action) {
+      // A dense caller can request each partition independently. Never fall
+      // back to a combined kernel that did not fit its original work caps.
+      if (!result.split_coulomb_action) return cudaErrorInvalidValue;
+      result.action_terms = std::max(result.fock_only.affine, result.weights_only.affine);
+      result.matrix_action_terms =
+          std::max(result.fock_only.products, result.weights_only.products);
+    }
   }
   if (detail) *detail = "fitted response workspace exceeds its explicit device bound";
   const auto charge = result.split_coulomb_action ? shape.naux : 0;
@@ -671,6 +697,10 @@ cudaError_t CudaWb97mvDfResponse::apply(const double* delta_density,
   if (error != cudaSuccess) return error;
   const auto& layout = state.layout;
   if (!layout.split_coulomb_action) action = CudaWb97mvDfAction::all;
+  if (action == CudaWb97mvDfAction::all && !layout.combined_action) {
+    if (detail) *detail = "fitted response admits only split actions at this shape";
+    return cudaErrorNotSupported;
+  }
   const bool fitted_charge = output.frozen_charge_motion || output.frozen_rhs;
   if (fitted_charge && (action != CudaWb97mvDfAction::fock_direction ||
                         !output.frozen_charge_motion || !output.frozen_rhs))
