@@ -2063,6 +2063,12 @@ Zero right density gives the frozen nuclear grid Fock; nonzero right density
 includes its total directional response. This is not the integral Fock or a
 complete stationary Hessian.
 
+For a wide, dense Hessian, the frozen grid can also retain four density–AO
+product panels. Their actual size is charged to both the grid lease and the
+remaining device budget after the other retained response maps. If either
+budget is too small or the allocation is refused, the grid uses the existing
+uncached contraction.
+
 The ordinary fixed-grid layout remains the default and incurs no nuclear
 storage or traversal. Nuclear admission separately bounds caller arena bytes,
 ordered pair evaluations and compiler-counted materialized affine term visits,
