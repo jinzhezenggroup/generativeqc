@@ -1690,6 +1690,16 @@ class PreparedBatch:
 
             candidate = revalidate_resource_plan(candidate, library=self._library)
             candidate.require_feasible()
+            if current.identity.backend == "cpu" and current.name == "ks":
+                from .resources_ks import selected_cpu_ao_cache_bytes
+
+                prepared_cache = selected_cpu_ao_cache_bytes(self.resource_plan)
+                requested_cache = selected_cpu_ao_cache_bytes(candidate)
+                if prepared_cache is not None and requested_cache != prepared_cache:
+                    raise MemoryError(
+                        "requested CPU forces change the prepared AO cache allowance; "
+                        "prepare a new batch for both properties"
+                    )
         return current, candidate
 
     def execute(

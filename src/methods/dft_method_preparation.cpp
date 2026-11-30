@@ -254,9 +254,19 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
       throw MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH, "KS execution-plan ABI mismatch");
     if (ks_input->struct_size != sizeof(generativeqc_ks_options) &&
         ks_input->struct_size != sizeof(generativeqc_ks_precision_options) &&
-        ks_input->struct_size != sizeof(generativeqc_ks_nonlocal_grid_options))
+        ks_input->struct_size != sizeof(generativeqc_ks_nonlocal_grid_options) &&
+        ks_input->struct_size != sizeof(generativeqc_ks_cpu_ao_cache_options))
       throw MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH,
                         "unknown or incomplete KS options extension");
+    if (ks_input->struct_size == sizeof(generativeqc_ks_cpu_ao_cache_options)) {
+      const auto& capacity =
+          *reinterpret_cast<const generativeqc_ks_cpu_ao_cache_options*>(ks_input);
+      if (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
+          capacity.ao_cache_bytes > std::numeric_limits<std::size_t>::max())
+        throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                          "invalid CPU KS AO cache allowance");
+      options.cpu_rks_ao_cache_bytes = static_cast<std::size_t>(capacity.ao_cache_bytes);
+    }
     if (ks_input->struct_size >= sizeof(generativeqc_ks_precision_options)) {
       const auto& application =
           *reinterpret_cast<const generativeqc_ks_precision_options*>(ks_input);
@@ -665,8 +675,11 @@ dft::GridSpec ks_grid_options(const generativeqc_method_descriptor& descriptor,
     }
   }
   dft::validate_grid_spec(grid);
-  if (input.struct_size == sizeof(generativeqc_ks_nonlocal_grid_options)) {
+  if (input.struct_size >= sizeof(generativeqc_ks_nonlocal_grid_options)) {
     const auto& extension = *reinterpret_cast<const generativeqc_ks_nonlocal_grid_options*>(&input);
+    if (input.struct_size == sizeof(generativeqc_ks_cpu_ao_cache_options) && !extension.grid &&
+        extension.version == 0 && extension.reserved == 0)
+      return grid;
     if (extension.version != 1 || extension.reserved != 0 || !extension.grid ||
         extension.grid->struct_size != sizeof(generativeqc_ks_options))
       throw MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH, "invalid nonlocal grid extension");
