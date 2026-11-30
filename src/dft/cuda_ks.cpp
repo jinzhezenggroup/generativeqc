@@ -679,9 +679,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_HOST_TILE_BYTES"
                                          : "GENERATIVEQC_KS_HOST_TILE_BYTES"),
         256ULL << 20);
-    if (!host.valid || !host_tile.valid ||
-        (host.ceiling && (!host_tile.ceiling || host_tile.ceiling > (512ULL << 20) ||
-                          host_tile.ceiling % sizeof(double))))
+    const bool usable_host_tile = host_tile.ceiling && host_tile.ceiling % sizeof(double) == 0;
+    if (!host.valid || !host_tile.valid || (host.ceiling && !usable_host_tile))
       throw std::invalid_argument("invalid KS host ERI cache capacity, bucket mask or tile size");
     // Local temporary spill is independently bounded and only considered for
     // repeated strict sources. A RAM-file/network directory has zero capacity.
@@ -703,8 +702,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_DISK_BUCKET_MASK"
                                          : "GENERATIVEQC_KS_DISK_BUCKET_MASK"),
         disk_limit, automatic_disk);
-    if (!disk.valid || (disk.ceiling && (!host_tile.ceiling || host_tile.ceiling > (512ULL << 20) ||
-                                         host_tile.ceiling % sizeof(double))))
+    if (!disk.valid || (disk.ceiling && !usable_host_tile))
       throw std::invalid_argument("invalid KS temporary ERI disk capacity, mask or tile size");
     const auto generic_fock =
         maximum_angular == 3 && scf::cuda_direct_jk_value_census_available(

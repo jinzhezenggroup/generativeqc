@@ -323,15 +323,20 @@ generativeqc_status DirectJkSourceLease::prepare(
       value_count_ < source_value_count_) {
     const auto used = checked_add(required, capacity_bytes_);
     const auto remaining = used < budget ? budget - used : 0;
-    const auto staging = checked_mul(2, host_tile_bytes);
     error = cudaMemGetInfo(&available, &total);
     if (error != cudaSuccess) return finish(cuda_status(error));
-    const auto device_available = available > (256ULL << 20) ? available - (256ULL << 20) : 0;
-    const auto host_allowance =
-        remaining > staging ? std::min(host_ceiling, remaining - staging) : 0;
+    constexpr std::size_t device_reserve = 256ULL << 20;
+    const auto device_available = available > device_reserve ? available - device_reserve : 0;
+    // Like the RHF response tier, leave at least half of each allowance for
+    // values and descriptors after accounting for two pinned and two device
+    // tiles. Clamp before charging staging: a large hint must not starve the
+    // cache or overflow the device reservation.
+    auto tile = std::min({host_tile_bytes, device_available / 2, host_ceiling / 4, remaining / 8});
+    tile -= tile % sizeof(double);
+    const auto host_allowance = tile ? std::min(host_ceiling, remaining - 2 * tile) : 0;
     if (host_allowance) {
       status = prepare_cuda_direct_jk_host_values(direct_.get(), host_allowance, device_available,
-                                                  host_tile_bytes, host_bucket_mask, reason_);
+                                                  tile, host_bucket_mask, reason_);
       if (optional_refusal(status)) {
         // Roll back only the optional host tier. Do not discard a profitable
         // GPU source or hide a driver/numerical error behind Direct fallback.
