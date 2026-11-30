@@ -304,6 +304,7 @@ class PreparedResident(PreparedCuda):
             resource_owner=resource_owner,
         )
         lib = self._library
+        self._device_ordinal = device
         lib.resident_abi.restype = ctypes.c_int
         if lib.resident_abi() != 1:
             self.close()
@@ -334,6 +335,7 @@ class PreparedResident(PreparedCuda):
         self._loaded, self._generation, self._ready = set(), 0, False
         self.transfers = {
             "h2d_bytes": 0,
+            "d2d_input_bytes": 0,
             "d2h_bytes": 0,
             "runs": 0,
             "synchronizations": 0,
@@ -342,6 +344,34 @@ class PreparedResident(PreparedCuda):
     def _invalidate(self) -> None:
         self._ready = False
         self._generation += 1
+
+    def _upload_device_span(
+        self, name: str, address: int, size: int, ready: int
+    ) -> None:
+        """Copy one validated foreign CUDA view while its caller holds the lease."""
+        with self._lock:
+            if not self._pointer:
+                raise RuntimeError("resident plan is closed")
+            slot = self._names[name]
+            upload = getattr(self._library, "resident_upload_device", None)
+            if upload is None:
+                raise RuntimeError("resident artifact has no device upload ABI")
+            upload.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+            ]
+            upload.restype = ctypes.c_int
+            self._invalidate()
+            self._loaded.discard(name)
+            checked_native_call(upload, self._pointer, slot, address, size, ready)
+            self._loaded.add(name)
+            self.transfers["d2d_input_bytes"] += size
+            self.transfers["synchronizations"] += 1
 
     def upload(self, feeds: typing.Any) -> None:
         """Upload all or selected named inputs once; reject invalid tensors first."""

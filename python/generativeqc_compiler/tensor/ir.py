@@ -112,6 +112,7 @@ COMPARISONS = frozenset(
     ("equal", "not_equal", "greater", "greater_equal", "less", "less_equal")
 )
 BOOLEAN_VIEWS = frozenset(("transpose", "reshape", "slice", "gather", "broadcast"))
+MAX_CONCAT_INPUTS = 64
 
 
 PRIMITIVES = {
@@ -160,6 +161,10 @@ PRIMITIVES["where"] = PrimitiveContract(
     "no unrestricted/generated AD rule; external-mask runtime reference AD only",
     "eager evaluation of all three operands; one selection per result element",
 )
+PRIMITIVES["concat"] = PrimitiveContract(
+    "all real operands; Boolean values are not differentiable",
+    "copy disjoint spans in operand order; pull back by slicing each span",
+)
 
 
 def _common(inputs: tuple[Node, ...]) -> TensorSpec:
@@ -197,6 +202,20 @@ def _axes(
     ):
         raise ValueError("invalid or repeated axes")
     return value
+
+
+def _generic_spec(spec: TensorSpec) -> bool:
+    """Only anonymous positional domains may be interpreted by shape alone."""
+    return (
+        spec.representation == "general"
+        and not spec.symmetries
+        and all(
+            index.space.kind == "matrix"
+            and index.space.name == f"_array_extent_{index.space.size}"
+            and index.space.spin is None
+            for index in spec.indices
+        )
+    )
 
 
 def _einsum_domains(
@@ -240,17 +259,7 @@ def _infer(
             left.spec.dtype != right.spec.dtype
         ):
             raise ValueError("where branches require the same real float dtype")
-        if any(
-            value.spec.representation != "general"
-            or value.spec.symmetries
-            or any(
-                index.space.kind != "matrix"
-                or index.space.name != f"_array_extent_{index.space.size}"
-                or index.space.spin is not None
-                for index in value.spec.indices
-            )
-            for value in inputs
-        ):
+        if any(not _generic_spec(value.spec) for value in inputs):
             raise ValueError(
                 "where supports only generic arrays; scientific domains are unsupported"
             )
@@ -433,6 +442,35 @@ def _infer(
             differentiable=source.spec.differentiable,
         )
     base = _common(inputs)
+    if op == "concat":
+        if len(inputs) > MAX_CONCAT_INPUTS:
+            raise ValueError(f"concat supports at most {MAX_CONCAT_INPUTS} operands")
+        if not _generic_spec(declared) or any(
+            not _generic_spec(node.spec) for node in inputs
+        ):
+            raise ValueError("concat supports only generic arrays")
+        axis = _axes((a["axis"],), len(base.indices))[0]
+        domains = tuple(index.domain for index in base.indices)
+        if any(
+            len(spec.indices) != len(domains)
+            or any(
+                index.domain != domains[position]
+                for position, index in enumerate(spec.indices)
+                if position != axis
+            )
+            for spec in (declared, *(node.spec for node in inputs))
+        ):
+            raise ValueError("concat requires matching domains outside its axis")
+        result_axis = declared.indices[axis]
+        extent = sum(node.spec.shape[axis] for node in inputs)
+        if (
+            result_axis.extent != extent
+            or result_axis.space.size != extent
+            or result_axis.start != 0
+            or result_axis.selection is not None
+        ):
+            raise ValueError("concat requires a fresh positional result axis")
+        return _result(inputs, indices=declared.indices)
     if base.dtype == "bool" and op not in BOOLEAN_VIEWS:
         raise ValueError(
             "bool TensorIR data cannot enter floating arithmetic or reductions"
@@ -602,6 +640,7 @@ _ATTRS = {
     "transpose": {"axes"},
     "reshape": set(),
     "slice": {"ranges"},
+    "concat": {"axis"},
     "gather": {"axis", "positions"},
     "indexed_gather": {"axis", "positions"},
     "scatter_add": {"axis", "positions"},
@@ -828,6 +867,27 @@ def _mapped_axis(value: Node, axis: int, index: Index) -> tuple[Index, ...]:
     indices = list(value.spec.indices)
     indices[axis] = index
     return tuple(indices)
+
+
+def concat(inputs: tuple[Node, ...], axis: int, index: Index) -> Node:
+    """Join generic values along a statically sized axis without arithmetic."""
+    if not inputs:
+        raise ValueError("concat requires operands")
+    return _make(
+        "concat", inputs, {"axis": axis}, indices=_mapped_axis(inputs[0], axis, index)
+    )
+
+
+def concat_ranges(node: Node) -> typing.Iterator[tuple[tuple[int, int], ...]]:
+    """Enumerate each operand's half-open slice in the concatenated result."""
+    axis = node.attrs["axis"]
+    ranges = [(0, extent) for extent in node.spec.shape]
+    start = 0
+    for child in node.inputs:
+        stop = start + child.spec.shape[axis]
+        ranges[axis] = (start, stop)
+        yield tuple(ranges)
+        start = stop
 
 
 def indexed_gather(

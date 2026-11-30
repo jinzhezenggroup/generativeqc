@@ -79,17 +79,19 @@ The following contracts describe capture, not the standard eager surface.
 | `moveaxis/flip` | Signed-axis reorder through transpose; generic flip through static gather up to 65,536 indices per reversed axis |
 | `broadcast_shapes/broadcast_arrays` | Static integer-shape calculus / individual explicit generic broadcasts; each input retains its dtype |
 | `broadcast_to` | Shape-only for generic arrays; scientific arrays require explicit indices/axis map |
+| `concat/stack` | Static list or tuple of up to 64 generic arrays; disjoint copies and reshape; first-order differentiation of real inputs |
 | `tile` | Generic bool/float32/float64 arrays; static tuple of nonnegative Python integers, padding shape or repetitions with leading ones; scalar, empty and rank-64 inputs use reshape/broadcast without enumerating positions; native dtype/byte/work limits remain in force |
 | indexing | Generic integer/slice/newaxis/ellipsis; scientific mode retains strict rank-preserving slices |
 | `take` | Static integer-tuple gather along one axis; negative positions count from that axis end; `axis=None` selects the sole axis of a one-dimensional input |
 | `tensordot/vecdot` | Static generic real contractions through TensorIR einsum; equal contracted extents; at most 52 labels; vecdot broadcasts remaining axes; annotated scientific domains require explicit einsum |
+| `linalg.diagonal/trace/outer` | Static real gather, reduction and broadcast product; matching index domains and zero offset for annotated diagonals |
 | `matmul`, `@` | Vector/matrix/batched generic arrays; scientific annotated path remains strict |
 | `asarray` | CPU bool/float32/float64 compiler inputs; no silent external-device transfer |
 | `astype` | Explicit float32/float64 conversion through an existing TensorIR `cast` (or NumPy eager); native physical copy/alias guarantees are not independently claimed |
 | `can_cast/result_type/isdtype/finfo` | Limited real-floating and Boolean-identity queries; no integer/complex families or Boolean/numeric promotion |
 | `zeros/ones/full` | Static shapes, finite float32/float64 or Boolean values; symbolic creation uses one exact scalar + TensorIR broadcast; integer defaults remain unsupported |
 | `zeros_like/ones_like/full_like` | Generic arrays only, preserve shape/dtype by default; scientifically annotated axes require an explicit typed TensorIR construction |
-| `compile` | Shape/dtype-specialized public TensorIR capture with reference execution; differentiable inputs are explicit |
+| `compile` | Shape/dtype-specialized TensorIR with bounded native CPU, explicit CUDA, or opt-in reference execution; differentiable inputs are explicit |
 | `einsum` | GenerativeQC extension lowered to existing TensorIR einsum |
 | dtype promotion | Generic float32/float64 operands promote to float64, using explicit TensorIR casts before ordinary binary arithmetic, matmul, tensordot, vecdot and einsum; scientific typed arrays remain strict |
 | dynamic Python control flow | Not supported |
@@ -114,6 +116,26 @@ semantics. Generic float32/float64 captured operands promote through explicit
 TensorIR casts, while scientific annotated domains reject implicit precision
 changes.
 
+### Dtype and derivative policy
+
+The symbolic dtype contract is intentionally not the standard eager type
+system. Booleans are typed data for admitted operations, never differential
+variables or implicit real operands. Integer and complex array data are not
+admitted; static axes, indices and exact integer/rational coefficients are not
+integer arrays. Generic real promotion and `astype` use explicit TensorIR cast
+nodes; a backend without that cast rejects the program. IEEE infinities and
+NaNs remain eager-only. Captured real-valued operations must stay in their
+finite numerical domain, and signed zero is preserved where the operation
+requires it. Scientific inputs remain stricter: matching extents do not imply
+matching domains, and implicit precision changes are forbidden.
+
+First-order JVP/VJP is qualified per operation and backend. Do not infer support
+for nested transforms from first-order coverage. The explicit forward-over-
+reverse HVP route remains limited to the admitted graph and molecular analytic
+providers; arbitrary nested transforms and higher-order selection are not part
+of the symbolic contract. Expanding these boundaries requires independent
+numerical gates and native resource/ABI admission, not only eager parity.
+
 Generic public inputs are assigned compiler-owned anonymous array dimensions
 whose identity is intentionally shape-based. This lets ordinary broadcasting,
 reshape, indexing, transpose and matmul lower to explicit TensorIR view/
@@ -125,9 +147,11 @@ but scientifically distinct populations.
 Internal compiler consumers continue to import
 `generativeqc_compiler.array_api.namespace` explicitly. The public facade
 re-exports the same canonical operations rather than constructing a second IR
-or mathematical identity. `__array_namespace__` and a versioned Array API
-declaration will only be added after a dedicated conformance matrix proves that
-the advertised namespace meets the corresponding standard version.
+or mathematical identity. The restricted conventional and density-fitted MP2
+energy and response expressions use that compiler namespace for slicing and
+contractions. They retain exact ordered sums, canonical outputs and existing
+native method owners; no MP2 solver policy moves into the frontend. Symbolic
+`VibeArray` still does not make a versioned Array API conformance declaration.
 
 ## Public experimental example
 

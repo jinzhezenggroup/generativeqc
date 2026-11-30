@@ -32,6 +32,8 @@ _NATIVE_CPU_CASES = {
     "full_like": lambda x: xp.full_like(x, 2),
     "sum": lambda x: xp.sum(x, axis=0, keepdims=True),
     "mean": lambda x: xp.mean(x, axis=0, keepdims=True),
+    "concat": lambda x: xp.concat((x, x[:, :1]), axis=-1),
+    "stack": lambda x: xp.stack((x, x), axis=-1),
     "permute_dims": lambda x: xp.permute_dims(x, (1, 0)),
     "reshape": lambda x: xp.reshape(x, (3, 2)),
     "broadcast_to": lambda x: xp.broadcast_to(x, (2, 2, 3)),
@@ -57,6 +59,13 @@ _NATIVE_CPU_CASES = {
     "tensordot": lambda x: xp.tensordot(x, x, axes=((1,), (1,))),
     "vecdot": lambda x: xp.vecdot(x, x[:1, :]),
     "einsum_extension": lambda x: xp.einsum("ij,ij->", x, x),
+    "linalg.diagonal": lambda x: xp.linalg.diagonal(x, offset=1),
+    "linalg.matmul": lambda x: xp.linalg.matmul(x, x.mT),
+    "linalg.matrix_transpose": lambda x: xp.linalg.matrix_transpose(x),
+    "linalg.outer": lambda x: xp.linalg.outer(x[0], x[1]),
+    "linalg.tensordot": lambda x: xp.linalg.tensordot(x, x, axes=((1,), (1,))),
+    "linalg.trace": lambda x: xp.linalg.trace(x, offset=-1),
+    "linalg.vecdot": lambda x: xp.linalg.vecdot(x, x[:1, :]),
 }
 
 
@@ -72,7 +81,10 @@ def test_coverage_matrix_matches_the_compiler_preview_inventory() -> None:
     )
     assert xp.capabilities()["operation_matrix"] == matrix
     for operation in matrix.values():
-        assert callable(getattr(xp, operation["function"]))
+        endpoint = xp
+        for attribute in operation["function"].split("."):
+            endpoint = getattr(endpoint, attribute)
+        assert callable(endpoint)
     assert matrix["einsum_extension"]["function"] == "einsum"
     assert matrix["slice_static"]["function"] == "slice"
     assert matrix["take_static"]["function"] == "take"
@@ -98,7 +110,26 @@ def test_coverage_distinguishes_boolean_data_and_reference_execution() -> None:
         }:
             assert operation["eager"] == "numpy-reference"
             assert operation["capture"] == "tensorir"
-        assert operation["native_cuda"] is False
+        assert operation["native_cuda"] == (
+            name
+            in {"concat", "stack", "linalg.diagonal", "linalg.outer", "linalg.trace"}
+        )
+
+
+def test_standard_matrix_distinguishes_eager_only_functions_from_capture() -> None:
+    report = xp.capabilities()
+    matrix = report["standard_operation_matrix"]
+    assert set(report["eager_functions"]) <= matrix.keys()
+    assert set(report["nonstandard_eager_extension_functions"]).isdisjoint(matrix)
+    assert matrix["finfo"]["capture"] == "static-dtype-query"
+    assert matrix["asarray"]["capture"] == "tensorir-identity-or-real-cast"
+    for eager_only in ("from_dlpack", "iinfo", "linalg.solve", "fft.fft"):
+        entry = matrix[eager_only]
+        assert entry["eager_device"] == "cpu"
+        assert entry["capture"] == "unsupported"
+        assert not entry["native_cpu"] and not entry["native_cuda"]
+    assert matrix["linalg.trace"]["native_cuda_dtypes"] == ("float32", "float64")
+    assert "static" in matrix["linalg.trace"]["audited_keywords"]["offset"]
 
 
 def test_native_cpu_coverage_is_explicit_and_float64_only() -> None:

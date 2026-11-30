@@ -117,6 +117,7 @@ def _logical_node_flops(node: Node) -> int:
         "constant",
         "gather",
         "indexed_gather",
+        "concat",
         "runtime_indexed_select",
         "runtime_cartesian_select",
     ):
@@ -994,9 +995,14 @@ def plan_cuda(
             offsets[i] = start
             if size:
                 active[i] = (start, size)
-            traffic += node.spec.size * node.spec.itemsize + sum(
-                nodes[c][0].spec.size * nodes[c][0].spec.itemsize for c in reads[i]
-            )
+            if node.op == "concat":
+                # The join copies one logical input per output; a repeated
+                # operand must count once per occurrence, not per arena slot.
+                traffic += 2 * node.spec.size * node.spec.itemsize
+            else:
+                traffic += node.spec.size * node.spec.itemsize + sum(
+                    nodes[c][0].spec.size * nodes[c][0].spec.itemsize for c in reads[i]
+                )
         g = gemm_contract(node)
         # Library admission depends on GEMM eligibility, not physical order.
         # The bounded layout pass assigns the final packed/direct kind below.

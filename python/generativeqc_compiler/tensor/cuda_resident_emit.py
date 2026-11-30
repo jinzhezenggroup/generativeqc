@@ -173,6 +173,11 @@ extern "C" int resident_upload(void* pointer, size_t slot, const void* host, siz
                                      {len(inputs)}, slot, const_cast<void*>(host), bytes,
                                      true, error, size);
 }}
+extern "C" int resident_upload_device(void* pointer, size_t slot, const void* source,
+                                      size_t bytes, void* ready, char* error, size_t size) {{
+    return generativeqc_resident::upload_device(pointer, generativeqc_resident::resident_inputs,
+                                               {len(inputs)}, slot, source, bytes, ready, error, size);
+}}
 extern "C" int resident_run(void* pointer, int profile, Metrics* result, char* error,
                             size_t size) {{
     if (!pointer || !result) {{

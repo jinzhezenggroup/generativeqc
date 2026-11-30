@@ -1,4 +1,4 @@
-"""CPU Array API linalg extension; no implicit TensorIR lowering."""
+"""CPU Array API linalg extension with explicitly admitted TensorIR lowerings."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def det(x: typing.Any, /) -> typing.Any:
 
 
 def diagonal(x: typing.Any, /, *, offset: typing.Any = 0) -> typing.Any:
-    """Execute standard CPU linalg.diagonal, returning protocol-aware arrays."""
+    """Extract matrix diagonals eagerly or through a bounded TensorIR gather."""
     return _dispatch("linalg.diagonal", x, offset=offset)
 
 
@@ -85,7 +85,7 @@ def matrix_transpose(x: typing.Any, /) -> typing.Any:
 
 
 def outer(x1: typing.Any, x2: typing.Any, /) -> typing.Any:
-    """Execute standard CPU linalg.outer, returning protocol-aware arrays."""
+    """Form the outer product of two vectors eagerly or through TensorIR."""
     return _dispatch("linalg.outer", x1, x2)
 
 
@@ -127,7 +127,7 @@ def tensordot(x1: typing.Any, x2: typing.Any, /, *, axes: typing.Any = 2) -> typ
 def trace(
     x: typing.Any, /, *, offset: typing.Any = 0, dtype: typing.Any = None
 ) -> typing.Any:
-    """Execute standard CPU linalg.trace, returning protocol-aware arrays."""
+    """Sum matrix diagonals eagerly or through a bounded TensorIR reduction."""
     return _dispatch("linalg.trace", x, offset=offset, dtype=dtype)
 
 

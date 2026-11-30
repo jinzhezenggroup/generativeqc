@@ -413,6 +413,16 @@ def broadcast_arrays(*arrays: object) -> tuple[typing.Any, ...]:
     return tuple(np.broadcast_arrays(*values))
 
 
+def concat(arrays: object, /, *, axis: int | None = 0) -> VibeArray:
+    """Capture a static sequence as one positional TensorIR join."""
+    return _namespace.concat(arrays, axis=axis)
+
+
+def stack(arrays: object, /, *, axis: int = 0) -> VibeArray:
+    """Capture a static sequence joined on a newly inserted axis."""
+    return _namespace.stack(arrays, axis=axis)
+
+
 def expand_dims(x: object, axis: int | tuple[int, ...]) -> typing.Any:
     """Insert singleton dimensions at unique signed axes in eager or generic symbolic arrays."""
     if isinstance(x, VibeArray):
@@ -654,6 +664,13 @@ def vecdot(x1: object, x2: object, *, axis: object = -1) -> typing.Any:
     if _symbolic(x1, x2):
         return _namespace.vecdot(x1, x2, axis=axis)
     return _eager_compute(np.vecdot, *_eager_operands(x1, x2), axis=axis)
+
+
+def linalg_trace(x: object, *, offset: int = 0, dtype: object = None) -> VibeArray:
+    """Capture a diagonal reduction with the existing explicit dtype policy."""
+    return _namespace.matrix_trace(
+        x, offset=offset, dtype=None if dtype is None else _dtype_name(dtype)
+    )
 
 
 def einsum(

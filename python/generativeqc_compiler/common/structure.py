@@ -20,7 +20,7 @@ ALLOWED = {
     "integral": {"integral", "common"},
     "tensor": {"tensor", "common"},
     "cc": {"cc", "tensor", "common"},
-    "mp2": {"mp2", "tensor", "common"},
+    "mp2": {"mp2", "array_api", "tensor", "common"},
     "array_api": {"array_api", "tensor"},
     "geometry": {"geometry", "tensor", "common"},
     "periodic": {"periodic", "common"},

@@ -167,6 +167,44 @@ def _convert(value: str, source: typing.Any, target: typing.Any) -> str:
     raise ValueError("unsupported TensorIR CUDA precision conversion")
 
 
+def _concat_value(
+    plan: TensorPlan, step: typing.Any, prefix: str, read: typing.Callable
+) -> str:
+    """Read one joined element with at most log2(64) branch comparisons."""
+    node = step.node
+    if not node.spec.size:
+        return f"return {scalar_type(node.spec.dtype).zero};"
+    shape, axis = node.spec.shape, node.attrs["axis"]
+    inner = prod(shape[axis + 1 :])
+    row_width = shape[axis] * inner
+    spans = []
+    offset = 0
+    for child, operand in zip(step.inputs, node.inputs, strict=True):
+        width = operand.spec.shape[axis] * inner
+        if width:
+            spans.append((offset, width, child))
+        offset += width
+
+    def emit(begin: int, end: int) -> str:
+        if end - begin == 1:
+            start, width, child = spans[begin]
+            index = f"row * {_integer(width)} + column - {_integer(start)}"
+            return f"return {read(child, index, prefix)};"
+        middle = (begin + end) // 2
+        return (
+            f"if (column < {_integer(spans[middle][0])}) {{\n{emit(begin, middle)}\n}}"
+            f" else {{\n{emit(middle, end)}\n}}"
+        )
+
+    # Child accessors resolve physical layout and virtual views. Each logical
+    # element reads exactly one span, even if an operand occurs multiple times.
+    return (
+        f"const I row = z / {_integer(row_width)};\n"
+        f"const I column = z % {_integer(row_width)};\n"
+        f"{emit(0, len(spans))}"
+    )
+
+
 def _value(
     plan: typing.Any,
     i: typing.Any,
@@ -199,6 +237,8 @@ def _value(
         # FP32 -> FP64 is exact; FP64 -> FP32 is explicit RN conversion.
         converted = _convert(value, source, scalar)
         return f"return finite({converted}, error, {i});"
+    if node.op == "concat":
+        return _concat_value(plan, step, prefix, read)
     if node.op == "add":
         lines = [f"{ty} value = {scalar.zero};"]
         for child, factor in zip(args, a["coefficients"], strict=True):

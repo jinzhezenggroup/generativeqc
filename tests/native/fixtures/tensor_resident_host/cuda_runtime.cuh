@@ -32,6 +32,20 @@ inline bool device_bytes(const void* pointer, size_t bytes) {
            bytes <= range.bytes - (address - range.begin);
   });
 }
+using cudaEvent_t = void*;
+inline constexpr int cudaMemoryTypeDevice = 2;
+struct cudaPointerAttributes {
+  int type, device;
+  const void* devicePointer;
+};
+inline int cudaPointerGetAttributes(cudaPointerAttributes* attributes, const void* pointer) {
+  if (!device_bytes(pointer, 1)) return 7;
+  *attributes = {cudaMemoryTypeDevice, host_current_device, pointer};
+  return 0;
+}
+inline int cudaStreamWaitEvent(int stream, cudaEvent_t ready, unsigned int flags) {
+  return stream == 73 && ready && !flags ? 0 : 7;
+}
 enum class WorkKind { copy, fill };
 struct PendingWork {
   WorkKind kind;

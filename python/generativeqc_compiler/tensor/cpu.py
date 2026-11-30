@@ -57,6 +57,7 @@ CPU_PRIMITIVES = (
             "transpose",
             "reshape",
             "slice",
+            "concat",
             "gather",
             "indexed_gather",
             "scatter_add",
@@ -250,7 +251,7 @@ def _emit_prepared_cpu(
         if node.spec.dtype not in ("float64", "bool"):
             raise ValueError("CPU lowering requires float64 or typed bool semantics")
         if node.spec.dtype == "bool" and node.op not in (
-            {"input", "constant"} | BOOLEAN_VIEWS | COMPARISONS
+            {"input", "constant", "concat"} | BOOLEAN_VIEWS | COMPARISONS
         ):
             raise ValueError(f"unsupported CPU Boolean primitive: {node.op}")
         offsets[node], cursor = cursor, cursor + node.spec.size
@@ -266,7 +267,9 @@ def _emit_prepared_cpu(
             reduction = prod(
                 v for k, v in domains.items() if k not in node.attrs["output"]
             )
-        if node.op in {"scatter_add", "segment_sum"}:
+        if node.op == "concat":
+            work += node.spec.size
+        elif node.op in {"scatter_add", "segment_sum"}:
             work += node.spec.size + node.inputs[0].spec.size
         else:
             work += node.spec.size * reduction * max(1, len(node.inputs))
@@ -307,6 +310,29 @@ def _emit_prepared_cpu(
     input_number = 0
     for i, node in enumerate(nodes):
         a, shape = node.attrs, node.spec.shape
+
+        if node.op == "concat":
+            # Inputs already passed finite/domain checks. Copy each contiguous
+            # block directly; avoid per-element operand searches and padding.
+            if node.spec.size:
+                axis = a["axis"]
+                outer = prod(shape[:axis])
+                unit = node.spec.itemsize if typed else 1
+                stride = prod(shape[axis + 1 :]) * unit
+                destination = offsets[node]
+                for child in node.inputs:
+                    width = child.spec.shape[axis] * stride
+                    if width:
+                        lines += [
+                            f"for (I block = 0; block < {outer}LL; ++block) {{",
+                            (
+                                f"std::copy_n(p + {offsets[child]}LL + block * {width}LL, {width}LL, "
+                                f"p + {destination}LL + block * {shape[axis] * stride}LL);"
+                            ),
+                            "}",
+                        ]
+                    destination += width
+            continue
 
         def read(child: typing.Any, index: typing.Any = "z") -> typing.Any:
             if typed:

@@ -2,6 +2,8 @@
 
 import typing
 
+from generativeqc_compiler.array_api import VibeArray, input_array
+from generativeqc_compiler.array_api import namespace as xp
 from generativeqc_compiler.tensor import (
     Index,
     IndexSpace,
@@ -10,11 +12,9 @@ from generativeqc_compiler.tensor import (
     add,
     broadcast,
     divide,
-    einsum,
     input_tensor,
     multiply,
     reduce_sum,
-    transpose,
     transpose_program,
 )
 
@@ -42,8 +42,8 @@ def energy_program(
         )
     )
 
-    def tensor(name: typing.Any, indices: typing.Any) -> typing.Any:
-        return input_tensor(
+    def tensor(name: str, indices: tuple[Index, ...]) -> VibeArray:
+        return input_array(
             name,
             TensorSpec(
                 indices,
@@ -69,38 +69,49 @@ def energy_program(
 
 
 def _energy_outputs(
-    g: typing.Any,
-    x: typing.Any,
-    eps: typing.Any,
-    axes: typing.Any,
+    direct: VibeArray,
+    exchange: VibeArray,
+    spectra: list[VibeArray],
+    axes: tuple[Index, ...],
     *,
     fock_response: bool = False,
 ) -> dict:
-    """Shared ordered spatial-MP2 algebra, independent of the integral producer."""
-    d = add(
-        *(broadcast(e, axes, (k,)) for k, e in enumerate(eps)),
-        coefficients=(1, 1, -1, -1),
+    """Capture ordered spatial MP2 without changing the exact signed sums."""
+    shape = tuple(axis.extent for axis in axes)
+    denominator = VibeArray(
+        add(
+            *(
+                xp.broadcast_to(spectrum, shape, indices=axes, axes=(position,)).node
+                for position, spectrum in enumerate(spectra)
+            ),
+            coefficients=(1, 1, -1, -1),
+        )
     )
-    t = divide(g, d)
-    os = reduce_sum(multiply(t, g), (0, 1, 2, 3))
-    ss = reduce_sum(multiply(t, add(g, x, coefficients=(1, -1))), (0, 1, 2, 3))
-    outputs = {"opposite_spin": os, "same_spin": ss}
+    amplitudes = direct / denominator
+    outputs = {
+        "opposite_spin": xp.sum(amplitudes * direct),
+        "same_spin": xp.sum(amplitudes * (direct - exchange)),
+    }
     if fock_response:
         # Differentiate the noncanonical MP2 amplitude equation L(F)T=G.
         # Its adjoint is (2G-X)/D at this canonical frame. Full same-space
         # Fock cotangents preserve rotational stationarity without dividing
         # by occupied/occupied or virtual/virtual gaps, including degeneracy.
-        left = divide(add(g, x, coefficients=(2, -1)), d)
-        outputs["bar_foo"] = add(
-            einsum("ijab,kjab->ik", left, t),
-            einsum("ijab,ikab->jk", left, t),
-            coefficients=(-1, -1),
+        left = (
+            VibeArray(add(direct.node, exchange.node, coefficients=(2, -1)))
+            / denominator
         )
-        outputs["bar_fvv"] = add(
-            einsum("ijab,ijcb->ac", left, t),
-            einsum("ijab,ijac->bc", left, t),
+        outputs["bar_foo"] = VibeArray(
+            add(
+                xp.einsum("ijab,kjab->ik", left, amplitudes).node,
+                xp.einsum("ijab,ikab->jk", left, amplitudes).node,
+                coefficients=(-1, -1),
+            )
         )
-    return outputs
+        outputs["bar_fvv"] = xp.einsum("ijab,ijcb->ac", left, amplitudes) + xp.einsum(
+            "ijab,ijac->bc", left, amplitudes
+        )
+    return {name: value.node for name, value in outputs.items()}
 
 
 def df_energy_program(
@@ -124,12 +135,12 @@ def df_energy_program(
         Index("i", IndexSpace("mp2_occupied", "occupied", occupied)),
         Index("a", IndexSpace("mp2_virtual", "virtual", virtuals)),
     )
-    bov = input_tensor("bov", TensorSpec(axes, role="parameter", differentiable=True))
-    direct = einsum("Qia,Qjb->ijab", bov, bov)
-    exchange = transpose(direct, (0, 1, 3, 2))
-    axes = direct.spec.indices
+    bov = input_array("bov", TensorSpec(axes, role="parameter", differentiable=True))
+    direct = xp.einsum("Qia,Qjb->ijab", bov, bov)
+    exchange = xp.permute_dims(direct, (0, 1, 3, 2))
+    axes = direct.node.spec.indices
     eps = [
-        input_tensor("e" + name, TensorSpec((axis,), role="input", differentiable=True))
+        input_array("e" + name, TensorSpec((axis,), role="input", differentiable=True))
         for name, axis in zip("ijab", axes, strict=True)
     ]
     return Program(

@@ -215,6 +215,8 @@ def _evaluate(
             )
             result[target] += value[coordinate]
         return result
+    if op == "concat":
+        return np.concatenate(operands, axis=a["axis"])
     value = operands[0]
     if op == "transpose":
         return value.transpose(a["axes"])

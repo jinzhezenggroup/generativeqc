@@ -8,6 +8,7 @@ on:
       - python/generativeqc/experimental/**
       - python/generativeqc_compiler/array_api/**
       - python/generativeqc_compiler/tensor/**
+      - src/tensor/**
       - tests/python/test_array_api*.py
       - tests/python/test_experimental_array_api.py
       - tools/check_array_api_conformance.py
@@ -64,10 +65,26 @@ jobs:
       - name: Verify native JIT compiler cache
         run: sccache --version
       - name: Complete upstream conformance gate
-        run: python tools/check_array_api_conformance.py .array-api-tests
+        run: >-
+          python tools/check_array_api_conformance.py .array-api-tests
+          --report "$RUNNER_TEMP/array-api-eager.json"
+      - name: Retain eager conformance receipt
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: array-api-eager-python-${{ matrix.python }}
+          path: ${{ runner.temp }}/array-api-eager.json
       - name: Scientific boundary regressions
         env:
           PYTHONPATH: python
         run: >-
           python -m pytest -q tests/python/test_array_api*.py
           tests/python/test_experimental_array_api.py
+          --json-report --json-report-file="$RUNNER_TEMP/array-api-boundaries.json"
+          --json-report-omit log streams warnings
+      - name: Retain scientific boundary receipt
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: array-api-boundaries-python-${{ matrix.python }}
+          path: ${{ runner.temp }}/array-api-boundaries.json
