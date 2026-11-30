@@ -479,7 +479,7 @@ def test_molecular_capture_gates_before_execution(
     assert not polynomial_source
 
 
-def test_molecular_source_count_nested_dependencies_and_invalid_geometry_are_bounded(
+def test_molecular_geometry_budget_nested_dependencies_and_invalid_data_are_bounded(
     tmp_path: Path, polynomial_source: list[Any]
 ) -> None:
     operators = tuple(
@@ -493,8 +493,12 @@ def test_molecular_source_count_nested_dependencies_and_invalid_geometry_are_bou
             energy = energy + operator(coordinates)
         return energy
 
-    with pytest.raises(ValueError, match="16-source budget"):
-        xp.compile(excessive).lower(COORDINATES)
+    compiled = xp.compile(excessive, max_nodes=16)
+    try:
+        with pytest.raises(ValueError, match="molecular geometry exceeds node budget"):
+            compiled.lower(COORDINATES)
+    finally:
+        compiled.close()
 
     def nested(coordinates: Any) -> Any:
         return operators[0](coordinates + operators[0](coordinates))

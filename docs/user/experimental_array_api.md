@@ -794,11 +794,14 @@ Density fitting, unrestricted methods and ECPs are admitted *only* when the
 selected native Calculator supports the exact requested basis, backend and
 analytic derivative; the generic interface does not create missing scientific
 capabilities. Nested molecular dependencies in geometry remain unsupported.
-Capture admits at most 16 distinct molecular sources. Native
-nonconvergence, basis/derivative/resource errors propagate without publication
-or fallback. `resource_budget` is the existing `ResourceBudget` for native method
-preflight; the compiler's `max_bytes`/`max_work`/`max_nodes` bound **tensor algebra**,
-not the independent SCF/J/K endpoint's work or resident memory.
+For each specialization, capture checks the combined source geometry graphs
+against `max_nodes`, and the source metadata and numeric snapshots against
+`max_bytes`, independently of the tensor algebra plan. Repeated identical
+sources share one record; there is no fixed limit on distinct sources. Native
+nonconvergence and basis, derivative, or resource errors propagate without
+publication or fallback. `resource_budget` remains the `ResourceBudget` for
+native method preflight. The compiler budgets do not bound native SCF/J/K work
+or resident memory.
 
 `backend="cuda"` must be selected on both `MolecularModel` and `compile`/AD, with the same
 logical `device`. The interface stages host coordinates/results, not resident
