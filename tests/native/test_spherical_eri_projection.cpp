@@ -18,10 +18,12 @@
 
 namespace {
 thread_local std::size_t allocation_limit = std::numeric_limits<std::size_t>::max();
-}
+thread_local std::size_t refused_allocation_size = 0;
+}  // namespace
 
 void* operator new(std::size_t bytes) {
-  if (bytes > allocation_limit) throw std::bad_alloc();
+  if (bytes > allocation_limit || (refused_allocation_size && bytes == refused_allocation_size))
+    throw std::bad_alloc();
   if (auto* result = std::malloc(std::max(bytes, std::size_t{1}))) return result;
   throw std::bad_alloc();
 }
@@ -49,6 +51,12 @@ void close(double actual, double expected, const char* message) {
                              ": error=" + std::to_string(std::abs(actual - expected)));
 }
 
+void compare_jk(std::span<const double> observed, std::span<const double> expected) {
+  require(observed.size() == expected.size(), "shell J/K shape mismatch");
+  for (std::size_t item = 0; item < observed.size(); ++item)
+    close(observed[item], expected[item], "shell J/K differs from dense");
+}
+
 std::size_t index(std::size_t i, std::size_t j, std::size_t k, std::size_t l, std::size_t n) {
   return ((i * n + j) * n + k) * n + l;
 }
@@ -74,6 +82,72 @@ System fixture(bool four_d, bool reversed, bool with_f = false) {
       generativeqc::molecule::validate_and_normalize(system, detail) == GENERATIVEQC_STATUS_SUCCESS,
       "spherical shell-local fixture normalization failed");
   return system;
+}
+
+void exercise_shell_fock() {
+  using namespace generativeqc::scf;
+  using generativeqc::integrals::CoulombShellStream;
+  constexpr std::size_t cache_bytes = 2048;
+  for (auto representation : {GENERATIVEQC_BASIS_CARTESIAN, GENERATIVEQC_BASIS_SPHERICAL}) {
+    auto system = fixture(false, true, true);
+    system.basis_representation = representation;
+    const auto dense = build_integrals(system, false);
+    const auto basis = dense.nbf;
+    std::vector<double> alpha(basis * basis), beta(basis * basis);
+    for (std::size_t item = 0; item < alpha.size(); ++item) {
+      alpha[item] = static_cast<double>(item % 23) / 47.0 - 0.25;
+      beta[item] = static_cast<double>(item % 17) / 67.0 - 0.125;
+    }
+    const CoulombShellStream uncached(system, 1e-12, 0);
+    const CoulombShellStream cached(system, 1e-12, cache_bytes);
+    require(cached.capacity_bytes() > uncached.capacity_bytes() &&
+                cached.capacity_bytes() - uncached.capacity_bytes() <= cache_bytes,
+            "shell cache exceeded its requested capacity");
+    using Orbit = std::pair<std::array<std::size_t, 4>, double>;
+    std::vector<Orbit> first, second;
+    const auto cold = cached.visit([&](const auto& ao, double value) {
+      first.emplace_back(ao, value);
+      close(value, dense.eri[index(ao[0], ao[1], ao[2], ao[3], basis)],
+            "shell integral differs from dense");
+    });
+    const auto warm =
+        cached.visit([&](const auto& ao, double value) { second.emplace_back(ao, value); });
+    require(first == second && warm.cached_quartets && warm.computed_quartets &&
+                warm.computed_primitive_quartets < cold.computed_primitive_quartets,
+            "partial cache changed orbit order or failed to reuse integral work");
+
+    // Force only the optional cache allocation to fail. The same geometry
+    // must remain usable without caching or allocating a dense ERI array.
+    auto fallback = [&] {
+      struct Refuse {
+        explicit Refuse(std::size_t bytes) { refused_allocation_size = bytes; }
+        ~Refuse() { refused_allocation_size = 0; }
+      } refuse(cached.capacity_bytes() - uncached.capacity_bytes());
+      return CoulombShellStream(system, 1e-12, cache_bytes);
+    }();
+    require(fallback.capacity_bytes() == uncached.capacity_bytes(),
+            "refused cache allocation did not fall back to uncached shell streaming");
+
+    for (auto spin : {FockSpin::Restricted, FockSpin::Unrestricted}) {
+      const auto secondary =
+          spin == FockSpin::Restricted ? std::span<const double>{} : std::span<const double>(beta);
+      auto spec = make_hf_fock_spec(spin);
+      spec.derivative_order = 0;
+      const auto strategy = resolve_fock_build(spec, FockBackend::Cpu);
+      const auto expected = build_exact_direct_jk(strategy, basis, dense.eri, alpha, secondary);
+      auto check = [&](const DirectJkMatrices& jk) {
+        compare_jk(jk.coulomb, expected.coulomb);
+        compare_jk(jk.exchange_alpha, expected.exchange_alpha);
+        compare_jk(jk.exchange_beta, expected.exchange_beta);
+      };
+      check(build_shell_direct_jk(strategy, cached, alpha, secondary));
+      check(build_shell_direct_jk(strategy, fallback, alpha, secondary));
+      const PreparedFockPlan plan(system, nullptr, strategy, -1, 0, 0, 0, {}, std::nullopt,
+                                  CpuShellEriPreparation{cache_bytes});
+      require(plan.one_electron().eri.empty(), "shell Fock retained a dense ERI tensor");
+      check(plan.build(alpha, {secondary.begin(), secondary.end()}));
+    }
+  }
 }
 
 void check_packed_fock(const System& system, const generativeqc::integrals::IntegralData& dense,
@@ -365,6 +439,7 @@ int main() {
     exercise_f_derivatives();
     exercise_asymmetric_adapter();
     exercise_distinct_f_shells();
+    exercise_shell_fock();
     return EXIT_SUCCESS;
   } catch (const std::exception& error) {
     std::cerr << "test failure: " << error.what() << '\n';

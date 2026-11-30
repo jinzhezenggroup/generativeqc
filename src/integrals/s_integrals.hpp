@@ -3,6 +3,9 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -105,6 +108,30 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
  */
 PackedSphericalEri build_packed_spherical_eri(const core::System& system,
                                               std::size_t maximum_bytes);
+
+/** Immutable full-range Coulomb geometry with FP64 shell Schwarz bounds.
+ * The visitor receives one value per real AO symmetry orbit. An optional,
+ * size-limited cache prefers costly contracted shell blocks; uncached blocks
+ * are evaluated as needed. Mutable cache scratch makes visits non-reentrant.
+ */
+class CoulombShellStream {
+ public:
+  using Sink = std::function<void(const std::array<std::size_t, 4>&, double)>;
+  struct Work {
+    std::uint64_t screened_quartets{}, computed_quartets{}, cached_quartets{};
+    std::uint64_t computed_primitive_quartets{};
+  };
+
+  CoulombShellStream(const core::System& system, double cutoff, std::size_t cache_bytes);
+  ~CoulombShellStream();
+  std::size_t basis() const noexcept;
+  std::size_t capacity_bytes() const noexcept;
+  Work visit(const Sink& sink) const;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
 
 /** Evaluate value-only short-/long-range two-electron integrals in the public AO basis.
  *

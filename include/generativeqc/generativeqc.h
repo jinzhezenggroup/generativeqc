@@ -771,7 +771,7 @@ GENERATIVEQC_API uint32_t generativeqc_ks_nonlocal_grid_version_v1(void);
  * batches it bounds the aggregate correction owners, divided equally per item.
  * Set struct_size to sizeof this descriptor. The v1 entry points also accept
  * earlier prefixes ending at dispersion_maximum_bytes, cpu_packed_eri_maximum_bytes,
- * or reserved; omitted fields are zero. */
+ * reserved, or host_resources; omitted fields are zero. */
 typedef struct generativeqc_named_ks_descriptor {
   uint32_t struct_size;
   uint32_t abi_version;
@@ -793,6 +793,11 @@ typedef struct generativeqc_named_ks_descriptor {
   /** Optional shared reservation for the same modeled capacity. Requires a
    * nonzero admitted property mask. Borrowed only during preparation. */
   const generativeqc_host_resources* host_resources;
+  /** Optional aggregate FP64 shell-direct ERI cache. Zero preserves the default
+   * source. Positive values opt into screened full-range CPU KS through f
+   * (Cartesian or spherical); uncached shell quartets are recomputed. Excludes
+   * packed ERIs and explicit host admission. This caps cached values, not RSS. */
+  uint64_t cpu_shell_eri_cache_maximum_bytes;
 } generativeqc_named_ks_descriptor;
 
 /** Current KS execution-plan ABI schema. No legacy prefix layouts are accepted. */

@@ -632,7 +632,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
                   generativeqc_backend backend, int device,
                   const std::optional<core::System>& auxiliary,
                   const runtime::DeviceCapacityReservation* capacity,
-                  std::optional<scf::CpuPackedEriPreparation> packed_eri, bool initial_geometry)
+                  std::optional<scf::CpuPackedEriPreparation> packed_eri,
+                  std::optional<scf::CpuShellEriPreparation> shell_eri, bool initial_geometry)
       : capabilities_(capabilities),
         system_(std::move(system)),
         execution_plan_(execution_plan),
@@ -655,7 +656,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
                   : 1U,
               ks_fitted_projection_reservation(system_, execution_plan_,
                                                *options_.resolved_fock_build),
-              packed_eri),
+              packed_eri, shell_eri),
         basis_(system_),
         grid_(ks_molecular_grid(
             system_, grid, backend_, device,
@@ -3286,7 +3287,8 @@ class KsPreparedBatch final : public PreparedBatch,
                   NativeKsExecutionPlan execution_plan, scf::ScfOptions options, dft::GridSpec grid,
                   generativeqc_backend backend, int device, bool warm_enabled,
                   std::optional<core::System> auxiliary, std::uint64_t cpu_packed_eri_bytes,
-                  const scf::RksColdFockDamping* cold_damping, bool require_streamed_cpu_df)
+                  const scf::RksColdFockDamping* cold_damping, bool require_streamed_cpu_df,
+                  std::optional<scf::CpuShellEriPreparation> shell_eri)
       : PreparedBatch(backend, device),
         capabilities_(capabilities),
         systems_(std::move(systems)),
@@ -3298,6 +3300,7 @@ class KsPreparedBatch final : public PreparedBatch,
         warm_enabled_(warm_enabled),
         auxiliary_(std::move(auxiliary)),
         packed_eri_(packed_eri_request(cpu_packed_eri_bytes)),
+        shell_eri_(shell_eri),
         cold_damping_(cold_damping ? std::optional(*cold_damping) : std::nullopt),
         require_streamed_cpu_df_(require_streamed_cpu_df),
         items_(systems_.size()) {
@@ -4052,10 +4055,10 @@ class KsPreparedBatch final : public PreparedBatch,
         execution_plan.automatic_density_fitted_range_exchange &&
         execution_plan.density_fitted_range_exchange;
     const auto prepare = [&] {
-      return std::make_unique<KsPreparedState>(capabilities_, system, execution_plan, options_,
-                                               grid_spec_, backend_, device_,
-                                               ks_auxiliary_for_system(system, auxiliary_),
-                                               capacity_.get(), packed_eri_, initial_geometry);
+      return std::make_unique<KsPreparedState>(
+          capabilities_, system, execution_plan, options_, grid_spec_, backend_, device_,
+          ks_auxiliary_for_system(system, auxiliary_), capacity_.get(), packed_eri_, shell_eri_,
+          initial_geometry);
     };
     std::unique_ptr<KsPreparedState> plan;
     try {
@@ -4102,6 +4105,7 @@ class KsPreparedBatch final : public PreparedBatch,
   bool warm_enabled_, warm_updates_{true};
   std::optional<core::System> auxiliary_;
   const std::optional<scf::CpuPackedEriPreparation> packed_eri_;
+  const std::optional<scf::CpuShellEriPreparation> shell_eri_;
   const std::optional<scf::RksColdFockDamping> cold_damping_;
   const bool require_streamed_cpu_df_;
   // Declared before items: their allocations retire while the promise is open.
@@ -4204,7 +4208,8 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     std::vector<core::System> systems, const generativeqc_method_descriptor& descriptor,
     generativeqc_batch_flags flags, const core::System* auxiliary_basis,
     const named_ks::Dispersion* dispersion = nullptr, std::uint64_t dispersion_bytes = 0,
-    std::uint64_t cpu_packed_eri_bytes = 0, const scf::RksColdFockDamping* cold_damping = nullptr) {
+    std::uint64_t cpu_packed_eri_bytes = 0, const scf::RksColdFockDamping* cold_damping = nullptr,
+    std::uint64_t cpu_shell_eri_cache_bytes = 0) {
   constexpr generativeqc_batch_flags supported_flags =
       GENERATIVEQC_BATCH_ENABLE_WARM_STARTS | GENERATIVEQC_BATCH_DISABLE_KS_EXPORT;
   if ((flags & ~supported_flags) != 0)
@@ -4395,11 +4400,25 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
                         "CPU DF KS ECP preparation exceeds its source budget");
     require_streamed_cpu_df |= cpu_qualified_df_ecp;
   }
+  std::optional<scf::CpuShellEriPreparation> shell_eri;
+  if (cpu_shell_eri_cache_bytes) {
+    if (context.requested_backend != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
+        options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
+        options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
+        execution_plan.range_exchange || cpu_packed_eri_bytes || systems.empty() ||
+        cpu_shell_eri_cache_bytes > std::numeric_limits<std::size_t>::max())
+      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                        "shell ERI cache requires full-range exact FP64 CPU KS");
+    // Plans coexist. Divide the aggregate cap once; replay replaces its own
+    // plan, so it cannot acquire a second share of the cache.
+    shell_eri = scf::CpuShellEriPreparation{static_cast<std::size_t>(cpu_shell_eri_cache_bytes) /
+                                            systems.size()};
+  }
   return std::make_unique<KsPreparedBatch>(
       capabilities, std::move(systems), execution_plan, std::move(options), std::move(grid),
       context.requested_backend, context.device_id,
       (flags & GENERATIVEQC_BATCH_ENABLE_WARM_STARTS) != 0, auxiliary, cpu_packed_eri_bytes,
-      cold_damping, require_streamed_cpu_df);
+      cold_damping, require_streamed_cpu_df, shell_eri);
 }
 
 /** Single-system ABI/SDK view of the same native scheduler used by Python.
@@ -4485,10 +4504,11 @@ std::unique_ptr<PreparedCalculation> prepare_composed_dft_calculation(
     const Capabilities& capabilities, core::ContextState& context, const core::System& system,
     const generativeqc_method_descriptor& descriptor, const core::System* auxiliary_basis,
     const named_ks::Dispersion* dispersion, std::uint64_t maximum_bytes,
-    std::uint64_t cpu_packed_eri_bytes) {
-  auto owner = prepare_ks_batch(capabilities, context, {system}, descriptor,
-                                GENERATIVEQC_BATCH_ENABLE_WARM_STARTS, auxiliary_basis, dispersion,
-                                maximum_bytes, cpu_packed_eri_bytes);
+    std::uint64_t cpu_packed_eri_bytes, std::uint64_t cpu_shell_eri_cache_bytes) {
+  auto owner =
+      prepare_ks_batch(capabilities, context, {system}, descriptor,
+                       GENERATIVEQC_BATCH_ENABLE_WARM_STARTS, auxiliary_basis, dispersion,
+                       maximum_bytes, cpu_packed_eri_bytes, nullptr, cpu_shell_eri_cache_bytes);
   return std::make_unique<KsPreparedCalculation>(capabilities, system.atoms.size(),
                                                  context.requested_backend, context.device_id,
                                                  std::move(owner));
@@ -4499,10 +4519,11 @@ std::unique_ptr<PreparedBatch> prepare_composed_dft_batch(
     std::vector<core::System> systems, const generativeqc_method_descriptor& descriptor,
     generativeqc_batch_flags flags, const core::System* auxiliary_basis,
     const named_ks::Dispersion* dispersion, std::uint64_t maximum_bytes,
-    std::uint64_t cpu_packed_eri_bytes, const scf::RksColdFockDamping* cold_damping) {
+    std::uint64_t cpu_packed_eri_bytes, const scf::RksColdFockDamping* cold_damping,
+    std::uint64_t cpu_shell_eri_cache_bytes) {
   return prepare_ks_batch(capabilities, context, std::move(systems), descriptor, flags,
                           auxiliary_basis, dispersion, maximum_bytes, cpu_packed_eri_bytes,
-                          cold_damping);
+                          cold_damping, cpu_shell_eri_cache_bytes);
 }
 
 }  // namespace generativeqc::methods::detail

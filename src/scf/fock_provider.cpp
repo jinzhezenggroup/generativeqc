@@ -31,10 +31,12 @@ CpuFockProviderView::CpuFockProviderView(const integrals::IntegralData& exact,
                                          const std::vector<double>* range_eri,
                                          FockOperator range_operator, double range_omega,
                                          const integrals::PackedSphericalEri* packed_eri,
-                                         PackedEriContraction packed_contraction)
+                                         PackedEriContraction packed_contraction,
+                                         const integrals::CoulombShellStream* shell_eri)
     : exact_(&exact),
       range_eri_(range_eri),
       packed_eri_(packed_eri),
+      shell_eri_(shell_eri),
       packed_contraction_(packed_contraction),
       range_operator_(range_operator),
       range_omega_(range_omega) {}
@@ -51,20 +53,21 @@ void CpuFockProviderView::validate(const ResolvedFockBuild& strategy) const {
   const std::size_t matrix = product(nbf(), nbf());
   require(nbf() > 0, "empty Fock provider AO basis");
   if (exact_) {
+    if (packed_eri_ || shell_eri_) {
+      const auto basis = packed_eri_ ? packed_eri_->basis() : shell_eri_->basis();
+      require(!(packed_eri_ && shell_eri_) && exact_->eri.empty() && basis == nbf() &&
+                  !range_eri_ && !strategy.spec.derivative_order &&
+                  (!strategy.spec.exchange.present ||
+                   strategy.spec.exchange.op == FockOperator::FullRange),
+              "structured Fock provider requires a single exact full-range values-only source");
+      if (packed_eri_) finite(packed_eri_->values());
+      return;
+    }
     const std::size_t count = product(matrix, matrix);
-    const bool needs_full =
-        strategy.spec.coulomb.present ||
-        (strategy.spec.exchange.present && strategy.spec.exchange.op == FockOperator::FullRange);
-    if (needs_full) {
-      if (packed_eri_) {
-        require(exact_->eri.empty() && packed_eri_->basis() == nbf() && !range_eri_ &&
-                    !strategy.spec.derivative_order,
-                "packed Fock provider requires a single exact values-only source");
-        finite(packed_eri_->values());
-      } else {
-        require(exact_->eri.size() == count, "exact Fock provider ERI shape mismatch");
-        finite(exact_->eri);
-      }
+    if (strategy.spec.coulomb.present ||
+        (strategy.spec.exchange.present && strategy.spec.exchange.op == FockOperator::FullRange)) {
+      require(exact_->eri.size() == count, "exact Fock provider ERI shape mismatch");
+      finite(exact_->eri);
     }
     if (strategy.spec.exchange.present && strategy.spec.exchange.op != FockOperator::FullRange) {
       require(range_eri_ && range_operator_ == strategy.spec.exchange.op &&
@@ -121,6 +124,7 @@ DirectJkMatrices CpuFockProviderView::build(FockBuildSpec spec, const std::vecto
     const auto strategy = resolve_fock_build(spec, FockBackend::Cpu);
     if (packed_eri_)
       return build_packed_spherical_jk(strategy, *packed_eri_, density, beta, packed_contraction_);
+    if (shell_eri_) return build_shell_direct_jk(strategy, *shell_eri_, density, beta);
     if (!spec.exchange.present || spec.exchange.op == FockOperator::FullRange)
       return build_exact_direct_jk(strategy, nbf(), exact_->eri, density, beta);
     DirectJkMatrices result;

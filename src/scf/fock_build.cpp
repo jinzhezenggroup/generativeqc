@@ -8,6 +8,8 @@
 
 #include "generativeqc/generativeqc.hpp"
 #include "integrals/packed_spherical_eri.hpp"
+#include "integrals/s_integrals.hpp"
+#include "runtime/df_progress_trace.hpp"
 #include "tensor/cpu_compensated_sum.hpp"
 #include "tensor/cpu_linalg.hpp"
 
@@ -572,6 +574,77 @@ DirectJkMatrices build_packed_spherical_jk(const ResolvedFockBuild& strategy,
     return eri.value(first, second, third, fourth);
   };
   dispatch_exact_contraction(strategy.spec, basis, read, density, beta, result);
+  return result;
+}
+
+DirectJkMatrices build_shell_direct_jk(const ResolvedFockBuild& strategy,
+                                       const integrals::CoulombShellStream& source,
+                                       std::span<const double> density,
+                                       std::span<const double> beta) {
+  require_cpu_exact_consumer(strategy);
+  const auto& spec = strategy.spec;
+  require(!spec.derivative_order &&
+              (!spec.exchange.present || spec.exchange.op == FockOperator::FullRange),
+          "shell direct J/K requires value-only full-range ERIs");
+  const auto basis = source.basis();
+  const auto count = matrix_size(basis);
+  validate_densities(spec.spin, count, density, beta);
+  DirectJkMatrices result;
+  result.nbf = basis;
+  result.coulomb_exchange_work = CoulombExchangeWork::empty();
+  if (!spec.coulomb.present && !spec.exchange.present) return result;
+  if (spec.coulomb.present) result.coulomb.resize(count);
+  if (spec.exchange.present) {
+    result.exchange_alpha.resize(count);
+    if (!beta.empty()) result.exchange_beta.resize(count);
+  }
+  // Unlike ordered packed AO pairs, shell-stream bra/ket order is sorted by
+  // the size of the bound. Only equality, not ordering, controls multiplicity.
+  const auto charge = [&](std::size_t first, std::size_t second) {
+    const auto forward = first * basis + second, reverse = second * basis + first;
+    auto total = density[forward] + (beta.empty() ? 0.0 : beta[forward]);
+    if (first != second) total += density[reverse] + (beta.empty() ? 0.0 : beta[reverse]);
+    return total;
+  };
+  const auto exchange = [&](std::size_t output, std::size_t input, double value) {
+    result.exchange_alpha[output] += density[input] * value;
+    if (!beta.empty()) result.exchange_beta[output] += beta[input] * value;
+  };
+  const auto scatter = [&](std::size_t first, std::size_t second, std::size_t third,
+                           std::size_t fourth, double value) {
+    exchange(first * basis + third, second * basis + fourth, value);
+    if (third != fourth) exchange(first * basis + fourth, second * basis + third, value);
+    if (first != second) {
+      exchange(second * basis + third, first * basis + fourth, value);
+      if (third != fourth) exchange(second * basis + fourth, first * basis + third, value);
+    }
+  };
+  runtime::df_progress::Scope trace("cpu_shell_direct_jk");
+  const auto work = source.visit([&](const auto& ao, double eri) {
+    const auto [first, second, third, fourth] = ao;
+    const bool same_pair = first == third && second == fourth;
+    if (!std::isfinite(eri)) throw std::runtime_error("nonfinite shell direct Coulomb integral");
+    if (spec.coulomb.present) {
+      result.coulomb[first * basis + second] += charge(third, fourth) * eri;
+      if (!same_pair) result.coulomb[third * basis + fourth] += charge(first, second) * eri;
+    }
+    if (spec.exchange.present) {
+      scatter(first, second, third, fourth, eri);
+      if (!same_pair) scatter(third, fourth, first, second, eri);
+    }
+  });
+  trace.number("screened_shell_quartets", work.screened_quartets);
+  trace.number("computed_shell_quartets", work.computed_quartets);
+  trace.number("computed_primitive_quartets", work.computed_primitive_quartets);
+  trace.number("cached_shell_quartets", work.cached_quartets);
+  if (spec.coulomb.present) {
+    for (std::size_t row = 0; row < basis; ++row)
+      for (std::size_t column = 0; column < row; ++column)
+        result.coulomb[column * basis + row] = result.coulomb[row * basis + column];
+    ++result.coulomb_exchange_work.coulomb_applications;
+  }
+  if (spec.exchange.present)
+    result.coulomb_exchange_work.exchange_applications += beta.empty() ? 1U : 2U;
   return result;
 }
 

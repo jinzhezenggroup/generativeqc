@@ -142,6 +142,15 @@ explicitly on `singlepoint`, or pass the result of `estimate_resources` with
 `properties=("energy", "forces")` to `prepare_batch`. The force plan requires
 native derivatives for every item; an energy-only batch cannot upgrade to it.
 
+For named full-range FP64 CPU KS single points, `run --cpu-shell-eri-cache-bytes N`
+opts into screened shell-direct J/K with real Cartesian or spherical s/p/d/f
+bases. It avoids storing the dense ERI tensor, retains costly shell blocks up to
+the cache cap, and recomputes uncached blocks. This is not density fitting and
+the cap is not a process-RSS limit. It cannot be combined with explicit host
+leases or packed ERIs. Force support still depends on the separate derivative
+provider. Native named-KS callers can select the same policy using
+`generativeqc_named_ks_descriptor.cpu_shell_eri_cache_maximum_bytes`.
+
 ## Native molecular transition-state task
 
 `generativeqc saddle INPUT.xyz --masses FILE.json --json` executes the native
