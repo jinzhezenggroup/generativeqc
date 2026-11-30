@@ -210,22 +210,21 @@ class CBSResult:
     convergence: dict[str, typing.Any] = field(default_factory=dict)
 
 
-def _uses_native_cpu_cbs(
+def _uses_native_conventional_cbs(
     workflow: CCSDTCBSCalculator,
     options: Mapping[str, typing.Any],
     schedule: tuple[typing.Any, ...],
 ) -> bool:
-    """Select the native transaction for admitted conventional CPU components."""
+    """Select native conventional CBS without an external resource contract."""
     return (
-        workflow.device == "cpu"
-        and workflow.hf_reference == "exact"
+        workflow.hf_reference == "exact"
         and not workflow._auxiliary_bases
         and options.get("resource_budget") is None
         and all(group.density_fitting == "none" for group in schedule)
     )
 
 
-def _execute_native_cpu_cbs(
+def _execute_native_cbs(
     workflow: CCSDTCBSCalculator,
     geometry: tuple[Atom, ...],
     *,
@@ -238,7 +237,7 @@ def _execute_native_cpu_cbs(
     basis_slots: tuple[BasisSet, BasisSet, BasisSet],
     started: float,
 ) -> CBSResult:
-    """Run and translate one admitted CPU CBS transaction."""
+    """Run one admitted native transaction using the requested backend."""
     unrestricted = multiplicity != 1
     calculators = []
     for group in schedule:
@@ -251,7 +250,7 @@ def _execute_native_cpu_cbs(
         calculator = Calculator(
             method=group.components[0].method,
             basis=basis,
-            device="cpu",
+            device=workflow.device,
             device_id=workflow.device_id,
             precision="fp64",
             **group_options,
@@ -316,7 +315,7 @@ def _execute_native_cpu_cbs(
         for calculator in calculators:
             calculator.clear_cache()
 
-    expected_backend = "cpu_reference"
+    expected_backend = "cuda" if workflow.device == "cuda" else "cpu_reference"
     if len(native_result.groups) != len(schedule) or len(native_result.components) != 6:
         raise RuntimeError("native CBS transaction returned an incomplete schedule")
     if not all(math.isfinite(value) for value in native_result.energies):
@@ -954,7 +953,7 @@ class CCSDTCBSCalculator:
                     raise NotImplementedError(
                         "CPU fitted CBS native execution does not accept an external ResourceBudget"
                     )
-                return _execute_native_cpu_cbs(
+                return _execute_native_cbs(
                     self,
                     geometry,
                     charge=charge,
@@ -966,8 +965,8 @@ class CCSDTCBSCalculator:
                     basis_slots=basis_slots,
                     started=started,
                 )
-            if _uses_native_cpu_cbs(self, options, schedule):
-                return _execute_native_cpu_cbs(
+            if _uses_native_conventional_cbs(self, options, schedule):
+                return _execute_native_cbs(
                     self,
                     geometry,
                     charge=charge,

@@ -356,7 +356,7 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
                 self.method = primary
             return results
 
-    monkeypatch.setattr(cbs_module, "_uses_native_cpu_cbs", lambda *_: False)
+    monkeypatch.setattr(cbs_module, "_uses_native_conventional_cbs", lambda *_: False)
     monkeypatch.setattr(cbs_module, "Calculator", FakeCalculator)
     return events
 

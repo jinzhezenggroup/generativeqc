@@ -602,7 +602,7 @@ The C API also exposes
 {ref}`generativeqc_cbs_execute_v1 <native-c-generativeqc-cbs-execute-v1>` for
 callers that already own validated native system and method descriptors. The
 Python `CCSDTCBSCalculator` uses this sequential transaction for conventional
-CPU RHF/UHF CBS without an external `ResourceBudget`. It consumes the native
+CPU and CUDA RHF/UHF CBS without an external `ResourceBudget`. It consumes the native
 schedule, prepares and releases one group owner at a time, copies fixed and
 variable-length diagnostics before release, and publishes only a complete
 native composition. Existing per-group convergence and correlation-memory
