@@ -7,6 +7,7 @@
 #include <iterator>
 #include <limits>
 #include <new>
+#include <utility>
 #include <vector>
 
 #include "dft/contracted_coulomb.hpp"
@@ -1235,7 +1236,7 @@ bool admit_contracted(const CudaWb97mvJkShape& shape, std::span<const Shell> she
       !std::isfinite(options.symmetry_absolute_tolerance) ||
       options.symmetry_relative_tolerance < 0 ||
       !std::isfinite(options.symmetry_relative_tolerance) || pairs > UINT32_MAX ||
-      panels > UINT32_MAX || shape.atoms > (8ULL << 20) / std::max(pairs, shape.atoms))
+      panels > UINT32_MAX || shape.atoms > UINT32_MAX / std::max(pairs, shape.atoms))
     return false;
   std::size_t ao{}, primitive{};
   for (const auto& shell : shells) {
@@ -2585,20 +2586,45 @@ cudaError_t run_batched(const Schedule& selected, CudaWb97mvJkShape shape, char*
   }
   return error;
 }
-/** Stable CSR of output owners. Clear only keys reached in this window; the
- * atom-by-pair domain can be much larger than a window's active owners. */
+/** Stable CSR of output owners. Large key domains need only the indices
+ * emitted for the current window, not a cursor for every possible owner. */
 struct ContractedOwners {
   std::vector<unsigned> keys, offsets, incidence, cursors;
+  std::vector<std::pair<unsigned, unsigned>> active;
 
-  explicit ContractedOwners(std::size_t domain, std::size_t capacity) : cursors(domain) {
+  explicit ContractedOwners(std::size_t domain, std::size_t capacity) {
     keys.reserve(capacity);
     offsets.reserve(capacity + 1);
     incidence.reserve(capacity);
+    // Keep the existing dense cursor memory envelope and O(window) walk where
+    // it used to fit. Beyond it, storage is bounded by the admitted window.
+    constexpr std::size_t dense_cursor_bytes = 32ULL << 20;
+    if (domain <= dense_cursor_bytes / sizeof(unsigned))
+      cursors.resize(domain);
+    else
+      active.reserve(capacity);
   }
   template <class Visit>
   void build(Visit&& visit) {
     keys.clear();
     offsets.clear();
+    if (cursors.empty()) {
+      active.clear();
+      visit([&](unsigned key, unsigned record) { active.emplace_back(key, record); });
+      // Visits emit monotonically increasing record indices per key. Sorting
+      // by (owner, record) preserves each owner's original addition order.
+      std::sort(active.begin(), active.end());
+      incidence.clear();
+      for (const auto& [key, record] : active) {
+        if (keys.empty() || keys.back() != key) {
+          keys.push_back(key);
+          offsets.push_back(static_cast<unsigned>(incidence.size()));
+        }
+        incidence.push_back(record);
+      }
+      offsets.push_back(static_cast<unsigned>(incidence.size()));
+      return;
+    }
     visit([&](unsigned key, unsigned) {
       if (!cursors[key]++) keys.push_back(key);
     });
