@@ -814,8 +814,8 @@ int stationary_configure_phased_becke_v1(void* pointer, size_t bytes, char* erro
     // Widening inline cooperation does not qualify the analytic route that
     // would evaluate radii adjustments per pair instead of tabling them.
     // Keep the pair phases outside the table domain unless explicitly opted in.
-    if (owner->becke_analytic_automatic &&
-        (owner->becke_threads_per_point == 1 || owner->atoms > stationary_becke_normalize_max_atoms))
+    if (owner->becke_analytic_automatic && (owner->becke_threads_per_point == 1 ||
+                                            owner->atoms > stationary_becke_normalize_max_atoms))
       owner->becke_analytic = false;
     auto input = phased_input(*owner, owner->points);
     phased_becke_indices<<<owner->atoms, 128, 0, owner->context.stream>>>(
