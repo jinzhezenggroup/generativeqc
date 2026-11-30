@@ -26,7 +26,7 @@ def _qualify_real_spectrum(
     action: Callable[[np.ndarray], np.ndarray],
     dimension: int,
     *,
-    max_dimension: int,
+    max_dimension: int | None,
     max_actions: int,
     budget_bytes: int,
     curvature_tolerance: float,
@@ -43,19 +43,22 @@ def _qualify_real_spectrum(
     """
     for name, value in (
         ("dimension", dimension),
-        ("max_dimension", max_dimension),
         ("max_actions", max_actions),
         ("budget_bytes", budget_bytes),
     ):
         if type(value) is not int or value < 0:
             raise ValueError(f"{name} must be a nonnegative integer")
+    if max_dimension is not None and (
+        type(max_dimension) is not int or max_dimension < 0
+    ):
+        raise ValueError("max_dimension must be a nonnegative integer or None")
     for value in (curvature_tolerance, symmetry_tolerance, residual_tolerance):
         if not math.isfinite(value) or value <= 0:
             raise ValueError("spectrum tolerances must be finite and positive")
     if not math.isfinite(reference_curvature_bound) or reference_curvature_bound < 0:
         raise ValueError("invalid reference curvature uncertainty")
     n = dimension
-    if n > max_dimension or 2 * n > max_actions:
+    if (max_dimension is not None and n > max_dimension) or 2 * n > max_actions:
         raise ValueError("dimension/action budget rejected before execution")
     if 8 * (12 * n * n + 20 * n) > budget_bytes:
         raise ValueError("spectrum storage budget rejected before allocation")

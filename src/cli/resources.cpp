@@ -765,20 +765,8 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
     retained = aggregate[12];
     workspace = aggregate[13];
   } else if (hf && fitted) {
-    if (auxiliary->nbf > 128) {
-      plan["diagnostic"] = "CUDA DF inventory requires <=128 auxiliary AOs";
-      return finish();
-    }
-    std::array<Bytes, 2> ordinary{};
-    if (generativeqc_resource_small_hf_cuda_v2(
-            orbital.nbf, orbital.cartesian_nbf, atoms.size(), orbital.shells,
-            orbital.angular_values.data(), orbital.primitive_counts.data(), options.diis_history,
-            spins, 0, convergence.energy_tolerance, options.screening_tolerance.value_or(1e-14),
-            ordinary.data(), ordinary.size())) {
-      plan["diagnostic"] =
-          "CUDA DF inventory requires a CUDA library and ordinary <=16-AO topology";
-      return finish();
-    }
+    // The DF inventory includes its own ordinary matrix provider and works
+    // on scalar metadata even when this executable has no CUDA backend.
     try {
       const auto candidates = cuda_df_candidates(
           orbital, *auxiliary, atoms.size(), spins, static_cast<Bytes>((electrons + unpaired) / 2),
@@ -810,6 +798,8 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
            composition.accounting.resident[resource::kFirstDeviceSpace].bytes}};
       plan["status"] = feasible ? "feasible" : "infeasible";
       if (!feasible) plan["diagnostic"] = "no native DF allocation alternative fits all budgets";
+    } catch (const scf::CudaDfResourceUnsupported& error) {
+      plan["diagnostic"] = error.what();
     } catch (const UsageError&) {
       throw;
     } catch (const std::exception& error) {
@@ -894,7 +884,7 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
     // D3/D4 owner for its complete fleet, including replicated CUDA tables;
     // standalone ragged-owner sizing would undercount that retained storage.
     // The native correction owner covers both energy and analytic forces.
-    if (atoms.size() > std::numeric_limits<std::uint32_t>::max() || (d4 && atoms.size() > 256) ||
+    if (atoms.size() > std::numeric_limits<std::uint32_t>::max() ||
         std::any_of(atoms.begin(), atoms.end(), [](const auto& atom) {
           return atom.atomic_number < 1 || atom.atomic_number > 86;
         })) {
@@ -1078,7 +1068,19 @@ CpuHostAdmission admit_cpu_host_budget(const RunOptions& options,
     throw Error(plan.at("status") == "infeasible" ? GENERATIVEQC_STATUS_OUT_OF_MEMORY
                                                   : GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                 plan.at("diagnostic").get<std::string>());
-  return {plan.at("peak_bytes").at("host").get<Bytes>(), plan.at("limits").at("host").get<Bytes>()};
+  const auto* program = resource_ks_program(options);
+  const bool has_ecp =
+      !expanded_basis.ecp_terms.empty() ||
+      std::ranges::any_of(expanded_basis.core_electrons, [](auto core) { return core != 0; });
+  // Match the exact ordinary LDA/PBE graph, not a public name or the PBE spin
+  // carrier (which is also used by hybrid and corrected programs). Other
+  // modeled plans keep their existing behavior until their native lease lands.
+  const bool direct_ks =
+      program && program->cpu && method_generated::cpu_df_energy_program(program->identity) &&
+      options.density_fitting == GENERATIVEQC_DENSITY_FITTING_NONE && !options.initial_guess.kind &&
+      !options.cpu_packed_eri_bytes && !options.nonlocal_grid && !has_ecp;
+  return {plan.at("peak_bytes").at("host").get<Bytes>(), plan.at("limits").at("host").get<Bytes>(),
+          direct_ks ? program : nullptr};
 }
 
 int resources_command(const RunOptions& options, std::span<const generativeqc_atom> atoms,

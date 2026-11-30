@@ -68,11 +68,17 @@ def test_snapshot_domain_is_shared_and_rejects_mismatch(
     def destroy(handle: int) -> None:
         destroyed.append(handle)
 
+    def tolerance(batch: typing.Any, handle: int, output: typing.Any) -> int:
+        assert handle == 42
+        ct.cast(output, ct.POINTER(ct.c_double))[0] = 7e-6
+        return 0
+
     library = SimpleNamespace(
         generativeqc_ks_snapshot_create_v1=create,
         generativeqc_ks_snapshot_check_v1=lambda *args: 0,
         generativeqc_ks_snapshot_copy_v1=copy,
         generativeqc_ks_snapshot_destroy_v1=destroy,
+        generativeqc_ks_snapshot_stationarity_tolerance_v1=tolerance,
     )
 
     class Options:
@@ -135,6 +141,7 @@ def test_snapshot_domain_is_shared_and_rejects_mismatch(
     if accepted:
         snapshot.__init__(Batch(), 0)
         assert snapshot.backend == "cpu"
+        assert snapshot.stationarity_tolerance == 7e-6
         assert copied == [42] and destroyed == []
         snapshot.close()
         assert destroyed == [42]

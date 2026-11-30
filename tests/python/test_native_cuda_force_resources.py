@@ -98,6 +98,11 @@ def planning_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         return _native.STATUS_SUCCESS
 
     return SimpleNamespace(
+        generativeqc_resource_ks_cuda_force_limits_v1=(
+            _native.load_library(
+                device="cpu"
+            ).generativeqc_resource_ks_cuda_force_limits_v1
+        ),
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_ks_options_version=lambda: 1,
         generativeqc_resource_ks_cuda_v1=state,
@@ -382,8 +387,9 @@ def test_rvv10_force_budget_uses_ragged_native_receipts(
 
 
 @pytest.mark.parametrize("native_binding", [True, False], ids=["linked", "unavailable"])
+@pytest.mark.parametrize("method", ["pbe-rks", "lda-rks", "r2scan-rks"])
 def test_ordinary_fitted_force_receipts_compose_for_the_entire_fleet(
-    planning_library: SimpleNamespace, native_binding: bool
+    planning_library: SimpleNamespace, native_binding: bool, method: str
 ) -> None:
     """A missing stationary item preserves the whole fitted compatibility plan."""
     cpu = _native.load_library(device="cpu")
@@ -410,12 +416,18 @@ def test_ordinary_fitted_force_receipts_compose_for_the_entire_fleet(
     request = resources_ks.ks_resource_request(
         [H2, HE],
         backend="cuda",
-        method="pbe-rks",
+        method=method,
         include_forces=True,
         library=planning_library,
         ks_options=KsOptions(grid=GridSpec()),
         _fitted=(None, 0, 1e-10),
     )
+    if not native_binding and method != "pbe-rks":
+        assert not request.candidates
+        assert request.unsupported_reason == (
+            "budgeted fitted CUDA LDA and r2SCAN forces require a native stationary inventory"
+        )
+        return
     assert not request.unsupported_reason
     plan = plan_resources([request], ResourceBudget()).require_feasible()
     assert any(
@@ -459,10 +471,23 @@ def test_rvv10_force_budget_requires_native_stationary_receipt(
     os.environ.get("GENERATIVEQC_ORDINARY_FITTED_FORCE_CUDA_TEST") != "1",
     reason="explicit Slurm gate with linked ordinary stationary profiles",
 )
-@pytest.mark.parametrize("functional", ["PBE", "PBE0", "B3LYP"])
+@pytest.mark.parametrize(
+    "functional,reference_functional",
+    [
+        ("LDA", "LDA_X,LDA_C_PW"),
+        ("PBE", "PBE"),
+        ("PBE0", "PBE0"),
+        ("B3LYP", "B3LYP"),
+        ("R2SCAN", "R2SCAN"),
+    ],
+    ids=["LDA", "PBE", "PBE0", "B3LYP", "R2SCAN"],
+)
 @pytest.mark.parametrize("spin", [0, 1], ids=["rks", "uks"])
 def test_ordinary_fitted_cuda_force_replays_at_minimum_native_budget(
-    functional: str, spin: int, monkeypatch: pytest.MonkeyPatch
+    functional: str,
+    reference_functional: str,
+    spin: int,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Exercise a ragged fitted fleet against independent moving-grid forces."""
     from generativeqc.batch import PreparedBatch
@@ -545,7 +570,7 @@ def test_ordinary_fitted_cuda_force_replays_at_minimum_native_budget(
         energy, forces = reference(
             calculator,
             fitted=True,
-            functional=functional,
+            functional=reference_functional,
             spin=spin,
             atom_values=atoms,
             grid_level=1,

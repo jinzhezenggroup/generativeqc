@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from generativeqc_compiler.integral.range_exchange_cpu import (
     emit_full_range_primitive_derivative_cpu,
+    emit_runtime_long_range_exchange_cpu,
 )
 from generativeqc_compiler.integral.shell_spec import cartesian_components
 
@@ -76,7 +77,10 @@ def _evaluate(
 
 
 def _oracle(
-    exponents: np.ndarray, centers: np.ndarray, labels: tuple[str, ...]
+    exponents: np.ndarray,
+    centers: np.ndarray,
+    labels: tuple[str, ...],
+    omega: float = 0.0,
 ) -> tuple:
     """Normalize Cartesian libcint functions independently through self-overlap."""
     gto = pytest.importorskip("pyscf.gto")
@@ -86,6 +90,7 @@ def _oracle(
         for (symbol, _), label, exponent in zip(atoms, labels, exponents, strict=True)
     }
     molecule = gto.M(atom=atoms, basis=basis, unit="Bohr", cart=True, verbose=0)
+    molecule.set_range_coulomb(omega)
     offsets = molecule.ao_loc_nr()
     indices = tuple(cartesian_components(len(label)).index(label) for label in labels)
     overlap = molecule.intor("int1e_ovlp_cart")
@@ -112,6 +117,86 @@ def _oracle(
             (slice(None), *(indices[index] for index in order))
         ]
     return molecule, indices, expected / oracle_scale, native_scale, oracle_scale
+
+
+@pytest.fixture(scope="module")
+def runtime_long_range(
+    tmp_path_factory: pytest.TempPathFactory, required_native_cxx: NativeCxx
+) -> ctypes._CFuncPtr:
+    """Compile the native runtime-omega entry (the same source used by KS)."""
+    directory = tmp_path_factory.mktemp("cpu-runtime-long-range")
+    source = directory / "range.cpp"
+    source.write_text(emit_runtime_long_range_exchange_cpu(entry_name="range_probe"))
+    binary = required_native_cxx.build_shared(
+        [source],
+        directory / "range.so",
+        compile_args=(
+            "-std=c++20",
+            "-O2",
+            "-ffp-contract=off",
+            f"-I{ROOT / 'src'}",
+            f"-I{ROOT / 'include'}",
+        ),
+        compile_timeout=240,
+    )
+    evaluate = ctypes.CDLL(str(binary)).range_probe
+    evaluate.argtypes = (
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_int64),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_size_t,
+        ctypes.c_bool,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.c_double,
+    )
+    evaluate.restype = ctypes.c_int
+    return evaluate
+
+
+@pytest.mark.parametrize("omega", (0.19, 0.33, 1.2))
+@pytest.mark.parametrize("labels", (("", "", "", ""), ("xxy", "xz", "y", "z")))
+def test_runtime_omega_matches_independent_libcint_slots(
+    runtime_long_range: ctypes._CFuncPtr, omega: float, labels: tuple[str, ...]
+) -> None:
+    """Both packed publication modes must use the call's own omega."""
+    exponents = np.array([0.8, 0.6, 1.1, 0.4])
+    _, _, expected, scale, _ = _oracle(exponents, CENTERS, labels, omega)
+    primitive_rows = np.column_stack((exponents, np.ones(4)))
+    ao_rows = np.zeros((4, 16))
+    for index, label in enumerate(labels):
+        ao_rows[index, :8] = (
+            index,
+            index,
+            1,
+            1,
+            *(label.count(axis) for axis in "xyz"),
+            1,
+        )
+    packed = np.concatenate((CENTERS.ravel(), primitive_rows.ravel(), ao_rows.ravel()))
+    indices = (ctypes.c_int64 * 4)(0, 1, 2, 3)
+    weights = (ctypes.c_double * 1)(scale)
+    visits = (ctypes.c_uint64 * 2)()
+    for slot_mode in (True, False):
+        result = np.empty((4, 3))
+        status = runtime_long_range(
+            packed.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            4,
+            4,
+            4,
+            indices,
+            weights,
+            1,
+            slot_mode,
+            result.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            visits,
+            omega,
+        )
+        assert status == 0
+        np.testing.assert_allclose(result, expected, atol=5e-11, rtol=5e-10)
 
 
 @pytest.mark.parametrize(

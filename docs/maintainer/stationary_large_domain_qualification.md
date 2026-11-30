@@ -1,10 +1,10 @@
 # Large-domain stationary CUDA qualification
 
 The generic public CUDA DFT force path admits a finite complete grid through the
-shared stationary compiler/resource plan. Native resource ceilings remain 128
-atoms, 1024 AOs, and 16384 primitive records. These ceilings describe allocation
-and scheduling capacity, **not a numerical or performance qualification** for
-every method, basis, or molecule inside them.
+shared stationary compiler/resource plan. Atom, AO, and primitive counts are
+bounded by the topology indices, the admitted workspace, and complete work,
+not by fixed molecular dimensions. Admission is **not a numerical or
+performance qualification** for every method, basis, or molecule it accepts.
 
 ## Admission and ownership
 

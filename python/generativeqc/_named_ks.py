@@ -93,6 +93,17 @@ class NamedModel:
 
 
 @dataclass(frozen=True)
+class _NamedCatalogBinding:
+    """Validated identity fields published by the selected native catalog."""
+
+    identifier: str
+    identity: str
+    spin: str
+    correction_role: CorrectionRole | None
+    facade_carrier: str | None
+
+
+@dataclass(frozen=True)
 class NamedExecutionPolicy:
     """Detached controls and metadata of an authenticated backend-bound program."""
 
@@ -251,12 +262,9 @@ def registry_carrier(library: Any, selector: str) -> int | None:
     return carrier.value
 
 
-def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel | None:
-    """Use native name/role selection and authenticate the public graph view.
-
-    Compatibility libraries report no role. A current library's miss is
-    explicit; its failures or malformed receipts never retry the old protocol.
-    """
+def _lookup_named_catalog_binding(
+    library: Any, selector: str, backend: int
+) -> _NamedCatalogBinding | None:
     query = getattr(library, "generativeqc_ks_catalog_lookup_v2", None)
     binding_type = _CatalogBindingV2
     if query is None:
@@ -292,6 +300,11 @@ def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel
         or binding.spin not in (1, 2)
     ):
         raise RuntimeError("incomplete native KS catalog binding")
+    try:
+        identifier = binding.identifier.decode("utf-8")
+        identity = binding.identity.decode("ascii")
+    except UnicodeDecodeError as error:
+        raise RuntimeError("invalid native KS catalog identity encoding") from error
     if role is not None:
         try:
             role = CorrectionRole(role)
@@ -306,16 +319,60 @@ def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel
             raise RuntimeError("native KS facade carrier disagrees with spin")
     if (role is CorrectionRole.INTRINSIC) != (facade_carrier == "pbe-d4-rks"):
         raise RuntimeError("native KS catalog correction role disagrees with carrier")
+    return _NamedCatalogBinding(
+        identifier,
+        identity,
+        "unpolarized" if binding.spin == 1 else "polarized",
+        role,
+        facade_carrier,
+    )
+
+
+def native_named_model_identity(
+    library: Any, selector: str, backend: int
+) -> str | None:
+    """Return one selected catalog identity without constructing compiler IR.
+
+    A missing lookup ABI retains compatibility for older libraries. Once the
+    selected library advertises either lookup ABI, a catalog miss or malformed
+    result is authoritative and cannot fall back to Python method discovery.
+    """
+    has_lookup = any(
+        getattr(library, name, None) is not None
+        for name in (
+            "generativeqc_ks_catalog_lookup_v2",
+            "generativeqc_ks_catalog_lookup_v1",
+        )
+    )
+    if not has_lookup:
+        return None
+    binding = _lookup_named_catalog_binding(library, selector, backend)
+    if binding is None:
+        raise NotImplementedError(
+            f"selected native KS catalog does not contain {selector!r}"
+        )
+    return binding.identity
+
+
+def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel | None:
+    """Use native name/role selection and authenticate the public graph view.
+
+    Compatibility libraries report no role. A current library's miss is
+    explicit; its failures or malformed receipts never retry the old protocol.
+    """
+    binding = _lookup_named_catalog_binding(library, selector, backend)
+    if binding is None:
+        return None
 
     from generativeqc_compiler.method import resolve_method
 
     graph = resolve_method(
-        binding.identifier.decode("utf-8"),
-        spin="unpolarized" if binding.spin == 1 else "polarized",
+        binding.identifier,
+        spin=binding.spin,
     )
-    if graph.identity.encode("ascii") != binding.identity:
+    if graph.identity != binding.identity:
         raise RuntimeError("native KS catalog identity disagrees with Python metadata")
-    return NamedModel(graph, role, facade_carrier)
+    return NamedModel(graph, binding.correction_role, binding.facade_carrier)
 
 
 def select_named_program(library: Any, graph: Any, backend: int) -> bytes | None:
@@ -531,7 +588,7 @@ def prepare_named_batch(
             raise ValueError("incompatible named Direct CPU KS host admission controls")
         prepare = getattr(
             library,
-            "generativeqc_internal_ks_batch_prepare_named_ks_with_host_resources_v1",
+            "generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1",
             None,
         )
         if prepare is None:

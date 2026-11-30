@@ -3,6 +3,9 @@
 Status: implemented
 Date: 2026-10-13
 
+The independent 4-GiB ceiling below was superseded by the
+[remaining-phase lease](2026-11-30-resident-df-guess-phase-lease.md).
+
 ## Problem
 
 The [resident-only policy](2026-10-09-df-rhf-work-admission.md) correctly rejected

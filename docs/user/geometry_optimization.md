@@ -219,9 +219,10 @@ panels, overlap workspace and retained state must fit before SCF preparation.
 Capturing a new seed has a separate check against the remaining root budget. These
 are owner-specific numeric bounds, not an aggregate RSS promise; other primal/provider
 scratch, allocation metadata, JSON and process overhead are excluded. `--output-budget-bytes`
-also admits the task's dense result panels; `--max-coordinates` defaults to
-300 and cannot exceed 300. Bounded storage does not imply practical electronic
-work at the largest admitted dimension.
+also admits the task's dense result panels. `--max-coordinates` imposes an
+optional tighter geometry limit; otherwise the checked byte budgets control
+admission. Bounded storage does not imply practical electronic work at the
+largest admitted dimension.
 
 For qualified CPU Direct FP64 saddle runs, `--host-bytes` also admits an
 aggregate **modeled** host peak. Optional
@@ -423,10 +424,11 @@ of the global ground state or an unrestricted root-selection algorithm.
 (python-saddle-values)=
 ### Inputs and outputs
 
-Atoms and callback coordinates use Bohr in fixed nucleus order, with at most
-300 Cartesian components. Molecular calls require one positive physical or
-isotopic mass per atom in dalton. Derivative callbacks return Hartree energy,
-gradient (not forces) of shape `(N, 3)` in Hartree/Bohr and raw Hessian of shape
+Atoms and callback coordinates use Bohr in fixed nucleus order and must fit
+the native numerical budget and any explicit coordinate limit. Molecular calls
+require one positive physical or isotopic mass per atom in dalton. Derivative
+callbacks return Hartree energy, gradient (not forces) of shape `(N, 3)` in
+Hartree/Bohr and raw Hessian of shape
 `(3N, 3N)` in Hartree/Bohr². Inputs must be real and finite; complex, boolean
 and string arrays are not silently converted. The native reference controls,
 attempt counting and unaligned `3N` RMS conventions are defined above.

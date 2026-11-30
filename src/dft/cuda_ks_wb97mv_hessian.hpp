@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "dft/cuda_grid_geometry.hpp"
@@ -29,13 +30,16 @@ struct CudaKsWb97mvHessianOptions {
    * Direct RKS; other paths retain their smaller admission limit. Zero
    * retains physical GMRES. */
   std::size_t max_resident_cpks_bytes{4ULL << 20};
-  /** Optional full-Hessian frozen exact derivatives, inside max_device_bytes.
-   * Stores O(3N*spin*AO^2) first Fock derivatives plus frozen HVP columns,
-   * never a four-index derivative tensor. Zero keeps directional replay. */
-  std::size_t max_frozen_exact_bytes{8ULL << 20};
-  /** Optional dense cache of Cartesian derivatives of H and S. Zero keeps
-   * the per-column weighted one-electron replay; HVPs always use that path. */
-  std::size_t max_frozen_core_bytes{8ULL << 20};
+  /** Explicit cap on the dense cache of exact J/K derivatives and frozen HVP
+   * columns. Unset uses the aggregate lease on wide grids and the ordinary
+   * target otherwise. Zero keeps directional replay. */
+  std::optional<std::size_t> max_frozen_exact_bytes{};
+  std::size_t ordinary_frozen_exact_target_bytes{8ULL << 20};
+  /** Explicit cap for the dense Cartesian H/S derivative cache. Unset uses
+   * the remaining device lease on wide grids and the ordinary target otherwise.
+   * Zero keeps per-column replay; standalone HVPs always use that path. */
+  std::optional<std::size_t> max_frozen_core_bytes{};
+  std::size_t ordinary_frozen_core_target_bytes{8ULL << 20};
   double symmetry_absolute_tolerance{2e-7};
   double symmetry_relative_tolerance{2e-7};
   response::CudaCpksOptions cpks{};
@@ -64,8 +68,8 @@ inline void configure_wide_dense_cuda_hessian(CudaKsWb97mvHessianOptions& option
   options.induced.max_resident_integral_bytes = 1ULL << 30;
   options.one_electron.max_parallel_workspace_bytes = 768ULL << 20;
   options.max_resident_cpks_bytes = 64ULL << 20;
-  options.max_frozen_exact_bytes = 32ULL << 20;
-  options.max_frozen_core_bytes = 64ULL << 20;
+  options.ordinary_frozen_exact_target_bytes = 32ULL << 20;
+  options.ordinary_frozen_core_target_bytes = 64ULL << 20;
   options.exact.max_frozen_replay_candidates = 1ULL << 24;
   options.exact.max_primitive_component_evaluations = 1ULL << 31;
   options.exact.max_projection_terms = 1ULL << 31;
