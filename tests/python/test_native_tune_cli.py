@@ -107,7 +107,7 @@ def test_dft_tuner_preserves_scientific_and_execution_controls(
                 "4",
                 "--xc-tiles",
                 "128",
-                "512",
+                "8192",
                 "--device-id",
                 "2",
                 "--repeats",
@@ -118,7 +118,7 @@ def test_dft_tuner_preserves_scientific_and_execution_controls(
     )
     assert calls[0].method == method
     assert calls[0].grid_level == 2
-    assert calls[0].xc_tiles == [128, 512]
+    assert calls[0].xc_tiles == [128, 8192]
     assert calls[0].batch == 4 and calls[0].device_id == 2
     assert calls[0].repeats == 5
 
@@ -129,7 +129,7 @@ def test_dft_tuner_preserves_scientific_and_execution_controls(
         ["--method", "pbe-rks", "--repeats", "4"],
         ["--method", "pbe-rks", "--grid-level", "10"],
         ["--method", "pbe-rks", "--xc-tiles", "0"],
-        ["--method", "pbe-rks", "--xc-tiles", "4097"],
+        ["--method", "pbe-rks", "--xc-tiles", str(2**31)],
         ["--method", "rhf", "--xc-tiles", "128"],
         ["--method", "uhf", "--grid-level", "2"],
     ),
