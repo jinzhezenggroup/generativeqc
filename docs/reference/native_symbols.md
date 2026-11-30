@@ -5701,7 +5701,8 @@ struct KsDiagnostics
 
 **Behavior.** Own the last physical KS summary and iteration history copied by Calculation.
 
-**Outputs.** summary carries aggregate diagnostics; iterations contains physical SCF rows in report order.
+**Outputs.** summary carries aggregate diagnostics; iterations contains physical SCF rows in report
+order.
 
 **Lifetime.** Values remain valid independently of the Calculation and its Context.
 
