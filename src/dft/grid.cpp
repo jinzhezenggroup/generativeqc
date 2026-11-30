@@ -47,8 +47,6 @@ std::pair<std::size_t, std::size_t> angular_shape(const GridSpec& spec, std::siz
           std::max(std::size_t{3}, 1 + (spec.angular_azimuth - 1) / divisor)};
 }
 
-constexpr std::size_t maximum_legendre_order = 512;
-
 std::pair<std::vector<double>, std::vector<double>> gauss_legendre(std::size_t count) {
   if (!count || count > maximum_legendre_order)
     throw std::invalid_argument("unsupported Gauss-Legendre order");
