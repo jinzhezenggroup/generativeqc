@@ -1834,9 +1834,13 @@ is used to recompute the compiler-generated stationarity residual, which must
 pass the original unpreconditioned tolerance before D/W publication. A cached
 matvec residual alone cannot qualify a solution. The cache borrows the exact
 live frame/provider/device/stream and must be reset before replacing them.
-`max_resident_cpks_bytes` defaults to 128 KiB and remains subordinate to the
-existing response and aggregate budgets. Zero, insufficient capacity or an
-optional allocation failure retains ordinary physical GMRES. For the strict
+The unit-column cache remains subordinate to its response and aggregate budgets.
+When the FP64 complete projection passes its separate grid and integral work
+checks, the matrix can use the remaining aggregate device lease. If the
+complete builder cannot retain scratch, its matrix lease is released instead
+of building one unit rotation at a time. Setting `max_resident_cpks_bytes` to
+zero, insufficient capacity or an optional allocation failure retains ordinary
+physical GMRES. For the strict
 FP64 Direct Cartesian LDA/PBE RKS domain, the default dense solve reuses one
 stream-bound graph with or without the cached operator. The per-column true
 residual and physical CPKS audits feed an aggregate device receipt; the host

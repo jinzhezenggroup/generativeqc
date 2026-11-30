@@ -1803,9 +1803,11 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       // otherwise pay for many more columns than it has useful repeated work.
       constexpr std::size_t small_operator_bytes = 128ULL << 10;
       const auto cpks_shape = owner->cpks_reference.shape();
-      const bool complete_projection = owner->induced.can_seed_fitted_operator(cpks_shape) ||
-                                       (mode == CudaKsWb97mvHessianMode::dense_only &&
-                                        owner->induced.can_seed_direct_operator(cpks_shape));
+      const bool complete_projection =
+          owner->options.cpks.resident_precision == response::CudaCpksResidentPrecision::fp64 &&
+          (owner->induced.can_seed_fitted_operator(cpks_shape) ||
+           (mode == CudaKsWb97mvHessianMode::dense_only &&
+            owner->induced.can_seed_direct_operator(cpks_shape)));
       constexpr std::size_t ordinary_operator_bytes = 512ULL << 10;
       // The explicit wide lease can amortize a fitted semilocal operator
       // across all columns without evicting the mandatory fitted sources.
@@ -1816,16 +1818,16 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
           (!owner->has_df || wide_fitted) && !owner->has_ecp && !owner->fock.correction &&
           !owner->expected.identity.model.nonlocal_grid &&
           owner->options.cpks.resident_precision == response::CudaCpksResidentPrecision::fp64;
-      const auto operator_limit =
-          complete_projection ? (1ULL << 30)
-          : extended          ? options.max_resident_cpks_bytes
-                              : std::min(options.max_resident_cpks_bytes, ordinary_operator_bytes);
+      const auto replay_limit =
+          extended ? options.max_resident_cpks_bytes
+                   : std::min(options.max_resident_cpks_bytes, ordinary_operator_bytes);
       // A complete projection has its own one-time work cap. Unlike the
       // individual-column builder, it can use a larger lease after mandatory
       // owners are funded; this does not raise the per-direction CPKS scratch.
-      const auto cpks_matrix_limit =
-          complete_projection ? operator_limit
-                              : owner->options.cpks.max_workspace_bytes - owner->cpks_bytes;
+      const auto operator_limit =
+          complete_projection
+              ? owner->remaining
+              : std::min(replay_limit, owner->options.cpks.max_workspace_bytes - owner->cpks_bytes);
       // Dense semilocal Direct solves in the larger lease can revisit the
       // physical Fock operator more than 25 times per RHS. Still bound the
       // one-time build to ten rotations per RHS in this additional regime.
@@ -1840,8 +1842,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
           (owner->options.cpks.gmres.max_iterations > build_actions_per_rhs &&
            (rotations == 0 || (rotations - 1) / build_actions_per_rhs < coordinates));
       if (options.max_resident_cpks_bytes && eligible && amortized && operator_bytes &&
-          operator_bytes <= operator_limit && operator_bytes <= owner->remaining &&
-          operator_bytes <= cpks_matrix_limit) {
+          operator_bytes <= operator_limit && operator_bytes <= owner->remaining) {
         const auto allocation =
             runtime::resource_cuda_malloc(&owner->operator_matrix, operator_bytes);
         if (allocation == cudaErrorMemoryAllocation) {
@@ -1926,9 +1927,10 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
         runtime::cuda_trace::trace_counter("transition_workspace_bytes",
                                            work.transition_workspace_bytes);
       }
-      if (direct_projection && !owner->induced.has_transition_builder()) {
-        // This larger cache has no unit-column builder. On optional lease
-        // refusal return its unused bytes to the enclosing dense owner.
+      if ((direct_projection || fitted_projection) && !owner->induced.has_transition_builder()) {
+        // The projected matrix lease assumes the bounded complete builder,
+        // not a potentially much larger unit-column replay. Return the unused
+        // matrix allocation if its builder could not retain scratch.
         check(runtime::resource_cuda_free(owner->operator_matrix));
         owner->operator_matrix = nullptr;
         owner->cpks_operator.reset(nullptr, 0);
