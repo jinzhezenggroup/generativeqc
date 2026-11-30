@@ -30,8 +30,10 @@ class InitialGuessSpec:
     guess; a failed seeded target gets one core retry. Allocation failures
     propagate. This is not an automatic profitability or ground-state claim.
 
-    The numeric cap excludes allocator/object/runtime overhead and the target
-    owner. ResourceBudget additionally composes both complete host inventories.
+    With no explicit cap, Hückel reserves its checked shape-dependent numeric
+    bound; other providers default to 256 MiB. This excludes allocator/object/
+    runtime overhead and the target owner. ResourceBudget composes both host
+    inventories.
     """
 
     kind: str = "hf"
@@ -39,7 +41,7 @@ class InitialGuessSpec:
     diis_history: int = 8
     energy_tolerance: float = 1e-6
     density_tolerance: float = 1e-4
-    maximum_numeric_bytes: int = 256 << 20
+    maximum_numeric_bytes: int | None = None
     grid: GridSpec | None = None
 
     def __post_init__(self) -> None:
@@ -51,11 +53,18 @@ class InitialGuessSpec:
         for name, low, high in (
             ("max_iterations", 1, 64),
             ("diis_history", 1, 16),
-            ("maximum_numeric_bytes", 1, 2**63 - 1),
         ):
             value = getattr(self, name)
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f"{name} must be an integer in [{low}, {high}]")
+        cap = self.maximum_numeric_bytes
+        if cap is None:
+            if self.kind != "huckel":
+                object.__setattr__(self, "maximum_numeric_bytes", 256 << 20)
+        elif type(cap) is not int or not 1 <= cap < 2**63:
+            raise ValueError(
+                f"maximum_numeric_bytes must be an integer in [1, {2**63 - 1}]"
+            )
         for name in ("energy_tolerance", "density_tolerance"):
             value = getattr(self, name)
             if (
@@ -112,10 +121,18 @@ class InitialGuessSpec:
             self.diis_history,
             self.energy_tolerance,
             self.density_tolerance,
-            self.maximum_numeric_bytes,
+            self._numeric_byte_limit(0),
             0 if grid is None else grid.radial_points,
             0 if grid is None else grid.angular_polar,
             0 if grid is None else grid.angular_azimuth,
+        )
+
+    def _numeric_byte_limit(self, required: int) -> int:
+        """Zero encodes default Hückel admission in the descriptor only."""
+        return (
+            required
+            if self.maximum_numeric_bytes is None
+            else self.maximum_numeric_bytes
         )
 
 
@@ -735,7 +752,7 @@ def _with_native_cpu_preliminary_resources(
                 "native CPU preliminary inventory rejected topology or policy"
             )
         required, cap, seed, scratch, decision, *kind = map(checked_bytes, values)
-        if cap != policy.maximum_numeric_bytes or (
+        if cap != policy._numeric_byte_limit(required) or (
             (
                 decision == 0
                 and (
@@ -896,6 +913,8 @@ def with_initial_guess_resources(
                 policy.diis_history,
                 calculator._library,
             )
+            if capacity > policy._numeric_byte_limit(capacity):
+                continue
             retained = checked_bytes(retained + seed)
             largest_workspace = max(largest_workspace, capacity - seed)
         if automatic_cpu:

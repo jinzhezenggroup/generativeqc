@@ -20,14 +20,24 @@ struct KsIncrementalColdAutoDomain {
 };
 
 constexpr bool admit_ks_incremental_cold_auto(KsIncrementalColdAutoDomain domain) noexcept {
-  const bool hybrid = domain.exact_fp64_direct_hybrid && domain.public_aos >= 64 &&
-                      domain.public_aos <= 768 && domain.atoms >= 2 && domain.atoms <= 96;
+  const bool hybrid =
+      domain.exact_fp64_direct_hybrid && domain.public_aos >= 64 && domain.atoms >= 2;
   // Pure Coulomb reuses the fixed-anchor controller and bounded proposal
   // mode. Its larger domain amortizes storage; small systems keep full builds.
-  const bool coulomb = domain.exact_fp64_direct_coulomb && domain.public_aos >= 512 &&
-                       domain.public_aos <= 1536 && domain.atoms >= 48 && domain.atoms <= 128;
+  const bool coulomb =
+      domain.exact_fp64_direct_coulomb && domain.public_aos >= 512 && domain.atoms >= 48;
   return domain.requested && (hybrid || coulomb) && domain.standard_default_grid &&
          domain.through_d_shells && domain.all_electron && domain.no_resource_ledger;
+}
+
+/** Optional anchor state may use at most a small share of the observed headroom
+ * after the known ordinary allocations. Keep room for downstream solver/force
+ * work and other CUDA owners. The observation is advisory, not a capacity lease. */
+constexpr bool admit_ks_incremental_anchor(std::size_t ordinary_bytes,
+                                           std::size_t incremental_bytes,
+                                           std::size_t free_bytes) noexcept {
+  return ordinary_bytes < incremental_bytes && ordinary_bytes < free_bytes &&
+         incremental_bytes - ordinary_bytes <= (free_bytes - ordinary_bytes) / 16;
 }
 
 /** Select each solve from its prepared capability and seed provenance.

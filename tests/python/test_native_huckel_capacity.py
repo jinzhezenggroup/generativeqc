@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 from types import SimpleNamespace
 from typing import Any
 
@@ -196,8 +197,42 @@ def test_actual_preparation_obeys_exact_native_numeric_cap(library: Any) -> None
         assert result.converged
         assert result.initial_guess["preparation_numeric_capacity"] == capacity
         results.append(result)
-    assert results[0].initial_guess["outcome"] == "used"
-    assert results[1].initial_guess["outcome"] == "budget_skipped"
-    assert results[1].initial_guess["preliminary_fock_builds"] == 0
-    assert results[0].energy == pytest.approx(results[1].energy, abs=1e-10)
-    assert results[0].forces == pytest.approx(results[1].forces, abs=1e-9)
+    exact, skipped = results
+    assert exact.initial_guess["outcome"] == "used"
+    assert skipped.initial_guess["outcome"] == "budget_skipped"
+    assert skipped.initial_guess["preliminary_fock_builds"] == 0
+    assert exact.energy == pytest.approx(skipped.energy, abs=1e-10)
+    assert exact.forces == pytest.approx(skipped.forces, abs=1e-9)
+    if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1":
+        _check_240_atom_hf_host_plan_above_legacy_cap()
+
+
+def _check_240_atom_hf_host_plan_above_legacy_cap() -> None:
+    """Opt-in: quote large default seeds while honoring explicit local caps."""
+    water = [(8, (0.0, 0.0, 0.0)), (1, (1.43, 0.0, 1.11)), (1, (-1.43, 0.0, 1.11))]
+    system = tuple(
+        (number, (x + 6 * (index % 5), y + 6 * (index // 5 % 4), z + 6 * (index // 20)))
+        for index in range(80)
+        for number, (x, y, z) in water
+    )
+    legacy_cap = 256 << 20
+    core = Calculator("rhf", "def2-svp", initial_guess=None)
+    limited = Calculator(
+        "rhf",
+        "def2-svp",
+        initial_guess=InitialGuessSpec("huckel", maximum_numeric_bytes=legacy_cap),
+    )
+    automatic = Calculator("rhf", "def2-svp")
+    core_host = core.estimate_resources([system]).require_feasible().peak_bytes["host"]
+    assert (
+        limited.estimate_resources([system]).require_feasible().peak_bytes["host"]
+        == core_host
+    )
+    default_host = (
+        automatic.estimate_resources([system]).require_feasible().peak_bytes["host"]
+    )
+    assert default_host > core_host + legacy_cap
+    plan = automatic.estimate_resources(
+        [system], budget=ResourceBudget(host_bytes=default_host - 1)
+    )
+    assert plan.status == "infeasible"
