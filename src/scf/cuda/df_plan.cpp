@@ -58,6 +58,19 @@ generativeqc_status create_cuda_density_fitting_jk_plan_from_source(
     CudaDensityFittingJkPlan** plan, std::vector<CudaDensityFittingMetricDiagnostic>& diagnostics,
     std::string& detail, bool retain_three_center, DfValueStorageOptions storage,
     std::size_t automatic_rhf_rank) {
+  return create_cuda_density_fitting_jk_plan_from_source(
+      device_id, source, batch_size, nbf, naux, metrics, relative_threshold, auxiliary_tile,
+      ao_pair_tile, plan, diagnostics, detail, retain_three_center, storage, automatic_rhf_rank,
+      std::nullopt);
+}
+
+generativeqc_status create_cuda_density_fitting_jk_plan_from_source(
+    int device_id, CudaDensityFittingIntegralSource** source, std::size_t batch_size,
+    std::size_t nbf, std::size_t naux, const std::vector<double>& metrics,
+    double relative_threshold, std::size_t auxiliary_tile, std::size_t ao_pair_tile,
+    CudaDensityFittingJkPlan** plan, std::vector<CudaDensityFittingMetricDiagnostic>& diagnostics,
+    std::string& detail, bool retain_three_center, DfValueStorageOptions storage,
+    std::size_t automatic_rhf_rank, std::optional<std::size_t> metric_workspace_cap) {
   if (plan != nullptr) *plan = nullptr;
   if (source == nullptr || *source == nullptr) {
     detail = "source-backed CUDA DF plan requires a source";
@@ -69,7 +82,7 @@ generativeqc_status create_cuda_density_fitting_jk_plan_from_source(
   generativeqc_status status = create_cuda_density_fitting_jk_plan_tiled_impl(
       device_id, batch_size, nbf, naux, metrics, {}, relative_threshold, auxiliary_tile,
       ao_pair_tile, plan, diagnostics, detail, *source, retain_three_center, storage,
-      automatic_rhf_rank);
+      automatic_rhf_rank, metric_workspace_cap);
   if (status == GENERATIVEQC_STATUS_SUCCESS) {
     *source = nullptr;  // ownership transfers to the prepared plan
   } else {

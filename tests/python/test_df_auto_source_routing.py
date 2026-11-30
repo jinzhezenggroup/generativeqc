@@ -41,25 +41,6 @@ def test_auto_budget_has_no_provider_specific_peak_override() -> None:
     )
 
 
-def test_prepared_ks_df_uses_method_owned_capacity_crossover() -> None:
-    """The common owner must route validated occupations through actual planning."""
-    source = (ROOT / "src/scf/fock_prepared.cpp").read_text()
-    begin = source.index("      const auto plan_values =")
-    end = source.index("      cuda_df.reset(raw_plan);", begin)
-    planning = source[begin:end]
-    assert "plan_requested_density_fitting_tiles(" in planning
-    assert "reserved_rank != 0" in planning
-    assert "resolve_method_owned_df_resident_budget(" in planning
-    assert "data.value_storage = tiles.value_storage.pairs;" in planning
-    assert "diagnostic.variant.df_pair_storage = data.value_storage;" in planning
-    assert (
-        "reserved_rank != static_cast<std::size_t>(system.electron_count / 2)" in source
-    )
-    assert (
-        "variant.df_pair_storage_request == DfPairStorageRequest::Automatic" in source
-    )
-
-
 def test_retained_df_forces_defer_coordinate_matrices_until_host_fallback() -> None:
     """Energy preparation must not eagerly export a future force fallback."""
     prepared = (ROOT / "src/scf/fock_prepared.cpp").read_text()

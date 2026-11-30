@@ -449,7 +449,8 @@ def test_workspace_preparation_is_the_actual_shared_owner() -> None:
 
 METRIC_WORKSPACE_PREFIX = r"""
 generativeqc_status prepare_metric(CudaDensityFittingJkPlan* candidate, MetricSetup& setup,
-                                    std::size_t naux, std::size_t batch_size, std::string& detail) {
+                                    std::size_t naux, std::size_t batch_size, std::string& detail,
+                                    std::optional<std::size_t> metric_workspace_cap) {
   namespace eigen_provider = shared;
   using df::solver_failure; using generativeqc::scf::df_eigen_workspace_allowance;
   const std::size_t metric_elements = naux * naux;

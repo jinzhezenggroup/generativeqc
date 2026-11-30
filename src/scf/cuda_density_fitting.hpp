@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -254,6 +255,19 @@ generativeqc_status create_cuda_density_fitting_jk_plan_from_source(
     CudaDensityFittingJkPlan** plan, std::vector<CudaDensityFittingMetricDiagnostic>& diagnostics,
     std::string& detail, bool retain_three_center, DfValueStorageOptions storage,
     std::size_t automatic_rhf_rank = 0);
+
+/** CUDA-only recovery of an otherwise rejected value plan using live metric capacity.
+ * No numeric workspace is allocated by the quote. The from-source overload
+ * rechecks the provider requirement before allocating that workspace. */
+[[nodiscard]] std::optional<std::size_t> quote_cuda_df_metric_workspace(int device_id,
+                                                                        std::size_t naux) noexcept;
+generativeqc_status create_cuda_density_fitting_jk_plan_from_source(
+    int device_id, CudaDensityFittingIntegralSource** source, std::size_t batch_size,
+    std::size_t nbf, std::size_t naux, const std::vector<double>& metrics,
+    double relative_threshold, std::size_t auxiliary_tile, std::size_t ao_pair_tile,
+    CudaDensityFittingJkPlan** plan, std::vector<CudaDensityFittingMetricDiagnostic>& diagnostics,
+    std::string& detail, bool retain_three_center, DfValueStorageOptions storage,
+    std::size_t automatic_rhf_rank, std::optional<std::size_t> metric_workspace_cap);
 
 /** Generate one public-basis transformed three-center tile on `stream`. */
 generativeqc_status generate_cuda_density_fitting_transformed_tile(
