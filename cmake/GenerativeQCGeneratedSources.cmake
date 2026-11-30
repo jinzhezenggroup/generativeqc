@@ -48,6 +48,14 @@ macro(generativeqc_register_host_generated_sources target)
     COMMENT "Generating compiler-owned Direct-HF resident-PSSS schedule")
 
   generativeqc_register_named_ks_catalog(${target})
+  set(_host_range_points "${CMAKE_CURRENT_BINARY_DIR}/generated/host_range_points.cpp")
+  generativeqc_register_generated_sources(
+    TARGET ${target}
+    ADD_TO_TARGET
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_host_range_points.py"
+    OUTPUTS "${_host_range_points}"
+    ARGS --output "${_host_range_points}"
+    COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>")
   generativeqc_register_generated_sources(
     NAME generativeqc_gcp_scalar_codegen
     TARGET ${target}
