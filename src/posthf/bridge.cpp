@@ -842,7 +842,7 @@ GENERATIVEQC_API int generativeqc_posthf_weighted_eri_gradient_cuda_v1(
                          generativeqc::posthf::checked_mul(4, maximum_expansion_terms),
                          sizeof(generativeqc::molecule::CartesianExpansionTerm)));
     generativeqc::posthf::WeightedEriRecordStage<generativeqc::scf::CudaWeightedEriPrimitive,
-                           sizeof(generativeqc::scf::CudaWeightedEriResult)>
+                                                 sizeof(generativeqc::scf::CudaWeightedEriResult)>
         records(stage_budget, fixed_bytes);
     if (!records.can_hold_record())
       throw std::length_error("weighted ERI gradient stage budget cannot hold one record");
