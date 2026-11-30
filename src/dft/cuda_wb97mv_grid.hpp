@@ -34,9 +34,9 @@ enum class CudaWb97mvGridComponent { combined, semilocal_only, vv10_only };
 struct CudaWb97mvGridOptions {
   std::size_t max_workspace_bytes{512ULL << 20};
   std::uint64_t max_pair_evaluations{16'777'216};
-  /** Tile cap, not extra VV10 work. Smaller explicit tiles retain the bounded
-   * low-memory schedule; 256 supplies enough independent pairs for modern GPUs. */
-  std::size_t pair_tile_points{256};
+  /** Zero sizes the VV10 tile from reusable scratch; a nonzero value caps its
+   * width. Neither setting changes the admitted ordered-pair domain. */
+  std::size_t pair_tile_points{};
   double symmetry_absolute_tolerance{1e-12};
   double symmetry_relative_tolerance{1e-10};
   bool nuclear_response{false};
