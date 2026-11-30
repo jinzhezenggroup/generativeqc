@@ -210,18 +210,97 @@ class CBSResult:
     convergence: dict[str, typing.Any] = field(default_factory=dict)
 
 
-def _uses_native_conventional_cbs(
+def _uses_native_cbs_execution(
     workflow: CCSDTCBSCalculator,
     options: Mapping[str, typing.Any],
     schedule: tuple[typing.Any, ...],
 ) -> bool:
-    """Select native conventional CBS without an external resource contract."""
+    """Select the native transaction only when it can honor the resource contract."""
+    if options.get("resource_budget") is not None:
+        return False
+    if workflow.device == "cuda" and workflow._auxiliary_bases:
+        return True
     return (
         workflow.hf_reference == "exact"
         and not workflow._auxiliary_bases
-        and options.get("resource_budget") is None
         and all(group.density_fitting == "none" for group in schedule)
     )
+
+
+def _cbs_preconvergence_options(
+    workflow: CCSDTCBSCalculator, method: str
+) -> dict[str, str]:
+    """Send restricted fitted CC warmup controls to the same prepared owner."""
+    if method == "df-ccsd(t)" and workflow.policy.profile != "fp64":
+        return {"_correlation_preconvergence": workflow.preconvergence}
+    return {}
+
+
+def _cbs_convergence_receipt(
+    convergence: dict[str, typing.Any],
+    components: Sequence[CBSComponent],
+    *,
+    fitted_correction: Calculator | None,
+    forces_requested: bool,
+) -> dict[str, typing.Any]:
+    """Publish measured CC/Lambda arithmetic, never inferring it from a request."""
+    arithmetic = "fp64"
+    lambda_request = "fp64" if forces_requested else "not_requested"
+    lambda_arithmetic = lambda_request
+    fallback = None
+    warmup_requested = False
+    if fitted_correction is not None:
+        selected = getattr(fitted_correction, "_correlation_preconvergence", None)
+        fallback = getattr(
+            fitted_correction, "_correlation_preconvergence_fallback", None
+        )
+        performance = next(
+            component.result.cc_performance
+            for component in components
+            if component.method == "df-ccsd(t)"
+        )
+        warmup_requested = selected == "mixed" or (
+            selected is None and convergence["scale"] > 0
+        )
+        if selected == "auto":
+            if performance is None or performance.ccsd_fp32_requested is None:
+                raise RuntimeError("CBS lacks native FP32 admission telemetry")
+            warmup_requested = performance.ccsd_fp32_requested
+        if warmup_requested:
+            if performance is None or performance.ccsd_fp32_requested is not True:
+                raise RuntimeError("CBS lacks native FP32 admission telemetry")
+            if performance.ccsd_fp32_executed and performance.ccsd_fp32_gemm_calls:
+                arithmetic = "mixed"
+            if forces_requested:
+                lambda_request = "df_lambda_fp32_preconvergence"
+                if performance.lambda_fp32_requested is not True:
+                    raise RuntimeError(
+                        "CBS lacks native Lambda FP32 admission telemetry"
+                    )
+                if (
+                    performance.lambda_fp32_executed
+                    and performance.lambda_fp32_gemm_calls
+                ):
+                    lambda_arithmetic = arithmetic = "mixed"
+    return {
+        **convergence,
+        "selected": "strict"
+        if warmup_requested and not convergence["scale"]
+        else convergence["selected"],
+        "arithmetic_request": "df_ccsd_fp32_preconvergence"
+        if warmup_requested
+        else "fp64",
+        "preconvergence_fallback": fallback,
+        "preconvergence_selection": "mixed" if warmup_requested else "fp64",
+        "arithmetic": arithmetic,
+        "lambda_arithmetic_request": lambda_request,
+        "lambda_arithmetic": lambda_arithmetic,
+        "limits": dict(convergence["limits"]),
+        "budget": dict(convergence["budget"]) if convergence["budget"] else None,
+        "component_budget": dict(convergence["component_budget"])
+        if convergence["component_budget"]
+        else None,
+    }
 
 
 def _execute_native_cbs(
@@ -240,21 +319,25 @@ def _execute_native_cbs(
     """Run one admitted native transaction using the requested backend."""
     unrestricted = multiplicity != 1
     calculators = []
+    fitted_correction = None
     for group in schedule:
         basis = basis_slots[group.basis_slot]
-        group_options = dict(options)
+        primary = group.components[0].method
+        group_options = {**options, **_cbs_preconvergence_options(workflow, primary)}
         auxiliary_basis = workflow._auxiliary_bases.get(basis.identity)
         if auxiliary_basis is not None:
             group_options["density_fitting"] = group.density_fitting
             group_options["auxiliary_basis"] = auxiliary_basis
         calculator = Calculator(
-            method=group.components[0].method,
+            method=primary,
             basis=basis,
             device=workflow.device,
             device_id=workflow.device_id,
             precision="fp64",
             **group_options,
         )
+        if primary == "df-ccsd(t)":
+            fitted_correction = calculator
         calculator._preflight_hf_basis(geometry, compute_forces=forces_requested)
         calculators.append(calculator)
 
@@ -385,7 +468,7 @@ def _execute_native_cbs(
             cc_performance = None
             if (
                 is_primary
-                and scheduled_component.method in ("ccsd(t)", "uccsd(t)")
+                and scheduled_component.method in ("ccsd(t)", "uccsd(t)", "df-ccsd(t)")
                 and diagnostic.cc_performance is not None
             ):
                 precision = (
@@ -476,7 +559,6 @@ def _execute_native_cbs(
     hf_forces = force_blocks[1].copy() if force_blocks is not None else None
     mp2_forces = force_blocks[2].copy() if force_blocks is not None else None
     delta_forces = force_blocks[3].copy() if force_blocks is not None else None
-    lambda_request = "fp64" if forces_requested else "not_requested"
     return CBSResult(
         energy,
         forces,
@@ -527,20 +609,12 @@ def _execute_native_cbs(
         },
         time.perf_counter() - started,
         tuple(execution_groups),
-        {
-            **convergence,
-            "arithmetic_request": "fp64",
-            "preconvergence_fallback": None,
-            "preconvergence_selection": "fp64",
-            "arithmetic": "fp64",
-            "lambda_arithmetic_request": lambda_request,
-            "lambda_arithmetic": lambda_request,
-            "limits": dict(convergence["limits"]),
-            "budget": dict(convergence["budget"]) if convergence["budget"] else None,
-            "component_budget": dict(convergence["component_budget"])
-            if convergence["component_budget"]
-            else None,
-        },
+        _cbs_convergence_receipt(
+            convergence,
+            components,
+            fitted_correction=fitted_correction,
+            forces_requested=forces_requested,
+        ),
     )
 
 
@@ -965,7 +1039,7 @@ class CCSDTCBSCalculator:
                     basis_slots=basis_slots,
                     started=started,
                 )
-            if _uses_native_conventional_cbs(self, options, schedule):
+            if _uses_native_cbs_execution(self, options, schedule):
                 return _execute_native_cbs(
                     self,
                     geometry,
@@ -981,9 +1055,7 @@ class CCSDTCBSCalculator:
             completed_roles: dict[int, Result] = {}
             components = []
             execution_groups = []
-            warmup_requested = False
-            automatic_warmup = False
-            warmup_fallback = None
+            fitted_correction = None
             for group in schedule:
                 basis = basis_slots[group.basis_slot]
                 identity = basis.identity
@@ -998,11 +1070,7 @@ class CCSDTCBSCalculator:
                     device=self.device,
                     device_id=self.device_id,
                     precision="fp64",
-                    **(
-                        {"_correlation_preconvergence": self.preconvergence}
-                        if primary == "df-ccsd(t)" and self.policy.profile != "fp64"
-                        else {}
-                    ),
+                    **_cbs_preconvergence_options(self, primary),
                     **(
                         {
                             "density_fitting": group.density_fitting,
@@ -1014,16 +1082,7 @@ class CCSDTCBSCalculator:
                     **options,
                 )
                 if primary == "df-ccsd(t)":
-                    selected_warmup = getattr(
-                        calculator, "_correlation_preconvergence", None
-                    )
-                    automatic_warmup = selected_warmup == "auto"
-                    warmup_requested = selected_warmup == "mixed" or (
-                        selected_warmup is None and convergence["scale"] > 0
-                    )
-                    warmup_fallback = getattr(
-                        calculator, "_correlation_preconvergence_fallback", None
-                    )
+                    fitted_correction = calculator
                 try:
                     results = calculator.singlepoint_components(
                         geometry,
@@ -1099,43 +1158,6 @@ class CCSDTCBSCalculator:
             hf_forces = mp2_forces = delta_forces = forces = None
             if force_blocks is not None:
                 forces, hf_forces, mp2_forces, delta_forces = force_blocks
-            # Report actual arithmetic from the copied native counters. A
-            # resource-refused FP32 request must not be relabelled as mixed.
-            arithmetic = "fp64"
-            lambda_request = "fp64" if forces is not None else "not_requested"
-            lambda_arithmetic = lambda_request
-            if automatic_warmup:
-                # Native dimensions/resource ownership decide admission. Do
-                # not infer a mixed request merely from Python's auto setting.
-                performance = next(
-                    component.result.cc_performance
-                    for component in components
-                    if component.method == "df-ccsd(t)"
-                )
-                if performance is None or performance.ccsd_fp32_requested is None:
-                    raise RuntimeError("CBS lacks native FP32 admission telemetry")
-                warmup_requested = performance.ccsd_fp32_requested
-            if warmup_requested:
-                performance = next(
-                    component.result.cc_performance
-                    for component in components
-                    if component.method == "df-ccsd(t)"
-                )
-                if performance is None or performance.ccsd_fp32_requested is not True:
-                    raise RuntimeError("CBS lacks native FP32 admission telemetry")
-                if performance.ccsd_fp32_executed and performance.ccsd_fp32_gemm_calls:
-                    arithmetic = "mixed"
-                if forces is not None:
-                    lambda_request = "df_lambda_fp32_preconvergence"
-                    if performance.lambda_fp32_requested is not True:
-                        raise RuntimeError(
-                            "CBS lacks native Lambda FP32 admission telemetry"
-                        )
-                    if (
-                        performance.lambda_fp32_executed
-                        and performance.lambda_fp32_gemm_calls
-                    ):
-                        lambda_arithmetic = arithmetic = "mixed"
             return CBSResult(
                 energy,
                 forces,
@@ -1184,27 +1206,12 @@ class CCSDTCBSCalculator:
                 },
                 time.perf_counter() - started,
                 tuple(execution_groups),
-                {
-                    **convergence,
-                    "selected": "strict"
-                    if warmup_requested and not convergence["scale"]
-                    else convergence["selected"],
-                    "arithmetic_request": "df_ccsd_fp32_preconvergence"
-                    if warmup_requested
-                    else "fp64",
-                    "preconvergence_fallback": warmup_fallback,
-                    "preconvergence_selection": "mixed" if warmup_requested else "fp64",
-                    "arithmetic": arithmetic,
-                    "lambda_arithmetic_request": lambda_request,
-                    "lambda_arithmetic": lambda_arithmetic,
-                    "limits": dict(convergence["limits"]),
-                    "budget": dict(convergence["budget"])
-                    if convergence["budget"]
-                    else None,
-                    "component_budget": dict(convergence["component_budget"])
-                    if convergence["component_budget"]
-                    else None,
-                },
+                _cbs_convergence_receipt(
+                    convergence,
+                    components,
+                    fitted_correction=fitted_correction,
+                    forces_requested=forces_requested,
+                ),
             )
 
 
