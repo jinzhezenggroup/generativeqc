@@ -11,7 +11,10 @@ The disabled route performs no extra CUDA calls, allocations, synchronizations,
 NVTX calls, or file writes. An enabled ordinary operation records events on its
 existing stream and waits on the final event before writing JSONL. This changes
 submission cost and overlap: use separate **unprofiled** endpoint runs for any
-performance claim.
+performance claim. Regions constructed inside a nested CUDA graph capture still
+record host intervals and logical work, but do not insert diagnostic event nodes
+into the graph. A nested `execution=graph_capture` region has `gpu_ms: null`;
+the enclosing stream interval includes execution of the graph when it runs.
 
 ## Reproducible force probe
 

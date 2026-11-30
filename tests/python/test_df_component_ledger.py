@@ -84,10 +84,16 @@ def test_capture_counts_stay_separate_from_executed_work(
     capture.update(execution="graph_capture", profiler_event_count=0)
     for region in capture["regions"]:
         region["gpu_ms"] = None
+    record["regions"][2].update(execution="graph_capture", gpu_ms=None)
+    record["profiler_event_count"] -= 2
     executed, constructed = aggregate([record, capture])["groups"]
     assert executed["calls"] == constructed["calls"] == 1
     assert constructed["gpu_inclusive_ms"] is None
     assert constructed["gpu_exclusive_ms"] == {}
+    assert executed["host_exclusive_ms"]["generation"] == 4
+    assert "generation" not in executed["gpu_exclusive_ms"]
+    assert executed["gpu_exclusive_ms"]["charge"] == 12
+    assert sum(executed["gpu_exclusive_ms"].values()) == executed["gpu_inclusive_ms"]
     assert executed["counter_sums"]["transformed_tile_productions"] == 2
     assert constructed["counter_sums"]["transformed_tile_productions"] == 2
 
