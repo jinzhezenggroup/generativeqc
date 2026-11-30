@@ -18,12 +18,18 @@ void require(bool condition, const char* message) {
 int main() {
   using namespace generativeqc::dft::dispersion;
   try {
+    constexpr std::uint64_t replay_atom_limit = UINT32_MAX / 3u;
+    constexpr std::uint64_t cuda_grid_limit = INT32_MAX;
     for (int backend : {0, 1}) {
       for (const auto shape : {std::array<std::uint64_t, 3>{1, 2, 2},
                                {3, 7, 4},
                                {4100, 4100, 1},
                                {2, 4097, 4096},
+                               {1, 4097, 4097},
+                               {1, replay_atom_limit, replay_atom_limit},
+                               {cuda_grid_limit, cuda_grid_limit, 1},
                                {UINT32_MAX, UINT32_MAX, 1}}) {
+        if (backend == 1 && shape[0] > cuda_grid_limit) continue;
         std::array<std::uint64_t, 6> values{};
         require(generativeqc_resource_d3_layout_v1(backend, shape[0], shape[1], shape[2],
                                                    values.data(), values.size()) == 0,
@@ -47,7 +53,7 @@ int main() {
                              {2, 1, 1},
                              {2, 6, 2},
                              {2, 2, 2},
-                             {1, 4097, 4097},
+                             {1, replay_atom_limit + 1, replay_atom_limit + 1},
                              {maximum, 1, 1},
                              {1, maximum, 1},
                              {1, 1, maximum}}) {
@@ -68,6 +74,10 @@ int main() {
     }
     std::array<std::uint64_t, 6> values{11, 22, 33, 44, 55, 66};
     const auto original = values;
+    require(generativeqc_resource_d3_layout_v1(1, cuda_grid_limit + 1, cuda_grid_limit + 1, 1,
+                                               values.data(), values.size()) != 0 &&
+                values == original,
+            "CUDA grid overflow modified output");
     for (int backend : {-1, 2, 256})
       require(
           generativeqc_resource_d3_layout_v1(backend, 1, 2, 2, values.data(), values.size()) != 0 &&

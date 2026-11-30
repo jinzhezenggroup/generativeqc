@@ -71,12 +71,8 @@ generativeqc_status generativeqc_d3_batch_prepare(generativeqc_context* context,
 
   std::lock_guard<std::recursive_mutex> lock(context->mutex);
   try {
-    std::vector<std::uint32_t> offsets;
-    std::vector<std::int32_t> atomic_numbers;
-    std::vector<double> coordinates;
-    offsets.reserve(static_cast<std::size_t>(system_count) + 1);
-    offsets.push_back(0);
     std::uint64_t total_atoms = 0;
+    std::uint32_t maximum_atoms = 0;
 
     for (std::uint32_t system = 0; system < system_count; ++system) {
       const auto& input = systems[system];
@@ -85,16 +81,17 @@ generativeqc_status generativeqc_d3_batch_prepare(generativeqc_context* context,
         context->last_detail = "D3 systems require nonempty atomic numbers and coordinates";
         return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
       }
+      if (input.atom_count > generativeqc::dft::dispersion::kD3ReplayAtomLimit) {
+        context->last_detail = "D3 system exceeds the uint32 Cartesian replay extent";
+        return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+      }
       total_atoms += input.atom_count;
-      if (total_atoms > std::numeric_limits<std::uint32_t>::max()) {
+      if (total_atoms > std::numeric_limits<std::uint32_t>::max() ||
+          total_atoms > std::numeric_limits<std::size_t>::max() / sizeof(double) / 3u) {
         context->last_detail = "D3 ragged fleet exceeds the public offset domain";
         return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
       }
-      atomic_numbers.insert(atomic_numbers.end(), input.atomic_numbers,
-                            input.atomic_numbers + input.atom_count);
-      coordinates.insert(coordinates.end(), input.coordinates,
-                         input.coordinates + 3u * input.atom_count);
-      offsets.push_back(static_cast<std::uint32_t>(total_atoms));
+      maximum_atoms = std::max(maximum_atoms, input.atom_count);
     }
 
     using generativeqc::dft::dispersion::D3Damping;
@@ -123,6 +120,35 @@ generativeqc_status generativeqc_d3_batch_prepare(generativeqc_context* context,
     } else {
       context->last_detail = "unsupported D3 damping variant";
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
+    if (!model->maximum_bytes || !generativeqc::dft::dispersion::valid_d3_model(parameters)) {
+      context->last_detail = "invalid or unsupported D3 production model descriptor";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+
+    // Admit the descriptor shape before copying any molecular arrays. Exact
+    // reserves also prevent ragged vector growth from escaping that lease.
+    const auto resources = generativeqc::dft::dispersion::d3_resource_usage(
+        context->state.executed_backend, system_count, total_atoms, maximum_atoms);
+    if (resources.plan_host_bytes + resources.execution_host_bytes + resources.device_bytes >
+        model->maximum_bytes) {
+      context->last_detail = "D3 production plan exceeds maximum_bytes";
+      return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    }
+    std::vector<std::uint32_t> offsets;
+    std::vector<std::int32_t> atomic_numbers;
+    std::vector<double> coordinates;
+    offsets.reserve(static_cast<std::size_t>(system_count) + 1);
+    atomic_numbers.reserve(static_cast<std::size_t>(total_atoms));
+    coordinates.reserve(3 * static_cast<std::size_t>(total_atoms));
+    offsets.push_back(0);
+    for (std::uint32_t system = 0; system < system_count; ++system) {
+      const auto& input = systems[system];
+      atomic_numbers.insert(atomic_numbers.end(), input.atomic_numbers,
+                            input.atomic_numbers + input.atom_count);
+      coordinates.insert(coordinates.end(), input.coordinates,
+                         input.coordinates + 3u * input.atom_count);
+      offsets.push_back(static_cast<std::uint32_t>(atomic_numbers.size()));
     }
 
     generativeqc_status status = GENERATIVEQC_STATUS_INTERNAL_ERROR;

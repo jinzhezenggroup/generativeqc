@@ -17,12 +17,10 @@ namespace generativeqc::dft::dispersion {
 inline constexpr const char* kD3ProductionProviderIdentity = "generativeqc-native-d3-v2";
 inline constexpr const char* kD3ProductionSchedulerIdentity = "ragged-system-cooperative-pair-v1";
 
-// Aggregate ragged storage is not subject to the per-system physics cap.
 inline std::size_t d3_ragged_workspace_elements(std::size_t atoms) {
-  const auto per_atom = d3_workspace_elements(1);
-  if (atoms > std::numeric_limits<std::size_t>::max() / sizeof(double) / per_atom)
-    throw std::overflow_error("D3 aggregate workspace byte extent overflow");
-  return per_atom * atoms;
+  const auto elements = d3_workspace_elements(atoms);
+  if (atoms && !elements) throw std::overflow_error("D3 aggregate workspace byte extent overflow");
+  return elements;
 }
 
 struct D3ResourceUsage {
@@ -39,7 +37,7 @@ struct D3ResourceUsage {
 
 /** Shape-only capacity of the production ragged owner, without allocation or
  * backend initialization. Counts must describe a realizable nonempty uint32
- * ragged batch within the per-system physics cap. No budget is admitted here;
+ * ragged batch within the replay and allocation extents. No budget is admitted here;
  * prepare() supplies maximum_bytes and applies the local retained-owner cap.
  */
 D3ResourceUsage d3_resource_usage(generativeqc_backend backend, std::uint64_t systems,

@@ -55,8 +55,9 @@ GENERATIVEQC_D3_ATM_HD inline D3Status evaluate_d3_bj_atm(
     double* gradient, bool accumulate = false) {
   using namespace d3_detail;
   using namespace d3_atm_detail;
-  if (!z || !xyz || !workspace || !energy || n == 0 || n > kD3MaximumAtomsPerSystem ||
-      workspace_elements < d3_atm_workspace_elements(n) || !valid_parameters(parameters))
+  const auto required = d3_atm_workspace_elements(n);
+  if (!z || !xyz || !workspace || !energy || !required || workspace_elements < required ||
+      !valid_parameters(parameters))
     return D3Status::invalid_argument;
   if (!tables.elements || !tables.pairs || !tables.reference_cn || !tables.reference_c6)
     return D3Status::invalid_argument;

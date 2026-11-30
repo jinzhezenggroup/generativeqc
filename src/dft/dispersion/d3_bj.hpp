@@ -36,8 +36,17 @@ inline D3Tables d3_host_tables() {
           d3_data::kReferenceC6.data()};
 }
 
+/** Check the allocation in bytes as well as the subsequent element offsets. */
+GENERATIVEQC_D3_HD inline std::size_t d3_workspace_extent(std::size_t atoms,
+                                                          std::size_t doubles_per_atom) {
+  return doubles_per_atom &&
+                 atoms <= static_cast<std::size_t>(-1) / sizeof(double) / doubles_per_atom
+             ? doubles_per_atom * atoms
+             : 0;
+}
+
 GENERATIVEQC_D3_HD inline std::size_t d3_workspace_elements(std::size_t atoms) {
-  return atoms <= kD3MaximumAtomsPerSystem ? 16 * atoms : 0;
+  return d3_workspace_extent(atoms, 16);
 }
 
 namespace d3_detail {
@@ -177,8 +186,9 @@ GENERATIVEQC_D3_HD inline D3Status evaluate_d3_bj(std::size_t n, const std::int3
                                                   std::size_t workspace_elements, double* energy,
                                                   double* gradient) {
   using namespace d3_detail;
-  if (!z || !xyz || !workspace || !energy || n == 0 || n > kD3MaximumAtomsPerSystem ||
-      workspace_elements < d3_workspace_elements(n) || !valid_parameters(parameters))
+  const auto required = d3_workspace_elements(n);
+  if (!z || !xyz || !workspace || !energy || !required || workspace_elements < required ||
+      !valid_parameters(parameters))
     return D3Status::invalid_argument;
   if (!tables.elements || !tables.pairs || !tables.reference_cn || !tables.reference_c6)
     return D3Status::invalid_argument;

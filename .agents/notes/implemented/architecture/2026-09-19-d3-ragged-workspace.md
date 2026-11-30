@@ -18,6 +18,9 @@ Zero gradient publication storage before each replay because inactive,
 energy-only and failed rows are downloaded together with successful peers.
 Do not turn the single-system bound into an arbitrary fleet-size restriction.
 
+The per-system cap was later replaced by checked extents and owner admission;
+see the [superseding decision](2026-11-30-d3-checked-capacity.md).
+
 ## Evidence
 
 The actual native CUDA regression uses 4100 independent one-atom systems. On

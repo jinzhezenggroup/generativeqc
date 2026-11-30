@@ -492,8 +492,17 @@ def test_dense_normalization_underflow_is_not_promoted(native: Any) -> None:
         native.host_d3_destroy(owner)
 
 
-@pytest.mark.parametrize("atoms", [0, 4097, np.iinfo(np.uintp).max])
+def test_plan_quotes_atoms_above_the_old_limit(native: Any) -> None:
+    atoms = 4097
+    pair_visits = 3 * (atoms * (atoms - 1) // 2)
+    assert _plan(native, atoms)[2] == pair_visits
+
+
+@pytest.mark.parametrize(
+    "atoms", [0, 1 << (np.iinfo(np.uintp).bits // 2), np.iinfo(np.uintp).max]
+)
 def test_plan_refuses_unrealizable_atom_extents(native: Any, atoms: int) -> None:
+    """Reject zero atoms, overflowing pair storage, and overflowing pair counts."""
     output = np.full(4, 875, dtype=np.uintp)
     assert native.host_d3_plan(atoms, output.ctypes.data_as(SIZE_POINTER)) != 0
     np.testing.assert_array_equal(output, 875)

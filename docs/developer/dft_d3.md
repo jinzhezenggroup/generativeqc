@@ -278,10 +278,16 @@ and the
 
 ## Ragged workspace and output isolation
 
-The 4096-atom cap applies to each system, not the fleet total. Aggregate CUDA
-workspace uses checked total-atom byte extents; skipped, failed and energy-only
-gradient slots are zeroed before publication with successful peers.
-See the [workspace decision](../../.agents/notes/implemented/architecture/2026-09-19-d3-ragged-workspace.md).
+Admission is based on the owner byte budget and checked allocation extents.
+Ragged atom offsets are `uint32_t`, and each system's three Cartesian values per
+atom must fit the `uint32_t` replay count. Standalone CPU scratch is sized to
+the largest system; CUDA scratch is sliced from the total-atom workspace.
+The standalone CUDA fleet launches one block per system in the signed 32-bit
+grid X domain; KS's per-system owners each launch one block independently.
+Skipped, failed and energy-only gradient slots are zeroed before publication
+with successful peers. Removing the old fixed atom cap does not reduce the
+quadratic pair or optional three-body traversal work.
+See the [capacity decision](../../.agents/notes/implemented/architecture/2026-11-30-d3-checked-capacity.md).
 
 ## NVIDIA ALCHEMI performance reference
 

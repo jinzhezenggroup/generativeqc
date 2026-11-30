@@ -20,7 +20,7 @@ def library() -> typing.Any:
 
 
 @pytest.mark.parametrize("backend", ("cpu", "cuda"))
-@pytest.mark.parametrize("counts", ((1,), (2,), (2, 1, 4), (1,) * 4100, (4096, 1)))
+@pytest.mark.parametrize("counts", ((1,), (2,), (2, 1, 4), (1,) * 4100, (4097, 1)))
 def test_native_matches_independent_portable_inventory_without_provider_loading(
     library: typing.Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -97,7 +97,7 @@ def test_discovered_native_failure_never_retries_portable(
         )
 
 
-@pytest.mark.parametrize("systems", (((1, 87),), ((1,) * 4097,)))
+@pytest.mark.parametrize("systems", (((1, 87),), ((0,),)))
 def test_unsupported_domain_precedes_any_native_capacity_query(
     monkeypatch: pytest.MonkeyPatch, systems: tuple[tuple[int, ...], ...]
 ) -> None:
