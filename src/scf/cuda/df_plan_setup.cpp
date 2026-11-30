@@ -14,6 +14,7 @@
 #include "generativeqc/generativeqc.hpp"
 #include "runtime/cuda_component_trace.hpp"
 #include "runtime/cuda_device_facts.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/cuda_lowering_profile.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/residency_df_cuda.cuh"
@@ -34,6 +35,26 @@
 #include "solver/cuda/symmetric_eigen_workspace.hpp"
 
 namespace generativeqc::scf {
+
+std::optional<std::size_t> quote_cuda_df_metric_workspace(int device_id,
+                                                          std::size_t naux) noexcept {
+  if (!naux || naux > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+    return std::nullopt;
+  runtime::CudaDeviceScope device(device_id, std::nothrow);
+  if (device.status() != cudaSuccess) return std::nullopt;
+  namespace provider = ::generativeqc::solver::cuda;
+  provider::PreparedSymmetricEigenHandles handles;
+  if (handles.create() != 0 || handles.create_parameters() != 0) return std::nullopt;
+  const provider::SymmetricEigenQueryRange range{1, 1, provider::Eigenvectors::values_and_vectors};
+  provider::PreparedSymmetricEigenWorkspace quote;
+  if (!provider::prepare_symmetric_eigen_workspace(
+           handles.view(),
+           {provider::SymmetricEigenFamily::xsyevd, static_cast<std::int64_t>(naux), &range, 1},
+           nullptr, nullptr, quote)
+           .success())
+    return std::nullopt;
+  return quote.required().device_bytes;
+}
 
 std::size_t prepared_df_fock_host_capacity(const df_source_capacity::Shape& orbital,
                                            const df_source_capacity::Shape& auxiliary,
@@ -318,7 +339,8 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
     double relative_threshold, std::size_t auxiliary_tile, std::size_t ao_pair_tile,
     CudaDensityFittingJkPlan** plan, std::vector<CudaDensityFittingMetricDiagnostic>& diagnostics,
     std::string& detail, CudaDensityFittingIntegralSource* integral_source,
-    bool retain_three_center, DfValueStorageOptions storage, std::size_t automatic_rhf_rank) {
+    bool retain_three_center, DfValueStorageOptions storage, std::size_t automatic_rhf_rank,
+    std::optional<std::size_t> metric_workspace_cap) {
   runtime::df_progress::Scope preparation("df_plan_setup");
   runtime::df_progress::number("planner_ao_pair_tile", ao_pair_tile);
   runtime::df_progress::number("planner_auxiliary_tile", auxiliary_tile);
@@ -759,8 +781,8 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
   // The metric workspace is shared across the serial solves. Size both of
   // its caller-owned buffers before committing either allocation.
   const auto solver_allowance = df_eigen_workspace_allowance(naux);
-  if (prepared.admit({solver_allowance, solver_allowance}) !=
-      eigen_provider::EigenWorkspaceAdmission::accepted) {
+  if (prepared.admit({std::min(metric_workspace_cap.value_or(solver_allowance), solver_allowance),
+                      solver_allowance}) != eigen_provider::EigenWorkspaceAdmission::accepted) {
     detail = "CUDA DF metric eigensolver exceeds its host/device workspace allowance";
     return fail_plan(candidate, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
   }

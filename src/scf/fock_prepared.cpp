@@ -489,7 +489,7 @@ struct PreparedFockPlan::Impl {
         prefer_md_streamed = md_bytes && static_cast<long double>(md_bytes) * 4 < raw_bytes;
       }
 #endif
-      const auto plan_values = [&](std::size_t n, std::size_t a, std::size_t fixed) {
+      const auto plan_conservative_values = [&](std::size_t n, std::size_t a, std::size_t fixed) {
         if (prefer_md_streamed)
           return plan_streamed_density_fitting_tiles(n, a, plan_budget, fixed);
         // Packed-raw is not an admitted borrowed-response consumer and does
@@ -524,6 +524,30 @@ struct PreparedFockPlan::Impl {
           }
         }
         return tiles;
+      };
+      // Only a rejected automatic pure-J owner needs a live query. Leave
+      // portable inventory, explicit storage contracts and the response
+      // allowance unchanged. The selected quote remains bound at setup.
+      std::optional<std::size_t> metric_workspace;
+      const auto plan_values = [&](std::size_t n, std::size_t a, std::size_t fixed) {
+#if GENERATIVEQC_HAS_CUDA
+        if (metric_workspace)
+          return plan_quoted_streamed_density_fitting_tiles(n, a, plan_budget, fixed,
+                                                            *metric_workspace);
+        try {
+          return plan_conservative_values(n, a, fixed);
+        } catch (const DensityFittingBudgetError&) {
+          if (!coulomb_only_packing ||
+              diagnostic.variant.df_pair_storage_request != DfPairStorageRequest::Automatic)
+            throw;
+          metric_workspace = quote_cuda_df_metric_workspace(device, a);
+          if (!metric_workspace || *metric_workspace >= df_eigen_workspace_allowance(a)) throw;
+          return plan_quoted_streamed_density_fitting_tiles(n, a, plan_budget, fixed,
+                                                            *metric_workspace);
+        }
+#else
+        return plan_conservative_values(n, a, fixed);
+#endif
       };
       // Reuse the existing tile planner before and after source metadata is
       // known. Value/response ownership comes from the shared DF resource policy.
@@ -622,12 +646,17 @@ struct PreparedFockPlan::Impl {
         const auto reserve = cuda_df_md_coulomb_reservation(system, *auxiliary, plan_budget);
         if (reserve && reserve < plan_budget) {
           try {
-            tiles = prefer_md_streamed
-                        ? plan_streamed_density_fitting_tiles(nbf, naux, plan_budget - reserve,
-                                                              metadata_bytes)
-                        : plan_requested_density_fitting_tiles(
-                              diagnostic.variant.df_pair_storage_request, 1, nbf, naux, nbf, 0,
-                              plan_budget - reserve, metadata_bytes, true, 0, true);
+            if (metric_workspace) {
+              tiles = plan_quoted_streamed_density_fitting_tiles(nbf, naux, plan_budget - reserve,
+                                                                 metadata_bytes, *metric_workspace);
+            } else {
+              tiles = prefer_md_streamed
+                          ? plan_streamed_density_fitting_tiles(nbf, naux, plan_budget - reserve,
+                                                                metadata_bytes)
+                          : plan_requested_density_fitting_tiles(
+                                diagnostic.variant.df_pair_storage_request, 1, nbf, naux, nbf, 0,
+                                plan_budget - reserve, metadata_bytes, true, 0, true);
+            }
           } catch (const DensityFittingBudgetError&) {
             // The ordinary plan already fits. Optional owner storage must not
             // turn a supported low-memory calculation into a preparation error.
@@ -649,6 +678,8 @@ struct PreparedFockPlan::Impl {
       runtime::df_progress::number("resolved_response_budget_bytes", resolved.response_bytes);
       runtime::df_progress::number("observed_free_device_bytes", resolved.observed_free_bytes);
       runtime::df_progress::number("value_peak_bytes", tiles.peak_workspace_bytes);
+      if (metric_workspace)
+        runtime::df_progress::number("quoted_metric_workspace_bytes", *metric_workspace);
 #if GENERATIVEQC_HAS_CUDA
       runtime::df_progress::number("optional_value_ceiling_bytes", optional_ceiling);
       runtime::df_progress::number("optional_source_rebalanced", rebalanced_source);
@@ -675,7 +706,7 @@ struct PreparedFockPlan::Impl {
       checked(create_cuda_density_fitting_jk_plan_from_source(
                   device, &raw_source, 1, nbf, naux, metrics, strategy.metric_relative_threshold,
                   tiles.auxiliary_tile, tiles.ao_pair_tile, &raw_plan, diagnostic.fitted, detail,
-                  tiles.stores_full_three_center, tiles.value_storage),
+                  tiles.stores_full_three_center, tiles.value_storage, 0, metric_workspace),
               detail);
       cuda_df.reset(raw_plan);
 #if GENERATIVEQC_HAS_CUDA
