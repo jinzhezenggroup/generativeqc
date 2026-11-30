@@ -66,6 +66,57 @@ int main() {
     assert(stub::live_bytes == 0);
     stub::canonical_source_limit = false;
   }
+  {
+    // A generous caller lease isn't a promise of physical free memory.
+    dft::CudaKsWb97mvHessianOptions options;
+    options.max_resident_cpks_bytes = 0;
+    options.max_frozen_core_bytes = 0;
+    options.grid.replay_nuclear_maps = false;
+    options.one_electron.parallel_streams = 0;
+    std::string detail;
+    std::size_t mandatory_bytes{};
+    {
+      auto baseline = options;
+      baseline.max_frozen_exact_bytes = 0;
+      dft::CudaKsWb97mvHessian owner;
+      assert(owner.prepare(batch, 0, token, Mode::dense_only, baseline, detail) ==
+             GENERATIVEQC_STATUS_SUCCESS);
+      mandatory_bytes = owner.work().device_bytes;
+    }
+    stub::allow_mixed_exact = true;
+    {
+      dft::CudaKsWb97mvHessian owner;
+      assert(owner.prepare(batch, 0, token, Mode::dense_only, options, detail) ==
+             GENERATIVEQC_STATUS_SUCCESS);
+      const auto work = owner.work();
+      assert(work.frozen_exact_bytes && work.exact.frozen_multi_right_bytes);
+      assert(work.device_bytes ==
+             mandatory_bytes + work.frozen_exact_bytes + work.exact.frozen_multi_right_bytes);
+      assert(work.device_bytes == stub::live_bytes);
+    }
+    assert(stub::live_bytes == 0);
+    stub::physical_device_bytes = mandatory_bytes;
+    {
+      // The small table fits before the arena, but the incumbent layout is
+      // the only complete owner that fits in the physical memory limit.
+      dft::CudaKsWb97mvHessian owner;
+      assert(owner.prepare(batch, 0, token, Mode::dense_only, options, detail) ==
+             GENERATIVEQC_STATUS_SUCCESS);
+      const auto work = owner.work();
+      assert(!work.frozen_exact_bytes && !work.exact.frozen_multi_right_bytes);
+      assert(work.device_bytes == mandatory_bytes && work.device_bytes == stub::live_bytes);
+    }
+    assert(stub::live_bytes == 0);
+    stub::physical_device_bytes = mandatory_bytes - 1;
+    {
+      dft::CudaKsWb97mvHessian owner;
+      assert(owner.prepare(batch, 0, token, Mode::dense_only, options, detail) ==
+             GENERATIVEQC_STATUS_OUT_OF_MEMORY);
+      assert(stub::live_bytes == 0);
+    }
+    stub::physical_device_bytes = static_cast<std::size_t>(-1);
+    stub::allow_mixed_exact = false;
+  }
   // Both raw providers may fit a tape individually while starving a later
   // mandatory provider. Drive the actual Hessian owner at its streamed bound.
   stub::df = stub::range_df = true;

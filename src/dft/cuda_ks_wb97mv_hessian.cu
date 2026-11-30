@@ -1769,7 +1769,23 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     require(owner->one_electron.work().device_bytes >= core_bytes,
             "one-electron preparation differs from its mandatory reservation");
     owner->charge(owner->one_electron.work().device_bytes - core_bytes);
-    check(runtime::resource_cuda_malloc(&owner->arena, owner->bytes));
+    bool arena_host_oom{};
+    const auto arena_allocation =
+        runtime::resource_cuda_malloc(&owner->arena, owner->bytes, &arena_host_oom);
+    if (arena_allocation == cudaErrorMemoryAllocation && !arena_host_oom &&
+        options.exact.max_frozen_multi_right_bytes && owner->frozen_exact &&
+        owner->exact.work().frozen_multi_right_bytes) {
+      // The lease fit the mixed source and table, but the device could not
+      // back the complete owner. Drop both before replanning: their charge
+      // affected the grid layout and one-electron lease. Disabling mixed
+      // scratch bounds the retry and restores the incumbent table priority.
+      (void)cudaGetLastError();
+      auto fallback = options;
+      fallback.exact.max_frozen_multi_right_bytes = 0;
+      owner.reset();
+      return prepare(batch, item, expected, mode, fallback, detail);
+    }
+    check(arena_allocation);
     std::vector<double> charges;
     for (const auto& atom : owner->fock.primary->system().atoms)
       charges.push_back(atom.ionic_charge());

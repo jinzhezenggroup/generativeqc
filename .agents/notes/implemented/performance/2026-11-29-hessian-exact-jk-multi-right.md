@@ -39,6 +39,13 @@ together with the source before funding other optional consumers. Pre-bind
 arena or table allocation refusal can replan with C2. Ineligible windows
 use C2 and certificate inputs follow their existing route.
 
+The caller's byte lease can exceed available device memory. If the mixed
+source and table allocate but the enclosing Hessian arena does not, discard
+the candidate and retry preparation once with mixed scratch disabled. Rebuild
+the grid and one-electron admission as well: both used the remaining lease
+after the mixed reservation. The incumbent optional table, if eligible, then
+competes for device memory only after the Hessian arena is backed.
+
 ## Invariants
 
 - Both schedules use FP64 and fixed-order numerical sums with exclusive
