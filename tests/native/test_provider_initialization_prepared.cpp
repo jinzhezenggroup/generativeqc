@@ -74,8 +74,9 @@ std::unique_ptr<PreparedCalculation> prepare_calculation(core::ContextState&, co
                                                          const core::System*,
                                                          const named_ks::Dispersion* dispersion,
                                                          std::uint64_t dispersion_bytes,
-                                                         std::uint64_t packed_eri_bytes) {
-  require(!dispersion && !dispersion_bytes && !packed_eri_bytes,
+                                                         std::uint64_t packed_eri_bytes,
+                                                         std::uint64_t shell_eri_cache_bytes) {
+  require(!dispersion && !dispersion_bytes && !packed_eri_bytes && !shell_eri_cache_bytes,
           "legacy metadata factory received named KS resources");
   return std::make_unique<MetadataPlan>();
 }
