@@ -1,5 +1,39 @@
+#include "dft/cuda_ks_projection_capacity.hpp"
+
 int main() {
   using namespace generativeqc;
+  {
+    namespace capacity = dft::projection_capacity;
+    constexpr std::size_t order = 260, atoms = 26, occupied = 13, points = 19968, tile = 128;
+    constexpr std::size_t rotations = occupied * (order - occupied), coordinates = 3 * atoms;
+    constexpr auto grid_terms = points * (4 * order * order + 5 * rotations * rotations);
+    constexpr auto metric_terms =
+        coordinates * order * order +
+        points * (28 * order * order + 4 * order * occupied + 5 * rotations * coordinates);
+    constexpr auto metric_bytes = sizeof(double) * (rotations * coordinates + 3 * order * order +
+                                                    32 * order * tile + 5 * coordinates * tile) +
+                                  sizeof(int) * (atoms + 2);
+    assert(capacity::fitted_grid(order, occupied, points, 5, grid_terms));
+    assert(!capacity::fitted_grid(order, occupied, points, 5, grid_terms - 1));
+    constexpr std::size_t auxiliary = 640;
+    constexpr auto coulomb_terms =
+        auxiliary * (order * order + order * order * occupied + order * rotations +
+                     auxiliary * rotations + rotations * rotations);
+    assert(capacity::fitted_coulomb(order, occupied, auxiliary, coulomb_terms));
+    assert(!capacity::fitted_coulomb(order, occupied, auxiliary, coulomb_terms - 1));
+    capacity::Metric plan;
+    assert(!capacity::metric(order, atoms, occupied, points, tile, metric_terms, metric_bytes - 1,
+                             plan));
+    assert(!capacity::metric(order, atoms, occupied, points, tile, metric_terms - 1, metric_bytes,
+                             plan));
+    assert(!capacity::metric(capacity::blas_limit / 3 + 1, atoms, occupied, points, tile,
+                             metric_terms, metric_bytes, plan));
+    assert(plan.bytes == 0);
+    assert(
+        capacity::metric(order, atoms, occupied, points, tile, metric_terms, metric_bytes, plan));
+    assert(plan.coordinates == coordinates && plan.rotations == rotations &&
+           plan.bytes == metric_bytes);
+  }
   methods::PreparedBatch batch;
   dft::CudaKsFinalStateToken token;
   using Mode = dft::CudaKsWb97mvHessianMode;
