@@ -143,3 +143,6 @@ it cannot simply weaken the residual ceiling or final validator.
 Revisit the capacity estimate if molecular assembly/admission overlap changes,
 new retained eigen workspaces appear, or atomic resource ownership changes.
 This correction leaves convergence and precision policies unchanged.
+
+The later [Hückel default capacity decision](2026-11-29-huckel-default-capacity.md)
+preserves this lifetime bound but uses it as the default local allowance.

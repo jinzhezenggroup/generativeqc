@@ -25,6 +25,10 @@ struct CudaHfSeedWorkspace {
   double* product{};
 };
 
+/** Host payload overlapping optional CUDA RHF resident storage; zero if skipped. */
+std::size_t hf_cuda_cold_seed_host_bytes(const core::System& system,
+                                         const initial_guess::PreliminaryOptions& policy);
+
 /** Build only cold Hückel seeds against the GPU target's actual overlap.
  * Warm inputs are authoritative. Failed preparation leaves Hcore untouched;
  * allocation failures propagate. Diagnostics include serialized atomic work. */

@@ -668,7 +668,8 @@ generativeqc run molecule.xyz --method rhf --basis sto-3g \
 
 `--initial-guess-max-iterations` limits preliminary iterations; its native
 default is 32. `--initial-guess-bytes` bounds preliminary numeric payloads;
-zero selects the native 256 MiB default. This is separate from the retained
+zero selects the native provider default (the checked per-system preparation
+bound for Hückel and 256 MiB for other providers). This is separate from the retained
 target calculation and allocator/provider overhead. A cap too small for the
 preparation records `budget_skipped` and uses the native core-density fallback.
 The target's convergence controls remain `--max-iterations`,

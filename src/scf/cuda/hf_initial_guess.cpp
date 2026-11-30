@@ -106,6 +106,12 @@ reference::EigenResult seed_eigen(CudaRhfBucketPlan& plan, const CudaHfSeedWorks
 
 }  // namespace
 
+std::size_t hf_cuda_cold_seed_host_bytes(const core::System& system,
+                                         const initial_guess::PreliminaryOptions& policy) {
+  const auto required = initial_guess::preliminary_numeric_capacity(system, policy);
+  return required <= initial_guess::preliminary_numeric_limit(policy, required) ? required : 0;
+}
+
 void prepare_hf_cuda_initial_densities(
     CudaRhfBucketPlan& plan, const cuda_execution::HostBatch& host,
     const std::vector<core::System>& systems, const ScfOptions& options,
@@ -141,7 +147,9 @@ void prepare_hf_cuda_initial_densities(
                                                  options);
       diagnostic.preparation_numeric_capacity =
           initial_guess::preliminary_numeric_capacity(systems[index], policy);
-      if (diagnostic.preparation_numeric_capacity > policy.maximum_numeric_bytes) {
+      if (diagnostic.preparation_numeric_capacity >
+          initial_guess::preliminary_numeric_limit(policy,
+                                                   diagnostic.preparation_numeric_capacity)) {
         diagnostic.outcome = initial_guess::PreliminaryOutcome::BudgetSkipped;
       } else {
         runtime::CpuRetainedCapacity retained(hf_cuda_retained_host_numeric_bytes(plan));

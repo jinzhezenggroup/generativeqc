@@ -155,7 +155,7 @@ def test_large_huckel_preparation_fits_its_live_allocation_bound(
     )
     dimension, _, _, _, _, capacity, peak = map(int, result.stdout.split())
     assert dimension == 1088
-    assert 0 < peak <= capacity <= InitialGuessSpec("huckel").maximum_numeric_bytes
+    assert 0 < peak <= capacity
 
 
 def test_huckel_descriptor_is_additive() -> None:

@@ -78,10 +78,10 @@ int main() {
     assert list(map(int, result.stdout.split())) == [expected for _, expected in cases]
 
 
-def test_force_tile_has_independent_capability_and_geometry_limits(
+def test_force_tile_has_independent_capability_and_no_atom_ceiling(
     tmp_path: Path, required_native_cxx: NativeCxx
 ) -> None:
-    """Force batching admits low-FP64 devices but protects geometry fallback cliffs."""
+    """Resource-limited owners keep the bounded tile, including above 128 atoms."""
     unit = tmp_path / "force_tiles.cpp"
     unit.write_text(
         r"""
@@ -114,7 +114,6 @@ int main() {
         (2, 0),
         (3, 3),
         (4, 47),
-        (4, 129),
         (5, 511),
         (6, (1 << 19) - 1),
         (7, 7),
@@ -124,7 +123,7 @@ int main() {
         row[index] = value
         cases.append((tuple(row), 256))
     for major in (8, 9, 10, 12):
-        for atoms in (48, 128):
+        for atoms in (48, 128, 129, 144, 300):
             cases.append(((1, 1, 1, 2, atoms, 512, 1 << 19, major), 1024))
     result = subprocess.run(
         [str(exe)],

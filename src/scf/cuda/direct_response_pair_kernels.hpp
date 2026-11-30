@@ -6,6 +6,9 @@
 
 namespace generativeqc::scf::cuda_execution {
 
+/** CUDA grid.y limit for the exchange builder's one-row-per-grid-entry schedule. */
+inline constexpr std::size_t exchange_pair_grid_y_limit = 65535;
+
 /** Reindex Coulomb rows into the even-under-density-transpose exchange part. */
 cudaError_t prepare_exchange_pair_rows(cudaStream_t stream, const double* coulomb_rows,
                                        double* exchange_rows, std::size_t stride,

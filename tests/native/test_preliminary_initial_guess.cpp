@@ -99,6 +99,8 @@ void check_compact_preliminary_inventory() {
                 result[1] == native.maximum_numeric_bytes && result[2] == native.seed_bytes &&
                 result[3] == native.workspace_bytes && result[4] == 0,
             "compact and normalized CPU preliminary inventories disagree");
+    require(result[1] == (huckel ? result[0] : 256U << 20),
+            "zero descriptor cap did not resolve to the provider default");
     descriptor.maximum_numeric_bytes = native.required_numeric_bytes - 1;
     require(query(topology) == 0 && result[0] == native.required_numeric_bytes &&
                 result[1] == descriptor.maximum_numeric_bytes && !result[2] && !result[3] &&

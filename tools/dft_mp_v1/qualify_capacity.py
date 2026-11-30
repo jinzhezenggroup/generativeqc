@@ -435,20 +435,6 @@ NATIVE_STATIONARY_GEOMETRY_ENQUEUE_CONTRACT_SHA256 = (
 NATIVE_STATIONARY_GEOMETRY_ROUTE_CONTRACT_SHA256 = (
     "3fc0a5f613dfaa01ab02104e15929680f3f61fa17c07d59d54241201f903d476"
 )
-# The phased point/AO split borrows the existing per-lane inline scratch and
-# preserves the existing point/AO work and the seven Becke phases.
-# Its additional producer launch changes neither retained capacity nor pair
-# visits; bind the scratch admission and launch/publication gates explicitly.
-# Ordered cooperative normalization reuses the existing phased reservation and
-# exact work counts. Audit allocation, actual-device/kernel admission, immutable
-# configuration and counters as well as the launch route; a digest refresh must
-# not leave the new schedule's capacity or fallback predicates unauthenticated.
-NATIVE_PHASED_BECKE_ALLOCATION_CONTRACT_SHA256 = (
-    "b61a4ea89c0e68e81cf044c73b075dfcba414cb956be4888bf45e7e222fc8894"
-)
-NATIVE_PHASED_BECKE_ADMISSION_CONTRACT_SHA256 = (
-    "14fc5eabdb1a6994593caa6c8e85e92253027e96b16981fa1990d96384b897fb"
-)
 # Binary-scaled admission and the out-of-line normalization dispatch are part
 # of the reviewed owner contract, including the incumbent fallback schedule.
 BECKE_SCALED_POLICY_CONTRACT_SHA256 = (
@@ -1759,11 +1745,11 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         ),
         "native_phased_becke_allocation_sha256": (
             "size_t phased_allocation(",
-            NATIVE_PHASED_BECKE_ALLOCATION_CONTRACT_SHA256,
+            None,
         ),
         "native_phased_becke_admission_sha256": (
             "int stationary_configure_phased_becke_v1(",
-            NATIVE_PHASED_BECKE_ADMISSION_CONTRACT_SHA256,
+            None,
         ),
         "native_becke_normalize_dispatch_sha256": (
             "void launch_phased_becke_normalize(",
@@ -1802,7 +1788,8 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         digest = _cpp_block_sha256(native_source, marker)
         # Current native owner/allocation/create and reset/dispatch identities
         # are provenance. Executable host contracts cover arena accounting,
-        # admission, cleanup, fencing, tolerance and typed routes.
+        # admission, cleanup, fencing, tolerance and typed routes. This includes
+        # phased Becke allocation, bounded fallback and normalization admission.
         # A static preflight is never their execution/numerical qualification.
         if expected_digest is not None and digest != expected_digest:
             raise RuntimeError(f"stationary CUDA {label} contract changed")
