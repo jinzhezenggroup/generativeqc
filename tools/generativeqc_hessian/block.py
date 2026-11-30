@@ -359,10 +359,6 @@ def rhf_hvp_many(
                 rhs_count=len(vectors),
                 strategy=strategy,
             )
-            if slots > 4096:
-                raise ValueError(
-                    "resident block vector-slot plan exceeds native capacity"
-                )
             remaining = (
                 min(response_device_budget_bytes, total_budget_bytes - storage["total"])
                 - retained_response_bytes

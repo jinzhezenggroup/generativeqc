@@ -72,7 +72,7 @@ def test_native_saddle_converges_and_detaches(native: None) -> None:
         {"max_attempts": 101},
         {"max_attempts": 0},
         {"max_attempts": True},
-        {"max_coordinates": 301},
+        {"max_coordinates": 1 << 64},
         {"maximum_numeric_bytes": 0},
         {"project_rigid_motions": 1},
         {"gradient_rms": float("nan")},
@@ -128,7 +128,12 @@ def test_invalid_geometry_before_callbacks(initial: typing.Any) -> None:
         pytest.fail("invalid coordinates reached derivative callback")
 
     with pytest.raises(ValueError):
-        correct_saddle(initial, energy_gradient=forbidden, hessian=forbidden)
+        correct_saddle(
+            initial,
+            energy_gradient=forbidden,
+            hessian=forbidden,
+            options=SaddleOptions(max_coordinates=300),
+        )
 
 
 def test_capacity_refusal_before_callbacks(native: None) -> None:

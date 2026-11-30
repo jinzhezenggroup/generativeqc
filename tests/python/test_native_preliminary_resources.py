@@ -135,9 +135,7 @@ def test_bad_automatic_inventory_cannot_restart_the_legacy_planner(
         return -1
 
     def malformed(*args: Any) -> int:
-        for index, value in enumerate(
-            (0, calc.initial_guess.maximum_numeric_bytes, 0, 0, 3, 5)
-        ):
+        for index, value in enumerate((0, 0, 0, 0, 3, 5)):
             args[-2][index] = value
         return 0
 

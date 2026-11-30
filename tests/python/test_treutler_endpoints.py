@@ -134,13 +134,25 @@ def require_endpoint(device: str) -> None:
         pytest.skip("requires an explicitly allocated Slurm GPU")
 
 
-def test_direct_cpu_pbe0_host_lease_against_pyscf(
+@pytest.mark.parametrize(
+    "method,functional,spin",
+    (
+        ("pbe0-rks", "PBE0", 0),
+        ("pbe0-uks", "PBE0", 1),
+        ("b3lyp-rks", "B3LYP", 0),
+        ("b3lyp-uks", "B3LYP", 1),
+    ),
+)
+def test_direct_cpu_hybrid_host_lease_against_pyscf(
+    method: str,
+    functional: str,
+    spin: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Check budgeted native energy and forces against independent PySCF."""
     require_endpoint("cpu")
     calculator = Calculator(
-        method="pbe0-rks",
+        method=method,
         basis="sto-3g",
         basis_representation="spherical",
         device="cpu",
@@ -152,16 +164,19 @@ def test_direct_cpu_pbe0_host_lease_against_pyscf(
         max_iterations=100,
     )
     properties = ("energy", "forces")
+    electronic_state = {"charges": [spin], "multiplicities": [spin + 1]}
     plan = calculator.estimate_resources(
-        [WATER], properties=properties
+        [WATER], properties=properties, **electronic_state
     ).require_feasible()
 
     def forbidden(*_args: Any, **_kwargs: Any) -> None:
-        pytest.fail("budgeted PBE0 forces used the Python compatibility controller")
+        pytest.fail(
+            "budgeted native hybrid forces used the Python compatibility controller"
+        )
 
     with HostResources(plan.peak_bytes["host"]) as pool:
         with calculator.prepare_batch(
-            [WATER], resource_plan=plan, host_resources=pool
+            [WATER], resource_plan=plan, host_resources=pool, **electronic_state
         ) as batch:
             monkeypatch.setattr(batch, "_public_dft_cpu_force", forbidden)
             assert batch._native_dft_force_eligible()
@@ -169,7 +184,7 @@ def test_direct_cpu_pbe0_host_lease_against_pyscf(
         assert pool.snapshot().owner_count == 0
 
     expected_energy, expected_forces = reference(
-        calculator, fitted=False, functional="PBE0"
+        calculator, fitted=False, functional=functional, spin=spin
     )
     assert actual.converged
     assert actual.energy == pytest.approx(expected_energy, abs=2e-8)

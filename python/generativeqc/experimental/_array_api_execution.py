@@ -43,8 +43,8 @@ class _Executor:
         }
         for name in ("max_bytes", "max_work", "max_nodes", "device"):
             checked_size(options[name], name)
-        if not 1 <= options["max_nodes"] <= 16384:
-            raise ValueError("max_nodes must lie in [1, 16384]")
+        if options["max_nodes"] == 0:
+            raise ValueError("max_nodes must be positive")
         timeout = options["compile_timeout"]
         if isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("compile_timeout must be finite and positive")
