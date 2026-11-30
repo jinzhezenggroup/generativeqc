@@ -73,6 +73,24 @@ def test_reference_promotes_real_dtypes_without_rounding_fp64(op: Any) -> None:
     compiled.close()
 
 
+@pytest.mark.parametrize("axis", (0, -1))
+def test_concat_transposed_first_operand(axis: int) -> None:
+    """Join by position even when the leading operand has reordered axes."""
+    left = np.arange(6, dtype=np.float64).reshape(2, 3)
+    right = 10.0 + np.arange(6, dtype=np.float64).reshape(3, 2)
+    compiled = xp.compile(
+        lambda left, right: xp.concat((xp.matrix_transpose(left), right), axis=axis),
+        backend="reference",
+    )
+    try:
+        result = compiled(left, right)
+        np.testing.assert_array_equal(
+            result, np.concatenate((left.T, right), axis=axis)
+        )
+    finally:
+        compiled.close()
+
+
 @pytest.mark.parametrize("backend", ("reference", "cpu"))
 def test_join_differential_and_transpose(backend: str, tmp_path: Path) -> None:
     def join(left: Any, empty: Any, right: Any) -> Any:

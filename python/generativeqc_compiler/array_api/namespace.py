@@ -704,12 +704,9 @@ def _concat(values: tuple[VibeArray, ...], axis: int) -> VibeArray:
     if not all(value.dtype == "bool" for value in values):
         values = _promote_generic_arrays(*values)
     extent = builtins.sum(value.shape[axis] for value in values)
-    index = Index(f"axis_{axis}", _generic_space(extent))
-    return VibeArray(
-        tensor_ir.concat(
-            tuple(_canonical_generic(value).node for value in values), axis, index
-        )
-    )
+    operands = tuple(_canonical_generic(value).node for value in values)
+    index = Index(operands[0].spec.indices[axis].name, _generic_space(extent))
+    return VibeArray(tensor_ir.concat(operands, axis, index))
 
 
 def concat(arrays: object, /, *, axis: int | None = 0) -> VibeArray:
