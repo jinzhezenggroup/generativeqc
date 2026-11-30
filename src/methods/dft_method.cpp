@@ -4243,7 +4243,7 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
       std::vector<std::uint32_t> atom_counts;
       atom_counts.reserve(systems.size());
       const auto bound = dispersion->kind == 3 ? dft::dispersion::kD4MaximumAtoms
-                                               : dft::dispersion::kD3MaximumAtomsPerSystem;
+                                               : dft::dispersion::kD3ReplayAtomLimit;
       for (const auto& system : systems) {
         if (system.atoms.size() > bound)
           throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,

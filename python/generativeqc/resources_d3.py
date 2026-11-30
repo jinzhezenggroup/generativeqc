@@ -21,7 +21,7 @@ from generativeqc_compiler.common.resources import (
 )
 from generativeqc_compiler.method import D3Spec, DispersionCorrectionPrimitive, MethodIR
 
-_D3_MAXIMUM_ATOMS_PER_SYSTEM = 4096
+_D3_REPLAY_ATOM_LIMIT = (2**32 - 1) // 3  # uint32 Cartesian coordinate/gradient count
 _D3_ELEMENT_COUNT = 86
 _D3_PAIR_COUNT = 86 * 87 // 2
 _D3_REFERENCE_CN_COUNT = 237
@@ -305,10 +305,9 @@ def d3_resource_request(
     unsupported = None
     if any(z < 1 or z > 86 for system in atomic_numbers for z in system):
         unsupported = "production D3(BJ) supports atomic numbers 1 through 86"
-    elif maximum_atoms > _D3_MAXIMUM_ATOMS_PER_SYSTEM:
+    elif maximum_atoms > _D3_REPLAY_ATOM_LIMIT:
         unsupported = (
-            "production D3(BJ) supports at most "
-            f"{_D3_MAXIMUM_ATOMS_PER_SYSTEM} atoms per system"
+            "production D3(BJ) per-system Cartesian values require uint32 counts"
         )
     elif len(counts) > 2**32 - 1 or total_atoms > 2**32 - 1:
         unsupported = "production D3(BJ) ragged offsets require uint32 atom counts"
