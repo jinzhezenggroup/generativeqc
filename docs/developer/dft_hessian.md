@@ -1668,7 +1668,10 @@ The CUDA frontend forwards GMRES relative/absolute tolerances, restart, iteratio
 reorthogonalization and workspace limits. Native GMRES checks true residuals
 itself; nondefault Python stagnation, residual-frequency or breakdown controls
 are explicitly unsupported, not silently discarded. Response storage plus
-caller device input/output has an independent 2 GiB endpoint cap. Host staging
+caller device input/output has a default 2 GiB endpoint cap. A dense Hessian
+with at least 4 GiB of grid allowance, 3 GiB of integral allowance, and an
+explicit aggregate or per-device `ResourceBudget` can use the available device
+lease beyond that default. Host staging
 and immutable publication share the output budget. `cache` remains a CPU/development
 compatibility argument and does not activate compilation on CUDA.
 The native Hessian bridge respects a device ledger already owned by its prepared
@@ -1678,8 +1681,9 @@ promised to another native provider. The public `ResourceBudget` planner does
 compose SCF and Hessian requests for models already covered by the CUDA KS
 inventory. It conservatively overlaps the declared SCF peak with the host
 direction, output staging/publication and a hard device response allowance
-that includes terminal input/output. The allowance is bounded by the effective
-aggregate and per-device budgets as well as the independent endpoint cap.
+that includes terminal input/output. The allowance is bounded by both effective
+device budgets when present, after reserves and overlapping owners; the default
+endpoint cap stays in force unless the dense opt-in above lifts it.
 Native admission still checks the actual response workspace against that
 allowance. Successful calls report the plan and native allocation ledger in
 `diagnostics["resources"]`; these are not measurements of total process RSS,
