@@ -20,8 +20,8 @@ from tools.generativeqc_hessian import (
     rhf_hvp_many,
 )
 from tools.generativeqc_hessian.device_assembly import (
-    CudaHVPAccumulator,
     CudaHessianAccumulator,
+    CudaHVPAccumulator,
     compile_hvp_assembly,
 )
 from tools.generativeqc_posthf.sources import NativeSource
