@@ -304,6 +304,11 @@ class DensityFittingBudgetError : public std::invalid_argument {
     std::size_t nbf, std::size_t naux, std::size_t memory_budget_bytes,
     std::size_t fixed_device_bytes = 0);
 
+/** Live CUDA retry using a metric setup quote that the native owner must recheck. */
+[[nodiscard]] DensityFittingTilePlan plan_quoted_streamed_density_fitting_tiles(
+    std::size_t nbf, std::size_t naux, std::size_t memory_budget_bytes,
+    std::size_t fixed_device_bytes, std::size_t metric_workspace_bytes);
+
 /** Explicit packed resident plan with bounded dense fallback panels.
  * Retaining raw A is the default; the single-factor experiment regenerates
  * source slices for force response instead of retaining a second full tensor.
