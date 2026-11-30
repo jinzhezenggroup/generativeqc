@@ -2402,6 +2402,14 @@ HVPs do not construct this cache. Zero capacity, insufficient aggregate storage
 or optional allocation failure preserves the original directional source passes.
 DF uses this cache only for its exact LR correction; fitted-primary AD is unchanged.
 
+Full Hessians may separately retain Cartesian core and overlap derivatives.
+On a wide grid the default admits that cache by its actual size and the
+remaining device lease. Larger wide-grid caches use slack after other optional
+providers have been considered; ordinary grids retain their smaller defaults.
+An explicit native `max_frozen_core_bytes` limits either layout. Zero,
+insufficient capacity and allocation refusal keep the directional
+one-electron replay.
+
 The exact nuclear source admits a bounded canonical-source tiled schedule when
 the complete ordered schedule exceeds its group, work or arena bound, or when
 requested last-direction residency does not fit and tiling reduces primitive work.

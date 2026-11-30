@@ -1796,8 +1796,31 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
               "ECP preparation differs from its mandatory reservation");
       owner->charge(owner->ecp.device_bytes() - ecp_mandatory_bytes);
     }
-    // Only the dense column loop consumes these caches. Do not size or charge
-    // them on the directional path, including when providers compete for slack.
+    // Only the dense column loop consumes these caches. Preserve priority for
+    // the existing cache sizes; larger wide-grid panels may only use slack
+    // left by the other optional providers.
+    const auto core_cache_bytes =
+        dense ? product(product(owner->coordinates, product(2, owner->matrix) + owner->coordinates),
+                        sizeof(double))
+              : 0;
+    constexpr std::size_t early_wide_core_cache_bytes = 256ULL << 20;
+    const bool defer_core_cache =
+        owner->options.grid.wide_cartesian_grid && core_cache_bytes > early_wide_core_cache_bytes;
+    const auto retain_core_cache = [&] {
+      const auto limit = options.max_frozen_core_bytes.value_or(
+          owner->options.grid.wide_cartesian_grid ? owner->remaining
+                                                  : options.ordinary_frozen_core_target_bytes);
+      if (core_cache_bytes > limit || core_cache_bytes > owner->remaining) return;
+      const auto allocation = runtime::resource_cuda_malloc(&owner->frozen_core, core_cache_bytes);
+      if (allocation == cudaErrorMemoryAllocation) {
+        (void)cudaGetLastError();
+        owner->frozen_core = nullptr;
+      } else {
+        check(allocation);
+        owner->charge(core_cache_bytes);
+        owner->receipt.frozen_core_bytes = core_cache_bytes;
+      }
+    };
     if (dense) {
       std::size_t operator_bytes{};
       check(response::cuda_cpks_operator_workspace(owner->cpks_reference.shape(),
@@ -1876,23 +1899,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
           owner->receipt.frozen_exact_bytes = frozen_bytes;
         }
       }
-      const auto core_cache_bytes =
-          product(product(owner->coordinates, product(2, owner->matrix) + owner->coordinates),
-                  sizeof(double));
-      const auto core_cache_limit =
-          owner->options.grid.wide_cartesian_grid ? 256ULL << 20 : options.max_frozen_core_bytes;
-      if (core_cache_bytes <= core_cache_limit && core_cache_bytes <= owner->remaining) {
-        const auto allocation =
-            runtime::resource_cuda_malloc(&owner->frozen_core, core_cache_bytes);
-        if (allocation == cudaErrorMemoryAllocation) {
-          (void)cudaGetLastError();
-          owner->frozen_core = nullptr;
-        } else {
-          check(allocation);
-          owner->charge(core_cache_bytes);
-          owner->receipt.frozen_core_bytes = core_cache_bytes;
-        }
-      }
+      if (!defer_core_cache) retain_core_cache();
     }
     const auto induced_bytes = owner->induced.work().device_bytes;
     status =
@@ -2070,6 +2077,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
         }
       }
     }
+    if (defer_core_cache) retain_core_cache();
     if (mode == CudaKsWb97mvHessianMode::dense_only && owner->operator_matrix &&
         owner->frozen_core && owner->options.grid.wide_cartesian_grid) {
       const auto prior = owner->induced.work().device_bytes;
