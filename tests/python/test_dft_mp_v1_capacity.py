@@ -579,9 +579,9 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
 
     assert result["admission_limits"]["phased_becke_auto_min_atoms"] == 48
     assert result["admission_limits"]["native_owner_capacity"] == {
-        "atom_count": 128,
-        "ao_count": 2048,
-        "basis_primitive_count": 16384,
+        "atom_count": (1 << 63) - 1,
+        "ao_count": (1 << 63) - 1,
+        "basis_primitive_count": (1 << 63) - 1,
     }
     assert result["admission_limits"]["ao_task_fallback_capacity"] == {
         "atom_count": 32,
@@ -3927,7 +3927,9 @@ def test_current_native_owner_capacity_inclusive_boundary(key: str, cap: int) ->
     limits, shape, requirements, memory = current_admission_fixture()
     shape[key] = cap
     assert qualify_capacity._case_failures(shape, requirements, memory, limits) == []
-    shape[key] = cap + 1
+    # Isolate the descriptor check from the independent grid/buffer budgets.
+    limits["pending_grid_pair_visits"] = 1 << 128
+    shape[key] = 1 << 63
     failures = qualify_capacity._case_failures(shape, requirements, memory, limits)
     assert [failure["gate"] for failure in failures] == ["native_owner_capacity"]
     assert (
@@ -4082,9 +4084,12 @@ def test_logical_primitive_work_and_native_work_are_method_specific() -> None:
 @pytest.mark.parametrize(
     "old,new",
     [
-        ("STATIONARY_MAX_ATOMS = 128", "STATIONARY_MAX_ATOMS = 129"),
-        ("STATIONARY_MAX_AOS = 2048", "STATIONARY_MAX_AOS = 2049"),
-        ("STATIONARY_MAX_PRIMITIVES = 16384", "STATIONARY_MAX_PRIMITIVES = 16385"),
+        (
+            "STATIONARY_INDEX_MAX = (1 << 63) - 1",
+            "STATIONARY_INDEX_MAX = (1 << 32) - 1",
+        ),
+        ("if scratch > GEOMETRY_MAX_SCRATCH_BYTES:", "if False:"),
+        ("if result > _SIZE_MAX:", "if False:"),
         (
             "return atoms > 32 or aos > 128 or primitives > 4096",
             "return atoms > 96 or aos > 768 or primitives > 4096",

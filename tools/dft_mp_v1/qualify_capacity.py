@@ -144,9 +144,7 @@ from generativeqc_compiler.method.stationary_gradient import (
     StationaryMeanField,
 )
 from generativeqc_compiler.method.stationary_resources import (
-    STATIONARY_MAX_AOS,
-    STATIONARY_MAX_ATOMS,
-    STATIONARY_MAX_PRIMITIVES,
+    STATIONARY_INDEX_MAX,
     plan_stationary_cuda_grid_work,
     plan_stationary_cuda_resources,
     stationary_cuda_allocation_bytes,
@@ -1163,9 +1161,6 @@ def _check_geometry_resources(module: ModuleType) -> None:
     }
     target = cuda_target_info("sm_120")
     caps = {
-        "atoms": 128,
-        "aos": 2048,
-        "primitives": 16384,
         "points": 4096,
         "tasks": 4096,
         "spins": 2,
@@ -1190,7 +1185,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
         (32, 128, 4096),
         (33, 129, 4097),
         (96, 768, 704),
-        (128, 2048, 16384),
+        (129, 2049, 16385),
     ):
         basis = {"atoms": atoms, "aos": aos, "primitives": primitives}
         require(
@@ -1248,15 +1243,19 @@ def _check_geometry_resources(module: ModuleType) -> None:
             )
             if lanes < points:
                 rejected(allocation, **candidate, geometry_lanes=lanes + 1)
-    for field, cap in (("atoms", 128), ("aos", 2048), ("primitives", 16384)):
+    for field in ("atoms", "aos", "primitives"):
+        basis = {"atoms": 1, "aos": 1, "primitives": 1}
+        require(native(**{**basis, field: (1 << 63) - 1}), "inclusive topology index")
         for function in (
             native,
             module.stationary_native_pair_reserve,
             module.stationary_fitted_integral_reserve,
         ):
-            rejected(
-                function, **{"atoms": 1, "aos": 1, "primitives": 1, field: cap + 1}
-            )
+            rejected(function, **{**basis, field: 1 << 63})
+        huge = {**basis, field: (1 << 63) - 1}
+        rejected(module.stationary_native_pair_reserve, **huge)
+        rejected(module.stationary_fitted_integral_reserve, **huge)
+        rejected(allocation, **{**shape, **huge}, geometry_lanes=1)
     for field, boundary in (("atoms", 32), ("aos", 128), ("primitives", 4096)):
         basis = {"atoms": 1, "aos": 1, "primitives": 1}
         require(not native(**{**basis, field: boundary}), "small-domain fallback")
@@ -1366,7 +1365,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
         )
 
     work = module.plan_stationary_cuda_grid_work
-    for atoms in (1, 3, 96, 128):
+    for atoms in (1, 3, 96, 129):
         pairs = atoms * (atoms - 1) // 2
         for points in (1, 16, 17, 35):
             total = (1 + 2 * points) * pairs
@@ -1427,7 +1426,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
                 "optional diagnostic guards preserve complete public work",
             )
     for field, cap in (
-        ("atoms", 128),
+        ("atoms", (1 << 63) - 1),
         ("grid_points", 1 << 40),
         ("tile_points", 4096),
         ("max_pending_tiles", 4096),
@@ -2101,9 +2100,9 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         "owner": STATIONARY_OWNER,
         "resource_owner": "python/generativeqc_compiler/method/stationary_resources.py",
         "native_owner_capacity": {
-            "atom_count": STATIONARY_MAX_ATOMS,
-            "ao_count": STATIONARY_MAX_AOS,
-            "basis_primitive_count": STATIONARY_MAX_PRIMITIVES,
+            "atom_count": STATIONARY_INDEX_MAX,
+            "ao_count": STATIONARY_INDEX_MAX,
+            "basis_primitive_count": STATIONARY_INDEX_MAX,
         },
         "ao_task_fallback_capacity": {
             "atom_count": 32,
@@ -3167,7 +3166,7 @@ def _case_failures(
                         "ao_count": "aos",
                         "basis_primitive_count": "primitives",
                     }[name]
-                    + " exceeds resource caps",
+                    + " exceeds its index range",
                     required={name: actual},
                     cap={name: capacity[name]},
                     exceeded=[name],
