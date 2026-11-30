@@ -207,31 +207,41 @@ def test_emitted_layout_counts_actual_buffer_shapes_without_cuda(
     main.write_text(
         r"""
 #include "quadrature.cuh"
+#include <array>
 #include <iostream>
 int main() {
   using namespace generativeqc::generated::quadrature;
+  constexpr std::array<std::array<size_t, 3>, 4> rules{{
+      {0, 0, 0}, {54, 16, 32}, {54, 7 + 13 + 25, 13 + 25 + 50}, {512, 512, 3072},
+  }};
   for (size_t atoms : {1, 3, 24, 48, 96})
-    for (size_t points : {1, 4095, 4096, 4097, 2654208}) {
-      const auto l = layout(atoms, points);
-      const size_t tile = std::min(points, size_t{4096});
-      // Enumerate owned arrays independently of generated offsets.
-      const size_t doubles = 3*atoms + atoms + 2*512 + 2*256 + 2*512*atoms + 3*256 + 3*1024
-                           + atoms*atoms + tile*atoms + tile*atoms + 3*tile + tile;
-      if (l.device_bytes != doubles*sizeof(double) + sizeof(int)) return 1;
-      if (l.weights + tile != l.doubles) return 2;
-      if (l.polar != l.radial + 2*512*atoms) return 3;
-      if (l.azimuth != l.polar + 3*256) return 4;
-      if (l.geometry != l.azimuth + 3*1024) return 5;
-      if (l.points != points) return 7;
-    }
+    for (size_t points : {1, 4095, 4096, 4097, 2654208})
+      for (const auto [radial, polar, azimuth] : rules) {
+        const auto l = layout(atoms, points, radial, polar, azimuth);
+        const size_t tile = std::min(points, size_t{4096});
+        // Enumerate owned arrays independently of generated offsets.
+        const size_t doubles = 4*atoms + 2*radial + 2*polar + 2*radial*atoms
+                             + 3*polar + 3*azimuth + atoms*atoms + 2*tile*atoms + 4*tile;
+        if (l.device_bytes != doubles*sizeof(double) + sizeof(int)) return 1;
+        if (l.weights + tile != l.doubles) return 2;
+        if (l.polar != l.radial + 2*radial*atoms) return 3;
+        if (l.azimuth != l.polar + 3*polar) return 4;
+        if (l.geometry != l.azimuth + 3*azimuth) return 5;
+        if (l.points != points) return 7;
+      }
   unsigned rejected = 0;
-  try { (void)layout(0, 1); } catch (const std::invalid_argument&) { ++rejected; }
-  try { (void)layout(1, 0); } catch (const std::invalid_argument&) { ++rejected; }
-  try { (void)layout(1, SIZE_MAX); } catch (const std::overflow_error&) { ++rejected; }
-  try { (void)layout(UINT32_MAX, 1); } catch (const std::overflow_error&) { ++rejected; }
-  try { (void)layout(size_t{UINT32_MAX}+1, 1); }
+  try { (void)layout(0, 1, 1, 1, 3); } catch (const std::invalid_argument&) { ++rejected; }
+  try { (void)layout(1, 0, 1, 1, 3); } catch (const std::invalid_argument&) { ++rejected; }
+  try { (void)layout(1, SIZE_MAX, 1, 1, 3); } catch (const std::overflow_error&) { ++rejected; }
+  try { (void)layout(UINT32_MAX, 1, 1, 1, 3); } catch (const std::overflow_error&) { ++rejected; }
+  try { (void)layout(size_t{UINT32_MAX}+1, 1, 1, 1, 3); }
       catch (const std::invalid_argument&) { ++rejected; }
-  return rejected == 5 ? 0 : 6;
+  for (const auto [radial, polar, azimuth] : std::array<std::array<size_t, 3>, 3>{{
+      {SIZE_MAX, 1, 3}, {1, SIZE_MAX, 3}, {1, 1, SIZE_MAX},
+  }})
+    try { (void)layout(1, 1, radial, polar, azimuth); }
+      catch (const std::overflow_error&) { ++rejected; }
+  return rejected == 8 ? 0 : 6;
 }
 """
     )

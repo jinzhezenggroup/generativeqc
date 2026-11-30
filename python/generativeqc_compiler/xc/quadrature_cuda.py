@@ -31,7 +31,8 @@ inline size_t sum(size_t a, size_t b) {
   return a + b;
 }
 struct Layout {
-  size_t atoms, points, tile, rules, radial, polar, azimuth, geometry, distances, logs, xyz, weights;
+  size_t atoms, points, tile, radial_nodes, radial_weights, polar_nodes, polar_weights;
+  size_t radial, polar, azimuth, geometry, distances, logs, xyz, weights;
   size_t doubles, device_bytes;
 };
 // At most five contiguous radial bands share three angular rules. Keeping
@@ -60,21 +61,24 @@ inline PrunedPoint decode_pruned_point(size_t index, const PrunedShells& shells)
   return {owner, radial, shells.polar_offset[band] + direction / shells.azimuth_count[band],
           shells.azimuth_offset[band] + direction % shells.azimuth_count[band]};
 }
-// 4096 points bounds launch overhead and O(tile * atoms) scratch. The small
-// Gauss-Legendre tables use their validated maximum capacity in every plan,
-// so shape-only callers need no grid-version-specific ABI or GPU query.
-inline Layout layout(size_t atoms, size_t points) {
+// 4096 points bounds launch overhead and O(tile * atoms) scratch. Rule
+// extents are totals across the *distinct* angular rules, not grid points.
+inline Layout layout(size_t atoms, size_t points, size_t radial_order,
+                     size_t polar_entries, size_t azimuth_entries) {
   if (!atoms || !points || atoms > std::numeric_limits<uint32_t>::max())
     throw std::invalid_argument("invalid CUDA quadrature shape");
   Layout l{};
   l.atoms = atoms;
   l.points = points;
   l.tile = std::min(points, size_t{4096});
-  l.rules = product(4, atoms); // xyz centers plus resolved radii
-  l.radial = sum(l.rules, 2 * (512 + 256));
-  l.polar = sum(l.radial, product(2 * 512, atoms));
-  l.azimuth = sum(l.polar, 3 * 256);
-  l.geometry = sum(l.azimuth, 3 * 1024);
+  l.radial_nodes = product(4, atoms); // xyz centers plus resolved radii
+  l.radial_weights = sum(l.radial_nodes, radial_order);
+  l.polar_nodes = sum(l.radial_weights, radial_order);
+  l.polar_weights = sum(l.polar_nodes, polar_entries);
+  l.radial = sum(l.polar_weights, polar_entries);
+  l.polar = sum(l.radial, product(product(2, radial_order), atoms));
+  l.azimuth = sum(l.polar, product(3, polar_entries));
+  l.geometry = sum(l.azimuth, product(3, azimuth_entries));
   l.distances = sum(l.geometry, product(atoms, atoms));
   l.logs = sum(l.distances, product(l.tile, atoms));
   l.xyz = sum(l.logs, product(l.tile, atoms));

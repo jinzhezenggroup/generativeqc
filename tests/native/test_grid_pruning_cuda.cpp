@@ -11,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #include "dft/grid.hpp"
@@ -125,6 +126,22 @@ int main() {
         spec.angular_polar = shape[1];
         spec.angular_azimuth = shape[2];
         qualify(system, spec);
+      }
+    }
+    if (const char* large = std::getenv("GENERATIVEQC_LARGE_CAPACITY_TESTS");
+        large && std::string_view(large) == "1") {
+      const std::array<std::array<std::size_t, 3>, 3> wide_shapes{
+          {{8, 301, 9}, {8, 7, 1025}, {5, 512, 3}}};
+      for (unsigned version : {2U, 3U}) {
+        spec.version = version;
+        for (const auto& shape : wide_shapes) {
+          std::cout << "wide version=" << version << " shape=" << shape[0] << ',' << shape[1] << ','
+                    << shape[2] << std::endl;
+          spec.radial_points = shape[0];
+          spec.angular_polar = shape[1];
+          spec.angular_azimuth = shape[2];
+          qualify(system, spec);
+        }
       }
     }
     spec.version = 3;

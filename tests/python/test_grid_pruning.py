@@ -101,7 +101,7 @@ def test_pruned_point_count_is_a_shape_only_query(
         )
 
     monkeypatch.setattr(np.polynomial.legendre, "leggauss", unavailable)
-    spec = specification(47, 15, 31)
+    spec = specification(47, 301, 1025)
     assert spec.points_per_atom == sum(
         polar * azimuth for polar, azimuth in spec.angular_shells
     )
@@ -123,8 +123,8 @@ def test_shells_are_complete_positive_angular_rules(polar: int, azimuth: int) ->
             4 * np.pi, abs=2e-14
         )
     for changes in (
-        {"angular_polar": 129},
-        {"angular_azimuth": 513},
+        {"angular_polar": 513},
+        {"angular_azimuth": 1 << 32},
         {"pruning": "none"},
     ):
         with pytest.raises(ValueError):

@@ -2881,7 +2881,7 @@ def test_prepared_precision_mode_binds_replay_identity_and_source_owner(
         ),
         (
             "python/generativeqc_compiler/xc/quadrature_cuda.py",
-            "inline Layout layout(size_t atoms, size_t points) {",
+            "  Layout l{};",
             "\n  // Harmless layout-owner provenance change.",
             "generated_quadrature_layout_sha256",
         ),
