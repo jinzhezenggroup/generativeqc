@@ -15,7 +15,6 @@ from generativeqc_compiler.xc.grid_phased import PhasedBeckePlan
 GEOMETRY_MAX_LANES = 2048
 GEOMETRY_MAX_SCRATCH_BYTES = 16777216
 GEOMETRY_THREADS = 32
-BECKE_COOPERATIVE_MAX_ATOMS = 128
 BECKE_RETAINED_MAX_ATOMS = 32
 BECKE_PAIR_TILE_ROWS = 4
 BECKE_COOPERATIVE_THREADS = 128
@@ -258,9 +257,7 @@ def plan_stationary_cuda_resources(
     whitelist is needed by the generated arithmetic or synchronization.
     """
     if cooperative_becke is None:
-        cooperative_becke = (
-            type(atoms) is int and 12 <= atoms <= BECKE_COOPERATIVE_MAX_ATOMS
-        )
+        cooperative_becke = type(atoms) is int and atoms >= 12
     if type(cooperative_becke) is not bool:
         raise ValueError("cooperative Becke selection must be boolean")
     if type(phased_becke) is not bool:
@@ -309,7 +306,7 @@ def plan_stationary_cuda_resources(
     )
     if (
         cooperative_becke
-        and 1 < atoms <= BECKE_COOPERATIVE_MAX_ATOMS
+        and atoms > 1
         and target.maximum_threads_per_block >= BECKE_COOPERATIVE_THREADS
         and required_shared
         <= min(target.shared_memory_per_block, target.tuning_maximum_shared_bytes)

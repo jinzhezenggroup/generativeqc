@@ -30,7 +30,6 @@ from generativeqc_compiler.common.semantic_source_cache import cached_sources
 from generativeqc_compiler.common.source_cache import cache_source
 from generativeqc_compiler.method.stationary_resources import (
     BECKE_COOPERATIVE_CONTROL_BYTES,
-    BECKE_COOPERATIVE_MAX_ATOMS,
     BECKE_COOPERATIVE_THREADS,
     BECKE_PAIR_TILE_ROWS,
     BECKE_RETAINED_MAX_ATOMS,
@@ -121,7 +120,6 @@ def _runtime_layout_cuda(
         (
             "namespace generativeqc_stationary_cuda {",
             f"constexpr unsigned stationary_source_count = {len(sources)};",
-            f"constexpr size_t stationary_becke_max_atoms = {BECKE_COOPERATIVE_MAX_ATOMS};",
             f"constexpr size_t stationary_becke_retained_max_atoms = {BECKE_RETAINED_MAX_ATOMS};",
             f"constexpr size_t stationary_becke_pair_tile_rows = {BECKE_PAIR_TILE_ROWS};",
             f"constexpr size_t stationary_becke_threads = {BECKE_COOPERATIVE_THREADS};",

@@ -73,9 +73,10 @@ int native_create(int device, int major, int minor, size_t atoms, size_t aos, si
     native_require_status(status, error, error_size, "stationary owner creation failed");
     owner->scientific = static_cast<Owner*>(scientific);
     try {
-      if (atoms >= 2 && atoms <= stationary_becke_max_atoms) {
+      if (atoms >= 2) {
         // The shared-memory cooperative fallback has a different launch
         // contract from the separately allocated global-memory phase panels.
+        // The executor checks the actual footprint against the active device.
         const size_t rows = std::min(atoms - 1, size_t{stationary_becke_pair_tile_rows});
         const size_t states = atoms <= stationary_becke_retained_max_atoms
                                   ? atoms * (atoms - 1) / 2

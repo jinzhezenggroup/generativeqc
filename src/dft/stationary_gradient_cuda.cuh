@@ -756,8 +756,7 @@ int stationary_configure_becke(void* pointer, size_t threads, size_t shared_byte
                                    : rows * (2 * p->atoms - rows - 1) / 2;
     const size_t required =
         stationary_becke_control_bytes + sizeof(generativeqc_grid_adjoint::PointPair) * state_count;
-    if (p->atoms < 2 || p->atoms > stationary_becke_max_atoms ||
-        threads != stationary_becke_threads || shared_bytes != required)
+    if (p->atoms < 2 || threads != stationary_becke_threads || shared_bytes != required)
       throw std::invalid_argument("invalid cooperative Becke resource plan");
     p->becke_threads_per_point = 1;
     p->becke_shared_bytes = 0;
@@ -812,11 +811,11 @@ int stationary_configure_phased_becke_v1(void* pointer, size_t bytes, char* erro
       // Preserve the driver's type before crossing the stationary C ABI.
       throw DeviceRuntimeError(failure.what());
     }
-    // Preserve the established analytic default where the inline schedule was
-    // already qualified. Newly admitted owners retain each unordered pair once
-    // rather than multiplying their partition work. Explicit analytic remains
-    // available on either launch shape.
-    if (owner->becke_analytic_automatic && owner->becke_threads_per_point == 1)
+    // Widening inline cooperation does not qualify the analytic route that
+    // would evaluate radii adjustments per pair instead of tabling them.
+    // Keep the pair phases outside the table domain unless explicitly opted in.
+    if (owner->becke_analytic_automatic &&
+        (owner->becke_threads_per_point == 1 || owner->atoms > stationary_becke_normalize_max_atoms))
       owner->becke_analytic = false;
     auto input = phased_input(*owner, owner->points);
     phased_becke_indices<<<owner->atoms, 128, 0, owner->context.stream>>>(
