@@ -37,19 +37,27 @@ def _milliseconds(value: typing.Any, name: str) -> float:
     return float(value)
 
 
-def _exclusive(regions: list[dict], field: str) -> list[float]:
+def _exclusive(regions: list[dict], field: str) -> list[float | None]:
     """Subtract immediate children, allowing only event/serialization roundoff.
 
     Retain tiny signed residuals so aggregation conserves the measured root
     time exactly. They indicate timer resolution, not negative execution cost.
+    A capture-only child has no GPU interval to subtract from its parent.
     """
     children = defaultdict(list)
     for index, region in enumerate(regions[1:], 1):
         children[region["parent"]].append(index)
     result = []
     for index, region in enumerate(regions):
+        if region[field] is None:
+            result.append(None)
+            continue
         inclusive = _milliseconds(region[field], field)
-        exclusive = inclusive - sum(regions[c][field] for c in children[index])
+        exclusive = inclusive - sum(
+            regions[child][field]
+            for child in children[index]
+            if regions[child][field] is not None
+        )
         tolerance = max(0.01, inclusive * 2e-6)
         if exclusive < -tolerance:
             raise ValueError(f"{field}: children exceed their parent interval")
@@ -90,6 +98,7 @@ def validate_record(record: dict) -> dict:
         if regions[0]["name"] != record["operation"]:
             raise ValueError("operation/root mismatch")
         ancestors = []
+        capture_regions = set()
         for index, region in enumerate(regions):
             if not isinstance(region["name"], str) or not region["name"]:
                 raise ValueError("missing component name")
@@ -103,12 +112,20 @@ def validate_record(record: dict) -> dict:
                 ancestors.pop()
             ancestors.append(index)
             _milliseconds(region["host_ms"], "host_ms")
-            if execution == "graph_capture":
+            mode = region.get("execution", execution)
+            if mode != execution and (
+                not index or execution != "stream" or mode != "graph_capture"
+            ):
+                raise ValueError("invalid component region execution mode")
+            if mode == "graph_capture":
+                capture_regions.add(index)
                 if region["gpu_ms"] is not None:
                     raise ValueError("graph capture must not report GPU execution time")
             else:
+                if parent in capture_regions:
+                    raise ValueError("timed region inside capture-only region")
                 _milliseconds(region["gpu_ms"], "gpu_ms")
-        expected_events = 0 if execution == "graph_capture" else 2 * len(regions)
+        expected_events = 2 * (len(regions) - len(capture_regions))
         if record["profiler_event_count"] != expected_events:
             raise ValueError("incomplete profiler event pairs")
         sync = _milliseconds(
@@ -235,7 +252,7 @@ def aggregate(records: list[dict]) -> dict:
             group["gpu_inclusive_ms"] += record["regions"][0]["gpu_ms"]
         for index, region in enumerate(record["regions"]):
             for field, values in exclusive.items():
-                if values is not None:
+                if values is not None and values[index] is not None:
                     group[field][region["name"]] += values[index]
         for name, value in record["counters"].items():
             group["counter_sums"][name] += value

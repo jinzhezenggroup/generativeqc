@@ -351,9 +351,14 @@ class PreparedBatch:
             )
             if ks_request is not None:
                 self._planned_properties = ks_request.identity.observables
+        self._cpu_hybrid_energy_plan = (
+            (resource_plan is not None or calculator._resource_budget is not None)
+            and frozenset(self._planned_properties or ()) == {"energy"}
+            and calculator._direct_cpu_hybrid_energy_plan(self._effective_ks_options)
+        )
         prepared_properties = (
             calculator._resource_properties(self._planned_properties)
-            if self._output_aware_cpu_forces
+            if self._output_aware_cpu_forces or self._cpu_hybrid_energy_plan
             else calculator._capabilities.supported_properties
         )
         for atoms in self._systems:
@@ -1189,6 +1194,7 @@ class PreparedBatch:
                         basis.natom,
                         density_fitted=density_fitted,
                         hamiltonian=source.hamiltonian,
+                        library=self._library,
                     )
                 tile_policy = "budget-auto" if tile_points is None else "fixed"
                 policy_tile_points = tile_points
@@ -1422,8 +1428,6 @@ class PreparedBatch:
             raise NotImplementedError(
                 "public CPU forces require a qualified ECP or all-electron owner"
             )
-        if len(atoms) > 8:
-            raise ValueError("CPU public force dense-export domain exceeded")
         with NativeAO(
             atoms,
             basis=calculator._basis,
@@ -1463,6 +1467,7 @@ class PreparedBatch:
                     )
                     is not None
                 ),
+                library=self._library,
             )
             if sum(inventory.values()) > CPU_FORCE_HOST_CAP:
                 raise ValueError("CPU force additional-host byte budget exceeded")
@@ -1515,9 +1520,8 @@ class PreparedBatch:
         """Use only the native *prepared* item capability for force routing.
 
         This deliberately does not duplicate PBE/PBE0, CPU/DF, spin, ECP, or
-        MethodIR admission predicates in Python. Older libraries and native
-        contexts without the full force provider keep the existing Python
-        force path; an actual query error is never silently downgraded.
+        MethodIR admission predicates in Python. A current native query may
+        decline force admission; a missing query cannot make that decision.
         ``index=None`` queries the complete fleet; a slot queries only that
         immutable prepared system, without repeating qualification in Python.
         """
@@ -1525,7 +1529,9 @@ class PreparedBatch:
             self._library, "generativeqc_ks_batch_supported_properties_v1", None
         )
         if query is None:
-            return False
+            raise NotImplementedError(
+                "native library lacks the prepared KS batch property query"
+            )
         query.argtypes = [
             ctypes.c_void_p,
             ctypes.c_uint32,
@@ -1681,10 +1687,10 @@ class PreparedBatch:
         conservative derivative reservations survive energy-only replays.
         Generated force failures retain the original exception type and detail
         in the failed item's ``status_message``, including in strict mode.
-        DFT force routing uses each native prepared item's capability. With a
-        current library, qualified items keep native force execution even when
-        a neighbor needs the compatibility consumer. Older libraries without
-        selective execution retain their whole-fleet compatibility behavior.
+        DFT force routing uses each native prepared item's capability.
+        Qualified items keep native force execution even when a neighbor
+        needs the compatibility consumer. An incomplete native routing ABI
+        fails before replay rather than downgrading the fleet.
 
         Coordinates use Bohr. This call is synchronous and must not race another
         operation on this plan. ``strict=False`` preserves input-ordered item
@@ -1697,7 +1703,9 @@ class PreparedBatch:
         from .initial_guess import read_initial_guess_diagnostic
 
         if properties is None and (
-            self._host_hessian_workspace_bytes is not None or self._cuda_ks_host_plan
+            self._host_hessian_workspace_bytes is not None
+            or self._cuda_ks_host_plan
+            or self._cpu_hybrid_energy_plan
         ):
             properties = ("energy",)
         if (
@@ -1743,6 +1751,10 @@ class PreparedBatch:
         ):
             raise NotImplementedError(
                 "force replay is outside the admitted Direct CPU KS host budget"
+            )
+        if compute_forces and self._cpu_hybrid_energy_plan:
+            raise NotImplementedError(
+                "Direct CPU hybrid energy-only resource plans cannot replay forces"
             )
         if compute_forces and self._host_hessian_workspace_bytes is not None:
             raise NotImplementedError(
@@ -1801,19 +1813,19 @@ class PreparedBatch:
                 "automatic CUDA forces require a packaged native stationary "
                 "profile and an admitted all-electron s/p FP64 context for every item"
             )
-        selected_execute = getattr(
-            self._library, "generativeqc_ks_batch_execute_selected_forces_v1", None
-        )
         mixed_native_forces = any(native_dft_forces) and not all(native_dft_forces)
-        if mixed_native_forces and selected_execute is None:
-            # Older libraries interpret any force buffer as a whole-fleet
-            # request. Preserve their compatibility route; never pass a mixed
-            # request that could force an unqualified neighbor into native work.
-            native_dft_forces = (False,) * count
-            mixed_native_forces = False
+        execute_native = self._library.generativeqc_batch_execute
+        if mixed_native_forces:
+            execute_native = getattr(
+                self._library, "generativeqc_ks_batch_execute_selected_forces_v1", None
+            )
+            if execute_native is None:
+                raise NotImplementedError(
+                    "native library lacks selective KS batch force execution"
+                )
         # Method-level metadata can be conservative (for example, an ECP
         # combination). Only the immutable prepared owner may add force support;
-        # a missing/old native query must never enable an unqualified fallback.
+        # a method-level property alone cannot extend the native force domain.
         if unsupported and not (
             unsupported == {"forces"} and public_dft_forces and all(native_dft_forces)
         ):
@@ -1826,11 +1838,6 @@ class PreparedBatch:
         native_compute_forces = tuple(
             compute_forces and not compatibility
             for compatibility in compatibility_forces
-        )
-        execute_native = (
-            selected_execute
-            if mixed_native_forces
-            else self._library.generativeqc_batch_execute
         )
         if (
             self._hessian_request is not None

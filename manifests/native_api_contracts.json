@@ -3562,6 +3562,38 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_precision_audit_seed_action_query_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/precision_admission.h",
+      "signature_sha256": "052f5dc75c92df4b1dc138140b533900880a58c71780f0805c6d59812793fba7",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_precision_audit_seed_capture_query_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/precision_admission.h",
+      "signature_sha256": "2369d9bcb1f47d9bc0224886c5218f294250213e8a7a48a6cefc40c0857f70bf",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_precision_candidate_action_query_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/precision_admission.h",

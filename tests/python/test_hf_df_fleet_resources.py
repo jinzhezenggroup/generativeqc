@@ -242,9 +242,7 @@ def test_native_refusal_and_malformed_output_never_retry_python(
         ("atoms", 0),
         ("spins", 3),
         ("primitives", 2**62),
-        ("nbf", 17),
         ("cartesian_nbf", 1),
-        ("naux", 129),
         ("nalpha", 3),
     ),
 )
@@ -262,14 +260,25 @@ def test_native_topology_refusal_is_transactional(
         if field in ("atoms", "spins")
         else invalid["electrons"]
         if field == "nalpha"
-        else invalid["auxiliary"]
-        if field == "naux"
         else invalid["orbital"]
     )
-    target["nbf" if field == "naux" else field] = value
-    expected_error = NotImplementedError if field in ("nbf", "naux") else ValueError
-    with pytest.raises(expected_error):
+    target[field] = value
+    with pytest.raises(ValueError):
         candidates(library, [first, invalid])
+
+
+@pytest.mark.parametrize("basis,count", (("orbital", 17), ("auxiliary", 129)))
+def test_large_native_topology_requires_explicit_budget(
+    library: Any, monkeypatch: pytest.MonkeyPatch, basis: str, count: int
+) -> None:
+    """An otherwise valid larger RHF item needs a finite explicit budget."""
+    monkeypatch.setenv("GENERATIVEQC_DF_VALUE_STORAGE", "dense")
+    large = topology(nbf=count if basis == "orbital" else 3)
+    if basis == "auxiliary":
+        large[basis].update(nbf=count, cartesian_nbf=count)
+    with pytest.raises(NotImplementedError, match="explicitly budgeted RHF"):
+        candidates(library, [topology(), large])
+    assert candidates(library, [topology(), large], requested_budget=64 << 20)
 
 
 def test_existing_bucket_compatibility_guard(library: Any) -> None:
