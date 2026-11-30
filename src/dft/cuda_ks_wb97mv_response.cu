@@ -288,6 +288,7 @@ struct ActionCounts {
 // These slots have independent owners: each Direct enqueue resets its own
 // flag. The generated maps must never clear a previous Direct failure.
 constexpr unsigned status_count = 3;
+constexpr std::size_t minimum_windowed_direct_row_nao = 97;
 constexpr std::size_t transition_tile_points = 128;
 constexpr std::uint64_t transition_product_limit = 64ULL << 30;
 // A wide FP64 semilocal operator can reuse this projection across every
@@ -612,9 +613,9 @@ struct CudaKsWb97mvResponse::Impl {
         options.max_direct_eri_evaluations, std::numeric_limits<std::size_t>::max()));
     scf::DirectResponseRowCapacity capacity;
     std::vector<double> norms;
-    if (dense_only && repeated_rhs && options.grid.wide_cartesian_grid && source.nao > 96 &&
-        !fitted && !source.correction && source.spins == 1 && spec.coulomb.present &&
-        !spec.exchange.present &&
+    if (dense_only && repeated_rhs && options.grid.wide_cartesian_grid &&
+        source.nao >= minimum_windowed_direct_row_nao && !fitted && !source.correction &&
+        source.spins == 1 && spec.coulomb.present && !spec.exchange.present &&
         scf::direct_response_row_capacity(source.nao, remaining, max_products, capacity)) {
       try {
         norms = certified_coulomb_norms(source.primary->system(), source.nao);
@@ -932,6 +933,7 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
     if (owner->direct_pair_rows_only) {
       scf::DirectResponseRowCapacity capacity;
       require(!separate && owner->can_defer_coulomb_audit() && cartesian == grid_shape.nao &&
+                  grid_shape.nao >= minimum_windowed_direct_row_nao &&
                   scf::direct_response_row_capacity(
                       grid_shape.nao,
                       std::min(options.max_resident_integral_bytes, options.max_device_bytes),

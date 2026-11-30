@@ -89,8 +89,9 @@ class CudaKsWb97mvResponse {
    * resource refusal keeps exact replay only if its work bound was admitted;
    * numerical/device faults fail.
    * Only a dense-only owner may request certified small-value omission.
-   * If the reference audit was deferred, this call must complete it before
-   * the first action, even when the row layout is not admitted. */
+   * Success completes a deferred reference audit before the first action.
+   * If row admission fails and exact replay was not admitted, this call returns
+   * INVALID_ARGUMENT and invalidates the owner without performing the audit. */
   generativeqc_status retain_integrals(std::size_t maximum_additional_bytes, bool repeated_rhs,
                                        std::string& detail, bool dense_only = false);
   /** Spend only the remaining enclosing budget on fixed semilocal XC work. */

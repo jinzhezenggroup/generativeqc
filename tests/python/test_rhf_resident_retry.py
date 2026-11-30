@@ -146,6 +146,7 @@ PREFIX = r"""
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include "runtime/df_progress_trace.hpp"
 #include "scf/cuda/direct_response_row_capacity.hpp"
