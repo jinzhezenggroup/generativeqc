@@ -6,15 +6,21 @@
 #include <cstdio>
 #include <limits>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 
+#include "dft/gga_panel_workspace.hpp"
 #include "dft/semilocal_family.hpp"
 #include "dft/xc_point.hpp"
+#include "runtime/df_progress_trace.hpp"
 #include "runtime/resource_usage.hpp"
 #include "tensor/cpu_linalg.hpp"
 #include "xc_cpu_generated.hpp"
+#ifdef __EMSCRIPTEN__
+#include "tensor/cpu/lp64_provider.hpp"
+#endif
 
 namespace generativeqc::dft {
 namespace {
@@ -512,12 +518,113 @@ B3GgaPointValue map_gga_point(const Raw& raw, const double (&gradient)[2][3], co
   return out;
 }
 
+/** The projected GGA gradient identity requires exact matrix symmetry.
+ * Inputs that only pass the public validation tolerance still use pair sums.
+ */
+std::optional<double> gga_projection_norm(const std::vector<double>& density, std::size_t n) {
+  double norm = 0.0;
+  for (std::size_t mu = 0; mu < n; ++mu) {
+    double row_norm = 0.0;
+    for (std::size_t nu = 0; nu < n; ++nu) {
+      const double value = density[mu * n + nu];
+      if (value != density[nu * n + mu]) return std::nullopt;
+      row_norm += std::abs(value);
+    }
+    norm = std::max(norm, row_norm);
+  }
+  if (!std::isfinite(norm)) return std::nullopt;
+  return norm;
+}
+
+/** Keep the scalar tail's sign/zero decision at densities susceptible to
+ * cancellation, rather than clamping a physical density after projection.
+ */
+bool gga_projected_features(const double* phi, const std::array<const double*, 3>& jets,
+                            const double* projected, std::size_t n, double density_norm,
+                            std::array<double, 5>& features) {
+  double phi_norm_squared = 0.0;
+  for (std::size_t mu = 0; mu < n; ++mu) {
+    features[0] += phi[mu] * projected[mu];
+    phi_norm_squared += phi[mu] * phi[mu];
+  }
+  const double roundoff = 64.0 * std::numeric_limits<double>::epsilon() * n * density_norm *
+                          phi_norm_squared;
+  if (!std::isfinite(roundoff) || !std::isfinite(features[0]) ||
+      features[0] <= std::max(1e-100, roundoff))
+    return false;
+  for (unsigned axis = 0; axis < 3; ++axis) {
+    for (std::size_t mu = 0; mu < n; ++mu)
+      features[axis + 1] += jets[axis][mu] * projected[mu];
+    features[axis + 1] *= 2.0;
+  }
+  return true;
+}
+
+/** For V = Phi^T W + W^T Phi, W contains half the density term and all
+ * three gradient terms. Grid weights, including negative ones, apply once.
+ */
+void write_gga_weighted_jet(double* row, const double* phi,
+                            const std::array<const double*, 3>& jets, std::size_t n,
+                            double weight, double rho, const double* gradient) {
+  const double w_rho = 0.5 * weight * rho;
+  const double gx = weight * gradient[0], gy = weight * gradient[1], gz = weight * gradient[2];
+  for (std::size_t mu = 0; mu < n; ++mu)
+    row[mu] = w_rho * phi[mu] + gx * jets[0][mu] + gy * jets[1][mu] + gz * jets[2][mu];
+}
+
+void finish_gga_potential(std::vector<double>& potential, std::size_t n) {
+  for (std::size_t mu = 0; mu < n; ++mu)
+    for (std::size_t nu = mu; nu < n; ++nu) {
+      const double value = potential[mu * n + nu] + potential[nu * n + mu];
+      potential[mu * n + nu] = potential[nu * n + mu] = value;
+    }
+}
+
+/** RKS uses the same panel algebra on both hosts; only the BLAS binding
+ * differs. Web builds statically bind Eigen via the existing verified LP64
+ * provider instead of presenting it as linked OpenBLAS.
+ */
+class RksGgaGemm {
+ public:
+  bool prepare() {
+#ifdef __EMSCRIPTEN__
+    tensor::cpu::CpuLinearAlgebraBackend backend;
+    std::string error;
+    if (tensor::cpu::prepare_lp64_runtime_backend(backend, error) !=
+        tensor::cpu::Lp64BackendStatus::success)
+      return false;
+    wasm_.emplace(tensor::cpu::bind_gemm(backend));
+    return true;
+#else
+    return tensor::resolve_cpu_linalg_provider({}) == tensor::CpuLinalgProvider::openblas;
+#endif
+  }
+
+  void operator()(char transpose_left, std::size_t rows, std::size_t columns, std::size_t inner,
+                  const double* left, const double* right, double* result, double beta) const {
+#ifdef __EMSCRIPTEN__
+    constexpr int row_major = 101, no_transpose = 111, transpose = 112;
+    const bool transposed = transpose_left == 'T';
+    (*wasm_)(row_major, transposed ? transpose : no_transpose, no_transpose, rows, columns, inner,
+             1.0, left, transposed ? rows : inner, right, columns, beta, result, columns);
+#else
+    tensor::cpu_gemm(transpose_left, 'N', rows, columns, inner, left, right, result, 1.0, beta);
+#endif
+  }
+
+ private:
+#ifdef __EMSCRIPTEN__
+  std::optional<tensor::cpu::GemmBinding> wasm_;
+#endif
+};
+
 template <class Evaluator>
 XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& grid,
                                    const std::vector<double>& density, std::size_t tile_points,
                                    XcDensitySource source, unsigned ingredient_mask,
                                    Evaluator&& evaluate, const char* method,
-                                   RestrictedSemilocalPointEvaluator restricted = nullptr) {
+                                   RestrictedSemilocalPointEvaluator restricted = nullptr,
+                                   bool allow_panel = true) try {
   const std::size_t n = basis.nao;
   validate_density_matrix(basis, grid, density, tile_points);
   const bool need_first = (ingredient_mask & 14U) != 0;
@@ -531,18 +638,41 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
   record.ingredient_mask = ingredient_mask;
   const auto* factor = resolve_density_source(n, density, source, record);
   std::vector<double> ao;
+  RksGgaGemm gemm;
+  std::vector<double> panel;
+  std::optional<double> projection_norm;
+  const auto panel_bytes =
+      ingredient_mask == 7U ? gga_panel_bytes(n, std::min(tile_points, result.points), 1) : 0;
+  if (allow_panel && panel_bytes && gemm.prepare()) {
+    // Retry from an empty potential if caller or GEMM packing storage fails.
+    panel.resize(panel_bytes / sizeof(double));
+    if (!factor) projection_norm = gga_projection_norm(density, n);
+  } else
+    allow_panel = false;
+  runtime::df_progress::Scope trace("cpu_rks_semilocal_xc");
+  std::size_t field_points = 0;
   for (std::size_t begin = 0; begin < result.points; begin += tile_points) {
     const std::size_t count = std::min(tile_points, result.points - begin);
     ao.resize((need_first ? 4 : 1) * count * n);
     sample_xc_capacity(result, ao, count);
+    if (!panel.empty())
+      record.owned_numeric_bytes = std::max(
+          record.owned_numeric_bytes, runtime::vector_capacities(ao, panel, result.potential));
     basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n, ao.data(),
                    ao.size());
+    if (projection_norm)
+      gemm('N', count, n, n, ao.data(), density.data(), panel.data(), 0.0);
     for (std::size_t point = 0; point < count; ++point) {
       const double* phi = ao.data() + point * n;
       std::array<const double*, 3> jets{};
       if (need_first)
         for (unsigned k = 0; k < 3; ++k) jets[k] = ao.data() + ((k + 1) * count + point) * n;
-      const auto total = rks_features(phi, jets, n, density, factor, ingredient_mask);
+      std::array<double, 5> total{};
+      if (projection_norm &&
+          gga_projected_features(phi, jets, panel.data() + point * n, n, *projection_norm, total))
+        ++field_points;
+      else
+        total = rks_features(phi, jets, n, density, factor, ingredient_mask);
       double energy{};
       double rho_coefficient{};
       double kinetic_coefficient{};
@@ -575,6 +705,12 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
       result.energy += weight * energy;
       result.electrons += weight * total[0];
 
+      if (!panel.empty()) {
+        // Phi D has already been consumed for this row, so W can overwrite it.
+        write_gga_weighted_jet(panel.data() + point * n, phi, jets, n, weight, rho_coefficient,
+                               gradient_coefficient);
+        continue;
+      }
       for (std::size_t mu = 0; mu < n; ++mu)
         for (std::size_t nu = 0; nu < n; ++nu) {
           double value = rho_coefficient * phi[mu] * phi[nu];
@@ -586,10 +722,20 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
           result.potential[mu * n + nu] += weight * value;
         }
     }
+    if (!panel.empty())
+      gemm('T', n, n, count, ao.data(), panel.data(), result.potential.data(), 1.0);
   }
+  if (!panel.empty()) finish_gga_potential(result.potential, n);
+  trace.number("grid_points", result.points);
+  trace.number("potential_panel_points", panel.empty() ? 0 : result.points);
+  trace.number("field_panel_points", field_points);
   if (!std::isfinite(result.energy))
     throw std::runtime_error(std::string("nonfinite ") + method + " RKS semilocal energy");
   return result;
+} catch (const std::bad_alloc&) {
+  if (!allow_panel) throw;
+  return integrate_semilocal_rks(basis, grid, density, tile_points, source, ingredient_mask,
+                                 std::forward<Evaluator>(evaluate), method, restricted, false);
 }
 
 template <class Evaluator>
@@ -609,42 +755,23 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
   std::vector<double> ao;
   std::vector<double> weighted;
   const std::size_t max_points = std::min(tile_points, result.points);
-  constexpr std::size_t projection_budget = 8U << 20;
+  const auto panel_bytes = ingredient_mask == 7U ? gga_panel_bytes(n, max_points, 2) : 0;
   // Optional GGA workspace: two weighted AO panels, never a full grid cache.
   // Keep the scalar path for small tiles, other ingredient sets, and builds
   // without BLAS. Allocation failure changes only the contraction schedule.
-  if (ingredient_mask == 7U && n >= 32 && max_points >= 16 &&
-      max_points <= projection_budget / sizeof(double) / 2 / n &&
+  if (panel_bytes &&
       tensor::resolve_cpu_linalg_provider({}) == tensor::CpuLinalgProvider::openblas) {
     try {
-      weighted.resize(2 * max_points * n);
+      weighted.resize(panel_bytes / sizeof(double));
     } catch (const std::bad_alloc&) {
       // No panel means the scalar quadrature remains the complete provider.
     }
   }
   const std::vector<double>* densities[2]{&alpha_density, &beta_density};
-  std::array<double, 2> density_norm{};
-  std::array<bool, 2> use_field_panel{};
-  if (!weighted.empty()) {
-    for (unsigned spin = 0; spin < 2; ++spin) {
-      const auto& density = *densities[spin];
-      // GGA uses grad(rho) = 2 grad(Phi) D Phi, which requires symmetry.
-      // Keep the original pair sum for matrices accepted within its tolerance
-      // but not exactly symmetric; do not discard their antisymmetric bits
-      // by evaluating only one of the two gradient products.
-      use_field_panel[spin] = true;
-      for (std::size_t mu = 0; mu < n; ++mu) {
-        double row_norm = 0.0;
-        for (std::size_t nu = 0; nu < n; ++nu) {
-          const double value = density[mu * n + nu];
-          use_field_panel[spin] &= value == density[nu * n + mu];
-          row_norm += std::abs(value);
-        }
-        density_norm[spin] = std::max(density_norm[spin], row_norm);
-      }
-      use_field_panel[spin] &= std::isfinite(density_norm[spin]);
-    }
-  }
+  std::array<std::optional<double>, 2> projection_norm{};
+  if (!weighted.empty())
+    for (unsigned spin = 0; spin < 2; ++spin)
+      projection_norm[spin] = gga_projection_norm(*densities[spin], n);
   for (std::size_t begin = 0; begin < result.points; begin += tile_points) {
     const std::size_t count = std::min(tile_points, result.points - begin);
     ao.resize((need_first ? 4 : 1) * count * n);
@@ -653,7 +780,7 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
     // Before a point is evaluated its workspace row holds Phi D; afterward
     // it holds the weighted AO jet for that point's potential contribution.
     for (unsigned spin = 0; spin < 2; ++spin)
-      if (use_field_panel[spin])
+      if (projection_norm[spin])
         tensor::cpu_gemm('N', 'N', count, n, n, ao.data(), densities[spin]->data(),
                          weighted.data() + spin * count * n);
     for (std::size_t point = 0; point < count; ++point) {
@@ -664,30 +791,9 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
       double rho[2]{}, gradient[2][3]{}, tau[2]{};
       for (unsigned spin = 0; spin < 2; ++spin) {
         std::array<double, 5> features{};
-        bool use_field = false;
-        if (use_field_panel[spin]) {
-          const double* projected = weighted.data() + (spin * count + point) * n;
-          double phi_norm_squared = 0.0;
-          for (std::size_t mu = 0; mu < n; ++mu) {
-            features[0] += phi[mu] * projected[mu];
-            phi_norm_squared += phi[mu] * phi[mu];
-          }
-          // Near a density node, cancellation may change the sign or zero
-          // branch. Keep the established scalar tail arithmetic there, not
-          // an artificial clamp on a physical density.
-          const double roundoff = 64.0 * std::numeric_limits<double>::epsilon() * n *
-                                  density_norm[spin] * phi_norm_squared;
-          use_field = std::isfinite(roundoff) && std::isfinite(features[0]) &&
-                      features[0] > std::max(1e-100, roundoff);
-          if (use_field) {
-            for (unsigned axis = 0; axis < 3; ++axis) {
-              for (std::size_t mu = 0; mu < n; ++mu)
-                features[axis + 1] += jets[axis][mu] * projected[mu];
-              features[axis + 1] *= 2.0;
-            }
-          }
-        }
-        if (!use_field)
+        if (!projection_norm[spin] ||
+            !gga_projected_features(phi, jets, weighted.data() + (spin * count + point) * n, n,
+                                    *projection_norm[spin], features))
           features = rks_features(phi, jets, n, *densities[spin], nullptr, ingredient_mask);
         rho[spin] = features[0];
         if (need_first)
@@ -700,15 +806,8 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
       for (unsigned spin = 0; spin < 2; ++spin) {
         result.electrons[spin] += weight * rho[spin];
         if (!weighted.empty()) {
-          // Chain rule: V = Phi^T W + W^T Phi with half of the density
-          // term in W. Apply signed weights directly (no square roots).
-          auto* row = weighted.data() + (spin * count + point) * n;
-          const double rho_weight = 0.5 * weight * xc.rho[spin];
-          const double gx = weight * xc.gradient[spin][0];
-          const double gy = weight * xc.gradient[spin][1];
-          const double gz = weight * xc.gradient[spin][2];
-          for (std::size_t mu = 0; mu < n; ++mu)
-            row[mu] = rho_weight * phi[mu] + gx * jets[0][mu] + gy * jets[1][mu] + gz * jets[2][mu];
+          write_gga_weighted_jet(weighted.data() + (spin * count + point) * n, phi, jets, n, weight,
+                                 xc.rho[spin], xc.gradient[spin]);
           continue;
         }
         for (std::size_t mu = 0; mu < n; ++mu)
@@ -731,12 +830,7 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
         runtime::vector_capacities(ao, weighted, result.potential[0], result.potential[1]));
   }
   if (!weighted.empty())
-    for (auto& potential : result.potential)
-      for (std::size_t mu = 0; mu < n; ++mu)
-        for (std::size_t nu = mu; nu < n; ++nu) {
-          const double value = potential[mu * n + nu] + potential[nu * n + mu];
-          potential[mu * n + nu] = potential[nu * n + mu] = value;
-        }
+    for (auto& potential : result.potential) finish_gga_potential(potential, n);
   if (!std::isfinite(result.energy))
     throw std::runtime_error(std::string("nonfinite ") + method + " UKS semilocal energy");
   return result;
@@ -1042,6 +1136,31 @@ XcIntegral integrate_pbe_rks_impl(const AoBasis& basis, const MolecularGrid& gri
                                   double exchange_scale = 1.0, double correlation_scale = 1.0,
                                   const RksAoCache* cache = nullptr,
                                   RksGgaFeatureCache* retained_features = nullptr) {
+#ifdef __EMSCRIPTEN__
+  // Uncached full-range PBE and hybrids such as PBE0 use this legacy entry
+  // point. Share the bounded FP64 GGA contraction without changing the point
+  // program, its low-density tail, or the exchange and correlation scales.
+  if (allow_tail && !cache && !retained_features &&
+      gga_panel_bytes(basis.nao, std::min(tile_points, grid.point_count()), 1)) {
+    const auto evaluate = [&](const double spin_rho[2], const double spin_gradient[2][3],
+                              const double*) {
+      const auto xc =
+          evaluate_generated_pbe_point(spin_rho, spin_gradient, exchange_scale, correlation_scale);
+      if (!xc.valid) throw std::domain_error("invalid or unrepresentable PBE features");
+      SemilocalPointValue result;
+      result.energy = xc.energy;
+      for (unsigned spin = 0; spin < 2; ++spin) {
+        result.rho[spin] = xc.rho[spin];
+        std::copy_n(xc.gradient[spin], 3, result.gradient[spin]);
+      }
+      return result;
+    };
+    auto result = integrate_semilocal_rks(basis, grid, density, tile_points, source, 7U, evaluate,
+                                         "PBE");
+    result.density_diagnostic.ingredient_mask = 3U;
+    return result;
+  }
+#endif
   const std::size_t n = basis.nao;
   validate_density_matrix(basis, grid, density, tile_points);
   if (cache) validate_rks_ao_cache(basis, grid, *cache, 1U);

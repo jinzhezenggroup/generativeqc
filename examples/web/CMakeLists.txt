@@ -1,0 +1,86 @@
+include(FetchContent)
+set(GENERATIVEQC_WEB_EIGEN_ARCHIVE
+  "https://gitlab.com/libeigen/eigen/-/archive/5.0.1/eigen-5.0.1.tar.gz" CACHE STRING
+  "Eigen source archive URL or a local copy of the pinned archive")
+FetchContent_Declare(web_eigen
+  URL "${GENERATIVEQC_WEB_EIGEN_ARCHIVE}"
+  URL_HASH SHA256=e9c326dc8c05cd1e044c71f30f1b2e34a6161a3b6ecf445d56b53ff1669e3dec
+  SOURCE_SUBDIR generativeqc-no-eigen-targets)
+FetchContent_MakeAvailable(web_eigen)
+
+set(GENERATIVEQC_WEB_XTBLOOM_SHIM "https://raw.githubusercontent.com/jinzhezenggroup/xtbloom/f404d66df3086636858208aaf915a6023d7b17dc/web/wasm/linalg_eigen.cpp"
+  CACHE STRING "Pinned xTBloom Eigen LP64 wrapper source URL or local path")
+set(_shim_source "${CMAKE_CURRENT_BINARY_DIR}/xtbloom-linalg-eigen.cpp")
+set(_shim_sha aa6323640c76ffa11a7bd40aea2e8652924ed13bb28c76642d18ab0f22662be7)
+if(EXISTS "${GENERATIVEQC_WEB_XTBLOOM_SHIM}")
+  file(SHA256 "${GENERATIVEQC_WEB_XTBLOOM_SHIM}" _local_sha)
+  if(NOT _local_sha STREQUAL _shim_sha)
+    message(FATAL_ERROR "Local xTBloom LP64 wrapper does not match the pinned source")
+  endif()
+  configure_file("${GENERATIVEQC_WEB_XTBLOOM_SHIM}" "${_shim_source}" COPYONLY)
+else()
+  file(DOWNLOAD "${GENERATIVEQC_WEB_XTBLOOM_SHIM}" "${_shim_source}"
+    EXPECTED_HASH "SHA256=${_shim_sha}" TIMEOUT 60 TLS_VERIFY ON)
+endif()
+
+add_library(generativeqc_web_eigen STATIC "${_shim_source}")
+target_compile_features(generativeqc_web_eigen PRIVATE cxx_std_20)
+target_include_directories(generativeqc_web_eigen SYSTEM PRIVATE "${web_eigen_SOURCE_DIR}")
+set_property(SOURCE "${PROJECT_SOURCE_DIR}/src/tensor/cpu/lp64_provider.cpp"
+  TARGET_DIRECTORY generativeqc APPEND PROPERTY COMPILE_DEFINITIONS GENERATIVEQC_WEB_EIGEN_LP64)
+target_link_libraries(generativeqc PRIVATE generativeqc_web_eigen)
+
+add_executable(generativeqc_web bridge.cpp)
+target_compile_features(generativeqc_web PRIVATE cxx_std_20)
+target_include_directories(generativeqc_web PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(generativeqc_web PRIVATE generativeqc)
+# Core objects keep the Release optimization level; avoid expensive whole-module
+# optimizer passes when linking the demo's broad native method catalog.
+target_link_options(generativeqc_web PRIVATE
+  --no-entry -O1 -fexceptions
+  -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker,node
+  -sSTACK_SIZE=8388608 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=536870912
+  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_gqc_web_run','_gqc_web_optimize','_gqc_web_catalog','_gqc_web_last_error','_gqc_web_last_diagnostics','_gqc_web_sample_orbital']"
+  "-sEXPORTED_RUNTIME_METHODS=['UTF8ToString','HEAPU8','HEAP32','HEAPF64']")
+set(GENERATIVEQC_WEB_SITE_DIR "${CMAKE_CURRENT_BINARY_DIR}/site" CACHE PATH
+  "Output directory for the complete static site")
+set_target_properties(generativeqc_web PROPERTIES
+  SUFFIX .mjs RUNTIME_OUTPUT_DIRECTORY "${GENERATIVEQC_WEB_SITE_DIR}")
+
+# Static hosts can compress Wasm or omit Content-Length. Publish the decoded
+# size from the linked binary without buffering or re-downloading it at runtime.
+add_custom_command(
+  OUTPUT "${GENERATIVEQC_WEB_SITE_DIR}/wasm-size.json"
+  COMMAND "${CMAKE_COMMAND}" "-DSITE_DIR=${GENERATIVEQC_WEB_SITE_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/write-wasm-size.cmake"
+  DEPENDS generativeqc_web "${CMAKE_CURRENT_SOURCE_DIR}/write-wasm-size.cmake"
+  VERBATIM)
+add_custom_target(generativeqc_web_size ALL
+  DEPENDS "${GENERATIVEQC_WEB_SITE_DIR}/wasm-size.json")
+
+set(GENERATIVEQC_WEB_OPEN_CHEMLIB_ARCHIVE
+  "https://registry.npmjs.org/openchemlib/-/openchemlib-9.21.0.tgz" CACHE STRING
+  "OpenChemLib 9.21.0 archive URL or a local copy of the pinned release")
+FetchContent_Declare(web_openchemlib
+  URL "${GENERATIVEQC_WEB_OPEN_CHEMLIB_ARCHIVE}"
+  URL_HASH SHA256=8538285e1a92ba61a9b6f1028e0d5f0780168e87b793e4bbded0a86d632768cb)
+FetchContent_MakeAvailable(web_openchemlib)
+foreach(asset dist/openchemlib.js dist/resources.json LICENSE)
+  get_filename_component(name "${asset}" NAME)
+  configure_file("${web_openchemlib_SOURCE_DIR}/${asset}"
+    "${GENERATIVEQC_WEB_SITE_DIR}/openchemlib-9.21.0/${name}" COPYONLY)
+endforeach()
+# Node and browser both import the upstream .js as a standard ES module.
+file(WRITE "${GENERATIVEQC_WEB_SITE_DIR}/openchemlib-9.21.0/package.json" "{\"type\":\"module\"}\n")
+
+foreach(asset index.html style.css app.mjs molecule.mjs cube.mjs engine.mjs worker.mjs
+    smiles.mjs smiles-worker.mjs methods.mjs job-log.mjs basis.mjs orbitals.mjs eri-scratch.mjs wasm-package.mjs)
+  configure_file("${asset}" "${GENERATIVEQC_WEB_SITE_DIR}/${asset}" COPYONLY)
+endforeach()
+
+foreach(asset 6-31g 6-31g-d 6-31g-dp cc-pvdz cc-pvtz aug-cc-pvdz def2-tzvpp
+    cc-pvdz-rifit def2-svp-rifit def2-tzvp-rifit provenance)
+  configure_file("basis-data/${asset}.json" "${GENERATIVEQC_WEB_SITE_DIR}/basis-data/${asset}.json" COPYONLY)
+endforeach()
+configure_file("${PROJECT_SOURCE_DIR}/tests/data/external_basis/BSE-LICENSE"
+  "${GENERATIVEQC_WEB_SITE_DIR}/basis-data/LICENSE" COPYONLY)

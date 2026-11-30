@@ -1,0 +1,353 @@
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import {pathToFileURL} from "node:url";
+import {parseCube} from "./cube.mjs";
+
+const url = new URL(process.env.GQC_WEB_URL ?? "http://127.0.0.1:8765/");
+const packaged = process.env.GQC_WEB_PACKAGE === "1";
+const fullNativeCatalog = process.env.GQC_WEB_FULL_NATIVE_CATALOG === "1";
+const {chromium} = await import(process.env.PLAYWRIGHT_MODULE
+  ? pathToFileURL(process.env.PLAYWRIGHT_MODULE) : "playwright");
+const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH,
+  args: ["--disable-gpu"]});
+
+async function checkStartupRecovery() {
+  const page = await browser.newPage();
+  try {
+    await page.route("**/orbitals.mjs", route => route.abort());
+    await page.goto(url.href);
+    await page.waitForSelector('#engine[data-state="error"]');
+    assert.match(await page.locator("#job-status").textContent(), /页面脚本加载失败/);
+    assert.equal(await page.locator("#run").isDisabled(), true);
+    await page.unroute("**/orbitals.mjs");
+    await page.route("**/generativeqc_web.wasm", route => route.fulfill({status: 503}));
+    // Page bootstrap failures reload the page; Worker failures retry in place.
+    await page.locator("#retry-wasm").click();
+    await page.waitForFunction(() => document.querySelector("#job-status").textContent.includes("HTTP 503"));
+    assert.match(await page.locator("#job-status").textContent(), /WASM 下载失败/);
+    await page.locator("#xyz").fill("H 0 0 0\nH 0 0 .74");
+    await page.unroute("**/generativeqc_web.wasm");
+    await page.clock.install();
+    let release;
+    const stalled = new Promise(resolve => { release = resolve; });
+    await page.route("**/generativeqc_web.wasm", async route => {
+      await stalled;
+      await route.abort().catch(() => {}); // The Worker may already have terminated.
+    });
+    try {
+      await page.locator("#retry-wasm").click();
+      await page.waitForFunction(() => document.querySelector("#engine").textContent === "WASM 下载");
+      assert.equal(await page.locator("#wasm-progress").isVisible(), true);
+      assert.equal(await page.locator("#wasm-progress").getAttribute("value"), null);
+      await page.clock.fastForward(31000);
+      assert.match(await page.locator("#job-status").textContent(), /WASM 下载超时/);
+      assert.equal(await page.locator("#wasm-progress").isHidden(), true);
+    } finally {
+      release();
+      await page.unroute("**/generativeqc_web.wasm");
+    }
+    await page.locator("#retry-wasm").click();
+    await page.waitForSelector('#engine[data-state="ready"]');
+    assert.equal(await page.locator("#xyz").inputValue(), "H 0 0 0\nH 0 0 .74");
+    assert.equal(await page.locator("#retry-wasm").isHidden(), true);
+    assert.equal(await page.locator("#wasm-progress").isHidden(), true);
+    assert.equal(await page.locator("#run").isEnabled(), true);
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkShardRecovery() {
+  const page = await browser.newPage();
+  try {
+    await page.route("**/part-00", async route => {
+      const response = await route.fetch();
+      const body = await response.body();
+      body[100] ^= 1;
+      await route.fulfill({response, body});
+    });
+    await page.goto(url.href);
+    await page.waitForSelector('#engine[data-state="error"]');
+    assert.match(await page.locator("#job-status").textContent(), /分片 1 校验失败/);
+    assert.ok(await page.locator("#run").isDisabled());
+    await page.locator("#xyz").fill("H 0 0 0\nH 0 0 .74");
+    await page.unroute("**/part-00");
+    await page.locator("#retry-wasm").click();
+    await page.waitForSelector('#engine[data-state="ready"]');
+    assert.equal(await page.locator("#xyz").inputValue(), "H 0 0 0\nH 0 0 .74");
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkPolarizedBasisAndPackedSolve() {
+  const page = await browser.newPage();
+  try {
+    await page.goto(url.href);
+    await page.waitForSelector('#engine[data-state="ready"]');
+    await page.locator("#method").selectOption("b3lyp");
+    await page.locator("#basis").selectOption({label: "6-31G(d,p)"});
+    await page.locator("#with-forces").check();
+    await page.locator("#run").click();
+    await page.waitForFunction(() => document.querySelector("#job-status").textContent.includes("已收敛"));
+    // Independent PySCF Cartesian B3LYP/6-31G** reference at grid level 3.
+    const energy = Number(await page.locator("#metrics strong").first().textContent());
+    assert.ok(Math.abs(energy + 76.41962632711656) < 1e-5, `water energy: ${energy}`);
+    assert.match(await page.locator("#job-log").textContent(), /Basis: 6-31G\(d,p\)[\s\S]*Analytic forces/);
+
+    // Benzene has 102 Cartesian AOs with 6-31G(d); require a real converged
+    // solution where dense ERIs alone would exceed the 512 MiB WASM heap.
+    const benzene = [["C", 1.397], ["H", 2.479]].flatMap(([element, radius]) =>
+      Array.from({length: 6}, (_, index) => {
+        const angle = index * Math.PI / 3;
+        return `${element} ${radius * Math.cos(angle)} ${radius * Math.sin(angle)} 0`;
+      }));
+    await page.locator("#xyz").fill(benzene.join("\n"));
+    await page.locator("#basis").selectOption("6-31g-d");
+    await page.locator("#with-forces").uncheck();
+    await page.locator("#run").click();
+    await page.waitForSelector('#calculation-activity:not([hidden])');
+    await page.waitForFunction(() => {
+      const status = document.querySelector("#job-status");
+      return status.textContent.includes("SCF 第") || status.dataset.error === "true";
+    }, undefined, {timeout: 90_000});
+    assert.match(await page.locator("#job-status").textContent(), /已完成 SCF 第 \d+ 轮/);
+    assert.match(await page.locator("#calculation-elapsed").textContent(), /已用 (?!0 秒)/);
+    assert.ok(await page.locator("#cancel").isVisible());
+    await page.waitForFunction(() => {
+      const status = document.querySelector("#job-status");
+      return status.dataset.error === "true" || status.textContent.includes("已收敛");
+    }, undefined, {timeout: 180_000});
+    assert.match(await page.locator("#job-status").textContent(), /已收敛/);
+    const benzeneEnergy = Number(await page.locator("#metrics strong").first().textContent());
+    assert.ok(Math.abs(benzeneEnergy + 232.24855885021637) < 1e-4, `benzene energy: ${benzeneEnergy}`);
+    assert.match(await page.locator("#job-log").textContent(), /Basis: 6-31G\(d\)[\s\S]*Canonical molecular orbitals/);
+    assert.equal(await page.locator("#run").isEnabled(), true);
+    assert.ok(await page.locator("#calculation-activity").isHidden());
+  } finally {
+    await page.close();
+  }
+}
+
+try {
+  if (packaged) await checkShardRecovery();
+  else await checkStartupRecovery();
+  await checkPolarizedBasisAndPackedSolve();
+  const page = await browser.newPage({viewport: {width: 1280, height: 960}});
+  const issues = [];
+  page.on("pageerror", error => issues.push(error.message));
+  page.on("worker", worker => console.log("Worker:", worker.url()));
+  await page.route("**/*", route => {
+    const request = route.request();
+    if (request.method() !== "GET" || new URL(request.url()).origin !== url.origin) {
+      issues.push(`${request.method()} ${request.url()}`); return route.abort();
+    }
+    return route.continue();
+  });
+  await page.goto(url.href);
+  await page.waitForSelector('#engine[data-state="ready"]');
+  const energy = () => page.locator("#metrics strong").first().textContent();
+  const converged = async () => {
+    await page.waitForFunction(() => {
+      const status = document.querySelector("#job-status");
+      return status.textContent.includes("已收敛") || status.dataset.error === "true";
+    });
+    assert.match(await page.locator("#job-status").textContent(), /已收敛/);
+  };
+  assert.equal(await page.locator("#with-forces").isChecked(), false);
+  await page.locator("#run").click();
+  await converged();
+  assert.ok(await page.locator("#force-results").isHidden());
+  assert.match(await page.locator("#job-status").textContent(), /WASM [\d.]+ 秒 · 总计 [\d.]+ 秒/);
+  await page.locator("#with-forces").check();
+  await page.evaluate(() => {
+    const status = document.querySelector("#job-status");
+    const phases = [];
+    const observer = new MutationObserver(() => phases.push(status.textContent));
+    observer.observe(status, {childList: true});
+    window.takeCalculationPhases = () => { observer.disconnect(); return phases; };
+  });
+  await page.locator("#run").click();
+  await converged();
+  const calculationPhases = await page.evaluate(() => window.takeCalculationPhases());
+  assert.ok(calculationPhases.some(phase => phase.includes("准备基组")));
+  assert.ok(calculationPhases.some(phase => phase.includes("SCF 第")));
+  assert.ok(calculationPhases.some(phase => phase.includes("计算解析力")));
+  assert.ok(Math.abs(Number(await energy()) + 75.2255667) < 1e-4);
+  assert.match(await page.locator("#forces").textContent(), /1 O/);
+  await page.locator("#log-results summary").click();
+  assert.match(await page.locator("#job-log").textContent(), /Method: PBE-RKS[\s\S]*Grid points: \d+[\s\S]*Physical KS iterations[\s\S]*Analytic forces/);
+  const [logFile] = await Promise.all([page.waitForEvent("download"), page.locator("#download-log").click()]);
+  assert.equal(logFile.suggestedFilename(), "generativeqc.log");
+  const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#download").click()]);
+  assert.equal(download.suggestedFilename(), "generativeqc-result.json");
+  assert.match(await page.locator("#job-log").textContent(), /Canonical molecular orbitals[\s\S]*HOMO[\s\S]*LUMO/);
+  const homo = page.getByRole("button", {name: /HOMO/});
+  await homo.click();
+  await page.waitForSelector('#download-cube:not([hidden])');
+  assert.match(await page.locator("#view-tag").textContent(), /HOMO/);
+  assert.equal(await homo.getAttribute("aria-pressed"), "true");
+  assert.match(await page.locator("#iso-label").textContent(), /^±/);
+  const [cubeFile] = await Promise.all([page.waitForEvent("download"), page.locator("#download-cube").click()]);
+  assert.equal(cubeFile.suggestedFilename(), "generativeqc-mo-5.cube");
+  const calculated = parseCube(await readFile(await cubeFile.path(), "utf8"));
+  assert.deepEqual(calculated.numbers, [8, 1, 1]);
+  assert.ok(calculated.minimum < 0 && calculated.maximum > 0);
+  await page.getByRole("button", {name: /LUMO/}).click();
+  await page.waitForFunction(() => document.querySelector("#view-tag").textContent.includes("LUMO"));
+  assert.equal(await homo.getAttribute("aria-pressed"), "false");
+  if (process.env.GQC_WEB_SCREENSHOT) await page.screenshot({path: process.env.GQC_WEB_SCREENSHOT});
+
+  await page.locator('[data-preset="oh"]').click();
+  assert.match(await page.locator('#method-detail').textContent(), /PBE-UKS/);
+  assert.ok(await page.locator("#download-cube").isHidden());
+  await page.locator("#with-forces").uncheck();
+  await page.locator("#run").click();
+  await converged();
+  assert.equal(await page.locator("#orbital-tables table").count(), 2);
+  await page.getByRole("button", {name: /^β MO .*LUMO/}).click();
+  await page.waitForFunction(() => /β.*LUMO/.test(document.querySelector("#view-tag").textContent));
+  await page.locator('[data-preset="water"]').click();
+  assert.match(await page.locator('#method-detail').textContent(), /PBE-RKS/);
+  await page.locator("#method").selectOption("wb97m-v");
+  assert.equal(await page.locator("#run").isEnabled(), true);
+  assert.equal(await page.locator("#with-forces").isChecked(), false);
+  // These CPU/force owners are reviewed separately from the web integration.
+  if (fullNativeCatalog) {
+    assert.equal(await page.locator('#method option[value="m06-2x"]').count(), 1);
+    await page.locator("#method").selectOption("cam-b3lyp-d4(bj-eeq-atm)");
+    assert.equal(await page.locator("#with-forces").isEnabled(), true);
+    await page.locator("#with-forces").check();
+    await page.locator("#run").click();
+    await converged();
+    assert.match(await page.locator("#job-log").textContent(), /CAM-B3LYP-D4.*-RKS[\s\S]*Analytic forces/i);
+    await page.locator('[data-preset="oh"]').click();
+    assert.match(await page.locator('#method-detail').textContent(), /CAM-B3LYP-D4.*-UKS/i);
+    assert.equal(await page.locator("#with-forces").isEnabled(), true);
+    await page.locator('[data-preset="water"]').click();
+    await page.locator("#with-forces").uncheck();
+    await page.locator("#method").selectOption("df-ccsd(t)");
+    assert.equal(await page.locator("#auxiliary-basis").isVisible(), true);
+    await page.locator("#xyz").fill("Li 0 0 0\nH 0 0 1.6");
+    await page.locator("#with-forces").check();
+    await page.locator("#run").click();
+    await converged();
+    assert.match(await page.locator("#job-log").textContent(), /Correlation fitting basis: def2-svp-rifit[\s\S]*\(T\) correction[\s\S]*Analytic forces/);
+    await page.locator('[data-preset="water"]').click();
+    await page.locator("#with-forces").uncheck();
+  }
+  await page.locator("#method").selectOption("r2scan-3c");
+  assert.match(await page.locator("#basis").inputValue(), /def2-mtzvpp/i);
+  await page.locator("#method").selectOption("blyp-d4(bj-eeq-atm)");
+  await page.locator("#run").click();
+  await converged();
+  assert.ok(Math.abs(Number(await energy()) + 75.27791924217637) < 1e-7);
+  await page.locator("#method").selectOption("pbe");
+  assert.ok(await page.locator('#basis option').allTextContents().then(names => names.some(name => /def2-tzvp/i.test(name))));
+
+  await page.locator("#method").selectOption("mp2");
+  assert.equal(await page.locator("#with-forces").isChecked(), false);
+  await page.locator("#run").click();
+  await converged();
+  assert.ok(Math.abs(Number(await energy()) + 74.99856879010983) < 1e-7);
+  assert.match(await page.locator("#job-log").textContent(), /Post-HF diagnostics[\s\S]*Opposite-spin/);
+
+  // The UI must use the prepared spin-specific force route, not just display a catalog badge.
+  await page.locator("#xyz").fill("Li 0 0 0\nH 0 0 1.6");
+  await page.locator("#charge").fill("1");
+  await page.locator("#charge").dispatchEvent("change");
+  assert.equal(await page.locator("#multiplicity").inputValue(), "2");
+  for (const method of ["lda", "pbe-d4", "ccsd(t)"]) {
+    await page.locator("#method").selectOption(method);
+    assert.equal(await page.locator("#with-forces").isEnabled(), true);
+    assert.equal(await page.locator("#optimize").isEnabled(), true);
+    await page.locator("#with-forces").check();
+    await page.locator("#run").click();
+    await converged();
+    assert.match(await page.locator("#forces").textContent(), /1 Li/);
+  }
+
+  await page.locator("#charge").fill("0");
+  await page.locator("#charge").dispatchEvent("change");
+  await page.locator("#xyz").fill("H 0 0 0\nH 0 0 1.1");
+  await page.locator("#method").selectOption("hf");
+  await page.locator("#optimize").click();
+  await converged();
+  assert.match(await page.locator("#xyz").inputValue(), /Optimized/);
+  assert.match(await page.locator("#job-log").textContent(), /Optimization evaluations[\s\S]*Optimized orientation[\s\S]*Analytic forces/);
+
+  await page.locator("#xyz").fill("H 0 0 0\nH 0 0 .74");
+  await page.locator("#with-forces").uncheck();
+  await page.locator("#basis").selectOption("cc-pvdz");
+  await page.locator("#run").click();
+  await converged();
+  assert.ok(Math.abs(Number(await energy()) + 1.1287000935564433) < 1e-8);
+  const uploadedBasis = await readFile(new URL("./basis-data/cc-pvdz.json", import.meta.url));
+  await page.locator("#basis-file").setInputFiles({name: "custom.json", mimeType: "application/json", buffer: uploadedBasis});
+  await page.waitForFunction(() => document.querySelector("#basis").value === "local-bse");
+  await page.locator("#run").click();
+  await converged();
+  assert.match(await page.locator("#job-log").textContent(), /Basis: cc-pVDZ[\s\S]*AO representation: spherical/);
+
+  await page.locator("#smiles").fill("[NH4+]");
+  await page.locator("#import-smiles").click();
+  await page.waitForFunction(() => document.querySelector("#xyz").value.includes("OpenChemLib"));
+  assert.match(await page.locator("#xyz").inputValue(), /^5\n/);
+  assert.equal(await page.locator("#charge").inputValue(), "1");
+  await page.locator('[data-preset="water"]').click();
+  await page.locator("#edit-mode").selectOption("add");
+  await page.locator("#element").selectOption("1");
+  await page.locator("#molecule").click({position: {x: 35, y: 60}});
+  assert.match(await page.locator("#xyz").inputValue(), /^4\n/);
+  assert.equal(await page.locator("#multiplicity").inputValue(), "2");
+  await page.locator("#undo").click();
+  assert.match(await page.locator("#xyz").inputValue(), /^3\n/);
+  await page.locator("#xyz").fill("O 0 0 0");
+  const box = await page.locator("#molecule").boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 85, box.y + box.height / 2);
+  await page.mouse.up();
+  const [, , atom1, atom2] = (await page.locator("#xyz").inputValue()).split("\n");
+  assert.match(atom1, /^O /); assert.match(atom2, /^H /);
+  assert.ok(Math.abs(Math.hypot(...atom2.trim().split(/\s+/).slice(1).map(Number)) - .97) < 1e-7);
+  await page.locator("#xyz").fill("O 0 0 0");
+  await page.locator("#edit-mode").selectOption("move");
+  const frame = await page.locator("#molecule").boundingBox();
+  await page.mouse.move(frame.x + frame.width / 2, frame.y + frame.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(frame.x + frame.width / 2 + 80, frame.y + frame.height / 2, {steps: 5});
+  assert.equal(await page.locator("#xyz").inputValue(), "O 0 0 0");
+  await page.mouse.up();
+  const moved = (await page.locator("#xyz").inputValue()).trim().split("\n").at(-1).trim().split(/\s+/).slice(1).map(Number);
+  assert.ok(Math.hypot(...moved) > .2);
+  await page.locator("#undo").click();
+  assert.equal(await page.locator("#xyz").inputValue(), "O 0 0 0");
+  const cube = "field\ncomment\n1 0 0 0\n2 1 0 0\n2 0 1 0\n2 0 0 1\n1 0 0 0 0\n0 0 0 0 1 1 1 1";
+  await page.locator("#file").setInputFiles({name: "test.cube", mimeType: "text/plain", buffer: Buffer.from(cube)});
+  await page.waitForSelector("#surface-controls:not([hidden])");
+  assert.match(await page.locator("#iso-label").textContent(), /^±/);
+  await page.locator("#sample-cube").click();
+  assert.match(await page.locator("#view-tag").textContent(), /2p_z/);
+  const phases = await page.locator("#molecule").evaluate(canvas => {
+    const {data} = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+    let positive = false, negative = false;
+    for (let index = 0; index < data.length && !(positive && negative); index += 4) {
+      if (data[index + 3] < 32) continue;
+      const [red, green, blue] = data.subarray(index, index + 3);
+      positive ||= blue - red > 75 && green - red > 50;
+      negative ||= red - green > 75 && red - blue > 75;
+    }
+    return {positive, negative};
+  });
+  assert.deepEqual(phases, {positive: true, negative: true});
+  const originalIsovalue = await page.locator("#iso-label").textContent();
+  await page.locator("#isovalue").fill("40");
+  await page.waitForFunction(previous => document.querySelector("#iso-label").textContent !== previous, originalIsovalue);
+  await page.setViewportSize({width: 390, height: 844});
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.deepEqual(issues, []);
+  console.log("Chromium browser test passed (CPU only)");
+} finally {
+  await browser.close();
+}

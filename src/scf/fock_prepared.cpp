@@ -31,18 +31,22 @@ bool has_full_range_exact_values(const FockBuildSpec& spec) {
           spec.exchange.op == FockOperator::FullRange);
 }
 
-void validate_packed_eri_request(const ResolvedFockBuild& strategy,
-                                 CpuPackedEriPreparation request) {
+bool is_full_range_exact_cpu_values(const ResolvedFockBuild& strategy) {
   const auto& spec = strategy.spec;
   const auto packable = [](const FockTermSpec& term) {
     return !term.present ||
            (term.approximation == FockApproximation::Exact && term.op == FockOperator::FullRange);
   };
+  return strategy.backend == FockBackend::Cpu && !spec.derivative_order &&
+         has_full_range_exact_values(spec) && packable(spec.coulomb) && packable(spec.exchange);
+}
+
+void validate_packed_eri_request(const ResolvedFockBuild& strategy,
+                                 CpuPackedEriPreparation request) {
   if (!request.maximum_bytes ||
       (request.contraction != PackedEriContraction::Ordered &&
        request.contraction != PackedEriContraction::Streamed) ||
-      strategy.backend != FockBackend::Cpu || spec.derivative_order ||
-      !has_full_range_exact_values(spec) || !packable(spec.coulomb) || !packable(spec.exchange))
+      !is_full_range_exact_cpu_values(strategy))
     throw std::invalid_argument("packed ERI preparation requires full-range exact CPU values");
 }
 
@@ -187,6 +191,7 @@ struct PreparedFockPlan::Impl {
   FockPreparationDiagnostic diagnostic;
   integrals::IntegralData exact;
   std::optional<integrals::PackedSphericalEri> packed_eri;
+  std::optional<integrals::CoulombShellStream> shell_eri;
   std::vector<double> range_eri;
   FockOperator range_operator{FockOperator::FullRange};
   double range_omega{};
@@ -267,6 +272,9 @@ struct PreparedFockPlan::Impl {
       validate_packed_eri_request(strategy, *packed_request);
       if (retained_direct_derivative_order || retained_fitted_derivative_order)
         throw std::invalid_argument("packed ERIs do not retain differentiated values");
+      // Preserve the explicit native request's spherical domain. The WASM
+      // automatic policy below also admits the Cartesian producer.
+      (void)packed_eri_extent(system);
     }
     if (strategy.backend == FockBackend::Cuda &&
         needs(strategy.spec, FockApproximation::DensityFitted))
@@ -324,17 +332,49 @@ struct PreparedFockPlan::Impl {
       }
     }
     if (strategy.backend == FockBackend::Cpu) {
+#ifdef __EMSCRIPTEN__
+      // The web link caps linear memory at 512 MiB. Keep small solves on the
+      // dense path and reserve at least 192 MiB for the rest of a packed solve.
+      // KS forces computed from stationary shell derivatives do not retain a
+      // differentiated ERI tensor and can share this value-only source.
+      if (!packed_request && !derivatives && !retained_direct_derivative_order &&
+          is_full_range_exact_cpu_values(strategy) &&
+          std::all_of(system.shells.begin(), system.shells.end(),
+                      [](const core::Shell& shell) { return shell.angular_momentum <= 3; })) {
+        constexpr std::size_t dense_elements = (64U << 20) / sizeof(double);
+        const auto cartesian = molecule::cartesian_ao_count(system);
+        if (cartesian && cartesian > dense_elements / cartesian / cartesian / cartesian) {
+          constexpr std::size_t packed_budget = 320U << 20;
+          bool fits_packed = false;
+          try {
+            fits_packed = integrals::PackedSphericalEri::required_bytes(molecule::ao_count(system)) <= packed_budget;
+          } catch (const std::overflow_error&) {
+            // The direct source never needs a molecular four-index extent.
+          }
+          if (fits_packed)
+            packed_request = CpuPackedEriPreparation{packed_budget, PackedEriContraction::Streamed};
+          else {
+            constexpr std::size_t direct_cache = 224U << 20;
+            constexpr double schwarz_cutoff = 1e-12;
+            shell_eri.emplace(system, schwarz_cutoff, direct_cache);
+            runtime::df_progress::number("shell_direct_reserved_bytes", shell_eri->capacity_bytes());
+          }
+        }
+      }
+#endif
       const auto contraction =
           packed_request ? packed_request->contraction : PackedEriContraction::Ordered;
       if (packed_request) {
-        runtime::df_progress::number("packed_eri_planned_bytes", packed_eri_extent(system));
+        runtime::df_progress::number(
+            "packed_eri_planned_bytes",
+            integrals::PackedSphericalEri::required_bytes(molecule::ao_count(system)));
         packed_eri.emplace(
-            integrals::build_packed_spherical_eri(system, packed_request->maximum_bytes));
+            integrals::build_packed_coulomb_eri(system, packed_request->maximum_bytes));
         runtime::df_progress::number("packed_eri_retained_bytes", packed_eri->capacity_bytes());
         runtime::df_progress::number("packed_eri_streamed_reduction",
                                      contraction == PackedEriContraction::Streamed ? 1 : 0);
       }
-      auto ints = integrals::build_integrals(system, derivatives, full_exact && !packed_eri);
+      auto ints = integrals::build_integrals(system, derivatives, full_exact && !packed_eri && !shell_eri);
       if (range_exact) {
         range_operator = strategy.spec.exchange.op;
         range_omega = strategy.spec.exchange.omega;
@@ -368,7 +408,7 @@ struct PreparedFockPlan::Impl {
         return term.approximation == FockApproximation::Exact
                    ? CpuFockProviderView(data, range_exact ? &range_eri : nullptr, range_operator,
                                          range_omega, packed_eri ? &*packed_eri : nullptr,
-                                         contraction)
+                                         contraction, shell_eri ? &*shell_eri : nullptr)
                    : CpuFockProviderView(*fitted);
       };
       cpu_view.emplace(strategy, data.nbf, data.ncoord, provider(strategy.spec.coulomb),
@@ -791,8 +831,9 @@ std::size_t PreparedFockPlan::cpu_observation_capacity() const noexcept {
                                  data.hcore_derivative, data.eri_derivative,
                                  data.nuclear_repulsion_derivative, impl_->range_eri),
       impl_->overlap_cache.numeric_capacity_bytes());
-  const auto orbital = runtime::add_capacity(
-      orbital_without_packed, impl_->packed_eri ? impl_->packed_eri->capacity_bytes() : 0);
+  const auto orbital = runtime::add_capacity(orbital_without_packed,
+      impl_->packed_eri ? impl_->packed_eri->capacity_bytes() :
+      impl_->shell_eri ? impl_->shell_eri->capacity_bytes() : 0);
   return fitted ? runtime::add_capacity(
                       orbital,
                       runtime::vector_capacities(

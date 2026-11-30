@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>GenerativeQC · Browser Workbench</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="mark" aria-hidden="true">G</span><strong>GenerativeQC</strong><span class="slash">/</span><span>工作台</span></div>
+    <span class="engine" id="engine" data-state="page-loading">正在加载页面</span>
+  </header>
+  <main>
+    <div class="intro">
+      <div><p class="eyebrow">ON-DEVICE MOLECULAR WORKBENCH</p><h1>浏览器量化工作台</h1><p class="subtitle">编辑分子、计算能量和优化结构。计算在你的设备上完成，分子不上传。</p></div>
+      <span class="tag">CPU / WASM32 / FP64</span>
+    </div>
+    <div class="workspace">
+      <section class="panel setup" aria-labelledby="setup-title">
+        <div class="section"><span>01</span><h2 id="setup-title">分子和方法</h2></div>
+        <div class="presets" aria-label="分子预设">
+          <button type="button" data-preset="water">水 H₂O</button><button type="button" data-preset="methane">甲烷 CH₄</button><button type="button" data-preset="ammonia">氨 NH₃</button><button type="button" data-preset="oh">羟基 OH·</button>
+        </div>
+        <form id="smiles-form" class="smiles-form">
+          <label for="smiles">SMILES</label><input id="smiles" type="text" spellcheck="false" placeholder="例如 CCO 或 c1ccccc1" required>
+          <button type="submit" id="import-smiles">生成 3D</button><button type="button" id="stop-smiles" hidden>停止</button>
+        </form>
+        <div class="label-row"><label for="xyz">结构 · XYZ (Å)</label><label for="file" class="file-link">打开文件 ↗</label><input id="file" type="file" accept=".xyz,.cube,.cub,.smi,.smiles" hidden></div>
+        <textarea id="xyz" rows="7" spellcheck="false" placeholder="原子数、注释、元素与 XYZ 坐标"></textarea>
+        <p class="input-detail" id="input-detail" aria-live="polite"></p>
+        <div class="fields">
+          <label>方法<select id="method" disabled><option value="pbe">正在读取 WASM 目录…</option></select></label>
+          <label>基组<select id="basis" disabled></select></label>
+          <label>电荷<input id="charge" type="number" value="0" step="1" required></label>
+          <label>自旋多重度<input id="multiplicity" type="number" value="1" min="1" step="1" required></label>
+        </div>
+        <p id="method-detail" class="input-detail" aria-live="polite"></p>
+        <div id="basis-controls" class="basis-controls">
+          <label class="file-link" for="basis-file">导入 BSE 基组 JSON ↗</label><input id="basis-file" type="file" accept=".json,application/json" hidden>
+          <label id="basis-representation-control" hidden>轨道表示 <select id="basis-representation"><option value="">跟随源数据</option><option value="spherical">球谐</option><option value="cartesian">笛卡尔</option></select></label>
+        </div>
+        <p id="basis-detail" class="input-detail" aria-live="polite" hidden></p>
+        <div id="auxiliary-controls" hidden>
+          <label class="field-inline">相关拟合辅助基组 <select id="auxiliary-basis">
+            <option value="def2-svp-rifit">def2-SVP-RIFIT</option>
+            <option value="def2-tzvp-rifit">def2-TZVP-RIFIT</option>
+            <option value="cc-pvdz-rifit">cc-pVDZ-RIFIT</option>
+          </select></label>
+          <p class="input-detail">只拟合 CCSD(T) 的相关积分；RHF 参考态不做密度拟合。</p>
+        </div>
+        <details id="unavailable-methods" hidden><summary id="unavailable-summary">未支持的方法</summary>
+          <p class="input-detail">这里只列当前自旋不能运行的方法。能量能跑，也不保证每个基组和几何都支持解析力。</p>
+          <pre id="unavailable-list"></pre>
+        </details>
+        <details id="dft-options" hidden><summary>DFT 网格</summary>
+          <label class="field-inline">精度级别（0–9） <input id="grid" type="number" min="0" max="9" value="3" step="1" required></label>
+          <p class="input-detail">默认级别 3。低级别适合预览；最终能量请检查网格收敛。</p>
+        </details>
+        <label class="force-option"><input id="with-forces" type="checkbox"> 额外计算解析力（单点）</label>
+        <div class="actions"><button type="button" id="run" class="primary" disabled>运行单点 <span>↗</span></button><button type="button" id="optimize" disabled>优化结构</button><button type="button" id="cancel" hidden>停止</button><button type="button" id="retry-wasm" hidden>重试</button></div>
+        <p id="job-status" role="status" class="job-status">正在加载计算引擎…</p>
+        <progress id="wasm-progress" max="100" aria-label="WASM 下载进度" hidden></progress>
+        <div id="calculation-activity" hidden>
+          <progress aria-label="正在本机计算（总时间未知）"></progress><span id="calculation-elapsed"></span>
+        </div>
+      </section>
+      <section class="panel inspection" aria-labelledby="view-title">
+        <div class="section"><span>02</span><h2 id="view-title">分子视图</h2><button id="sample-cube" type="button" class="quiet">示例轨道</button><button id="reset-view" type="button" class="quiet">重置</button></div>
+        <div class="editor-bar" aria-label="分子编辑器">
+          <label>工具 <select id="edit-mode"><option value="move">移动原子</option><option value="rotate">仅旋转</option><option value="add">加原子</option><option value="replace">换元素</option><option value="delete">删原子</option><option value="measure">测距离</option></select></label>
+          <label>元素 <select id="element" aria-label="编辑元素"></select></label>
+          <button type="button" id="undo" class="quiet" disabled>撤销</button><button type="button" id="save-xyz" class="quiet">导出 XYZ</button>
+        </div>
+        <div id="viewport" class="viewport" tabindex="0" aria-label="分子视图与原子编辑器">
+          <canvas id="molecule"></canvas><span class="view-tag" id="view-tag">BALL &amp; STICK</span><span class="view-help" id="view-help"></span>
+        </div>
+        <output id="measurement" class="input-detail" aria-live="polite"></output>
+        <div id="surface-controls" class="surface-controls" hidden>
+          <label>等值 <input id="isovalue" type="range" min="1" max="100" value="16"></label><output id="iso-label"></output><span id="orbital-phase" hidden>蓝：正相位 · 红：负相位</span><button type="button" id="download-cube" class="quiet" hidden>下载轨道 Cube ⤓</button><button type="button" id="clear-cube" class="quiet">移除 Cube</button>
+        </div>
+        <div class="output" aria-labelledby="result-title">
+          <div class="section"><span>03</span><h2 id="result-title">计算结果</h2><button id="download" class="quiet" type="button" disabled>下载结果 ⤓</button></div>
+          <div id="metrics" class="metrics"><span class="placeholder">运行一次计算后，结果在这里显示。</span></div>
+          <details id="force-results" hidden><summary>查看原子力 · Eₕ / Bohr</summary><pre id="forces"></pre></details>
+          <details id="orbital-results" open hidden><summary>分子轨道 · 能级与占据</summary>
+            <p id="orbital-status" class="input-detail" aria-live="polite"></p><div id="orbital-tables" class="orbital-tables"></div>
+          </details>
+          <details id="log-results" hidden><summary>计算日志</summary><button id="download-log" type="button" class="quiet">下载 .log ⤓</button><pre id="job-log"></pre></details>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script>
+    {
+      const engine = document.getElementById("engine");
+      const status = document.getElementById("job-status");
+      const retry = document.getElementById("retry-wasm");
+      // Keep this independent of the module graph, which can itself fail to load.
+      const failed = reason => {
+        if (engine.dataset.state !== "page-loading") return;
+        engine.dataset.state = "error";
+        engine.textContent = "页面加载失败";
+        status.dataset.error = "true";
+        status.textContent = reason;
+        retry.onclick = () => location.reload();
+        retry.hidden = false;
+      };
+      const timer = setTimeout(() => failed("页面脚本加载超时。检查网络后重试。"), 30000);
+      import("./app.mjs").catch(error => failed(`页面脚本加载失败：${error.message}`))
+        .finally(() => clearTimeout(timer));
+    }
+  </script>
+</body>
+</html>

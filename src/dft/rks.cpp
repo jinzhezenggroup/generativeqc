@@ -31,6 +31,8 @@
 #include "scf/reference/mean_field.hpp"
 #include "scf/rks_cold_fock.hpp"
 #include "scf/solver/diis.hpp"
+#include "runtime/web_job_progress.hpp"
+#include "scf/solver/orbital_preview.hpp"
 #include "scf/solver/proposal_control.hpp"
 #include "solver/self_consistent.hpp"
 #include "tensor/cpu_compensated_sum.hpp"
@@ -931,6 +933,8 @@ ScfResult run_rks(
             const RksLoopEvaluation& evaluation) {
           const unsigned reported_iteration = iteration_offset + progress.iteration;
           result.iterations = reported_iteration;
+          runtime::web_job_progress::report(runtime::web_job_progress::Phase::ScfIteration,
+                                            reported_iteration);
           result.energy = progress.energy;
           result.energy_change = progress.energy_change;
           result.density_rms = progress.state_rms;
@@ -1012,6 +1016,9 @@ ScfResult run_rks(
           retained_capacity(density), runtime::vector_capacities(audit.fock, audit_residual)));
       if (audit_passed) {
         result.converged = true;
+        orbital_preview::record(system, {occupied}, [&] {
+          return std::array{generalized_eigen(audit.fock, orthogonalizer, n)};
+        });
         if (options.retain_ks_state) result.ks_physical_fock = std::move(audit.fock);
         break;
       }
@@ -1087,6 +1094,12 @@ ScfResult run_rks(
           runtime::add_capacity(retained_capacity(density),
                                 runtime::vector_capacities(final.fock, final_residual, projected)));
       result.energy = final.energy;
+      if (result.converged) {
+        orbital_preview::record(system, {occupied}, [&] {
+          if (!evaluate_xc.program) orbitals = generalized_eigen(final.fock, orthogonalizer, n);
+          return std::array{std::move(orbitals)};
+        });
+      }
       if (result.converged && options.retain_ks_state)
         result.ks_physical_fock = std::move(final.fock);
     }  // Release rejected physical Fock/residual buffers before another stage.

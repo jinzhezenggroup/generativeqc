@@ -3,6 +3,9 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -99,12 +102,38 @@ struct EspContractedGeometryDerivative {
 IntegralData build_integrals(const core::System& system, bool include_derivatives = true,
                              bool include_eri = true);
 
-/** Build exact spherical values through f, with no dense molecular tensor.
+/** Build exact real Cartesian or spherical Coulomb values through f, with no
+ * dense molecular tensor.
  * maximum_bytes caps retained FP64 orbit values; the shared shell producer's
  * bounded local projection workspace is separate.
  */
-PackedSphericalEri build_packed_spherical_eri(const core::System& system,
-                                              std::size_t maximum_bytes);
+PackedSphericalEri build_packed_coulomb_eri(const core::System& system,
+                                           std::size_t maximum_bytes);
+
+/** Immutable full-range Coulomb geometry with FP64 shell Schwarz bounds.
+ * The visitor receives one value per real AO symmetry orbit. An optional,
+ * size-limited cache prefers costly contracted shell blocks and stores exact
+ * zeros compactly. Uncached blocks are evaluated as needed. Mutable cache
+ * scratch makes visits non-reentrant.
+ */
+class CoulombShellStream {
+ public:
+  using Sink = std::function<void(const std::array<std::size_t, 4>&, double)>;
+  struct Work {
+    std::uint64_t screened_quartets{}, computed_quartets{}, cached_quartets{};
+    std::uint64_t computed_primitive_quartets{}, compressed_quartets{};
+  };
+
+  CoulombShellStream(const core::System& system, double cutoff, std::size_t cache_bytes);
+  ~CoulombShellStream();
+  std::size_t basis() const noexcept;
+  std::size_t capacity_bytes() const noexcept;
+  Work visit(const Sink& sink) const;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
 
 /** Evaluate value-only short-/long-range two-electron integrals in the public AO basis.
  *

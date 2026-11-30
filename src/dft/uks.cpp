@@ -22,6 +22,8 @@
 #include "scf/mean_field.hpp"
 #include "scf/reference/mean_field.hpp"
 #include "scf/solver/diis.hpp"
+#include "runtime/web_job_progress.hpp"
+#include "scf/solver/orbital_preview.hpp"
 #include "scf/solver/proposal_control.hpp"
 #include "solver/self_consistent.hpp"
 #include "xc_cpu_generated.hpp"
@@ -446,6 +448,8 @@ ScfResult run_uks_impl(
             const UksLoopEvaluation& evaluation) {
           result.energy = progress.energy;
           result.iterations = used_iterations + progress.iteration;
+          runtime::web_job_progress::report(runtime::web_job_progress::Phase::ScfIteration,
+                                            result.iterations);
           result.energy_change = progress.energy_change;
           result.density_rms = evaluation.joined_density_rms;
           diagnostic.physical_residual = progress.residual_rms;
@@ -595,6 +599,15 @@ ScfResult run_uks_impl(
         if (result.converged) break;
       }
       previous_physical_energy = result.energy;
+    }
+    if (result.converged) {
+      orbital_preview::record(system, {na, nb}, [&] {
+        if (!evaluate_xc.program) {
+          ca = generalized_eigen(final.fock.alpha, x, n);
+          cb = generalized_eigen(final.fock.beta, x, n);
+        }
+        return std::array{std::move(ca), std::move(cb)};
+      });
     }
     if (result.converged && options.retain_ks_state)
       result.ks_physical_fock = concatenate(final.fock.alpha, final.fock.beta);
