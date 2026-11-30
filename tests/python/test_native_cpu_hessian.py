@@ -396,7 +396,31 @@ def test_cpu_hessian_shared_host_budget_at_exact_and_below_capacity(
         )
         capped = evaluate(unrestricted, numeric_budget_bytes=required)
         assert capped.diagnostics["numeric_reservation_bytes"] == required
-        short_global = make(ResourceBudget(host_bytes=exact - 1))
+        minimum = exact
+        if method == "pbe-rks":
+            streamed_result = evaluate(make(ResourceBudget(host_bytes=exact - 1)))
+            streamed = streamed_result.diagnostics["resource_admission"]
+            minimum = (
+                streamed["plan_host_peak_bytes"]
+                - streamed["derivative_host_cap_bytes"]
+                + required
+            )
+            assert minimum < exact - 1
+            at_minimum = evaluate(make(ResourceBudget(host_bytes=minimum)))
+            assert at_minimum.diagnostics["numerical_runtime"] == "native-cpp-cpu"
+            assert at_minimum.diagnostics["numeric_reservation_bytes"] == required
+            assert (
+                at_minimum.diagnostics["resource_admission"]["plan_host_peak_bytes"]
+                == minimum
+            )
+            for result in (streamed_result, at_minimum):
+                np.testing.assert_allclose(
+                    result.matrix if is_dense else result.value,
+                    oracle.matrix if is_dense else oracle.value,
+                    atol=2e-8,
+                    rtol=0,
+                )
+        short_global = make(ResourceBudget(host_bytes=minimum - 1))
         with monkeypatch.context() as scoped:
             # Failure before preparing a batch also proves that SCF cannot start.
             scoped.setattr(short_global, "prepare_batch", forbidden)

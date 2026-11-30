@@ -407,6 +407,12 @@ class NonlocalGridKsOptionsDescriptor(ApplicationPrecisionKsOptionsDescriptor):
     ]
 
 
+class CpuAoCacheKsOptionsDescriptor(NonlocalGridKsOptionsDescriptor):
+    """Exact CPU RKS AO cache allowance copied into the prepared owner."""
+
+    _fields_ = [("ao_cache_bytes", ctypes.c_uint64)]
+
+
 class InitialGuessOptionsDescriptor(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),

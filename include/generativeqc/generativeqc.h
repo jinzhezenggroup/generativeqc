@@ -749,6 +749,14 @@ typedef struct generativeqc_ks_nonlocal_grid_options {
   const generativeqc_ks_options* grid;
 } generativeqc_ks_nonlocal_grid_options;
 
+/** Exact allowance for transient CPU RKS AO grid residency. The base size is
+ * sizeof(generativeqc_ks_cpu_ao_cache_options). Zero selects streaming. An
+ * absent nonlocal grid must have a zero version and reserved field. */
+typedef struct generativeqc_ks_cpu_ao_cache_options {
+  generativeqc_ks_nonlocal_grid_options base;
+  uint64_t ao_cache_bytes;
+} generativeqc_ks_cpu_ao_cache_options;
+
 /** @native-contract generativeqc_ks_nonlocal_grid_version_v1
  * @behavior Query support for the size-tagged independent nonlocal grid descriptor.
  * @outputs Returns 1; this is transport support, not scientific force admission.

@@ -77,6 +77,28 @@ def test_hvp_panel_admits_exact_host_and_output_capacities(
     assert bounded.diagnostics["resource_admission"]["plan_host_peak_bytes"] == exact
     np.testing.assert_allclose(bounded.value, probe.value, atol=2e-8, rtol=0)
 
+    # One byte below the resident floor requires streaming AO values. Requote
+    # the floor using that route's receipt, excluding optional response headroom.
+    fallback = make(ResourceBudget(host_bytes=exact - 1)).hessian_vector_products(
+        ATOMS, directions, output_budget_bytes=output_bytes
+    )
+    streamed = fallback.diagnostics["resource_admission"]
+    minimum = (
+        streamed["plan_host_peak_bytes"]
+        - streamed["derivative_host_cap_bytes"]
+        + numeric
+    )
+    assert minimum < exact - 1
+    at_minimum = make(ResourceBudget(host_bytes=minimum)).hessian_vector_products(
+        ATOMS, directions, output_budget_bytes=output_bytes
+    )
+    assert at_minimum.diagnostics["numeric_reservation_bytes"] == numeric
+    assert (
+        at_minimum.diagnostics["resource_admission"]["plan_host_peak_bytes"] == minimum
+    )
+    np.testing.assert_allclose(fallback.value, probe.value, atol=2e-8, rtol=0)
+    np.testing.assert_allclose(at_minimum.value, probe.value, atol=2e-8, rtol=0)
+
     mutable = directions.copy()
     prepare = calculator.prepare_batch
 
@@ -95,7 +117,7 @@ def test_hvp_panel_admits_exact_host_and_output_capacities(
 
     monkeypatch.setattr(Calculator, "prepare_batch", forbidden)
     with pytest.raises(MemoryError, match="no supported plan fits"):
-        make(ResourceBudget(host_bytes=exact - 1)).hessian_vector_products(
+        make(ResourceBudget(host_bytes=minimum - 1)).hessian_vector_products(
             ATOMS, directions, output_budget_bytes=output_bytes
         )
     with pytest.raises(ValueError, match="output_budget_bytes"):

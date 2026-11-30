@@ -3042,6 +3042,7 @@ def assert_native_grid_abi(
 #include <climits>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -3062,7 +3063,11 @@ auto checked_precision_mode(const generativeqc_method_descriptor& d) { return d.
         + default_grid
         + "\n}\n"
         + reader
-        + "\nvoid admit(const generativeqc_method_descriptor& descriptor, scf::ScfOptions& options) { const auto* ks_input=descriptor.ks_options;\n"
+        + r"""
+void admit(const generativeqc_method_descriptor& descriptor, scf::ScfOptions& options,
+           generativeqc_backend backend) {
+ const auto* ks_input=descriptor.ks_options;
+"""
         + admission
         + "}\n"
         + r"""
@@ -3079,7 +3084,12 @@ int main() {
  primary.xc_execution_schedule=GENERATIVEQC_XC_EXECUTION_HOST_UNFUSED;
  generativeqc_method_descriptor descriptor{};descriptor.ks_options=&primary;descriptor.precision_mode=GENERATIVEQC_PRECISION_AUTO;
  NativeKsExecutionPlan plan;
- auto read=[&](const generativeqc_ks_options* input) { descriptor.ks_options=input;scf::ScfOptions options;admit(descriptor,options);auto grid=ks_grid_options(descriptor,options,plan);return std::make_pair(grid,options);};
+ auto read=[&](const generativeqc_ks_options* input) {
+  descriptor.ks_options=input;
+  scf::ScfOptions options;
+  admit(descriptor,options,GENERATIVEQC_BACKEND_CPU_REFERENCE);
+  return std::make_pair(ks_grid_options(descriptor,options,plan),options);
+ };
  const auto legacy=read(&primary);
  assert(legacy.first.radial_points==8 && legacy.second.xc_tile_points==37);
  assert(!legacy.second.automatic_xc_tile_points);
@@ -3134,10 +3144,17 @@ int main() {
  assert(modern_copy.first.element_radii[1]==1.0 && modern_copy.first.element_radii[8]==1.7);
  auto equal=primary;std::array<double,119> units;units.fill(1);equal.element_radii=units.data();equal.element_radius_count=119;independent.grid=&equal;
  assert(!read(&independent.base.base).second.nonlocal_grid_spec);
+ generativeqc_ks_cpu_ao_cache_options capacity{};
+ capacity.base.base.base=primary;capacity.base.base.base.struct_size=sizeof(capacity);
+ capacity.ao_cache_bytes=4096;
+ const auto cached=read(&capacity.base.base.base);
+ assert(cached.first==legacy.first && !cached.second.nonlocal_grid_spec);
+ assert(cached.second.cpu_rks_ao_cache_bytes==capacity.ao_cache_bytes);
  unsigned rejected=0;
- for(unsigned size:{0u,167u,169u,191u,193u,207u,209u,216u}) {
-  auto bad=primary;bad.struct_size=size;
-  try {read(&bad);}catch(const MethodError& e){assert(e.status==GENERATIVEQC_STATUS_ABI_MISMATCH);++rejected;}
+ for(auto size:std::array<std::size_t,8>{0,167,169,191,193,207,209,sizeof(capacity)+1}) {
+  // Keep backing storage for every known layout when a mutation bypasses size admission.
+  auto bad=capacity;bad.base.base.base.struct_size=size;
+  try {read(&bad.base.base.base);}catch(const MethodError& e){assert(e.status==GENERATIVEQC_STATUS_ABI_MISMATCH);++rejected;}
  }
  for(unsigned mode=0;mode<11;++mode) {
   auto bad=independent;auto inner=secondary;bad.grid=&inner;

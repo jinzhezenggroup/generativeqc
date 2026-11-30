@@ -17,6 +17,7 @@ from generativeqc import (
     KsOptions,
     ResourceAllocationError,
 )
+from generativeqc_compiler.common.resources import ResourceBudget, ResourcePlan
 from generativeqc_compiler.dft.grid import GridSpec, MolecularGrid
 
 
@@ -117,13 +118,51 @@ def test_cpu_df_shared_host_leases() -> None:
         np.testing.assert_array_equal(actual.forces, expected.forces)
 
 
+def _cpu_df_host_budget_plans(
+    calculator: Calculator,
+    systems: Any,
+    properties: tuple[str, ...],
+    *,
+    expect_streamed: bool,
+    **topology: Any,
+) -> tuple[ResourcePlan, ResourcePlan | None, ResourcePlan]:
+    """Quote both qualified routes without mistaking the resident cap for a floor."""
+    peak = (
+        calculator.estimate_resources(systems, properties=properties, **topology)
+        .require_feasible()
+        .peak_bytes["host"]
+    )
+
+    def quote(capacity: int) -> ResourcePlan:
+        return calculator.estimate_resources(
+            systems,
+            properties=properties,
+            budget=ResourceBudget(host_bytes=capacity),
+            **topology,
+        )
+
+    exact = quote(peak).require_feasible()
+    assert dict(exact.selections)["ks"] == "cpu-ks-resident"
+    streamed = None
+    minimum = peak
+    if expect_streamed:
+        fallback = quote(peak - 1).require_feasible()
+        assert dict(fallback.selections)["ks"] == "cpu-ks-streamed-ao"
+        minimum = fallback.peak_bytes["host"]
+        assert minimum < peak
+        streamed = quote(minimum).require_feasible()
+        assert dict(streamed.selections)["ks"] == "cpu-ks-streamed-ao"
+        assert streamed.peak_bytes["host"] == minimum
+    short = quote(minimum - 1)
+    assert short.status == "infeasible"
+    return exact, streamed, short
+
+
 @pytest.mark.parametrize("explicit_auxiliary", [True, False])
 def test_cpu_df_energy_host_budget(
     explicit_auxiliary: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Bind a single fitted owner or a heterogeneous fleet to its exact cap."""
-    from generativeqc_compiler.common.resources import ResourceBudget
-
     calc = Calculator(
         method="pbe-rks",
         device="cpu",
@@ -141,18 +180,9 @@ def test_cpu_df_energy_host_budget(
         else [WATER, [("H", (0, 0, 0)), ("H", (0, 0, 1.4))]]
     )
     properties = ("energy",)
-    quote = calc.estimate_resources(systems, properties=properties).require_feasible()
-    peak = quote.peak_bytes["host"]
-    plans = [
-        calc.estimate_resources(
-            systems,
-            properties=properties,
-            budget=ResourceBudget(host_bytes=peak + delta),
-        )
-        for delta in (0, -1)
-    ]
-    exact, short = plans
-    assert exact.status == "feasible" and short.status == "infeasible"
+    exact, streamed, short = _cpu_df_host_budget_plans(
+        calc, systems, properties, expect_streamed=True
+    )
     with calc.prepare_batch(systems, ks_export=False) as baseline:
         expected = baseline.execute(properties=properties, strict=True).items
     with calc.prepare_batch(systems, ks_export=False, resource_plan=exact) as batch:
@@ -174,6 +204,12 @@ def test_cpu_df_energy_host_budget(
         assert after.energy == pytest.approx(
             pyscf_energy(calc, atoms, 1, "PBE"), abs=1e-8
         )
+    assert streamed is not None
+    with calc.prepare_batch(systems, ks_export=False, resource_plan=streamed) as batch:
+        streamed_items = batch.execute(properties=properties, strict=True).items
+    for resident, fallback in zip(actual, streamed_items, strict=True):
+        assert fallback.fock_builds == resident.fock_builds
+        assert fallback.energy == pytest.approx(resident.energy, abs=1e-12)
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         pytest.fail("an infeasible DF plan reached native system creation")
@@ -350,7 +386,6 @@ def test_cpu_df_force_host_budget(
 ) -> None:
     """The exact force plan publishes the same native result and work as baseline."""
     from generativeqc._dft_gradient import StationaryKsState
-    from generativeqc_compiler.common.resources import ResourceBudget
     from generativeqc_compiler.dft import NativeAO
 
     method = f"{model}-{'uks' if unrestricted else 'rks'}"
@@ -383,25 +418,8 @@ def test_cpu_df_force_host_budget(
         "charges": [charge],
         "multiplicities": [multiplicity],
     }
-    peak = (
-        calc.estimate_resources(
-            [atoms],
-            charges=[charge],
-            multiplicities=[multiplicity],
-            properties=properties,
-        )
-        .require_feasible()
-        .peak_bytes["host"]
-    )
-    exact, short = (
-        calc.estimate_resources(
-            [atoms],
-            charges=[charge],
-            multiplicities=[multiplicity],
-            properties=properties,
-            budget=ResourceBudget(host_bytes=peak + delta),
-        )
-        for delta in (0, -1)
+    exact, streamed, short = _cpu_df_host_budget_plans(
+        calc, [atoms], properties, expect_streamed=method == "pbe-rks", **options
     )
 
     def forbidden(*_args: Any, **_kwargs: Any) -> None:
@@ -462,6 +480,15 @@ def test_cpu_df_force_host_budget(
         ).items[0]
         assert updated.warm_start_used
         assert batch.resource_plan == exact
+    if streamed is not None:
+        with calc.prepare_batch([atoms], resource_plan=streamed, **options) as batch:
+            monkeypatch.setattr(batch, "_public_dft_cpu_force", forbidden)
+            streamed_result = batch.execute(strict=True, properties=properties).items[0]
+        assert streamed_result.fock_builds == expected.fock_builds
+        assert streamed_result.energy == pytest.approx(expected.energy, abs=1e-12)
+        np.testing.assert_allclose(
+            streamed_result.forces, expected.forces, atol=2e-10, rtol=0
+        )
     moved_reference = calc.singlepoint(
         moved, charge=charge, multiplicity=multiplicity, properties=properties
     )

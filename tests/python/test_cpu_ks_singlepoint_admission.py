@@ -25,12 +25,23 @@ def test_internal_cpu_ks_admission(
     cap = plan.peak_bytes["host"]
     with probe.prepare_batch([atoms], resource_plan=plan, warm_start=False) as batch:
         reference = batch.execute(strict=True, properties=properties).items[0]
+    minimum = cap
+    if properties == ("energy",) and provider != "df":
+        assert dict(plan.selections)["ks"] == "cpu-ks-resident"
+        streamed = probe.estimate_resources(
+            [atoms], properties=properties, budget=ResourceBudget(host_bytes=cap - 1)
+        ).require_feasible()
+        assert dict(streamed.selections)["ks"] == "cpu-ks-streamed-ao"
+        minimum = streamed.peak_bytes["host"]
+        assert minimum < cap
 
     def forbidden(*args: object, **kwargs: object) -> None:
         pytest.fail("singlepoint left prepared admission to quote its own plan")
 
     monkeypatch.setattr(Calculator, "estimate_resources", forbidden)
-    short = Calculator(**options, resource_budget=ResourceBudget(host_bytes=cap - 1))
+    short = Calculator(
+        **options, resource_budget=ResourceBudget(host_bytes=minimum - 1)
+    )
     with pytest.raises(MemoryError, match="no supported plan fits.*host"):
         short.singlepoint(atoms, properties=properties)
     exact = Calculator(**options, resource_budget=ResourceBudget(host_bytes=cap))
@@ -44,3 +55,10 @@ def test_internal_cpu_ks_admission(
         np.testing.assert_array_equal(result.forces, reference.forces)
     else:
         assert result.forces is None
+    if minimum < cap:
+        streamed_calc = Calculator(
+            **options, resource_budget=ResourceBudget(host_bytes=minimum)
+        )
+        streamed_result = streamed_calc.singlepoint(atoms, properties=properties)
+        assert streamed_result.converged and streamed_result.forces is None
+        assert streamed_result.energy == pytest.approx(reference.energy, abs=2e-10)

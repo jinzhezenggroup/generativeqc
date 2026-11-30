@@ -73,7 +73,10 @@ def test_direct_cpu_ks_host_lease_exact_admission_and_cleanup(
         budget=ResourceBudget(host_bytes=exact - 1),
         **inputs,
     )
-    assert below.status == "infeasible"
+    if len(plan.requests[0].candidates) > 1:
+        assert dict(below.require_feasible().selections)["ks"] == "cpu-ks-streamed-ao"
+    else:
+        assert below.status == "infeasible"
 
     with HostResources(exact) as pool:
         with calculator.prepare_batch(

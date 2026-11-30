@@ -569,24 +569,44 @@ def test_cpu_complete_endpoint_retains_exact_budget_and_replay() -> None:
         "max_iterations": 150,
     }
     calculator = Calculator(**options)
-    plan = calculator.estimate_resources([H2], properties=("energy",))
+    plan = calculator.estimate_resources(
+        [H2], properties=("energy",)
+    ).require_feasible()
     host = plan.peak_bytes["host"]
-    exact = Calculator(**options, resource_budget=ResourceBudget(host_bytes=host))
-    exact_plan = exact.estimate_resources([H2], properties=("energy",))
-    with exact.prepare_batch([H2], resource_plan=exact_plan) as batch:
-        cold = batch.execute(properties=("energy",), strict=True).items[0]
-        warm = batch.execute(properties=("energy",), strict=True).items[0]
-        moved = [[(0, 0, -0.75), (0, 0, 0.75)]]
-        replay = batch.execute(moved, properties=("energy",), strict=True).items[0]
-    assert cold.succeeded and warm.succeeded and replay.succeeded
-    assert cold.energy == pytest.approx(warm.energy, abs=1e-10)
+    assert dict(plan.selections)["ks"] == "cpu-ks-resident"
+    fallback = calculator.estimate_resources(
+        [H2], properties=("energy",), budget=ResourceBudget(host_bytes=host - 1)
+    ).require_feasible()
+    assert dict(fallback.selections)["ks"] == "cpu-ks-streamed-ao"
+    minimum = fallback.peak_bytes["host"]
+    assert minimum < host
+    moved = [[(0, 0, -0.75), (0, 0, 0.75)]]
     independent = Calculator(**options).singlepoint(
         [("H", moved[0][0]), ("H", moved[0][1])], properties=("energy",)
     )
-    assert replay.energy == pytest.approx(independent.energy, abs=1e-10)
-    below = Calculator(**options, resource_budget=ResourceBudget(host_bytes=host - 1))
-    assert below.estimate_resources([H2], properties=("energy",)).status == "infeasible"
-    with pytest.raises(MemoryError):
-        below.prepare_batch(
-            [H2], resource_plan=below.estimate_resources([H2], properties=("energy",))
+    for capacity, provider in (
+        (host, "cpu-ks-resident"),
+        (minimum, "cpu-ks-streamed-ao"),
+    ):
+        exact = Calculator(
+            **options, resource_budget=ResourceBudget(host_bytes=capacity)
         )
+        exact_plan = exact.estimate_resources(
+            [H2], properties=("energy",)
+        ).require_feasible()
+        assert exact_plan.peak_bytes["host"] == capacity
+        assert dict(exact_plan.selections)["ks"] == provider
+        with exact.prepare_batch([H2], resource_plan=exact_plan) as batch:
+            cold = batch.execute(properties=("energy",), strict=True).items[0]
+            warm = batch.execute(properties=("energy",), strict=True).items[0]
+            replay = batch.execute(moved, properties=("energy",), strict=True).items[0]
+        assert cold.succeeded and warm.succeeded and replay.succeeded
+        assert cold.energy == pytest.approx(warm.energy, abs=1e-10)
+        assert replay.energy == pytest.approx(independent.energy, abs=1e-10)
+    below = Calculator(
+        **options, resource_budget=ResourceBudget(host_bytes=minimum - 1)
+    )
+    below_plan = below.estimate_resources([H2], properties=("energy",))
+    assert below_plan.status == "infeasible"
+    with pytest.raises(MemoryError):
+        below.prepare_batch([H2], resource_plan=below_plan)

@@ -14,6 +14,9 @@ inline constexpr double energy_tolerance = 1e-9;
 inline constexpr double density_tolerance = 1e-5;
 inline constexpr double screening_tolerance = 1e-12;
 inline constexpr unsigned policy_version = 2;
+// Original unqualified-caller allowance. Explicit host plans select the
+// amount of transient AO storage they can fund instead.
+inline constexpr auto legacy_cpu_rks_ao_cache_bytes = 64ULL << 20;
 
 /** SCC has no GPU4PySCF counterpart; preserve its independently owned controls. */
 struct ConvergenceControls {
