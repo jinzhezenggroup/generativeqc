@@ -17,6 +17,8 @@ struct D4CudaBatch {
   const double* coordinates{};
   const double* charges{};
   const std::uint8_t* active{};
+  // Standalone qualification stays bounded; the production owner supplies its checked shape.
+  std::uint32_t maximum_member_atoms{kD4MaximumAtoms};
 };
 
 struct D4CudaResult {

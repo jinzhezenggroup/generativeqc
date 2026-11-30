@@ -175,7 +175,7 @@ __global__ void validate_and_coordination_kernel(D4CudaBatch batch, D4Parameters
         end > batch.total_atoms) {
       record_status(result.statuses, system, D4Status::invalid_argument);
       run = 0;
-    } else if (end - begin > static_cast<std::uint32_t>(kD4MaximumAtoms)) {
+    } else if (end - begin > batch.maximum_member_atoms) {
       record_status(result.statuses, system, D4Status::unsupported);
       run = 0;
     } else if (batch.active != nullptr && batch.active[system] > 1u) {
@@ -451,6 +451,8 @@ cudaError_t launch_d4_fixed_charge_batched_cuda(const D4CudaBatch& batch,
                                                 const D4CudaResult& result, cudaStream_t stream) {
   if (batch.systems == 0) return cudaSuccess;
   if (batch.offsets == nullptr || result.statuses == nullptr || result.energies == nullptr ||
+      batch.systems > INT_MAX || batch.total_atoms > kD4CudaMaximumFleetAtoms ||
+      !d4_cuda_member_indexable(batch.maximum_member_atoms) ||
       !d4_detail::valid_parameters(parameters) ||
       parameters.reference_model != tables.reference_model ||
       fabs(parameters.ga - tables.ga) > 1.0e-15 || fabs(parameters.gc - tables.gc) > 1.0e-15 ||

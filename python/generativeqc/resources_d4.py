@@ -376,8 +376,6 @@ def d4_resource_request(
         unsupported = "canonical r2SCAN-3c gCP supports only H-Ar"
     elif any(z < 1 or z > 86 for system in numbers for z in system):
         unsupported = "production D4 supports atomic numbers 1 through 86"
-    elif max(counts) > 256:
-        unsupported = "production D4 supports at most 256 atoms per system"
     elif len(counts) > 2**32 - 1 or sum(counts) > 2**32 - 1:
         unsupported = "D4 compatibility topology requires uint32 aggregate atom counts"
     if unsupported:

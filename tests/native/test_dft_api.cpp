@@ -1041,7 +1041,7 @@ int main() {
 
       rejected = reinterpret_cast<generativeqc_d4_batch*>(static_cast<std::uintptr_t>(1));
       auto oversized = inaccessible;
-      oversized.atom_count = 257;
+      oversized.atom_count = std::numeric_limits<std::uint32_t>::max();
       require(generativeqc_d4_batch_prepare(fixture.context, &oversized, 1, &d4_model, &rejected) ==
                       GENERATIVEQC_STATUS_NOT_IMPLEMENTED &&
                   rejected == nullptr,

@@ -60,7 +60,8 @@ GENERATIVEQC_D4_GENERATED_HD inline dft::dispersion::D4Status compose_eeq_gradie
     int n, const double* dqdr, const double* dedq,
     const double* explicit_gradient, double* gradient) {
   using namespace dft::dispersion;
-  if (n < 0 || n > kD4MaximumAtoms || !dqdr || !dedq || !explicit_gradient || !gradient)
+  if (!complete_d4_eeq_workspace_elements(n) || !dqdr || !dedq ||
+      !explicit_gradient || !gradient)
     return D4Status::invalid_argument;
   const std::size_t count = static_cast<std::size_t>(n);
   for (int coordinate = 0; coordinate < 3 * n; ++coordinate) {
@@ -82,7 +83,8 @@ GENERATIVEQC_D4_GENERATED_HD inline dft::dispersion::D4Status evaluate_productio
     double* workspace, std::size_t workspace_size,
     double* energy, double* gradient, double* charges) {
   using namespace dft::dispersion;
-  if (n < 0 || n > kD4MaximumAtoms) return D4Status::unsupported;
+  const auto required_workspace = complete_d4_eeq_workspace_elements(n);
+  if (!required_workspace) return D4Status::unsupported;
   if (profile != D4EEQProfile::standard && profile != D4EEQProfile::r2scan3c)
     return D4Status::unsupported;
   const bool r2scan = profile == D4EEQProfile::r2scan3c;
@@ -90,14 +92,15 @@ GENERATIVEQC_D4_GENERATED_HD inline dft::dispersion::D4Status evaluate_productio
       fabs(parameters.ga - (r2scan ? 2.0 : 3.0)) > 1.0e-15 ||
       fabs(parameters.gc - (r2scan ? 1.0 : 2.0)) > 1.0e-15)
     return D4Status::unsupported;
-  if (workspace_size < complete_d4_eeq_workspace_elements(n) || !workspace ||
+  if (workspace_size < required_workspace || !workspace ||
       !energy || !gradient || (n && (!charges || !z || !xyz)))
     return D4Status::invalid_argument;
 
   const std::size_t count = static_cast<std::size_t>(n);
   double* eeq_workspace = workspace;
   double* d4_workspace = eeq_workspace + eeq2019_workspace_elements(n);
-  double* q = d4_workspace + d4_workspace_elements(n);
+  const auto fixed_workspace = d4_unbounded_workspace_elements(n);
+  double* q = d4_workspace + fixed_workspace;
   double* dqdr = q + count;
   double* dedq = dqdr + 3 * count * count;
   double* explicit_gradient = dedq + count;
@@ -108,9 +111,9 @@ GENERATIVEQC_D4_GENERATED_HD inline dft::dispersion::D4Status evaluate_productio
   if (status != D4Status::success) return status;
 
   double candidate_energy[2] = {0.0, 0.0};
-  status = evaluate_d4_fixed_charge(
+  status = evaluate_d4_fixed_charge_impl(
       n, z, xyz, q, parameters, d4_tables, d4_workspace,
-      d4_workspace_elements(n), candidate_energy, explicit_gradient, dedq);
+      fixed_workspace, candidate_energy, explicit_gradient, dedq, false);
   if (status != D4Status::success) return status;
 
   // Compiler-owned VJP: J_q(R)^T * dE/dq plus the fixed-charge partial.
