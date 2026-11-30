@@ -133,16 +133,14 @@ void check_scalar_exchange_layouts(bool symmetric) {
   }
 }
 
-void check_scalar_exchange_cache_budget() {
+void check_prepared_exchange_storage() {
   using namespace generativeqc::scf;
   constexpr std::size_t auxiliary_count = 2;
-  constexpr std::size_t maximum_cache_bytes = 16U << 20;
   DensityFittingMetricFactor factor;
   factor.dimension = auxiliary_count;
   factor.effective_rank = auxiliary_count;
   factor.inverse_square_root = {1.0, 0.0, 0.0, 1.0};
-  // The last two dimensions straddle the scalar cache's 16 MiB bound.
-  for (const std::size_t dimension : {15U, 16U, 1024U, 1025U}) {
+  for (const std::size_t dimension : {15U, 16U}) {
     const std::size_t pairs = dimension * dimension;
     std::vector<double> raw(pairs * auxiliary_count);
     for (std::size_t element = 0; element < raw.size(); ++element)
@@ -152,8 +150,7 @@ void check_scalar_exchange_cache_budget() {
                          "optional cache admission changed the whitened tensor");
     const auto& cache = transformed.auxiliary_major_values;
     if (!generativeqc::tensor::cpu_openblas_built())
-      require(cache.size() <= maximum_cache_bytes / sizeof(double),
-              "scalar exchange cache exceeded its per-owner byte bound");
+      require(cache.empty(), "scalar exchange retained a second full fitted tensor");
     if (!cache.empty()) {
       require(cache.size() == raw.size(), "optional exchange cache has an incomplete layout");
       for (std::size_t pair = 0; pair < pairs; ++pair)
@@ -587,7 +584,7 @@ int main() {
     check_provider_cache_identity();
     check_scalar_exchange_layouts(false);
     check_scalar_exchange_layouts(true);
-    check_scalar_exchange_cache_budget();
+    check_prepared_exchange_storage();
     check_packed_storage_planner();
     const generativeqc::core::System orbital = orbital_system();
     const generativeqc::core::System auxiliary = auxiliary_system();
