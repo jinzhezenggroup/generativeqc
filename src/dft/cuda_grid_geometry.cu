@@ -1508,8 +1508,9 @@ cudaError_t CudaGridGeometryResponse::partition(const double* left, const double
   const auto* basis = reference_.basis;
   auto* weights = output ? output : reinterpret_cast<double*>(base + plan.candidate_weights);
   const auto scratch_per_atom = local_threads * lane_scratch;
+  // The block-local kernel reuses its lane scratch across the admitted point
+  // range. Grid-stride coverage keeps the launch bounded independently of it.
   if (shape_.atoms <= shared_limit / scratch_per_atom &&
-      (shape_.points <= 16384 || (accepted && shape_.points <= 65535)) &&
       options_.point_tile == CudaGridGeometryOptions{}.point_tile) {
     const auto bytes = shape_.atoms * scratch_per_atom;
     partition_geometry<true><<<grid(shape_.points, local_threads), local_threads, bytes, stream>>>(
