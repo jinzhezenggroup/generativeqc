@@ -1,7 +1,7 @@
 # Dense exact J/K generated multi-right source sweep
 
-Implemented in the C1 worktree on 2026-11-29, based on C2 at `1af953ff6`.
-Device qualification is pending.
+Status: implemented
+Date: 2026-11-29
 
 ## Problem
 
@@ -93,14 +93,46 @@ estimates, with runtime admission determined by the charged arena.
   change the C2 reduction partition and upload cadence. This implementation
   keeps their boundaries and falls back if a complete window cannot fit.
 
-## Evidence and revisit conditions
+## H100 evidence
 
-Use the commands in [PR_NOTES.md](PR_NOTES.md) on an H100. Check the raw table
-column by column against C2 and the existing private replay, then compare
-full SCF + Hessian endpoints against the matched C2 build. Capture admitted
-windows, visits, emitted lanes, arena bytes, registers, stack/local memory,
-spills, shared memory and occupancy. Revisit the cutoff or tile shape if any
-angular class loses endpoint time, material local-memory traffic dominates
-the wider kernel, or a material fraction of the workload falls back.
-Revisit the affine composition if its rounding changes exceed the existing
-raw-column and independent derivative gates.
+All runs used one H100 80GB with B3LYP/6-31G* spherical, Direct FP64, Treutler
+level 3 and the explicit wide lease, at master `bf0b29d30`. Master refuses the
+16 HORM molecules, so the endpoint measurements stack this change on the
+wide-lease admission (#3362), the large-grid Becke routing change and the local
+fold change it builds on. Each arm ran in paired fresh processes.
+
+| | Local fold only | With this change |
+| --- | ---: | ---: |
+| Warm endpoint range (s) | 32.5–95.0 | 18.9–58.2 |
+| 946, 8 atoms (s) | 32.5 | 18.9 |
+| 24151, 15 atoms (s) | 80.2 | 50.7 |
+| 946 `exact_primitive_components` | 442,070,949 | 71,553,511 |
+
+- Endpoint time dropped by 31–43% per molecule.
+- On 946 and 24151, primitive visits equal the full-admission census
+  (71,553,511 and 138,732,315), so every multisite window took the mixed route.
+- Raw Hessians differ by at most `2.3e-13 Eh/bohr^2`. Induced Fock actions and
+  grid mixed contractions are unchanged.
+- The rebased build reproduces the pre-#3303 build to at most `2.7e-13 Eh/bohr^2`,
+  with identical work and timing within 3%.
+- `factorized_multi_right_kernel` (SM90) uses 255 registers, a 3,264-byte stack
+  frame and 16,512 bytes of static shared memory. Spill and local-memory traffic
+  have not been profiled separately.
+
+Tests on `bf0b29d30`, with a factorized s/p/d full-range Hessian AOT inventory:
+
+- The 24 generated multi-right lane comparisons in `test_factorized_second.py`
+  pass.
+- `test_native_wb97mv_nuclear_jk.py`, the host segment test and
+  `test_hessian_aot_cuda.py` give 74 passed, 52 failed and 4 skipped. The 52
+  failures are the same tests that fail on unmodified master and on the local
+  fold change with this inventory. They need long- or short-range tiles or l = 3
+  entries.
+
+## Revisit when
+
+Revisit the cutoff or tile shape if any angular class loses endpoint time,
+material local-memory traffic dominates the wider kernel, or a material
+fraction of the workload falls back. Revisit the affine composition if its
+rounding changes exceed the existing raw-column and independent derivative
+gates.
