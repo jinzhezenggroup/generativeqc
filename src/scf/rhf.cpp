@@ -27,6 +27,7 @@
 #include "runtime/resource_usage.hpp"
 #include "scf/convergence_limits.hpp"
 #include "scf/cuda/df_spin_domain.hpp"
+#include "scf/cuda/df_uhf_jk_receipt.hpp"
 #include "scf/cuda/rhf_policy.hpp"
 #include "scf/cuda_density_fitting.hpp"
 #include "scf/cuda_density_fitting_eigen.hpp"
@@ -3440,18 +3441,8 @@ std::vector<RhfBucketItem> run_uhf_density_fitting_cuda_bucket_impl(
     std::string detail;
     const generativeqc_status jk_status = execute_cuda_density_fitting_uhf_jk(
         plan, batch_alpha, batch_beta, coulomb, alpha_exchange, beta_exchange, detail);
-    if (jk_status != GENERATIVEQC_STATUS_SUCCESS) {
-      for (std::size_t slot = 0; slot < source_indices.size(); ++slot) {
-        if (active[slot]) {
-          outputs[source_indices[slot]].status = jk_status;
-          outputs[source_indices[slot]].detail = detail;
-        }
-        active[slot] = false;
-      }
-      break;
-    }
-    // The full homogeneous bucket was submitted, including already inactive items.
-    for (const auto source : source_indices) ++outputs[source].scf.fock_builds;
+    record_uhf_bucket_jk_receipt(outputs, source_indices, active, jk_status, detail);
+    if (jk_status != GENERATIVEQC_STATUS_SUCCESS) break;
     for (std::size_t slot = 0; slot < data.size(); ++slot) {
       if (!active[slot]) continue;
       const std::size_t source = source_indices[slot];
