@@ -9,10 +9,6 @@
 
 namespace generativeqc::scf {
 
-// A lower bound, not the compiler-selected PSSS block size. The packer checks
-// that its emitted schedule actually visits at least this many ket entries.
-inline constexpr std::size_t kKsMinimumResidentPsssKetChunk = 32;
-
 /** Quote host shell-pair metadata and any resident PSSS schedule.
  * A topology proven too large for the fixed queue only retains pair metadata
  * plus the optional resident-bra schedule of the bounded force provider. Its
@@ -31,8 +27,8 @@ inline std::size_t cuda_ks_shell_schedule_host_capacity(std::size_t shell_pairs)
   // when the actual split differs. The optional builder counts its exact
   // byte budget before reserving these vectors, unlike the fixed queue.
   const auto half = shell_pairs / 2;
-  const auto chunk_count = size_add(shell_pairs - half, kKsMinimumResidentPsssKetChunk - 1) /
-                           kKsMinimumResidentPsssKetChunk;
+  constexpr auto minimum_chunk = cuda_execution::kMinimumResidentPsssKetChunk;
+  const auto chunk_count = size_add(shell_pairs - half, minimum_chunk - 1) / minimum_chunk;
   const auto task_count = size_add(size_mul(half, chunk_count), shell_pairs);
   const auto residents = size_add(size_mul(task_count, sizeof(cuda_execution::PsssResidentTask)),
                                   size_mul(shell_pairs, sizeof(std::uint32_t)));

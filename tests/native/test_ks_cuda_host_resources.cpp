@@ -114,8 +114,8 @@ void test_large_cuda_shape_retains_a_bounded_schedule() {
   constexpr std::size_t pairs = water.shells * (water.shells + 1) / 2;
   constexpr std::size_t bras = pairs / 2 + 1;
   constexpr std::size_t kets = pairs - bras;
-  constexpr auto chunks =
-      (kets + kKsMinimumResidentPsssKetChunk - 1) / kKsMinimumResidentPsssKetChunk;
+  constexpr auto chunk = cuda_execution::kMinimumResidentPsssKetChunk;
+  constexpr auto chunks = (kets + chunk - 1) / chunk;
   const auto schedule = cuda_ks_shell_schedule_host_capacity(pairs);
   require(schedule >= 2 * (bras * chunks * sizeof(cuda_execution::PsssResidentTask) +
                            kets * sizeof(std::uint32_t)),
