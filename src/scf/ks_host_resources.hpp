@@ -13,6 +13,7 @@
 #include "scf/cuda/eigensolver_types.hpp"
 #include "scf/default_controls.hpp"
 #include "scf/eigensolver_workspace.hpp"
+#include "scf/ks_cuda_schedule_host_capacity.hpp"
 #include "tensor/cuda_binding_resources.hpp"
 
 namespace generativeqc::scf {
@@ -294,12 +295,12 @@ inline std::array<std::uint64_t, 16> ks_host_resources(
   } else {
     const auto pairs = product({shape.shells, sum({shape.shells, 1})}) / 2;
     quadrature = sum({quadrature, product({8, sum({product({4, shape.atoms}), 2 * (512 + 256)})})});
-    setup =
-        sum({product({2048, sum({1, shape.atoms, shape.shells, shape.primitives, shape.orbital_aos,
-                                 shape.cartesian_aos, pairs, product({pairs, pairs})})}),
-             product({64, sum({cartesian_square, orbital_square,
-                               product({shape.orbital_aos, shape.cartesian_aos})})}),
-             quadrature, basis, shape.ecp_workspace});
+    setup = sum({product({2048, sum({1, shape.atoms, shape.shells, shape.primitives,
+                                     shape.orbital_aos, shape.cartesian_aos})}),
+                 cuda_ks_shell_schedule_host_capacity(pairs),
+                 product({64, sum({cartesian_square, orbital_square,
+                                   product({shape.orbital_aos, shape.cartesian_aos})})}),
+                 quadrature, basis, shape.ecp_workspace});
   }
   return {metadata,
           grid,
