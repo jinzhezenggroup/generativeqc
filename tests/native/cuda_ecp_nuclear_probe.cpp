@@ -95,10 +95,16 @@ void host_only() {
   malformed.nao = SIZE_MAX;
   require(cuda_ecp_nuclear_workspace(malformed, centers, {}, bytes) != cudaSuccess,
           "overflow admitted");
+  // Isolate the signed index check from the independently tested reduction budget.
+  CudaEcpNuclearOptions index_limit;
+  index_limit.max_reduction_terms = UINT64_MAX;
   malformed = shape;
-  malformed.terms = static_cast<std::size_t>(INT32_MAX) + 1;
-  require(cuda_ecp_nuclear_workspace(malformed, centers, {}, bytes) != cudaSuccess,
-          "term count exceeds the signed kernel index");
+  malformed.terms = INT32_MAX;
+  check(cuda_ecp_nuclear_workspace(malformed, centers, index_limit, bytes));
+  ++malformed.terms;
+  require(
+      cuda_ecp_nuclear_workspace(malformed, centers, index_limit, bytes) != cudaSuccess && !bytes,
+      "term count exceeds the signed kernel index");
   require(
       cuda_ecp_nuclear_workspace(shape, std::array<unsigned, 2>{0, 0}, {}, bytes) != cudaSuccess,
       "duplicate center admitted");
