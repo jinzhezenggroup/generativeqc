@@ -112,6 +112,8 @@ class MolecularModel:
         without loading native code. Unsupported method/basis/device or missing
         analytic-gradient capabilities fail through the existing Calculator
         at execution, with no reference/CPU or finite-difference fallback.
+        Nucleus counts must fit the native system descriptor; execution sizes
+        are admitted by the selected scientific owner, not by a frontend cap.
         Compiled owners must be closed to release native workspaces.
         """
         from generativeqc_compiler.common.resources import ResourceBudget
@@ -154,8 +156,10 @@ class MolecularModel:
         if options.get("integral_storage") == "direct" and backend != "cpu":
             raise ValueError("direct integral AD storage currently requires CPU")
         object.__setattr__(self, "_integral_options", tuple(sorted(options.items())))
-        if not isinstance(elements, tuple) or not 1 <= len(elements) <= 256:
-            raise ValueError("molecular elements must be a tuple of 1 to 256 nuclei")
+        if not isinstance(elements, tuple) or not elements:
+            raise ValueError("molecular elements must be a nonempty tuple of nuclei")
+        if len(elements) >= 2**32:
+            raise ValueError("molecular nucleus count exceeds the native uint32 ABI")
         numbers = tuple(atomic_number(element) for element in elements)
         if type(charge) is not int or not -(2**31) <= charge < 2**31:
             raise ValueError("molecular charge must be an int32")

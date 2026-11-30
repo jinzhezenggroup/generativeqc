@@ -779,10 +779,12 @@ second order binds directional gradient sources to existing response solvers. A 
 compiled owner's source bindings; it is not a standalone TensorIR executable
 with only the user's original inputs.
 
-Configuration requires a nonempty tuple of at most 256 nuclei, a valid
-method-specific electron/spin occupation, an admitted Gaussian basis, float64
-coordinates, finite positive tolerances and bounded iteration counts. Restricted
-RHF specifically requires a positive even electron count and singlet multiplicity.
+Configuration requires a nonempty tuple of nuclei whose count fits the native
+system descriptor, a valid method-specific electron/spin occupation, an admitted
+Gaussian basis, float64 coordinates, finite positive tolerances and bounded
+iteration counts. The tensor and scientific owners independently admit the actual
+shape and resource demand; the frontend imposes no fixed nucleus ceiling.
+Restricted RHF requires a positive even electron count and singlet multiplicity.
 Scientifically annotated coordinates must use complete, spin-independent `atom`
 and `cartesian` index spaces; matching AO/orbital extents do not authorize a
 nuclear-coordinate binding. These domains survive native snapshots and AD.
