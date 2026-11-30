@@ -1426,14 +1426,18 @@ __device__ bool first_derivative(unsigned, const double*, const double*, double*
                 + retained_centers
             )
             assert owner.metrics()["center_geometry_bytes"] == retained_centers
-            selected = cooperative and atom_count <= 128
+            required_shared = 16 + 64 * (
+                pairs if atom_count <= 32 else 4 * (2 * atom_count - 5) // 2
+            )
+            selected = cooperative and required_shared <= min(
+                compiler.target.shared_memory_per_block,
+                compiler.target.tuning_maximum_shared_bytes,
+            )
             assert owner.metrics()["becke_threads_per_point"] == (
                 BECKE_COOPERATIVE_THREADS if selected else 1
             )
             assert owner.metrics()["becke_shared_bytes"] == (
-                16 + 64 * (pairs if atom_count <= 32 else 4 * (2 * atom_count - 5) // 2)
-                if selected
-                else 0
+                required_shared if selected else 0
             )
             with pytest.raises((ValueError, RuntimeError)):
                 owner.reset_geometry(-1.0)

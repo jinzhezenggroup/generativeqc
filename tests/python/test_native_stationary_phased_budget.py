@@ -524,9 +524,9 @@ struct uint2 {
 };
 constexpr size_t native_phased_becke_min_atoms = 48, stationary_spin_blocks = 1,
                  stationary_source_count = 8;
-constexpr size_t stationary_becke_retained_max_atoms = 32, stationary_becke_max_atoms = 128;
+constexpr size_t stationary_becke_retained_max_atoms = 32;
 constexpr size_t stationary_becke_pair_tile_rows = 4, stationary_becke_control_bytes = 16,
-                 stationary_becke_threads = 32;
+                 stationary_becke_threads = 128;
 constexpr bool stationary_becke_cooperative_normalize = true;
 constexpr size_t stationary_becke_normalize_max_atoms = 128,
                  stationary_becke_normalize_point_lanes = 4;
@@ -720,9 +720,10 @@ int main() {
       if (optional_oom) assert(output == std::vector<double>{1.0});
     }
   }
-  // This shape exceeds the cooperative kernel's extent. A genuine phased
-  // launch can still be admitted, or fail and leave the bounded serial path.
+  // The 144-atom strip can fit shared memory, but phase admission has separate
+  // capacities and must retain its previous pair arithmetic at this shape.
   const size_t atoms = 144, points = 256;
+  const size_t shared = 16 + 64 * (4 * (2 * atoms - 5) / 2);
   const size_t min = allocation(atoms, 224, 672, points, 1, 1, points, false);
   const size_t center = 48 * atoms * (atoms - 1) / 2, phase = phased_allocation(atoms, points);
   auto run = [&](size_t budget, int expected, size_t expected_phase) {
@@ -746,6 +747,10 @@ int main() {
       auto *n = static_cast<NativeOwner *>(out);
       assert(n && n->scientific->phased_bytes == expected_phase);
       assert(n->scientific->becke_analytic == !expected_phase);
+      const bool cooperative = shared <= props.sharedMemPerBlock &&
+                               props.maxThreadsPerBlock >= 128 && props.maxThreadsDim[0] >= 128 &&
+                               size_t(props.maxGridSize[0]) >= points;
+      assert(n->scientific->becke_shared_bytes == (cooperative ? shared : 0));
       assert(n->scientific->bytes <= budget);
       stationary_destroy(n->scientific);
       delete n;

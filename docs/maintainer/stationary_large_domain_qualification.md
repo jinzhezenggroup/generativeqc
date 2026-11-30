@@ -26,12 +26,12 @@ performance qualification** for every method, basis, or molecule it accepts.
   final-state identity checks, equations and precision are unchanged. Tail tiles
   visit every point once. The native measured point and pair-visit totals must
   equal the admitted totals before publication.
-- Cooperative Becke remains opt-in. The retained full-pair schedule covers 2–32
-  atoms; a four-row tiled schedule covers 33–128 atoms without quadratic shared
-  storage. The tiled schedule charges 23,952 bytes per block at 96 atoms and
-  32,144 at 128, including control state. Actual-device resource rejection keeps
-  the admitted generic path. The production default is unchanged, and the new
-  tiled schedule remains pending real-GPU correctness and performance qualification.
+- Cooperative Becke retains the full pair table through 32 atoms when it fits.
+  Beyond that, four-row strips use linear shared storage. Admission follows the
+  target and executing device's launch limits and shared memory, not a maximum
+  atom count. The strips need 36,240 bytes per block at 144 atoms, including
+  control state. If the cooperative schedule does not fit, the generic point
+  workers remain available; optional phase storage has its own separate budget.
 
 For `P` points and `A` atoms the complete native pair-visit census is
 `(1 + 2*P) * A*(A-1)/2`. Bounded submission does not reduce this total work.
