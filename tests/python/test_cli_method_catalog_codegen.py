@@ -15,6 +15,19 @@ from generate_cli_method_catalog import render, rows
 
 
 class NativeMethodirProjectionTests(unittest.TestCase):
+    def test_cam_d4_catalog_keeps_range_and_correction(self) -> None:
+        table = {row.name: row for row in rows()}
+        for suffix in ("rks", "uks"):
+            bare = table[f"cam-b3lyp-{suffix}"]
+            corrected = table[f"cam-b3lyp-d4(bj-eeq-atm)-{suffix}"]
+            self.assertTrue(corrected.cpu)
+            self.assertFalse(corrected.cuda)
+            self.assertEqual(corrected.domain, bare.domain)
+            self.assertEqual(corrected.components, bare.components)
+            self.assertEqual(corrected.exchange, bare.exchange)
+            self.assertNotEqual(corrected.identity, bare.identity)
+            self.assertEqual(corrected.dispersion[0], 3)
+
     def test_b3lyp_bj_complete_native_program_uses_canonical_total_identity(
         self,
     ) -> None:
