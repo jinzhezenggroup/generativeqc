@@ -8,6 +8,7 @@ const {default: createModule} = await import(pathToFileURL(resolve(site, "genera
 const wasm = await createModule();
 const hydrogen = {numbers: [1, 1], coordinates: [0, 0, 0, .74, 0, 0],
   method: "rhf", basis: "sto-3g", charge: 0, multiplicity: 1};
+const equilibriumHydrogen = {...hydrogen, coordinates: [0, 0, 0, .71222985, 0, 0]};
 const water = {...hydrogen, numbers: [8, 1, 1],
   coordinates: [0, .1173, 0, -.7572, -.4692, 0, .7572, -.4692, 0]};
 const simple = execute(wasm, hydrogen);
@@ -21,7 +22,7 @@ assert.equal(invalid.energy, simple.energy);
 function checkModes(job, frequencies, rigidCount, masses) {
   const result = execute(wasm, {...job, vibrationTemperature: 450});
   assert.ok(!result.vibrationError, result.vibrationError);
-  const {modes, asymmetry, thermo} = result.vibrations;
+  const {modes, asymmetry} = result.vibrations;
   assert.equal(result.vibrations.rigidCount, rigidCount);
   assert.ok(asymmetry < 1e-4);
   assert.equal(modes.length, frequencies.length);
@@ -31,18 +32,26 @@ function checkModes(job, frequencies, rigidCount, masses) {
     assert.ok(Math.abs(mode.displacements.reduce((total, displacement, axis) =>
       total + displacement ** 2 * masses[Math.floor(axis / 3)], 0) - 1) < 1e-9);
   }
-  return thermo;
+  return result.vibrations;
 }
 
-checkModes(hydrogen, [5039.894460], 5, [1.008, 1.008]);
+const displaced = checkModes(hydrogen, [5039.894460], 5, [1.008, 1.008]);
+assert.equal(displaced.thermo, null, "positive curvature at a displaced geometry is not thermochemistry");
+assert.equal(displaced.stationary, false);
+assert.equal(displaced.forceToleranceEhBohr, 3e-4);
+assert.ok(Math.abs(displaced.maxForceEhBohr - .027679600707) < 1e-7);
 assert.ok(sampleOrbital(wasm, hydrogen, 0, 0, {origin: [-.1, -.1, -.1], step: .2, sizes: [2, 2, 2]}).maximum > 0,
   "the last canonical orbitals still belong to the undisplaced geometry");
-const warm = checkModes(water, [2043.106125, 4488.053154, 4790.295162], 6, [15.999, 1.008, 1.008]);
-const cold = execute(wasm, {...water, vibrationTemperature: 100}).vibrations.thermo;
+checkModes(water, [2043.106125, 4488.053154, 4790.295162], 6, [15.999, 1.008, 1.008]);
+const equilibrium = checkModes(equilibriumHydrogen, [5480.768238], 5, [1.008, 1.008]);
+assert.equal(equilibrium.stationary, true, "a stationary single point also qualifies");
+assert.ok(equilibrium.maxForceEhBohr < 1e-7);
+const warm = equilibrium.thermo;
+const cold = execute(wasm, {...equilibriumHydrogen, vibrationTemperature: 100}).vibrations.thermo;
 assert.equal(cold.zpeKJMol, warm.zpeKJMol);
 assert.ok(warm.internalKJMol > cold.internalKJMol && warm.entropyJMolK > cold.entropyJMolK);
-assert.equal(checkModes({...hydrogen, coordinates: [0, 0, 0, 2.2, 0, 0]}, [-1593.419032], 5, [1.008, 1.008]), null);
-assert.equal(checkModes({...hydrogen, numbers: [2], coordinates: [0, 0, 0]}, [], 3, [4.0026]).zpeKJMol, 0);
+assert.equal(checkModes({...hydrogen, coordinates: [0, 0, 0, 2.2, 0, 0]}, [-1593.419032], 5, [1.008, 1.008]).thermo, null);
+assert.equal(checkModes({...hydrogen, numbers: [2], coordinates: [0, 0, 0]}, [], 3, [4.0026]).thermo.zpeKJMol, 0);
 const pbe = execute(wasm, {...water, method: "pbe-rks", grid: 3, vibrationTemperature: 298.15});
 assert.ok(!pbe.vibrationError, pbe.vibrationError);
 assert.equal(pbe.vibrations.modes.length, 3);
@@ -67,6 +76,12 @@ if (process.env.GQC_WEB_URL) {
     await page.locator("#optimize").click();
     assert.match(await page.locator("#job-status").textContent(), /大于 0 K/);
     await temp.fill("450");
+    await page.locator("#run").click();
+    await page.waitForFunction(() => document.querySelector("#job-status").textContent.includes("已收敛"));
+    assert.equal(await page.locator("#vibration-mode option").count(), 1);
+    assert.match(await page.locator("#vibration-status").textContent(), /投影曲率/);
+    assert.equal(await page.locator("#vibration-thermo").isHidden(), true);
+    assert.match(await page.locator("#job-log").textContent(), /Projected curvature[\s\S]*thermochemistry withheld/);
     await page.locator("#optimize").click();
     await page.waitForFunction(() => document.querySelector("#job-status").textContent.includes("已收敛"));
     const spectrum = page.locator("#vibration-mode option");

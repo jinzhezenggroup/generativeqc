@@ -566,7 +566,7 @@ extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigne
             [&](std::span<const double> point) {
               auto evaluation = model.evaluate(point, true, false);
               if (!evaluation.forces)
-                throw std::runtime_error("A displaced geometry did not return forces.");
+                throw std::runtime_error("A vibrational force evaluation did not return forces.");
               return std::move(*evaluation.forces);
             },
             [](std::size_t completed) {

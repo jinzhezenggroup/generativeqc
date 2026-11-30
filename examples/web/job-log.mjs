@@ -25,16 +25,19 @@ export function makeJobLog(job, {result, duration, state, error}) {
   lines.push(`WASM job time (s): ${fixed(result.wasmSeconds)}`);
   if (result.vibrationError) lines.push(`Vibrational analysis failed: ${result.vibrationError}`);
   if (result.vibrations) {
-    const {temperatureK, stepBohr, rigidCount, asymmetry, modes, thermo} = result.vibrations;
-    lines.push("", "Harmonic vibrations (central differences of analytic forces)",
+    const {temperatureK, stepBohr, rigidCount, asymmetry, modes, thermo,
+      stationary, maxForceEhBohr, forceToleranceEhBohr} = result.vibrations;
+    lines.push("", stationary ? "Harmonic vibrations (central differences of analytic forces)" :
+      "Projected curvature (nonstationary geometry; central differences of analytic forces)",
+      `Central maximum atomic force (Eh/Bohr): ${sci(maxForceEhBohr)}   Stationarity threshold: ${sci(forceToleranceEhBohr)}`,
       `Displacement (Bohr): ${stepBohr}   Projected rigid modes: ${rigidCount}`,
       `Raw Hessian asymmetry (Eh/Bohr^2): ${sci(asymmetry)}`,
       ...modes.map(({frequencyCm1}, index) => `  ${index + 1}  ${fixed(Math.abs(frequencyCm1))}${frequencyCm1 < 0 ? "i" : ""} cm^-1`));
-    if (!result.optimized) lines.push("Geometry was not optimized by this job; stationarity is not verified.");
     if (thermo) lines.push(`Vibrational contributions only at ${temperatureK} K`,
       `ZPE: ${fixed(thermo.zpeKJMol)} kJ/mol   U: ${fixed(thermo.internalKJMol)} kJ/mol   A: ${fixed(thermo.helmholtzKJMol)} kJ/mol`,
       `S: ${fixed(thermo.entropyJMolK)} J/(mol K)   Cv: ${fixed(thermo.cvJMolK)} J/(mol K)`);
-    else lines.push("Full harmonic vibrational thermochemistry is unavailable for this spectrum or temperature.");
+    else lines.push(stationary ? "Full harmonic vibrational thermochemistry is unavailable for this spectrum or temperature." :
+      "Harmonic vibrational thermochemistry withheld: central forces exceed the stationarity threshold.");
   }
   const {ks, correlation, geometryEvaluations, scfPhysicalRms, electronicIterations, integralScratch} = result.diagnostics;
   if (integralScratch) {

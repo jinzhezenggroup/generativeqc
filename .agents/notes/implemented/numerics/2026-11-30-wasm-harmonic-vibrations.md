@@ -50,3 +50,5 @@ domain, or benchmark evidence supports preserving caches across displacements.
 ## References
 - `python/generativeqc/vibrations.py` (rigid-mode and unit conventions)
 - `examples/web/vibration-smoke.mjs` (reference values and UI contract)
+- [Stationarity gate for browser thermochemistry](2026-12-01-wasm-thermochemistry-stationarity.md)
+  supersedes the reporting rule and force evaluation count above.

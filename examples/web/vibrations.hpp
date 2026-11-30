@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <generativeqc/geometry_optimizer.hpp>
 #include <numbers>
 #include <ostream>
 #include <span>
@@ -73,6 +74,7 @@ inline void write_thermo(std::ostream& out, std::span<const double> frequencies,
 /** A complete energy Hessian from paired force evaluations at +/-step_bohr.
  * Work in the mass-weighted complement of all rigid modes, rather than
  * deleting the five or six smallest eigenvalues (which could be imaginary).
+ * Only a stationary central geometry qualifies for harmonic thermochemistry.
  */
 template <typename Force, typename Progress>
 void write_modes(std::ostream& out, std::span<const int> numbers, std::span<const double> xyz,
@@ -116,8 +118,19 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
   if (numbers.size() > 1 && rotation_count < 2)
     throw std::invalid_argument("The geometry has undefined rotational rank.");
   const Index rigid_count = 3 + rotation_count;
+  constexpr double force_tolerance = generativeqc::geometry::Options{}.force_tolerance;
+  double max_force = 0.;  // Translation invariance makes the isolated atom's force zero.
+  if (dimension != rigid_count) {
+    progress(0);
+    const auto central_force = force(xyz);
+    if (central_force.size() != size)
+      throw std::runtime_error("Incomplete force vector for the central geometry.");
+    max_force = generativeqc::geometry::maximum_atomic_norm(central_force);
+  }
+  const bool stationary = max_force <= force_tolerance;
   out << "{\"temperatureK\":" << temperature << ",\"stepBohr\":" << step_bohr
-      << ",\"rigidCount\":" << rigid_count;
+      << ",\"rigidCount\":" << rigid_count << ",\"stationary\":" << (stationary ? "true" : "false")
+      << ",\"maxForceEhBohr\":" << max_force << ",\"forceToleranceEhBohr\":" << force_tolerance;
   std::vector<double> frequencies;
   if (dimension == rigid_count) {
     out << ",\"asymmetry\":0,\"modes\":[],\"thermo\":";
@@ -133,7 +146,6 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
       MatrixXd::Identity(dimension, dimension).rightCols(dimension - rigid_count);
   MatrixXd hessian(dimension, dimension);
   std::vector<double> displaced(xyz.begin(), xyz.end());
-  progress(0);
   for (Index column = 0; column < dimension; ++column) {
     displaced[column] = xyz[column] + step_bohr;
     const auto plus = force(displaced);
@@ -175,7 +187,10 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
     out << "]}";
   }
   out << "],\"thermo\":";
-  write_thermo(out, frequencies, temperature);
+  if (stationary)
+    write_thermo(out, frequencies, temperature);
+  else
+    out << "null";
   out << '}';
 }
 

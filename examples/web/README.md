@@ -107,12 +107,15 @@ not a Gaussian output file and does not contain population analysis.
 and enter a positive temperature (default 298.15 K). A single point analyzes
 the input geometry; **优化结构** analyzes the final optimized geometry. The
 Worker computes a central difference of analytic forces at ±0.005 Bohr for
-each Cartesian coordinate, with 6 additional force evaluations per atom
-(none for monatomic systems). Frequencies are unscaled, mass-weighted and
-rigid-projected (linear: 3N−5; nonlinear: 3N−6). Imaginary modes are marked
-with `i` and remain playable. A calculation at an unoptimized geometry does
-not establish stationarity. Isotope substitutions and IR/Raman intensities
-are not implemented; the default masses are CIAAW abridged atomic weights.
+each Cartesian coordinate, with 6 displaced force evaluations per atom and
+one central force evaluation (none for monatomic systems). Frequencies are
+unscaled, mass-weighted and rigid-projected (linear: 3N−5; nonlinear: 3N−6).
+Imaginary modes are marked with `i` and remain playable. The central maximum atomic force norm must not
+exceed 3 × 10⁻⁴ Eₕ/Bohr (the optimizer's default threshold), regardless of
+whether the job ran an optimization. Otherwise, the workbench labels the
+spectrum as projected curvature and withholds harmonic thermochemistry.
+Isotope substitutions and IR/Raman intensities are not implemented; the default
+masses are CIAAW abridged atomic weights.
 
 Pick a mode in **振动频率与热力学** and press **播放**. The wavenumber is reported
 in cm⁻¹; the preview uses a fixed, slowed-down playback period and an adjustable

@@ -56,7 +56,8 @@ function calculationProgress({phase, count}) {
     scf: `已完成 SCF 第 ${count} 轮，正在继续电子计算`,
     forces: "正在计算解析力",
     results: "正在整理结果",
-    vibrations: `正在计算振动频率 · 位移 ${count}/${6 * active.job.numbers.length}`,
+    vibrations: count === 0 ? "正在检查中心几何的解析力" :
+      `正在计算振动频率 · 位移 ${count}/${6 * active.job.numbers.length}`,
   }[phase];
   if (!stage) return;
   const geometry = active.evaluation ? ` · 几何评估 ${active.evaluation}` : "";
@@ -246,12 +247,12 @@ function showVibrations() {
   modePicker.replaceChildren();
   hint.dataset.error = Boolean(error);
   if (!vibrations) { hint.textContent = error ? `振动分析未完成：${error}` : ""; return; }
-  const {modes, thermo, temperatureK, asymmetry} = vibrations;
+  const {modes, thermo, temperatureK, asymmetry, stationary, maxForceEhBohr, forceToleranceEhBohr} = vibrations;
   modes.forEach(({frequencyCm1}, index) => modePicker.add(new Option(
     `${index + 1} · ${Math.abs(frequencyCm1).toFixed(2)}${frequencyCm1 < 0 ? "i" : ""} cm⁻¹`, index)));
   hint.textContent = `${modes.length} 个模式 · ${temperatureK} K · Hessian 差分不对称度 ${asymmetry.toExponential(1)} Eₕ/Bohr²。` +
-    (result.optimized ? "" : " 未经优化的几何，频率仅供参考。") +
-    (thermo ? "" : " 有虚频、软模或数值超出范围，未给出振动热力学。") +
+    (!stationary ? ` 投影曲率（非平稳几何）：最大力 ${maxForceEhBohr.toExponential(2)} Eₕ/Bohr 超过阈值 ${forceToleranceEhBohr.toExponential(2)}，未给出振动热力学。` :
+      thermo ? "" : " 有虚频、软模或数值超出范围，未给出振动热力学。") +
     (modes.length ? " 播放速度和振幅仅用于显示。" : "");
   if (thermo) thermoOutput.textContent = ["仅振动贡献（不含平动、转动或电子项）",
     `零点能 ZPE       ${thermo.zpeKJMol.toFixed(5)} kJ/mol`,
