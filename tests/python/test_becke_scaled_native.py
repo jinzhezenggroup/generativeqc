@@ -142,14 +142,15 @@ def test_scaled_policy_is_an_authenticated_checkout_and_wheel_input() -> None:
     assert (root / asset).is_file()
 
 
-def test_stationary_admission_does_not_extend_the_scaled_becke_domain() -> None:
+def test_wider_stationary_cooperation_keeps_phased_storage_optional() -> None:
+    """Shared-memory cooperation does not itself reserve global phase storage."""
     from generativeqc_compiler.common.cuda_target import cuda_target_info
     from generativeqc_compiler.method.stationary_resources import (
         plan_stationary_cuda_resources,
     )
 
     shape = {
-        "atoms": 128,
+        "atoms": 129,
         "aos": 4,
         "primitives": 4,
         "points": 256,
@@ -158,8 +159,17 @@ def test_stationary_admission_does_not_extend_the_scaled_becke_domain() -> None:
         "sources": 8,
         "target": cuda_target_info("sm_120"),
         "budget_bytes": 256 << 20,
-        "phased_becke": True,
     }
-    assert plan_stationary_cuda_resources(**shape).phased_becke_bytes > 0
-    fallback = plan_stationary_cuda_resources(**{**shape, "atoms": 129})
-    assert fallback.phased_becke_bytes == 0 and fallback.becke_threads_per_point == 1
+    bounded = plan_stationary_cuda_resources(**shape)
+    assert bounded.becke_threads_per_point > 1
+    assert bounded.phased_becke_bytes == 0
+
+    phased = plan_stationary_cuda_resources(**shape, phased_becke=True)
+    assert phased.phased_becke_bytes > 0
+    assert phased.geometry_lanes == bounded.geometry_lanes == shape["points"]
+    assert phased.becke_shared_bytes == bounded.becke_shared_bytes
+
+    tight = plan_stationary_cuda_resources(
+        **{**shape, "budget_bytes": phased.allocation_bytes - 1}, phased_becke=True
+    )
+    assert tight == bounded
