@@ -80,12 +80,20 @@ def test_binary_request_rejects_ambiguous_selectors(
     assert policy.request(setting) == -1
 
 
-@pytest.mark.parametrize("atoms", [0, 1, 24, 32, 33, 48, 96, 128, 129, 1 << 40])
+_EXPONENT_ATOM_LIMIT = ((1 << 31) - 2) // 1074
+
+
+@pytest.mark.parametrize(
+    "atoms",
+    [0, 1, 32, 96, 128, 129, _EXPONENT_ATOM_LIMIT, _EXPONENT_ATOM_LIMIT + 1, 1 << 40],
+)
 def test_binary_admission_cannot_acquire_storage_or_alias_primitive(
     policy: ct.CDLL, atoms: int
 ) -> None:
     for phased, centers, primitive in product((False, True), repeat=3):
-        expected = 0 < atoms <= 128 and phased and centers and not primitive
+        expected = (
+            0 < atoms <= _EXPONENT_ATOM_LIMIT and phased and centers and not primitive
+        )
         assert policy.eligible(atoms, phased, centers, primitive) == expected
 
 

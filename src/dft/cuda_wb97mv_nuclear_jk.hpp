@@ -50,6 +50,9 @@ struct CudaWb97mvJkOptions {
   /** Reusable projected shell-group tile, within the same arena/cap. Small
    * tiles retain group/incidence sum order; zero disables optional batching. */
   std::size_t max_batch_projection_bytes{16ULL << 20};
+  /** Joint device-list and host-staging bound for the dense frozen sweep.
+   * Zero or insufficient spare exact arena capacity uses generic reduction. */
+  std::size_t max_frozen_owner_bytes{64ULL << 20};
   std::size_t max_groups{100'000};
   /** Bounded canonical-source replay when the ordered schedule or its requested
    * resident jet cache does not fit. Source/work bounds still apply across all
@@ -128,8 +131,8 @@ struct CudaWb97mvJkWork {
   /** Cache fill work and primitive components consuming prepared geometry. */
   std::uint64_t prepared_geometry_records_bound{}, prepared_geometry_components{};
   std::uint64_t indexed_component_blocks{};
-  /** A compact window was dispatched with more than eight bits per atom index. */
-  bool dispatched_wide_frozen_owners{};
+  std::uint64_t frozen_field_values{}, frozen_local_values{}, frozen_owner_segments{},
+      frozen_local_fold_launches{};
 };
 
 /** The source census is the only admission failure a certified omission can retry. */

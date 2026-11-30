@@ -112,7 +112,7 @@ not alter the separate RHF-SCF graph or public prepared CPKS owners.
 unavailable headroom information disables automatic RAM admission.
 `GENERATIVEQC_RHF_RESPONSE_HOST_BUCKET_MASK` restricts the optional buckets.
 `GENERATIVEQC_RHF_RESPONSE_HOST_TILE_BYTES` bounds each of two staging slots
-(default 256 MiB, positive FP64-aligned, at most 512 MiB). Admission shrinks
+(default 256 MiB, positive and FP64-aligned). Admission shrinks
 tiles to preserve room for values, checks free VRAM after reserving mandatory
 response storage, and charges values, two pinned tiles and two device tiles
 to the complete numeric budget. No RAM tier is created without an admitted
