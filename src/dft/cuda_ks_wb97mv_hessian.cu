@@ -1911,12 +1911,13 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       if (direct_projection)
         direct_admission.emplace("hessian_direct_projection_admission", owner->stream,
                                  runtime::cuda_trace::TraceShape{1, shape.nao, 0, true, false});
-      const auto tile_lease = direct_projection                                  ? 512ULL
-                              : fitted_projection && shape.nao > 128             ? 128ULL
-                              : options.max_resident_cpks_bytes >= (64ULL << 20) ? 24ULL
-                                                                                 : 12ULL;
-      check(owner->induced.retain_transition_builder(
-                cpks_shape, std::min<std::size_t>(tile_lease << 20, spare)),
+      // Complete projections have independent work bounds and exact workspace
+      // quotes. Both can use the lease left after the matrix and pair rows.
+      const std::size_t tile_lease =
+          direct_projection || fitted_projection
+              ? spare
+              : (options.max_resident_cpks_bytes >= (64ULL << 20) ? 24ULL : 12ULL) << 20;
+      check(owner->induced.retain_transition_builder(cpks_shape, std::min(tile_lease, spare)),
             "stationary Hessian optional CPKS XC projection");
       if (direct_admission) {
         const auto work = owner->induced.work();
