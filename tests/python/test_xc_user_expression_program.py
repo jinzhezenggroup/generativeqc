@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc._xc_user_expression import _validate_inputs as validate_inputs
+from generativeqc._xc_user_expression import _validate_layout as validate_layout
 from generativeqc.extensions import method, xc
 from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.xc.program import validate_features
@@ -174,7 +174,7 @@ def test_overflow_does_not_publish_or_poison_previous_result(
     np.testing.assert_array_equal(native.point(rho_a=1, rho_b=2), before)
 
 
-def test_native_count_pointer_boundaries_and_maximum_batch(
+def test_native_count_pointer_boundaries_and_tiled_batch(
     compiler: CppCompilerAdapter, tmp_path: Path
 ) -> None:
     native = xc.compile_expression(
@@ -185,11 +185,13 @@ def test_native_count_pointer_boundaries_and_maximum_batch(
     assert native._function(None, 0, None, 0, 0) == 0
     for counts in [(0, 6, 1), (2, 5, 1), (2, 6, 1), (0, 0, MAX_POINTS + 1)]:
         assert native._function(None, counts[0], None, counts[1], counts[2]) == -1
-    x = np.zeros((2, MAX_POINTS))
-    x[1] = 1
+    x = np.zeros((2, MAX_POINTS + 1))
+    x[1, :-1] = 1
+    x[0, -1] = 5
     values = native.evaluate(x)
+    np.testing.assert_array_equal(values[:, -1], [5, 1, 2, 0, 0, 0])
     np.testing.assert_array_equal(
-        values, np.repeat([[2], [1], [2], [0], [0], [0]], MAX_POINTS, axis=1)
+        values[:, :-1], np.broadcast_to([[2], [1], [2], [0], [0], [0]], (6, MAX_POINTS))
     )
     for bad in [True, 1j, np.float32(1), "1"]:
         with pytest.raises(TypeError):
@@ -209,12 +211,11 @@ def test_native_count_pointer_boundaries_and_maximum_batch(
         np.zeros(2),
         np.zeros((3, 2)),
         np.zeros((2, 1, 1)),
-        np.zeros((2, MAX_POINTS + 1)),
     ],
 )
-def test_input_shape_dtype_and_memory_bounds(bad: object) -> None:
+def test_input_shape_and_dtype(bad: object) -> None:
     with pytest.raises((TypeError, ValueError)):
-        validate_inputs(bad)
+        validate_layout(bad)
 
 
 def test_program_identity_detached_graph_and_admission() -> None:
