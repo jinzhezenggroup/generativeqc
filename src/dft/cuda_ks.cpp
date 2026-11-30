@@ -789,21 +789,20 @@ struct CudaKsPlan::Impl : KsStateStorage {
     std::optional<DirectJkExchangeCombination> combination;
     if (combine_source_eligible && (!composite_build || std::strcmp(composite_build, "0") != 0))
       combination = DirectJkExchangeCombination{provider.strategy().spec, range_correction->spec};
-    check(phase_source->prepare(
-              device, {system}, options.max_iterations, direct_nbf, required, source_budget,
-              selection,
-              has_range_correction ? "cuda_ks_range_resident_values_prepare"
-                                   : "cuda_ks_resident_values_prepare",
-              source_cold_phase, generic_fock, phase_source_screening,
-              managed_source ? std::min(buckets.ceiling, std::size_t{3} << 30) : buckets.ceiling,
-              false, auto_policy, buckets.mask, spins,
-              (automatic_range || separate_direct_range ||
-               (has_exchange && (host.ceiling || disk.ceiling) && !mixed_source)) &&
-                  !std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
-              has_exchange && !mixed_source ? host.ceiling : 0, host.mask, host_tile.ceiling,
-              has_exchange && !mixed_source ? disk.ceiling : 0, disk.mask, disk_directory,
-              combination ? &*combination : nullptr),
-          phase_source->reason());
+    check(
+        phase_source->prepare(device, {system}, options.max_iterations, direct_nbf, required,
+                              source_budget, selection,
+                              has_range_correction ? "cuda_ks_range_resident_values_prepare"
+                                                   : "cuda_ks_resident_values_prepare",
+                              source_cold_phase, generic_fock, phase_source_screening,
+                              buckets.ceiling, false, auto_policy, buckets.mask, spins,
+                              (automatic_range || separate_direct_range ||
+                               (has_exchange && (host.ceiling || disk.ceiling) && !mixed_source)) &&
+                                  !std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
+                              has_exchange && !mixed_source ? host.ceiling : 0, host.mask,
+                              host_tile.ceiling, has_exchange && !mixed_source ? disk.ceiling : 0,
+                              disk.mask, disk_directory, combination ? &*combination : nullptr),
+        phase_source->reason());
     // Default only inside the existing repeated cold range-source admission;
     // explicit qualification may exercise smaller or non-automatic owners.
     if (combine_source_eligible && phase_source->active() &&
