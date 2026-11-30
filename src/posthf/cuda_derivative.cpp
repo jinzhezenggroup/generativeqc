@@ -148,7 +148,9 @@ generativeqc_status contract_weighted_eri_shell_derivative_cuda(
     auto fixed_bytes = checked_add(checked_mul(std::size_t{12}, sizeof(double)), record_bytes);
     fixed_bytes = checked_add(
         fixed_bytes, checked_mul(expansion_terms, sizeof(molecule::CartesianExpansionTerm)));
-    WeightedEriRecordStage records(stage_budget, fixed_bytes);
+    WeightedEriRecordStage<scf::CudaWeightedEriPrimitive,
+                           sizeof(scf::CudaWeightedEriResult)>
+        records(stage_budget, fixed_bytes);
     if (!records.can_hold_record()) {
       detail = "weighted ERI shell-gradient stage budget cannot hold one record";
       return GENERATIVEQC_STATUS_OUT_OF_MEMORY;

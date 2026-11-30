@@ -5,8 +5,6 @@
 #include <new>
 #include <vector>
 
-#include "scf/cuda_weighted_eri.hpp"
-
 namespace generativeqc::posthf {
 
 /** Host staging for a CUDA weighted ERI contraction with one result tile.
@@ -14,12 +12,13 @@ namespace generativeqc::posthf {
  * device copy of the admitted record capacity. Host growth happens outside
  * consumer calls, so its overlapping old/new buffers also fit that budget.
  */
+template <class Record, std::size_t ResultBytes>
 class WeightedEriRecordStage {
  public:
   WeightedEriRecordStage(std::size_t stage_budget, std::size_t fixed_bytes)
       : available_bytes_(stage_budget > fixed_bytes ? stage_budget - fixed_bytes : 0),
         limit_(available_bytes_ >= result_bytes
-                   ? (available_bytes_ - result_bytes) / (2 * sizeof(scf::CudaWeightedEriPrimitive))
+                   ? (available_bytes_ - result_bytes) / (2 * sizeof(Record))
                    : 0) {}
 
   bool can_hold_record() const { return limit_ != 0; }
@@ -44,20 +43,20 @@ class WeightedEriRecordStage {
   }
 
   auto& emplace_back() { return records_.emplace_back(); }
-  void push_back(const scf::CudaWeightedEriPrimitive& record) { records_.push_back(record); }
+  void push_back(const Record& record) { records_.push_back(record); }
   void clear() { records_.clear(); }
   bool empty() const { return records_.empty(); }
   auto size() const { return records_.size(); }
   auto data() const { return records_.data(); }
   std::size_t consumer_budget() const {
-    return available_bytes_ - records_.capacity() * sizeof(scf::CudaWeightedEriPrimitive);
+    return available_bytes_ - records_.capacity() * sizeof(Record);
   }
 
  private:
-  static constexpr auto result_bytes = 2 * sizeof(scf::CudaWeightedEriResult);
+  static constexpr auto result_bytes = 2 * ResultBytes;
   std::size_t available_bytes_;
   std::size_t limit_;
-  std::vector<scf::CudaWeightedEriPrimitive> records_;
+  std::vector<Record> records_;
 };
 
 }  // namespace generativeqc::posthf
