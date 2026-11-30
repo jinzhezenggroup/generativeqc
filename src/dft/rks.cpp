@@ -22,6 +22,7 @@
 #include "dft/semilocal_family.hpp"
 #include "dft/xc.hpp"
 #include "runtime/df_progress_trace.hpp"
+#include "runtime/host_cache_budget.hpp"
 #include "runtime/resource_usage.hpp"
 #include "scf/fock_build.hpp"
 #include "scf/fock_prepared.hpp"
@@ -737,11 +738,12 @@ ScfResult run_rks(
   // Repeated CPU SCF builds see an immutable geometry/grid. Retain the complete
   // order-1 AO grid only when its exact FP64 footprint is bounded; larger
   // workloads keep the existing tile-streaming recomputation path.
-  constexpr std::size_t kCpuRksAoCacheMaximumBytes = 64ULL * 1024ULL * 1024ULL;
   std::optional<dft::RksAoCache> ao_cache;
-  if (evaluate_xc.cached_direct) {
+  if (evaluate_xc.cached_direct && options.cpu_rks_ao_cache_bytes) {
     const auto cache_bytes = dft::rks_ao_cache_bytes(basis, grid, ks.ao_order);
-    if (cache_bytes <= kCpuRksAoCacheMaximumBytes) {
+    if (cache_bytes <= options.cpu_rks_ao_cache_bytes &&
+        (cache_bytes <= defaults::legacy_cpu_rks_ao_cache_bytes ||
+         cache_bytes <= runtime::automatic_host_cache_bytes())) {
       try {
         ao_cache.emplace(dft::prepare_rks_ao_cache(basis, grid, ks.ao_order));
       } catch (const std::bad_alloc&) {

@@ -11,6 +11,10 @@ extern "C" int generativeqc_resource_ks_cpu_host_v1(const std::uint64_t*, std::s
                                                     std::uint64_t*, std::size_t);
 extern "C" int generativeqc_resource_ks_cpu_fleet_v1(const std::uint64_t*, std::size_t,
                                                      std::uint64_t, std::uint64_t*, std::size_t);
+extern "C" int generativeqc_resource_ks_cpu_fleet_v2(const std::uint64_t*, std::size_t,
+                                                     std::uint64_t, std::uint64_t, std::uint32_t,
+                                                     std::uint32_t, std::uint64_t, std::uint64_t*,
+                                                     std::size_t);
 extern "C" int generativeqc_resource_ks_cpu_df_fleet_v1(const std::uint64_t*, std::size_t,
                                                         std::uint64_t, std::uint64_t*, std::size_t);
 extern "C" int generativeqc_resource_ks_cpu_df_force_fleet_v1(const std::uint64_t*, std::size_t,
@@ -104,7 +108,10 @@ void test_fleet_owner() {
 
 void test_fleet_bridge() {
   std::array<std::uint64_t, 34> shapes{};
-  const std::array<std::uint64_t, 17> first{2,  2, 2,   2, 6,   1, 0, 0, 6144,
+  constexpr std::uint64_t points = (1ULL << 20) + 1;
+  constexpr std::uint64_t cache_bytes = 32 * 2 * points;
+  constexpr std::uint64_t floor = 128ULL << 20;
+  const std::array<std::uint64_t, 17> first{2,  2, 2,   2, 6,   1, 0, 0, points,
                                             24, 8, 256, 8, 100, 1, 0, 0};
   std::copy(first.begin(), first.end(), shapes.begin());
   std::copy(first.begin(), first.end(), shapes.begin() + 17);
@@ -112,14 +119,14 @@ void test_fleet_bridge() {
   shapes[17 + 15] = 1;
   shapes[17 + 16] = 768;
   std::array<std::uint64_t, 47> values{};
-  require(generativeqc_resource_ks_cpu_fleet_v1(shapes.data(), shapes.size(), 1 << 20,
-                                                values.data(), values.size()) == 0,
+  require(generativeqc_resource_ks_cpu_fleet_v2(shapes.data(), shapes.size(), floor, 0, 0, 0,
+                                                cache_bytes, values.data(), values.size()) == 0,
           "ragged KS fleet bridge failed");
   for (std::size_t index = 0; index < 12; ++index)
     require(values[index] == values[15 + index] + values[31 + index],
             "ragged KS component total is incorrect");
-  require(values[12] == values[28] + values[44] && values[13] == 1 << 20 &&
-              values[14] == values[12] + values[13] && values[43] == 0,
+  require(values[12] == values[28] + values[44] && values[13] == floor &&
+              values[14] == values[12] + values[13] && values[27] == cache_bytes && values[43] == 0,
           "KS fleet floor, retained lifetime or UKS cache is incorrect");
   const auto preserves = [&] {
     return std::all_of(values.begin(), values.end(), [](auto value) { return value == 314159; });
@@ -152,10 +159,11 @@ void test_fleet_bridge() {
             "overlapping KS buffers were accepted or modified");
   std::array<std::uint64_t, 48> adjacent{};
   std::copy(first.begin(), first.end(), adjacent.begin());
-  require(generativeqc_resource_ks_cpu_fleet_v1(adjacent.data(), 17, 0, adjacent.data() + 17, 31) ==
-                  0 &&
+  require(generativeqc_resource_ks_cpu_fleet_v2(adjacent.data(), 17, 0, 0, 0, 0, cache_bytes - 1,
+                                                adjacent.data() + 17, 31) == 0 &&
+              adjacent[17 + 15 + 12] == 0 &&
               std::equal(first.begin(), first.end(), adjacent.begin()),
-          "disjoint adjacent KS buffers were rejected or input was modified");
+          "short AO allowance did not preserve streaming and disjoint storage");
   const auto huge_items = std::numeric_limits<std::size_t>::max() / 17;
   require(generativeqc_resource_ks_cpu_fleet_v1(shapes.data(), huge_items * 17, 0, values.data(),
                                                 15 + 16 * huge_items) != 0 &&
@@ -163,7 +171,7 @@ void test_fleet_bridge() {
           "overflowing KS byte ranges were accepted");
   constexpr auto maximum = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
   const auto retained = generativeqc::scf::cpu_ks_host_resources(
-      {2, 2, 2, 2, 6, 1, 0, 0, 6144, 24, 8, 256, 8, 100, true, false, 0})[13];
+      {2, 2, 2, 2, 6, 1, 0, 0, points, 24, 8, 256, 8, 100, true, false, 0})[13];
   std::array<std::uint64_t, 31> single{};
   require(generativeqc_resource_ks_cpu_fleet_v1(first.data(), 17, maximum - retained, single.data(),
                                                 single.size()) == 0 &&

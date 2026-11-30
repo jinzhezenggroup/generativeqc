@@ -11,6 +11,7 @@
 #include "dft/host_force_resources.hpp"
 #include "integrals/packed_spherical_eri.hpp"
 #include "scf/cuda/eigensolver_types.hpp"
+#include "scf/default_controls.hpp"
 #include "scf/eigensolver_workspace.hpp"
 #include "tensor/cuda_binding_resources.hpp"
 
@@ -96,7 +97,8 @@ inline std::uint64_t cpu_ks_packed_value_bytes(std::uint64_t orbital_aos) {
  * Invalid topology and overflow throw before returning a partial inventory.
  */
 inline std::array<std::uint64_t, 16> ks_host_resources(
-    const KsHostResourceShape& shape, KsHostExecution execution = KsHostExecution::cpu) {
+    const KsHostResourceShape& shape, KsHostExecution execution = KsHostExecution::cpu,
+    std::uint64_t ao_cache_bytes = defaults::legacy_cpu_rks_ao_cache_bytes) {
   using Bytes = std::uint64_t;
   constexpr Bytes maximum = std::numeric_limits<std::int64_t>::max();
   const auto sum = [](std::initializer_list<Bytes> values) {
@@ -233,9 +235,8 @@ inline std::array<std::uint64_t, 16> ks_host_resources(
       host_xc ? sum({product({8, tile, shape.orbital_aos, shape.first_ao_derivatives ? 4u : 1u}),
                      product({8, shape.spins, orbital_square})})
               : 0;
-  constexpr Bytes cache_cap = 64 << 20;
   const auto cache = cpu && shape.first_ao_derivatives && shape.spins == 1 &&
-                             shape.grid_points <= cache_cap / 32 / shape.orbital_aos
+                             shape.grid_points <= ao_cache_bytes / 32 / shape.orbital_aos
                          ? product({32, shape.grid_points, shape.orbital_aos})
                          : 0;
   const auto nonlocal_work = shape.nonlocal_correlation
@@ -335,10 +336,12 @@ class KsHostFleetResources {
         workspace_(checked_sum(0, workspace_floor)),
         peak_(checked_sum(retained_, workspace_)) {}
 
-  std::array<std::uint64_t, 16> append(const KsHostResourceShape& shape, std::uint64_t copies = 1,
-                                       KsHostExecution execution = KsHostExecution::cpu) {
+  std::array<std::uint64_t, 16> append(
+      const KsHostResourceShape& shape, std::uint64_t copies = 1,
+      KsHostExecution execution = KsHostExecution::cpu,
+      std::uint64_t ao_cache_bytes = defaults::legacy_cpu_rks_ao_cache_bytes) {
     if (!copies) throw std::invalid_argument("KS fleet repetition must be positive");
-    const auto item = ks_host_resources(shape, execution);
+    const auto item = ks_host_resources(shape, execution, ao_cache_bytes);
     auto next_totals = totals_;
     for (std::size_t index = 0; index < next_totals.size(); ++index)
       next_totals[index] = checked_sum(next_totals[index], checked_product(copies, item[index]));

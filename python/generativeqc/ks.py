@@ -1436,7 +1436,11 @@ def profiled_ks_options(
 
 
 def native_ks_options(
-    options: typing.Any, *, library: typing.Any = None, backend: int = 0
+    options: typing.Any,
+    *,
+    library: typing.Any = None,
+    backend: int = 0,
+    cpu_ao_cache_bytes: int | None = None,
 ) -> typing.Any:
     """Lower one compiler KS execution plan into the current semantic C ABI.
 
@@ -1504,15 +1508,20 @@ def native_ks_options(
         )
         nonlocal_descriptor._radii_owner = nonlocal_radii
 
-    def bind_nonlocal_grid(descriptor: typing.Any) -> None:
-        """Retain every borrowed grid field through native preparation."""
+    def bind_execution_controls(descriptor: typing.Any) -> None:
+        """Bind explicit capacity and retain the optional grid through prepare."""
         if nonlocal_descriptor is not None:
             descriptor.nonlocal_grid_version = 1
             descriptor.nonlocal_grid = ctypes.pointer(nonlocal_descriptor)
             descriptor._nonlocal_grid_owner = nonlocal_descriptor
 
+        if cpu_ao_cache_bytes is not None:
+            descriptor.ao_cache_bytes = cpu_ao_cache_bytes
+
     descriptor_type = (
-        _native.NonlocalGridKsOptionsDescriptor
+        _native.CpuAoCacheKsOptionsDescriptor
+        if cpu_ao_cache_bytes is not None
+        else _native.NonlocalGridKsOptionsDescriptor
         if split_grid
         else _native.ApplicationPrecisionKsOptionsDescriptor
         if options._precision_budget is not None
@@ -1541,7 +1550,7 @@ def native_ks_options(
     )
     descriptor._domain_owner = domain
     descriptor._radii_owner = radii
-    bind_nonlocal_grid(descriptor)
+    bind_execution_controls(descriptor)
     if options._precision_budget is not None:
         descriptor.application_energy_budget = options._precision_budget[0]
         descriptor.application_max_force_budget = options._precision_budget[1]
@@ -1649,7 +1658,7 @@ def native_ks_options(
     descriptor._components_owner = components
     descriptor._exchange_owner = exchange_terms
     descriptor._radii_owner = radii
-    bind_nonlocal_grid(descriptor)
+    bind_execution_controls(descriptor)
     if descriptor_type is not _native.KsOptionsDescriptor:
         prefix = _native.KsOptionsDescriptor.from_buffer(descriptor)
         prefix._extension_owner = descriptor

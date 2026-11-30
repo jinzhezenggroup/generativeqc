@@ -2291,9 +2291,25 @@ class Calculator:
         if active_ks_options is not None and self._ks_options_version >= 1:
             from .ks import native_ks_options
 
+            ao_cache_bytes = None
+            if self._device_name == "cpu" and resource_plan is not None:
+                from .resources_ks import selected_cpu_ao_cache_bytes
+
+                ao_cache_bytes = selected_cpu_ao_cache_bytes(resource_plan)
+            elif self._device_name == "cpu" and hasattr(
+                self._library, "generativeqc_resource_ks_cpu_fleet_v2"
+            ):
+                from generativeqc_compiler.common.resources import MAX_BYTES
+
+                # No modeled owner to reserve: native still checks physical
+                # headroom before admitting a large optional cache.
+                ao_cache_bytes = MAX_BYTES
             descriptor.ks_options = ctypes.pointer(
                 native_ks_options(
-                    active_ks_options, library=self._library, backend=self._backend
+                    active_ks_options,
+                    library=self._library,
+                    backend=self._backend,
+                    cpu_ao_cache_bytes=ao_cache_bytes,
                 )
             )
         if self._method in _COUPLED_CLUSTER_METHODS:
