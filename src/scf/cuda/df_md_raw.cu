@@ -1,12 +1,14 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "runtime/resource_cuda.cuh"
 #include "scf/cuda/df_md_layout.hpp"
 #include "scf/cuda/df_md_raw.hpp"
 #include "scf/cuda/df_md_transforms.cuh"
+#include "scf/cuda_density_fitting_md.hpp"
 
 namespace generativeqc::scf::cuda_execution {
 namespace {
@@ -153,6 +155,59 @@ struct CudaDfMdRaw {
   }
 };
 
+namespace {
+struct RawHermiteLayouts {
+  std::size_t nbf, naux, components_bytes, host_fixed;
+  DfMdLayout pairs, auxiliaries;
+
+  CudaDfMdRawCapacity capacity() const noexcept {
+    return {components_bytes + pairs.device_bytes + auxiliaries.device_bytes,
+            host_fixed + pairs.host_peak_bytes + auxiliaries.host_peak_bytes};
+  }
+};
+
+RawHermiteLayouts raw_hermite_layouts(const core::System& orbital, const core::System& auxiliary,
+                                      std::size_t device_budget, std::size_t host_budget,
+                                      bool materialize) {
+  using namespace df_md_layout_detail;
+  if (orbital.atoms.size() != auxiliary.atoms.size())
+    throw std::invalid_argument("DF raw Hermite geometries differ");
+  for (std::size_t atom = 0; atom < orbital.atoms.size(); ++atom)
+    if (orbital.atoms[atom].atomic_number != auxiliary.atoms[atom].atomic_number ||
+        orbital.atoms[atom].position != auxiliary.atoms[atom].position)
+      throw std::invalid_argument("DF raw Hermite geometries differ");
+  const auto nbf = molecule::ao_count(orbital), naux = molecule::ao_count(auxiliary);
+  const auto components_bytes =
+      multiply(add(multiply(nbf, add(nbf, 1)) / 2, naux), sizeof(Component));
+  const auto host_fixed = add(sizeof(CudaDfMdRaw), multiply(2, components_bytes));
+  if (device_budget < components_bytes || host_budget < host_fixed)
+    throw std::length_error("DF raw Hermite component metadata exceeds budget");
+  auto pairs = layout(orbital, false, device_budget - components_bytes, host_budget - host_fixed,
+                      materialize, true);
+  auto auxiliaries = layout(auxiliary, true, device_budget - components_bytes - pairs.device_bytes,
+                            host_budget - host_fixed - pairs.host_peak_bytes, materialize, true);
+  return {nbf, naux, components_bytes, host_fixed, std::move(pairs), std::move(auxiliaries)};
+}
+}  // namespace
+
+}  // namespace generativeqc::scf::cuda_execution
+
+namespace generativeqc::scf {
+CudaDfMdRawCapacity cuda_df_md_raw_capacity(const core::System& orbital,
+                                            const core::System& auxiliary,
+                                            std::size_t device_budget,
+                                            std::size_t host_budget) noexcept {
+  try {
+    return cuda_execution::raw_hermite_layouts(orbital, auxiliary, device_budget, host_budget,
+                                               false)
+        .capacity();
+  } catch (...) {
+    return {};
+  }
+}
+}  // namespace generativeqc::scf
+
+namespace generativeqc::scf::cuda_execution {
 generativeqc_status create_cuda_df_md_raw(int device, const core::System& orbital,
                                           const core::System& auxiliary, double range_omega,
                                           std::size_t device_budget, std::size_t host_budget,
@@ -180,22 +235,9 @@ generativeqc_status create_cuda_df_md_raw(int device, const core::System& orbita
   }
   try {
     using namespace df_md_layout_detail;
-    if (orbital.atoms.size() != auxiliary.atoms.size())
-      throw std::invalid_argument("DF raw Hermite geometries differ");
-    for (std::size_t i = 0; i < orbital.atoms.size(); ++i)
-      if (orbital.atoms[i].atomic_number != auxiliary.atoms[i].atomic_number ||
-          orbital.atoms[i].position != auxiliary.atoms[i].position)
-        throw std::invalid_argument("DF raw Hermite geometries differ");
-    const auto n = molecule::ao_count(orbital), a = molecule::ao_count(auxiliary);
-    const auto components_bytes = multiply(add(multiply(n, add(n, 1)) / 2, a), sizeof(Component));
-    const auto host_fixed = add(sizeof(CudaDfMdRaw), multiply(2, components_bytes));
-    if (device_budget < components_bytes || host_budget < host_fixed)
-      throw std::length_error("DF raw Hermite component metadata exceeds budget");
-    const auto pairs = layout(orbital, false, device_budget - components_bytes,
-                              host_budget - host_fixed, true, true);
-    const auto auxiliaries =
-        layout(auxiliary, true, device_budget - components_bytes - pairs.device_bytes,
-               host_budget - host_fixed - pairs.host_peak_bytes, true, true);
+    const auto layouts = raw_hermite_layouts(orbital, auxiliary, device_budget, host_budget, true);
+    const auto& pairs = layouts.pairs;
+    const auto& auxiliaries = layouts.auxiliaries;
     // Layouts outlive the candidate so every failed upload drains before their
     // pageable source storage is destroyed.
     auto candidate = std::make_unique<CudaDfMdRaw>();
@@ -206,7 +248,7 @@ generativeqc_status create_cuda_df_md_raw(int device, const core::System& orbita
     const auto component_capacity =
         multiply(add(candidate->pairs.host.capacity(), candidate->auxiliaries.host.capacity()),
                  sizeof(Component));
-    if (component_capacity > multiply(2, components_bytes))
+    if (component_capacity > multiply(2, layouts.components_bytes))
       throw std::length_error("DF raw Hermite component capacity exceeds its host envelope");
     error = cudaStreamCreateWithFlags(&candidate->preparation, cudaStreamNonBlocking);
     if (error == cudaSuccess) error = candidate->prepare(pairs, candidate->pair, candidate->pairs);
@@ -214,13 +256,14 @@ generativeqc_status create_cuda_df_md_raw(int device, const core::System& orbita
       error = candidate->prepare(auxiliaries, candidate->auxiliary, candidate->auxiliaries);
     if (error == cudaSuccess) error = cudaStreamSynchronize(candidate->preparation);
     if (error != cudaSuccess) return fail(error);
-    candidate->resources = {components_bytes + pairs.device_bytes + auxiliaries.device_bytes,
+    const auto capacity = layouts.capacity();
+    candidate->resources = {capacity.device_bytes,
                             sizeof(CudaDfMdRaw) + component_capacity,
-                            host_fixed + pairs.host_peak_bytes + auxiliaries.host_peak_bytes,
+                            capacity.host_peak_bytes,
                             pairs.primitives.size(),
                             auxiliaries.primitives.size(),
-                            n,
-                            a};
+                            layouts.nbf,
+                            layouts.naux};
     resources = candidate->resources;
     *owner = candidate.release();
     return GENERATIVEQC_STATUS_SUCCESS;
