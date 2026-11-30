@@ -288,6 +288,65 @@ def test_cs46_def2_ecp_saddle_gate(
             optimize_saddle(*args, **controls)
 
 
+def test_cs46_ecp_gate_uses_native_method_identity_without_compiler_resolution(
+    canonical_records: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    method = resolve_method("B3LYP-D3(BJ)", spin="unpolarized")
+    calculator = _calculator(canonical_records, 55, method, initial_guess=None)
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("qualified ECP-saddle identity check imported compiler resolver")
+
+    monkeypatch.setattr("generativeqc_compiler.method.resolve_method", forbidden)
+    with pytest.raises(MemoryError, match="output_budget_bytes"):
+        optimize_saddle(
+            calculator,
+            ((55, (0, 0, 0)), (1, (0.1, 0.2, 5.5))),
+            masses=(132.90545196, 1.00782503223),
+            accepted_frame_warm_start=True,
+            cold_fock_damping=RksColdFockDamping(2, 0.5, 1 << 20),
+            output_budget_bytes=1,
+        )
+
+
+def test_cs46_ecp_catalog_miss_does_not_fall_back_to_compiler(
+    canonical_records: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ctypes
+    from types import SimpleNamespace
+
+    method = resolve_method("B3LYP-D3(BJ)", spin="unpolarized")
+    calculator = _calculator(canonical_records, 55, method, initial_guess=None)
+
+    def miss(_selector: bytes, _size: int, _backend: int, output: Any) -> int:
+        from generativeqc import _native
+        from generativeqc._named_ks import _CatalogBindingV2
+
+        binding = ctypes.cast(output, ctypes.POINTER(_CatalogBindingV2)).contents
+        binding.identifier = None
+        binding.identity = None
+        binding.spin = 0
+        binding.correction_role = 0
+        binding.facade_carrier = 0
+        return _native.STATUS_SUCCESS
+
+    calculator._library = SimpleNamespace(generativeqc_ks_catalog_lookup_v2=miss)
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("native catalog miss retried compiler method resolution")
+
+    monkeypatch.setattr("generativeqc_compiler.method.resolve_method", forbidden)
+    with pytest.raises(NotImplementedError, match="selected native KS catalog"):
+        optimize_saddle(
+            calculator,
+            ((55, (0, 0, 0)), (1, (0.1, 0.2, 5.5))),
+            masses=(132.90545196, 1.00782503223),
+            accepted_frame_warm_start=True,
+            cold_fock_damping=RksColdFockDamping(2, 0.5, 1 << 20),
+            output_budget_bytes=1,
+        )
+
+
 @pytest.mark.parametrize(
     "case",
     (

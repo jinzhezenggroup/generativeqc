@@ -310,11 +310,12 @@ GENERATIVEQC_D4_EEQ_HD inline bool solve_response(int n, Layout w, int coordinat
 namespace eeq_detail {
 /** Factor the same augmented EEQ system used by the cooperative force provider.
  * Inputs have already passed shape, table and coordinate validation. */
+template <class Pivot>
 GENERATIVEQC_D4_EEQ_HD inline D4Status factor_charge_system(int atoms, const std::int32_t* numbers,
                                                             const double* xyz, double total_charge,
                                                             EEQTables tables, double* raw_cn,
                                                             double* rhs_slope, double* lu,
-                                                            double* charges, int* pivots) {
+                                                            double* charges, Pivot* pivots) {
   const int extent = atoms + 1;
   for (int atom = 0; atom < atoms; ++atom) raw_cn[atom] = 0;
   for (std::size_t index = 0; index < static_cast<std::size_t>(extent) * extent; ++index)

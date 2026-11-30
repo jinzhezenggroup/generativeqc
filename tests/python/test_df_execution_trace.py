@@ -94,6 +94,9 @@ int main(int argc, char** argv) {
       second.finish();
     }
     TraceRegion other_stream("must_not_be_recorded", nullptr);
+    capturing = true;
+    { TraceRegion body("conditional_graph_body", stream); }
+    capturing = false;
   }
   if (events != 8 || syncs != (progress ? 5U : 1U)) return 3;
   capturing = true;
@@ -140,7 +143,7 @@ int main(int argc, char** argv) {
         assert starts.keys() == ends.keys()
         assert any(r["status"] == "stream_complete" for r in ends.values())
         captured_ends = [r for r in ends.values() if r["execution"] == "graph_capture"]
-        assert len(captured_ends) == 2
+        assert len(captured_ends) == 3
         assert all(r["status"] == "graph_constructed" for r in captured_ends)
         assert all(r["elapsed_ms"] >= 0 for r in rows)
         submitted = [
@@ -167,8 +170,12 @@ int main(int argc, char** argv) {
     executed, captured, failed = map(json.loads, output.read_text().splitlines())
     assert executed["valid"] is True
     assert executed["execution"] == "stream"
-    assert [r["parent"] for r in executed["regions"]] == [-1, 0, 1, 0]
-    assert all(r["gpu_ms"] > 0 for r in executed["regions"])
+    assert [r["parent"] for r in executed["regions"]] == [-1, 0, 1, 0, 0]
+    *timed, graph_body = executed["regions"]
+    assert all(r["gpu_ms"] > 0 for r in timed)
+    assert graph_body["name"] == "conditional_graph_body"
+    assert graph_body["execution"] == "graph_capture"
+    assert graph_body["gpu_ms"] is None
     assert executed["profiler_event_count"] == 8
     assert executed["counters"] == {
         "cache_hits": 2,
