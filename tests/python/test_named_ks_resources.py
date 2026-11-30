@@ -29,7 +29,7 @@ def library() -> Any:
 
 
 @pytest.mark.parametrize("backend", ["cpu", "cuda"])
-@pytest.mark.parametrize("counts", [(1,), (2, 3, 7), (4096, 1), (1,) * 4100])
+@pytest.mark.parametrize("counts", [(1,), (2, 3, 7), (4096, 1), (4097,), (1,) * 4100])
 def test_fleet_capacity_matches_independent_single_owner_layouts(
     library: Any, backend: str, counts: tuple[int, ...], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -48,10 +48,11 @@ def test_fleet_capacity_matches_independent_single_owner_layouts(
     assert resources_d3._ks_d3_inventory(counts, backend, library) == expected
 
 
-@pytest.mark.parametrize("backend,counts", [(2, [1]), (0, [0]), (1, [4097])])
+@pytest.mark.parametrize("backend,counts", [(2, [1]), (0, [0]), (1, [4097, 0])])
 def test_invalid_query_leaves_receipt_unchanged(
     library: Any, backend: int, counts: list[int]
 ) -> None:
+    """Reject an invalid fleet without writing even a valid prefix to the receipt."""
     query = library.generativeqc_ks_d3_resource_query_v1
     query.argtypes = [
         ct.c_int32,

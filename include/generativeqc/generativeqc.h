@@ -3729,7 +3729,8 @@ GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_cold_rk
 /** @native-contract generativeqc_ks_d3_resource_query_v1
  * @behavior Query the capacities of KS's retained per-system D3 correction owners.
  * @inputs A CPU_REFERENCE or CUDA selector, nonempty uint32 atom counts, and an ABI-headed
- * output are required. Every item must satisfy the production D3 atom bound.
+ * output are required. Each item's Cartesian replay extent (`3 * atom_count`) must fit
+ * `uint32_t`; native allocation and fleet byte extents must also fit.
  * @outputs Publishes summed host/device/table/workspace capacities. maximum_bytes is the
  * minimum aggregate dispersion cap under the named batch's equal-per-item budget rule;
  * it can exceed the sum of retained bytes for ragged inputs. Output is unchanged on failure.

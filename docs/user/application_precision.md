@@ -560,7 +560,9 @@ and complete force evaluation remain in effect. Density change is diagnostic,
 not an additional orbital-policy candidate gate. Direct force finalization uses
 the same gradient norm; DF retains its separate complete physical-state proof,
 including its existing final AO-commutator, density/projector, trace,
-idempotency, canonicality and response-token checks.
+idempotency, canonicality and response-token checks. Requested canonicality
+uses the [Löwdin density maximum](../developer/df_final_state.md) for its
+reconstruction and projector comparisons.
 Either tighter energy or density controls restore the historical strict
 physical gate regardless of the default or explicit orbital request, including
 stricter audit solves; the default must not weaken their reference calculation.

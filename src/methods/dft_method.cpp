@@ -1074,8 +1074,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
     // Explicit stationarity also tightens canonical density reconstruction to
     // the requested tolerance before stationary second-order reuse is allowed.
     limits.stationarity_tolerance = std::min(1e-9, options_.density_tolerance);
+    const auto root = scf::solver::final_density_overlap_root(ints.overlap, ints.nbf, &x);
     if (!dft::validate_ks_final_state(current.identity, ints.overlap, ints.hcore, *cpu_physical_,
-                                      candidate, limits, compute_weighted_density, state, detail)) {
+                                      candidate, limits, compute_weighted_density, state, detail,
+                                      nullptr, &root)) {
       invalidate_final_state();
       return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
     }
@@ -4242,13 +4244,14 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     if (dispersion->composite_profile == 0) {
       std::vector<std::uint32_t> atom_counts;
       atom_counts.reserve(systems.size());
-      const auto bound = dispersion->kind == 3 ? dft::dispersion::kD4MaximumAtoms
-                                               : dft::dispersion::kD3ReplayAtomLimit;
       for (const auto& system : systems) {
-        if (system.atoms.size() > bound)
+        const auto count = system.atoms.size();
+        if (dispersion->kind == 3 ? !dft::dispersion::d4_runtime_atom_count_indexable(
+                                        context.requested_backend, count)
+                                  : count > dft::dispersion::kD3ReplayAtomLimit)
           throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                            "dispersion system exceeds the production per-system atom bound");
-        atom_counts.push_back(static_cast<std::uint32_t>(system.atoms.size()));
+                            "dispersion topology exceeds the provider's atom indexing range");
+        atom_counts.push_back(static_cast<std::uint32_t>(count));
       }
       const auto correction_cap =
           dispersion->kind == 3

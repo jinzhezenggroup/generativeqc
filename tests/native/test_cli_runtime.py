@@ -1918,15 +1918,15 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["status"], "unsupported")
 
-    def test_named_d3_inventory_preserves_native_shape_refusal(self) -> None:
-        """A topology rejected by D3 cannot receive an electronic-only plan."""
+    def test_named_d3_inventory_uses_native_budget_above_old_atom_limit(self) -> None:
+        """Quote the correction above the old atom limit and refuse a short lease."""
         atoms = 4098
         geometry = self.root / "above-d3-domain.xyz"
         geometry.write_text(
-            f"{atoms}\nshape-only refusal fixture\n"
+            f"{atoms}\nshape-only budget fixture\n"
             + "".join(f"H {2 * index} 0 0\n" for index in range(atoms))
         )
-        result = self.cli(
+        command = (
             "resources",
             str(geometry),
             "--units",
@@ -1936,10 +1936,23 @@ class RuntimeTests(unittest.TestCase):
             "--basis",
             "sto-3g",
         )
-        self.assertEqual(result.returncode, 2, result.stderr)
+        result = self.cli(*command)
+        self.assertEqual(result.returncode, 0, result.stderr)
         plan = json.loads(result.stdout)
-        self.assertEqual(plan["status"], "unsupported")
-        self.assertIn("native D3 correction inventory rejects", plan["diagnostic"])
+        correction = plan["correction_inventory"]
+        self.assertEqual(correction["owner"], "native-ks-d3-layout-v1")
+        required_bytes = correction["minimum_maximum_bytes"]
+        self.assertGreater(required_bytes, 0)
+
+        exact = self.cli(*command, "--dispersion-memory-bytes", str(required_bytes))
+        self.assertEqual(exact.returncode, 0, exact.stderr)
+        self.assertEqual(json.loads(exact.stdout)["correction_inventory"], correction)
+
+        short = self.cli(*command, "--dispersion-memory-bytes", str(required_bytes - 1))
+        self.assertEqual(short.returncode, 2, short.stderr)
+        refused = json.loads(short.stdout)
+        self.assertEqual(refused["status"], "infeasible")
+        self.assertIn("dispersion memory budget", refused["diagnostic"])
 
     def test_cuda_ks_cli_uses_shared_native_host_fleet_without_gpu(self) -> None:
         """Synthetic device leaves retain both real native fleet owners."""

@@ -5,6 +5,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "api/host_resources.hpp"
 #include "scf/ks_host_resources.hpp"
 
 extern "C" int generativeqc_resource_ks_cpu_host_v1(const std::uint64_t*, std::size_t,
@@ -314,6 +315,19 @@ void test_df_force_fleet_bridge() {
               force[13] == std::max(force[29], force[30]) && force[15 + 5] == energy[15 + 5] &&
               force[12] == energy[12] + 24 * 3,
           "DF forces did not price the metric response phase independently of the retained fit");
+  const auto all_electron = force;
+  shape[7] = 5;
+  require(generativeqc_resource_ecp_workspace_v1(shape[1], shape[2], shape[0], shape[4], shape[7],
+                                                 0, &shape[16]) == 0 &&
+              shape[16] > 0 && force_query() == 0 && force[29] == all_electron[29] + shape[16] &&
+              force[30] == all_electron[30],
+          "fitted ECP workspace must overlap setup but not streamed force replay");
+  --shape[16];
+  force.fill(9);
+  require(force_query() != 0 &&
+              std::all_of(force.begin(), force.end(), [](auto value) { return value == 9; }),
+          "short fitted ECP workspace published a capacity quote");
+  ++shape[16];
   force.fill(9);
   shape[21] = 4;
   require(force_query() != 0 &&
