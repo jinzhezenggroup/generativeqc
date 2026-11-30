@@ -10,6 +10,7 @@ or a numerical surrogate for the method's energy away from that geometry.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import time
@@ -112,6 +113,8 @@ class MolecularModel:
         without loading native code. Unsupported method/basis/device or missing
         analytic-gradient capabilities fail through the existing Calculator
         at execution, with no reference/CPU or finite-difference fallback.
+        Nucleus counts must fit the native system descriptor; execution sizes
+        are admitted by the selected scientific owner, not by a frontend cap.
         Compiled owners must be closed to release native workspaces.
         """
         from generativeqc_compiler.common.resources import ResourceBudget
@@ -154,8 +157,10 @@ class MolecularModel:
         if options.get("integral_storage") == "direct" and backend != "cpu":
             raise ValueError("direct integral AD storage currently requires CPU")
         object.__setattr__(self, "_integral_options", tuple(sorted(options.items())))
-        if not isinstance(elements, tuple) or not 1 <= len(elements) <= 256:
-            raise ValueError("molecular elements must be a tuple of 1 to 256 nuclei")
+        if not isinstance(elements, tuple) or not elements:
+            raise ValueError("molecular elements must be a nonempty tuple of nuclei")
+        if len(elements) >= 2**32:
+            raise ValueError("molecular nucleus count exceeds the native uint32 ABI")
         numbers = tuple(atomic_number(element) for element in elements)
         if type(charge) is not int or not -(2**31) <= charge < 2**31:
             raise ValueError("molecular charge must be an int32")
@@ -584,11 +589,23 @@ class _MolecularSource:
 
 
 class _MolecularCapture:
-    def __init__(self, backend: str, device: int, input_names: set[str]) -> None:
+    """Bind distinct sources within the per-specialization capture envelope."""
+
+    def __init__(
+        self,
+        backend: str,
+        device: int,
+        input_names: set[str],
+        *,
+        max_nodes: int,
+        max_bytes: int,
+    ) -> None:
         if any(name.startswith(_PREFIX) for name in input_names):
             raise ValueError(f"compiled inputs cannot use reserved prefix {_PREFIX}")
         self.backend, self.device = backend, device
-        self.sources: list[_MolecularSource] = []
+        self.sources: dict[str, _MolecularSource] = {}
+        self.max_nodes, self.max_bytes = max_nodes, max_bytes
+        self.geometry_nodes = self.capture_bytes = 0
 
     def __enter__(self) -> Self:
         self.token = _CAPTURE.set(self)
@@ -659,19 +676,30 @@ class _MolecularCapture:
             "derivative_order": order,
         }
         identity = canonical_hash(payload)
-        source = next(
-            (
-                source
-                for source in self.sources
-                if canonical_hash(source.payload()) == identity
-            ),
-            None,
-        )
+        source = self.sources.get(identity)
+        differentiable = any(node.spec.differentiable for node in geometry.live_nodes)
         if source is None:
-            if len(self.sources) >= 16:
-                raise ValueError(
-                    "compiled molecular source count exceeds the 16-source budget"
-                )
+            geometry_nodes = self.geometry_nodes + len(geometry.live_nodes)
+            if geometry_nodes > self.max_nodes:
+                raise ValueError("compiled molecular geometry exceeds node budget")
+            # Quote the serialized record and the potential simultaneous FP64
+            # feeds: scalar energy, snapshot, and requested derivative orders.
+            # Solver arenas have independent native admission.
+            metadata_bytes = len(
+                json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+            )
+            frame_bytes = sum(
+                node.spec.size * node.spec.itemsize
+                for node in geometry.outputs.values()
+            )
+            capture_bytes = (
+                self.capture_bytes
+                + metadata_bytes
+                + 8
+                + frame_bytes * (1 + (order if differentiable else 0))
+            )
+            if capture_bytes > self.max_bytes:
+                raise ValueError("compiled molecular snapshots exceed byte budget")
             prefix = f"{_PREFIX}{identity}_"
             source = _MolecularSource(
                 operator,
@@ -682,11 +710,12 @@ class _MolecularCapture:
                 tuple(parameters),
                 order,
             )
-            self.sources.append(source)
+            self.sources[identity] = source
+            self.geometry_nodes, self.capture_bytes = geometry_nodes, capture_bytes
         energy = input_array(
             source.energy, TensorSpec((), role="input", differentiable=False)
         )
-        if not any(node.spec.differentiable for node in geometry.live_nodes):
+        if not differentiable:
             return energy
         detached_spec = replace(
             coordinates.node.spec, role="input", differentiable=False
@@ -747,7 +776,7 @@ class _MolecularRuntime:
         )
         self.profile_counts[stage] = self.profile_counts.get(stage, 0) + 1
 
-    def register(self, sources: list[_MolecularSource]) -> None:
+    def register(self, sources: tuple[_MolecularSource, ...]) -> None:
         for source in sources:
             previous = self.sources.get(source.energy)
             if previous is not None and previous.payload() != source.payload():

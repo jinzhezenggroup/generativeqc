@@ -152,7 +152,11 @@ def _native(
             str(source),
             str(result),
             *(
-                ["--contracted-sweep"]
+                [
+                    "--contracted-sweep-large"
+                    if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1"
+                    else "--contracted-sweep"
+                ]
                 if contracted_sweep
                 else ["--batch-sp"]
                 if batch_sp
@@ -361,6 +365,47 @@ def test_raw_df_cartesian_sp_batch_cross_window(tmp_path: Path) -> None:
     _qualify_raw_df_source(
         "sp-cross-window", False, False, 64, tmp_path, batch_sp=True, coordinate=0
     )
+
+
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+    reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the wide-label DF replay",
+)
+def test_raw_df_cartesian_sp_batch_scatter_above_old_atom_bound(tmp_path: Path) -> None:
+    """Relabel one active center across the old cutoff without changing the source."""
+    small = _fixture("sp-cross-window")
+    small["direction"].fill(0)
+    small["direction"][1, 0] = 1
+    label = [0, 97]
+    large = dict(small)
+    large["centers"] = np.zeros((98, 3))
+    large["centers"][label] = small["centers"]
+    large["direction"] = np.zeros_like(large["centers"])
+    large["direction"][label] = small["direction"]
+    for role in ("orbital", "auxiliary"):
+        large[role] = [
+            (label[atom], angular, radial) for atom, angular, radial in small[role]
+        ]
+
+    expected, baseline_work = _native(small, tmp_path, batch_sp=True)
+    actual, large_work = _native(large, tmp_path, batch_sp=True)
+    reference = DfOracle(small).evaluate(small["centers"])
+    for field in ("three_center", "metric"):
+        np.testing.assert_allclose(
+            actual[field], reference[field], atol=3e-10, rtol=3e-10
+        )
+        np.testing.assert_allclose(
+            actual[f"direction_{field}"],
+            reference[f"gradient_{field}"][1, 0],
+            atol=8e-10,
+            rtol=5e-9,
+        )
+    for field in ("gradient", "hvp"):
+        wanted = np.zeros_like(large["direction"])
+        wanted[label] = expected[field]
+        np.testing.assert_allclose(actual[field], wanted, atol=2e-9, rtol=5e-9)
+    for counter in ("groups", "components_per_pass", "records_per_pass"):
+        assert large_work[counter] == baseline_work[counter]
 
 
 @pytest.mark.parametrize(
