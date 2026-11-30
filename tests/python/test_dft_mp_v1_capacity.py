@@ -3087,11 +3087,11 @@ int main() {
  const auto automatic_options=read(&automatic_tile);
  assert(automatic_options.second.automatic_xc_tile_points);
  assert(automatic_options.second.xc_tile_points==256);
- auto force=primary; force.force_tile_points=1024;
+ auto force=primary; force.force_tile_points=8192;
  const auto force_options=read(&force);
  assert(force_options.first==legacy.first && force_options.second.xc_tile_points==37);
- assert(force_options.second.xc_force_tile_points==1024);
- force.force_tile_points=4097;
+ assert(force_options.second.xc_force_tile_points==8192);
+ force.force_tile_points=std::uint64_t{1}<<31;
  bool invalid_force=false; try {read(&force);}catch(const std::invalid_argument&){invalid_force=true;}
  assert(invalid_force);
  assert((legacy.first.element_radii==std::array<double,119>{}));

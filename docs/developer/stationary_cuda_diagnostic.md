@@ -220,8 +220,10 @@ See the [preparation decision](../../.agents/notes/implemented/numerics/2026-09-
 
 ## Bounded resources and failure
 
-Preparation admits at most 32 atoms, 128 AOs, 4096 points per tile, 4096 task
-descriptors per resident/native page, and 128 source-weight terms. The default
+Preparation admits at most 32 atoms, 128 AOs, 4096 task descriptors per
+resident/native page, and 128 source-weight terms. Explicit point tiles use
+signed 32-bit grid extents and must fit the computed arena and per-window
+work budgets. The default
 `max_primitive_records=16,000,000` is a **per-native-page primitive-work budget**,
 not a cap on the total logical force traversal. Any number of individually admitted
 pages may contribute to one force execution; cumulative `primitive_records` remains

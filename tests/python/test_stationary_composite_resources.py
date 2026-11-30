@@ -220,7 +220,7 @@ def test_sub_256_tiles_remain_available_under_a_smaller_total_budget() -> None:
     assert selected.host_bound == baseline.host_bound
 
 
-@pytest.mark.parametrize("tile", [0, True, 4097])
+@pytest.mark.parametrize("tile", [0, True, 2**31])
 def test_explicit_tile_domain_is_not_silently_reinterpreted(tile: int) -> None:
     with pytest.raises(ValueError, match="tile_points"):
         _plan(tile_points=tile)

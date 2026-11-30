@@ -86,7 +86,7 @@ def test_chunk_tail_preserves_point_order_and_original_tile_boundaries(
         {"atoms": 1 << 63},
         {"grid_points": 0},
         {"grid_points": (1 << 40) + 1},
-        {"tile_points": 4097},
+        {"tile_points": 2**31},
         {"max_grid_points": True},
         {"max_grid_pair_visits": 0},
         {"max_pending_tiles": 0},
