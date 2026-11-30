@@ -737,8 +737,9 @@ retain the original density/feature/Vxc submission counts; the native work censu
 reports actual `compact_groups`, `compact_tiles` and `compact_nonempty_tiles`.
 
 `GENERATIVEQC_CUDA_XC_RAGGED_BATCH=0` restores the original 32–128-AO admission.
-Unset or a nonzero value permits larger groups. Density/panel/potential launches
-use each group's actual maximum extent and include every cross-block term.
+Unset or a nonzero value permits larger groups within the exact launch and byte
+limits, including more than 1024 selected AOs when they fit. Density/panel/potential
+launches use each group's actual maximum extent and include every cross-block term.
 The existing additional byte cap includes retained panels, local potentials,
 features and descriptors; shrinking groups and bounded fallbacks remain active.
 Preparation trace `cuda_xc_batch_plan` reports `compact_large_tiles` separately

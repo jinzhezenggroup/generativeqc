@@ -5,9 +5,15 @@ compact-contraction candidate additionally retains mapped work/local matrices.
 Selected AO domains are never merged, including in the batched candidate.
 """
 
+from .xc_contraction_cuda import DEFAULT_XC_MATRIX_SCHEDULE, XcMatrixSchedule
 
-def emit_native_xc_point_batch_plan() -> str:
+
+def emit_native_xc_point_batch_plan(
+    schedule: XcMatrixSchedule = DEFAULT_XC_MATRIX_SCHEDULE,
+) -> str:
     """Return a pure host selector with explicit residency and overflow bounds."""
+    if not isinstance(schedule, XcMatrixSchedule):
+        raise TypeError("XC point batch planning requires XcMatrixSchedule")
     return r"""
 bool compact_point_batch_admitted(const CudaXcLayout& layout,
                                   const std::vector<std::size_t>& offsets,
@@ -16,7 +22,13 @@ bool compact_point_batch_admitted(const CudaXcLayout& layout,
   for (std::size_t tile = first; tile < end; ++tile) {
     const auto active = layout.local_ao ? offsets[tile + 1] - offsets[tile] : layout.nao;
     const auto count = std::min(layout.tile_points, layout.npoint - tile * layout.tile_points);
-    if (active && (active < 32 || active > (ragged ? 1024 : 128) || count < 32)) return false;
+    if (!active) continue;
+    if (active < 32 || (!ragged && active > 128) || count < 32) return false;
+    // Local potential launches visit the upper triangle of contraction tiles
+    // in grid.x. Use the emitted tile size and avoid overflowing the product.
+    constexpr std::size_t max_grid_x = 0x7fffffff;
+    const auto columns = 1 + (active - 1) / @TILE@;
+    if (columns > max_grid_x || columns > (2 * max_grid_x) / (columns + 1)) return false;
   }
   return true;
 }
@@ -123,4 +135,4 @@ CudaXcPointBatchPlan prepare_point_batch_plan(const CudaXcLayout& layout,
   if (compact) return prepare_point_batch_plan(layout, offsets, requested_tiles, device_budget, false);
   return {};
 }
-"""
+""".replace("@TILE@", str(schedule.tile))

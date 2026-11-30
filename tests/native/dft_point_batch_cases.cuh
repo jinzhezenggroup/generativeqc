@@ -10,7 +10,7 @@ void ragged_extent_cases() {
   require(grid.point_count() == 2 * tile_points, "ragged boundary grid shape");
   // The independent small-domain bilinears below qualify the shared bodies.
   // Here full incumbent matrices expose missing far-away cross-block pairs,
-  // upper-bound launch truncation, spin strides and the >1024 fallback.
+  // upper-bound launch truncation, spin strides and domains beyond 1024 AOs.
   for (std::size_t extent : {129U, 257U, 513U, 1024U, 1025U})
     for (bool uks : {false, true}) {
       CudaXcAoTiles maps;
@@ -24,7 +24,7 @@ void ragged_extent_cases() {
                       &maps);
       batched.plan->prepare_point_batches(2, 64ULL << 20, true, true);
       const auto& batch = batched.plan->point_batch_plan();
-      require(batch.compact == (extent <= 1024), "ragged extent admission boundary");
+      require(batch.compact, "ragged extent rejected despite fitting the allowance");
       require(batch.device_bytes <= (64ULL << 20), "ragged extent exceeded its allowance");
       auto density_matrix = density(basis.nao, uks ? 2U : 1U);
       Fixture serial(basis, grid, 1U, uks, tile_points, CudaXcAoPrecision::Fp64, false, 0.75, 1.0,
