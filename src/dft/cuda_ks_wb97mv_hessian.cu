@@ -1413,7 +1413,6 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       // charges the actual residency to the overall device lease below.
       owner->options.geometry.max_ao_jet_values = 1ULL << 29;
       owner->options.geometry.max_ao_primitive_terms = 1ULL << 31;
-      owner->options.max_frozen_exact_bytes = 128ULL << 20;
     }
     auto vv10_grid_options = owner->options.grid;
     if (separate) {
@@ -1639,11 +1638,31 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       exact_options.max_batch_workspace_bytes = 384ULL << 20;
       exact_options.max_batch_projection_bytes = 96ULL << 20;
     }
-    // A dense sweep can reuse contracted frozen Fock derivatives instead of
-    // revisiting the same right direction's primitive jets.
-    const auto frozen_bytes = product(product(coordinates, panels + coordinates), sizeof(double));
-    exact_options.prefer_fresh_direction_batches =
-        dense && frozen_bytes <= owner->options.max_frozen_exact_bytes;
+    // Only dense exact consumers can reuse these columns. A larger optional
+    // table must not replace the original J/K schedule or displace other caches.
+    const auto frozen_bytes =
+        dense && owner->has_exact
+            ? product(product(coordinates, panels + coordinates), sizeof(double))
+            : 0;
+    const bool wide_exact = owner->options.grid.wide_cartesian_grid;
+    const auto exact_cache_limit = options.max_frozen_exact_bytes.value_or(
+        wide_exact ? SIZE_MAX : options.ordinary_frozen_exact_target_bytes);
+    constexpr std::size_t early_wide_exact_bytes = 128ULL << 20;
+    const bool defer_frozen_exact = wide_exact && frozen_bytes > early_wide_exact_bytes;
+    const bool allow_frozen_exact = frozen_bytes != 0 && frozen_bytes <= exact_cache_limit;
+    exact_options.prefer_fresh_direction_batches = allow_frozen_exact && !defer_frozen_exact;
+    const auto retain_frozen_exact = [&] {
+      if (!allow_frozen_exact || owner->frozen_exact || frozen_bytes > owner->remaining) return;
+      const auto allocation = runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes);
+      if (allocation == cudaErrorMemoryAllocation) {
+        (void)cudaGetLastError();
+        owner->frozen_exact = nullptr;
+      } else {
+        check(allocation);
+        owner->charge(frozen_bytes);
+        owner->receipt.frozen_exact_bytes = frozen_bytes;
+      }
+    };
     const auto& exchange = owner->fock.primary->strategy().spec.exchange;
     exact_options.full_exchange_fraction = 0;
     if (owner->fock.correction) {
@@ -1662,14 +1681,15 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
           owner->exact.prepare(batch, item, expected, exact_options, detail, false, &exact_failure);
       if (status == GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
           exact_failure == CudaWb97mvJkAdmissionFailure::canonical_source_limit &&
-          mode == CudaKsWb97mvHessianMode::dense_only &&
-          exact_options.prefer_fresh_direction_batches && frozen_bytes < owner->remaining &&
-          shape.spins == 1 && !owner->has_df && !owner->fock.correction) {
+          mode == CudaKsWb97mvHessianMode::dense_only && allow_frozen_exact &&
+          frozen_bytes < owner->remaining && shape.spins == 1 && !owner->has_df &&
+          !owner->fock.correction) {
         // A derivative-only schedule is not a fallback for arbitrary HVPs.
         // Reserve its required table before admitting the screened source.
         check(runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes));
         owner->charge(frozen_bytes);
         owner->receipt.frozen_exact_bytes = frozen_bytes;
+        exact_options.prefer_fresh_direction_batches = true;
         exact_options.max_workspace_bytes =
             std::min(exact_options.max_workspace_bytes, owner->remaining);
         status = owner->exact.prepare(batch, item, expected, exact_options, detail, true);
@@ -1888,19 +1908,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
                                      owner->options.cpks.resident_precision);
         }
       }
-      if (owner->has_exact && !owner->frozen_exact &&
-          frozen_bytes <= owner->options.max_frozen_exact_bytes &&
-          frozen_bytes <= owner->remaining) {
-        const auto allocation = runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes);
-        if (allocation == cudaErrorMemoryAllocation) {
-          (void)cudaGetLastError();
-          owner->frozen_exact = nullptr;
-        } else {
-          check(allocation);
-          owner->charge(frozen_bytes);
-          owner->receipt.frozen_exact_bytes = frozen_bytes;
-        }
-      }
+      if (!defer_frozen_exact) retain_frozen_exact();
       if (!defer_core_cache) retain_core_cache();
     }
     const auto induced_bytes = owner->induced.work().device_bytes;
@@ -2087,6 +2095,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
             "stationary Hessian optional projected metric RHS");
       owner->charge(owner->induced.work().device_bytes - prior);
     }
+    if (defer_frozen_exact) retain_frozen_exact();
     if (dense && owner->options.grid.wide_cartesian_grid) {
       // The grid checks the actual panel against its own lease as well. Leave
       // this growing cache last so it cannot displace the other retained maps.
