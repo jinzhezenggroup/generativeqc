@@ -21,6 +21,7 @@
 #include "methods/named_ks_catalog.hpp"
 #include "runtime/web_job_progress.hpp"
 #include "scf/solver/orbital_preview.hpp"
+#include "vibrations.hpp"
 
 namespace {
 
@@ -288,7 +289,8 @@ class Model {
   }
 
   /** Evaluate one geometry using the same native method owners as the desktop CLI. */
-  CalculationResult evaluate(std::span<const double> xyz, bool forces) {
+  CalculationResult evaluate(std::span<const double> xyz, bool forces,
+                             bool capture_outputs = true) {
     job_progress::report(job_progress::Phase::Preparation);
     for (std::size_t atom = 0; atom < atoms_.size(); ++atom) {
       atoms_[atom].x = xyz[atom * 3];
@@ -328,6 +330,10 @@ class Model {
       options.energy_tolerance = 1e-10;
       options.density_tolerance = 1e-8;
     }
+    if (!capture_outputs) {
+      options.energy_tolerance = std::min(options.energy_tolerance, 1e-11);
+      options.density_tolerance = std::min(options.density_tolerance, 1e-9);
+    }
     std::optional<generativeqc::System> auxiliary_system;
     if (options.method == GENERATIVEQC_METHOD_DF_RCCSD_T) {
       if (!auxiliary_)
@@ -351,6 +357,7 @@ class Model {
       throw std::invalid_argument(
           "Analytic forces are unavailable for this method, basis and geometry. Try an energy-only "
           "calculation.");
+    if (!capture_outputs) return calculation.execute(properties);
     const auto family = generativeqc::method_capabilities(options.method).family;
     const bool mean_field = family == GENERATIVEQC_METHOD_FAMILY_HARTREE_FOCK ||
                             family == GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL;
@@ -538,6 +545,36 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
     last_diagnostics.pop_back();
     last_diagnostics += ",\"geometryEvaluations\":[" + evaluations.str() + "]}";
   });
+}
+
+/** Analyze the supplied geometry in Å and return mode-major Cartesian data
+ * through the diagnostics buffer, preserving the previous orbital snapshot. */
+extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigned count, int charge,
+                                  unsigned multiplicity, const char* method, const char* basis,
+                                  unsigned grid_level, const double* basis_data,
+                                  unsigned basis_size, const double* auxiliary_data,
+                                  unsigned auxiliary_size, double temperature) {
+  return guarded(
+      [&] {
+        job_progress::Capture suppress_displaced_scf(nullptr);
+        Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
+                    {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
+        std::ostringstream diagnostic;
+        diagnostic << std::setprecision(17);
+        web_vibrations::write_modes(
+            diagnostic, {numbers, count}, model.coordinates, temperature,
+            [&](std::span<const double> point) {
+              auto evaluation = model.evaluate(point, true, false);
+              if (!evaluation.forces)
+                throw std::runtime_error("A displaced geometry did not return forces.");
+              return std::move(*evaluation.forces);
+            },
+            [](std::size_t completed) {
+              forward_job_progress(job_progress::Phase::Vibrations, completed);
+            });
+        last_diagnostics = diagnostic.str();
+      },
+      false);
 }
 
 /** Fill a z-fastest orthogonal grid in Bohr from the last successful calculation.

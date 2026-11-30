@@ -5,7 +5,7 @@
 namespace generativeqc::runtime::web_job_progress {
 
 /** Integer wire values shared with the browser Worker. No native trace or I/O. */
-enum class Phase : int { Preparation = 1, Electronic, ScfIteration, Forces, Geometry, Results };
+enum class Phase : int { Preparation = 1, Electronic, ScfIteration, Forces, Geometry, Results, Vibrations };
 
 #ifdef __EMSCRIPTEN__
 using Receiver = void (*)(Phase, std::size_t) noexcept;

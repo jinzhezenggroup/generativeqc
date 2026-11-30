@@ -46,6 +46,7 @@
 #include "molecule/basis.hpp"
 #include "molecule/nuclear_gradient.hpp"
 #include "runtime/df_progress_trace.hpp"
+#include "runtime/web_job_progress.hpp"
 #include "runtime/resource_ledger.hpp"
 #include "runtime/resource_usage.hpp"
 #include "scf/fock_precision.hpp"
@@ -2714,6 +2715,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
           GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
           "native DFT analytic forces are unqualified for this prepared context (#2151)");
     if (!result.convergence.converged) return;
+    runtime::web_job_progress::report(runtime::web_job_progress::Phase::Forces);
     dft::CudaKsFinalStateToken token;
     dft::VerifiedKsFinalState frame;
     std::string detail;

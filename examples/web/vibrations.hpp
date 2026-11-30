@@ -1,0 +1,182 @@
+#pragma once
+
+#include <Eigen/Eigenvalues>
+#include <Eigen/QR>
+#include <Eigen/SVD>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <numbers>
+#include <ostream>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+namespace web_vibrations {
+
+inline constexpr double step_bohr = 0.005;
+
+/** Use abridged CIAAW standard atomic weights. Elements without a standard
+ * weight have no browser default; do not silently substitute a mass number. */
+inline double mass(unsigned atomic_number) {
+  constexpr std::array weights{
+      0.,     1.0080, 4.0026, 6.94,   9.0122, 10.81,  12.011, 14.007, 15.999, 18.998, 20.180,
+      22.990, 24.305, 26.982, 28.085, 30.974, 32.06,  35.45,  39.95,  39.098, 40.078, 44.956,
+      47.867, 50.942, 51.996, 54.938, 55.845, 58.933, 58.693, 63.546, 65.38,  69.723, 72.630,
+      74.922, 78.971, 79.904, 83.798, 85.468, 87.62,  88.906, 91.224, 92.906, 95.95,  0.,
+      101.07, 102.91, 106.42, 107.87, 112.41, 114.82, 118.71, 121.76, 127.60, 126.90, 131.29,
+      132.91, 137.33, 138.91, 140.12, 140.91, 144.24, 0.,     150.36, 151.96, 157.25, 158.93,
+      162.50, 164.93, 167.26, 168.93, 173.05, 174.97, 178.49, 180.95, 183.84, 186.21, 190.23,
+      192.22, 195.08, 196.97, 200.59, 204.38, 207.2,  208.98, 0.,     0.,     0.,     0.,
+      0.,     0.,     232.04, 231.04, 238.03};
+  if (atomic_number >= weights.size() || !weights[atomic_number])
+    throw std::invalid_argument(
+        "No standard atomic weight is available for an element in this geometry.");
+  return weights[atomic_number];
+}
+
+/** Compute kJ/mol energy and J/(mol K) entropy/Cv, for vibrations only.
+ * A soft or imaginary mode makes the full harmonic partition function invalid. */
+inline void write_thermo(std::ostream& out, std::span<const double> frequencies,
+                         double temperature) {
+  constexpr double gas_constant = 8.31446261815324;
+  constexpr double hc_over_k = 1.4387768775039338;
+  if (std::ranges::any_of(frequencies, [](double frequency) { return frequency <= 1.; })) {
+    out << "null";
+    return;
+  }
+  double zpe = 0, thermal = 0, entropy = 0, heat_capacity = 0;
+  for (const double frequency : frequencies) {
+    const double kelvin = hc_over_k * frequency;
+    zpe += gas_constant * kelvin / 2;
+    const double scaled = kelvin / temperature;
+    if (scaled > 700.) continue;
+    const double exponential = std::exp(-scaled);
+    const double vacancy = -std::expm1(-scaled);
+    const double occupation = exponential / vacancy;
+    thermal += gas_constant * kelvin * occupation;
+    entropy += gas_constant * (scaled * occupation - std::log(vacancy));
+    heat_capacity += gas_constant * std::pow(scaled / vacancy, 2) * exponential;
+  }
+  const double internal_energy = zpe + thermal;
+  const double free_energy = (internal_energy - temperature * entropy) / 1000;
+  if (!std::isfinite(internal_energy) || !std::isfinite(free_energy) || !std::isfinite(entropy) ||
+      !std::isfinite(heat_capacity)) {
+    out << "null";
+    return;
+  }
+  out << "{\"zpeKJMol\":" << zpe / 1000 << ",\"internalKJMol\":" << internal_energy / 1000
+      << ",\"helmholtzKJMol\":" << free_energy << ",\"entropyJMolK\":" << entropy
+      << ",\"cvJMolK\":" << heat_capacity << '}';
+}
+
+/** A complete energy Hessian from paired force evaluations at +/-step_bohr.
+ * Work in the mass-weighted complement of all rigid modes, rather than
+ * deleting the five or six smallest eigenvalues (which could be imaginary).
+ */
+template <typename Force, typename Progress>
+void write_modes(std::ostream& out, std::span<const int> numbers, std::span<const double> xyz,
+                 double temperature, Force&& force, Progress&& progress) {
+  using Eigen::Index;
+  using Eigen::MatrixXd;
+  using Eigen::Vector3d;
+  using Eigen::VectorXd;
+  if (!std::isfinite(temperature) || temperature <= 0.)
+    throw std::invalid_argument("Temperature must be finite and greater than 0 K.");
+  constexpr std::size_t numeric_budget = 16u << 20;
+  const auto size = xyz.size();
+  if (!size || size > numeric_budget / sizeof(double) / (16 * size + 32))
+    throw std::length_error("Dense vibrational workspace exceeds the browser's 16 MiB budget.");
+  const auto dimension = static_cast<Index>(size);
+  VectorXd root_mass(dimension);
+  Vector3d center = Vector3d::Zero();
+  double total_mass = 0;
+  for (Index offset = 0; offset < dimension; offset += 3) {
+    const double weight = mass(numbers[offset / 3]);
+    root_mass.segment<3>(offset).setConstant(std::sqrt(weight));
+    center += weight * Eigen::Map<const Vector3d>(xyz.data() + offset);
+    total_mass += weight;
+  }
+  center /= total_mass;
+  MatrixXd rotations(dimension, 3);
+  MatrixXd translations = MatrixXd::Zero(dimension, 3);
+  for (Index offset = 0; offset < dimension; offset += 3) {
+    const Vector3d centered = Eigen::Map<const Vector3d>(xyz.data() + offset) - center;
+    translations.block<3, 3>(offset, 0).diagonal().setConstant(root_mass[offset] /
+                                                               std::sqrt(total_mass));
+    for (Index axis = 0; axis < 3; ++axis)
+      rotations.block<3, 1>(offset, axis) =
+          root_mass[offset] * Vector3d::Unit(axis).cross(centered);
+  }
+  rotations -= (translations * (translations.transpose() * rotations)).eval();
+  Eigen::JacobiSVD<MatrixXd> rotation_svd(rotations, Eigen::ComputeThinU);
+  const auto singular = rotation_svd.singularValues();
+  const Index rotation_count =
+      numbers.size() == 1 ? 0 : (singular.array() > 1e-8 * singular[0]).count();
+  if (numbers.size() > 1 && rotation_count < 2)
+    throw std::invalid_argument("The geometry has undefined rotational rank.");
+  const Index rigid_count = 3 + rotation_count;
+  out << "{\"temperatureK\":" << temperature << ",\"stepBohr\":" << step_bohr
+      << ",\"rigidCount\":" << rigid_count;
+  std::vector<double> frequencies;
+  if (dimension == rigid_count) {
+    out << ",\"asymmetry\":0,\"modes\":[],\"thermo\":";
+    write_thermo(out, frequencies, temperature);
+    out << '}';
+    return;
+  }
+  MatrixXd rigid(dimension, rigid_count);
+  rigid.leftCols(3) = translations;
+  rigid.rightCols(rotation_count) = rotation_svd.matrixU().leftCols(rotation_count);
+  const MatrixXd complement =
+      Eigen::HouseholderQR<MatrixXd>(rigid).householderQ() *
+      MatrixXd::Identity(dimension, dimension).rightCols(dimension - rigid_count);
+  MatrixXd hessian(dimension, dimension);
+  std::vector<double> displaced(xyz.begin(), xyz.end());
+  progress(0);
+  for (Index column = 0; column < dimension; ++column) {
+    displaced[column] = xyz[column] + step_bohr;
+    const auto plus = force(displaced);
+    progress(2 * column + 1);
+    displaced[column] = xyz[column] - step_bohr;
+    const auto minus = force(displaced);
+    progress(2 * column + 2);
+    displaced[column] = xyz[column];
+    if (plus.size() != size || minus.size() != size)
+      throw std::runtime_error("Incomplete force vector for a displaced geometry.");
+    hessian.col(column) = (Eigen::Map<const VectorXd>(minus.data(), dimension) -
+                           Eigen::Map<const VectorXd>(plus.data(), dimension)) /
+                          (2 * step_bohr);
+  }
+  if (!hessian.allFinite()) throw std::runtime_error("Nonfinite finite-difference Hessian.");
+  const double asymmetry = (hessian - hessian.transpose()).cwiseAbs().maxCoeff();
+  hessian = (0.5 * hessian + 0.5 * hessian.transpose()).eval();
+  const VectorXd inverse_masses = root_mass.cwiseInverse();
+  const auto inverse = inverse_masses.asDiagonal();
+  const MatrixXd reduced = complement.transpose() * inverse * hessian * inverse * complement;
+  const Eigen::SelfAdjointEigenSolver<MatrixXd> eigen(reduced);
+  if (eigen.info() != Eigen::Success || !eigen.eigenvalues().allFinite())
+    throw std::runtime_error("Vibrational eigensolver did not converge.");
+  const MatrixXd modes = inverse * complement * eigen.eigenvectors();
+  const double to_cm1 =
+      std::sqrt(4.3597447222060e-18 / (1.66053906892e-27 * std::pow(5.29177210544e-11, 2))) /
+      (2 * std::numbers::pi * 299792458.0 * 100);
+  out << ",\"asymmetry\":" << asymmetry << ",\"modes\":[";
+  for (Index mode = 0; mode < modes.cols(); ++mode) {
+    const double eigenvalue = eigen.eigenvalues()[mode];
+    const double frequency = std::copysign(std::sqrt(std::abs(eigenvalue)) * to_cm1, eigenvalue);
+    frequencies.push_back(frequency);
+    if (mode) out << ',';
+    out << "{\"frequencyCm1\":" << frequency << ",\"displacements\":[";
+    for (Index row = 0; row < dimension; ++row) {
+      if (row) out << ',';
+      out << modes(row, mode);
+    }
+    out << "]}";
+  }
+  out << "],\"thermo\":";
+  write_thermo(out, frequencies, temperature);
+  out << '}';
+}
+
+}  // namespace web_vibrations

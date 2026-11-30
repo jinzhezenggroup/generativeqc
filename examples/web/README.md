@@ -101,7 +101,27 @@ The downloadable `.log` records the job input, terminal status, elapsed time,
 and available native analysis: KS history and energy terms, post-HF diagnostics,
 optimizer evaluations, canonical orbital energies and occupations, final geometry
 and forces. Line-search trials are not accepted optimization steps. The log is
-not a Gaussian output file and does not contain population analysis or frequencies.
+not a Gaussian output file and does not contain population analysis.
+
+**振动分析** is off by default. Where analytic forces are available, enable it
+and enter a positive temperature (default 298.15 K). A single point analyzes
+the input geometry; **优化结构** analyzes the final optimized geometry. The
+Worker computes a central difference of analytic forces at ±0.005 Bohr for
+each Cartesian coordinate, with 6 additional force evaluations per atom
+(none for monatomic systems). Frequencies are unscaled, mass-weighted and
+rigid-projected (linear: 3N−5; nonlinear: 3N−6). Imaginary modes are marked
+with `i` and remain playable. A calculation at an unoptimized geometry does
+not establish stationarity. Isotope substitutions and IR/Raman intensities
+are not implemented; the default masses are CIAAW abridged atomic weights.
+
+Pick a mode in **振动频率与热力学** and press **播放**. The wavenumber is reported
+in cm⁻¹; the preview uses a fixed, slowed-down playback period and an adjustable
+amplitude. It does not change the editor geometry or its export. The temperature
+affects the harmonic vibrational contributions (ZPE, U, Helmholtz energy, S,
+and Cv), not the frequencies. No translation, rotation, or electronic terms are
+included. A soft (≤1 cm⁻¹) or imaginary mode precludes the full harmonic
+thermochemistry but does not hide the spectrum. The log retains the results
+and the raw finite-difference Hessian asymmetry.
 
 During a run, the status line shows the current stage, elapsed wall time and,
 for HF/DFT, completed SCF iterations. Geometry optimization displays the current
@@ -147,6 +167,8 @@ node examples/web/wasm-direct-smoke.mjs build-web/examples/web/site compact
 GQC_WEB_URL=http://127.0.0.1:8765/ node examples/web/wasm-direct-smoke.mjs build-web/examples/web/site compact
 # Repeat with GQC_WEB_ERI_SCRATCH=off for the same-engine control.
 node examples/web/eri-scratch-smoke.mjs
+node examples/web/vibration-smoke.mjs
+# To also test in-browser play/stop, set GQC_WEB_URL to the served build.
 # With Playwright and Chromium installed, and the site being served:
 node examples/web/browser-smoke.mjs
 ```

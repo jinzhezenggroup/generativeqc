@@ -163,13 +163,14 @@ self.onmessage = async ({data}) => {
       const basis = await loadFittingBasis(data.job.auxiliaryBasis);
       data.job.auxiliaryData = packBasis(basis, data.job.numbers).data;
     }
-    if (data.job.integralScratch !== false && !data.job.optimize && data.job.method !== "gfn2-xtb") {
+    if (data.job.integralScratch !== false && !data.job.optimize &&
+        data.job.vibrationTemperature === undefined && data.job.method !== "gfn2-xtb") {
       scratch = await openEriScratch();
       module.eriScratch = scratch;
     }
     // Called synchronously from Wasm. postMessage can reach the main thread
     // while the Worker is busy; a Worker-side timer cannot run in that interval.
-    const phases = [null, "preparation", "electronic", "scf", "forces", "geometry", "results"];
+    const phases = [null, "preparation", "electronic", "scf", "forces", "geometry", "results", "vibrations"];
     let lastPhase, lastScf = -Infinity;
     module.onJobProgress = (code, count) => {
       const phase = phases[code];

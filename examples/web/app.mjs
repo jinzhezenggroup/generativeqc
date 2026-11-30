@@ -8,6 +8,8 @@ import {orbitalRows} from "./orbitals.mjs";
 const byId = id => document.getElementById(id);
 const xyz = byId("xyz"), method = byId("method"), basis = byId("basis"), charge = byId("charge");
 const multiplicity = byId("multiplicity"), checkbox = byId("with-forces"), status = byId("job-status");
+const vibrationToggle = byId("with-vibrations"), temperature = byId("vibration-temperature");
+const modePicker = byId("vibration-mode"), vibrationPlayer = byId("play-vibration");
 const engine = byId("engine"), run = byId("run"), optimize = byId("optimize"), cancel = byId("cancel");
 const retryWasm = byId("retry-wasm"), wasmProgress = byId("wasm-progress");
 const activity = byId("calculation-activity"), elapsed = byId("calculation-elapsed");
@@ -32,6 +34,7 @@ const loadingPresets = new Set();
 const undo = [];
 let surfaceTimer;
 let elapsedTimer;
+let vibrationFrame, vibrationRequest;
 
 function message(text, error = false) {
   status.textContent = text; status.dataset.error = error;
@@ -53,6 +56,7 @@ function calculationProgress({phase, count}) {
     scf: `已完成 SCF 第 ${count} 轮，正在继续电子计算`,
     forces: "正在计算解析力",
     results: "正在整理结果",
+    vibrations: `正在计算振动频率 · 位移 ${count}/${6 * active.job.numbers.length}`,
   }[phase];
   if (!stage) return;
   const geometry = active.evaluation ? ` · 几何评估 ${active.evaluation}` : "";
@@ -76,6 +80,10 @@ function buttons() {
     byId("import-smiles"), ...document.querySelectorAll("[data-preset]")]) control.disabled = busy;
   method.disabled = busy || !ready;
   checkbox.disabled = busy || !selected?.cpu || !selected.forces;
+  vibrationToggle.disabled = checkbox.disabled;
+  temperature.disabled = vibrationToggle.disabled || !vibrationToggle.checked;
+  byId("vibration-cost").hidden = temperature.disabled && !active?.job.vibrationTemperature;
+  editMode.disabled = busy || Boolean(vibrationFrame);
   basis.disabled = busy || !ready || method.value === "gfn2-xtb" || Boolean(selected?.basis);
   basisFile.disabled = basisRepresentation.disabled = basis.disabled;
   auxiliaryBasis.disabled = busy || !ready || !selected?.auxiliary;
@@ -173,9 +181,84 @@ function loadCatalog(data) {
 }
 
 function draw() {
-  view.set(model, result?.forces, surface, selection);
+  // Keep the final forces in the report, but leave the optimized geometry uncluttered.
+  const forceVectors = result?.optimized ? undefined : result?.forces;
+  if (vibrationFrame) {
+    view.set(vibrationFrame, undefined, undefined);
+    byId("view-tag").textContent = `振动模式 · ${modePicker.selectedOptions[0].textContent}`;
+    return;
+  }
+  view.set(model, forceVectors, surface, selection);
   byId("view-tag").textContent = cube ? (cube.orbital?.label ?? (cube.example ? "H 2p_z · 解析示例" : "CUBE · 等值点预览"))
-    : result?.forces ? "BALL & STICK · FORCE VECTORS" : "BALL & STICK";
+    : forceVectors ? "BALL & STICK · FORCE VECTORS" : "BALL & STICK";
+}
+
+/** Stop the preview without applying displaced coordinates to the editor. */
+function stopVibration() {
+  if (!vibrationFrame) return;
+  cancelAnimationFrame(vibrationRequest);
+  vibrationFrame = undefined;
+  vibrationPlayer.textContent = "播放";
+  vibrationPlayer.setAttribute("aria-pressed", "false");
+  editorMode();
+}
+
+/** Animate an exaggerated signed mode; playback speed is not physical. */
+function playVibration() {
+  if (vibrationFrame) { stopVibration(); return; }
+  if (!result?.vibrations?.modes.length) return;
+  selectCube(null);
+  const {numbers, coordinates, vibrations} = result;
+  vibrationFrame = {numbers, coordinates: coordinates.slice()};
+  view.holdFit();
+  view.setMode("rotate");
+  byId("view-help").textContent = "振动预览 · 拖动旋转 · 停止后可编辑";
+  vibrationPlayer.textContent = "停止动画";
+  vibrationPlayer.setAttribute("aria-pressed", "true");
+  buttons();
+  const start = performance.now();
+  const amplitude = byId("vibration-amplitude");
+  let modeIndex, direction, maximum;
+  const animate = now => {
+    if (modeIndex !== modePicker.value) {
+      modeIndex = modePicker.value;
+      direction = vibrations.modes[Number(modeIndex)].displacements;
+      maximum = 0;
+      for (let axis = 0; axis < direction.length; axis += 3)
+        maximum = Math.max(maximum, Math.hypot(direction[axis], direction[axis + 1], direction[axis + 2]));
+    }
+    const factor = Number(amplitude.value) * Math.sin((now - start) * Math.PI / 750) / (maximum || 1);
+    coordinates.forEach((value, index) => { vibrationFrame.coordinates[index] = value + factor * direction[index]; });
+    draw();
+    vibrationRequest = requestAnimationFrame(animate);
+  };
+  vibrationRequest = requestAnimationFrame(animate);
+}
+
+/** Keep modes visible when an unstable spectrum precludes thermochemistry. */
+function showVibrations() {
+  stopVibration();
+  const vibrations = result?.vibrations, error = result?.vibrationError;
+  const hint = byId("vibration-status"), thermoOutput = byId("vibration-thermo");
+  byId("vibration-results").hidden = !vibrations && !error;
+  byId("vibration-controls").hidden = !vibrations?.modes.length;
+  thermoOutput.hidden = !vibrations?.thermo;
+  modePicker.replaceChildren();
+  hint.dataset.error = Boolean(error);
+  if (!vibrations) { hint.textContent = error ? `振动分析未完成：${error}` : ""; return; }
+  const {modes, thermo, temperatureK, asymmetry} = vibrations;
+  modes.forEach(({frequencyCm1}, index) => modePicker.add(new Option(
+    `${index + 1} · ${Math.abs(frequencyCm1).toFixed(2)}${frequencyCm1 < 0 ? "i" : ""} cm⁻¹`, index)));
+  hint.textContent = `${modes.length} 个模式 · ${temperatureK} K · Hessian 差分不对称度 ${asymmetry.toExponential(1)} Eₕ/Bohr²。` +
+    (result.optimized ? "" : " 未经优化的几何，频率仅供参考。") +
+    (thermo ? "" : " 有虚频、软模或数值超出范围，未给出振动热力学。") +
+    (modes.length ? " 播放速度和振幅仅用于显示。" : "");
+  if (thermo) thermoOutput.textContent = ["仅振动贡献（不含平动、转动或电子项）",
+    `零点能 ZPE       ${thermo.zpeKJMol.toFixed(5)} kJ/mol`,
+    `内能 U_vib      ${thermo.internalKJMol.toFixed(5)} kJ/mol`,
+    `Helmholtz A_vib ${thermo.helmholtzKJMol.toFixed(5)} kJ/mol`,
+    `熵 S_vib        ${thermo.entropyJMolK.toFixed(5)} J/(mol·K)`,
+    `定容热容 Cv_vib ${thermo.cvJMolK.toFixed(5)} J/(mol·K)`].join("\n");
 }
 
 function showOrbitals() {
@@ -233,6 +316,7 @@ function showResult() {
   container.replaceChildren();
   byId("download").disabled = !result;
   byId("force-results").hidden = !result?.forces;
+  showVibrations();
   showOrbitals();
   if (!result) {
     const hint = document.createElement("p");
@@ -261,6 +345,7 @@ function recordLog(job, started, state, result, error) {
 }
 
 function selectCube(input) {
+  if (input) stopVibration();
   clearTimeout(surfaceTimer);
   cube = input; surface = undefined;
   byId("surface-controls").hidden = !cube;
@@ -497,6 +582,11 @@ function submit(geometry) {
   const job = {...model, method: selected.name, basis: basis.value, charge: Number(charge.value),
     multiplicity: Number(multiplicity.value), withForces: selected.forces && checkbox.checked, optimize: geometry,
     ...(group.dft ? {grid: Number(grid.value)} : {})};
+  if (vibrationToggle.checked && !vibrationToggle.disabled) {
+    const kelvin = temperature.valueAsNumber;
+    if (!Number.isFinite(kelvin) || kelvin <= 0) { message("请输入大于 0 K 的温度。", true); return; }
+    job.vibrationTemperature = kelvin;
+  }
   if (selected.auxiliary) job.auxiliaryBasis = auxiliaryBasis.value;
   if (usesExternalBasis()) {
     const data = pickedBasis();
@@ -587,6 +677,8 @@ function editorMode() {
   view.setMode(editMode.value); clearSelection(); draw(); buttons();
 }
 editMode.addEventListener("change", editorMode);
+vibrationToggle.addEventListener("change", buttons);
+vibrationPlayer.addEventListener("click", playVibration);
 byId("undo").addEventListener("click", () => {
   const previous = undo.pop();
   if (!previous) return;

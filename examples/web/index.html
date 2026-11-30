@@ -59,6 +59,11 @@
           <p class="input-detail">默认级别 3。低级别适合预览；最终能量请检查网格收敛。</p>
         </details>
         <label class="force-option"><input id="with-forces" type="checkbox"> 额外计算解析力（单点）</label>
+        <div class="frequency-options">
+          <label><input id="with-vibrations" type="checkbox" disabled> 振动分析</label>
+          <label for="vibration-temperature">温度 (K)</label><input id="vibration-temperature" type="number" min="0" step="any" value="298.15" disabled>
+        </div>
+        <p class="input-detail" id="vibration-cost" hidden>使用解析力做中心差分，每个原子需额外评估 6 次；建议优化后分析。</p>
         <div class="actions"><button type="button" id="run" class="primary" disabled>运行单点 <span>↗</span></button><button type="button" id="optimize" disabled>优化结构</button><button type="button" id="cancel" hidden>停止</button><button type="button" id="retry-wasm" hidden>重试</button></div>
         <p id="job-status" role="status" class="job-status">正在加载计算引擎…</p>
         <progress id="wasm-progress" max="100" aria-label="WASM 下载进度" hidden></progress>
@@ -84,6 +89,15 @@
           <div class="section"><span>03</span><h2 id="result-title">计算结果</h2><button id="download" class="quiet" type="button" disabled>下载结果 ⤓</button></div>
           <div id="metrics" class="metrics"><span class="placeholder">运行一次计算后，结果在这里显示。</span></div>
           <details id="force-results" hidden><summary>查看原子力 · Eₕ / Bohr</summary><pre id="forces"></pre></details>
+          <details id="vibration-results" open hidden><summary>振动频率与热力学</summary>
+            <p id="vibration-status" class="input-detail" aria-live="polite"></p>
+            <div id="vibration-controls" class="surface-controls" hidden>
+              <label>振动模式 <select id="vibration-mode"></select></label>
+              <button id="play-vibration" type="button" class="quiet" aria-pressed="false">播放</button>
+              <label>振幅 (Å) <input id="vibration-amplitude" type="range" min="0.05" max="0.5" step="0.01" value="0.20"></label>
+            </div>
+            <pre id="vibration-thermo" hidden></pre>
+          </details>
           <details id="orbital-results" open hidden><summary>分子轨道 · 能级与占据</summary>
             <p id="orbital-status" class="input-detail" aria-live="polite"></p><div id="orbital-tables" class="orbital-tables"></div>
           </details>

@@ -56,6 +56,7 @@ jobs:
             -DGENERATIVEQC_CPU_LINALG_PROVIDER=scalar
           cmake --build build-web --target generativeqc_web generativeqc_web_size
           node examples/web/eri-scratch-smoke.mjs
+          node examples/web/vibration-smoke.mjs
           .venv/bin/python examples/web/package-pages.py build-web/examples/web/site dist
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:

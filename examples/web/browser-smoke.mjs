@@ -175,6 +175,7 @@ try {
   assert.ok(calculationPhases.some(phase => phase.includes("计算解析力")));
   assert.ok(Math.abs(Number(await energy()) + 75.2255667) < 1e-4);
   assert.match(await page.locator("#forces").textContent(), /1 O/);
+  assert.match(await page.locator("#view-tag").textContent(), /FORCE VECTORS/);
   await page.locator("#log-results summary").click();
   assert.match(await page.locator("#job-log").textContent(), /Method: PBE-RKS[\s\S]*Grid points: \d+[\s\S]*Physical KS iterations[\s\S]*Analytic forces/);
   const [logFile] = await Promise.all([page.waitForEvent("download"), page.locator("#download-log").click()]);
@@ -274,6 +275,8 @@ try {
   await page.locator("#optimize").click();
   await converged();
   assert.match(await page.locator("#xyz").inputValue(), /Optimized/);
+  assert.equal(await page.locator("#view-tag").textContent(), "BALL & STICK");
+  assert.ok(await page.locator("#force-results").isVisible());
   assert.match(await page.locator("#job-log").textContent(), /Optimization evaluations[\s\S]*Optimized orientation[\s\S]*Analytic forces/);
 
   await page.locator("#xyz").fill("H 0 0 0\nH 0 0 .74");

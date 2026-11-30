@@ -33,6 +33,7 @@ target_link_libraries(generativeqc PRIVATE generativeqc_web_eigen)
 add_executable(generativeqc_web bridge.cpp)
 target_compile_features(generativeqc_web PRIVATE cxx_std_20)
 target_include_directories(generativeqc_web PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_include_directories(generativeqc_web SYSTEM PRIVATE "${web_eigen_SOURCE_DIR}")
 target_link_libraries(generativeqc_web PRIVATE generativeqc)
 # Core objects keep the Release optimization level; avoid expensive whole-module
 # optimizer passes when linking the demo's broad native method catalog.
@@ -40,7 +41,7 @@ target_link_options(generativeqc_web PRIVATE
   --no-entry -O1 -fexceptions
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker,node
   -sSTACK_SIZE=8388608 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=536870912
-  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_gqc_web_run','_gqc_web_optimize','_gqc_web_catalog','_gqc_web_last_error','_gqc_web_last_diagnostics','_gqc_web_sample_orbital']"
+  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_gqc_web_run','_gqc_web_optimize','_gqc_web_vibrations','_gqc_web_catalog','_gqc_web_last_error','_gqc_web_last_diagnostics','_gqc_web_sample_orbital']"
   "-sEXPORTED_RUNTIME_METHODS=['UTF8ToString','HEAPU8','HEAP32','HEAPF64']")
 set(GENERATIVEQC_WEB_SITE_DIR "${CMAKE_CURRENT_BINARY_DIR}/site" CACHE PATH
   "Output directory for the complete static site")

@@ -16,12 +16,26 @@ export function makeJobLog(job, {result, duration, state, error}) {
     `Method: ${job.method.toUpperCase()}`, `Basis: ${job.basis || "method built-in"}`,
     `Charge: ${job.charge}   Spin multiplicity: ${job.multiplicity}   Atoms: ${job.numbers.length}`];
   if (job.grid !== undefined) lines.push(`DFT quadrature level: ${job.grid}`);
+  if (job.vibrationTemperature !== undefined) lines.push(`Vibrational analysis temperature: ${job.vibrationTemperature} K`);
   if (job.auxiliaryBasis) lines.push(`Correlation fitting basis: ${job.auxiliaryBasis} (RHF not fitted)`);
   if (job.basisRepresentation) lines.push(`BSE data version: ${job.basisVersion}   AO representation: ${job.basisRepresentation}`);
   lines.push("", "Input orientation (Å)", ...coordinateLines(job.numbers, job.coordinates));
   if (error) lines.push("", `Diagnostic: ${error}`);
   if (!result) return lines.join("\n") + "\n";
   lines.push(`WASM job time (s): ${fixed(result.wasmSeconds)}`);
+  if (result.vibrationError) lines.push(`Vibrational analysis failed: ${result.vibrationError}`);
+  if (result.vibrations) {
+    const {temperatureK, stepBohr, rigidCount, asymmetry, modes, thermo} = result.vibrations;
+    lines.push("", "Harmonic vibrations (central differences of analytic forces)",
+      `Displacement (Bohr): ${stepBohr}   Projected rigid modes: ${rigidCount}`,
+      `Raw Hessian asymmetry (Eh/Bohr^2): ${sci(asymmetry)}`,
+      ...modes.map(({frequencyCm1}, index) => `  ${index + 1}  ${fixed(Math.abs(frequencyCm1))}${frequencyCm1 < 0 ? "i" : ""} cm^-1`));
+    if (!result.optimized) lines.push("Geometry was not optimized by this job; stationarity is not verified.");
+    if (thermo) lines.push(`Vibrational contributions only at ${temperatureK} K`,
+      `ZPE: ${fixed(thermo.zpeKJMol)} kJ/mol   U: ${fixed(thermo.internalKJMol)} kJ/mol   A: ${fixed(thermo.helmholtzKJMol)} kJ/mol`,
+      `S: ${fixed(thermo.entropyJMolK)} J/(mol K)   Cv: ${fixed(thermo.cvJMolK)} J/(mol K)`);
+    else lines.push("Full harmonic vibrational thermochemistry is unavailable for this spectrum or temperature.");
+  }
   const {ks, correlation, geometryEvaluations, scfPhysicalRms, electronicIterations, integralScratch} = result.diagnostics;
   if (integralScratch) {
     const mib = bytes => (bytes / 2**20).toFixed(1);
