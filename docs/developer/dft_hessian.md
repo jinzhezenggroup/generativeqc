@@ -1700,6 +1700,13 @@ inventory does not expand the domain of budgeted force requests.
 Full-range hybrids reserve their K matrices and, for RKS, the fitted occupied
 projection.
 
+The cold Direct r²SCAN RKS reference for a budgeted dense CUDA Hessian can
+reuse exact ERI values across SCF iterations. This optional cache is admitted
+within the standard Direct source policy and the ledger's unpromised capacity;
+it cannot spend memory promised to the Hessian. An unavailable cache keeps the
+incumbent exact Direct build. Any retained values are audited and released
+before the converged reference is handed to the response owner.
+
 The nonlocal inventory covers Direct and fitted r²SCAN+rVV10 and WB97M-V with
 orbital bases through f and fitted auxiliary bases through g, subject to the
 linked stationary package. Both models admit scalar-semilocal orbital ECPs;
