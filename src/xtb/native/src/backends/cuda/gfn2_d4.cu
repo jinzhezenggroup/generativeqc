@@ -1038,16 +1038,24 @@ __device__ void atm_distance_gradient(double scale, const double* vector, double
  * decode mirrors that kernel's proven inverse (a sqrt estimate plus two exact
  * boundary corrections). Returns j (the smaller) and i (the larger).
  */
-/*
- * Multi-block D4 ATM energy variant. gridDim.x = blocks per system,
- * gridDim.y = system. Each block owns a contiguous slice of that system's
- * flat outer-pair space and emits one deterministic partial into
- * workspace.atom_scratch[system * gridDim.x + blockIdx.x]; a separate
- * reduction kernel sums the partials in fixed block order. Only used when the
- * host-side split gate decides a single block per system would under-use the
- * device; otherwise the single-block kernel above preserves the exact
- * historical behavior.
- */
+// A 62-atom alkane already makes ATM the dominant D4 kernel. Keep each
+// smaller member on one block; a small neighbor must not serialize a large one.
+__host__ __device__ std::int32_t atm_slices(std::int64_t atoms) noexcept {
+  constexpr std::int64_t minimum_split_atoms = 40;
+  constexpr std::int64_t atoms_per_slice = 8;
+  constexpr std::int32_t maximum_slices = 64;
+  if (atoms < minimum_split_atoms) return 1;
+  const std::int64_t slices = atoms / atoms_per_slice + (atoms % atoms_per_slice != 0);
+  return slices > maximum_slices ? maximum_slices : static_cast<std::int32_t>(slices);
+}
+
+__device__ std::int32_t atm_member_slices(const Gfn2D4DeviceBatch& batch, std::int64_t system,
+                                          std::int32_t launch_width) noexcept {
+  if (launch_width == 1) return 1;
+  const auto count = atm_slices(batch.atom_offsets[system + 1] - batch.atom_offsets[system]);
+  return count < launch_width ? count : launch_width;
+}
+
 /*
  * Deterministic cross-block finish for the multi-block ATM energy path: one block per
  * system sums the per-slice partials in ascending slice order and commits via
@@ -1065,10 +1073,11 @@ __global__ void atm_energy_split_reduce_kernel(Gfn2D4DeviceBatch batch,
       !block_system_is_valid(workspace, system, device_error, shared_error)) {
     return;
   }
+  const auto slices = atm_member_slices(batch, system, blocks_per_system);
+  if (slices == 1) return;  // The one-block member already committed its own reduction.
   double energy = 0.0;
-  const double* const partials =
-      workspace.atom_scratch + system * static_cast<std::int64_t>(blocks_per_system);
-  for (std::int64_t index = threadIdx.x; index < blocks_per_system; index += blockDim.x) {
+  const double* const partials = workspace.atom_scratch + batch.atom_offsets[system];
+  for (std::int64_t index = threadIdx.x; index < slices; index += blockDim.x) {
     energy += partials[index];
   }
   if (!isfinite(energy)) {
@@ -1108,12 +1117,13 @@ __global__ void pairlist_atm_energy_kernel(
   const std::int64_t system =
       split ? static_cast<std::int64_t>(blockIdx.y) : static_cast<std::int64_t>(blockIdx.x);
   const std::int64_t slice = split ? static_cast<std::int64_t>(blockIdx.x) : 0;
-  const std::int64_t slices = split ? static_cast<std::int64_t>(blocks_per_system) : 1;
   __shared__ double partial[kThreadsPerBlock];
   if (!sequence_is_valid(device_error) || !system_is_valid(workspace, system) ||
       !d4_pairlist_role_active(cache.atm_pairs, system)) {
     return;
   }
+  const std::int64_t slices = atm_member_slices(batch, system, blocks_per_system);
+  if (slice >= slices) return;
   const std::int64_t pair_begin = cache.atm_pairs.pair_offsets[system];
   const std::int64_t pair_count = cache.atm_pairs.pair_counts[system];
   /* Form floor(pair_count * slice / slices) without overflowing the signed
@@ -1194,10 +1204,9 @@ __global__ void pairlist_atm_energy_kernel(
     __syncthreads();
   }
   if (threadIdx.x == 0) {
-    if (split) {
-      /* atom_scratch is sized to total_atoms.  The host split gate proves
-       * batch_size * blocks_per_system fits before selecting this path. */
-      workspace.atom_scratch[system * slices + slice] = partial[0];
+    if (slices > 1) {
+      // Each member has at most one partial per atom; its atom span is private.
+      workspace.atom_scratch[batch.atom_offsets[system] + slice] = partial[0];
     } else {
       commit_energy_reduction(partial[0], workspace, system, device_error);
     }
@@ -1211,11 +1220,12 @@ __global__ void pairlist_atm_gradient_kernel(
   const std::int64_t system =
       split ? static_cast<std::int64_t>(blockIdx.y) : static_cast<std::int64_t>(blockIdx.x);
   const std::int64_t slice = split ? static_cast<std::int64_t>(blockIdx.x) : 0;
-  const std::int64_t slices = split ? static_cast<std::int64_t>(blocks_per_system) : 1;
   if (!sequence_is_valid(device_error) || !system_is_valid(workspace, system) ||
       !d4_pairlist_role_active(cache.atm_pairs, system)) {
     return;
   }
+  const std::int64_t slices = atm_member_slices(batch, system, blocks_per_system);
+  if (slice >= slices) return;
   const std::int64_t pair_begin = cache.atm_pairs.pair_offsets[system];
   const std::int64_t pair_count = cache.atm_pairs.pair_counts[system];
   const std::int64_t pairs_per_slice = pair_count / slices;
@@ -1347,8 +1357,10 @@ __global__ void pairlist_d4_coordination_vjp_kernel(Gfn2D4DeviceBatch batch,
           d4_math::coordination_pair(first_element, second_element, distance).derivative;
       double projected[1];
       ::generativeqc::generated::dispersion::radial_scatter(
-          distance, sign * derivative *
-          (workspace.coordination_adjoints[first] + workspace.coordination_adjoints[second]), projected);
+          distance,
+          sign * derivative *
+              (workspace.coordination_adjoints[first] + workspace.coordination_adjoints[second]),
+          projected);
       const double scale = projected[0];
       for (int axis = 0; axis < 3; ++axis) {
         contribution[axis] += scale * pair.vector[axis];
@@ -1885,58 +1897,17 @@ cudaError_t launch_grid(std::int64_t count, unsigned int* blocks) {
 
 cudaError_t check_launch() { return cudaPeekAtLastError(); }
 
-/*
- * Host-side gate for the D4 ATM multi-block split. The sub-kernels exist so a
- * large single system is not limited to one 256-thread block (one SM) for its
- * O(N^3) triple loop. The split is enabled only when it cannot regress the
- * existing path: every ragged member must be big enough to make the parallelism
- * worth it. Setup records that minimum from the canonical host topology, so the
- * gate never needs to inspect device offsets or synchronize the stream.
- *
- * The returned value is blocks-per-system (>= 1). A value of 1 keeps the
- * historical single-block kernels byte-for-byte for ineligible topologies.
- * When blocks_per_system > 1 the launchers below use the deterministic
- * partial/reduce and atomic split kernels instead. The partial buffer lives in
- * workspace.atom_scratch, which is sized to total_atoms and is otherwise
- * unused by the ATM energy path, so batch_size * blocks_per_system must never
- * exceed atom_elements.
- */
+/* Use the largest member only to bound grid X. Each device block reads the
+ * canonical offsets to decide whether it owns a slice. In the split path
+ * the atom scratch is already partitioned by those same canonical offsets. */
 std::int32_t atm_split_blocks_per_system(const Gfn2D4DeviceBatch& batch,
                                          const Gfn2D4DeviceWorkspace& workspace) noexcept {
-  if (batch.batch_size < 1 || batch.total_atoms < 1 || workspace.atom_elements < 1 ||
-      batch.batch_size > 65535) {
+  if (batch.batch_size < 1 || batch.total_atoms < 1 || batch.batch_size > 65535 ||
+      workspace.atom_elements < batch.total_atoms ||
+      batch.maximum_atoms_per_system > batch.total_atoms) {
     return 1;
   }
-  const std::int64_t minimum_atoms_per_system = batch.minimum_atoms_per_system;
-  /* A 62-atom alkane already makes the triple loop the dominant D4 kernel;
-   * this threshold keeps every existing small-system path unchanged. */
-  constexpr std::int64_t kMinimumAtomsPerSystem = 40;
-  /* Once blockIdx.y (system axis) is used, gridDim.y must remain in range;
-   * launching more than this many blocks per system adds overhead faster than
-   * it recovers parallelism for GFN2-sized molecules. */
-  constexpr std::int32_t kMaximumBlocksPerSystem = 64;
-  if (minimum_atoms_per_system < kMinimumAtomsPerSystem) {
-    return 1;
-  }
-  /* Cap so the per-system partials fit inside the caller-owned atom scratch
-   * (batch_size * blocks_per_system <= total_atoms) and the launch stays in
-   * the 2D grid limits. The estimate spreads ~8 atoms per extra block. */
-  constexpr std::int32_t kAtomsPerBlock = 8;
-  const std::int64_t requested_blocks = minimum_atoms_per_system / kAtomsPerBlock +
-                                        (minimum_atoms_per_system % kAtomsPerBlock == 0 ? 0 : 1);
-  std::int32_t requested = static_cast<std::int32_t>(
-      requested_blocks > kMaximumBlocksPerSystem ? kMaximumBlocksPerSystem : requested_blocks);
-  const std::int64_t capacity = workspace.atom_elements / batch.batch_size;
-  if (requested > capacity) {
-    requested = static_cast<std::int32_t>(capacity);
-  }
-  if (requested > std::numeric_limits<std::int32_t>::max() / batch.batch_size) {
-    requested = 1;
-  }
-  if (batch.batch_size * requested > std::numeric_limits<std::uint32_t>::max()) {
-    requested = 1;
-  }
-  return requested < 1 ? 1 : requested;
+  return atm_slices(batch.maximum_atoms_per_system);
 }
 
 cudaError_t validate_pairlist_refresh_impl(const Gfn2D4DeviceBatch& batch,

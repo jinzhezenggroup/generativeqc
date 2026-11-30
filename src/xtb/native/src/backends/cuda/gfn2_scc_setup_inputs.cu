@@ -1,6 +1,6 @@
-#include "runtime/bounded_workspace.hpp"
-
 #include <algorithm>
+
+#include "runtime/bounded_workspace.hpp"
 // xtbloom's CUDA/MKL additional permission is in CUDA_MKL_LINKING_EXCEPTION.
 
 #include <array>
@@ -27,8 +27,8 @@ struct Segment {
   std::int64_t elements = 0;
 };
 
-Gfn2SccSetupInputsDiagnostic failure(generativeqc_xtb_status_t status, Gfn2SccSetupInputsError error,
-                                     Gfn2SccSetupInputsField field,
+Gfn2SccSetupInputsDiagnostic failure(generativeqc_xtb_status_t status,
+                                     Gfn2SccSetupInputsError error, Gfn2SccSetupInputsField field,
                                      std::int64_t index = -1) noexcept {
   Gfn2SccSetupInputsDiagnostic diagnostic{};
   diagnostic.status = status;
@@ -41,10 +41,10 @@ Gfn2SccSetupInputsDiagnostic failure(generativeqc_xtb_status_t status, Gfn2SccSe
 Gfn2SccSetupInputsDiagnostic arena_failure(Gfn2SccSetupInputsError error,
                                            std::size_t required_bytes,
                                            cudaError_t cuda_status = cudaSuccess) noexcept {
-  Gfn2SccSetupInputsDiagnostic diagnostic =
-      failure(error == Gfn2SccSetupInputsError::kCudaError ? GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR
-                                                           : GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT,
-              error, Gfn2SccSetupInputsField::kArena);
+  Gfn2SccSetupInputsDiagnostic diagnostic = failure(error == Gfn2SccSetupInputsError::kCudaError
+                                                        ? GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR
+                                                        : GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT,
+                                                    error, Gfn2SccSetupInputsField::kArena);
   diagnostic.required_bytes = required_bytes;
   diagnostic.cuda_status = cuda_status;
   return diagnostic;
@@ -197,14 +197,6 @@ std::int64_t maximum_partition(const std::int64_t* offsets, std::int64_t partiti
   return maximum;
 }
 
-std::int64_t minimum_partition(const std::int64_t* offsets, std::int64_t partitions) noexcept {
-  std::int64_t minimum = std::numeric_limits<std::int64_t>::max();
-  for (std::int64_t index = 0; index < partitions; ++index) {
-    minimum = std::min(minimum, offsets[index + 1] - offsets[index]);
-  }
-  return minimum;
-}
-
 }  // namespace
 
 struct Gfn2SccSetupInputs::Impl {
@@ -264,7 +256,6 @@ struct Gfn2SccSetupInputs::Impl {
   std::int64_t total_matrix_elements = 0;
   std::int64_t es2_matrix_elements = 0;
   std::int64_t total_pairs = 0;
-  std::int64_t minimum_atoms = 0;
   std::int64_t maximum_atoms = 0;
   std::int64_t maximum_shells = 0;
   std::int64_t mixer_history = 0;
@@ -389,7 +380,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
   using Error = Gfn2SccSetupInputsError;
   using Field = Gfn2SccSetupInputsField;
   if (plan_token == 0u) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource, Field::kPlanToken);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource,
+                   Field::kPlanToken);
   }
   if (host_topology.memory_space != Gfn2PlanMemorySpace::kHost ||
       host_topology.plan_token != plan_token ||
@@ -400,7 +392,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
       sources.wavefunction == nullptr || sources.es2 == nullptr || sources.es3 == nullptr ||
       sources.aes2 == nullptr || sources.mulliken == nullptr || sources.mixer == nullptr ||
       sources.driver == nullptr) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource, Field::kRequiredPlans);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource,
+                   Field::kRequiredPlans);
   }
 
   const auto& basis = *sources.basis;
@@ -422,7 +415,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
   std::int64_t quadrupole_integral_elements = 0;
   if (!checked_multiply(matrices, 3, dipole_integral_elements) ||
       !checked_multiply(matrices, 6, quadrupole_integral_elements)) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCountOverflow, Field::kHamiltonian);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCountOverflow,
+                   Field::kHamiltonian);
   }
 
   if (basis.batch_size != batch || basis.total_atoms != atoms || basis.total_shells != shells ||
@@ -440,7 +434,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
       mulliken.matrix_elements() != matrices || !mixer.sealed() ||
       !mixer.matches_wavefunction_layout(wavefunction) || !driver.sealed() ||
       driver.batch_size() != batch || driver.maximum_iterations() == 0u) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCrossPlan, Field::kRequiredPlans);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCrossPlan,
+                   Field::kRequiredPlans);
   }
   if (!vector_matches(basis.atom_offsets, host_topology.atom_offsets, batch + 1) ||
       !vector_matches(basis.batch_shell_offsets, host_topology.batch_shell_offsets, batch + 1) ||
@@ -464,11 +459,13 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
       mulliken.matrix_offsets() != integrals.matrix_offsets ||
       mulliken.shell_orbital_offsets() != basis.shell_orbital_offsets ||
       mulliken.shell_to_atom() != basis.shell_to_atom) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCrossPlan, Field::kRequiredPlans);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCrossPlan,
+                   Field::kRequiredPlans);
   }
   if (!exact_vector(aes2.pair_offsets(), batch + 1) || aes2.pair_offsets().front() != 0 ||
       aes2.total_pairs() < 0 || aes2.pair_offsets().back() != aes2.total_pairs()) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource, Field::kGeometry);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource,
+                   Field::kGeometry);
   }
   if (!exact_vector(es2.matrix_offsets(), batch + 1) || es2.matrix_offsets().front() != 0 ||
       es2.total_matrix_elements() <= 0 ||
@@ -483,7 +480,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
       !checked_multiply(aes2.total_pairs(), kGfn2GeometryPairDataElements,
                         geometry_pair_elements) ||
       !checked_multiply(aes2.total_pairs(), kGfn2AES2PairDataElements, aes2_pair_elements)) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCountOverflow, Field::kGeometry);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCountOverflow,
+                   Field::kGeometry);
   }
   if (sources.geometry_generation == 0u || !exact_array(sources.atomic_numbers, atoms) ||
       !exact_array(sources.positions, atom_coordinates) ||
@@ -495,12 +493,14 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
           sources.geometry_cache.system_generations.data,
           sources.geometry_cache.system_generations.data + batch,
           [&](std::uint64_t generation) { return generation == sources.geometry_generation; })) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource, Field::kGeometry);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource,
+                   Field::kGeometry);
   }
   if (!exact_array(sources.h0, matrices) || !exact_array(sources.overlap, matrices) ||
       !exact_array(sources.dipole_integrals, dipole_integral_elements) ||
       !exact_array(sources.quadrupole_integrals, quadrupole_integral_elements)) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource, Field::kHamiltonian);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource,
+                   Field::kHamiltonian);
   }
   if (!exact_array(sources.es2_cache.coulomb_matrix, es2.total_matrix_elements()) ||
       !exact_array(sources.aes2_cache.pair_data, aes2_pair_elements)) {
@@ -510,7 +510,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
   if ((warm && !exact_array(sources.warm_start_generations, batch)) ||
       (!warm && (sources.warm_start_generations.data != nullptr ||
                  sources.warm_start_generations.elements != 0))) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource, Field::kGeometry);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource,
+                   Field::kGeometry);
   }
   const bool valid_eigensolver_strategy =
       sources.eigensolver_options.strategy == Gfn2EigensolverStrategy::kAuto ||
@@ -522,7 +523,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
       !std::isfinite(sources.eigensolver_options.symmetry_tolerance) ||
       sources.eigensolver_options.symmetry_tolerance < 0.0 || !valid_eigensolver_strategy ||
       sources.eigensolver_options.jacobi != nullptr) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource, Field::kEigensolver);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource,
+                   Field::kEigensolver);
   }
 
   const bool d4_enabled = sources.d4.plan != nullptr;
@@ -565,12 +567,14 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
     point_count = point.total_point_charges;
     std::int64_t point_coordinates = 0;
     if (point.batch_size != batch || point.total_atoms != atoms || point.total_shells != shells) {
-      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCrossPlan, Field::kPointCharges);
+      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCrossPlan,
+                     Field::kPointCharges);
     }
     if (point.atom_offsets != basis.atom_offsets ||
         point.batch_shell_offsets != basis.batch_shell_offsets ||
         point.shell_to_atom != basis.shell_to_atom) {
-      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCrossPlan, Field::kPointCharges);
+      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCrossPlan,
+                     Field::kPointCharges);
     }
     if (point_count < 0 || !checked_multiply(point_count, 3, point_coordinates) ||
         !valid_offsets(point.point_charge_offsets, batch, point_count) ||
@@ -579,7 +583,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
         !exact_array(sources.point_charges.charges, point_count) ||
         !exact_array(sources.point_charges.hardnesses, point_count) ||
         !exact_array(sources.point_charges.shell_potential_cache, shells)) {
-      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource, Field::kPointCharges);
+      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource,
+                     Field::kPointCharges);
     }
   } else if (sources.point_charges.positions.data != nullptr ||
              sources.point_charges.positions.elements != 0 ||
@@ -589,7 +594,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
              sources.point_charges.hardnesses.elements != 0 ||
              sources.point_charges.shell_potential_cache.data != nullptr ||
              sources.point_charges.shell_potential_cache.elements != 0) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource, Field::kPointCharges);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource,
+                   Field::kPointCharges);
   }
 
   std::int64_t periodic_matrices = 0;
@@ -606,7 +612,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
         !exact_vector(periodic.matrix_offsets(), batch + 1) ||
         !exact_array(sources.periodic.shifts, atoms) ||
         !exact_array(sources.periodic.response_matrices, periodic_matrices)) {
-      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource, Field::kPeriodic);
+      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource,
+                     Field::kPeriodic);
     }
     for (std::int64_t system = 0; system < batch; ++system) {
       const std::int64_t system_atoms = basis.atom_offsets[static_cast<std::size_t>(system + 1)] -
@@ -616,14 +623,15 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
           periodic.matrix_offsets()[static_cast<std::size_t>(system + 1)] -
                   periodic.matrix_offsets()[static_cast<std::size_t>(system)] !=
               expected_matrix_elements) {
-        return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCrossPlan, Field::kPeriodic,
-                       system);
+        return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCrossPlan,
+                       Field::kPeriodic, system);
       }
     }
   } else if (sources.periodic.shifts.data != nullptr || sources.periodic.shifts.elements != 0 ||
              sources.periodic.response_matrices.data != nullptr ||
              sources.periodic.response_matrices.elements != 0) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource, Field::kPeriodic);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource,
+                   Field::kPeriodic);
   }
 
   try {
@@ -640,7 +648,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
 
     std::unique_ptr<Impl> candidate(new (std::nothrow) Impl());
     if (candidate == nullptr) {
-      return failure(GENERATIVEQC_XTB_STATUS_ALLOCATION_FAILED, Error::kAllocationFailed, Field::kArena);
+      return failure(GENERATIVEQC_XTB_STATUS_ALLOCATION_FAILED, Error::kAllocationFailed,
+                     Field::kArena);
     }
     candidate->plan_token = plan_token;
     candidate->geometry_generation = sources.geometry_generation;
@@ -652,7 +661,6 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
     candidate->total_matrix_elements = matrices;
     candidate->es2_matrix_elements = es2.total_matrix_elements();
     candidate->total_pairs = aes2.total_pairs();
-    candidate->minimum_atoms = minimum_partition(host_topology.atom_offsets, batch);
     candidate->maximum_atoms = maximum_partition(host_topology.atom_offsets, batch);
     candidate->maximum_shells = maximum_partition(host_topology.batch_shell_offsets, batch);
     candidate->mixer_history = mixer.history_size();
@@ -701,14 +709,16 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
     candidate->host_wavefunction.layout_fingerprint =
         gfn2_wavefunction_layout_fingerprint_host(fingerprint_view);
     if (candidate->host_wavefunction.layout_fingerprint == 0u) {
-      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource, Field::kRequiredPlans);
+      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource,
+                     Field::kRequiredPlans);
     }
     candidate->spin_coupling_matrix_count = spin.coupling_offsets.back();
     std::int64_t spin_atom_multipoles = 0;
     if (!checked_multiply(candidate->host_wavefunction.total_spin_atoms, 9, spin_atom_multipoles) ||
         candidate->host_wavefunction.total_spin_shells >
             std::numeric_limits<std::int64_t>::max() - spin_atom_multipoles) {
-      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCountOverflow, Field::kRequiredPlans);
+      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCountOverflow,
+                     Field::kRequiredPlans);
     }
     candidate->mixer_vector_elements =
         candidate->host_wavefunction.total_spin_shells + spin_atom_multipoles;
@@ -734,7 +744,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
       candidate->layout.d4_reference_c6.elements = sources.d4.reference_c6.elements;
     }
     if (!candidate->make_layout()) {
-      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCountOverflow, Field::kArena);
+      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCountOverflow,
+                     Field::kArena);
     }
 
     cudaError_t cuda_status =
@@ -760,7 +771,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
                             physical_dipole_offsets[static_cast<std::size_t>(system)]) ||
           !checked_multiply(basis.atom_offsets[static_cast<std::size_t>(system)], 6,
                             physical_quadrupole_offsets[static_cast<std::size_t>(system)])) {
-        return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCountOverflow, Field::kHamiltonian);
+        return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCountOverflow,
+                       Field::kHamiltonian);
       }
     }
     Gfn2SccSetupHostArray<std::int64_t> dipole_offsets{physical_dipole_offsets.data(), batch + 1};
@@ -858,9 +870,11 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::create(const Gfn2SccSetupInputS
     output = std::move(replacement);
     return {};
   } catch (const std::bad_alloc&) {
-    return failure(GENERATIVEQC_XTB_STATUS_ALLOCATION_FAILED, Error::kAllocationFailed, Field::kArena);
+    return failure(GENERATIVEQC_XTB_STATUS_ALLOCATION_FAILED, Error::kAllocationFailed,
+                   Field::kArena);
   } catch (...) {
-    return failure(GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR, Error::kInvalidSource, Field::kRequiredPlans);
+    return failure(GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR, Error::kInvalidSource,
+                   Field::kRequiredPlans);
   }
 }
 
@@ -887,7 +901,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::bind_device_arena_and_upload_as
   using Error = Gfn2SccSetupInputsError;
   using Field = Gfn2SccSetupInputsField;
   if (impl_ == nullptr) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource, Field::kRequiredPlans);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kInvalidSource,
+                   Field::kRequiredPlans);
   }
   if (device_topology.memory_space != Gfn2PlanMemorySpace::kCudaDevice ||
       validate_gfn2_topology_binding(device_topology, Gfn2PlanMemorySpace::kCudaDevice).error !=
@@ -901,7 +916,8 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::bind_device_arena_and_upload_as
       !same_wavefunction_shape(impl_->host_wavefunction, device_wavefunction)) {
     /* Publication, mixer, and all spin-aware leaves must share the descriptor
      * transaction published by the topology owner. */
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCrossPlan, Field::kRequiredPlans);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, Error::kCrossPlan,
+                   Field::kRequiredPlans);
   }
   const std::size_t required = impl_->layout.total_bytes;
   if (device_arena == nullptr) {
@@ -1126,7 +1142,7 @@ Gfn2SccSetupInputsDiagnostic Gfn2SccSetupInputs::bind_device_arena_and_upload_as
         device_topology.atom_offsets,
         cptr(impl_->layout.pair_offsets, static_cast<std::int64_t*>(nullptr)),
         cptr(impl_->layout.atomic_numbers, static_cast<std::int32_t*>(nullptr)),
-        impl_->minimum_atoms};
+        impl_->maximum_atoms};
     candidate.d4_parameters = {
         cptr(impl_->layout.d4_elements, static_cast<Gfn2D4DeviceElementData*>(nullptr)),
         impl_->layout.d4_elements.elements,
