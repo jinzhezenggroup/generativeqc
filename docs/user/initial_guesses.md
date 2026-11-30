@@ -17,10 +17,11 @@ Python. Explicit requests and `initial_guess=None` do not query automatic policy
 
 Native CPU automatic admission resolves each item's element, ECP and population
 independently: unsupported items keep Hcore without disabling supported neighbors.
-Resource planning charges only admitted seeds. CUDA admission remains
-conservative at batch scope: an unsupported element or ECP keeps that
-whole batch on Hcore. Where the target has a qualified resource plan, eligible
-items include the same Hückel numeric inventory as an explicit request.
+Resource planning charges only admitted seeds. CUDA admission uses a native
+fleet query: an unsupported element or ECP keeps the whole batch on Hcore
+without selecting a different preliminary provider. Where the target has a
+qualified resource plan, eligible items include the same Hückel numeric
+inventory as an explicit request.
 Only ECP records belonging to atoms actually present in that batch affect this
 decision; an unused ECP-bearing element in a basis snapshot does not disable an
 otherwise admitted automatic seed. Explicit preliminary requests still retain
@@ -232,9 +233,11 @@ Changing the policy of an existing prepared batch requires preparing a new batch
 ## Bounds and fallback
 
 `maximum_numeric_bytes` bounds the preliminary phase's numeric payload using a
-conservative preflight. Its 256 MiB default is an **additional-phase** limit,
-not a process-RSS or whole-calculation budget. Object headers, allocator/BLAS
-storage and the retained target owner are outside that narrow cap.
+conservative preflight. The Hückel default (`None`) uses the checked per-system
+preparation bound, so a larger basis does not by itself trigger a skip. Other
+providers default to 256 MiB. An explicit positive cap still skips preparation
+when it is below the estimate. Object headers, allocator/BLAS storage and the
+retained target owner are outside this cap.
 
 For a whole-endpoint host budget, use the ordinary `ResourceBudget`. For
 HF/LDA the planner conservatively composes the complete preparation inventory

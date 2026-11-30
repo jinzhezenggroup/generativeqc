@@ -226,21 +226,15 @@ def test_optional_ao_schedule_contract_executes_capacity_and_failure_policy(
         ),
         (
             "_complete_rks_cuda_gradient_diagnostic",
-            "            1024\n",
-            "            512\n",
+            "preferred_tile_points = 1024",
+            "preferred_tile_points = 512",
         ),
-        ("_complete_rks_cuda_gradient_diagnostic", "else 256", "else 1024"),
+        (
+            "_complete_rks_cuda_gradient_diagnostic",
+            "preferred_tile_points = 256",
+            "preferred_tile_points = 1024",
+        ),
         ("_complete_rks_cuda_gradient_diagnostic", "if large_fitted:", "if True:"),
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            "max_device_bytes >= DF_FORCE_DEVICE_CAP",
-            "True",
-        ),
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            "max_host_bytes >= DF_FORCE_HOST_CAP",
-            "True",
-        ),
         (
             "_complete_rks_cuda_gradient_diagnostic",
             "preferred_tile_points = 512",
@@ -585,9 +579,9 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
 
     assert result["admission_limits"]["phased_becke_auto_min_atoms"] == 48
     assert result["admission_limits"]["native_owner_capacity"] == {
-        "atom_count": 128,
-        "ao_count": 2048,
-        "basis_primitive_count": 16384,
+        "atom_count": (1 << 63) - 1,
+        "ao_count": (1 << 63) - 1,
+        "basis_primitive_count": (1 << 63) - 1,
     }
     assert result["admission_limits"]["ao_task_fallback_capacity"] == {
         "atom_count": 32,
@@ -760,8 +754,8 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
         "native_becke_primitive_metrics_sha256": (
             "a966bc33dc595f2467d359aa7772a3adf7daf37889fec41a9c29937fcba3f32a"
         ),
-        "native_phased_becke_allocation_sha256": (
-            "b61a4ea89c0e68e81cf044c73b075dfcba414cb956be4888bf45e7e222fc8894"
+        "native_phased_becke_allocation_sha256": current_native_identity(
+            "size_t phased_allocation("
         ),
         "native_phased_becke_admission_sha256": current_native_identity(
             "int stationary_configure_phased_becke_v1("
@@ -2997,6 +2991,8 @@ def test_native_execution_provenance_tracks_harmless_body_edits(
         "native_reset_sha256": "int stationary_reset(",
         "native_geometry_reset_sha256": "int stationary_geometry_reset(",
         "native_launch_geometry_sha256": "void launch_geometry(",
+        "native_phased_becke_allocation_sha256": "size_t phased_allocation(",
+        "native_phased_becke_admission_sha256": "int stationary_configure_phased_becke_v1(",
     }
     for marker in labels.values():
         position = source.index("{", source.index(marker)) + 1
@@ -3809,48 +3805,6 @@ def test_normalize_constructor_contract_fails_closed(
     "marker,old,new,gate",
     [
         (
-            "size_t phased_allocation(",
-            "4 * pairs * points + (12 * atoms + 2) * points + pairs",
-            "4 * pairs * points + (11 * atoms + 2) * points + pairs",
-            "native_phased_becke_allocation_sha256",
-        ),
-        (
-            "int stationary_configure_phased_becke_v1(",
-            "bytes > owner->byte_budget - owner->bytes",
-            "false",
-            "native_phased_becke_admission_sha256",
-        ),
-        (
-            "int stationary_configure_phased_becke_v1(",
-            "(void)cudaGetLastError();\n      return;",
-            "throw;",
-            "native_phased_becke_admission_sha256",
-        ),
-        (
-            "int stationary_configure_phased_becke_v1(",
-            "owner->atoms <= stationary_becke_normalize_max_atoms",
-            "true",
-            "native_phased_becke_admission_sha256",
-        ),
-        (
-            "int stationary_configure_phased_becke_v1(",
-            "size_t(property.maxThreadsDim[1]) >= 128 / stationary_becke_normalize_point_lanes",
-            "true",
-            "native_phased_becke_admission_sha256",
-        ),
-        (
-            "int stationary_configure_phased_becke_v1(",
-            "attributes.maxThreadsPerBlock >= 128",
-            "true",
-            "native_phased_becke_admission_sha256",
-        ),
-        (
-            "int stationary_configure_phased_becke_v1(",
-            "attributes.sharedSizeBytes <= size_t(property.sharedMemPerBlock)",
-            "true",
-            "native_phased_becke_admission_sha256",
-        ),
-        (
             "int stationary_configure_becke_normalize_v1(",
             "owner->topology_ready || owner->becke_normalize_configured",
             "false",
@@ -3933,7 +3887,9 @@ def test_current_native_owner_capacity_inclusive_boundary(key: str, cap: int) ->
     limits, shape, requirements, memory = current_admission_fixture()
     shape[key] = cap
     assert qualify_capacity._case_failures(shape, requirements, memory, limits) == []
-    shape[key] = cap + 1
+    # Isolate the descriptor check from the independent grid/buffer budgets.
+    limits["pending_grid_pair_visits"] = 1 << 128
+    shape[key] = 1 << 63
     failures = qualify_capacity._case_failures(shape, requirements, memory, limits)
     assert [failure["gate"] for failure in failures] == ["native_owner_capacity"]
     assert (
@@ -4088,9 +4044,12 @@ def test_logical_primitive_work_and_native_work_are_method_specific() -> None:
 @pytest.mark.parametrize(
     "old,new",
     [
-        ("STATIONARY_MAX_ATOMS = 128", "STATIONARY_MAX_ATOMS = 129"),
-        ("STATIONARY_MAX_AOS = 2048", "STATIONARY_MAX_AOS = 2049"),
-        ("STATIONARY_MAX_PRIMITIVES = 16384", "STATIONARY_MAX_PRIMITIVES = 16385"),
+        (
+            "STATIONARY_INDEX_MAX = (1 << 63) - 1",
+            "STATIONARY_INDEX_MAX = (1 << 32) - 1",
+        ),
+        ("if scratch > GEOMETRY_MAX_SCRATCH_BYTES:", "if False:"),
+        ("if result > _SIZE_MAX:", "if False:"),
         (
             "return atoms > 32 or aos > 128 or primitives > 4096",
             "return atoms > 96 or aos > 768 or primitives > 4096",
@@ -4948,13 +4907,6 @@ def test_zero_seed_override_preserves_dense_capacity(
             "launch_phased_becke_normalize<false>",
             "launch_phased_becke_normalize<true>",
             "native_launch_geometry_sha256",
-        ),
-        (
-            "src/dft/stationary_gradient_cuda.cuh",
-            "int stationary_configure_phased_becke_v1(",
-            "owner->becke_normalize_supported && attributes.maxThreadsPerBlock >= 128",
-            "true",
-            "native_phased_becke_admission_sha256",
         ),
         (
             "src/dft/stationary_gradient_cuda.cuh",

@@ -86,16 +86,12 @@ def assert_native_owner_released(events: list[str]) -> None:
     assert events.count("destroy") == 1
 
 
-@pytest.mark.parametrize("allowance", [None, 1e-12, 1e-8, 1e-5, 1e-4])
-def test_snapshot_transports_native_allowance_and_keeps_legacy_strict(
-    allowance: float | None,
-) -> None:
+@pytest.mark.parametrize("allowance", [1e-12, 1e-8, 1e-5, 1e-4])
+def test_snapshot_transports_native_allowance(allowance: float) -> None:
     batch, events = native_batch(allowance)
     snapshot = NativeKsSnapshot(batch, 0)
     try:
-        assert snapshot.stationarity_tolerance == (
-            1e-8 if allowance is None else allowance
-        )
+        assert snapshot.stationarity_tolerance == allowance
         np.testing.assert_array_equal(snapshot.values, [7.0, 9.0])
         assert not snapshot.values.flags.writeable
         assert snapshot.backend == "cuda"
@@ -106,10 +102,39 @@ def test_snapshot_transports_native_allowance_and_keeps_legacy_strict(
     finally:
         snapshot.close()
     assert "copy" in events
-    assert ("allowance" in events) is (allowance is not None)
+    assert "allowance" in events
     assert_native_owner_released(events)
     snapshot.close()
     assert events.count("destroy") == 1
+
+
+def test_missing_allowance_refuses_snapshot_and_releases_owner() -> None:
+    batch, events = native_batch(None)
+    with pytest.raises(NotImplementedError, match="stationarity_tolerance proof"):
+        NativeKsSnapshot(batch, 0)
+    assert events == ["create", "destroy"]
+
+
+def test_absent_fock_provider_proof_cannot_infer_direct_j() -> None:
+    batch, events = native_batch(1e-8)
+    snapshot = NativeKsSnapshot(batch, 0)
+    try:
+        with pytest.raises(NotImplementedError, match="fock_provider proof"):
+            snapshot.fock_provider_proof()
+    finally:
+        snapshot.close()
+    assert_native_owner_released(events)
+
+
+def test_absent_nonlocal_proof_cannot_infer_primary_grid() -> None:
+    batch, events = native_batch(1e-8)
+    snapshot = NativeKsSnapshot(batch, 0)
+    try:
+        with pytest.raises(NotImplementedError, match="nonlocal_grid proof"):
+            snapshot._decode_nonlocal_grid(batch._calculator.ks_options)
+    finally:
+        snapshot.close()
+    assert_native_owner_released(events)
 
 
 @pytest.mark.parametrize(
