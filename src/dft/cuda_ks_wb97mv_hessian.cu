@@ -433,7 +433,8 @@ struct CudaKsWb97mvHessian::Impl {
     std::size_t matrix_offset{}, scratch_offset{}, status_offset{};
     if (!layout.append_bytes(matrix_bytes, 256, matrix_offset) ||
         !layout.append_bytes(scratch, 256, scratch_offset) ||
-        !layout.append<double>(1, status_offset) || layout.bytes() > remaining - provider_allowance) {
+        !layout.append<double>(1, status_offset) ||
+        layout.bytes() > remaining - provider_allowance) {
       cpks_factor_solver.reset();
       return;
     }
