@@ -308,7 +308,8 @@ struct Arena {
     for (auto p : pointers) (void)runtime::resource_cuda_free(p);
     if (stream && owns_stream) (void)cudaStreamDestroy(stream);
   }
-  void* allocate(std::size_t bytes) {
+  /** An optional wider device buffer may fall back only on device OOM. */
+  void* allocate(std::size_t bytes, bool optional = false) {
     if (bytes > budget - stats.device_bytes) {
       runtime::cuda_trace::trace_counter("response_failed_budget_request_bytes", bytes);
       runtime::cuda_trace::trace_counter("response_failed_retained_device_bytes",
@@ -316,8 +317,14 @@ struct Arena {
       throw std::bad_alloc();
     }
     void* p = nullptr;
-    const auto status = runtime::resource_cuda_malloc(&p, bytes);
+    bool host_oom = false;
+    const auto status = runtime::resource_cuda_malloc(&p, bytes, &host_oom);
     if (status != cudaSuccess) {
+      if (optional && status == cudaErrorMemoryAllocation && !host_oom) {
+        const auto pending = cudaGetLastError();
+        if (pending != cudaErrorMemoryAllocation) check(pending);
+        return nullptr;
+      }
       // Preserve the failing live set before exceptional cleanup frees it.
       // A declared allowance failure and physical-device pressure need
       // different repairs; both otherwise collapse to the public OOM status.
@@ -804,12 +811,25 @@ generativeqc_status execute_cuda_df_gradient(
     check(cudaMemsetAsync(output, 0, result.size() * sizeof(double), arena.stream));
     const auto available = (maximum_bytes - arena.stats.device_bytes) / sizeof(double);
     const auto requested = maximum_tile_elements ? maximum_tile_elements : 65536U;
-    const auto tile = std::min({available, requested, std::max(bar_a.size(), bar_m.size())});
-    if ((!bar_a.empty() || !bar_m.empty()) && !tile) throw std::bad_alloc();
-    auto* weights = tile ? static_cast<double*>(arena.allocate(tile * sizeof(double))) : nullptr;
-    arena.stats.weight_tile_elements = tile;
+    const auto streaming_tile =
+        std::min({available, requested, std::max(bar_a.size(), bar_m.size())});
+    if ((!bar_a.empty() || !bar_m.empty()) && !streaming_tile) throw std::bad_alloc();
+    // Only a complete metric can use the shell contraction. Give that route
+    // the remaining device allowance without widening the three-center or
+    // serial launches, and retain the bounded path if the allocation is refused.
+    double* weights = nullptr;
+    auto metric_tile = streaming_tile;
+    if (!maximum_tile_elements && !schedule && metric_shells && bar_m.size() > streaming_tile &&
+        bar_m.size() <= available) {
+      weights = static_cast<double*>(arena.allocate(bar_m.size() * sizeof(double), true));
+      if (weights) metric_tile = bar_m.size();
+    }
+    if (!weights && streaming_tile)
+      weights = static_cast<double*>(arena.allocate(streaming_tile * sizeof(double)));
+    arena.stats.weight_tile_elements = metric_tile;
     for (unsigned kind = 0; kind < 2; ++kind) {
       const auto source = kind ? bar_m : bar_a;
+      const auto tile = kind ? metric_tile : streaming_tile;
       for (std::size_t begin = 0; begin < source.size(); begin += tile) {
         const auto count = std::min(tile, source.size() - begin);
         check(cudaMemcpyAsync(weights, source.data() + begin, count * sizeof(double),
