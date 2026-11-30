@@ -77,11 +77,6 @@ generativeqc_status prepare_cuda_direct_jk_resident_values(
     CudaDirectJkPlan* plan, std::size_t maximum_bytes, std::string& detail,
     std::span<const double> certified_norms = {});
 
-/** The private dense pure-Coulomb Hessian may supply outward-rounded public
- * AO-pair Coulomb norms. Only slots whose bound product is below this value
- * are explicitly zeroed; the stable canonical/contiguous layouts do not move. */
-inline constexpr double cuda_direct_response_zero_bound = 0x1p-70;
-
 /** Reorder the complete unscreened, unprojected FP64 full-range source for
  * repeated J or J/K actions. Budget refusal leaves the canonical route intact.
  * Coulomb-only admission is bounded by bytes and products rather than the
@@ -90,6 +85,15 @@ inline constexpr double cuda_direct_response_zero_bound = 0x1p-70;
 generativeqc_status prepare_cuda_direct_jk_response_pairs(
     CudaDirectJkPlan* plan, bool include_exchange, std::size_t maximum_bytes,
     std::size_t maximum_products, std::size_t& bytes, std::size_t& product_bound,
+    std::string& detail);
+
+/** Full-range pure-J response rows without a resident canonical duplicate.
+ * The caller supplies certified public Cartesian norms; preparation evaluates
+ * each canonical quartet at most once and fences before publishing the rows.
+ * Refusal does not change ownership or publish partial rows. */
+generativeqc_status prepare_cuda_direct_jk_windowed_response_rows(
+    CudaDirectJkPlan* plan, std::size_t maximum_bytes, std::size_t maximum_products,
+    std::span<const double> certified_norms, std::size_t& bytes, std::size_t& product_bound,
     std::string& detail);
 
 /** After reference reconstruction, a dedicated pure-Coulomb response owner
