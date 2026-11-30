@@ -1074,8 +1074,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
     // Explicit stationarity also tightens canonical density reconstruction to
     // the requested tolerance before stationary second-order reuse is allowed.
     limits.stationarity_tolerance = std::min(1e-9, options_.density_tolerance);
+    const auto root = scf::solver::final_density_overlap_root(ints.overlap, ints.nbf, &x);
     if (!dft::validate_ks_final_state(current.identity, ints.overlap, ints.hcore, *cpu_physical_,
-                                      candidate, limits, compute_weighted_density, state, detail)) {
+                                      candidate, limits, compute_weighted_density, state, detail,
+                                      nullptr, &root)) {
       invalidate_final_state();
       return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
     }

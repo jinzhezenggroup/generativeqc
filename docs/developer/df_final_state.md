@@ -30,12 +30,27 @@ commutator are capped at the smaller of the requested density tolerance and
 as the nuclear term plus `1/2 sum_spin Tr[D (H + F)]` for the resolved quadratic
 J/K model. The contract does not implement a KS/XC energy functional.
 
+Requested canonicality additionally checks the largest absolute element of
+`S^(1/2) (D_rec - D) S^(1/2)` over spin channels and the absolute MO Fock
+error. The density maximum is capped at 1e-8 when the owner supplies no
+stationarity allowance. With an allowance, the cap is the smaller of that
+allowance and the requested density tolerance. The reconstruction RMS remains
+in the AO basis.
+
+An owner with a prepared symmetric orthogonalizer `X = S^(-1/2)` forms the
+root as `R = S X` and applies `R (D_rec - D) R^T`. Detached host proofs
+without `X` form the symmetric root once from the overlap eigenspectrum.
+The overlap admission threshold is 1e-10. Directions below it reject the
+solve or proof. Accepted overlaps retain all directions.
+
 Force selection additionally solves the current physical Fock and compares its
-occupied projector with the candidate density. Both maximum elementwise and RMS
-fixed-point defects must satisfy the smaller of the requested density tolerance
-and 1e-8. Reconstructing the retained frame is a separate check: zero
-reconstruction error does not prove that its density is a fixed point of the
-current physical Fock. Energy-only selection does not perform this extra probe.
+occupied projector with the candidate density. The fixed-point maximum uses
+the same Löwdin metric when canonicality is required and the AO elements
+otherwise. The fixed-point RMS uses the AO elements. Both must satisfy the
+smaller of the requested density tolerance and the owner's stationarity
+allowance, which defaults to 1e-8. The retained frame can reconstruct its
+density exactly even when the projector of the current Fock has moved.
+Energy-only selection does not perform this extra probe.
 
 A rejected or absent candidate enters bounded strict correction. Each correction
 diagonalizes the current physical Fock through the borrowed operation, validates
@@ -72,9 +87,12 @@ all DF derivative terms, and validate physical-reference export.
 frames, degenerate rotations, independent energy/W expectations, identity and
 numerical faults, actual rebuild counts, old-factor rejection and an oscillating
 nonlinear Fock. Small-gap fixtures distinguish reconstruction from a physical
-fixed point and verify promotion without duplicate solves. Neither production nor reference diagonalization constructs the
-expected answers. Molecular forces, device snapshot lifecycle and performance
-claims require the later integrated paths and their independent qualification.
+fixed point and verify promotion without duplicate solves. Analytic overlap
+fixtures isolate the Löwdin reconstruction and fixed-point maxima on the
+host and CUDA DF. The resident CUDA test covers the reconstruction verdict
+with both cuBLAS and native matrix products. Molecular forces, device snapshot
+lifecycle and performance claims require the integrated paths and independent
+qualification.
 
 ## CUDA candidate snapshots
 

@@ -698,8 +698,9 @@ EigenResult device_df_eigen(const Matrix& matrix, const Matrix* overlap,
   // Explicit reference selection is for independent diagnostics/causal runs.
   // A device failure never selects it implicitly.
   const bool reference_validation = enabled("GENERATIVEQC_DF_REFERENCE_FINAL_VALIDATION");
-  const auto operations = reference_validation ? solver::FinalStateOperations{}
-                                               : cuda_density_fitting_final_state_operations(plan);
+  const auto operations = reference_validation
+                              ? solver::FinalStateOperations{}
+                              : cuda_density_fitting_final_state_operations(plan, &orthogonalizer);
   CudaDfFinalStateSnapshot snapshot;
   solver::FinalStateIdentity identity;
   if (device_candidate) {
@@ -939,7 +940,7 @@ EigenResult device_df_eigen(const Matrix& matrix, const Matrix* overlap,
       reference->canonical_density_drift = final_diagnostic.maximum_density_error;
       reference->eigen_residual = final_diagnostic.eigenframes[0].maximum_eigen_residual;
     } else {
-      validate_physical_reference(*reference);
+      validate_physical_reference(*reference, &orthogonalizer);
     }
     result.reference = std::move(reference);
   }
@@ -1155,7 +1156,7 @@ EigenResult device_df_eigen(const Matrix& matrix, const Matrix* overlap,
 
 }  // namespace
 
-void validate_physical_reference(PhysicalReference& ref) {
+void validate_physical_reference(PhysicalReference& ref, const Matrix* orthogonalizer) {
   const auto n = ref.nbf;
   if (!n || !ref.nocc || ref.nocc >= n || n > SIZE_MAX / n || ref.orbital_energies.size() != n)
     throw std::invalid_argument("invalid physical reference dimensions/occupations");
@@ -1178,15 +1179,16 @@ void validate_physical_reference(PhysicalReference& ref) {
     if (!std::all_of(a->begin(), a->end(), [](double x) { return std::isfinite(x); }))
       throw std::runtime_error("nonfinite physical reference validation");
   if (!std::isfinite(ref.energy)) throw std::runtime_error("nonfinite physical reference energy");
-  ref.commutator_residual = ref.canonical_density_drift = ref.eigen_residual = 0.0;
+  ref.commutator_residual = ref.eigen_residual = 0.0;
+  const auto root = solver::final_density_overlap_root(ref.overlap, n, orthogonalizer);
+  ref.canonical_density_drift =
+      solver::maximum_orthonormal_density_error(root, canonical_density, ref.density, n);
   double orthogonality = 0.0;
   double canonical = 0.0;
   for (std::size_t mu = 0; mu < n; ++mu) {
     for (std::size_t p = 0; p < n; ++p) {
       const auto k = index(mu, p, n);
       ref.commutator_residual = std::max(ref.commutator_residual, std::abs(residual[k]));
-      ref.canonical_density_drift =
-          std::max(ref.canonical_density_drift, std::abs(canonical_density[k] - ref.density[k]));
       ref.eigen_residual =
           std::max(ref.eigen_residual, std::abs(fc[k] - sc[k] * ref.orbital_energies[p]));
       orthogonality = std::max(orthogonality, std::abs(csc[k] - (mu == p ? 1.0 : 0.0)));
@@ -1327,7 +1329,7 @@ ScfResult run_prepared_fock_strategy(const PreparedFockPlan& plan, const ScfOpti
     ref->energy = electronic_energy(ref->density, ref->hcore, ref->fock) +
                   plan.one_electron().nuclear_repulsion;
     ref->numeric_capacity_bytes = capacity;
-    validate_physical_reference(*ref);
+    validate_physical_reference(*ref, &orthogonalizer);
     result.energy = ref->energy;
     result.reference = std::move(ref);
   }

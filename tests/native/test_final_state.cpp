@@ -1,7 +1,9 @@
 #include <cmath>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 
 #include "generativeqc/generativeqc.hpp"
 #include "scf/solver/final_state.hpp"
@@ -304,6 +306,83 @@ void explicit_stationarity_budget() {
   fixture.limits.stationarity_tolerance = 1e-10;
   require(!accept_final_state_products(fixture.id, 2, fixture.limits, legacy, detail),
           "explicit physical allowance failed to constrain canonical density");
+}
+
+void canonical_density_lowdin_metric(
+    const std::function<FinalStateOperations(const Matrix&)>& make_operations = {}) {
+  // An exact rotated determinant isolates the density comparison: trace,
+  // idempotency and the AO commutator pass for all perturbations below.
+  const auto check = [&](const char* name, double overlap, double ao_error, bool expected) {
+    const auto require_case = [name](bool result, const std::string& message) {
+      if (!result) throw std::runtime_error(std::string(name) + ": " + message);
+    };
+    Fixture a;
+    const double root = std::sqrt(overlap);
+    a.s = {1, 0, 0, overlap};
+    a.x = {1, 0, 0, 1 / root};
+    // The retained rotation must pass the 1e-12 scaled eigen-residual gate.
+    // A small nonzero gap does that while keeping the fresh projector unique.
+    const Matrix energies{-1, -1 + 1e-5};
+    a.f.spins[0] = a.h = {energies[0], 0, 0, energies[1] * overlap};
+    a.c.spins[0] = {energies, a.x};
+    const double sine = ao_error * root / 2;
+    const double cosine = std::sqrt(1 - sine * sine);
+    a.d = {{2 * cosine * cosine, ao_error * cosine, ao_error * cosine,
+            2 * (sine / root) * (sine / root)}};
+    a.limits.require_canonicality = true;
+    a.limits.maximum_corrections = 0;
+    const auto operations = make_operations ? make_operations(a.x) : FinalStateOperations{};
+    const auto* provider = make_operations ? &operations : nullptr;
+    FinalStateDiagnostic diagnostic;
+    std::string detail;
+    const auto validate = [&](const FinalFrameCandidate& candidate) {
+      return validate_final_state(a.id, a.s, a.h, a.nuclear, a.d, a.f, candidate, a.limits,
+                                  diagnostic, detail, provider);
+    };
+    const auto select = [&](const FinalFrameCandidate& candidate) {
+      return select_final_state(a.id, a.s, a.h, a.x, a.nuclear, a.d, &candidate, a.physical(),
+                                a.eigen(), a.limits, true, false, provider);
+    };
+    require(validate(a.c) == expected, "Löwdin reconstruction gate returned the wrong verdict");
+    require(std::abs(diagnostic.maximum_density_error - root * a.d[0][1]) < 1e-15,
+            "wrong Löwdin reconstruction error");
+    require(diagnostic.density_rms < 1e-8 && diagnostic.maximum_commutator < 1e-8 &&
+                diagnostic.maximum_trace_error < 1e-8 &&
+                diagnostic.maximum_idempotency_error < 1e-8,
+            "Löwdin fixture did not isolate the canonical reconstruction maximum");
+    const auto force = select(a.c);
+    require(bool(force.state) == expected, "Löwdin projector gate returned the wrong verdict");
+    if (expected)
+      require(std::abs(force.state->diagnostic.maximum_fixed_point_density_error -
+                       root * a.d[0][1]) < 1e-15,
+              "wrong Löwdin fixed-point error");
+    const FinalFrameCandidate retained{a.id,
+                                       a.c.fock_density_generation,
+                                       true,
+                                       {{energies, {cosine, -sine, sine / root, cosine / root}}}};
+    const bool retained_valid = validate(retained);
+    require_case(retained_valid, "retained frame validation failed: " + detail);
+    const auto probed = select(retained);
+    require_case(probed.fixed_point_checks == 1,
+                 "expected one fresh projector check for the retained frame, got " +
+                     std::to_string(probed.fixed_point_checks) + ". " + probed.detail);
+    require_case(probed.fixed_point_rejections == unsigned(!expected),
+                 "expected " + std::to_string(unsigned(!expected)) +
+                     " fresh projector rejections, got " +
+                     std::to_string(probed.fixed_point_rejections) + ". " + probed.detail);
+    require_case(probed.state.has_value() == expected,
+                 "expected a published state flag of " + std::to_string(expected) + ", got " +
+                     std::to_string(probed.state.has_value()) + ". " + probed.detail);
+    a.limits.require_canonicality = false;
+    require(validate(a.c), "noncanonical reconstruction applied the requested-canonicality gate");
+    require(bool(select(a.c).state) == (ao_error < 1e-8),
+            "noncanonical fixed-point gate changed its AO comparison");
+  };
+
+  check("diffuse overlap pass", 1e-8, 1.2e-8, true);
+  check("Löwdin amplification rejection", 4, .75e-8, false);
+  check("identity overlap pass", 1, .75e-8, true);
+  check("identity overlap rejection", 1, 1.2e-8, false);
 }
 
 void identity_and_physical_origin() {
@@ -685,6 +764,12 @@ int main() {
     projector_checked_rhf_determinant_reuse();
     identity_and_physical_origin();
     explicit_stationarity_budget();
+#ifdef GENERATIVEQC_TEST_DEVICE_FINAL_STATE
+    canonical_density_lowdin_metric(
+        [raw](const Matrix& x) { return cuda_density_fitting_final_state_operations(raw, &x); });
+#else
+    canonical_density_lowdin_metric();
+#endif
     malformed_states_and_strict_gates();
     degenerate_gauge();
     malformed_candidates_and_provider_dimensions();

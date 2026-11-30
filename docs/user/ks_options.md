@@ -476,6 +476,12 @@ incremental controller. Explicit incremental `1/on` still rejects these
 incompatible precision/provider combinations rather than overriding their
 scientific contract.
 
+When the final-state proof requires canonical orbitals, it checks the largest
+element of the reconstructed density difference in the symmetric Löwdin metric.
+The AO density RMS and physical commutator still have their own limits. See
+[the final-state contract](../developer/df_final_state.md) for the tolerance
+and overlap policy.
+
 
 The benchmark-only `GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK=1` (or `on`)
 selector is not supported by public KS resource planning. The current inventory

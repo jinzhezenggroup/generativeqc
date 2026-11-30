@@ -20,7 +20,8 @@ class OverlapOrthogonalizer;
 /** Shared physical reference validation, including canonical and SCF residuals.
  * Arrays use
  * detached row-major spatial AO/MO conventions on every backend. */
-void validate_physical_reference(PhysicalReference& reference);
+void validate_physical_reference(PhysicalReference& reference,
+                                 const reference::Matrix* orthogonalizer = nullptr);
 
 struct CudaRhfSourceHandoff;
 struct CudaDensityFittingMetricDiagnostic;

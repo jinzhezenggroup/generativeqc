@@ -93,9 +93,10 @@ generativeqc_status try_cuda_density_fitting_final_rhf_jk(
 
 /** Device algebra for the shared final-state selector. Matrices absent from
  * a candidate resolve only through its exact current retained-state identity.
+ * A supplied orthogonalizer is borrowed for this selection and must match S.
  * Host outputs remain available to intentional force/reference consumers. */
 solver::FinalStateOperations cuda_density_fitting_final_state_operations(
-    CudaDensityFittingJkPlan* plan);
+    CudaDensityFittingJkPlan* plan, const reference::Matrix* orthogonalizer = nullptr);
 
 /** Evaluate physical J/K into the existing plan, borrowing them for exactly
  * this serialized validation request. Empty host F matrices are materialized
@@ -114,14 +115,14 @@ bool validate_cuda_density_fitting_eigen_frame(CudaDensityFittingJkPlan* plan,
                                                solver::EigenFrameDiagnostic& diagnostic,
                                                std::string& detail);
 
-/** Nine serialized matrices plus one spectrum and bounded reduction storage.
+/** Ten serialized matrices plus one spectrum and bounded reduction storage.
  * The conservative scalar allowance is checked against actual allocations. */
 inline std::size_t df_final_validation_device_reservation(std::size_t n) {
   // Match one partial per 128 matrix elements, capped at 128 blocks. A
   // 128-byte payload bound includes padding without exposing CUDA structs.
   const long double elements = static_cast<long double>(n) * n;
   const auto blocks = static_cast<std::size_t>(std::min(128.0L, std::ceil(elements / 128)));
-  const long double bytes = (9.0L * elements + n) * sizeof(double) + (3 * blocks + 1) * 128;
+  const long double bytes = (10.0L * elements + n) * sizeof(double) + (3 * blocks + 1) * 128;
   if (!n || bytes > static_cast<long double>(std::numeric_limits<std::size_t>::max()))
     throw std::overflow_error("DF final validation storage size overflows");
   return static_cast<std::size_t>(bytes);

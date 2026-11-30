@@ -95,20 +95,24 @@ __global__ void eigen_kernel(ValidationInputs in, const double* fc, const double
   store(r, output);
 }
 __global__ void density_kernel(ValidationInputs in, const double* reconstructed, const double* ds,
-                               const double* dsd, ValidationPartial* output) {
+                               const double* dsd, const double* orthonormal_delta,
+                               bool use_ao_maximum, ValidationPartial* output) {
   ValidationPartial r{};
   double ec = 0, tc = 0;
   for (std::size_t k = blockIdx.x * blockDim.x + threadIdx.x; k < in.n * in.n;
        k += gridDim.x * blockDim.x) {
     const auto operator_index = in.transposed_operators ? (k % in.n) * in.n + k / in.n : k;
     const double drift = reconstructed[k] - in.d[operator_index];
+    const double maximum_element =
+        orthonormal_delta ? orthonormal_delta[k] : (use_ao_maximum ? drift : 0.0);
     const double idempotency = dsd[k] - in.weight * in.d[operator_index];
     const double energy =
         in.d[operator_index] * (.5 * in.h[operator_index] + .5 * in.f[operator_index]);
     r.invalid |= !isfinite(reconstructed[k]) || !isfinite(ds[k]) || !isfinite(dsd[k]) ||
-                 !isfinite(drift) || !isfinite(idempotency) || !isfinite(energy);
+                 !isfinite(drift) || !isfinite(maximum_element) || !isfinite(idempotency) ||
+                 !isfinite(energy);
     r.norm_density = hypot(r.norm_density, drift);
-    r.density = fmax(r.density, fabs(drift));
+    r.density = fmax(r.density, fabs(maximum_element));
     r.idempotency = fmax(r.idempotency, fabs(idempotency));
     if (k / in.n == k % in.n) add(ds[k], r.electrons, tc);
     add(energy, r.energy, ec);
@@ -116,6 +120,14 @@ __global__ void density_kernel(ValidationInputs in, const double* reconstructed,
   r.electrons += tc;
   r.energy += ec;
   store(r, output);
+}
+__global__ void density_difference_kernel(ValidationInputs in, const double* reconstructed,
+                                          double* delta) {
+  for (std::size_t k = blockIdx.x * blockDim.x + threadIdx.x; k < in.n * in.n;
+       k += gridDim.x * blockDim.x) {
+    const auto operator_index = in.transposed_operators ? (k % in.n) * in.n + k / in.n : k;
+    delta[k] = reconstructed[k] - in.d[operator_index];
+  }
 }
 __global__ void commutator_kernel(std::size_t n, const double* fds, const double* sdf,
                                   ValidationPartial* output) {
@@ -170,8 +182,15 @@ void launch_validation_eigen(cudaStream_t s, ValidationInputs in, const double* 
   eigen_kernel<<<validation_block_count(in.n), threads, 0, s>>>(in, fc, sc, gram, canonical, p);
 }
 void launch_validation_density(cudaStream_t s, ValidationInputs in, const double* rec,
-                               const double* ds, const double* dsd, ValidationPartial* p) {
-  density_kernel<<<validation_block_count(in.n), threads, 0, s>>>(in, rec, ds, dsd, p);
+                               const double* ds, const double* dsd, const double* orthonormal_delta,
+                               bool use_ao_maximum, ValidationPartial* p) {
+  density_kernel<<<validation_block_count(in.n), threads, 0, s>>>(
+      in, rec, ds, dsd, orthonormal_delta, use_ao_maximum, p);
+}
+void launch_validation_density_difference(cudaStream_t s, ValidationInputs in,
+                                          const double* reconstructed, double* delta) {
+  density_difference_kernel<<<validation_block_count(in.n), threads, 0, s>>>(in, reconstructed,
+                                                                             delta);
 }
 void launch_validation_commutator(cudaStream_t s, std::size_t n, const double* fds,
                                   const double* sdf, ValidationPartial* p) {

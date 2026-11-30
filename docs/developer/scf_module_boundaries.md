@@ -351,8 +351,9 @@ and orbital-energy weighted-density expression. The optional
 `GENERATIVEQC_CUDA_KS_DEVICE_FINAL_VALIDATION=1` route computes validation products
 from authenticated resident D/F/C/energies with borrowed matrix-library resources
 and the shared tensor primitive. It reuses four phase-local iteration matrices
-and an arena-charged bounded reduction packet array; it does not upload detached
-host matrices or allocate another dense arena/handle. An unset selector admits
+and reserves one overlap root and a bounded reduction packet array in the same
+arena. All canonicality products use the resident matrices and handle.
+An unset selector admits
 strict final RKS matrices for all-electron, full-range exact/fitted global
 hybrids at 384 AOs or more and pure-J exact/fitted models at 544 AOs or more.
 Range corrections, nonlocal correlation, incremental J/K and ECP models retain

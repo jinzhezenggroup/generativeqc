@@ -44,7 +44,7 @@ _PREFIX = r"""
 #include <type_traits>
 #include <vector>
 #include "posthf/capacity.hpp"
-#include "scf/types.hpp"
+#include "scf/mean_field.hpp"
 using cudaStream_t = int;
 constexpr int cudaSuccess=0, cudaMemcpyDeviceToHost=2;
 static int mode=0, validations=0, copies=0, builds=0, solves=0, products=0, energies=0;
@@ -73,7 +73,7 @@ namespace generativeqc_tensor {
 void cuda_check(int status){if(status)throw std::runtime_error("transport");}
 }
 namespace generativeqc::scf {
-void validate_physical_reference(PhysicalReference& ref) {
+void validate_physical_reference(PhysicalReference& ref, const reference::Matrix*) {
   ++validations;actions.push_back("validate");
   require(pending.empty(),"validation precedes transport completion");
   require(plan.reference_admitted_plan_host_bytes==101 &&

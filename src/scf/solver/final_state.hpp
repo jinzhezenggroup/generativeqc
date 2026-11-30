@@ -57,7 +57,7 @@ struct FinalStateLimits {
   // bounded final correction, not another unbounded SCF driver.
   unsigned maximum_corrections{4};
   // Physical-reference export also requires absolute C^T F C canonicality
-  // and maximum (rather than RMS-only) density reconstruction gates.
+  // and maximum density reconstruction error in the symmetric Löwdin metric.
   bool require_canonicality{};
   // A solver-owned retained determinant may already satisfy the physical
   // commutator/idempotency gates without its DIIS/effective orbital frame
@@ -79,10 +79,13 @@ struct FinalStateLimits {
 
 struct FinalStateDiagnostic {
   double maximum_commutator{}, density_rms{}, maximum_trace_error{}, maximum_idempotency_error{};
-  double maximum_density_error{}, maximum_canonical_error{};
+  // Max |S^(1/2) (D_rec - D) S^(1/2)| over spins; zero when canonicality is skipped.
+  double maximum_density_error{};
+  double maximum_canonical_error{};
   double energy{}, energy_change{};
   // A fresh physical-Fock projector is distinct from reconstructing the same
-  // retained frame. Force selection checks both the maximum and RMS defect.
+  // retained frame. Its maximum is Löwdin for requested canonicality,
+  // AO-elementwise otherwise. Both RMS diagnostics are in the AO basis.
   double maximum_fixed_point_density_error{}, fixed_point_density_rms{};
   std::vector<EigenFrameDiagnostic> eigenframes;
 };
@@ -109,7 +112,7 @@ bool accept_final_state_products(const FinalStateIdentity& current, std::size_t 
 struct FinalFixedPointProbe {
   bool eigen_accepted{};
   std::size_t eigen_solves{};
-  double maximum_density_error{}, density_rms{};
+  double maximum_projector_error{}, density_rms{};
   std::vector<EigenFrameDiagnostic> eigenframes;
   // Present only for an accepted frame whose defects exceed the requested
   // tolerance: the checked frame and projector the correction promotes.
@@ -136,16 +139,26 @@ struct FinalStateOperations {
       weighted;
   // Optional: solve the current physical F of the just-validated density on
   // the backend, apply the `eigen` frame gates, project the occupied columns
-  // and return max/RMS projector defects against that density. nullopt means
-  // the resident inputs were unavailable and no work was performed.
+  // and return max/RMS projector defects against that density. The maximum
+  // uses the Löwdin metric when canonicality is requested. nullopt means the
+  // resident inputs were unavailable and no work was performed.
   std::function<std::optional<FinalFixedPointProbe>(
       const FinalStateIdentity&, const reference::Matrix& overlap, const reference::Matrix& hcore,
       const reference::Matrix& orthogonalizer, const std::vector<reference::Matrix>& density,
-      const PhysicalFockFrame&, double tolerance)>
+      const PhysicalFockFrame&, double tolerance, bool require_canonicality)>
       fixed_point;
 };
 
-/** Check current F, C/epsilon and D without diagonalizing or repairing inputs.
+/** The supported overlap root R = S X for a prepared symmetric X = S^(-1/2).
+ * Detached proofs without X use the overlap spectrum and its usual cutoff. */
+reference::Matrix final_density_overlap_root(const reference::Matrix& overlap, std::size_t n,
+                                             const reference::Matrix* orthogonalizer = nullptr);
+double maximum_orthonormal_density_error(const reference::Matrix& root,
+                                         const reference::Matrix& reconstructed,
+                                         const reference::Matrix& density, std::size_t n);
+
+/** Check current F, C/epsilon and D without a new Fock solve or repair.
+ * A supplied overlap root must belong to this overlap.
  * The physical-reference 1e-8 absolute gates remain caps; a tighter requested
  * density tolerance also applies to density drift and physical commutator.
  * Energy is recomputed at the supplied D for the resolved quadratic J/K model,
@@ -156,7 +169,8 @@ bool validate_final_state(const FinalStateIdentity& current, const reference::Ma
                           const std::vector<reference::Matrix>& density,
                           const PhysicalFockFrame& fock, const FinalFrameCandidate& orbitals,
                           const FinalStateLimits& limits, FinalStateDiagnostic& diagnostic,
-                          std::string& detail, const FinalStateOperations* operations = nullptr);
+                          std::string& detail, const FinalStateOperations* operations = nullptr,
+                          const reference::Matrix* overlap_root = nullptr);
 
 /** Owned, validated output. W is empty unless requested after strict checks;
  * no cached W is accepted as input. Consumers must preserve this identity when
