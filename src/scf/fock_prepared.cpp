@@ -543,6 +543,7 @@ struct PreparedFockPlan::Impl {
       auto source_allowance = optional_ceiling > tiles.peak_workspace_bytes
                                   ? optional_ceiling - tiles.peak_workspace_bytes
                                   : 0;
+      auto host_allowance = source_allowance;
       bool rebalanced_source = false;
       const auto source_tiles = [&](std::size_t extra_bytes) {
         return plan_requested_density_fitting_tiles(
@@ -552,20 +553,25 @@ struct PreparedFockPlan::Impl {
       // LR response regenerates physical A even when forward B is resident.
       // Let optional immutable E displace interchangeable value staging, not
       // B/U, the response allowance, or any explicit resource/mapping choice.
-      // Reserving the finite ceiling first proves a successful smaller owner
-      // can be replanned inside this exact value budget without losing storage.
+      // Quote both footprints before moving any staging. Only device bytes
+      // compete with the value tiles; host preparation has its own bound.
       if (data.range_omega > 0.0 && reserved_rank &&
           diagnostic.variant.df_pair_storage_request == DfPairStorageRequest::Automatic &&
           source_policy.requested_value_mapping == 3U && !source_policy.value_math &&
           tiles.stores_full_three_center && df_packed_pairs(tiles.value_storage.pairs) &&
-          source_allowance < kCudaDfMdRawPreparationLimit) {
+          plan_budget > metadata_bytes && source_allowance < plan_budget - metadata_bytes) {
         try {
-          const auto reserved = source_tiles(kCudaDfMdRawPreparationLimit);
-          if (reserved.stores_full_three_center &&
-              reserved.value_storage.pairs == tiles.value_storage.pairs &&
-              reserved.value_storage.rank_capacity >= tiles.value_storage.rank_capacity) {
-            source_allowance = kCudaDfMdRawPreparationLimit;
-            rebalanced_source = true;
+          const auto spare = plan_budget - metadata_bytes;
+          const auto raw = cuda_df_md_raw_capacity(system, *auxiliary, spare, spare);
+          if (raw.device_bytes && raw.device_bytes > source_allowance) {
+            const auto reserved = source_tiles(raw.device_bytes);
+            if (reserved.stores_full_three_center &&
+                reserved.value_storage.pairs == tiles.value_storage.pairs &&
+                reserved.value_storage.rank_capacity >= tiles.value_storage.rank_capacity) {
+              source_allowance = raw.device_bytes;
+              host_allowance = raw.host_peak_bytes;
+              rebalanced_source = true;
+            }
           }
         } catch (const DensityFittingBudgetError&) {
           // Optional source reuse must not invalidate an admitted value plan.
@@ -574,7 +580,7 @@ struct PreparedFockPlan::Impl {
       if (tiles.stores_full_three_center && df_packed_pairs(tiles.value_storage.pairs) &&
           source_allowance) {
         checked(try_prepare_cuda_df_md_raw_source(source.get(), system, *auxiliary,
-                                                  source_allowance, source_allowance, detail),
+                                                  source_allowance, host_allowance, detail),
                 detail);
         const auto extra_source =
             cuda_density_fitting_integral_source_device_bytes(source.get()) - metadata_bytes;

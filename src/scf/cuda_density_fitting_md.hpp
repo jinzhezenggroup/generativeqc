@@ -4,8 +4,16 @@
 
 namespace generativeqc::scf {
 
-/** Finite ceiling shared by optional raw-source admission and its tile planner. */
-inline constexpr std::size_t kCudaDfMdRawPreparationLimit = 256U << 20;
+/** Pure topology quote for the prepared packed raw source, without GPU work or
+ * topology-sized allocation. Returns the exact device and bounded host peak
+ * requirements, or zeros when either supplied cap cannot admit the layout. */
+struct CudaDfMdRawCapacity {
+  std::size_t device_bytes{}, host_peak_bytes{};
+};
+CudaDfMdRawCapacity cuda_df_md_raw_capacity(const core::System& orbital,
+                                            const core::System& auxiliary,
+                                            std::size_t device_budget,
+                                            std::size_t host_budget) noexcept;
 
 /** Prepare reusable Hermite E for a fresh single-system packed raw source.
  * The enclosing planner must pass only capacity left AFTER its unchanged

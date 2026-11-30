@@ -383,12 +383,11 @@ generativeqc_status try_prepare_cuda_df_md_raw_source(CudaDensityFittingIntegral
     detail = "raw Hermite preparation inputs differ from the physical source";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
-  // This is optional reuse, not a new resource allowance. Cap even an ample
-  // remainder to keep the topology-sized preparation bounded on large bases.
-  const auto device_cap = std::min({additional_device_budget, kCudaDfMdRawPreparationLimit,
-                                    std::numeric_limits<std::size_t>::max() - state.device_bytes});
-  const auto host_cap = std::min({additional_host_budget, kCudaDfMdRawPreparationLimit,
-                                  std::numeric_limits<std::size_t>::max() - state.host_peak_bytes});
+  // Separate device and host leases still bound the complete materializer.
+  const auto device_cap = std::min(additional_device_budget,
+                                   std::numeric_limits<std::size_t>::max() - state.device_bytes);
+  const auto host_cap = std::min(additional_host_budget,
+                                 std::numeric_limits<std::size_t>::max() - state.host_peak_bytes);
   const auto selected = cudaSetDevice(state.device_id);
   if (selected != cudaSuccess) return source_cuda_status(selected);
   CudaDfMdResources resources;
