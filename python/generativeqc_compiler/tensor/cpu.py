@@ -237,12 +237,12 @@ def _emit_prepared_cpu(
     checked_size(max_bytes, "CPU byte budget")
     checked_size(max_work, "CPU work budget")
     checked_size(max_nodes, "CPU node budget")
-    if max_nodes == 0 or max_nodes > 16384:
-        raise ValueError("CPU node budget must lie in [1, 16384]")
+    if max_nodes == 0:
+        raise ValueError("CPU node budget must be positive")
     nodes = program.live_nodes
-    typed = any(node.spec.dtype == "bool" for node in nodes)
     if len(nodes) > max_nodes:
         raise ValueError("CPU program exceeds node budget")
+    typed = any(node.spec.dtype == "bool" for node in nodes)
     offsets, cursor, inputs, work = {}, 0, [], 0
     for node in nodes:
         if node.op not in CPU_PRIMITIVES:
