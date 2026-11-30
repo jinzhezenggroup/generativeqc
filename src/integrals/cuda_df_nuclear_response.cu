@@ -187,8 +187,11 @@ cudaError_t schedule(const CudaDfNuclearShape& shape, std::span<const Shell> orb
       if (!multiply(group.radials, shell.primitive_count, group.radials) ||
           !multiply(device.components, cartesian(shell.angular), device.components) ||
           !multiply(device.public_components, shell.ao_count, device.public_components) ||
-          !multiply(group.projection_bound, expansion_bound(shell.angular, !third || slot == 2),
-                    group.projection_bound))
+          // The batched s/p kernel validates one term per Cartesian expansion
+          // and contracts it once. Only generic replay enumerates expansions.
+          (!batch_sp &&
+           !multiply(group.projection_bound, expansion_bound(shell.angular, !third || slot == 2),
+                     group.projection_bound)))
         return cudaErrorInvalidValue;
     }
     if (!third) key += 125;
