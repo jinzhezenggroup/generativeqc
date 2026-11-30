@@ -19,6 +19,8 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
+from generativeqc_compiler.dft.grid import checked_int
+
 DFT_FUNCTIONALS = {
     f"{name}-{spin}": selector
     for name, selector in (
@@ -32,6 +34,16 @@ DFT_FUNCTIONALS = {
 }
 
 
+def validate_xc_tiles(tiles: list[int] | tuple[int, ...]) -> None:
+    """Use the same signed point-count range as ``KsOptions.tile_points``.
+
+    A valid size is only a candidate; native preparation and the endpoint
+    resource gate still decide whether it fits the workload's budget.
+    """
+    for tile in tiles:
+        checked_int(tile, "DFT XC tiles entry")
+
+
 def candidate_tiles(args: Any, baseline_tile: int) -> list[int]:
     """Bound and deduplicate executable tiles without retuning scientific inputs."""
     requested = args.xc_tiles
@@ -41,8 +53,7 @@ def candidate_tiles(args: Any, baseline_tile: int) -> list[int]:
             if args.full
             else (128, 256, 512, 1024)
         )
-    if any(type(tile) is not int or not 1 <= tile <= 4096 for tile in requested):
-        raise ValueError("DFT XC tiles must be integers in [1,4096]")
+    validate_xc_tiles(requested)
     return [tile for tile in dict.fromkeys(requested) if tile != baseline_tile][
         : args.max_candidates
     ]

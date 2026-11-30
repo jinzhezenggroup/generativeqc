@@ -129,8 +129,10 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
     return false;
   const bool wide_grid = options.wide_cartesian_grid;
   const bool cartesian_tiles = cuda_grid_tiled_cartesian_atom_extent(shape.atoms);
+  // Wide contractions pass the AO order to the signed cuBLAS interface.
+  // Their checked work and byte plans, not a fixed basis size, bound admission.
   if ((wide_grid && (!factored || !options.supports_wide_cartesian_grid() || shape.nao <= 96 ||
-                     shape.nao > 256 || shape.points > 96 * 1024)) ||
+                     shape.nao > std::numeric_limits<int>::max() || shape.points > 96 * 1024)) ||
       (factored &&
        (nonlocal || shape.spins != 1 || shape.points < 4096 ||
         (options.nuclear_response && !options.max_nuclear_adjoint_bytes) ||
@@ -163,8 +165,10 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
   if (wide_grid && !options.nuclear_response) {
     // CPKS uses the same admitted contractions, but needs neither moving AO
     // panels nor nuclear adjoint scratch. One feature product per AO field.
-    plan.tensor_bytes =
-        2 * ad::FixedPotential::ao_count * shape.nao * potential_tile_limit * sizeof(double);
+    if (!product(shape.nao,
+                 2 * ad::FixedPotential::ao_count * potential_tile_limit * sizeof(double),
+                 plan.tensor_bytes))
+      return false;
     using nuclear_maps::add_work;
     if (!add_work(plan.reference_work, {shape.points, shape.nao, shape.nao, 4}) ||
         !add_work(plan.reference_work,
@@ -182,13 +186,15 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
       // Every consumer is bound to the three-strip feature kernel, tiled
       // potential and read-only fused adjoint. Do not reserve affine scratch
       // or admit an affine fallback under these lower semantic work counts.
-      std::size_t energy_bytes{}, sum_work{};
+      std::size_t energy_bytes{}, sum_work{}, matrix_bytes{}, tile_bytes{};
       if (nuclear_maps::workspace_energy_sum(plan.nuclear_extents, energy_bytes) != cudaSuccess ||
-          !nuclear_maps::work_energy_sum(plan.nuclear_extents, sum_work))
+          !nuclear_maps::work_energy_sum(plan.nuclear_extents, sum_work) ||
+          !product(plan.matrix, 2 * sizeof(double), matrix_bytes) ||
+          !product(shape.nao,
+                   2 * ad::MovingPotential::ao_count * potential_tile_limit * sizeof(double),
+                   tile_bytes))
         return false;
-      plan.tensor_bytes = std::max(
-          {energy_bytes, 2 * plan.matrix * sizeof(double),
-           2 * ad::MovingPotential::ao_count * shape.nao * potential_tile_limit * sizeof(double)});
+      plan.tensor_bytes = std::max({energy_bytes, matrix_bytes, tile_bytes});
       using nuclear_maps::add_work;
       const auto feature_bound = [&](std::size_t& total, unsigned products, unsigned epilogue) {
         const auto rows = wide_grid ? shape.nao : 96;

@@ -196,7 +196,12 @@ extern "C" generativeqc_status generativeqc_cbs_execute_v1(
     const auto& reference = descriptor->groups[0].system->data;
     if ((reference.multiplicity == 1) != (descriptor->schedule->spin_channels == 1))
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-    if (descriptor->schedule->fitted && context->state.executed_backend != core::kCudaBackend)
+    const bool cpu_unrestricted_correlation_fit =
+        descriptor->schedule->fitted && !descriptor->schedule->fitted_reference &&
+        descriptor->schedule->spin_channels == 2 &&
+        context->state.executed_backend == core::kCpuReferenceBackend;
+    if (descriptor->schedule->fitted && context->state.executed_backend != core::kCudaBackend &&
+        !cpu_unrestricted_correlation_fit)
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     if (context->state.executed_backend != core::kCpuReferenceBackend &&
         context->state.executed_backend != core::kCudaBackend)

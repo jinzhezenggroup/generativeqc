@@ -1,8 +1,9 @@
-"""Shared Huckel topology/admission capacity and explicit compatibility behavior."""
+"""Shared Huckel topology/admission capacity and offline reference behavior."""
 
 from __future__ import annotations
 
 import ctypes
+import os
 from types import SimpleNamespace
 from typing import Any
 
@@ -55,17 +56,23 @@ def test_native_topology_matches_independent_occupied_channel_counts(
     )
 
 
-@pytest.mark.parametrize("loaded", (None, SimpleNamespace()))
-def test_missing_query_retains_portable_planning_without_library_discovery(
-    loaded: Any, monkeypatch: pytest.MonkeyPatch
+def test_explicitly_offline_sizing_does_not_discover_a_library(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def forbidden(*args: Any, **kwargs: Any) -> Any:
-        pytest.fail("compatibility sizing loaded a native library")
+        pytest.fail("offline sizing loaded a native library")
 
     monkeypatch.setattr(_native, "load_library", forbidden)
     assert guesses._huckel_preparation_capacity(
-        2, H2, SHELLS, "cartesian", 8, loaded
+        2, H2, SHELLS, "cartesian", 8, None
     ) == (guesses._huckel_numeric_capacity(2, 1, 2, 2, 8))
+
+
+def test_loaded_library_without_huckel_query_refuses_planning() -> None:
+    with pytest.raises(NotImplementedError, match="resource_huckel_numeric_capacity"):
+        guesses._huckel_preparation_capacity(
+            2, H2, SHELLS, "cartesian", 8, SimpleNamespace()
+        )
 
 
 @pytest.mark.parametrize("status", (1, -1, 2))
@@ -190,8 +197,42 @@ def test_actual_preparation_obeys_exact_native_numeric_cap(library: Any) -> None
         assert result.converged
         assert result.initial_guess["preparation_numeric_capacity"] == capacity
         results.append(result)
-    assert results[0].initial_guess["outcome"] == "used"
-    assert results[1].initial_guess["outcome"] == "budget_skipped"
-    assert results[1].initial_guess["preliminary_fock_builds"] == 0
-    assert results[0].energy == pytest.approx(results[1].energy, abs=1e-10)
-    assert results[0].forces == pytest.approx(results[1].forces, abs=1e-9)
+    exact, skipped = results
+    assert exact.initial_guess["outcome"] == "used"
+    assert skipped.initial_guess["outcome"] == "budget_skipped"
+    assert skipped.initial_guess["preliminary_fock_builds"] == 0
+    assert exact.energy == pytest.approx(skipped.energy, abs=1e-10)
+    assert exact.forces == pytest.approx(skipped.forces, abs=1e-9)
+    if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1":
+        _check_240_atom_hf_host_plan_above_legacy_cap()
+
+
+def _check_240_atom_hf_host_plan_above_legacy_cap() -> None:
+    """Opt-in: quote large default seeds while honoring explicit local caps."""
+    water = [(8, (0.0, 0.0, 0.0)), (1, (1.43, 0.0, 1.11)), (1, (-1.43, 0.0, 1.11))]
+    system = tuple(
+        (number, (x + 6 * (index % 5), y + 6 * (index // 5 % 4), z + 6 * (index // 20)))
+        for index in range(80)
+        for number, (x, y, z) in water
+    )
+    legacy_cap = 256 << 20
+    core = Calculator("rhf", "def2-svp", initial_guess=None)
+    limited = Calculator(
+        "rhf",
+        "def2-svp",
+        initial_guess=InitialGuessSpec("huckel", maximum_numeric_bytes=legacy_cap),
+    )
+    automatic = Calculator("rhf", "def2-svp")
+    core_host = core.estimate_resources([system]).require_feasible().peak_bytes["host"]
+    assert (
+        limited.estimate_resources([system]).require_feasible().peak_bytes["host"]
+        == core_host
+    )
+    default_host = (
+        automatic.estimate_resources([system]).require_feasible().peak_bytes["host"]
+    )
+    assert default_host > core_host + legacy_cap
+    plan = automatic.estimate_resources(
+        [system], budget=ResourceBudget(host_bytes=default_host - 1)
+    )
+    assert plan.status == "infeasible"

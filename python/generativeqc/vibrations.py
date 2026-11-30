@@ -28,6 +28,17 @@ _FREQUENCY_CM1 = math.sqrt(_HARTREE_JOULE / (_DALTON_KILOGRAM * _BOHR_METRE**2))
     2 * math.pi * _LIGHT_METRE_SECOND * 100
 )
 _BOHR_ANGSTROM = _BOHR_METRE * 1e10
+_DEFAULT_NUMERIC_BYTES = 128 << 20
+
+
+def _harmonic_numeric_bytes(count: int) -> int:
+    """Conservatively model FP64 panels and vectors, not allocator or BLAS RSS.
+
+    Allow for the Hessian copy, rigid complement, symmetrized/weighted panels,
+    reduced solve, Cartesian and mass-weighted modes, and their frozen copies.
+    Python integer arithmetic keeps the preflight total from wrapping.
+    """
+    return 8 * (16 * count**2 + 32 * count)
 
 
 def _array(value: object, name: str) -> np.ndarray:
@@ -142,7 +153,8 @@ def analyze_harmonic_modes(
     raw_symmetry_tolerance: float = 1e-7,
     linear_relative_tolerance: float = 1e-8,
     soft_mode_threshold_cm1: float = 1.0,
-    maximum_coordinates: int = 600,
+    maximum_coordinates: int | None = None,
+    maximum_numeric_bytes: int | None = None,
 ) -> HarmonicAnalysis:
     """Mass-weight and rigid-project a supplied energy Hessian on the host.
 
@@ -162,8 +174,11 @@ def analyze_harmonic_modes(
     multiatom geometries fail. Normal counts are 3N-5 (linear), 3N-6 (nonlinear).
 
     ``soft_mode_threshold_cm1`` only labels a near-zero band; all signed
-    frequencies are retained, unscaled. ``maximum_coordinates`` bounds dense
-    analysis before matrix conversion and is not a native allocator/RSS budget.
+    frequencies are retained, unscaled. Admission precedes Hessian conversion.
+    ``maximum_numeric_bytes`` bounds modeled dense storage, not process RSS.
+    With neither admission control specified the byte budget is 128 MiB; an
+    explicit ``maximum_coordinates`` can bound the analysis instead. If both
+    controls are supplied, both apply.
     Constants use the pinned 2022 CODATA SI values. This function performs no
     SCF, optimization, Hessian generation, stationary-state verification, D3
     composition or TS classification. Geometry/method consistency is the
@@ -182,14 +197,26 @@ def analyze_harmonic_modes(
     soft_gate = _positive(soft_mode_threshold_cm1, "soft_mode_threshold_cm1")
     if linear_gate >= 1:
         raise ValueError("linear_relative_tolerance must be below one")
-    if type(maximum_coordinates) is not int or maximum_coordinates < 3:
+    if maximum_coordinates is not None and (
+        type(maximum_coordinates) is not int or maximum_coordinates < 3
+    ):
         raise ValueError("maximum_coordinates must be an integer of at least three")
+    if maximum_numeric_bytes is not None and (
+        type(maximum_numeric_bytes) is not int or maximum_numeric_bytes <= 0
+    ):
+        raise ValueError("maximum_numeric_bytes must be a positive integer")
     positions = _array(coordinates, "coordinates")
     if positions.ndim != 2 or positions.shape[1] != 3 or not len(positions):
         raise ValueError("coordinates must be a nonempty (N, 3) array")
     count = positions.size
-    if count > maximum_coordinates:
+    if maximum_coordinates is not None and count > maximum_coordinates:
         raise ValueError("dense harmonic analysis exceeds maximum_coordinates")
+    if maximum_coordinates is None and maximum_numeric_bytes is None:
+        maximum_numeric_bytes = _DEFAULT_NUMERIC_BYTES
+    if maximum_numeric_bytes is not None and (
+        _harmonic_numeric_bytes(count) > maximum_numeric_bytes
+    ):
+        raise MemoryError("dense harmonic analysis exceeds maximum_numeric_bytes")
     atomic_masses = _array(masses, "masses")
     if atomic_masses.shape != (len(positions),) or np.any(atomic_masses <= 0):
         raise ValueError("masses must have one positive physical mass per atom")
@@ -246,14 +273,11 @@ def analyze_harmonic_modes(
             modes[:, column] *= -1
     frequencies = np.sign(eigenvalues) * np.sqrt(abs(eigenvalues)) * _FREQUENCY_CM1
     cartesian = modes / root_mass[:, None]
-    digest = hashlib.sha256(b"generativeqc.supplied-harmonic-analysis/v1\0")
+    # Admission controls cannot change the modes of an admitted input.
+    digest = hashlib.sha256(b"generativeqc.supplied-harmonic-analysis/v2\0")
     for array in (matrix, positions, atomic_masses):
         digest.update(np.asarray(array, dtype="<f8", order="C").tobytes())
-    digest.update(
-        repr(
-            (symmetrize, symmetry_gate, linear_gate, soft_gate, maximum_coordinates)
-        ).encode()
-    )
+    digest.update(repr((symmetrize, symmetry_gate, linear_gate, soft_gate)).encode())
     diagnostics = MappingProxyType(
         {
             "analysis_kind": "supplied-hessian-only",
