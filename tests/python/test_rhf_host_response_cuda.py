@@ -69,7 +69,11 @@ def test_tiered_response_preserves_independent_derivatives(
     sources, weights = seeds(arrays, mf.mol.nelectron // 2, 0.03)
     monkeypatch.setenv("GENERATIVEQC_TEST_RHF_RESIDENT_JK_BYTES", str(64 << 20))
     monkeypatch.setenv("GENERATIVEQC_RHF_RESIDENT_BUCKET_MASK", "1")
-    monkeypatch.setenv("GENERATIVEQC_RHF_RESPONSE_HOST_TILE_BYTES", "512")
+    # Cover a large ceiling without adding another solve or allocating a GiB.
+    monkeypatch.setenv(
+        "GENERATIVEQC_RHF_RESPONSE_HOST_TILE_BYTES",
+        str(1 << 30) if name == "water" else "512",
+    )
     monkeypatch.setenv("GENERATIVEQC_RHF_RESPONSE_HOST_MAX_BYTES", "0")
     gpu = cache_probe(metadata, arrays, sources)
     assert gpu[0] == 0, gpu[1]
@@ -159,7 +163,9 @@ def test_small_automatic_response_retains_uncached_schedule(
     assert result[5][0] == 0 and result[5][3] == 0 and result[3][14] > 0
 
 
-@pytest.mark.parametrize("tile", ["0", "7", str((512 << 20) + 8), "bad"])
+@pytest.mark.parametrize(
+    "tile", ["0", "7", str(1 << (8 * ct.sizeof(ct.c_size_t))), "bad"]
+)
 def test_invalid_staging_policy_cannot_publish_response(
     cache_probe: typing.Any, monkeypatch: pytest.MonkeyPatch, tile: str
 ) -> None:
