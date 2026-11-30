@@ -48,7 +48,7 @@ def test_immutable_typed_policy_and_native_snapshot() -> None:
         assert native.abi_version == _native.ABI_VERSION
         assert native.kind == kind
         assert native.maximum_numeric_bytes == (
-            0 if policy.kind == "huckel" else 256 << 20
+            0 if policy.kind in ("minao", "huckel") else 256 << 20
         )
         assert json.loads(json.dumps(policy.to_payload()))["kind"] == policy.kind
     assert hf.native().radial_points == 0

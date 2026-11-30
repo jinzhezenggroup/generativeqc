@@ -816,7 +816,8 @@ enum {
  * all-electron restricted exact energy-only domain. MINAO is a zero-Fock
  * occupied-ANO projection qualified for all-electron restricted H-Ar targets;
  * it may seed CUDA exact KS and force endpoints. Zero-valued controls select
- * 32 iterations, DIIS 8, tolerances 1e-6/1e-4 and 256 MiB. LDA uses an
+ * 32 iterations, DIIS 8, tolerances 1e-6/1e-4 and a per-provider byte limit
+ * (checked topology capacity for MINAO/Huckel, 256 MiB for HF/LDA). LDA uses an
  * independent v1 coarse grid (defaults 8/6/12); HF/MINAO/Huckel have no grid.
  * Huckel uses native CPU spherical-average atomic RHF and the updated GWH
  * rule, and additionally supports restricted CUDA RHF and CPU/CUDA DF HF/KS.
