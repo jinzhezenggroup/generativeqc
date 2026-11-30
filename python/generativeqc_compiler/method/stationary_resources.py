@@ -21,14 +21,20 @@ BECKE_PAIR_TILE_ROWS = 4
 BECKE_COOPERATIVE_THREADS = 128
 BECKE_PAIR_STATE_BYTES = 64
 BECKE_COOPERATIVE_CONTROL_BYTES = 16
-STATIONARY_MAX_ATOMS = 128
-# Dense D/W and AO panels are dynamically allocated. This finite bound admits
-# 96-atom full def2-TZVPD (1856 AOs); byte budgets and the native-integral-only
-# rule below still apply. Keep native allocation admission in parity tests.
-STATIONARY_MAX_AOS = 2048
-STATIONARY_MAX_PRIMITIVES = 16384
+# Topology stores atom IDs and primitive ranges in signed int64. Admission
+# below is tighter where a derived allocation or complete work would not fit.
+STATIONARY_INDEX_MAX = (1 << 63) - 1
+# The downstream CUDA grid contractions use signed 32-bit point extents.
+STATIONARY_MAX_TILE_POINTS = (1 << 31) - 1
 _SIZE_MAX = (1 << 64) - 1
 _TileLayout = TypeVar("_TileLayout")
+
+
+def _validate_basis_shape(atoms: int, aos: int, primitives: int) -> None:
+    """Reject dimensions outside the stationary topology's index domain."""
+    for name, value in (("atoms", atoms), ("aos", aos), ("primitives", primitives)):
+        if type(value) is not int or not 1 <= value <= STATIONARY_INDEX_MAX:
+            raise ValueError(f"stationary CUDA {name} exceeds its index range")
 
 
 def plan_stationary_cuda_grid_schedule(
@@ -52,11 +58,17 @@ def plan_stationary_cuda_grid_schedule(
     if type(grid_points) is not int or not 1 <= grid_points <= _SIZE_MAX:
         raise ValueError("stationary CUDA grid_points must be a positive uint64")
     if tile_points is not None and (
-        type(tile_points) is not int or not 1 <= tile_points <= 4096
+        type(tile_points) is not int
+        or not 1 <= tile_points <= STATIONARY_MAX_TILE_POINTS
     ):
-        raise ValueError("stationary CUDA tile_points must be None or in [1,4096]")
-    if type(preferred_tile_points) is not int or not 1 <= preferred_tile_points <= 4096:
-        raise ValueError("stationary CUDA preferred_tile_points must be in [1,4096]")
+        raise ValueError("stationary CUDA tile_points must be None or a positive int32")
+    if (
+        type(preferred_tile_points) is not int
+        or not 1 <= preferred_tile_points <= STATIONARY_MAX_TILE_POINTS
+    ):
+        raise ValueError(
+            "stationary CUDA preferred_tile_points must be a positive int32"
+        )
     candidates = (
         (tile_points,)
         if tile_points is not None
@@ -114,9 +126,9 @@ def plan_stationary_cuda_grid_work(
 ) -> StationaryCudaGridWork:
     """Plan complete work and bounded error fences before compilation/allocation."""
     for name, value, cap in (
-        ("atoms", atoms, STATIONARY_MAX_ATOMS),
+        ("atoms", atoms, STATIONARY_INDEX_MAX),
         ("grid_points", grid_points, 1 << 40),
-        ("tile_points", tile_points, 4096),
+        ("tile_points", tile_points, STATIONARY_MAX_TILE_POINTS),
         ("max_pending_tiles", max_pending_tiles, 4096),
         ("max_pending_pair_visits", max_pending_pair_visits, 1 << 40),
     ):
@@ -163,13 +175,7 @@ def stationary_cuda_requires_native_integrals(
     The old AO-descriptor diagnostic fallback remains a small-domain route;
     bounded storage alone is no justification for silently executing AO^4 work.
     """
-    for name, value, cap in (
-        ("atoms", atoms, STATIONARY_MAX_ATOMS),
-        ("aos", aos, STATIONARY_MAX_AOS),
-        ("primitives", primitives, STATIONARY_MAX_PRIMITIVES),
-    ):
-        if type(value) is not int or not 1 <= value <= cap:
-            raise ValueError(f"stationary CUDA {name} exceeds resource caps")
+    _validate_basis_shape(atoms, aos, primitives)
     return atoms > 32 or aos > 128 or primitives > 4096
 
 
@@ -186,11 +192,9 @@ def stationary_cuda_allocation_bytes(
     cache_center_geometry: bool = False,
 ) -> int:
     """Exact arena bytes, including both lane panels and the error reserve."""
+    _validate_basis_shape(atoms, aos, primitives)
     for name, value, cap in (
-        ("atoms", atoms, STATIONARY_MAX_ATOMS),
-        ("aos", aos, STATIONARY_MAX_AOS),
-        ("primitives", primitives, STATIONARY_MAX_PRIMITIVES),
-        ("points", points, 4096),
+        ("points", points, STATIONARY_MAX_TILE_POINTS),
         ("tasks", tasks, 4096),
         ("spins", spins, 2),
         ("sources", sources, 128),
@@ -358,17 +362,14 @@ def stationary_native_pair_reserve(*, atoms: int, aos: int, primitives: int) -> 
     shells, independently of the legacy three-term Direct-HF topology. Native
     arithmetic parity is independently host-compiled in the resource tests.
     """
-    for name, value, cap in (
-        ("atoms", atoms, STATIONARY_MAX_ATOMS),
-        ("aos", aos, STATIONARY_MAX_AOS),
-        ("primitives", primitives, STATIONARY_MAX_PRIMITIVES),
-    ):
-        if type(value) is not int or not 1 <= value <= cap:
-            raise ValueError(f"stationary CUDA {name} exceeds resource caps")
-    return (
+    _validate_basis_shape(atoms, aos, primitives)
+    result = (
         2 * (91 * aos + 52 * atoms + 16 * primitives + 4 * aos * (aos + 1) + 32)
         + 48 * atoms
     )
+    if result > _SIZE_MAX:
+        raise ValueError("stationary native paired allocation overflow")
+    return result
 
 
 def stationary_fitted_integral_reserve(*, atoms: int, aos: int, primitives: int) -> int:
@@ -380,8 +381,11 @@ def stationary_fitted_integral_reserve(*, atoms: int, aos: int, primitives: int)
     bounds its device topology; add both full FP64 matrices even when resident
     weights avoid those uploads. Never use this bound for an unknown provider.
     """
-    return (
+    result = (
         stationary_native_pair_reserve(atoms=atoms, aos=aos, primitives=primitives)
         + 16 * aos * aos
         + 192 * atoms
     )
+    if result > _SIZE_MAX:
+        raise ValueError("stationary native fitted allocation overflow")
+    return result

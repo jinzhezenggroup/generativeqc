@@ -171,6 +171,7 @@ std::size_t sum(std::size_t a, std::size_t b) {
 /** Numeric arena view shared by allocation and metadata-only planning. */
 struct KsStateStorage {
   scf::cuda_df::ValidationPartial* final_validation_partial{};
+  double* final_validation_root{};
   double *hcore{}, *overlap{}, *x{}, *j{}, *exchange{}, *range_exchange{}, *density{}, *proposal{},
       *warm{}, *warm_orbitals{}, *fock{}, *residual{}, *tmp1{}, *tmp2{}, *effective{},
       *masked_matrix_output{}, *fock_history{}, *residual_history{}, *gram{}, *raw_gram{},
@@ -270,9 +271,10 @@ struct KsStateStorage {
     reserve(final_enabled, 1);
     reserve(control, 1);
     reserve(scalar_records, kCudaKsChunkCapacity);
-    // Reuse four existing iteration matrices after final-frame selection. Only
-    // bounded scalar reductions need additional, publicly charged storage.
+    // Reuse four iteration matrices; reserve one root shared across spins
+    // and bounded scalar reductions for the final proof.
     // Tiny owners use their existing native products, not a new BLAS allowance.
+    reserve(final_validation_root, matrix);
     reserve(final_validation_partial, resident_final_validation_partial_count(n));
     return bytes;
   }
@@ -679,9 +681,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_HOST_TILE_BYTES"
                                          : "GENERATIVEQC_KS_HOST_TILE_BYTES"),
         256ULL << 20);
-    if (!host.valid || !host_tile.valid ||
-        (host.ceiling && (!host_tile.ceiling || host_tile.ceiling > (512ULL << 20) ||
-                          host_tile.ceiling % sizeof(double))))
+    const bool usable_host_tile = host_tile.ceiling && host_tile.ceiling % sizeof(double) == 0;
+    if (!host.valid || !host_tile.valid || (host.ceiling && !usable_host_tile))
       throw std::invalid_argument("invalid KS host ERI cache capacity, bucket mask or tile size");
     // Local temporary spill is independently bounded and only considered for
     // repeated strict sources. A RAM-file/network directory has zero capacity.
@@ -703,8 +704,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_DISK_BUCKET_MASK"
                                          : "GENERATIVEQC_KS_DISK_BUCKET_MASK"),
         disk_limit, automatic_disk);
-    if (!disk.valid || (disk.ceiling && (!host_tile.ceiling || host_tile.ceiling > (512ULL << 20) ||
-                                         host_tile.ceiling % sizeof(double))))
+    if (!disk.valid || (disk.ceiling && !usable_host_tile))
       throw std::invalid_argument("invalid KS temporary ERI disk capacity, mask or tile size");
     const auto generic_fock =
         maximum_angular == 3 && scf::cuda_direct_jk_value_census_available(
@@ -789,21 +789,20 @@ struct CudaKsPlan::Impl : KsStateStorage {
     std::optional<DirectJkExchangeCombination> combination;
     if (combine_source_eligible && (!composite_build || std::strcmp(composite_build, "0") != 0))
       combination = DirectJkExchangeCombination{provider.strategy().spec, range_correction->spec};
-    check(phase_source->prepare(
-              device, {system}, options.max_iterations, direct_nbf, required, source_budget,
-              selection,
-              has_range_correction ? "cuda_ks_range_resident_values_prepare"
-                                   : "cuda_ks_resident_values_prepare",
-              source_cold_phase, generic_fock, phase_source_screening,
-              managed_source ? std::min(buckets.ceiling, std::size_t{3} << 30) : buckets.ceiling,
-              false, auto_policy, buckets.mask, spins,
-              (automatic_range || separate_direct_range ||
-               (has_exchange && (host.ceiling || disk.ceiling) && !mixed_source)) &&
-                  !std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
-              has_exchange && !mixed_source ? host.ceiling : 0, host.mask, host_tile.ceiling,
-              has_exchange && !mixed_source ? disk.ceiling : 0, disk.mask, disk_directory,
-              combination ? &*combination : nullptr),
-          phase_source->reason());
+    check(
+        phase_source->prepare(device, {system}, options.max_iterations, direct_nbf, required,
+                              source_budget, selection,
+                              has_range_correction ? "cuda_ks_range_resident_values_prepare"
+                                                   : "cuda_ks_resident_values_prepare",
+                              source_cold_phase, generic_fock, phase_source_screening,
+                              buckets.ceiling, false, auto_policy, buckets.mask, spins,
+                              (automatic_range || separate_direct_range ||
+                               (has_exchange && (host.ceiling || disk.ceiling) && !mixed_source)) &&
+                                  !std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
+                              has_exchange && !mixed_source ? host.ceiling : 0, host.mask,
+                              host_tile.ceiling, has_exchange && !mixed_source ? disk.ceiling : 0,
+                              disk.mask, disk_directory, combination ? &*combination : nullptr),
+        phase_source->reason());
     // Default only inside the existing repeated cold range-source admission;
     // explicit qualification may exercise smaller or non-automatic owners.
     if (combine_source_eligible && phase_source->active() &&
@@ -2086,7 +2085,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
                      [](const auto& atom) { return atom.ecp_core != 0; });
     const bool auto_incremental = admit_ks_incremental_cold_auto(
-        {options.incremental_direct_jk_auto, n, provider.system().atoms.size(),
+        {options.incremental_direct_jk_auto && !automatic_program, n,
+         provider.system().atoms.size(),
          static_cast<bool>(fock_binding) && !fitted_coulomb && !fitted_exchange && has_exchange &&
              spins == 1 && !has_range_correction && !nonlocal_correlation &&
              scf::direct_jk_incremental_exact_eligible(strategy) &&
@@ -2258,9 +2258,28 @@ struct CudaKsPlan::Impl : KsStateStorage {
     ks_arena_bytes =
         partition(n, spins, history, has_exchange, has_range_correction, incremental_direct_jk,
                   incremental_diis_gram, diis_work_enabled, nullptr);
-    resource.state_device_bytes = sum(ks_arena_bytes, nonlocal_arena_bytes);
     resource.xc_device_bytes =
         host_unfused ? 0 : (admit_ao ? ao_selection_bound.device_bytes : xc_layout.device_bytes);
+    const bool optional_incremental =
+        incremental_direct_jk && auto_incremental && !options.incremental_direct_jk;
+    std::size_t ordinary_arena_bytes{};
+    const auto retire_optional_incremental = [&] {
+      incremental_direct_jk = false;
+      incremental_direct_jk_policy = {};
+      ks_arena_bytes = ordinary_arena_bytes;
+      resource.state_device_bytes = sum(ks_arena_bytes, nonlocal_arena_bytes);
+    };
+    if (optional_incremental) {
+      ordinary_arena_bytes = partition(n, spins, history, has_exchange, has_range_correction, false,
+                                       incremental_diis_gram, diis_work_enabled, nullptr);
+      std::size_t free{}, total{};
+      check(cudaMemGetInfo(&free, &total));
+      const auto concurrent_bytes = sum(resource.xc_device_bytes, nonlocal_arena_bytes);
+      if (!admit_ks_incremental_anchor(sum(ordinary_arena_bytes, concurrent_bytes),
+                                       sum(ks_arena_bytes, concurrent_bytes), free))
+        retire_optional_incremental();
+    }
+    resource.state_device_bytes = sum(ks_arena_bytes, nonlocal_arena_bytes);
     resource.grid_device_bytes = borrow_resident_grid ? resident_grid.device_bytes : 0;
     resource.provider_device_bytes = provider.diagnostic().device_bytes;
     if (range_provider)
@@ -2305,7 +2324,18 @@ struct CudaKsPlan::Impl : KsStateStorage {
       resource.retained_host_numeric_bytes =
           sum(resource.retained_host_numeric_bytes, ao_selection_bound.host_peak_bytes);
     try {
-      check(runtime::resource_cuda_malloc(&arena, ks_arena_bytes));
+      bool host_oom = false;
+      auto arena_status = runtime::resource_cuda_malloc(&arena, ks_arena_bytes, &host_oom);
+      if (optional_incremental && incremental_direct_jk &&
+          arena_status == cudaErrorMemoryAllocation && !host_oom) {
+        // Free memory is a snapshot, so allow one ordinary allocation after a
+        // genuine device allocation miss. Explicit opt-in never downgrades.
+        const auto pending = cudaGetLastError();
+        if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation) check(pending);
+        retire_optional_incremental();
+        arena_status = runtime::resource_cuda_malloc(&arena, ks_arena_bytes);
+      }
+      check(arena_status);
       partition(n, spins, history, has_exchange, has_range_correction, incremental_direct_jk,
                 incremental_diis_gram, diis_work_enabled, arena);
       if (nonlocal_arena_bytes) {
@@ -4633,7 +4663,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
                      [](const auto& atom) { return atom.ecp_core != 0; });
     // On a soft orbital manifold the extrapolated density can move much more
     // than the actual unshifted canonical density. Audit the latter directly:
-    // its AO-maximum density bound is stricter than the proposal RMS gate.
+    // its Löwdin-metric maximum is a separate gate from the AO proposal RMS.
     if (!orbital_policy && canonical_final_probe && has_energy_history && full_energy_history &&
         output.energy_change < options.energy_tolerance &&
         physical.residual < physical_stationarity_tolerance() &&
@@ -5111,7 +5141,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       rejection.precision(17);
       rejection << detail << "; commutator_ao_max=" << products.maximum_commutator
                 << ", density_rms=" << products.density_rms
-                << ", canonical_density_ao_max=" << products.maximum_density_error << " (limit="
+                << ", canonical_density_lowdin_max=" << products.maximum_density_error << " (limit="
                 << (limits.stationarity_tolerance
                         ? std::min(*limits.stationarity_tolerance, limits.density_tolerance)
                         : 1e-8)
@@ -5166,9 +5196,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
       input.physical_fock = true;
       input.transposed_operators = true;
     }
-    const ResidentFinalValidationWorkspace workspace{{tmp1, tmp2, residual, effective},
-                                                     final_validation_partial,
-                                                     resident_final_validation_partial_count(n)};
+    const ResidentFinalValidationWorkspace workspace{
+        {tmp1, tmp2, residual, effective, final_validation_root},
+        final_validation_partial,
+        resident_final_validation_partial_count(n)};
     ResidentFinalValidationTransfers transfers;
     const auto record = [&] {
       movement.scalar_d2h_bytes += transfers.device_to_host_bytes;
@@ -5180,7 +5211,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     };
     try {
       const bool valid = resident_final_state_products(
-          matrix_products.view(), std::span(inputs.data(), spins), workspace, canonical, nuclear,
+          matrix_products.view(), std::span(inputs.data(), spins), workspace, x, canonical, nuclear,
           diagnostic, detail, &transfers);
       record();
       return valid;

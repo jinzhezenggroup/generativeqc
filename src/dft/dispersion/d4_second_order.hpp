@@ -14,7 +14,11 @@ namespace generativeqc::dft::dispersion {
 /** Bounded complete EEQ D4 directional workspace, in doubles. */
 GENERATIVEQC_D4_SECOND_HD inline std::size_t d4_eeq_direction_workspace_elements(int atoms) {
   const auto response = eeq_direction_workspace_elements(atoms);
-  return response ? response + d4_direction_workspace_elements(atoms) + 12 * atoms : 0;
+  const auto fixed = d4_direction_workspace_elements(atoms);
+  constexpr auto limit = static_cast<std::size_t>(-1) / sizeof(double);
+  if (!response || !fixed || fixed > limit - response) return 0;
+  const auto count = static_cast<std::size_t>(atoms);
+  return count <= (limit - response - fixed) / 12 ? response + fixed + 12 * count : 0;
 }
 
 namespace d4_detail {

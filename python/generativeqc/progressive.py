@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+import sys
 import time
 import typing
 from copy import deepcopy
@@ -49,9 +50,13 @@ def initialize_from(
     an invalid/failed source or lost occupied rank leaves that item cold. All
     accepted items are validated before the native transactional seed install.
     Existing target seeds must be cleared explicitly before initialization.
+    The host budget bounds default admission; a caller-supplied policy may
+    impose a tighter AO limit.
     """
     start = time.perf_counter()
-    policy = ProjectionPolicy() if policy is None else policy
+    # The standalone matrix helper has no surrounding host reservation, but
+    # this path checks its byte budget before executing the projection.
+    policy = ProjectionPolicy(maximum_ao=sys.maxsize) if policy is None else policy
     if (
         type(strict) is not bool
         or type(maximum_host_bytes) is not int

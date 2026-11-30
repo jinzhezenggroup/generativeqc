@@ -514,11 +514,11 @@ tolerances, the canonical switch/ratio AD, or the geometric gather.
 
 `GENERATIVEQC_STATIONARY_BECKE_SCALED_PRODUCTS=0|1` is captured when the native
 stationary owner is created; `0` explicitly retains logarithmic products.
-An unset control requests binary-scaled products only above the conservative
-automatic crossover. Explicit `1` admits smaller owners too, subject to the
-same resource/topology checks. Unsupported topology, missing phase storage,
-and primitive-adjoint scratch aliases retain the
-ordinary route without acquiring more storage. Admission and actual launched
+An unset control retains the qualified automatic range above. Explicit `1`
+has no 128-atom representation cutoff: after the same resource and topology
+checks, the maximum row length is bounded by the signed binary exponent range.
+Unsupported topology, missing phase storage, and primitive-adjoint scratch
+aliases retain the ordinary route without acquiring more storage. Admission and actual launched
 batches/points are exposed by `stationary_becke_binary_scaled_metrics_v1`;
 older artifacts may omit that optional metrics ABI. This is a first-derivative
 lowering, not a Hessian/response representation change. See the

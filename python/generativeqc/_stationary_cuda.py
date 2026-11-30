@@ -3014,17 +3014,11 @@ def _plan_stationary_cuda_tile(
 
         from .resources_hf import _ecp_workspace
 
-        # Dense export/contraction is a deliberately small diagnostic domain.
-        if (
-            n > 16
-            or na > 8
-            or basis.nprimitive > 128
-            or len(state._source.ecp_terms) > 128
-        ):
-            raise ValueError("ECP diagnostic dense-export domain exceeded")
+        active_pairs = sum(core > 0 for core in state._source.ecp_cores) * (
+            n * (n + 1) // 2
+        )
         ecp_pair_samples = (
-            sum(core > 0 for core in state._source.ecp_cores)
-            * (n * (n + 1) // 2)
+            active_pairs
             * 2
             * (
                 COARSE_RADIAL_POINTS * COARSE_POLAR_POINTS**2
@@ -3033,6 +3027,14 @@ def _plan_stationary_cuda_tile(
         )
         if ecp_pair_samples > max_ecp_pair_samples:
             raise ValueError("ECP quadrature pair-sample work budget exceeded")
+        # The native checked grids scan every term once per radial/AO pair,
+        # including terms that belong to a different ECP center.
+        term_count = len(state._source.ecp_terms)
+        term_visits = (
+            active_pairs * (COARSE_RADIAL_POINTS + REFINED_RADIAL_POINTS) * term_count
+        )
+        if term_visits > max_ecp_pair_samples:
+            raise ValueError("ECP radial term work budget exceeded")
         ecp_workspace = _ecp_workspace(
             {
                 "atoms": na,
@@ -3040,10 +3042,11 @@ def _plan_stationary_cuda_tile(
                     "nbf": n,
                     "cartesian_nbf": n,
                     "primitives": basis.nprimitive,
-                    "ecp_terms": len(state._source.ecp_terms),
+                    "ecp_terms": term_count,
                 },
             },
             cuda=True,
+            library=getattr(state._source, "_library", None),
         )
         for name in ("ecp_local", "ecp_nonlocal"):
             tensor_plans[name] = plan_cuda(
