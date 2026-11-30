@@ -218,6 +218,10 @@ static generativeqc_status prepare_batch(
     if (named) {
       named_inputs.emplace(*descriptor, named, context->state.executed_backend);
       descriptor = &named_inputs->method.base;
+      if (named_inputs->selection.cpu_shell_eri_cache_maximum_bytes &&
+          (direct_cpu_host || hessian_admission || cuda_host))
+        throw generativeqc::methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                                                 "shell ERI cache excludes explicit host leases");
       if (direct_cpu_host)
         direct_cpu_host_admission.emplace(*named_inputs, context->state.executed_backend,
                                           direct_cpu_host->resources, direct_cpu_host->limit,
@@ -316,7 +320,8 @@ static generativeqc_status prepare_batch(
         named_inputs && named_inputs->program->dispersion.kind ? &named_inputs->program->dispersion
                                                                : nullptr,
         named_inputs ? named_inputs->selection.dispersion_maximum_bytes : 0,
-        named_inputs ? named_inputs->selection.cpu_packed_eri_maximum_bytes : 0, cold_damping);
+        named_inputs ? named_inputs->selection.cpu_packed_eri_maximum_bytes : 0, cold_damping,
+        named_inputs ? named_inputs->selection.cpu_shell_eri_cache_maximum_bytes : 0);
     if ((cpu_host_admission && cpu_host_admission->forces()) ||
         (direct_cpu_host_admission && direct_cpu_host_admission->forces())) {
       for (std::uint32_t index = 0; index < system_count; ++index) {
