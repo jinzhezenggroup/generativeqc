@@ -1387,9 +1387,14 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     auto grid_admission = cuda_wb97mv_grid_workspace(shape, owner->options.grid, owner->grid_bytes);
     bool wide_factored_exact = false;
     const bool wide_action = !dense && has_explicit_wide_cuda_hessian_capacity(options);
-    if (grid_admission == cudaErrorInvalidValue && !separate && shape.spins == 1 &&
-        shape.nao > 64 && !owner->options.grid.includes_nonlocal() && (dense || wide_action) &&
-        options.grid.replay_nuclear_maps) {
+    const bool factored_grid_domain = !separate && shape.spins == 1 && shape.nao > 64 &&
+                                      !owner->options.grid.includes_nonlocal() &&
+                                      options.grid.replay_nuclear_maps;
+    const bool wide_action_grid_domain =
+        wide_action && factored_grid_domain &&
+        (shape.nao <= 96 || owner->options.grid.supports_wide_cartesian_grid());
+    if (grid_admission == cudaErrorInvalidValue && factored_grid_domain &&
+        (dense || wide_action_grid_domain)) {
       // The required adjoints are charged to the original shared grid arena.
       // They replace the over-work affine fallback, not other consumers' budgets.
       // A private HVP can use the same panels without retaining dense columns.
@@ -1409,12 +1414,12 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       }
       if (owner->options.grid.max_nuclear_adjoint_bytes)
         grid_admission = cuda_wb97mv_grid_workspace(shape, owner->options.grid, owner->grid_bytes);
-      // Wide HVPs can retry an exact canonical schedule, but can't use the
-      // Cartesian-only omission certificate or cache any dense columns.
-      wide_factored_exact = (wide_factored_exact || wide_action) && grid_admission == cudaSuccess &&
-                            !owner->has_df && !owner->fock.correction;
     }
     check(grid_admission, "stationary Hessian XC/VV10 workspace admission");
+    // Exact-source admission depends on the action's domain, not on whether
+    // the admitted grid needed factored adjoints. Dense admission is unchanged.
+    wide_factored_exact = (wide_factored_exact || wide_action_grid_domain) && !owner->has_df &&
+                          !owner->fock.correction;
     if (wide_action && owner->options.grid.max_nuclear_adjoint_bytes) {
       // The matrix-free fallback can spend the same finite moving-grid work
       // allowance without opting into any dense storage or SCF reuse policy.
@@ -1555,10 +1560,11 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       induced_options.grid.wide_cartesian_grid = true;
       induced_options.grid.max_nuclear_affine_terms = owner->options.grid.max_nuclear_affine_terms;
     }
-    if (owner->options.grid.wide_cartesian_grid && !owner->has_df && !owner->fock.correction) {
+    if ((owner->options.grid.wide_cartesian_grid || (wide_action && wide_factored_exact)) &&
+        !owner->has_df && !owner->fock.correction) {
       // The response owner admits against the unscreened Cartesian quartic,
-      // then audits each submitted action. The wide branch is already bounded
-      // to 256 AOs and has one direct Coulomb operator.
+      // then audits each action. This finite bound admits up to 256 Cartesian
+      // AOs for one direct operator, even when the wide action's first grid fit.
       induced_options.max_direct_eri_evaluations = 1ULL << 32;
       if (mode == CudaKsWb97mvHessianMode::dense_only && shape.spins == 1 &&
           !owner->fock.primary->strategy().spec.exchange.present &&
