@@ -57,6 +57,10 @@ struct CudaWb97mvJkOptions {
    * Zero disables this fallback; it never enlarges the caller's arena. */
   std::size_t source_tile{1024};
   std::size_t max_source_groups{100'000};
+  /** On the directional action path, the resident host group limit may
+   * select a one-window replay instead of refusing unscreened sources.
+   * Every source is still counted against the aggregate work limits. */
+  bool replay_unscreened_sources{};
   /** Certified dense-only replay bounds individually visited sources per pass.
    * Skipped sources are visited only as bitmap words, separately bounded by
    * ceil(limit/32) even when very few bits are set. Zero disables replay.
