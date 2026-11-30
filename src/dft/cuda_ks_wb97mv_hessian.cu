@@ -20,6 +20,7 @@
 #include "integrals/coulomb_derivative_envelope.hpp"
 #include "response/cuda_ks_cpks_reference.hpp"
 #include "response/wb97mv_stationary_assembly.cuh"
+#include "runtime/bounded_workspace.hpp"
 #include "runtime/cuda_component_trace.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "scf/cuda_density_fitting_device.hpp"
@@ -397,17 +398,19 @@ struct CudaKsWb97mvHessian::Impl {
       return;
     const auto shape = cpks_reference.shape();
     const auto dimension = shape.occupied[0] * (shape.nao - shape.occupied[0]);
-    constexpr std::size_t maximum_factor_order = 12288;
     constexpr std::size_t solver_allowance = 96ULL << 20;
-    constexpr std::size_t workspace_limit = 512ULL << 20;
     constexpr std::size_t trsm_workspace = 32ULL << 20;
+    // Bound the optional POTRF work by the dense columns that can amortize it.
+    // d^3/3 is at most 48 dense products (2*d^2 each) per Hessian column.
+    constexpr std::size_t products_per_column = 48;
     const auto matrix_bytes = receipt.cpks_operator_bytes;
     // Reuse the relaxation-fold handle when available; otherwise the
     // triangular solve must budget and prepare its own handle.
     const auto provider_allowance =
         solver_allowance +
         (xc_relaxation_blas.handle() ? 0 : tensor::CudaContractionContext::kProviderAllowance);
-    if (dimension < 2048 || dimension > maximum_factor_order || matrix_bytes > remaining ||
+    if (dimension < 2048 || dimension > INT_MAX ||
+        (dimension - 1) / (6 * products_per_column) >= coordinates || matrix_bytes > remaining ||
         provider_allowance > remaining - matrix_bytes)
       return;
     // Preserve the immutable operator for GMRES; an unsuccessful Cholesky
@@ -420,18 +423,22 @@ struct CudaKsWb97mvHessian::Impl {
     int elements{};
     if (solver::cuda::query_lower_cholesky(cpks_factor_solver.view().solver, order,
                                            static_cast<double*>(operator_matrix), elements) ||
-        elements < 0 || static_cast<std::size_t>(elements) > workspace_limit / sizeof(double)) {
+        elements < 0) {
       cpks_factor_solver.reset();
       return;
     }
-    const auto offset = (matrix_bytes + 255) / 256 * 256;
-    const auto scratch =
-        std::max(trsm_workspace, static_cast<std::size_t>(elements) * sizeof(double));
-    const auto bytes = offset + scratch + sizeof(double);
-    if (bytes > remaining - provider_allowance) {
+    const auto solver_bytes = static_cast<std::size_t>(elements) * sizeof(double);
+    const auto scratch = std::max(trsm_workspace, solver_bytes);
+    runtime::WorkspaceLayout layout;
+    std::size_t matrix_offset{}, scratch_offset{}, status_offset{};
+    if (!layout.append_bytes(matrix_bytes, 256, matrix_offset) ||
+        !layout.append_bytes(scratch, 256, scratch_offset) ||
+        !layout.append<double>(1, status_offset) ||
+        layout.bytes() > remaining - provider_allowance) {
       cpks_factor_solver.reset();
       return;
     }
+    const auto bytes = layout.bytes();
     const auto error = runtime::resource_cuda_malloc(reinterpret_cast<void**>(&cpks_factor), bytes);
     if (error == cudaErrorMemoryAllocation) {
       (void)cudaGetLastError();
@@ -447,10 +454,11 @@ struct CudaKsWb97mvHessian::Impl {
     }
     charge(bytes + provider_allowance);
     cpks_factor_bytes = bytes;
-    cpks_factor_scratch_offset = offset;
+    cpks_factor_scratch_offset = scratch_offset;
     cpks_factor_scratch_bytes = scratch;
     cpks_factor_order = order;
     cpks_factor_workspace = elements;
+    runtime::cuda_trace::trace_counter("cpks_factor_cusolver_workspace_bytes", solver_bytes);
     cpks_operator.set_rotation_guess(guess_from_cpks_factor, this);
   }
   static cudaError_t guess_from_cpks_factor(void* context, const double* source, const double* rhs,
