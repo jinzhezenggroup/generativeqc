@@ -98,7 +98,8 @@ struct Owner {
     return ordered / (retains_becke_pair_state(fp32_geometry) ? 2 : 1);
   }
   bool binary_scaled_becke_active() const {
-    static_assert(generativeqc_grid_scaled::maximum_scaled_atoms == 128);
+    static_assert(generativeqc_grid_scaled::maximum_scaled_atoms ==
+                  generativeqc::dft::binary_scaled_becke_atom_limit);
     // Binary scaling lowers the pair route's products; analytic lanes keep
     // their own scaled products and never read it.
     return !adjusted_partition && !analytic_becke_active() && becke_binary_scaled_requested &&
@@ -148,13 +149,14 @@ PhasedBeckeInput phased_input(Owner& owner, size_t points) {
 }
 // The general geometry kernel uses planned O(lanes*atoms) scratch. The
 // cooperative/retained-pair specializations have their own shape checks and
-// may fall back to it. Molecular atom/AO/primitive counts are not fixed arrays.
+// may fall back to it. Point extents follow the signed grid-contraction ABI;
+// geometry lanes, not point count, determine the geometry launch and scratch.
 size_t allocation(size_t na, size_t n, size_t nprimitive, size_t np, size_t ntask, size_t ns,
                   size_t geometry_lanes, bool cache_center_geometry = false) {
   using generativeqc::runtime::size_add;
   using generativeqc::runtime::size_mul;
-  if (!na || !n || !nprimitive || !np || np > 4096 || !ntask || ntask > 4096 ||
-      (ns != 1 && ns != 2) || ns != stationary_spin_blocks || !geometry_lanes ||
+  if (!na || !n || !nprimitive || !np || np > std::numeric_limits<int>::max() || !ntask ||
+      ntask > 4096 || (ns != 1 && ns != 2) || ns != stationary_spin_blocks || !geometry_lanes ||
       geometry_lanes > np || geometry_lanes > stationary_geometry_max_lanes ||
       size_mul(size_mul(18, geometry_lanes), size_mul(na, sizeof(double))) >
           stationary_geometry_max_scratch_bytes)

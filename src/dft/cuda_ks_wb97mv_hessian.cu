@@ -1385,17 +1385,17 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     owner->options.grid.max_nuclear_adjoint_bytes = 0;
     owner->options.grid.max_point_linearization_bytes = 0;
     auto grid_admission = cuda_wb97mv_grid_workspace(shape, owner->options.grid, owner->grid_bytes);
+    bool wide_factored_exact = false;
     if (grid_admission == cudaErrorInvalidValue && !separate && shape.spins == 1 &&
         shape.nao > 64 && !owner->options.grid.includes_nonlocal() && dense &&
         options.grid.replay_nuclear_maps) {
       // The required adjoints are charged to the original shared grid arena.
       // They replace the over-work affine fallback, not other consumers' budgets.
       if (shape.nao <= 96) {
-        // The factored plan cannot replay without both AO adjoint panels.
-        // Quote their actual footprint with the unchanged grid and work limits.
-        owner->options.grid.max_nuclear_adjoint_bytes = owner->options.grid.max_workspace_bytes;
-      } else if (shape.atoms <= cuda_grid_tiled_cartesian_atoms && shape.points <= 96 * 1024 &&
-                 owner->options.grid.supports_wide_cartesian_grid()) {
+        configure_factored_dense_cuda_hessian(owner->options);
+        wide_factored_exact = has_wide_dense_cuda_hessian_lease(owner->options) && !owner->has_df &&
+                              !owner->fock.correction;
+      } else if (shape.points <= 96 * 1024 && owner->options.grid.supports_wide_cartesian_grid()) {
         // This route is bounded by the fused AO adjoint and tiled FP64 products,
         // not by the larger generated affine map. Keep both limits explicit.
         owner->options.grid.wide_cartesian_grid = true;
@@ -1674,24 +1674,31 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     exact_options.max_workspace_bytes =
         std::min(exact_options.max_workspace_bytes, owner->remaining);
     if (owner->has_exact) {
-      CudaWb97mvJkAdmissionFailure exact_failure{};
-      status =
-          owner->exact.prepare(batch, item, expected, exact_options, detail, false, &exact_failure);
-      if (status == GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
-          exact_failure == CudaWb97mvJkAdmissionFailure::canonical_source_limit &&
-          mode == CudaKsWb97mvHessianMode::dense_only && allow_frozen_exact &&
-          frozen_bytes < owner->remaining && shape.spins == 1 && !owner->has_df &&
-          !owner->fock.correction) {
-        // A derivative-only schedule is not a fallback for arbitrary HVPs.
-        // Reserve its required table before admitting the screened source.
-        check(runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes));
-        owner->charge(frozen_bytes);
-        owner->receipt.frozen_exact_bytes = frozen_bytes;
-        exact_options.prefer_fresh_direction_batches = true;
-        exact_options.max_workspace_bytes =
-            std::min(exact_options.max_workspace_bytes, owner->remaining);
-        status = owner->exact.prepare(batch, item, expected, exact_options, detail, true);
-      }
+      const bool allow_screened = mode == CudaKsWb97mvHessianMode::dense_only &&
+                                  allow_frozen_exact && frozen_bytes < owner->remaining &&
+                                  shape.spins == 1 && !owner->has_df && !owner->fock.correction;
+      status = admit_cuda_hessian_exact_jk(
+          exact_options, allow_screened, wide_factored_exact,
+          [&](const auto& limits, CudaWb97mvJkAdmissionFailure* failure) {
+            if (owner->frozen_exact) {
+              // An unsuccessful screened attempt left only its reserved table.
+              check(runtime::resource_cuda_free(owner->frozen_exact));
+              owner->frozen_exact = nullptr;
+              owner->remaining += owner->receipt.frozen_exact_bytes;
+              owner->receipt.device_bytes -= std::exchange(owner->receipt.frozen_exact_bytes, 0);
+            }
+            return owner->exact.prepare(batch, item, expected, limits, detail, false, failure);
+          },
+          [&](auto limits) {
+            // A derivative-only schedule is not a fallback for arbitrary HVPs.
+            // Reserve its required table before admitting the screened source.
+            check(runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes));
+            owner->charge(frozen_bytes);
+            owner->receipt.frozen_exact_bytes = frozen_bytes;
+            limits.prefer_fresh_direction_batches = true;
+            limits.max_workspace_bytes = std::min(limits.max_workspace_bytes, owner->remaining);
+            return owner->exact.prepare(batch, item, expected, limits, detail, true);
+          });
       if (status != GENERATIVEQC_STATUS_SUCCESS) {
         detail = "stationary Hessian exact nuclear J/K: " + detail;
         return status;
@@ -1860,7 +1867,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       constexpr std::size_t ordinary_operator_bytes = 512ULL << 10;
       // The explicit wide lease can amortize a fitted semilocal operator
       // across all columns without evicting the mandatory fitted sources.
-      const bool wide_fitted = options.max_resident_cpks_bytes >= (64ULL << 20) &&
+      const bool wide_fitted = has_wide_dense_cuda_hessian_lease(options) &&
                                !owner->fock.primary->strategy().spec.exchange.present;
       const bool extended =
           operator_bytes > ordinary_operator_bytes && cpks_shape.spins == 1 &&

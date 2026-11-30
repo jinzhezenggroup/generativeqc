@@ -2187,6 +2187,27 @@ CLI work receipts expose `exact_integral_source_builds`,
 primitive-component evaluations. Residency is not a multi-RHS solver or a
 guarantee of endpoint speedup.
 
+For a streamed dense frozen table, the exact J/K owner can build sparse lists
+of active Fock and HVP owners for each projection interval and right atom. It
+uploads each window's lists once and reuses them for its three Cartesian axes.
+Projection emits only the frozen fields. Small groups can fold them in shared
+memory. Larger windows use the existing arena projection slot for the field
+planes and one FP64 partial per incidence. Fock incidences sum in lexicographic
+rest-AO order. HVP incidences sum in quartet-then-center-slot order, combining
+repeated slots for the same atom. This covers spherical d as well as larger
+Cartesian or spherical groups with complete linked integral coverage.
+
+Each nonempty segment has one output-owning warp. The compacted entries retain
+group and incidence order and use a fixed FP64 warp tree. Segment owners are
+32-bit output indices and partial references are 32-bit run-relative offsets.
+A window with a common anchor subtracts the same segment increment from the
+omitted translation column.
+Compaction can change roundoff relative to generic reduction. Checked offsets,
+the batch and workspace allowances, and `max_frozen_owner_bytes` bound the
+device lists and simultaneous host staging. If list construction is refused,
+the window uses the generic reducer with the same integral source and projection
+intervals. The frozen table is private until the enclosing transaction succeeds.
+
 `src/dft/cuda_ks_wb97mv_nuclear_jk.hpp` binds actual accepted D and normalized
 basis/topology from live KS grid/Fock owners. It shares complete WB97M-V model
 admission with the induced-Fock provider. **DF owners admit only the exact LR
@@ -2434,6 +2455,24 @@ primitive/projection/reduction bounds apply to the complete action, not per tile
 storage is reserved before admitting tile scratch. Disabling `source_tile` keeps
 the original fail-closed ordered admission. Diagnostics expose source groups,
 streaming tiles, source builds and frozen derivative contractions.
+
+Dense restricted semilocal Hessians with 65–96 AOs can retry the grid planner
+with factored adjoints when the initial layout is refused. The required nuclear
+adjoint allowance uses the shared grid workspace capacity (#3342) for both
+profiles. The ordinary retry retains the `2^34` affine-term limit. The explicit
+wide dense profile requires at least 8 GiB of aggregate response capacity,
+4 GiB of grid-response capacity and 3 GiB of exact-integral capacity. For the
+retry it raises the affine-term limit to `2^37` and permits moving geometry up
+to `2^29` spatial jet values and `2^31` AO primitive terms.
+
+On the same retry with full-range Direct J/K, exact preparation tries the
+ordinary caps first, then the existing certified dense-only route on an
+eligible canonical source refusal. If neither admits the shape, the wide
+profile can retry unscreened with `2^22` canonical sources and ordered groups,
+`2^36` primitive component evaluations and projection terms, and `2^37`
+reduction terms. Batching uses 4096-source tiles, with 384 MiB of batch
+workspace and 96 MiB for the projection tile. The existing grid, integral and
+aggregate arenas still bound all allocations.
 
 Moving-grid preparation can admit the actual shell-derived AO primitive and
 polynomial incidences instead of multiplying every AO by every primitive in the

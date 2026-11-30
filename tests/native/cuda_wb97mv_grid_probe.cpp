@@ -101,7 +101,9 @@ void contract() {
   reject(shape, settings);
   settings = options;
   settings.pair_tile_points = 257;
-  reject(shape, settings);
+  std::size_t clamped_bytes{};
+  check(response::cuda_wb97mv_grid_workspace(shape, settings, clamped_bytes));
+  require(clamped_bytes == bytes, "explicit pair tile exceeded the grid extent");
   settings = options;
   settings.symmetry_absolute_tolerance = std::numeric_limits<double>::quiet_NaN();
   reject(shape, settings);

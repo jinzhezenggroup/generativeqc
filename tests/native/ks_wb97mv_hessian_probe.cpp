@@ -122,6 +122,158 @@ void prepare_windowed_rows(scf::CudaDirectJkPlan* plan, const core::System& syst
           "windowed fixture did not certify omissions or kept a canonical lease");
 }
 
+void probe_factored_admission() {
+  const dft::CudaWb97mvGridShape sample_946{8, 87, 76, 99'366, 1};
+  dft::CudaKsWb97mvHessianOptions ordinary;
+  ordinary.grid.functional_code = dft::semilocal_family_code(dft::SemilocalFamily::B3lyp);
+  ordinary.grid.nuclear_response = true;
+  ordinary.grid.replay_nuclear_maps = false;
+  ordinary.grid.max_workspace_bytes = ordinary.geometry.max_workspace_bytes = 32ULL << 30;
+  ordinary.exact.max_workspace_bytes = 16ULL << 30;
+  auto leased = ordinary;
+  leased.max_device_bytes = 20ULL << 30;
+  dft::configure_wide_dense_cuda_hessian(ordinary);
+  dft::configure_factored_dense_cuda_hessian(ordinary);
+  dft::configure_wide_dense_cuda_hessian(leased);
+  dft::configure_factored_dense_cuda_hessian(leased);
+  std::size_t bytes{};
+  const auto grid_fits = [&](const auto& shape, const auto& options) {
+    check(dft::cuda_wb97mv_grid_workspace(shape, options, bytes));
+    require(bytes && bytes <= options.max_workspace_bytes, "grid exceeded its arena");
+  };
+  grid_fits(sample_946, ordinary.grid);
+  grid_fits(sample_946, leased.grid);
+  auto short_arena = leased;
+  short_arena.grid.max_workspace_bytes = dft::CudaWb97mvGridOptions{}.max_workspace_bytes;
+  dft::configure_factored_dense_cuda_hessian(short_arena);
+  require(dft::cuda_wb97mv_grid_workspace(sample_946, short_arena.grid, bytes) ==
+                  cudaErrorInvalidValue &&
+              !bytes,
+          "wide grid work caps bypassed the ordinary arena size");
+  const dft::CudaWb97mvGridShape sample_36160{12, 108, 72, 134'936, 1};
+  grid_fits(sample_36160, ordinary.grid);
+  grid_fits(sample_36160, leased.grid);
+  // Keep the arena fixed while exercising the lease-gated affine-term limit.
+  const dft::CudaWb97mvGridShape sample_24151{15, 135, 90, 168'634, 1};
+  require(dft::cuda_wb97mv_grid_workspace(sample_24151, ordinary.grid, bytes) ==
+                  cudaErrorInvalidValue &&
+              !bytes,
+          "sample 24151 fit the ordinary factored grid work limit");
+  grid_fits(sample_24151, leased.grid);
+
+  auto exact_options = leased.exact;
+  exact_options.part = dft::CudaWb97mvJkPart::full_hybrid;
+  exact_options.full_exchange_fraction = 0.2;
+  exact_options.prefer_fresh_direction_batches = true;
+  std::string detail;
+  struct ExactAdmission {
+    generativeqc_status status{};
+    std::size_t bytes{}, omissions{};
+    dft::CudaWb97mvJkAdmissionFailure ordinary_failure{};
+    bool certificate_unavailable{};
+  };
+  const auto admit_exact = [&](const core::System& system, bool wide, bool screened = true) {
+    dft::CudaWb97mvJkShape shape{system.atoms.size(), 0, 0, 1};
+    std::vector<integrals::CudaOneElectronShell> shells;
+    const bool spherical = system.basis_representation == core::kSphericalBasis;
+    for (const auto& shell : system.shells) {
+      const std::size_t angular = shell.angular_momentum;
+      const auto components = spherical ? 2 * angular + 1 : molecule::cartesian_count(angular);
+      shells.push_back({shell.atom_index, angular, shape.primitives, shell.primitives.size(),
+                        shape.nao, components});
+      shape.primitives += shell.primitives.size();
+      shape.nao += components;
+    }
+    ExactAdmission result;
+    const auto plan = [&](const dft::CudaWb97mvJkOptions& limits,
+                          const integrals::CoulombDerivativeOmissions* certificate,
+                          dft::CudaWb97mvJkAdmissionFailure* failure) {
+      const auto error = dft::cuda_wb97mv_jk_workspace(shape, shells, limits, result.bytes, &detail,
+                                                       certificate, failure);
+      require(error == cudaSuccess || error == cudaErrorInvalidValue, detail);
+      if (failure) result.ordinary_failure = *failure;
+      if (error == cudaSuccess)
+        require(result.bytes && result.bytes <= limits.max_workspace_bytes,
+                "exact J/K exceeded its arena");
+      return error == cudaSuccess ? GENERATIVEQC_STATUS_SUCCESS
+                                  : GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    };
+    result.status = dft::admit_cuda_hessian_exact_jk(
+        exact_options, screened, wide,
+        [&](const auto& limits, dft::CudaWb97mvJkAdmissionFailure* failure) {
+          return plan(limits, nullptr, failure);
+        },
+        [&](const auto& limits) {
+          const auto certificate = integrals::coulomb_derivative_omissions(
+              system, integrals::CoulombDerivativeOmissions::max_bound,
+              limits.max_frozen_replay_candidates);
+          if (!certificate.size()) {
+            result.certificate_unavailable = true;
+            detail = "no omission certificate";
+            return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+          }
+          const auto status = plan(limits, &certificate, nullptr);
+          if (status == GENERATIVEQC_STATUS_SUCCESS) result.omissions = certificate.size();
+          return status;
+        });
+    return result;
+  };
+
+  // A distant center makes cross-center sources certifiably negligible while
+  // the nearby s/p shells still exceed the ordinary canonical census.
+  core::System cartesian;
+  for (std::uint32_t atom = 0; atom < 16; ++atom) {
+    const std::array<double, 3> position{atom == 15 ? 24.0 : 1.1 * (atom % 4), 1.1 * (atom / 4 % 2),
+                                         1.1 * (atom / 8)};
+    cartesian.atoms.push_back({2, position});
+    cartesian.shells.push_back({atom, 0, {{0.65, 1.0}}});
+    cartesian.shells.push_back({atom, 1, {{0.45, 1.0}}});
+  }
+  cartesian.shells.push_back({0, 0, {{0.28, 1.0}}});
+  require(molecule::validate_and_normalize(cartesian, detail) == GENERATIVEQC_STATUS_SUCCESS,
+          detail);
+  const auto certified = admit_exact(cartesian, false);
+  require(certified.status == GENERATIVEQC_STATUS_SUCCESS && certified.bytes && certified.omissions,
+          "ordinary exact caps did not admit certified Cartesian s/p J/K: " + detail);
+  const auto wide_certified = admit_exact(cartesian, true);
+  require(wide_certified.status == certified.status && wide_certified.bytes == certified.bytes &&
+              wide_certified.omissions == certified.omissions,
+          "the wide lease changed certified Cartesian s/p admission: " + detail);
+  const auto unscreened = admit_exact(cartesian, true, false);
+  require(
+      unscreened.status == GENERATIVEQC_STATUS_SUCCESS && unscreened.bytes && !unscreened.omissions,
+      "Cartesian s/p fixture did not also fit the wide unscreened caps: " + detail);
+
+  // Five heavy atoms and three hydrogens with spherical 6-31G* shell extents.
+  core::System spherical;
+  spherical.basis_representation = core::kSphericalBasis;
+  spherical.atoms.resize(sample_946.atoms);
+  for (std::uint32_t atom = 0; atom < spherical.atoms.size(); ++atom) {
+    const auto add_shell = [&](std::uint32_t angular, std::size_t count) {
+      spherical.shells.push_back({atom, angular, std::vector<core::Primitive>(count, {1.0, 1.0})});
+    };
+    add_shell(0, atom < 5 ? 6 : 3);
+    add_shell(0, 1);
+    if (atom < 5) {
+      add_shell(0, 3);
+      add_shell(1, 3);
+      add_shell(1, 1);
+      add_shell(2, 1);
+    }
+  }
+  const auto refused = admit_exact(spherical, false);
+  require(
+      refused.status == GENERATIVEQC_STATUS_INVALID_ARGUMENT && !refused.bytes &&
+          refused.ordinary_failure == dft::CudaWb97mvJkAdmissionFailure::canonical_source_limit &&
+          !refused.omissions && refused.certificate_unavailable,
+      "ordinary exact caps did not refuse uncertifiable spherical J/K: " + detail);
+  const auto admitted = admit_exact(spherical, true);
+  require(admitted.status == GENERATIVEQC_STATUS_SUCCESS && admitted.bytes &&
+              admitted.bytes <= exact_options.max_workspace_bytes && !admitted.omissions &&
+              admitted.certificate_unavailable,
+          "wide canonical J/K admission failed: " + detail);
+}
+
 void probe_response_pairs(bool include_exchange, bool wide, bool windowed) {
   core::System system;
   for (std::uint32_t atom = 0; atom < (wide ? 26U : 8U); ++atom) {
@@ -1141,6 +1293,10 @@ void run(bool unrestricted, const std::string& mode, bool full) {
 int main(int argc, char** argv) {
   try {
     const auto mode = argc == 2 ? std::string_view(argv[1]) : std::string_view{};
+    if (mode == "factored-admission") {
+      probe_factored_admission();
+      return 0;
+    }
     if (mode == "coulomb-pairs" || mode == "hybrid-pairs" || mode == "coulomb-pairs-wide" ||
         mode == "hybrid-pairs-wide" || mode == "coulomb-pairs-windowed") {
       probe_response_pairs(mode.starts_with("hybrid"), mode.ends_with("-wide"),

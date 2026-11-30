@@ -36,6 +36,7 @@ struct D4CudaOwner {
   std::uint32_t workers{};
   std::size_t eeq_workspace_stride{};
   std::size_t dqdr_stride{};
+  std::uint32_t maximum_atoms{};
 
   std::uint32_t* offsets{};
   std::int32_t* atomic_numbers{};
@@ -137,7 +138,7 @@ __device__ void zero_item(std::uint32_t system, const std::uint32_t* offsets, do
 constexpr unsigned kEEQThreads = 128;
 
 struct EEQCooperativeShared {
-  int pivots[kEEQMaximumAtoms + 1];
+  int current_pivot;
   D4Status status;
   int stop;
   std::uint32_t system;
@@ -191,10 +192,11 @@ __device__ D4Status cooperative_eeq2019(int n, const std::int32_t* z, const doub
         }
       }
       shared.stop = !(maximum > 1.0e-15) || !eeq_detail::finite(maximum);
-      shared.pivots[k] = pivot;
+      w.pivots[k] = pivot;
+      shared.current_pivot = pivot;
     }
     if (cta_decision(shared.stop)) return D4Status::numerical_failure;
-    const int pivot = shared.pivots[k];
+    const int pivot = shared.current_pivot;
     if (pivot != k)
       for (int j = static_cast<int>(lane); j < m; j += static_cast<int>(width)) {
         const auto p = static_cast<std::size_t>(pivot) * m + j;
@@ -218,7 +220,7 @@ __device__ D4Status cooperative_eeq2019(int n, const std::int32_t* z, const doub
     __syncthreads();
   }
   if (lane == 0) {
-    shared.stop = !eeq_detail::lu_solve(w.lu, m, shared.pivots, w.solution);
+    shared.stop = !eeq_detail::lu_solve(w.lu, m, w.pivots, w.solution);
     if (!shared.stop && responses) eeq_stage::response_rhs(n, z, xyz, t, w);
   }
   if (cta_decision(shared.stop)) return D4Status::numerical_failure;
@@ -226,7 +228,7 @@ __device__ D4Status cooperative_eeq2019(int n, const std::int32_t* z, const doub
     bool response_failed = false;
     for (int coordinate = static_cast<int>(lane); coordinate < 3 * n;
          coordinate += static_cast<int>(width))
-      if (!eeq_stage::solve_response(n, w, shared.pivots, coordinate)) response_failed = true;
+      if (!eeq_stage::solve_response(n, w, coordinate)) response_failed = true;
     if (__syncthreads_or(response_failed)) return D4Status::numerical_failure;
   }
   // Transactional publication after every requested solve has succeeded.
@@ -360,9 +362,10 @@ D4CudaOwner* create_d4_cuda_owner(int device_id, std::span<const std::uint32_t> 
   owner->systems = static_cast<std::uint32_t>(offsets.size() - 1);
   owner->atoms = atomic_numbers.size();
   owner->workers = resources.worker_blocks;
+  owner->maximum_atoms = resources.maximum_atoms;
   owner->eeq_workspace_stride =
       eeq2019_workspace_elements(static_cast<int>(resources.maximum_atoms));
-  owner->dqdr_stride = 3u * resources.maximum_atoms * resources.maximum_atoms;
+  owner->dqdr_stride = 3 * std::size_t(resources.maximum_atoms) * resources.maximum_atoms;
   if (!owner->workers || !owner->eeq_workspace_stride || !owner->dqdr_stride) {
     detail = "invalid D4 CUDA EEQ worker/workspace schedule";
     status = GENERATIVEQC_STATUS_INTERNAL_ERROR;
@@ -542,10 +545,10 @@ generativeqc_status execute_d4_cuda(D4CudaOwner* owner, const D4Parameters& para
   const D4Tables d4_tables{D4ReferenceModel::eeq,     owner->elements,      owner->references,
                            owner->reference_c6,       kD4TableElementCount, kD4TableReferenceCount,
                            kD4PackedReferenceC6Count, r2scan ? 2.0 : 3.0,   r2scan ? 1.0 : 2.0};
-  const D4CudaBatch batch{owner->systems,     static_cast<std::uint32_t>(owner->atoms),
-                          owner->offsets,     owner->atomic_numbers,
-                          owner->coordinates, owner->charges,
-                          owner->fixed_active};
+  const D4CudaBatch batch{owner->systems,      static_cast<std::uint32_t>(owner->atoms),
+                          owner->offsets,      owner->atomic_numbers,
+                          owner->coordinates,  owner->charges,
+                          owner->fixed_active, owner->maximum_atoms};
   const D4CudaResult result{owner->fixed_statuses, owner->energies, owner->gradients, owner->dedq};
   error = launch_d4_fixed_charge_batched_cuda(
       batch, parameters, d4_tables, owner->fixed_workspace,

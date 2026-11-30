@@ -319,6 +319,54 @@ void permutation_sources() {
       }
   }
 }
+
+/** A well-separated Cartesian d-shell case must screen nonzero density
+ * weights without changing either full-range source beyond its error budget. */
+void screened_sources() {
+  using namespace generativeqc;
+  if (!integrals::has_packaged_cpu_eri_shell_derivatives()) return;
+  core::System system;
+  system.atoms = {{2, {0.0, 0.0, 0.0}}, {2, {19.0, -2.0, 1.0}}};
+  system.shells = {{0, 0, {{0.8, 1.0}, {0.38, -0.1}}},
+                   {0, 2, {{0.65, 1.0}}},
+                   {1, 0, {{0.7, 1.0}}},
+                   {1, 2, {{0.59, 1.0}}}};
+  system.basis_representation = GENERATIVEQC_BASIS_CARTESIAN;
+  std::string detail;
+  require(molecule::validate_and_normalize(system, detail) == GENERATIVEQC_STATUS_SUCCESS,
+          "Cartesian d screening fixture is invalid");
+  const auto basis = molecule::ao_count(system);
+  const auto coordinates = 3 * system.atoms.size();
+  std::vector<double> alpha(basis * basis), beta(alpha.size()), weighted(alpha.size());
+  for (std::size_t index = 0; index < alpha.size(); ++index) {
+    alpha[index] = 0.04 * std::sin(1.0 + index) + (index % (basis + 1) == 0 ? 0.5 : 0.0);
+    beta[index] = 0.02 * std::cos(2.0 + index) + (index % (basis + 1) == 0 ? 0.2 : 0.0);
+  }
+  auto spec = scf::make_hf_fock_spec(scf::FockSpin::Unrestricted);
+  spec.derivative_order = 0;
+  spec.exchange.coefficient = -0.25;
+  const scf::PreparedFockPlan target(system, nullptr,
+                                     scf::resolve_fock_build(spec, scf::FockBackend::Cpu));
+  const auto exhaustive =
+      scf::cpu_stationary_integral_gradient(target, alpha, weighted, 64ULL << 20, beta, weighted,
+                                            scf::CpuStationaryForceScreening::Exhaustive);
+  const auto screened = scf::cpu_stationary_integral_gradient(
+      target, alpha, weighted, exhaustive.numeric_capacity, beta, weighted);
+  require(screened.screened_quartets > 0 &&
+              screened.primitive_evaluations < exhaustive.primitive_evaluations,
+          "conservative gradient screening did not avoid derivative work");
+  require(screened.numeric_capacity <= exhaustive.numeric_capacity,
+          "conservative gradient screening enlarged the exact workspace");
+  for (std::size_t coordinate = 0; coordinate < coordinates; ++coordinate) {
+    const auto j = 2 * coordinates + coordinate;
+    const auto k = 3 * coordinates + coordinate;
+    require(std::abs(screened.sources[j] - exhaustive.sources[j]) <=
+                    screened.omitted_coulomb_bound + 1e-12 &&
+                std::abs(screened.sources[k] - exhaustive.sources[k]) <=
+                    screened.omitted_exchange_bound + 1e-12,
+            "screened Cartesian d source violates its omission bound");
+  }
+}
 }  // namespace
 
 int main() {
@@ -328,6 +376,7 @@ int main() {
     ecp_workspace_admission();
     unrestricted_sources();
     permutation_sources();
+    screened_sources();
     std::cout << "Native Direct stationary admission/capacity: PASS\n";
     return 0;
   } catch (const std::exception& error) {
