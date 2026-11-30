@@ -82,6 +82,10 @@ struct CudaWb97mvJkOptions {
   /** Permit the contracted s/p sweep only for a certified dense-only source.
    * The caller first checks the device's opt-in shared memory capacity. */
   bool contract_frozen_coulomb{};
+  /** Rebuild unscreened canonical windows from shell topology instead of
+   * retaining all their metadata. Aggregate primitive, projection, reduction
+   * and arena checks still apply. Requires a non-capturing execution stream. */
+  bool replay_unscreened_sources{};
   /** Physical fraction of same-spin exchange for full_hybrid; zero otherwise. */
   double full_exchange_fraction{};
   /** Bind both radial sources from the accepted KS state. Unbound leaf probes

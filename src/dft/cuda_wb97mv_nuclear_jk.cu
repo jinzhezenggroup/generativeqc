@@ -1341,7 +1341,9 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
   if (!multiply(sources, kernels, sources) || omitted >= sources) return cudaErrorInvalidValue;
   const auto retained = sources - omitted;
   const bool replay = retained > options.max_source_groups;
-  if (replay && (!omitted || retained > options.max_frozen_replay_candidates)) {
+  if (replay && (omitted ? retained > options.max_frozen_replay_candidates
+                         : !options.replay_unscreened_sources ||
+                               retained > options.max_primitive_component_evaluations)) {
     result.admission_failure = CudaWb97mvJkAdmissionFailure::canonical_source_limit;
     return cudaErrorInvalidValue;
   }
@@ -1384,7 +1386,7 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
       }
     }
   }
-  if (replay) {
+  if (replay && omitted) {
     try {
       if (admit_contracted(shape, shells, options, ordered_panels, pairs, retained, source_words,
                            result))
@@ -3314,6 +3316,12 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
   // This schedule omits derivative sources only. It cannot publish values,
   // an arbitrary signed action, or a directional fallback column.
   if (state.work.omitted_frozen_source_groups) return cudaErrorNotSupported;
+  const bool replay = state.schedule.replay_windows != 0;
+  if (replay) {
+    cudaStreamCaptureStatus capture{};
+    if ((error = cudaStreamIsCapturing(stream, &capture)) != cudaSuccess) return error;
+    if (capture != cudaStreamCaptureStatusNone) return cudaErrorNotSupported;
+  }
   const auto& plan = state.schedule.plan;
   const auto& shape = state.shape;
   const auto& reference = state.reference;
@@ -3406,8 +3414,8 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
     auto* projected = reinterpret_cast<double*>(base + plan.projected);
     const auto* groups = reinterpret_cast<DeviceGroup*>(base + plan.groups);
     const auto* tiles = reinterpret_cast<DeviceTile*>(base + plan.tiles);
-    if (!state.schedule.windows.empty() && !state.schedule.plan.retained_window_source_bytes &&
-        error == cudaSuccess)
+    if ((replay || !state.schedule.windows.empty()) &&
+        !state.schedule.plan.retained_window_source_bytes && error == cudaSuccess)
       error = upload_schedule(selected, shape, reference.basis, state.workspace, status, stream);
     if (plan.batch_bytes && error == cudaSuccess) {
       const auto atom = frozen ? static_cast<long long>(frozen_column / 3) : -1LL;
@@ -3463,9 +3471,36 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
       }
     }
   };
-  if (state.schedule.windows.empty())
+  if (replay && error == cudaSuccess) {
+    CudaWb97mvJkOptions tile_options;
+    if (!canonical_window_options(shape, state.options, plan.panels, tile_options))
+      error = cudaErrorInvalidValue;
+    try {
+      std::size_t visited{};
+      const char* refusal{};
+      if (error == cudaSuccess)
+        error = visit_canonical_windows(
+            shape, state.replay_shells, tile_options, state.schedule.replay_source_words, refusal,
+            [&](Schedule&& window) {
+              if (++visited > state.schedule.replay_windows || window.plan.bytes > plan.candidates)
+                return cudaErrorInvalidValue;
+              bind_window_tail(window, plan);
+              stage_schedule(window, state.workspace, reference.basis);
+              run_schedule(window);
+              // Complete uploads before dropping the window metadata. The
+              // enclosing transaction publishes only after all windows pass.
+              return drain(error, stream);
+            });
+      if (error == cudaSuccess && visited != state.schedule.replay_windows)
+        error = cudaErrorInvalidValue;
+    } catch (const std::bad_alloc&) {
+      error = cudaErrorMemoryAllocation;
+    } catch (...) {
+      error = cudaErrorUnknown;
+    }
+  } else if (!replay && state.schedule.windows.empty())
     run_schedule(state.schedule);
-  else
+  else if (!replay)
     for (const auto& window : state.schedule.windows) {
       if (error != cudaSuccess) break;
       run_schedule(window);

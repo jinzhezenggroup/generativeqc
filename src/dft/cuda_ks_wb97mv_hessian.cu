@@ -1386,15 +1386,20 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     owner->options.grid.max_point_linearization_bytes = 0;
     auto grid_admission = cuda_wb97mv_grid_workspace(shape, owner->options.grid, owner->grid_bytes);
     bool wide_factored_exact = false;
+    const bool wide_action = !dense && has_explicit_wide_cuda_hessian_capacity(options);
     if (grid_admission == cudaErrorInvalidValue && !separate && shape.spins == 1 &&
-        shape.nao > 64 && !owner->options.grid.includes_nonlocal() && dense &&
+        shape.nao > 64 && !owner->options.grid.includes_nonlocal() && (dense || wide_action) &&
         options.grid.replay_nuclear_maps) {
       // The required adjoints are charged to the original shared grid arena.
       // They replace the over-work affine fallback, not other consumers' budgets.
+      // A private HVP can use the same panels without retaining dense columns.
       if (shape.nao <= 96) {
-        configure_factored_dense_cuda_hessian(owner->options);
-        wide_factored_exact = has_wide_dense_cuda_hessian_lease(owner->options) && !owner->has_df &&
-                              !owner->fock.correction;
+        if (dense) {
+          configure_factored_dense_cuda_hessian(owner->options);
+          wide_factored_exact = has_wide_dense_cuda_hessian_lease(owner->options);
+        } else {
+          owner->options.grid.max_nuclear_adjoint_bytes = owner->options.grid.max_workspace_bytes;
+        }
       } else if (owner->options.grid.supports_wide_cartesian_grid()) {
         // This route is bounded by the fused AO adjoint and tiled FP64 products,
         // not by the larger generated affine map. Keep both limits explicit.
@@ -1404,8 +1409,18 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       }
       if (owner->options.grid.max_nuclear_adjoint_bytes)
         grid_admission = cuda_wb97mv_grid_workspace(shape, owner->options.grid, owner->grid_bytes);
+      // Wide HVPs can retry an exact canonical schedule, but can't use the
+      // Cartesian-only omission certificate or cache any dense columns.
+      wide_factored_exact = (wide_factored_exact || wide_action) && grid_admission == cudaSuccess &&
+                            !owner->has_df && !owner->fock.correction;
     }
     check(grid_admission, "stationary Hessian XC/VV10 workspace admission");
+    if (wide_action && owner->options.grid.max_nuclear_adjoint_bytes) {
+      // The matrix-free fallback can spend the same finite moving-grid work
+      // allowance without opting into any dense storage or SCF reuse policy.
+      owner->options.geometry.max_partition_pairs =
+          std::max<std::uint64_t>(owner->options.geometry.max_partition_pairs, 1ULL << 29);
+    }
     if (owner->options.grid.wide_cartesian_grid) {
       owner->charge(CudaWb97mvGridResponse::wide_grid_provider_allowance());
       // A non-s basis retains all twenty spatial planes. The geometry owner
@@ -1651,6 +1666,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     const bool defer_frozen_exact = wide_exact && frozen_bytes > early_wide_exact_bytes;
     const bool allow_frozen_exact = frozen_bytes != 0 && frozen_bytes <= exact_cache_limit;
     exact_options.prefer_fresh_direction_batches = allow_frozen_exact && !defer_frozen_exact;
+    exact_options.replay_unscreened_sources = wide_action && wide_factored_exact;
     const auto retain_frozen_exact = [&] {
       if (!allow_frozen_exact || owner->frozen_exact || frozen_bytes > owner->remaining) return;
       const auto allocation = runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes);
