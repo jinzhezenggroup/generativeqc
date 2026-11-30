@@ -166,6 +166,7 @@ void run(const char* input_path, const char* output_path) {
   const auto weights = read<double>(input, 4 * matrix);
   CudaOneElectronOptions options;
   options.radial_tile = header[3];
+  options.cartesian_monomials = system.basis_representation == core::kCartesianBasis;
   if (header[5] == 1 || header[5] == 7) options.parallel_streams = 0;
   if (header[5] == 2) options.max_parallel_workspace_bytes = 1;
   if (header[5] == 3) options.max_parallel_tasks = 1;

@@ -2138,6 +2138,12 @@ libcint/PySCF values. The standalone probe starts from the native System
 normalizer/AoBasis; actual RKS/UKS Direct/DF owner tests also compare primal H/S
 with the accepted native frame and verify revocation without publication.
 
+For canonical Cartesian monomial records and contiguous generated component
+blocks, each native AO pair uses only its matching integral component. Device
+preparation checks the monomials and their order before accepting the quoted
+schedule. Projection work counts the selected components; spherical expansions
+and noncontiguous component blocks retain the general contraction.
+
 `src/dft/cuda_wb97mv_nuclear_jk.hpp` supplies the separate native ordered-quartet
 J/K nuclear source. Compiler TensorIR VJP/JVP generates the RKS/UKS energy,
 integral weight and its right-density response, four density-incidence Fock
