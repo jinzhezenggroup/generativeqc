@@ -276,7 +276,7 @@ def test_explicit_cooperative_selection_keeps_point_lanes() -> None:
         for field in ("shared_memory_per_block", "tuning_maximum_shared_bytes"):
             rejected = plan_stationary_cuda_resources(
                 **common,
-                target=replace(target, **{field: plan.becke_shared_bytes - 1}),
+                target=replace(target, **{field: 16 + 64 * (atoms - 1) - 1}),
                 budget_bytes=1 << 30,
                 cooperative_becke=True,
             )
@@ -371,14 +371,15 @@ def test_native_cooperative_configuration_validates_actual_device_caps(
 using std::size_t;
 namespace generativeqc_grid_adjoint { struct PointPair { double v[8]; }; }
 namespace generativeqc_stationary_cuda {
-constexpr size_t stationary_becke_control_bytes=16, stationary_becke_max_atoms=128,
+constexpr size_t stationary_becke_control_bytes=16,
                  stationary_becke_retained_max_atoms=32, stationary_becke_pair_tile_rows=4,
                  stationary_becke_threads=32;
 struct Context { int device=0; void check_device() {} };
 struct Owner {
   Context context;
   bool failed=false,topology_ready=false;
-  size_t atoms=12,geometry_lanes=2048,becke_threads_per_point=1,becke_shared_bytes=0;
+  size_t atoms=12,geometry_lanes=2048,becke_threads_per_point=1,becke_shared_bytes=0,
+         becke_pair_rows=4;
 };
 void error_text(char* out,size_t n,const char* message) {
   if(n) { std::strncpy(out,message,n-1); out[n-1]=0; }
@@ -421,13 +422,17 @@ int main() {
   if(!stationary_configure_becke(&p,32,required-1,error,256)) return 8;
   p.atoms=33;
   if(!stationary_configure_becke(&p,32,required,error,256)) return 9;
-  for(size_t atoms:{size_t(33),size_t(96),size_t(128)}) {
+  for(size_t atoms:{size_t(33),size_t(144),size_t(300)}) {
     p.atoms=atoms;
     const size_t tiled=16+64*(4*(2*atoms-5)/2);
     actual.sharedMemPerBlock=tiled;
     if(stationary_configure_becke(&p,32,tiled,error,256) || p.becke_threads_per_point!=32 ||
        p.becke_shared_bytes!=tiled) return 13;
+    const size_t narrowed=16+64*(3*(2*atoms-4)/2);
     actual.sharedMemPerBlock=tiled-1;
+    if(stationary_configure_becke(&p,32,tiled,error,256) || p.becke_threads_per_point!=32 ||
+       p.becke_shared_bytes!=narrowed || p.becke_pair_rows!=3) return 15;
+    actual.sharedMemPerBlock=16+64*(atoms-1)-1;
     if(stationary_configure_becke(&p,32,tiled,error,256) || p.becke_threads_per_point!=1 ||
        p.becke_shared_bytes) return 14;
   }

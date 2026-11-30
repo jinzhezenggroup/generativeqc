@@ -30,7 +30,6 @@ from generativeqc_compiler.common.semantic_source_cache import cached_sources
 from generativeqc_compiler.common.source_cache import cache_source
 from generativeqc_compiler.method.stationary_resources import (
     BECKE_COOPERATIVE_CONTROL_BYTES,
-    BECKE_COOPERATIVE_MAX_ATOMS,
     BECKE_COOPERATIVE_THREADS,
     BECKE_PAIR_TILE_ROWS,
     BECKE_RETAINED_MAX_ATOMS,
@@ -121,7 +120,6 @@ def _runtime_layout_cuda(
         (
             "namespace generativeqc_stationary_cuda {",
             f"constexpr unsigned stationary_source_count = {len(sources)};",
-            f"constexpr size_t stationary_becke_max_atoms = {BECKE_COOPERATIVE_MAX_ATOMS};",
             f"constexpr size_t stationary_becke_retained_max_atoms = {BECKE_RETAINED_MAX_ATOMS};",
             f"constexpr size_t stationary_becke_pair_tile_rows = {BECKE_PAIR_TILE_ROWS};",
             f"constexpr size_t stationary_becke_threads = {BECKE_COOPERATIVE_THREADS};",
@@ -653,7 +651,8 @@ __global__ void geometry_cooperative_kernel(generativeqc::dft::GridTaskView view
                                 size_t geometry_lanes, double* partial, double* scratch,
                                 const generativeqc_grid_adjoint::CenterPair* center_pairs, int* error,
                                 double* phase_seeds, bool bound_point, const double* atomic_radii,
-                                size_t phase_ao_capacity) {
+                                size_t phase_ao_capacity,
+                                size_t pair_rows) {
   // Lanes remain point workers. A whole block cooperates on one worker's panel.
   const size_t lane = blockIdx.x;
   if (lane >= geometry_lanes) return;
@@ -668,8 +667,6 @@ __global__ void geometry_cooperative_kernel(generativeqc::dft::GridTaskView view
   // for one XC value and one ordered AO panel, without increasing admission.
   constexpr size_t point_words = (sizeof(StationaryPointValue) + sizeof(double) - 1) / sizeof(double);
   static_assert(alignof(StationaryPointValue) <= alignof(double));
-  const size_t pair_rows = na - 1 < stationary_becke_pair_tile_rows
-      ? na - 1 : stationary_becke_pair_tile_rows;
   const size_t pair_capacity = na <= stationary_becke_retained_max_atoms
       ? na * (na - 1) / 2 : pair_rows * (2 * na - pair_rows - 1) / 2;
   // Fit a bounded AO chunk, not the entire basis. A slightly larger basis
@@ -808,7 +805,7 @@ __global__ void geometry_cooperative_kernel(generativeqc::dft::GridTaskView view
             : generativeqc_grid_adjoint::contract_point_tiled_cooperative(
                 view.points + 3 * p, centers, na, owner, float(control.seed), point_gradient,
                 typed_ws, typed_ws + na, typed_ws + 2 * na, typed_ws + 3 * na, zeros, distances,
-                states, stationary_becke_pair_tile_rows, GeometryBlockTeam{&control.collective_valid},
+                states, pair_rows, GeometryBlockTeam{&control.collective_valid},
                 local_norm_fp32, local_ratio_fp32, local_log_fp32, local_becke_fp32,
                 center_pairs, local_ratio_prepared_fp32, atomic_radii);
         if (valid && threadIdx.x == 0)
@@ -829,7 +826,7 @@ __global__ void geometry_cooperative_kernel(generativeqc::dft::GridTaskView view
               local_norm, local_ratio, local_log, local_becke, center_pairs, local_ratio_prepared, atomic_radii)
           : generativeqc_grid_adjoint::contract_point_tiled_cooperative(
               view.points + 3 * p, centers, na, owner, control.seed, grad + 6 * na, ws, ws + na,
-              ws + 2 * na, ws + 3 * na, zeros, distances, states, stationary_becke_pair_tile_rows,
+              ws + 2 * na, ws + 3 * na, zeros, distances, states, pair_rows,
               GeometryBlockTeam{&control.collective_valid}, local_norm, local_ratio, local_log, local_becke,
               center_pairs, local_ratio_prepared, atomic_radii);
       }

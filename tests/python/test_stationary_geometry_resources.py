@@ -34,7 +34,7 @@ SHAPE = {
 
 
 @pytest.mark.parametrize("architecture", ["sm_80", "sm_89", "sm_90", "sm_120"])
-@pytest.mark.parametrize("atoms", [1, 3, 6, 11, 12, 24, 32, 33, 48, 96, 128])
+@pytest.mark.parametrize("atoms", [1, 3, 6, 11, 12, 24, 32, 33, 144, 240, 300])
 def test_automatic_cooperation_follows_resource_caps_and_shape(
     architecture: str, atoms: int
 ) -> None:
@@ -46,8 +46,14 @@ def test_automatic_cooperation_follows_resource_caps_and_shape(
     generic = plan_stationary_cuda_resources(
         **shape, target=target, budget_bytes=1 << 30, cooperative_becke=False
     )
+    # At 240 and 300 atoms a 48 KiB block fits only three and two rows.
+    expected_rows = {144: 4, 240: 3, 300: 2}
+    rows = expected_rows.get(atoms, 4)
+    pairs = atoms * (atoms - 1) // 2
+    states = pairs if atoms <= 32 else rows * (2 * atoms - rows - 1) // 2
     expected_threads = BECKE_COOPERATIVE_THREADS if atoms >= 12 else 1
     assert automatic.becke_threads_per_point == expected_threads
+    assert automatic.becke_shared_bytes == (16 + 64 * states if atoms >= 12 else 0)
     assert generic.becke_threads_per_point == 1
     assert automatic.allocation_bytes == generic.allocation_bytes
     assert automatic.geometry_lanes == generic.geometry_lanes

@@ -740,7 +740,7 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
             current_native_identity("void launch_geometry(")
         ),
         "native_configure_becke_sha256": (
-            "dc844781c888d1bdd281238d4dd23c76048d17f816cb81b5a0616756a22ffe91"
+            current_native_identity("int stationary_configure_becke(")
         ),
         "native_metrics_sha256": (
             "21e067818117b8ebaf8eeb218aeface0680681fdd6f39285ed6f981c3cef969a"
@@ -3735,12 +3735,6 @@ def test_geometry_resource_budget_changes_fail_closed(
             "native_launch_geometry_sha256",
         ),
         (
-            "int stationary_configure_becke(",
-            "p->atoms > stationary_becke_max_atoms",
-            "p->atoms > 128",
-            "native_configure_becke_sha256",
-        ),
-        (
             "int stationary_becke_phase_metrics_v1(",
             "const uint64_t reverse_words = coefficients ? 2 : 4;",
             "const uint64_t reverse_words = 1;",
@@ -5312,23 +5306,20 @@ def test_resource_semantics_accept_capability_based_targets() -> None:
         ("if required <= budget_bytes - allocation - center_bytes:", "if True:"),
         ("except ValueError as error:", "except Exception as error:"),
         (
-            "type(atoms) is int and 12 <= atoms <= BECKE_COOPERATIVE_MAX_ATOMS",
-            (
-                'type(atoms) is int and target.architecture == "sm_120" '
-                "and 12 <= atoms <= BECKE_COOPERATIVE_MAX_ATOMS"
-            ),
+            "type(atoms) is int and atoms >= 12",
+            'type(atoms) is int and target.architecture == "sm_120" and atoms >= 12',
         ),
         (
             "and target.maximum_threads_per_block >= BECKE_COOPERATIVE_THREADS",
             "and True",
         ),
         (
-            "<= min(target.shared_memory_per_block, target.tuning_maximum_shared_bytes)",
-            "<= target.shared_memory_per_block",
+            "min(\n            target.shared_memory_per_block, target.tuning_maximum_shared_bytes\n        )",
+            "target.shared_memory_per_block",
         ),
         (
-            "<= min(target.shared_memory_per_block, target.tuning_maximum_shared_bytes)",
-            "<= target.tuning_maximum_shared_bytes",
+            "min(\n            target.shared_memory_per_block, target.tuning_maximum_shared_bytes\n        )",
+            "target.tuning_maximum_shared_bytes",
         ),
     ],
 )
