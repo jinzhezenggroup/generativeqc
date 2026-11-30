@@ -22,6 +22,7 @@
 #include "posthf/cuda_derivative.hpp"
 #include "posthf/mp2_energy.hpp"
 #include "posthf/raw_source.hpp"
+#include "posthf/weighted_eri_stage.hpp"
 #include "scf/cuda_density_fitting.hpp"
 #include "scf/cuda_df_gradient.hpp"
 #include "scf/cuda_one_electron_gradient.hpp"
@@ -832,8 +833,6 @@ GENERATIVEQC_API int generativeqc_posthf_weighted_eri_gradient_cuda_v1(
       maximum_expansion_terms = std::max(
           maximum_expansion_terms, generativeqc::posthf::checked_mul(public_count, cartesian));
     }
-    constexpr std::size_t record_bytes = sizeof(generativeqc::scf::CudaWeightedEriPrimitive);
-    constexpr std::size_t result_bytes = 2 * sizeof(generativeqc::scf::CudaWeightedEriResult);
     auto fixed_bytes = generativeqc::posthf::checked_mul(gradient_elements, sizeof(double));
     fixed_bytes = generativeqc::posthf::checked_add(
         fixed_bytes,
@@ -842,15 +841,9 @@ GENERATIVEQC_API int generativeqc_posthf_weighted_eri_gradient_cuda_v1(
         fixed_bytes, generativeqc::posthf::checked_mul(
                          generativeqc::posthf::checked_mul(4, maximum_expansion_terms),
                          sizeof(generativeqc::molecule::CartesianExpansionTerm)));
-    if (stage_budget <= generativeqc::posthf::checked_add(fixed_bytes, result_bytes))
-      throw std::length_error("weighted ERI gradient stage budget is too small");
-    const auto capacity = std::min<std::size_t>(
-        4096, (stage_budget - fixed_bytes - result_bytes) / (2 * record_bytes));
-    if (!capacity) throw std::length_error("weighted ERI gradient cannot hold one record");
-    const auto owned_record_bytes = generativeqc::posthf::checked_mul(capacity, record_bytes);
-    const auto consumer_budget = stage_budget - fixed_bytes - owned_record_bytes;
-    std::vector<generativeqc::scf::CudaWeightedEriPrimitive> records;
-    records.reserve(capacity);
+    generativeqc::posthf::WeightedEriRecordStage records(stage_budget, fixed_bytes);
+    if (!records.can_hold_record())
+      throw std::length_error("weighted ERI gradient stage budget cannot hold one record");
     std::vector<generativeqc::scf::CudaWeightedEriResult> output;
     std::vector<double> candidate(gradient_elements, 0.0);
 
@@ -885,8 +878,8 @@ GENERATIVEQC_API int generativeqc_posthf_weighted_eri_gradient_cuda_v1(
               generativeqc::scf::CudaWeightedEriDiagnostic diagnostic;
               std::string detail;
               const auto status = generativeqc::scf::contract_cuda_weighted_eri_primitives(
-                  device, records.data(), records.size(), 1, consumer_budget, false, output,
-                  diagnostic, detail);
+                  device, records.data(), records.size(), 1, records.consumer_budget(), false,
+                  output, diagnostic, detail);
               if (status != GENERATIVEQC_STATUS_SUCCESS)
                 throw std::runtime_error(detail.empty() ? "weighted ERI CUDA contraction failed"
                                                         : detail);
@@ -927,7 +920,7 @@ GENERATIVEQC_API int generativeqc_posthf_weighted_eri_gradient_cuda_v1(
                               for (const auto& pj : selected[1]->primitives)
                                 for (const auto& pk : selected[2]->primitives)
                                   for (const auto& pl : selected[3]->primitives) {
-                                    if (records.size() == capacity) flush();
+                                    if (!records.prepare_append()) flush();
                                     auto& record = records.emplace_back();
                                     record.kind = 0;
                                     const std::array<const generativeqc::core::Primitive*, 4>
