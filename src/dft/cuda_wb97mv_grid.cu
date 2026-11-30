@@ -128,11 +128,11 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
       !product(plan.ao_elements, 4, plan.ao_elements))
     return false;
   const bool wide_grid = options.wide_cartesian_grid;
+  const bool cartesian_tiles = cuda_grid_tiled_cartesian_atom_extent(shape.atoms);
   // Wide contractions pass the AO order to the signed cuBLAS interface.
   // Their checked work and byte plans, not a fixed basis size, bound admission.
   if ((wide_grid && (!factored || !options.supports_wide_cartesian_grid() || shape.nao <= 96 ||
-                     shape.nao > std::numeric_limits<int>::max() || shape.atoms > 96 ||
-                     shape.points > 96 * 1024)) ||
+                     shape.nao > std::numeric_limits<int>::max() || shape.points > 96 * 1024)) ||
       (factored &&
        (nonlocal || shape.spins != 1 || shape.points < 4096 ||
         (options.nuclear_response && !options.max_nuclear_adjoint_bytes) ||
@@ -282,8 +282,8 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
     if (fused) {
       // The fused build keeps its products in registers. Reserve only the
       // later column reduction scratch for the geometry producer's full warp.
-      scratch_bytes = 3 * std::min(shape.atoms, cuda_grid_tiled_cartesian_atoms) * adjoint_blocks *
-                      sizeof(double);
+      const auto rows = cartesian_tiles ? 3 * shape.atoms : std::size_t{1};
+      scratch_bytes = rows * adjoint_blocks * sizeof(double);
       planned = adjoints::work_fused_ao({shape.nao, shape.points}, plan.adjoint_build_work);
     } else {
       planned = adjoints::workspace_feature_direction(extents, first) == cudaSuccess &&
@@ -350,7 +350,7 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
       const auto before = elements;
       // Packed rows are cheap in the small, fused Cartesian domain. Keep the
       // original masked scan when the adjoint cannot spare the extra storage.
-      if (fused && shape.atoms >= 12 && shape.atoms <= cuda_grid_tiled_cartesian_atoms &&
+      if (fused && shape.atoms >= 12 && cartesian_tiles &&
           (!reserve((shape.atoms * (shape.nao + 1) + 1) / 2, plan.cartesian_ao_owners) ||
            !fits())) {
         elements = before;
@@ -373,7 +373,7 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
   else
     elements = retained_elements;
   if (options.nuclear_response && plan.adjoint_bytes && shape.spins == 1 && !nonlocal &&
-      shape.atoms > cuda_grid_cartesian_atoms && shape.atoms <= cuda_grid_tiled_cartesian_atoms &&
+      shape.atoms > cuda_grid_cartesian_atoms && cartesian_tiles &&
       code == semilocal_family_code(SemilocalFamily::R2scan)) {
     // Keep the lightweight geometry mask ahead of the optional XC Jacobian.
     const auto before = elements;

@@ -28,6 +28,7 @@ struct PhysicalReference {
   std::vector<double> weighted_density;
   double energy{};
   double commutator_residual{};
+  // Maximum absolute occupied-density reconstruction error in the Löwdin metric.
   double canonical_density_drift{};
   double eigen_residual{};
   std::size_t numeric_capacity_bytes{};
@@ -54,7 +55,10 @@ struct UnrestrictedPhysicalReference {
   std::vector<double> overlap, hcore;
   std::array<std::vector<double>, 2> fock, coefficients, orbital_energies, density;
   double energy{};
-  double commutator_residual{}, canonical_density_drift{}, canonical_error{};
+  double commutator_residual{};
+  // Maximum absolute Löwdin density reconstruction error across spin channels.
+  double canonical_density_drift{};
+  double canonical_error{};
   std::optional<molecule::ScalarHamiltonianIdentity> source_identity;
   int source_charge{}, source_electrons{};
   unsigned source_multiplicity{};

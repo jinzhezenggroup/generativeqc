@@ -2138,6 +2138,12 @@ libcint/PySCF values. The standalone probe starts from the native System
 normalizer/AoBasis; actual RKS/UKS Direct/DF owner tests also compare primal H/S
 with the accepted native frame and verify revocation without publication.
 
+For canonical Cartesian monomial records and contiguous generated component
+blocks, each native AO pair uses only its matching integral component. Device
+preparation checks the monomials and their order before accepting the quoted
+schedule. Projection work counts the selected components; spherical expansions
+and noncontiguous component blocks retain the general contraction.
+
 `src/dft/cuda_wb97mv_nuclear_jk.hpp` supplies the separate native ordered-quartet
 J/K nuclear source. Compiler TensorIR VJP/JVP generates the RKS/UKS energy,
 integral weight and its right-density response, four density-incidence Fock
@@ -2393,7 +2399,11 @@ the two geometry layouts share the geometry cap, and the two XC layouts share
 the grid-response cap. Admit mandatory tiles before growing optional storage.
 
 Full Hessians may additionally retain frozen exact J/K Fock derivatives and
-frozen HVP columns under `max_frozen_exact_bytes` and the aggregate byte budget.
+frozen HVP columns under the aggregate byte budget and any explicit native
+`max_frozen_exact_bytes`. Without an override, ordinary grids retain their
+smaller cache target. A larger wide-grid cache uses spare capacity unless the
+screened dense-only source requires it, in which case the columns are reserved
+before that source is admitted.
 The compiler-AD integral source is traversed once per nuclear coordinate.
 Because exact J/K energy is quadratic in the signed spin densities, its solved
 density contribution is the contraction `F_R(D) : dD`. This retains only
