@@ -2393,7 +2393,11 @@ the two geometry layouts share the geometry cap, and the two XC layouts share
 the grid-response cap. Admit mandatory tiles before growing optional storage.
 
 Full Hessians may additionally retain frozen exact J/K Fock derivatives and
-frozen HVP columns under `max_frozen_exact_bytes` and the aggregate byte budget.
+frozen HVP columns under the aggregate byte budget and any explicit native
+`max_frozen_exact_bytes`. Without an override, ordinary grids retain their
+smaller cache target. A larger wide-grid cache uses spare capacity unless the
+screened dense-only source requires it, in which case the columns are reserved
+before that source is admitted.
 The compiler-AD integral source is traversed once per nuclear coordinate.
 Because exact J/K energy is quadratic in the signed spin densities, its solved
 density contribution is the contraction `F_R(D) : dD`. This retains only
