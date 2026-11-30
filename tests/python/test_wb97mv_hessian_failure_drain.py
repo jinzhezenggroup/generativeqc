@@ -1,7 +1,7 @@
 """Execute the exact stationary owner return paths with a queued host CUDA double.
 
-Scientific children are isolated: this checks failure lifetime and fence placement,
-not native numerical or GPU qualification. No source hashes stand in for behavior.
+Scientific children are isolated: this checks failure lifetime, retry publication,
+and fence placement, not native numerical or GPU qualification.
 """
 
 from __future__ import annotations
@@ -32,14 +32,30 @@ using cudaStream_t = void*;
 using cudaError_t = int;
 constexpr int cudaSuccess=0, cudaErrorInvalidResourceHandle=1, cudaErrorUnknown=2, cudaErrorInvalidValue=3;
 constexpr int cudaMemcpyDeviceToDevice=0, cudaMemcpyHostToDevice=1, cudaMemcpyDeviceToHost=2;
+// The queued CUDA double supplies the types for the real transaction flags.
+#include "dft/cuda_grid_geometry.hpp"
+using generativeqc::dft::cuda_grid_cartesian_repair_exhausted;
+using generativeqc::dft::cuda_grid_geometry_invalid;
 namespace q {
 struct Task {const void* source; std::function<void()> run;};
 std::vector<Task> pending;
 int calls=0, fail=0, fences=0, launches=0, fail_launch=0, late_staging=0;
 bool throw_compute=false, converge=true, reject=false;
+enum class DenseFault { repair, upstream_repair, invalid_geometry, submission_with_repair,
+                        repeated_repair };
+struct DenseProbe {
+  double* output{};
+  DenseFault fault{};
+  unsigned attempts{};
+  bool publication_queued{};
+  bool clean_retry_start{true};
+} dense;
+constexpr double unpublished=27, cartesian_candidate=11, fallback_candidate=42;
+bool all_equal(const double* output,double value){
+return std::all_of(output,output+4,[=](double element){return element==value;});}
 void reset() {if(!pending.empty())throw std::runtime_error("undrained work");
 calls=fail=fences=launches=fail_launch=late_staging=0;
-throw_compute=reject=false;converge=true;}
+throw_compute=reject=false;converge=true;dense={};}
 void require(bool value,const char* message){if(!value)throw std::runtime_error(message);}
 }
 int cudaMemsetAsync(void* p,int v,std::size_t n,cudaStream_t){
@@ -47,6 +63,7 @@ if(++q::calls==q::fail)return 17;
 q::pending.push_back({nullptr,[=]{std::memset(p,v,n);}});return 0;}
 int cudaMemcpyAsync(void* p,const void* v,std::size_t n,int,cudaStream_t){
 if(++q::calls==q::fail)return 17;
+if(q::dense.output&&p==q::dense.output)q::dense.publication_queued=true;
 q::pending.push_back({v,[=]{std::memcpy(p,v,n);}});return 0;}
 int cudaStreamSynchronize(cudaStream_t){++q::fences;
 auto tasks=std::move(q::pending);q::pending.clear();
@@ -96,7 +113,7 @@ struct DenseAssemblyAudit{
 std::size_t completed;int failed;response::CudaCpksDenseReceipt cpks;};
 void store_column(const double* p,std::size_t n,std::size_t i,const int* status,
 double* out,DenseAssemblyAudit* audit){
-q::pending.push_back({p,[=]{if(*status){audit->failed=1;return;}
+q::pending.push_back({p,[=]{if(*status){audit->failed|=*status;return;}
 ++audit->completed;for(std::size_t j=0;j<n;++j)out[j*n+i]=p[j];}});}
 namespace core {constexpr int kCartesianBasis=1;}
 void symmetric(const double*,std::size_t,double,double,int*){
@@ -163,18 +180,54 @@ struct{std::size_t max_iterations{20};}gmres;}cpks;}options;
 struct{unsigned published_hvps=0,published_hessians=0,completed_directions=0,cpks_strict_iterations=0;}receipt;
 Owner(){fock.primary=&primary;}
 template<class T=double>T* at(std::size_t p){return reinterpret_cast<T*>(storage+p);}
-int admit(const double*,double*,bool,cudaStream_t){return q::reject?23:0;}
+int admit(const double*,double*,bool dense,cudaStream_t){
+if(dense&&q::dense.output&&++q::dense.attempts>1){
+  // Check at the transaction boundary, before the retry can fence old work
+  // or overwrite a prematurely published matrix.
+  q::dense.clean_retry_start=q::pending.empty()&&!q::dense.publication_queued&&
+      q::all_equal(q::dense.output,q::unpublished);
+  if(!q::dense.clean_retry_start||q::dense.attempts>2)return cudaErrorInvalidValue;
+}
+return q::reject?23:0;}
 int prepare_frozen_sources(){return 0;}
-int compute(CudaKsWb97mvHessianResult& r,bool=false,std::size_t=0,
-response::CudaCpksDenseReplay* replay=nullptr){
+int compute(CudaKsWb97mvHessianResult& r,bool dense=false,std::size_t column=0,
+response::CudaCpksDenseReplay* replay=nullptr,bool allow_cartesian_column=true,
+bool* repair_exhausted=nullptr){
 if(q::throw_compute)throw std::runtime_error("child exception");
 auto e=cudaMemsetAsync(at(candidate),0,2*sizeof(double),stream);if(e)return e;
+const bool probing=dense&&q::dense.output;
+const auto fault=q::dense.fault;
+// Leave a completed private first column behind when the second fails.
+const bool inject=probing&&column==1&&
+    (allow_cartesian_column||fault==q::DenseFault::repeated_repair);
+const int flags=!inject?0:fault==q::DenseFault::invalid_geometry?
+    cuda_grid_geometry_invalid:cuda_grid_cartesian_repair_exhausted;
+if(probing){
+  auto* values=at(candidate);
+  const double value=allow_cartesian_column?q::cartesian_candidate:q::fallback_candidate;
+  q::pending.push_back({nullptr,[=]{std::fill_n(values,2,value);}});
+}
 if(replay){
-q::pending.push_back({nullptr,[=]{
-*replay->column_status=q::converge?0:1;
-replay->receipt->last.code=int(response::CudaGmresStatus::converged);
-if(!q::converge)replay->receipt->failure=response::CudaCpksStatus::linear_solve_failed;
-}});r.status=CudaKsWb97mvHessianStatus::converged;return 0;}
+  auto* status=replay->column_status;
+  auto* audit=replay->receipt;
+  const bool upstream=inject&&(fault==q::DenseFault::upstream_repair||
+                               fault==q::DenseFault::submission_with_repair);
+  q::pending.push_back({nullptr,[=]{
+    // In the upstream case only the CPKS receipt carries the detailed bit.
+    *status=(upstream?1:flags)|(q::converge?0:1);
+    audit->last.code=int(response::CudaGmresStatus::converged);
+    if(upstream)audit->upstream_flags|=flags;
+    if(upstream||!q::converge)audit->failure=response::CudaCpksStatus::linear_solve_failed;
+  }});
+  // A submission error takes precedence even if already queued work reports
+  // exhaustion and both failures would otherwise return InvalidValue.
+  if(inject&&fault==q::DenseFault::submission_with_repair)return cudaErrorInvalidValue;
+  r.status=CudaKsWb97mvHessianStatus::converged;return 0;
+}
+if(flags){
+  if(repair_exhausted&&(flags&cuda_grid_cartesian_repair_exhausted))*repair_exhausted=true;
+  return cudaErrorInvalidValue;
+}
 if(!q::converge){r.status=CudaKsWb97mvHessianStatus::response_not_converged;return 0;}
 e=cudaStreamSynchronize(stream);if(!e)r.status=CudaKsWb97mvHessianStatus::converged;
 return e;}
@@ -184,10 +237,38 @@ struct CudaKsWb97mvHessian{
 std::unique_ptr<Owner> impl_=std::make_unique<Owner>();
 int apply(const double*,double*,cudaStream_t,CudaKsWb97mvHessianResult&)noexcept;
 int hessian(double*,cudaStream_t,CudaKsWb97mvHessianResult&)noexcept;
+private:
+int hessian_attempt(double*,cudaStream_t,CudaKsWb97mvHessianResult&,bool,bool&)noexcept;
 };
 """
 
 _MAIN = r"""
+void check_dense_retry(cudaStream_t stream,bool deferred,q::DenseFault fault,
+                       unsigned expected_attempts,bool publishes){
+  q::reset();
+  CudaKsWb97mvHessian owner;
+  owner.impl_->stream=stream;
+  owner.impl_->has_df=!deferred;
+  double output[4];
+  std::fill_n(output,4,q::unpublished);
+  q::dense.output=output;
+  q::dense.fault=fault;
+  CudaKsWb97mvHessianResult result;
+  const auto error=owner.hessian(output,stream,result);
+  q::require(q::dense.clean_retry_start,"retry started before drain or after publication");
+  q::require(q::dense.attempts==expected_attempts,"wrong number of dense attempts");
+  q::require(q::pending.empty(),"dense attempt retained queued work");
+  q::require(error==(publishes?cudaSuccess:cudaErrorInvalidValue)&&result.converged()==publishes,
+             "dense attempt returned the wrong terminal status");
+  q::require(q::all_equal(output,publishes?q::fallback_candidate:q::unpublished),
+             "dense attempt exposed a rejected candidate");
+  const auto& receipt=owner.impl_->receipt;
+  q::require(q::dense.publication_queued==publishes&&receipt.published_hessians==unsigned(publishes),
+             "dense attempt counted or queued an invalid publication");
+  q::require(result.completed_directions==(publishes?2:1)&&
+             receipt.completed_directions==result.completed_directions,
+             "dense receipt did not count only terminal directions");
+}
 int main(){try{
 int controls=0;
 for(auto stream:{static_cast<void*>(nullptr),reinterpret_cast<void*>(8)}){
@@ -218,6 +299,15 @@ q::require(q::pending.empty(),"child failure retained work");
 q::require(std::all_of(output,output+4,[](double x){return x==27;}),"rejected output changed");++controls;}
 q::reset();q::reject=true;q::require(run()==23&&q::fences==0&&q::calls==0,"admission queued work");++controls;
 }
+for(bool deferred:{false,true}){
+  check_dense_retry(stream,deferred,q::DenseFault::repair,2,true);
+  check_dense_retry(stream,deferred,q::DenseFault::invalid_geometry,1,false);
+  check_dense_retry(stream,deferred,q::DenseFault::repeated_repair,2,false);
+  controls+=3;
+}
+check_dense_retry(stream,true,q::DenseFault::upstream_repair,2,true);
+check_dense_retry(stream,true,q::DenseFault::submission_with_repair,1,false);
+controls+=2;
 {
 q::reset();CudaKsWb97mvHessian owner;owner.impl_->stream=stream;
 double input[2]{1,2},output[4]{27,27,27,27};CudaKsWb97mvHessianResult result;
@@ -269,11 +359,7 @@ def _translation_unit(source: str) -> str:
         + uploads
         + "return 0;}catch(...){return 17;}}\n"
     )
-    geometry = (
-        '#include "dft/cuda_grid_geometry.hpp"\n'
-        "using generativeqc::dft::cuda_grid_cartesian_repair_exhausted;\n"
-    )
-    return _RUNTIME + geometry + guard + methods + prepare + _MAIN
+    return _RUNTIME + guard + methods + prepare + _MAIN
 
 
 def test_stationary_failure_paths_drain_borrows(

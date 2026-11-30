@@ -152,6 +152,9 @@ class CudaKsWb97mvHessian {
   CudaKsWb97mvHessianWork work() const noexcept;
 
  private:
+  cudaError_t hessian_attempt(double* output, cudaStream_t stream,
+                              CudaKsWb97mvHessianResult& result, bool allow_cartesian_column,
+                              bool& repair_exhausted) noexcept;
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

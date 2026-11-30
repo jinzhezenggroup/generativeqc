@@ -2695,8 +2695,11 @@ thread and shared-memory limits. It also takes grids of 2–32 atoms above
 tiles of up to 65,535 points. Larger atom counts use bounded global scratch.
 Tiled grids are limited to `INT_MAX` points.
 The tiled column queues scaled repairs across the entire grid within the
-configured pair-work budget. If the column cannot be admitted, the Hessian can
-use per-action geometry.
+configured pair-work budget. If the column cannot be admitted, the Hessian uses
+per-action geometry. If an admitted column exhausts its repair queue, the dense
+Hessian drains and discards the private attempt, then retries once without the
+cached column. Other failures do not retry, and no intermediate matrix is
+published.
 
 Native VV10 response uses a 256-point pair-tile cap (clamped to the grid extent
 for storage). Smaller explicit `CudaWb97mvGridOptions::pair_tile_points` values
