@@ -1450,6 +1450,21 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_batch_get_item_failure_detail_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "6106f57827146e95e63dca21dbf1a1c3b8a2bcf46ec4219faa59aef6bf5ac50e",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_batch_get_ks_ao_selection_diagnostic_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",

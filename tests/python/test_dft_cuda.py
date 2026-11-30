@@ -93,3 +93,4 @@ def test_native_cuda_dft_ragged_batch_replay_and_failure_isolation() -> None:
     assert all(item.warm_start_used for item in warm.items)
     assert isolated.items[0].succeeded and isolated.items[0].warm_start_used
     assert isolated.items[1].status_message == "invalid argument"
+    assert isolated.items[1].status_detail == "invalid batch item coordinates"

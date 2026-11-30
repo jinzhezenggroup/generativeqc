@@ -90,6 +90,7 @@ class BatchItemResult:
     dispersion: object | None = None
     initial_guess: dict | None = None
     precision_validation: PrecisionValidation | None = None
+    status_detail: str | None = None
 
     @property
     def succeeded(self) -> bool:
@@ -128,12 +129,15 @@ class BatchResult:
         return not self.failure_indices
 
     def raise_for_failures(self) -> None:
-        """Raise RuntimeError listing each failed item index and status message."""
-        failures = [
-            f"{item.index}: {item.status_message}"
-            for item in self.items
-            if not item.succeeded
-        ]
+        """Raise RuntimeError listing failed indices, messages and available details."""
+        failures = []
+        for item in self.items:
+            if item.succeeded:
+                continue
+            message = f"{item.index}: {item.status_message}"
+            if item.status_detail is not None:
+                message += f" ({item.status_detail})"
+            failures.append(message)
         if failures:
             raise RuntimeError("batched item failures: " + "; ".join(failures))
 
@@ -1702,6 +1706,22 @@ class PreparedBatch:
                     )
         return current, candidate
 
+    def _item_failure_detail(self, index: int) -> str | None:
+        """Copy the native detail, if published, from the current replay."""
+        getter = self._library.generativeqc_batch_get_item_failure_detail_v1
+        size = ctypes.c_size_t()
+        required = ctypes.byref(size)
+        status = getter(self._batch, index, None, 0, required)
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        _native.check(self._library, status)
+        capacity = size.value
+        buffer = ctypes.create_string_buffer(capacity)
+        _native.check(
+            self._library, getter(self._batch, index, buffer, capacity, required)
+        )
+        return buffer.value.decode("utf-8", errors="replace") or None
+
     def execute(
         self,
         coordinates: Sequence[Sequence[Sequence[float]] | np.ndarray | None]
@@ -2124,6 +2144,7 @@ class PreparedBatch:
             ):
                 _native.check(self._library, count_status)
             succeeded = output.status == _native.STATUS_SUCCESS
+            detail = None if succeeded else self._item_failure_detail(index)
             dispersion = (
                 None if correction_results is None else correction_results[index]
             )
@@ -2298,6 +2319,7 @@ class PreparedBatch:
                     if count_status == _native.STATUS_SUCCESS
                     else None,
                     status_message=message,
+                    status_detail=detail,
                     energy=total_energy,
                     forces=forces,
                     converged=bool(output.converged),
