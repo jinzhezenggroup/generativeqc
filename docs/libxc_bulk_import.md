@@ -4,7 +4,7 @@
 
 Pinned Libxc 7.0.0: **285 Maple files**, including **268 energy-source files**. The C owners contain **544 registrations** (including parameter variants).
 
-**222 registrations from 109 distinct mathematical source files** actually lower and differentiate through the shared Graph in both spin layouts. **322 registrations remain explicitly blocked.**
+**223 registrations from 110 distinct mathematical source files** actually lower and differentiate through the shared Graph in both spin layouts. **321 registrations remain explicitly blocked.**
 
 These are real compiler imports, not static parser candidates or new public SCF methods. One source can define multiple parameterized registrations; those are not counted as distinct Maple equations. No runtime Libxc, Maple, PySCF, Torch or GPU is required.
 
@@ -56,7 +56,7 @@ Archive SHA-256: `8d4e343041c9cd869833822f57744872076ae709a613c118d70605539fb13a
 | MapleImportError: unknown Maple symbol 'evalf' | 1 |
 | MapleImportError: unknown Maple symbol 'gga_stoll_par' | 1 |
 | MapleImportError: unknown Maple symbol 'm_recexp' | 2 |
-| MapleImportError: unknown Maple symbol 'params_a_alpha' | 5 |
+| MapleImportError: unknown Maple symbol 'params_a_alpha' | 4 |
 | MapleImportError: unknown Maple symbol 'params_a_bx' | 1 |
 | MapleImportError: unknown Maple symbol 'params_a_c1' | 1 |
 | MapleImportError: unknown Maple symbol 'params_a_kappa' | 2 |

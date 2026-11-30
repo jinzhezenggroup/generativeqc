@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft.ao_cuda import emit_native_xc_contraction_kernels
 from generativeqc_compiler.dft.xc_point_cuda import (
     emit_device_point_value,
@@ -18,9 +19,11 @@ from generativeqc_compiler.dft.xc_point_cuda import (
 from generativeqc_compiler.xc.automatic_cuda import emit_automatic_cuda_provider
 from generativeqc_compiler.xc.automatic_point import emit_automatic_point
 from generativeqc_compiler.xc.automatic_semilocal import (
+    automatic_components,
     automatic_functional_code,
     automatic_registry_entries,
 )
+from generativeqc_compiler.xc.libxc_work import automatic_work_policy
 from test_libxc_automatic_point_native import NAMES, _inputs, _oracle
 
 if TYPE_CHECKING:
@@ -47,7 +50,31 @@ def test_every_automatic_registration_has_a_producer_bound_sibling(name: str) ->
         assert restricted.outputs == ((), (0,))
         assert restricted.expression_identity != ordinary.expression_identity
     else:
-        assert restricted.expression_identity == ordinary.expression_identity
+        components = automatic_components(name)
+        if any(component != name for component, _ in components):
+            # The RKS sibling uses total-density derivatives for LDA children
+            # even when the enclosing composition also consumes gradients.
+            for sibling, equal_spin in ((ordinary, False), (restricted, True)):
+                children = []
+                for component, weight in components:
+                    use_total_density = (
+                        equal_spin and automatic_work_policy(component).family == "lda"
+                    )
+                    child = emit_automatic_point(
+                        component,
+                        backend="cuda",
+                        spin="unpolarized" if use_total_density else "polarized",
+                        equal_spin=equal_spin and not use_total_density,
+                    )
+                    children.append((child.mathematical_contract, str(weight)))
+                assert sibling.expression_identity == canonical_hash(
+                    {
+                        "schema": "generativeqc.composed-physical-xc.v1",
+                        "components": children,
+                    }
+                )
+        else:
+            assert restricted.expression_identity == ordinary.expression_identity
         assert restricted.features == ordinary.features
         assert restricted.outputs == ordinary.outputs
     assert restricted.source_identity != ordinary.source_identity

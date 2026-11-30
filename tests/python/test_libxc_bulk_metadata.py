@@ -50,6 +50,19 @@ def record(source: str = SOURCE) -> dict:
     return rows[0]
 
 
+def test_slater_exchange_uses_its_fixed_c_initializer() -> None:
+    source = (FULL_LIBXC / "src/lda_x.c").read_text()
+    maple = (FULL_LIBXC / "maple/lda_exc/lda_x.mpl").read_text()
+    header = (FULL_LIBXC / "src/util.h").read_text()
+    rows = {row["name"]: row for row in extract_registrations(source, maple, header)}
+    assert rows["LDA_X"]["bindings"]["params_a_alpha"] == "1.0"
+    assert rows["LDA_C_XALPHA"]["metadata_status"] == "blocked"
+
+    changed = source.replace("params->alpha = 1.0;", "if (p) params->alpha = 1.0;")
+    rows = {row["name"]: row for row in extract_registrations(changed, maple, header)}
+    assert rows["LDA_X"]["metadata_status"] == "blocked"
+
+
 def test_m06_2x_correlation_const_array_layout_binds_from_pinned_source() -> None:
     rows = _fulltree_records("mgga_c_m06l.c", "mgga_c_m06l.mpl")
     row = next(item for item in rows if item["name"] == "MGGA_C_M06_2X")

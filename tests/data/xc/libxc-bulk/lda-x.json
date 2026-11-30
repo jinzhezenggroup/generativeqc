@@ -1,0 +1,71 @@
+{
+  "schema": "generativeqc.libxc-bulk-interior-reference/v1",
+  "oracle": {
+    "pyscf": "2.14.0",
+    "libxc": "7.0.0",
+    "api": "xc_{lda,gga,mgga}_exc_vxc_fxc"
+  },
+  "domain": "two physical ordinary-interior points per spin; not production qualification",
+  "output_order": "energy per volume, physical feature gradient, row-major upper-triangular feature Hessian",
+  "family": "lda",
+  "cases": [
+    {
+      "name": "LDA_X",
+      "id": 1,
+      "spin": "polarized",
+      "features": [
+        [
+          0.55,
+          0.25
+        ],
+        [
+          0.31,
+          0.62
+        ]
+      ],
+      "expected": [
+        [
+          -0.5658683610845751,
+          -1.0165327048428616,
+          -0.781592641796772,
+          -0.6160804271774918,
+          -2.220446049250313e-16,
+          -1.042123522395696
+        ],
+        [
+          -0.6871747015908785,
+          -0.8396939494944727,
+          -1.0579480824374485,
+          -0.9028967198865301,
+          -3.3306690738754696e-16,
+          -0.5687892916330373
+        ]
+      ]
+    },
+    {
+      "name": "LDA_X",
+      "id": 1,
+      "spin": "unpolarized",
+      "features": [
+        [
+          0.8
+        ],
+        [
+          0.93
+        ]
+      ],
+      "expected": [
+        [
+          -0.5484937796808999,
+          -0.9141562994681663,
+          -0.38089845811173606
+        ],
+        [
+          -0.670443712302096,
+          -0.9612096233721806,
+          -0.3445195782695988
+        ]
+      ]
+    }
+  ]
+}
