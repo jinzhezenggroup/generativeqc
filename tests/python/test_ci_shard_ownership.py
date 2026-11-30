@@ -70,6 +70,9 @@ def _selection(
         ("tests/python/test_d3_public_second_order.py", "runtime-heavy"),
         ("tests/python/test_df_cc_mixed_precision.py", "runtime-heavy"),
         ("tests/python/test_direct_lr_weighted_host.py", "compiler-heavy"),
+        ("tests/python/test_host_ks_nuclear_response.py", "runtime-heavy"),
+        ("tests/python/test_host_ks_nuclear_hessian.py", "posthf"),
+        ("tests/python/test_host_hessian_aot_cmake.py", "compiler-heavy"),
     ),
 )
 def test_measured_transfer_snapshot(
@@ -81,7 +84,7 @@ def test_measured_transfer_snapshot(
     addition = f"  {module}\n"
     assert addition in content
     old_selector = tmp_path / "original-selector.sh"
-    previous = content.replace(addition, "")
+    previous = content.replace(f"      {module} \\\n", "").replace(addition, "")
     if owner == "compiler-heavy":
         previous = previous.replace(f" \\\n      {module}; do", "; do", 1)
     old_selector.write_text(previous, encoding="utf-8")
@@ -353,7 +356,7 @@ raise SystemExit(pytest.main(["--collect-only", "-q", *sys.argv[2:]], plugins=[P
     assert set(rows) == {
         (device, route, *case)
         for device, route in (
-            ("cpu", "reference"),
+            ("cpu", "compatibility"),
             ("cuda", "native"),
             ("cuda", "compatibility"),
         )
@@ -399,6 +402,9 @@ def test_full_qualification_is_not_deselected(event: str, shard: str) -> None:
         ("tests/python/test_correlation_convergence.py", "runtime-heavy"),
         ("tests/python/test_native_stationary_phased_budget.py", "runtime-heavy"),
         ("tests/python/test_direct_lr_weighted_host.py", "compiler-heavy"),
+        ("tests/python/test_host_ks_nuclear_response.py", "runtime-heavy"),
+        ("tests/python/test_host_ks_nuclear_hessian.py", "posthf"),
+        ("tests/python/test_host_hessian_aot_cmake.py", "compiler-heavy"),
     ),
 )
 def test_measured_module_keeps_one_loadfile_owner_and_original_core_slots(
@@ -452,6 +458,9 @@ def test_measured_module_keeps_one_loadfile_owner_and_original_core_slots(
         ("tests/python/test_correlation_convergence.py", "runtime-heavy"),
         ("tests/python/test_native_stationary_phased_budget.py", "runtime-heavy"),
         ("tests/python/test_direct_lr_weighted_host.py", "compiler-heavy"),
+        ("tests/python/test_host_ks_nuclear_response.py", "runtime-heavy"),
+        ("tests/python/test_host_ks_nuclear_hessian.py", "posthf"),
+        ("tests/python/test_host_hessian_aot_cmake.py", "compiler-heavy"),
     ),
 )
 def test_measured_module_executes_once_with_one_shared_fixture_owner(
@@ -902,7 +911,14 @@ def _assert_timed_diagnostics_contract(source: str) -> None:
     ):
         for shard in SHARDS:
             full = event in {"schedule", "workflow_dispatch"}
-            extended = shard in {"core-b", "posthf", "compiler-heavy", "runtime-heavy"}
+            extended = shard in {
+                "core-b",
+                "core-c",
+                "posthf",
+                "compiler-heavy",
+                "runtime-heavy",
+            }
+            extended = extended or (event == "merge_group" and shard == "core-a")
             context = {"matrix.shard": shard, "github.event_name": event}
             assert expression(job_limit[1], context) == (100 if full else 60)
             assert expression(test_limit[1], context) == (
@@ -984,10 +1000,14 @@ def test_timed_diagnostics_contract_accepts_equivalent_timeout_expressions() -> 
     full = (
         "(github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')"
     )
-    extended = "(matrix.shard == 'runtime-heavy' || matrix.shard == 'compiler-heavy' || matrix.shard == 'posthf')"
+    extended = (
+        "(matrix.shard == 'runtime-heavy' || "
+        "matrix.shard == 'compiler-heavy' || "
+        "matrix.shard == 'posthf' || matrix.shard == 'core-c')"
+    )
     alternatives = {
         4: "${{ github.event_name == 'pull_request' && 60 || github.event_name == 'push' && 60 || github.event_name == 'merge_group' && 60 || 100 }}",
-        8: f"${{{{ {full} && 90 || {extended} && 35 || matrix.shard == 'core-b' && 35 || 30 }}}}",
+        8: f"${{{{ {full} && 90 || {extended} && 35 || matrix.shard == 'core-b' && 35 || (matrix.shard == 'core-a' && github.event_name == 'merge_group') && 35 || 30 }}}}",
     }
     for indent, budget in alternatives.items():
         start = source.index("\n  python:\n")
@@ -1689,7 +1709,8 @@ def test_measured_file_priority_only_changes_routine_file_scheduling(
                 "tests/python/test_ecp_stuttgart_dft.py",
             ]
         elif shard == "runtime-heavy":
-            assert selected[:5] == [
+            assert selected[:6] == [
+                "tests/python/test_host_ks_nuclear_response.py",
                 "tests/python/test_d3_public_second_order.py",
                 "tests/python/test_uccsd_triples_response.py",
                 "tests/python/test_native_stationary_phased_budget.py",
@@ -1697,7 +1718,8 @@ def test_measured_file_priority_only_changes_routine_file_scheduling(
                 "tests/python/test_bulk_aot_clangxx_closure.py",
             ]
         else:
-            assert selected[:5] == [
+            assert selected[:6] == [
+                "tests/python/test_host_ks_nuclear_hessian.py",
                 "tests/python/test_treutler_endpoints.py",
                 "tests/python/test_uccsd_lambda.py",
                 "tests/python/test_uccsd_t_owner.py",
@@ -2214,25 +2236,30 @@ def test_real_hybrid_lane_starts_curvature_before_ordinary_queues(
 @pytest.mark.parametrize("event", ("pull_request", "merge_group", "schedule"))
 @pytest.mark.parametrize("presence", ("absent", "untracked", "tracked", "missing"))
 @pytest.mark.parametrize("offset", range(3))
-def test_hybrid_tail_priority_preserves_modulo_owners(
+def test_core_b_transfers_preserve_unrelated_slots_and_fresh_priority(
     event: str, presence: str, offset: int, tmp_path: Path
 ) -> None:
-    """Fresh priority follows selection, never creates ownership or hides missing files."""
+    """Whole transfers keep their slots and priority follows the selected owner."""
     fresh = [
         "tests/python/test_global_hybrid_public_hessian.py",
         "tests/python/test_global_hybrid_uks_hessian.py",
     ]
+    transferred = {
+        "tests/python/test_global_hybrid_uks_hessian.py": 2,
+        "tests/python/test_host_nuclear_integrals.py": 0,
+    }
+    measured = sorted(set(fresh) | transferred.keys())
     ordinary = [f"tests/python/test_aaa_{i}.py" for i in range(3 + offset)]
     ordinary += [f"tests/python/test_zzz_{i}.py" for i in range(6)]
     tracked = presence in {"tracked", "missing"}
-    inventory = sorted([*ordinary, *(fresh if tracked else [])])
+    inventory = sorted([*ordinary, *(measured if tracked else [])])
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
     for relative in inventory:
         path = tmp_path / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
     subprocess.run(["git", "add", "tests"], check=True, cwd=tmp_path)
-    for relative in fresh:
+    for relative in measured:
         if presence == "untracked":
             (tmp_path / relative).touch()
         elif presence == "missing":
@@ -2240,14 +2267,18 @@ def test_hybrid_tail_priority_preserves_modulo_owners(
     for bucket, shard in enumerate(("core-a", "core-b", "core-c")):
         distribution, targets, extra = _selection(event, shard, root=tmp_path)
         assert distribution == "worksteal"
-        assert targets == inventory[bucket::3]
+        assert targets == [
+            relative
+            for index, relative in enumerate(inventory)
+            if transferred.get(relative, index % 3) == bucket
+        ]
         assert [
             a.split("=", 1)[1] for a in extra if a.startswith("--ci-fresh-priority=")
         ] == [path for path in fresh if path in targets]
         assert all(
             path not in arg
             for arg in extra
-            for path in fresh
+            for path in measured
             if not arg.startswith("--ci-fresh-priority=")
         )
 

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "core/types.hpp"
+#include "integrals/packed_spherical_eri.hpp"
 #include "integrals/range_moments.hpp"
 
 namespace generativeqc::integrals {
@@ -88,13 +89,22 @@ struct EspContractedGeometryDerivative {
  * Values-only full-range s/p/d quartets use the shared compiler shell-class
  * DAG and reuse primitive geometry, including in a basis containing f/g.
  * Value-only f quartets share preparation of the retained Hermite/Coulomb
- * recurrence across a bounded Cartesian shell block. ERI derivatives and g+
+ * recurrence across a bounded Cartesian shell block. Spherical values through f
+ * project each such block directly into the final public-basis tensor, without
+ * a molecule-wide Cartesian ERI intermediate. ERI derivatives and g+
  * quartets retain the scalar recurrence schedule. Symmetry-qualified spherical values and
  * physical-atom derivatives transform each eightfold orbit once; arbitrary supplied tensors do not.
  * Other host integral families retain their existing implementation here.
  */
 IntegralData build_integrals(const core::System& system, bool include_derivatives = true,
                              bool include_eri = true);
+
+/** Build exact spherical values through f, with no dense molecular tensor.
+ * maximum_bytes caps retained FP64 orbit values; the shared shell producer's
+ * bounded local projection workspace is separate.
+ */
+PackedSphericalEri build_packed_spherical_eri(const core::System& system,
+                                              std::size_t maximum_bytes);
 
 /** Evaluate value-only short-/long-range two-electron integrals in the public AO basis.
  *
@@ -137,6 +147,22 @@ enum class WeightedEriDerivativeExecution { Reference, PackagedCpu };
  * never initiates JIT or falls back silently to the reference recurrence. */
 bool has_packaged_cpu_eri_shell_derivatives() noexcept;
 
+enum class PackagedEriGradientStatus { Success, Unavailable, EvaluationFailed };
+
+/** Unscaled primitive s/p/d gradients in independent Axyz/Bxyz/Cxyz/Dxyz order.
+ * Input has sixteen doubles: four exponents and twelve center coordinates.
+ * Canonical slots/axes are restored through the same native owner as packaged
+ * shell contractions. The gradient-only consumer uses a common coordinate
+ * origin; public-AO normalization and radial weights remain with its caller.
+ * Unsupported components/artifacts report Unavailable without evaluating a
+ * different recurrence, including f even when the stationary f route exists.
+ * Invalid inputs or numerical failure report EvaluationFailed, never a request
+ * for capability fallback. Only Success publishes the twelve output doubles.
+ */
+PackagedEriGradientStatus packaged_eri_primitive_gradient(const unsigned* angular,
+                                                          unsigned component, const double* record,
+                                                          double* output);
+
 /** Query complete shell-component coverage in the compiled derivative artifact.
  * Invalid shell indices and unavailable/unsupported artifacts return false.
  * This does not validate geometry or weights, initiate JIT, or certify a result;
@@ -153,8 +179,9 @@ bool supports_packaged_cpu_eri_shell_derivatives(
  * is published only on success, including zero for all-zero channels. Explicit
  * packaged execution uses the shared generated primitive kernels, with restored
  * shell/axis slots and the same public-AO normalization and channel order.
- * The generic f-shell owner counts its three directional recurrence passes,
- * independently of the number of contracted weight channels.
+ * Work counts use the selected recurrence passes, independently of the number
+ * of channels. Without the linked factorized first-order leaf, an f-shell
+ * primitive uses three directional passes.
  */
 std::vector<std::array<double, 12>> contract_weighted_eri_shell_derivatives(
     const core::System& system, const std::array<std::size_t, 4>& shell_indices,
@@ -172,6 +199,11 @@ std::vector<std::array<double, 12>> contract_weighted_eri_shell_derivatives(
 std::vector<double> contract_weighted_one_electron_derivative(
     const core::System& system, std::span<const double> overlap_weights,
     std::span<const double> hcore_weights, bool include_nuclear_repulsion);
+
+/** Modeled cross-overlap provider payload from validated basis layouts only.
+ * Includes AO maps, centres and the largest serial build/recurrence workspace;
+ * excludes the input systems, caller's metric and allocator overhead. */
+std::size_t cross_overlap_workspace_bytes(const core::System& target, const core::System& source);
 
 /**
  * Write a row-major rectangular <target AO | source AO> overlap on the CPU.

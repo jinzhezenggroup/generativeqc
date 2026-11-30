@@ -25,11 +25,13 @@ HEADERS = (
     "include/generativeqc/provider_initialization.h",
     "include/generativeqc/generativeqc.hpp",
     "include/generativeqc/ks.hpp",
+    "include/generativeqc/ks_hessian.h",
     "include/generativeqc/precision_admission.h",
     "include/generativeqc/scf_defaults.h",
     "include/generativeqc/warm_seed.h",
     "include/generativeqc/electronic_properties.h",
     "include/generativeqc/saddle.h",
+    "include/generativeqc/cbs_execution.h",
 )
 MANIFEST = "manifests/native_api_contracts.json"
 REFERENCE = "docs/reference/native_symbols.md"
@@ -299,6 +301,8 @@ def operation_name(owner: str | None, head: list[Token]) -> str:
             and "generativeqc_named_ks_descriptor" in params
         ):
             name += "-named-ks"
+        elif owner == "Calculation" and name == owner and "HostResources" in params:
+            name += "-host-resources"
         elif owner == "System" and name == "System" and "basis_name" in params:
             name += "-bundled"
     return "generativeqc::" + (owner + "::" if owner else "") + name

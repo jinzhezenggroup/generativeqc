@@ -6,6 +6,8 @@ KS calculations. `auto` follows the calculation backend; explicit
 `cpu`/`cuda` DF selections must match `device`. Omitting the auxiliary basis
 uses the orbital basis as the auxiliary basis, as in the existing HF interface;
 choose an appropriate fitting basis for scientific production calculations.
+For the explicit mode and auxiliary-basis requirements of CPU PBE with scalar
+ECPs, see [public CPU semilocal ECP forces](ecp.md#public-cpu-semilocal-ecp-forces).
 
 CUDA HF/KS accepts orbital shells through f and full-range SCF fitting
 auxiliaries through h (`l=5`) for energies and first nuclear derivatives,
@@ -73,22 +75,26 @@ Native snapshots authenticate the actual LR approximation, so derivatives never
 infer it from the current environment.
 
 Default or explicit `auto` asks the native LR metric owner to admit its
-fixed-cutoff response before the first energy, independently of the requested
-properties. An unresolved cutoff, optional allocation refusal or unsupported
-native LR provider selects exact LR at this initial boundary only. Invalid
-controls, eigensolver failures and other CUDA errors still propagate. The
-resolved approximation is frozen per prepared batch item, including geometry
-rebuilding and retries: an initially fitted item fails if a later geometry has
-an unresolved cutoff, rather than silently changing its Hamiltonian. No trial
-force or reference eigensystem participates in this decision. Use explicit `df`
-or `direct` when reproducibility requires the same approximation across separate
-preparations with different initial geometries or resource availability.
+fixed-cutoff response when preparing each new geometry of an item that still
+uses fitted LR. If that cutoff is unresolved, the item prepares exact LR before
+its SCF, for every property request. The item keeps exact LR for subsequent
+geometries and replays. It can still use the previous geometry's density as a
+trial and builds a new Fock operator at the new geometry. The full-range fit,
+auxiliary basis and cutoff are unchanged.
 
-This automatic LR admission qualifies energies and analytic first derivatives,
-not fitted-LR second-order response. WB97M-V Hessians and HVPs still require
-`GENERATIVEQC_DF_RANGE_EXCHANGE=direct` with a full-rank primary fitting metric.
-A fitted LR owner is rejected by those consumers, never differentiated with the
-exact-LR response equations. See [DF Hessian contracts](../developer/dft_hessian.md).
+Optional allocation or capability refusal selects exact LR only during initial
+preparation. Invalid controls, eigensolver failures and other CUDA errors
+propagate. No trial force or reference eigensystem enters this decision. Use
+explicit `df` or `direct` to fix the LR approximation across the entire path.
+An explicit fit still rejects its analytic response at an unresolved cutoff.
+
+The native CUDA WB97M-V Hessian and HVP use the actual LR provider selected by
+SCF, including an erf-fitted provider with a separated, rank-truncated metric.
+The primary and LR metrics must each pass the second-order cutoff and resource
+gates. If a fitted source fails those gates, the derivative fails rather than
+switching to exact LR exchange. CPU fitted WB97M-V second derivatives still
+require a full-rank primary metric and exact LR exchange. See
+[DF Hessian contracts](../developer/dft_hessian.md).
 
 For automatic CUDA packed storage, the fitted LR owner may rebalance bounded
 value staging to retain immutable Hermite geometry for its raw three-center
@@ -132,7 +138,7 @@ derivative compositions are qualified. This does not admit ECP or unsupported
 auxiliary/basis domains, nor does admission alone establish a successful
 source-matched independent CUDA qualification.
 
-For an initially exact fallback or explicit mixed mode, the CUDA force planner
+For an automatic exact fallback or explicit mixed mode, the CUDA force planner
 dry-queries the native LR derivative capacity under the live final-state token before AO/Becke tile
 admission. It charges that independent owner alongside the complete nonlocal/grid
 inventory, with the same conservative
@@ -166,11 +172,11 @@ AO row of temporary scratch; if that optional allocation fails, it retains the
 cached dot-product contraction instead. All auxiliary columns and the original
 per-element accumulation order remain unchanged.
 
-The CPU RSH-DF force domain covers all-electron s/p/d/f orbitals, at most
-8 atoms, 64 AOs and 128 primitives, with native unpruned grids and distinct
-nuclei. Its 256 MiB additional numeric inventory excludes DF response internals,
-Python/compiler objects and opaque BLAS/runtime storage, so it is not a complete
-force or process-memory bound. The fitted consumer also enforces 32,000,000 primitive
+The CPU RSH-DF force domain covers all-electron s/p/d/f orbitals with native
+unpruned grids and distinct nuclei. A shape-based 256 MiB additional numeric
+budget is checked before snapshot export. The inventory excludes DF response
+internals, Python/compiler objects and opaque BLAS/runtime storage, so it is not
+a complete force or process-memory bound. The fitted consumer also enforces 32,000,000 primitive
 records and 100,000,000 grid-pair visits; quadratic VV10 work and, in mixed mode,
 the exact LR quartet traversal are included. These semantic limits describe generated
 consumer work; native DF response work is separately owned and unreported.
@@ -216,7 +222,7 @@ Prepared CUDA batches expose the provider's metric diagnostics. Whole-KS
 `estimate_resources`/resource-plan admission is rejected for DF until its
 combined inventory is qualified; conventional inventories must not describe DF.
 
-Large ordinary fitted CUDA force workloads may use the native active-AO bitmask
+Large admitted native CUDA force workloads may use the native active-AO bitmask
 consumer under the unchanged stationary force budgets. It examines all requested
 AO value/derivative jets at the existing `1e-16` force cutoff, including second
 derivatives where needed; SCF masks are not reused for a different derivative

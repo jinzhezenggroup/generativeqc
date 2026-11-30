@@ -22,6 +22,7 @@ from generativeqc_compiler.common.source_cache import cache_source
 from generativeqc_compiler.dft.grid import checked_int
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
 
+from .grid_center_pair import emit_center_pair_layout
 from .grid_response import grid_response_program
 
 _GRID_ADJOINT_SOURCE = r"""#include <algorithm>
@@ -37,7 +38,10 @@ _GRID_ADJOINT_SOURCE = r"""#include <algorithm>
 #define GENERATIVEQC_GRID_HD
 #endif
 
+@CENTER_PAIR_LAYOUT@
 namespace generativeqc_grid_adjoint {
+using generativeqc_grid_pair_geometry::CenterPair;
+using generativeqc_grid_pair_geometry::center_pair_index;
 GENERATIVEQC_GRID_HD inline double portable_abs(double value) { return value < 0.0 ? -value : value; }
 GENERATIVEQC_GRID_HD inline float portable_abs(float value) { return value < 0.0f ? -value : value; }
 GENERATIVEQC_GRID_HD inline float portable_exp(float value) { return ::expf(value); }
@@ -76,16 +80,6 @@ GENERATIVEQC_GRID_HD std::array<Arithmetic, 4> distance(const double* a, const d
   return result;
 }
 
-// Exact triangular geometry storage. The ratio fields are emitted from the same
-// local AD graph, not a separately implemented force formula.
-struct CenterPair {
-  std::array<double, 4> distance;
-  std::array<double, 2> ratio;
-};
-static_assert(sizeof(CenterPair) == 6 * sizeof(double));
-GENERATIVEQC_GRID_HD inline size_t center_pair_index(size_t a, size_t b) {
-  return a * (a - 1) / 2 + b; // canonical a > b orientation
-}
 template <class Norm, class PrepareRatio>
 GENERATIVEQC_GRID_HD bool prepare_center_geometry(const double* centers, size_t na,
                                                   double tolerance, CenterPair* pairs,
@@ -555,7 +549,15 @@ def emit_grid_adjoint() -> str:
     program = grid_response_program("treutler_adjust")
     graph, primal = program.graph, program.roots[0]
     slope = graph.differentiate(primal, graph.variable("mu"))
-    functions = []
+    # The elemental adjustment depends only on the immutable radius pair, so
+    # owners that revisit a pair may evaluate it once and pass it explicitly.
+    functions = [
+        (
+            "GENERATIVEQC_GRID_HD inline double coordinate_adjustment(size_t a, size_t b, const double* radii) {\n"
+            "const double ratio = std::sqrt(radii[b] / radii[a]);\n"
+            "return std::clamp(.25 * (ratio - 1.0 / ratio), -.5, .5);}"
+        )
+    ]
     # Emit each supported arithmetic type through the existing typed lowerer;
     # no second algebra or token rewriting supplies the correction derivative.
     for scalar_type in ("double", "float"):
@@ -566,11 +568,8 @@ def emit_grid_adjoint() -> str:
         functions.append(
             "\n".join(
                 [
-                    f"GENERATIVEQC_GRID_HD std::array<{scalar_type},3> adjust_coordinate(std::array<{scalar_type},3> value, size_t a, size_t b, const double* radii) {{",
+                    f"GENERATIVEQC_GRID_HD std::array<{scalar_type},3> adjust_coordinate_with(std::array<{scalar_type},3> value, {scalar_type} adjustment) {{",
                     f"using Arithmetic = {scalar_type};",
-                    "if (!radii) return value;",
-                    "const double ratio = std::sqrt(radii[b] / radii[a]);",
-                    "const Arithmetic adjustment = Arithmetic(std::clamp(.25 * (ratio - 1.0 / ratio), -.5, .5));",
                     "const bool clipped = value[0] <= -1 || value[0] >= 1;",
                     "const Arithmetic mu = std::clamp(value[0], Arithmetic(-1), Arithmetic(1));",
                     *emitter.lines,
@@ -581,10 +580,15 @@ def emit_grid_adjoint() -> str:
                     + ", clipped ? Arithmetic(0) : value[2] * "
                     + emitter.reference(slope)
                     + "};}",
+                    f"GENERATIVEQC_GRID_HD std::array<{scalar_type},3> adjust_coordinate(std::array<{scalar_type},3> value, size_t a, size_t b, const double* radii) {{",
+                    "if (!radii) return value;",
+                    f"return adjust_coordinate_with(value, {scalar_type}(coordinate_adjustment(a, b, radii)));}}",
                 ]
             )
         )
-    return _GRID_ADJOINT_SOURCE.replace("@TREUTLER_ADJUSTMENT@", "\n".join(functions))
+    return _GRID_ADJOINT_SOURCE.replace(
+        "@CENTER_PAIR_LAYOUT@", emit_center_pair_layout()
+    ).replace("@TREUTLER_ADJUSTMENT@", "\n".join(functions))
 
 
 def _emit_prepared_ratio(

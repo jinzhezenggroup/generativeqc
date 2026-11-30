@@ -15,6 +15,18 @@
 #include "dft/grid.hpp"
 #include "methods/method.hpp"
 
+namespace generativeqc::dft {
+class AoBasis;
+}
+namespace generativeqc::scf {
+class PreparedFockPlan;
+}
+namespace generativeqc::dft::dispersion {
+class D3Plan;
+class D4Plan;
+class GcpCudaPlan;
+}  // namespace generativeqc::dft::dispersion
+
 namespace generativeqc::methods::detail {
 
 /** Model-level capability upper bound without a molecule or CUDA operation.
@@ -35,12 +47,15 @@ generativeqc_status dft_automatic_artifact_diagnostic(const PreparedBatch& batch
 
 /** Context-qualified additional CUDA force capacity without any CUDA operation.
  * Shapes are atoms, AOs, primitives, grid points, maximum shell l, ECP terms
- * and total ECP core electrons. Model admission is shared with prepared owners;
+ * and total ECP core electrons. Element metadata resolves independent ragged
+ * grid extents through the same native point-count rules as preparation.
+ * Model admission is shared with prepared owners;
  * this metadata alone neither supplies a final token nor evaluates science. */
 generativeqc_status dft_cuda_stationary_capacity(const generativeqc_method_descriptor& descriptor,
                                                  std::span<const std::uint64_t> shape,
                                                  dft::CudaStationaryCapacity& capacity,
-                                                 std::string& detail);
+                                                 std::string& detail,
+                                                 std::span<const std::uint32_t> elements = {});
 
 /** Read the same capacity from an authenticated prepared item, before SCF. */
 generativeqc_status dft_cuda_stationary_capacity(PreparedBatch& batch, std::size_t index,
@@ -73,6 +88,29 @@ struct KsDerivativeSnapshot {
   std::uint64_t export_d2h_bytes{}, export_reads{}, export_synchronizations{};
 };
 
+/** Borrowed native CPU sources from the exact current KS geometry owner.
+ * The caller must hold its context lock throughout this synchronous lifetime;
+ * replay, destruction or releasing that lock invalidates the binding. This
+ * neither exports a stationary frame nor grants any derivative capability.
+ * Dispersion describes only the native owner's correction, not an additional
+ * total-method correction composed independently by a frontend.
+ */
+struct KsHostDerivativeSources {
+  const core::System* system{};
+  const scf::PreparedFockPlan* fock{};
+  const dft::AoBasis* basis{};
+  const dft::MolecularGrid* grid{};
+  const named_ks::Dispersion* dispersion{};
+};
+
+/** Authenticate the exact token before borrowing; every failure clears output.
+ * No numerical buffers, reconstructed sources or evaluations are created.
+ */
+generativeqc_status borrow_dft_host_derivative_sources(PreparedBatch& batch, std::size_t index,
+                                                       const dft::CudaKsFinalStateToken& expected,
+                                                       KsHostDerivativeSources& output,
+                                                       std::string& detail);
+
 generativeqc_status read_dft_derivative_state(PreparedBatch& batch, std::size_t index,
                                               const dft::CudaKsFinalStateToken& expected,
                                               KsDerivativeSnapshot& output, std::string& detail);
@@ -90,6 +128,19 @@ generativeqc_status read_dft_derivative_sources(PreparedBatch& batch, std::size_
 generativeqc_status borrow_dft_integral_system(PreparedBatch& batch, std::size_t index,
                                                const dft::CudaKsFinalStateToken& expected,
                                                const core::System*& output, std::string& detail);
+
+/** Borrow immutable correction metadata under the batch context lock. If any
+ * active correction cannot be represented, the borrow fails rather than
+ * allowing publication of an electronic-only result. */
+struct KsHessianCorrections {
+  const dft::dispersion::D4Plan* d4{};
+  const dft::dispersion::GcpCudaPlan* gcp{};
+  const dft::dispersion::D3Plan* d3{};
+};
+generativeqc_status borrow_dft_hessian_corrections(PreparedBatch& batch, std::size_t index,
+                                                   const dft::CudaKsFinalStateToken& expected,
+                                                   KsHessianCorrections& output,
+                                                   std::string& detail);
 
 /** Private #2151 single-calculation stationary integral-source bridge.
  * Reuses the exact converged owner and the already qualified DF (CPU/CUDA)
@@ -205,10 +256,10 @@ generativeqc_status dft_cuda_resident_fock_sources(PreparedBatch& batch, std::si
  * density after resident canonical preparation. No device/panel allocation, transfer or
  * scientific work; stale/missing/CPU/host-unfused owners clear the binding.
  * The enclosing endpoint retains the batch and excludes concurrent calls. */
-generativeqc_status dft_cuda_resident_grid_reference(PreparedBatch& batch, std::size_t index,
-                                                     const dft::CudaKsFinalStateToken& expected,
-                                                     dft::CudaKsResidentGridBinding& binding,
-                                                     std::string& detail);
+generativeqc_status dft_cuda_resident_grid_reference(
+    PreparedBatch& batch, std::size_t index, const dft::CudaKsFinalStateToken& expected,
+    dft::CudaKsResidentGridBinding& binding, std::string& detail,
+    dft::CudaKsGridRole role = dft::CudaKsGridRole::primary);
 
 /** Borrow the accepted spin density directly from the exact CUDA KS
  * final-state owner. No transfer or synchronization is performed. source_stream
@@ -285,12 +336,13 @@ std::unique_ptr<PreparedBatch> prepare_dft_batch(const Capabilities& capabilitie
  * ports. Geometry corrections are computed and published inside its replay. */
 std::unique_ptr<PreparedCalculation> prepare_composed_dft_calculation(
     const Capabilities&, core::ContextState&, const core::System&,
-    const generativeqc_method_descriptor&, const core::System*, const named_ks::Dispersion&,
-    std::uint64_t maximum_bytes);
+    const generativeqc_method_descriptor&, const core::System*, const named_ks::Dispersion*,
+    std::uint64_t maximum_bytes, std::uint64_t cpu_packed_eri_bytes);
 std::unique_ptr<PreparedBatch> prepare_composed_dft_batch(
     const Capabilities&, core::ContextState&, std::vector<core::System>,
     const generativeqc_method_descriptor&, generativeqc_batch_flags, const core::System*,
-    const named_ks::Dispersion&, std::uint64_t maximum_bytes);
+    const named_ks::Dispersion*, std::uint64_t maximum_bytes, std::uint64_t cpu_packed_eri_bytes,
+    const scf::RksColdFockDamping* cold_damping);
 
 }  // namespace generativeqc::methods::detail
 

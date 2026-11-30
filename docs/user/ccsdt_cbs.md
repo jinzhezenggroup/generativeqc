@@ -4,6 +4,10 @@
 two larger bases for MP2 extrapolation and one smaller basis for the
 CCSD(T)−MP2 correction. It does **not** run CCSD(T) in both larger bases, or
 use a reference package or finite differences as a production force backend.
+The selected native extrapolation plan also owns final energy and force
+composition (`generativeqc_cbs_compose_v1`). It publishes the total and all
+three contributions together; Python does not reconstruct the composite when
+native composition is unavailable or refuses a result.
 
 ## Run the workflow
 
@@ -69,8 +73,11 @@ alone does not request a broken-symmetry open-shell singlet.
 
 Open-shell CBS supports conventional or explicitly fitted,
 real-FP64 energy and analytic-force endpoints on CPU/CUDA. Explicit CBS
-auxiliary bases require CUDA. The correction basis inherits native UCCSD(T)'s s/p/d,
-numeric memory and scalar-work admission, without a fixed AO-count cutoff.
+auxiliary bases on CPU currently admit correlation-fitted UHF/UMP2/UCCSD(T)
+with a conventional UHF reference only; restricted fits and fitted HF references
+remain outside that CPU path. CUDA retains its existing fitted modes. The
+correction basis inherits native UCCSD(T)'s s/p/d, numeric memory and scalar-work
+admission, without a fixed AO-count cutoff.
 The finite work policy and explicit override are documented under
 [correlated resource controls](correlated_methods.md#control-cost-memory-and-convergence).
 The larger UMP2 bases retain their own native limits. Scalar ECPs follow the
@@ -200,15 +207,18 @@ import `PrecisionPolicy` and `TargetErrorBudget` and pass
 `policy=PrecisionPolicy("fast", budget=TargetErrorBudget(5e-6, 5e-5, 1.5e-5))`.
 
 The default composite allowance is `1e-5 Eh` energy, `1e-4 Eh/Bohr` maximum
-force error and `3e-5 Eh/Bohr` RMS force error. The workflow combines
-coefficients of repeated method/basis components, then divides each allowance
-by the sum of absolute combined coefficients. This accounts for extrapolation
+force error and `3e-5 Eh/Bohr` RMS force error. Explicit allowances take
+precedence, and an omitted RMS stays omitted. The native planner combines the
+coefficients of reused MP2 components, then divides each allowance by the L1
+norm of the resulting coefficients. This accounts for extrapolation
 amplification without assuming cancellation. For default DZ/TZ extrapolation
 with a DZ correction that sum is approximately `4.196866`.
 
-Python CBS planning queries `generativeqc_correlation_convergence_query_v1`,
-which uses the same stopping-policy owner as the native correlated solvers.
-Standalone `Calculator` validates CC ceilings using its selected library before
+Python CBS planning queries
+{ref}`generativeqc_cbs_convergence_query_v1 <native-c-generativeqc-cbs-convergence-query-v1>`,
+which allocates the budget and uses the same stopping-policy owner as the
+native correlated solvers. Standalone `Calculator` validates CC ceilings using
+`generativeqc_correlation_convergence_query_v1` on its selected library before
 creating a context. Planning also requires an installed native runtime: it uses
 the normal native loader and never computes stopping limits in Python. A library
 without this query must be rebuilt or updated; a refused query or malformed
@@ -580,16 +590,33 @@ unrestricted methods.
 The installed native runtime owns extrapolation weights and the six focal-point
 coefficients through
 {ref}`generativeqc_cbs_extrapolation_query_v1 <native-c-generativeqc-cbs-extrapolation-query-v1>`.
-Construction queries this geometry-independent plan and the convergence policy
-from the same normally selected host library, including for CUDA workflows.
-Missing support, a native refusal or a malformed receipt rejects construction
-before electronic execution; Python does not reconstruct a fallback plan.
-This host metadata query neither executes nor admits a molecular backend.
+It also assigns basis groups, component methods, fitting modes and role
+coefficients through
+{ref}`generativeqc_cbs_schedule_query_v1 <native-c-generativeqc-cbs-schedule-query-v1>`.
+Construction queries both plans and the convergence policy from the same
+normally selected host library, including for CUDA workflows. Missing support,
+a native refusal or a malformed receipt rejects construction before electronic
+execution; Python does not reconstruct fallback plans.
 
-Python still owns basis-family/identity validation, method/basis grouping,
-coefficient-L1 budget allocation, sequential component execution and observable
-composition/publication. The native coefficient plan is not a complete native
-CBS endpoint or CLI method, a basis-error estimate, or a performance certificate.
+The C API also exposes
+{ref}`generativeqc_cbs_execute_v1 <native-c-generativeqc-cbs-execute-v1>` for
+callers that already own validated native system and method descriptors. The
+Python `CCSDTCBSCalculator` uses this sequential transaction for conventional
+CPU RHF/UHF CBS without an external `ResourceBudget`. It consumes the native
+schedule, prepares and releases one group owner at a time, copies fixed and
+variable-length diagnostics before release, and publishes only a complete
+native composition. Existing per-group convergence and correlation-memory
+budgets remain in force. It also admits CPU correlation-fitted open-shell
+UHF/UMP2/UCCSD(T) groups with a conventional UHF reference; this path uses the
+same sequential native transaction and retains the auxiliary-basis identities
+in result metadata.
+
+CPU fitted CBS does not admit restricted fitted CCSD(T), fitted HF references,
+or external host `ResourceBudget` objects. CUDA fitted workflows and all other
+resource-budgeted facade calls retain their prior group-by-group path; this
+migration does not expand those domains. Basis identity/family attestations
+still belong to the caller, and this API does not certify CBS accuracy or add a
+CLI workflow.
 
 `CBSBasis` snapshots local records at construction. Modifying a file or the
 caller-owned options dictionary does not change an existing workflow. Keep the

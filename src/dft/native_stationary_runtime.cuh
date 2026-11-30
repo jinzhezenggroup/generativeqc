@@ -23,8 +23,7 @@ struct NativeOwner {
  * reduced-lane owners retain the existing bounded cooperative executor. */
 size_t native_phased_becke_bytes(size_t atoms, size_t points, size_t lanes) {
   if (!native_phased_becke_min_atoms || atoms < native_phased_becke_min_atoms ||
-      atoms <= stationary_becke_retained_max_atoms || atoms > stationary_becke_max_atoms ||
-      lanes != points)
+      atoms <= stationary_becke_retained_max_atoms || lanes != points)
     return 0;
   return phased_allocation(atoms, points);
 }
@@ -73,29 +72,28 @@ int native_create(int device, int major, int minor, size_t atoms, size_t aos, si
                           primitive_work, budget, lanes, threads, &scientific, error, error_size);
     native_require_status(status, error, error_size, "stationary owner creation failed");
     owner->scientific = static_cast<Owner*>(scientific);
-    if (atoms >= 2 && atoms <= stationary_becke_max_atoms) {
-      // Use the same bounded cooperative schedule for strict and mixed work.
-      // A serial-only native owner otherwise leaves most SMs idle and cannot
-      // be substituted for the public force executor on a speed claim alone.
-      const size_t rows = std::min(atoms - 1, size_t{stationary_becke_pair_tile_rows});
-      const size_t states = atoms <= stationary_becke_retained_max_atoms
-                                ? atoms * (atoms - 1) / 2
-                                : rows * (2 * atoms - rows - 1) / 2;
-      const size_t shared =
-          stationary_becke_control_bytes + sizeof(generativeqc_grid_adjoint::PointPair) * states;
-      try {
+    try {
+      if (atoms >= 2 && atoms <= stationary_becke_max_atoms) {
+        // The shared-memory cooperative fallback has a different launch
+        // contract from the separately allocated global-memory phase panels.
+        const size_t rows = std::min(atoms - 1, size_t{stationary_becke_pair_tile_rows});
+        const size_t states = atoms <= stationary_becke_retained_max_atoms
+                                  ? atoms * (atoms - 1) / 2
+                                  : rows * (2 * atoms - rows - 1) / 2;
+        const size_t shared =
+            stationary_becke_control_bytes + sizeof(generativeqc_grid_adjoint::PointPair) * states;
         native_require_status(stationary_configure_becke(scientific, stationary_becke_threads,
                                                          shared, error, error_size),
                               error, error_size, "stationary cooperative schedule failed");
-        const auto phased_bytes = native_phased_becke_bytes(atoms, points, lanes);
-        if (phased_bytes && phased_bytes <= budget - owner->scientific->bytes)
-          native_require_status(
-              stationary_configure_phased_becke_v1(scientific, phased_bytes, error, error_size),
-              error, error_size, "stationary phased schedule failed");
-      } catch (...) {
-        stationary_destroy(scientific);
-        throw;
       }
+      const auto phased_bytes = native_phased_becke_bytes(atoms, points, lanes);
+      if (phased_bytes && phased_bytes <= budget - owner->scientific->bytes)
+        native_require_status(
+            stationary_configure_phased_becke_v1(scientific, phased_bytes, error, error_size),
+            error, error_size, "stationary phased schedule failed");
+    } catch (...) {
+      stationary_destroy(scientific);
+      throw;
     }
     *output = owner.release();
   });
@@ -414,6 +412,11 @@ int native_source_span(void* pointer, size_t begin, size_t sources, double* outp
 int native_metrics(void* pointer, uint64_t* output, size_t count) {
   auto* owner = static_cast<NativeOwner*>(pointer);
   return owner ? stationary_metrics(owner->scientific, output, count) : 1;
+}
+
+const generativeqc_grid_pair_geometry::CenterPair* native_center_pairs(const void* pointer) {
+  const auto* owner = static_cast<const NativeOwner*>(pointer);
+  return owner ? owner->scientific->center_pairs : nullptr;
 }
 
 void native_destroy(void* pointer) {

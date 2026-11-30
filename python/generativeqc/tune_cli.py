@@ -66,7 +66,7 @@ def parser() -> argparse.ArgumentParser:
         "--xc-tiles",
         type=int,
         nargs="+",
-        help="DFT device-resident XC point-tile candidates (1..4096)",
+        help="DFT device-resident XC point-tile candidates (positive int32)",
     )
     root.add_argument("--charge", type=int, default=0)
     root.add_argument("--multiplicity", type=int, default=1)
@@ -141,10 +141,13 @@ def main(argv: list[str] | None = None) -> int:
         arguments.error("--grid-level must be in [0,9]")
     if not is_dft and (args.xc_tiles is not None or args.grid_level != 3):
         arguments.error("--xc-tiles and --grid-level require a DFT method")
-    if args.xc_tiles is not None and any(
-        not 1 <= tile <= 4096 for tile in args.xc_tiles
-    ):
-        arguments.error("--xc-tiles must contain integers in [1,4096]")
+    if args.xc_tiles is not None:
+        from ._dft_autotune import validate_xc_tiles
+
+        try:
+            validate_xc_tiles(args.xc_tiles)
+        except ValueError as error:
+            arguments.error(f"--xc-tiles: {error}")
     if (is_dft or args.component == "df") and args.repeats < 5:
         arguments.error("DFT tuning requires at least five paired repeats")
     if not 0 <= args.device_id <= 2**31 - 1:

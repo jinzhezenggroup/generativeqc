@@ -13,10 +13,14 @@ The highest supplied angular channel is local. Each lower channel denotes
 operator sums normalized real spherical projectors over `m = -l..l`. Orbital
 normalization and Cartesian/spherical ordering come from the ordinary basis
 layer. Supported orbitals are s/p/d/f in Cartesian and real spherical layouts;
-projectors are s/p/d/f, local labels at
-most g, radial powers 0..4, at most 256 AOs and 128 atoms. Unknown parameter
-fields, multiple coefficient rows, spin-orbit formats and higher angular
-momenta are rejected. Parameter import performs no online lookup.
+projectors are s/p/d/f, local labels at most g, and radial powers 0..4. Unknown
+parameter fields, multiple coefficient rows, spin-orbit formats and higher
+angular momenta are rejected. Parameter import performs no online lookup.
+
+System creation checks the ECP metadata but does not impose a separate fixed
+atom or AO limit. A valid system handle does not guarantee that every operation
+will run: CPU and CUDA consumers enforce the workspace, work or index bounds
+of the requested operation, including any method-specific eligibility rules.
 
 ## Interfaces and derivatives
 
@@ -158,6 +162,14 @@ work bounds before execution. Cartesian and real-spherical conventions are
 unchanged. This CPU specialization does not admit new public Hessian methods or
 change CUDA execution.
 
+The native CPU direct stationary force contracts the analytic ECP pair jets
+with the converged AO weights before physical-atom accumulation. Its ECP
+workspace no longer includes all coordinate-by-AO matrices; those are still
+available from the raw ECP diagnostic. For operators outside the analytic
+specialization, the same force consumer reserves the checked-grid workspace
+and retains the original coarse/refined validation. The stationary source
+budget remains separate from the resident SCF storage and total process RSS.
+
 Other supported powers/projectors retain the checked-grid fallback. It uses
 Gauss-Legendre radial nodes mapped by `r=t/(1-t)`, polar Gauss-Legendre nodes
 and uniform azimuth. Full direct RHF/UHF checks the
@@ -217,7 +229,9 @@ ordinary Gaussian AO basis; it does not reconstruct a core density or apply a
 nonlinear core correction. Atomic number still determines grid element identity.
 
 AO capability checks permit values and first spatial jets needed by LDA/GGA
-energies. They still validate ECP metadata and angular limits. Higher AO jets, DF/ECP and other DFT methods do not inherit support.
+energies. They still validate ECP metadata and angular limits. Higher AO jets,
+other DFT methods and fitted models outside the CPU DF-J domain below do not
+inherit support.
 Complete first forces use the separately qualified CPU/CUDA consumers below.
 
 ```python
@@ -445,9 +459,13 @@ are 2 million primitive records, 1 million XC points, 100 million grid pair
 visits (including per-tile center-pair validation), and 200 million ECP
 quadrature pair-samples. Both interpreter and compiled consumers enforce these
 limits; directional reference grid work includes all `3*natom` traversals.
-The ECP dense-provider domain is at most 16 AOs, 8 atoms, 128 primitives and
-128 ECP terms. Pair-samples count both fixed CPU provider grids, all ECP
-centers, and triangular AO pairs, including radial shells that may be skipped.
+The CPU dense-provider export is admitted by its byte capacity rather than
+fixed atom, AO, primitive or term counts. Pair-samples count both fixed CPU
+provider grids, all ECP centers, and triangular AO pairs, including radial
+shells that may be skipped. The same work allowance independently bounds
+radial scans of all terms for each active center; the CPU provider shares these
+radial potentials across AO pairs. A standalone diagnostic without a complete
+host budget still limits the ECP provider and its export copies to 256 MiB.
 The returned work ledger reports bounds/budgets and checks the executed
 primitive count before publication. These are semantic work bounds, not FLOP,
 wall-time or total host-memory guarantees.
@@ -472,6 +490,23 @@ An older library without that native capability retains energy-only defaults
 for f-shell ECP records and rejects explicit force requests; it cannot enter
 the narrower Python compatibility consumer. Standalone all-electron CPU
 defaults are unchanged. The native C method registry is unchanged.
+
+CPU FP64 LDA/PBE RKS/UKS also accepts scalar ECPs with Coulomb density fitting
+when you select `density_fitting="cpu"` or `density_fitting="auto"` and provide
+an explicit ECP-free auxiliary basis. Auto is admitted only when native
+preparation resolves to the CPU FP64 full-range Coulomb-only DF-J provider for
+plain LDA or PBE; other Auto ECP models remain unsupported. The prepared native CPU owner
+used by Python, the SDK and CLI fits only J; the residual ECP operator and
+its derivative remain in the orbital one-electron Hamiltonian. The force
+includes both orbital and auxiliary-center motion and the metric derivative.
+This route uses ordinary streamed fitted derivatives and checks the added
+ECP setup workspace before constructing those providers. Explicit CPU DF
+host-capacity promises still exclude ECP systems. Neither other fitted
+functionals, fitted exchange, corrections nor higher derivatives inherit this
+admission.
+
+See the [CPU LDA DF-J ECP decision](../../.agents/notes/implemented/numerics/2026-11-29-cpu-lda-df-j-ecp.md)
+for the provider proof and independent endpoint gates.
 
 Native force promotion also revalidates derivative resource capacity. An
 energy-only plan cannot cover forces merely because the prepared provider
@@ -596,10 +631,11 @@ fallback is used. Changed geometries acquire fresh states; a failed gradient
 publishes no force, closes its snapshot, and does not poison neighboring items.
 
 The additional staging bounds are 512 MiB device and 256 MiB host, reserved by
-the KS resource plan. Shared admission also requires at most 16 AOs, 8 atoms,
-128 primitives, 128 ECP terms, 100 million ECP quadrature pair-samples,
-2 million primitive records, 1 million XC points and 100 million grid pair
-visits. Work/byte rejection precedes derivative compilation/provider execution;
+the KS resource plan. CUDA dense export is admitted by its numeric workspace
+and is subject to the native index bounds. Admission allows at most 100 million
+ECP quadrature pair-samples and separately at most 100 million radial term
+visits, 2 million primitive records, 1 million XC points and 100 million grid
+pair visits. Work/byte rejection precedes derivative compilation/provider execution;
 energy preparation and final-state export occur first. A plan's byte feasibility
 does not promise scientific convergence or work admission. Budgeted batch
 `resource_diagnostics["generated_force"]` reports successful per-item work and

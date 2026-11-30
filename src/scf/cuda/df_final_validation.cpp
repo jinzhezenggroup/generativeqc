@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 
 #include "generativeqc/generativeqc.hpp"
@@ -13,6 +14,7 @@
 #include "scf/cuda/df_runtime.hpp"
 #include "scf/cuda/df_scf_state.hpp"
 #include "scf/cuda/final_validation_kernels.hpp"
+#include "scf/cuda_density_fitting_eigen.hpp"
 #include "tensor/cuda_square_linalg.hpp"
 
 namespace generativeqc::scf::cuda_df {
@@ -29,6 +31,19 @@ struct Workspace {
   std::optional<solver::FinalStateIdentity> physical_identity;
   const Matrix* physical_hcore{};
   bool physical_occupied{};
+  // products() leaves S, H, F and the returned D of its last checked spin in
+  // storage[0..3], and the optional overlap root in storage[9]. Only the
+  // immediately following fixed-point probe of that same single-spin request
+  // may borrow them; every other user clears this.
+  struct Resident {
+    solver::FinalStateIdentity identity;
+    const Matrix *overlap{}, *hcore{}, *density{};
+    bool canonical{};
+  };
+  std::optional<Resident> resident;
+  // The same F/D also remain valid for W after the fixed-point probe, which
+  // writes only scratch storage[5..8] and the ordinary eigensystem.
+  std::optional<Resident> weight_resident;
   ~Workspace() {
     if (device >= 0) (void)cudaSetDevice(device);
     (void)runtime::resource_cuda_free(storage);
@@ -55,7 +70,7 @@ Workspace& prepare(CudaDensityFittingJkPlan& plan) {
     auto state = std::make_unique<Workspace>();
     state->device = plan.device_id;
     const auto allowance = df_final_validation_device_reservation(plan.nbf);
-    const auto storage_bytes = (9 * plan.nbf * plan.nbf + plan.nbf) * sizeof(double);
+    const auto storage_bytes = (10 * plan.nbf * plan.nbf + plan.nbf) * sizeof(double);
     static_assert(sizeof(ValidationPartial) <= 128);
     state->blocks = validation_block_count(plan.nbf);
     const auto partial_bytes = (3 * state->blocks + 1) * sizeof(ValidationPartial);
@@ -129,7 +144,7 @@ ValidationInputs inputs(CudaDensityFittingJkPlan& plan, Workspace& w,
   in.f = w.storage + 2 * count;
   in.d = w.storage + 3 * count;
   in.c = w.storage + 4 * count;
-  in.values = w.storage + 9 * count;
+  in.values = w.storage + 10 * count;
   if (!frame) return in;
   in.occupied = frame->identity.occupied.at(spin);
   const auto& c = frame->spins.at(spin);
@@ -176,6 +191,8 @@ void physical_fock(CudaDensityFittingJkPlan& plan, Workspace& w,
 std::vector<Matrix> materialize(CudaDensityFittingJkPlan& plan,
                                 const solver::PhysicalFockFrame& fock) {
   auto& w = prepare(plan);
+  w.resident.reset();
+  w.weight_resident.reset();
   if (!w.physical_hcore) throw std::runtime_error("missing physical Fock input");
   const auto n = plan.nbf, count = n * n;
   const auto h = packed(*w.physical_hcore, n);
@@ -236,10 +253,11 @@ ValidationPartial download(CudaDensityFittingJkPlan& plan, Workspace& w, unsigne
   return result;
 }
 bool products(CudaDensityFittingJkPlan& plan, const solver::FinalStateIdentity& current,
-              const Matrix& overlap, const Matrix& hcore, double nuclear,
-              const std::vector<Matrix>& density, const solver::PhysicalFockFrame& fock,
-              const solver::FinalFrameCandidate& frame, const solver::FinalStateLimits& limits,
-              solver::FinalStateDiagnostic& diagnostic, std::string& detail) {
+              const Matrix& overlap, const Matrix* orthogonalizer, const Matrix& hcore,
+              double nuclear, const std::vector<Matrix>& density,
+              const solver::PhysicalFockFrame& fock, const solver::FinalFrameCandidate& frame,
+              const solver::FinalStateLimits& limits, solver::FinalStateDiagnostic& diagnostic,
+              std::string& detail) {
   // Detached candidates are untrusted inputs: bad dimensions reject reuse and
   // permit the shared CPU/CUDA correction policy. Broken retained owners throw
   // from inputs(); malformed frames returned by a new solve fail its provider
@@ -255,15 +273,31 @@ bool products(CudaDensityFittingJkPlan& plan, const solver::FinalStateIdentity& 
       "final_state_validation", plan.stream,
       {1, plan.nbf, plan.naux, plan.integral_source != nullptr, plan.streamed});
   auto& w = prepare(plan);
+  w.resident.reset();
+  w.weight_resident.reset();
   trace::trace_counter("workspace_bytes", w.bytes);
   const auto n = plan.nbf, count = n * n;
   const double weight = current.model.spec.spin == FockSpin::Restricted ? 2 : 1;
   // Pack even approximately symmetric inputs faithfully; no transpose-based
   // commutator shortcut assumes stronger symmetry than the shared contract.
   const auto s = packed(overlap, n), h = packed(hcore, n);
+  Matrix metric;
+  if (limits.require_canonicality)
+    metric = orthogonalizer ? packed(*orthogonalizer, n)
+                            : packed(solver::final_density_overlap_root(overlap, n), n);
   Drain outer{plan.stream};
   upload(plan, w.storage, s);
   upload(plan, w.storage + count, h);
+  auto* root = w.storage + 9 * count;
+  if (limits.require_canonicality) {
+    if (orthogonalizer) {
+      auto* staged_x = w.storage + 5 * count;
+      upload(plan, staged_x, metric);
+      gemm(plan, w.storage, staged_x, root);
+    } else {
+      upload(plan, root, metric);
+    }
+  }
   diagnostic.energy = nuclear;
   diagnostic.eigenframes.resize(density.size());
   for (std::size_t spin = 0; spin < density.size(); ++spin) {
@@ -287,7 +321,7 @@ bool products(CudaDensityFittingJkPlan& plan, const solver::FinalStateIdentity& 
     upload(plan, w.storage + 3 * count, d);
     if (!c.empty()) {
       upload(plan, w.storage + 4 * count, c);
-      upload(plan, w.storage + 9 * count, orbitals.values);
+      upload(plan, w.storage + 10 * count, orbitals.values);
     }
     eigen_products(plan, w, in, limits.require_canonicality);
     auto* a = w.storage + 5 * count;
@@ -296,9 +330,15 @@ bool products(CudaDensityFittingJkPlan& plan, const solver::FinalStateIdentity& 
     auto* u = t + count;
     launch_validation_columns(plan.stream, n, in.occupied, in.c, nullptr, weight, b);
     gemm(plan, b, in.c, a, false, true, static_cast<int>(in.occupied));
+    if (limits.require_canonicality) {
+      launch_validation_density_difference(plan.stream, in, a, b);
+      gemm(plan, root, b, t);
+      gemm(plan, t, root, u, false, true);
+    }
     gemm(plan, in.d, in.s, b);
     gemm(plan, b, in.d, t);
-    launch_validation_density(plan.stream, in, a, b, t, w.partial + w.blocks);
+    launch_validation_density(plan.stream, in, a, b, t, limits.require_canonicality ? u : nullptr,
+                              false, w.partial + w.blocks);
     gemm(plan, in.f, b, u);  // F(DS), reusing this request's checked DS.
     gemm(plan, in.s, in.d, a);
     gemm(plan, a, in.f, t);
@@ -323,6 +363,11 @@ bool products(CudaDensityFittingJkPlan& plan, const solver::FinalStateIdentity& 
     }
   }
   outer.pending = false;
+  if (density.size() == 1) {
+    w.resident =
+        Workspace::Resident{current, &overlap, &hcore, &density[0], limits.require_canonicality};
+    w.weight_resident = w.resident;
+  }
   return true;
 }
 Matrix project(CudaDensityFittingJkPlan& plan, const reference::EigenResult& orbitals,
@@ -331,13 +376,14 @@ Matrix project(CudaDensityFittingJkPlan& plan, const reference::EigenResult& orb
   if (occupied > n || (!orbitals.vectors.empty() && orbitals.values.size() != n))
     throw std::runtime_error("invalid final-state projection dimensions");
   auto& w = prepare(plan);
+  w.resident.reset();
   auto in = inputs(plan, w, nullptr, 0, weight);
   const auto c = orbitals.vectors.empty() ? Matrix{} : packed(orbitals.vectors, n);
   Matrix result(count);
   Drain drain{plan.stream};
   if (!c.empty()) {
     upload(plan, w.storage + 4 * count, c);
-    upload(plan, w.storage + 9 * count, orbitals.values);
+    upload(plan, w.storage + 10 * count, orbitals.values);
   } else {
     throw std::runtime_error("missing projection coefficients");
   }
@@ -367,10 +413,32 @@ std::vector<Matrix> weighted_density(CudaDensityFittingJkPlan& plan,
       fock.spins.size() != density.size())
     throw std::runtime_error("weighted density has a mismatched physical Fock identity");
   auto& w = prepare(plan);
+  w.resident.reset();
+  const auto staged = w.weight_resident;
+  w.weight_resident.reset();
+  // storage[2..3] still hold this exact validated F[D] and D: skip restaging.
+  const bool reuse = staged && density.size() == 1 && staged->identity == id &&
+                     staged->density == &density[0] && fock.identity == id;
   std::vector<Matrix> result(density.size(), Matrix(count));
   const double spin_weight = id.model.spec.spin == FockSpin::Restricted ? 2 : 1;
   Drain drain{plan.stream};
   for (std::size_t spin = 0; spin < density.size(); ++spin) {
+    if (reuse) {
+      auto* product = w.storage + 5 * count;
+      auto* output = product + count;
+      gemm(plan, w.storage + 3 * count, w.storage + 2 * count, product);
+      gemm(plan, product, w.storage + 3 * count, output, false, false, -1, 1 / spin_weight);
+      trace::trace_counter("physical_weight_gemms", 2);
+      trace::trace_counter("physical_weight_flops", 4 * n * n * n);
+      trace::trace_counter("physical_weight_staged_inputs", 1);
+      check(cudaMemcpyAsync(result[spin].data(), output, count * sizeof(double),
+                            cudaMemcpyDeviceToHost, plan.stream),
+            "read consistent physical weighted density");
+      trace::trace_counter("device_to_host_bytes", count * sizeof(double));
+      drain.finish();
+      result[spin] = packed(result[spin], n);
+      return result;
+    }
     const auto d = packed(density[spin], n);
     const auto f = fock.spins[spin].empty() ? Matrix{} : packed(fock.spins[spin], n);
     if (f.empty() && !w.physical_hcore)
@@ -400,6 +468,95 @@ std::vector<Matrix> weighted_density(CudaDensityFittingJkPlan& plan,
   }
   drain.pending = false;
   return result;
+}
+
+/** Resident physical fixed-point probe of the density products() just
+ * validated. It solves that exact staged F with the ordinary provider, applies
+ * the same eigenframe kernel and acceptance gate as the host route, forms the
+ * same occupied projector and compares it with the staged D on the device.
+ * Only a small diagnostic packet crosses the host boundary. */
+std::optional<solver::FinalFixedPointProbe> fixed_point(
+    CudaDensityFittingJkPlan& plan, const solver::FinalStateIdentity& id, const Matrix& overlap,
+    const Matrix& hcore, const Matrix& orthogonalizer, const std::vector<Matrix>& density,
+    const solver::PhysicalFockFrame& fock, double tolerance, bool canonical) {
+  auto& w = prepare(plan);
+  const auto resident = w.resident;
+  w.resident.reset();
+  if (!resident || density.size() != 1 || id.occupied.size() != 1 || fock.identity != id ||
+      resident->identity != id || resident->overlap != &overlap || resident->hcore != &hcore ||
+      resident->density != &density[0] || resident->canonical != canonical ||
+      id.model.spec.spin != FockSpin::Restricted)
+    return std::nullopt;
+  trace::TraceOperation trace(
+      "final_state_resident_fixed_point", plan.stream,
+      {1, plan.nbf, plan.naux, plan.integral_source != nullptr, plan.streamed});
+  const auto n = plan.nbf, count = n * n;
+  const double weight = 2;
+  solver::FinalFixedPointProbe probe;
+  probe.eigen_solves = 1;
+  probe.eigenframes.resize(1);
+  CudaDfResidentEigenframe frame;
+  std::string detail;
+  check(solve_cuda_density_fitting_eigen_resident(&plan, w.storage + 2 * count, orthogonalizer,
+                                                  frame, detail),
+        detail);
+  auto in = inputs(plan, w, nullptr, 0, weight);
+  in.occupied = id.occupied[0];
+  in.c = frame.vectors;
+  in.values = frame.values;
+  Drain drain{plan.stream};
+  eigen_products(plan, w, in, false);
+  auto* columns = w.storage + 5 * count;
+  auto* projected = columns + count;
+  auto* scratch = projected + count;
+  launch_validation_columns(plan.stream, n, in.occupied, in.c, nullptr, weight, columns);
+  gemm(plan, columns, in.c, projected, false, true, static_cast<int>(in.occupied));
+  if (canonical) {
+    const auto* root = w.storage + 9 * count;
+    auto* intermediate = scratch + count;
+    launch_validation_density_difference(plan.stream, in, projected, columns);
+    gemm(plan, root, columns, intermediate);
+    gemm(plan, intermediate, root, columns, false, true);
+  }
+  // Only drift/norm_density are consumed from this stage; its idempotency,
+  // trace and energy fields are not part of the fixed-point gate.
+  launch_validation_density(plan.stream, in, projected, scratch, scratch,
+                            canonical ? columns : nullptr, !canonical, w.partial + w.blocks);
+  check(cudaPeekAtLastError(), "launch resident fixed-point products");
+  int info = 0;
+  check(cudaMemcpyAsync(&info, frame.info, sizeof(info), cudaMemcpyDeviceToHost, plan.stream),
+        "read resident fixed-point solver status");
+  const auto raw = download(plan, w, 2);
+  drain.pending = false;
+  probe.eigenframes[0].solver_info = info;
+  probe.eigen_accepted = info == 0 && !raw.invalid &&
+                         eigen_diagnostic(raw, probe.eigenframes[0], detail) &&
+                         solver::accept_eigen_frame(probe.eigenframes[0], detail);
+  probe.maximum_projector_error = raw.density;
+  probe.density_rms = raw.norm_density / static_cast<double>(n);
+  const bool fixed = std::isfinite(probe.maximum_projector_error) &&
+                     std::isfinite(probe.density_rms) &&
+                     probe.maximum_projector_error <= tolerance && probe.density_rms <= tolerance;
+  if (probe.eigen_accepted && !fixed) {
+    // Rare rejection: hand the correction the same row-major frame/projector
+    // the host route would have downloaded, so it promotes rather than resolves.
+    Matrix vectors(count), values(n), density_columns(count);
+    Drain download_drain{plan.stream};
+    check(cudaMemcpyAsync(vectors.data(), frame.vectors, count * sizeof(double),
+                          cudaMemcpyDeviceToHost, plan.stream),
+          "read rejected fixed-point frame");
+    check(cudaMemcpyAsync(values.data(), frame.values, n * sizeof(double), cudaMemcpyDeviceToHost,
+                          plan.stream),
+          "read rejected fixed-point eigenvalues");
+    check(cudaMemcpyAsync(density_columns.data(), projected, count * sizeof(double),
+                          cudaMemcpyDeviceToHost, plan.stream),
+          "read rejected fixed-point projector");
+    trace::trace_counter("device_to_host_bytes", (2 * count + n) * sizeof(double));
+    download_drain.finish();
+    probe.frames.push_back({std::move(values), packed(vectors, n)});
+    probe.projected.push_back(packed(density_columns, n));
+  }
+  return probe;
 }
 }  // namespace
 bool final_occupied_fock_matches(const CudaDensityFittingJkPlan& plan,
@@ -433,6 +590,8 @@ solver::PhysicalFockFrame evaluate_cuda_density_fitting_final_fock(
   if (current.model != expected_model)
     throw std::runtime_error("physical device Fock model differs from the prepared HF provider");
   auto& w = prepare(*plan);
+  w.resident.reset();
+  w.weight_resident.reset();
   w.physical_identity.reset();
   w.physical_hcore = nullptr;
   w.physical_occupied = false;
@@ -484,16 +643,22 @@ solver::PhysicalFockFrame evaluate_cuda_density_fitting_final_fock(
 }
 
 solver::FinalStateOperations cuda_density_fitting_final_state_operations(
-    CudaDensityFittingJkPlan* plan) {
+    CudaDensityFittingJkPlan* plan, const reference::Matrix* orthogonalizer) {
   if (!plan) throw std::invalid_argument("missing CUDA final-state plan");
   solver::FinalStateOperations operations;
   operations.materialize_fock = [plan](const auto& fock) {
     return cuda_df::materialize(*plan, fock);
   };
-  operations.products = [plan](const auto& id, const auto& s, const auto& h, double nuclear,
-                               const auto& d, const auto& f, const auto& c, const auto& limits,
-                               auto& diagnostic, auto& detail) {
-    return cuda_df::products(*plan, id, s, h, nuclear, d, f, c, limits, diagnostic, detail);
+  operations.products = [plan, orthogonalizer](const auto& id, const auto& s, const auto& h,
+                                               double nuclear, const auto& d, const auto& f,
+                                               const auto& c, const auto& limits, auto& diagnostic,
+                                               auto& detail) {
+    return cuda_df::products(*plan, id, s, orthogonalizer, h, nuclear, d, f, c, limits, diagnostic,
+                             detail);
+  };
+  operations.fixed_point = [plan](const auto& id, const auto& s, const auto& h, const auto& x,
+                                  const auto& d, const auto& f, double tolerance, bool canonical) {
+    return cuda_df::fixed_point(*plan, id, s, h, x, d, f, tolerance, canonical);
   };
   operations.eigen = [plan](const auto& f, const auto& s, const auto& c, auto& diagnostic,
                             auto& detail) {
@@ -528,6 +693,8 @@ bool validate_cuda_density_fitting_eigen_frame(CudaDensityFittingJkPlan* plan,
       "eigenframe_validation", plan->stream,
       {1, plan->nbf, plan->naux, plan->integral_source != nullptr, plan->streamed});
   auto& w = prepare(*plan);
+  w.resident.reset();
+  w.weight_resident.reset();
   const auto n = plan->nbf, count = n * n;
   Matrix identity;
   if (!overlap) {
@@ -540,7 +707,7 @@ bool validate_cuda_density_fitting_eigen_frame(CudaDensityFittingJkPlan* plan,
   upload(*plan, w.storage, s);
   upload(*plan, w.storage + 2 * count, f);
   upload(*plan, w.storage + 4 * count, c);
-  upload(*plan, w.storage + 9 * count, values);
+  upload(*plan, w.storage + 10 * count, values);
   eigen_products(*plan, w, inputs(*plan, w, nullptr, 0, 0), false);
   const auto raw = download(*plan, w, 1);
   drain.pending = false;

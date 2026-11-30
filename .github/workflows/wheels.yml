@@ -53,7 +53,7 @@ jobs:
     name: Build CUDA manylinux wheel
     runs-on: ubuntu-24.04
     # Multi-architecture compilation needs a larger finite budget than the
-    # single-target wheel. Reserve 30 minutes for setup, cache retention and
+    # single-target wheel. Reserve 15 minutes for setup, cache retention and
     # payload checks within GitHub-hosted runners' six-hour job limit.
     # A full wheel run remains the acceptance gate; this budget is not a timing
     # guarantee. Keep repair, smoke and payload checks required.
@@ -114,7 +114,10 @@ jobs:
 
       - name: Build and test wheel
         id: wheel_build
-        timeout-minutes: 330
+        # Run 44034488504 reached task 1181/1200 at the old 330-minute cap
+        # without compiler failures. Keep the six-hour job and all checks,
+        # leaving 15 minutes outside this step for setup and bounded cleanup.
+        timeout-minutes: 345
         uses: pypa/cibuildwheel@1828c10ab37f080699c7b81cea34097c684a7074 # v4.2
         env:
           CIBW_CACHE_PATH: ${{ runner.temp }}/cibw-cache
@@ -197,7 +200,10 @@ jobs:
         run: |
           python - <<'PY'
           import glob
+          import hashlib
+          import json
           import pathlib
+          import shutil
           import subprocess
           import tempfile
           import zipfile
@@ -238,6 +244,11 @@ jobs:
                   installed = f"generativeqc_compiler/assets/include/generativeqc/{header}"
                   assert installed in names, installed
                   assert archive.read(installed) == source.read_bytes()
+              for header in ("generativeqc.h", "generativeqc.hpp", "generated_method_ids.h", "ks_hessian.h"):
+                  source = pathlib.Path("include/generativeqc") / header
+                  installed = f"generativeqc/include/generativeqc/{header}"
+                  assert installed in names, installed
+                  assert archive.read(installed) == source.read_bytes()
               cuda_provider_names = (
                   "libcudart.so",
                   "libcublas.so",
@@ -255,9 +266,44 @@ jobs:
               assert not bundled_cuda, bundled_cuda
               with tempfile.TemporaryDirectory() as directory:
                   native = pathlib.Path(directory) / "libgenerativeqc.so"
-                  native.write_bytes(archive.read("generativeqc/lib/libgenerativeqc.so"))
-                  dynamic = subprocess.check_output(
-                      ["readelf", "-d", str(native)], text=True
+                  with archive.open("generativeqc/lib/libgenerativeqc.so") as payload, native.open("wb") as output:
+                      shutil.copyfileobj(payload, output)
+                  force = native.with_name("libgenerativeqc_stationary_force.so")
+                  force_member = f"generativeqc/lib/{force.name}"
+                  force_libraries = {
+                      name for name in names
+                      if name.startswith("generativeqc/lib/libgenerativeqc_stationary_")
+                      and name.endswith(".so")
+                  }
+                  assert force_libraries == {force_member}, force_libraries
+                  with archive.open(force_member) as payload, force.open("wb") as output:
+                      shutil.copyfileobj(payload, output)
+                  with force.open("rb") as payload:
+                      force_digest = hashlib.file_digest(payload, "sha256").hexdigest()
+                  exports = {
+                      line.split()[0]
+                      for line in subprocess.check_output(
+                          ["nm", "-D", "--defined-only", "--format=posix", str(force)], text=True
+                      ).splitlines()
+                  }
+                  force_manifest_stem = "generativeqc/lib/generativeqc_stationary_"
+                  records = {
+                      name.removeprefix(force_manifest_stem).removesuffix(".json"): json.loads(archive.read(name))
+                      for name in names if name.startswith(force_manifest_stem) and name.endswith(".json")
+                  }
+                  assert {"pbe_rks", "pbe_rks_spd"} <= records.keys(), records.keys()
+                  assert {name.removesuffix("_spd") for name in records if name.endswith("_spd")} == {
+                      name for name in records if not name.endswith("_spd")
+                  }
+                  for name, manifest in records.items():
+                      prefix = f"generativeqc_aot_{name}_"
+                      assert manifest["symbol_prefix"] == prefix, name
+                      assert manifest["binary_sha256"] == force_digest, name
+                      assert manifest["binary_bytes"] == force.stat().st_size, name
+                      assert {prefix + entry for entry in ("stationary_create", "stationary_destroy")} <= exports, name
+                  dynamic = "\n".join(
+                      subprocess.check_output(["readelf", "-d", str(library)], text=True)
+                      for library in (native, force)
                   )
 
           for soname in ("libcudart.so.12", "libcublas.so.12", "libcusolver.so.11"):
@@ -295,7 +341,7 @@ jobs:
           path: ${{ steps.wheel_snapshot.outputs.path }}
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          retention-days: 7
 
   pass:
     name: Pass building wheels

@@ -7,8 +7,12 @@ interior-only reference contract. Unsupported compositions fail before prepare.
 
 import math
 import typing
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
 from fractions import Fraction
+
+if typing.TYPE_CHECKING:
+    from ._named_ks import NamedExecutionPolicy
 
 from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft._generated_native_semilocal import (
@@ -24,6 +28,7 @@ from generativeqc_compiler.dft.grid import (
 from generativeqc_compiler.dft.nonlocal_policy import (
     MOLECULAR_VV10_DENSITY_POLICY,
     MOLECULAR_VV10_DENSITY_THRESHOLD,
+    MOLECULAR_VV10_WEIGHT_THRESHOLD,
 )
 from generativeqc_compiler.method import (
     D4_METHOD_SUFFIX,
@@ -38,6 +43,12 @@ from generativeqc_compiler.method import (
     d4_composite_method_identifiers,
     resolve_method,
 )
+from generativeqc_compiler.method.native_carriers import (
+    electronic_carrier,
+)
+from generativeqc_compiler.method.native_carriers import (
+    is_pbe_d4_composition as _is_pbe_d4_composition,
+)
 from generativeqc_compiler.xc._generated_split_hybrids import SPLIT_HYBRIDS
 from generativeqc_compiler.xc.automatic_semilocal import (
     AUTOMATIC_SCF_DOMAIN,
@@ -51,6 +62,10 @@ from generativeqc_compiler.xc.spec import (
     FunctionalSpec,
     functional,
 )
+
+from ._api_types import Shell
+from ._generated_methods import NAMED_KS_ALIASES
+from .basis import BasisSet
 
 SCF_DOMAIN = SCF_DOMAIN_BY_VERSION[1]
 B3LYP_SCF_DOMAIN = SCF_DOMAIN_BY_VERSION[2]
@@ -72,34 +87,58 @@ _AUTOMATIC_LIBXC_PREFIXES = (
 )
 
 
-def parse_automatic_libxc_selector(method: typing.Any) -> tuple[str, str] | None:
-    """Parse and structurally validate one public automatic Libxc selector."""
+def _automatic_libxc_prefix(method: typing.Any) -> tuple[str, str] | None:
     if not isinstance(method, str):
         return None
     lowered = method.lower()
     for prefix, spin in _AUTOMATIC_LIBXC_PREFIXES:
-        if not lowered.startswith(prefix):
-            continue
-        name = method[len(prefix) :].strip().upper()
-        if not name:
-            raise ValueError("Libxc selector requires a functional registration name")
-        if name.lower() in _PUBLIC_DFT_IDENTIFIERS:
-            return None
-        automatic_functional_code(name)
-        return name, spin
+        if lowered.startswith(prefix):
+            return prefix, spin
     return None
 
 
-# DFT scientific identity belongs to the compiler catalog, not the native ABI
-# manifest.  Keep only genuine compatibility spellings here; ordinary
-# <MethodIR-name>-rks/-uks selectors are discovered from METHOD_CATALOG.
-_LEGACY_KS_SELECTORS = {
-    "lda-rks": ("LDA_XC_PW", "unpolarized"),
-    "lda-uks": ("LDA_XC_PW", "polarized"),
-    "pbe-d4-rks": ("PBE-D4(BJ-EEQ-ATM)", "unpolarized"),
-    "wb97m-v": ("WB97M-V", "unpolarized"),
-    "wb97m-v-rks": ("WB97M-V", "unpolarized"),
-}
+def _native_libxc_alias_registered(library: typing.Any, selector: str) -> bool:
+    """Prefer an installed named alias while retaining old-library fallback."""
+    if getattr(library, "generativeqc_ks_catalog_registry_carrier_v1", None) is None:
+        return False
+    from ._named_ks import registry_carrier
+
+    return registry_carrier(library, _named_catalog_selector(selector)) is not None
+
+
+def parse_automatic_libxc_selector(
+    method: typing.Any, *, native_library: typing.Any = None
+) -> tuple[str, str] | None:
+    """Resolve catalog-backed built-ins before dynamic Libxc selectors.
+
+    A native registry hit reserves the spelling for its named program. Misses
+    retain compiler-owned dynamic and unsupported-method classification; calls
+    without a selected library keep the pure-Python resolver contract.
+    """
+    prefix = _automatic_libxc_prefix(method)
+    if prefix is None:
+        return None
+    prefix, spin = prefix
+    name = method[len(prefix) :].strip().upper()
+    if not name:
+        raise ValueError("Libxc selector requires a functional registration name")
+    if native_library is not None and _native_libxc_alias_registered(
+        native_library, method.lower()
+    ):
+        return None
+    if name.lower() in _PUBLIC_DFT_IDENTIFIERS:
+        return None
+    automatic_functional_code(name)
+    return name, spin
+
+
+def _named_catalog_selector(selector: str) -> str:
+    """Use the catalog spelling of an already classified named Libxc selector."""
+    for prefix, spin in _AUTOMATIC_LIBXC_PREFIXES:
+        if selector.startswith(prefix):
+            canonical = "libxc:" if spin == "unpolarized" else "libxc-uks:"
+            return canonical + selector[len(prefix) :].strip()
+    return selector
 
 
 def _public_dft_identifier_index() -> dict[str, str]:
@@ -136,9 +175,7 @@ def _public_dft_binding(method: typing.Any) -> tuple[str, str]:
             if identifier is None:
                 raise ValueError(f"unknown DFT method selector {method!r}")
             return identifier, spin
-    legacy = _LEGACY_KS_SELECTORS.get(selector)
-    if legacy is not None:
-        return legacy
+    selector = NAMED_KS_ALIASES.get(selector, selector)
     if selector.endswith("-rks"):
         spin, stem = "unpolarized", selector[:-4]
     elif selector.endswith("-uks"):
@@ -200,6 +237,11 @@ class KsOptions:
         default=None, repr=False
     )
     _method_ir: MethodIR | None = field(default=None, init=False, repr=False)
+    # The exact default binding may supply this without lowering a graph.
+    # Replacing options drops the receipt along with the authenticated graph.
+    _named_has_nonlocal: bool | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
     # Only resolution may bind this immutable option snapshot to a selector.
     # dataclasses.replace resets it, so changed/profile-selected options require
     # fresh validation. It is execution provenance, not scientific identity.
@@ -295,6 +337,8 @@ class KsOptions:
     @property
     def has_nonlocal_correlation(self) -> bool:
         """Report whether the resolved execution plan includes nonlocal correlation."""
+        if self._named_has_nonlocal is not None:
+            return self._named_has_nonlocal
         return self.execution_plan.nonlocal_correlation is not None
 
     @property
@@ -346,11 +390,17 @@ class KsOptions:
                 payload["nonlocal_memory_budget_bytes"] = (
                     self.nonlocal_memory_budget_bytes
                 )
-        if self.scf_domain == WB97MV_SCF_DOMAIN:
+        if self.scf_domain == WB97MV_SCF_DOMAIN or (
+            self._method_ir is not None
+            and self.has_nonlocal_correlation
+            and is_canonical_r2scan_rvv10(self._method_ir)
+        ):
             payload["nonlocal_density_policy"] = {
                 "version": MOLECULAR_VV10_DENSITY_POLICY,
                 "threshold": str(MOLECULAR_VV10_DENSITY_THRESHOLD),
                 "active_comparison": ">=",
+                "weight_threshold": str(MOLECULAR_VV10_WEIGHT_THRESHOLD),
+                "weight_active_comparison": "abs >",
             }
         return payload
 
@@ -423,24 +473,6 @@ def _native_execution_plan(method_ir: typing.Any) -> typing.Any:
                 "native KS range-separated exchange requires one shared omega"
             )
     return plan
-
-
-def _is_pbe_d4_composition(method_ir: typing.Any) -> bool:
-    if not isinstance(method_ir, MethodIR) or len(method_ir.primitives) != 2:
-        return False
-    semilocal, correction = method_ir.primitives
-    pbe = functional("PBE", spin="unpolarized")
-    return (
-        type(semilocal) is SemilocalXCPrimitive
-        and type(correction) is DispersionCorrectionPrimitive
-        and isinstance(correction.specification, D4Spec)
-        and correction.specification.charge_model == "eeq2019"
-        and correction.specification.reference_model == "eeq"
-        and semilocal.functional.spin == "unpolarized"
-        and semilocal.functional.ingredients == pbe.ingredients
-        and SemilocalXCPrimitive(semilocal.functional).semantic_payload()
-        == SemilocalXCPrimitive(pbe).semantic_payload()
-    )
 
 
 def _native_pbe_d4_semilocal(method_ir: typing.Any) -> typing.Any:
@@ -641,7 +673,20 @@ def cuda_mixed_density_fitted_force_eligible(method_ir: MethodIR) -> bool:
     return mixed_density_fitted_force_eligible(method_ir, backend="cuda")
 
 
-def cuda_nonlocal_force_basis_eligible(basis: typing.Any) -> bool:
+def _explicit_force_basis_eligible(
+    basis: BasisSet | Sequence[Shell], maximum_angular: int
+) -> bool:
+    """Check every shell, whether indexed by element or supplied per center."""
+    if isinstance(basis, BasisSet):
+        return all(
+            shell.angular_momentum <= maximum_angular
+            for element in basis.elements
+            for shell in element.shells
+        )
+    return all(shell.angular_momentum <= maximum_angular for shell in basis)
+
+
+def cuda_nonlocal_force_basis_eligible(basis: str | BasisSet | Sequence[Shell]) -> bool:
     """Match the resident CUDA nonlocal stationary owner's through-f basis domain.
 
     Integral derivatives come from the native stationary owner, not the generic
@@ -650,14 +695,12 @@ def cuda_nonlocal_force_basis_eligible(basis: typing.Any) -> bool:
     """
     if isinstance(basis, str):
         return basis in ("sto-3g", "def2-svp", "def2-tzvp")
-    return all(
-        shell.angular_momentum <= 3
-        for element in basis.elements
-        for shell in element.shells
-    )
+    return _explicit_force_basis_eligible(basis, 3)
 
 
-def cuda_range_only_force_basis_eligible(basis: typing.Any) -> bool:
+def cuda_range_only_force_basis_eligible(
+    basis: str | BasisSet | Sequence[Shell],
+) -> bool:
     """Admit only the ordinary CUDA geometry owner's s/p/d basis domain.
 
     Native mixed integral sources do not extend the compiled geometry layout
@@ -665,11 +708,7 @@ def cuda_range_only_force_basis_eligible(basis: typing.Any) -> bool:
     """
     if isinstance(basis, str):
         return basis in ("sto-3g", "def2-svp")
-    return all(
-        shell.angular_momentum <= 2
-        for element in basis.elements
-        for shell in element.shells
-    )
+    return _explicit_force_basis_eligible(basis, 2)
 
 
 def cuda_global_hybrid_force_eligible(method_ir: MethodIR) -> bool:
@@ -785,11 +824,71 @@ def composite_stationary_second_order_eligible(method_ir: MethodIR) -> bool:
     )
 
 
+def is_canonical_r2scan_rvv10(method_ir: MethodIR) -> bool:
+    """Recognize the matched r²SCAN+rVV10 electronic model by its resolved graph."""
+    return (
+        isinstance(method_ir, MethodIR)
+        and method_ir.semantic_payload()
+        == resolve_method("R2SCAN+RVV10", spin=method_ir.spin).semantic_payload()
+    )
+
+
+def cuda_semilocal_stationary_second_order_eligible(method_ir: MethodIR) -> bool:
+    """Match qualified native semilocal and full-range hybrid KS graphs.
+
+    The caller must also check backend, precision, basis, and integral model.
+    Noncanonical scales and corrections are excluded even if their SCF carrier
+    happens to be admitted.
+    """
+    return isinstance(method_ir, MethodIR) and any(
+        method_ir.semantic_payload()
+        == resolve_method(name, spin=method_ir.spin).semantic_payload()
+        for name in ("LDA_XC_PW", "PBE", "PBE0", "B3LYP")
+    )
+
+
+def cuda_pbe_range_stationary_second_order_eligible(method_ir: MethodIR) -> bool:
+    """Match unscaled PBE plus explicit SR/LR HF at the same positive omega.
+
+    Integral backends and strict FP64/order-3 grid admission remain contextual.
+    This is not an alias for a named functional or for WB97M-V derivatives.
+    """
+    if not isinstance(method_ir, MethodIR) or method_ir.spin not in (
+        "unpolarized",
+        "polarized",
+    ):
+        return False
+    try:
+        plan = compile_ks_execution_plan(method_ir)
+        pbe = compile_ks_execution_plan(resolve_method("PBE", spin=method_ir.spin))
+    except (TypeError, ValueError, NotImplementedError):
+        return False
+    if (
+        len(plan.exchange) != 2
+        or plan.nonlocal_correlation is not None
+        or plan.post_scf
+        or plan.semilocal.semantic_payload() != pbe.semilocal.semantic_payload()
+    ):
+        return False
+    terms = {term.operator: term for term in plan.exchange}
+    if set(terms) != {"short-range", "long-range"}:
+        return False
+    short, long = terms["short-range"], terms["long-range"]
+    return (
+        0 < short.omega == long.omega
+        and 0 <= short.coefficient <= 1
+        and 0 <= long.coefficient <= 1
+        and short.coefficient != long.coefficient
+    )
+
+
 def full_range_stationary_second_order_eligible(method_ir: MethodIR) -> bool:
     """Recognize qualified full-range RKS and B3LYP UKS graphs by mathematics.
 
     This is only the mathematical admission rule. The caller must also require
-    CPU FP64, direct all-electron integrals and the qualified AO domain. Retain
+    CPU FP64, direct integrals and the qualified AO domain. Scalar ECPs require
+    the separately qualified exact linked B3LYP graph; coefficient-variable
+    compositions and PBE0 remain all-electron. Retain
     the independently checked PBE0/B3LYP semilocal compositions while allowing
     their full-range coefficient to vary within the physical hybrid interval.
     Other semilocal scales, spin layouts and additional primitives need their
@@ -824,9 +923,11 @@ def full_range_stationary_second_order_eligible(method_ir: MethodIR) -> bool:
 
 
 def uses_molecular_nonlocal_domain(method_ir: MethodIR) -> bool:
-    """Return the generated molecular nonlocal-domain capability for one KS graph."""
+    """Return whether the composed KS graph uses the molecular nonlocal density policy."""
     try:
-        return bool(_native_semilocal_record(method_ir)["molecular_nonlocal_domain"])
+        return is_canonical_r2scan_rvv10(method_ir) or bool(
+            _native_semilocal_record(method_ir)["molecular_nonlocal_domain"]
+        )
     except (TypeError, ValueError, NotImplementedError):
         return False
 
@@ -860,8 +961,10 @@ def _curated_semilocal_record(
             )
         if plan is not None:
             policy = record["exchange_policy"]
-            if policy == "none" and (
-                plan.exchange or plan.nonlocal_correlation is not None
+            if (
+                policy == "none"
+                and (plan.exchange or plan.nonlocal_correlation is not None)
+                and not is_canonical_r2scan_rvv10(method_ir)
             ):
                 raise NotImplementedError("unsupported native KS semilocal composition")
             if policy == "canonical":
@@ -985,7 +1088,14 @@ def resolve_ks_method(method: typing.Any) -> typing.Any:
         return resolution.method, resolution.plan.semilocal.functional
     identifier, spin = _public_dft_binding(method)
     method_ir = resolve_method(identifier, spin=spin)
+    if method_ir.spin != spin:
+        raise RuntimeError("MethodIR spin disagrees with native KS XC catalog")
+    return method_ir, _named_functional(method_ir, identifier)
 
+
+def _named_functional(method_ir: MethodIR, identifier: str) -> FunctionalSpec:
+    """Project only the named default; user composition is validated separately."""
+    spin = method_ir.spin
     # MethodIR is authoritative for scientific composition.  The native ABI
     # registry owns stable provider IDs only and is deliberately not a DFT
     # discovery whitelist.
@@ -1005,25 +1115,25 @@ def resolve_ks_method(method: typing.Any) -> typing.Any:
             raise RuntimeError(
                 "MethodIR semilocal node disagrees with native KS XC catalog"
             )
-        return method_ir, runtime_functional
+        return runtime_functional
 
     if _is_pbe_d4_composition(method_ir):
-        return method_ir, functional("PBE", spin=spin)
+        return functional("PBE", spin=spin)
 
     electronic_projection = _dispersion_electronic_projection(method_ir)
     if electronic_projection is not None:
         semilocal = _native_semilocal(electronic_projection)
         ks_coefficients(electronic_projection)
-        return method_ir, semilocal
+        return semilocal
 
     semilocal = _native_semilocal(method_ir)
     ks_coefficients(method_ir)
-    return method_ir, semilocal
+    return semilocal
 
 
 def public_dft_selectors() -> tuple[str, ...]:
     """Enumerate compiler-owned DFT selectors that pass current native lowerer gates."""
-    selectors = set(_LEGACY_KS_SELECTORS)
+    selectors = set(NAMED_KS_ALIASES)
     # Ordinary aliases remain resolvable without duplicating catalog rows.
     identifiers = set(METHOD_CATALOG)
     identifiers.update(d4_composite_method_identifiers())
@@ -1047,22 +1157,17 @@ def native_dft_carrier_for_ir(method_ir: MethodIR) -> str:
     """Choose a provider carrier from the electronic ingredient contract."""
     semilocal = _native_semilocal(method_ir)
     ks_coefficients(method_ir)
-    carrier = {
-        ("rho",): "lda",
-        ("rho", "sigma"): "pbe",
-        ("rho", "sigma", "tau"): "r2scan",
-    }.get(semilocal.ingredients)
-    if carrier is None:
-        raise NotImplementedError(
-            "native KS has no provider carrier for these XC ingredients"
-        )
-    suffix = "uks" if method_ir.spin == "polarized" else "rks"
-    return f"{carrier}-{suffix}"
+    return electronic_carrier(semilocal.ingredients, method_ir.spin)
 
 
 def native_dft_carrier(method: typing.Any) -> str:
     """Return the stable native provider carrier for one compiler-resolved DFT selector."""
     method_ir, _ = resolve_ks_method(method)
+    return _named_dft_carrier_for_ir(method_ir)
+
+
+def _named_dft_carrier_for_ir(method_ir: MethodIR) -> str:
+    """Retain the named selector's carrier after the total graph is resolved."""
     if _is_pbe_d4_composition(method_ir):
         return "pbe-d4-rks"
     electronic_projection = _dispersion_electronic_projection(method_ir)
@@ -1103,9 +1208,35 @@ def native_xc_functional_code(method: typing.Any) -> int:
     return _native_semilocal_code(method_ir)
 
 
-def resolve_ks_options(method: typing.Any, options: typing.Any = None) -> typing.Any:
+def _validate_named_ks_functional(
+    resolved: FunctionalSpec, expected: FunctionalSpec
+) -> None:
+    if (
+        resolved.spin != expected.spin
+        or resolved.version != expected.version
+        or sorted(resolved.components) != sorted(expected.components)
+        or resolved.exact_exchange != expected.exact_exchange
+        or resolved.range_omega != expected.range_omega
+        or resolved.long_range_exchange != expected.long_range_exchange
+    ):
+        raise NotImplementedError(
+            "KS FunctionalSpec does not match the method's supported composition/spin"
+        )
+
+
+def resolve_ks_options(
+    method: typing.Any,
+    options: typing.Any = None,
+    *,
+    _named_graph: MethodIR | None = None,
+    _named_policy: "NamedExecutionPolicy | None" = None,
+) -> typing.Any:
     """Validate a MethodIR-resolved model before resource/native allocation."""
-    named_ir, expected = resolve_ks_method(method)
+    if _named_graph is None:
+        named_ir, expected = resolve_ks_method(method)
+    else:
+        named_ir = _named_graph
+        expected = _named_functional(named_ir, named_ir.identifier)
     options = KsOptions() if options is None else options
     if not isinstance(options, KsOptions):
         raise TypeError("ks_options must be KsOptions")
@@ -1161,33 +1292,30 @@ def resolve_ks_options(method: typing.Any, options: typing.Any = None) -> typing
             raise ValueError("resolved KS functional disagrees with its MethodIR")
     else:
         resolved = expected if options.functional is None else options.functional
-        if (
-            resolved.spin != expected.spin
-            or resolved.version != expected.version
-            or sorted(resolved.components) != sorted(expected.components)
-            or resolved.exact_exchange != expected.exact_exchange
-            or resolved.range_omega != expected.range_omega
-            or resolved.long_range_exchange != expected.long_range_exchange
-        ):
-            raise NotImplementedError(
-                "KS FunctionalSpec does not match the method's supported composition/spin"
-            )
+        _validate_named_ks_functional(resolved, expected)
 
     grid = options.grid
-    if grid is None:
-        grid = GridPolicy(options.grid_accuracy).resolve(method, derivative_order=0)
     nonlocal_grid = options.nonlocal_grid
-    if (
-        nonlocal_grid is None
-        and grid.version == 4
-        and grid.level != 3
-        and compile_ks_execution_plan(method_ir).nonlocal_correlation is not None
-    ):
-        # GPU4PySCF configures XC and nonlocal grids independently. Retain the
-        # level-3 VV10 default when XC selects a different Treutler level.
-        # Explicit legacy tensor grids preserve their established shared path.
-        nonlocal_grid = GridSpec.treutler(3)
-    domain = _scf_domain_for_ir(method_ir)
+    if _named_policy is not None:
+        if grid is None:
+            grid = GridSpec.treutler(_named_policy.xc_level)
+        if nonlocal_grid is None and _named_policy.vv10_level >= 0:
+            nonlocal_grid = GridSpec.treutler(_named_policy.vv10_level)
+        domain = _named_policy.scf_domain
+    else:
+        if grid is None:
+            grid = GridPolicy(options.grid_accuracy).resolve(method, derivative_order=0)
+        if (
+            nonlocal_grid is None
+            and grid.version == 4
+            and grid.level != 3
+            and compile_ks_execution_plan(method_ir).nonlocal_correlation is not None
+        ):
+            # GPU4PySCF configures XC and nonlocal grids independently. Retain
+            # the level-3 VV10 default for a different Treutler XC level.
+            # Explicit tensor grids preserve their established shared path.
+            nonlocal_grid = GridSpec.treutler(3)
+        domain = _scf_domain_for_ir(method_ir)
     if options.scf_domain not in (SCF_DOMAIN, domain):
         raise NotImplementedError(
             "KS tail/spin domain does not match the selected method"
@@ -1201,6 +1329,10 @@ def resolve_ks_options(method: typing.Any, options: typing.Any = None) -> typing
         scf_domain=domain,
     )
     object.__setattr__(result, "_method_ir", method_ir)
+    if _named_policy is not None:
+        object.__setattr__(
+            result, "_named_has_nonlocal", _named_policy.has_nonlocal_correlation
+        )
     if isinstance(method, str):
         object.__setattr__(result, "_resolved_selector", method)
     return result
@@ -1327,10 +1459,8 @@ def native_ks_options(
             radii[z] = radius
 
     domain = options.scf_domain.encode("ascii")
-    if (
-        options.nonlocal_grid is not None
-        and options.execution_plan.nonlocal_correlation is None
-    ):
+    has_nonlocal = options.has_nonlocal_correlation
+    if options.nonlocal_grid is not None and not has_nonlocal:
         raise ValueError("nonlocal_grid requires a nonlocal correlation term")
     split_grid = options.has_separate_nonlocal_grid
     nonlocal_descriptor = None
@@ -1406,9 +1536,7 @@ def native_ks_options(
         if options.xc_schedule == "device_fused"
         else _native.XC_EXECUTION_HOST_UNFUSED,
         nonlocal_maximum_bytes=(
-            options.nonlocal_memory_budget_bytes
-            if options.execution_plan.nonlocal_correlation is not None
-            else 0
+            options.nonlocal_memory_budget_bytes if has_nonlocal else 0
         ),
     )
     descriptor._domain_owner = domain

@@ -12,9 +12,21 @@
 #include <vector>
 
 #include "geometry/rigid_subspace.hpp"
+#include "runtime/bounded_workspace.hpp"
 #include "solver/cpu/symmetric_eigen.hpp"
 
 namespace generativeqc::geometry::saddle {
+
+/** Modeled corrector panels and attempt history, excluding callback and caller
+ * storage. Throw on overflow so callers can refuse before touching array data. */
+inline std::size_t corrector_numeric_bytes(std::size_t coordinates, std::size_t attempts) {
+  using runtime::size_add;
+  using runtime::size_mul;
+  const auto square = size_mul(coordinates, coordinates);
+  const auto panels = size_mul(16, square);
+  const auto vectors = size_mul(size_add(attempts, 64), coordinates);
+  return size_mul(sizeof(double), size_add(size_add(panels, vectors), size_mul(16, attempts)));
+}
 
 /** Internal local saddle corrector, not molecular task admission.
  * Callbacks supply gradients (not forces) and raw row-major Hessians at the
@@ -29,7 +41,7 @@ struct Evaluation {
 };
 
 struct Options {
-  std::size_t max_attempts{100}, max_coordinates{300};
+  std::size_t max_attempts{100}, max_coordinates{std::numeric_limits<std::size_t>::max()};
   bool project_rigid_motions{false};
   double energy_change{1e-6};
   double gradient_rms{3e-4}, gradient_max{4.5e-4};
@@ -315,6 +327,12 @@ inline Result correct(std::span<const double> initial, const Options& options,
   if (notify()) return result;
   for (;;) {
     if (stop()) return result;
+    // Keep the last fully accepted state at the cap, but do not start
+    // fresh-final verification even if that last step met all five tests.
+    if (result.attempts == options.max_attempts) {
+      result.status = Status::attempt_limit;
+      return result;
+    }
     if (five_tests()) {
       Evaluation final_state;
       std::vector<double> final_matrix, final_mode;
@@ -347,10 +365,6 @@ inline Result correct(std::span<const double> initial, const Options& options,
     }
     if (spectrum.values[selected] >= -options.curvature_tolerance) {
       result.status = Status::target_not_negative;
-      return result;
-    }
-    if (result.attempts == options.max_attempts) {
-      result.status = Status::attempt_limit;
       return result;
     }
     std::vector<double> step(count, 0);

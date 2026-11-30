@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "dft/cuda_grid_geometry.hpp"
@@ -24,24 +25,62 @@ struct CudaKsWb97mvHessianOptions {
   std::size_t max_assembly_terms{1ULL << 30};
   std::uint64_t max_nuclear_pairs{16'777'216};
   /** Optional repeated-RHS CPKS representation, additionally constrained by
-   * the existing response/aggregate budgets. Zero retains physical GMRES. */
-  std::size_t max_resident_cpks_bytes{128ULL << 10};
-  /** Optional full-Hessian frozen exact derivatives, inside max_device_bytes.
-   * Stores O(3N*spin*AO^2) first Fock derivatives plus frozen HVP columns,
-   * never a four-index derivative tensor. Zero keeps directional replay. */
-  std::size_t max_frozen_exact_bytes{8ULL << 20};
+   * the response/aggregate budgets and the rotation-to-RHS amortization gate.
+   * The extended ceiling accommodates up to 724 FP64 rotations in eligible
+   * Direct RKS; other paths retain their smaller admission limit. Zero
+   * retains physical GMRES. */
+  std::size_t max_resident_cpks_bytes{4ULL << 20};
+  /** Explicit cap on the dense cache of exact J/K derivatives and frozen HVP
+   * columns. Unset uses the aggregate lease on wide grids and the ordinary
+   * target otherwise. Zero keeps directional replay. */
+  std::optional<std::size_t> max_frozen_exact_bytes{};
+  std::size_t ordinary_frozen_exact_target_bytes{8ULL << 20};
+  /** Explicit cap for the dense Cartesian H/S derivative cache. Unset uses
+   * the remaining device lease on wide grids and the ordinary target otherwise.
+   * Zero keeps per-column replay; standalone HVPs always use that path. */
+  std::optional<std::size_t> max_frozen_core_bytes{};
+  std::size_t ordinary_frozen_core_target_bytes{8ULL << 20};
   double symmetry_absolute_tolerance{2e-7};
   double symmetry_relative_tolerance{2e-7};
   response::CudaCpksOptions cpks{};
   CudaKsWb97mvResponseOptions induced{};
-  CudaGridGeometryOptions geometry{};
+  CudaGridGeometryOptions geometry{.max_ao_replay_terms = 1ULL << 33};
   CudaWb97mvGridOptions grid{};
-  integrals::CudaOneElectronOptions one_electron{};
+  // The mandatory planner bounds bytes and mathematical work before expanding
+  // attraction centers. An additional fixed descriptor count is unnecessary.
+  integrals::CudaOneElectronOptions one_electron{.max_jobs = SIZE_MAX};
   CudaWb97mvJkOptions exact{};
   CudaWb97mvDfOptions fitted{};
-  integrals::CudaDfNuclearOptions raw_df{};
+  integrals::CudaDfNuclearOptions raw_df{.max_groups = SIZE_MAX};
   integrals::CudaEcpNuclearOptions ecp{};
 };
+
+/** Resolve the finite wide dense work profile for callers that explicitly
+ * reserve larger grid, integral and aggregate device arenas. The backend still
+ * charges each actual allocation and retains its own numerical/work gates. */
+inline void configure_wide_dense_cuda_hessian(CudaKsWb97mvHessianOptions& options) noexcept {
+  if (options.max_device_bytes < (8ULL << 30) || options.grid.max_workspace_bytes < (4ULL << 30) ||
+      options.exact.max_workspace_bytes < (3ULL << 30))
+    return;
+  options.geometry.max_partition_pairs = 1ULL << 29;
+  options.induced.max_device_bytes = 4ULL << 30;
+  options.induced.max_direct_eri_evaluations = 1ULL << 27;
+  options.induced.max_resident_integral_bytes = 1ULL << 30;
+  options.one_electron.max_parallel_workspace_bytes = 768ULL << 20;
+  options.max_resident_cpks_bytes = 64ULL << 20;
+  options.ordinary_frozen_exact_target_bytes = 32ULL << 20;
+  options.ordinary_frozen_core_target_bytes = 64ULL << 20;
+  options.exact.max_frozen_replay_candidates = 1ULL << 24;
+  options.exact.max_primitive_component_evaluations = 1ULL << 31;
+  options.exact.max_projection_terms = 1ULL << 31;
+  options.exact.max_reduction_terms = 1ULL << 33;
+}
+
+/** Select the storage contract before any workspace is admitted.
+ * A dense-only owner may retain Cartesian-only providers; a combined owner
+ * must also support arbitrary nuclear directions.
+ */
+enum class CudaKsWb97mvHessianMode { action_only, dense_and_action, dense_only };
 
 enum class CudaKsWb97mvHessianStatus { failed, response_not_converged, converged };
 
@@ -49,6 +88,7 @@ struct CudaKsWb97mvHessianResult {
   CudaKsWb97mvHessianStatus status{CudaKsWb97mvHessianStatus::failed};
   std::size_t completed_directions{};
   response::CudaCpksResult response{};
+  const char* failure_check{};  // Static diagnostic; never part of the public ABI.
   bool converged() const noexcept { return status == CudaKsWb97mvHessianStatus::converged; }
 };
 
@@ -56,25 +96,33 @@ struct CudaKsWb97mvHessianWork {
   std::size_t device_bytes{}, assembly_terms_per_direction{}, nuclear_pairs{};
   std::size_t cpks_operator_bytes{}, cpks_operator_columns{}, cpks_cached_actions{},
       cpks_physical_checks{};
+  std::size_t cpks_proposal_iterations{}, cpks_proposal_seeds{}, cpks_strict_iterations{};
   std::size_t frozen_exact_bytes{}, frozen_exact_columns{}, frozen_exact_contractions{};
+  std::size_t frozen_core_bytes{}, frozen_core_columns{}, frozen_core_contractions{};
   std::uint64_t attempted_directions{}, completed_directions{}, published_hvps{},
-      published_hessians{};
+      published_hessians{}, correction_directions{};
   CudaKsWb97mvResponseWork induced{};
-  CudaGridGeometryWork geometry{};
-  CudaWb97mvGridWork grid{};
+  CudaGridGeometryWork geometry{}, vv10_geometry{};
+  CudaWb97mvGridWork grid{}, separate_vv10{};
   CudaKsOneElectronWork one_electron{};
   CudaWb97mvJkWork exact{};
   CudaWb97mvDfWork fitted{};
   integrals::CudaDfNuclearWork raw_df{};
+  CudaWb97mvDfWork fitted_range{};
+  integrals::CudaDfNuclearWork raw_df_range{};
   integrals::CudaEcpNuclearWork ecp{};
 };
 
-/** Stationary compiler-AD WB97M-V nuclear HVP/Hessian on a live accepted KS state.
- * RKS/UKS, exact/DF primary J/K, residual ECP and public basis representations
- * follow the actual producer bindings. Linked derivative closure is mandatory:
+/** Stationary compiler-AD nuclear HVP/Hessian on a live accepted KS state.
+ * Canonical LDA/PBE/PBE0/B3LYP and WB97M-V can use qualified Direct, full-rank
+ * fitted and residual ECP sources. WB97M-V retains the accepted exact or fitted
+ * LR operator. RKS/UKS and basis representation follow the producer bindings.
+ * Linked closure is mandatory:
  * no Python, runtime compilation, finite differences or exact-for-DF fallback.
  * Preparation allocates explicitly charged independent arenas. Actions allocate
  * nothing and never overwrite ordinary SCF/DF/occupied-projection scratch.
+ * Action-only owners omit dense staging and repeated-RHS caches; they reject
+ * hessian() without attempting a response or modifying caller storage.
  *
  * Retain the batch and exclude concurrent access for this nonmovable owner's
  * entire lifetime. All calls use the producer device and ordinary stream. HVP
@@ -95,7 +143,7 @@ class CudaKsWb97mvHessian {
   CudaKsWb97mvHessian& operator=(CudaKsWb97mvHessian&&) = delete;
 
   generativeqc_status prepare(methods::PreparedBatch& batch, std::size_t item,
-                              const CudaKsFinalStateToken& expected,
+                              const CudaKsFinalStateToken& expected, CudaKsWb97mvHessianMode mode,
                               const CudaKsWb97mvHessianOptions& options, std::string& detail);
   cudaError_t apply(const double* direction, double* output, cudaStream_t stream,
                     CudaKsWb97mvHessianResult& result) noexcept;

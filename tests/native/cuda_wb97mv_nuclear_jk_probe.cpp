@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <climits>
 #include <cmath>
@@ -10,7 +11,9 @@
 
 #include "core/types.hpp"
 #include "dft/ao_grid.hpp"
+#include "dft/contracted_coulomb.hpp"
 #include "dft/cuda_wb97mv_nuclear_jk.hpp"
+#include "integrals/coulomb_derivative_envelope.hpp"
 #include "molecule/basis.hpp"
 
 namespace {
@@ -66,11 +69,211 @@ struct Owner {
     return cudaSuccess;
   }
 };
+
+/** Compare the derivative-only table against unrestricted J/K actions on the
+ * same normalized basis and exercise failed publication in its transaction. */
+void screened_table(const core::System& system, const CudaWb97mvJkShape& shape,
+                    std::span<const integrals::CudaOneElectronShell> shells,
+                    CudaWb97mvJkOptions options, const CudaWb97mvJkReference& reference,
+                    Storage& storage, double* motion, double* density, double* delta,
+                    CudaWb97mvJkOutput output, bool expect_indexed, bool expect_wide) {
+  using Failure = CudaWb97mvJkAdmissionFailure;
+  // The certificate also budgets its per-atom ledgers, including empty slots.
+  const auto certificate = integrals::coulomb_derivative_omissions(
+      system, integrals::CoulombDerivativeOmissions::max_bound,
+      std::max(std::size_t{200}, shape.atoms), expect_indexed);
+  require(certificate.size() != 0, "fixture requires certified omissions");
+  std::size_t bytes{};
+  check(cuda_wb97mv_jk_workspace(shape, shells, options, bytes));
+  CudaWb97mvNuclearJk exact;
+  check(exact.prepare(shape, shells, options, reference, storage.allocate(bytes / sizeof(double)),
+                      bytes));
+  auto refused = options;
+  refused.max_groups = 8;
+  refused.max_source_groups = 1;
+  Failure reason{};
+  require(cuda_wb97mv_jk_workspace(shape, shells, refused, bytes, nullptr, nullptr, &reason) ==
+                  cudaErrorInvalidValue &&
+              !bytes && reason == Failure::canonical_source_limit,
+          "canonical source census did not report its structured refusal");
+  options.source_tile = 2;
+  options.prefer_fresh_direction_batches = true;
+  const auto pairs = shells.size() * (shells.size() + 1) / 2;
+  const auto candidates = pairs * (pairs + 1) / 2;
+  const auto retained_sources = candidates - certificate.size();
+  auto replay_options = options;
+  replay_options.max_source_groups = 1;
+  replay_options.max_frozen_replay_candidates = retained_sources - 1;
+  require(cuda_wb97mv_jk_workspace(shape, shells, replay_options, bytes, nullptr, &certificate,
+                                   &reason) == cudaErrorInvalidValue &&
+              !bytes && reason == Failure::canonical_source_limit,
+          "replay admitted more individually visited groups than budgeted");
+  replay_options.max_frozen_replay_candidates = retained_sources;
+  if (expect_indexed) {
+    require(!certificate.omitted_rank_words.empty(), "indexed fixture requires a rank bitmap");
+    auto malformed = certificate;
+    ++malformed.rank_count;
+    require(cuda_wb97mv_jk_workspace(shape, shells, replay_options, bytes, nullptr, &malformed) ==
+                    cudaErrorInvalidValue &&
+                !bytes,
+            "frozen replay accepted a bitmap for a different shell census");
+  }
+  auto short_work = replay_options;
+  short_work.max_primitive_component_evaluations = 1;
+  require(cuda_wb97mv_jk_workspace(shape, shells, short_work, bytes, nullptr, &certificate) ==
+                  cudaErrorInvalidValue &&
+              !bytes,
+          "replay bypassed the primitive work budget");
+  CudaWb97mvNuclearJk::Plan plan;
+  check(plan.build(shape, shells, options, nullptr, &certificate));
+  bytes = plan.bytes();
+  auto* arena = storage.allocate(bytes / sizeof(double));
+  CudaWb97mvNuclearJk screened;
+  require(screened.prepare(plan, reference, arena, bytes - 1) == cudaErrorInvalidValue,
+          "screened plan admitted a short arena");
+  check(screened.prepare(plan, reference, arena, bytes));
+  require(!plan.bytes(), "bound plan retained a second executable schedule");
+  check(plan.build(shape, shells, replay_options, nullptr, &certificate));
+  CudaWb97mvNuclearJk replayed;
+  const auto replay_bytes = plan.bytes();
+  require(replay_bytes == bytes, "replay did not preserve the bounded scratch contract");
+  auto* replay_arena = storage.allocate(replay_bytes / sizeof(double));
+  require(
+      replayed.prepare(plan, reference, replay_arena, replay_bytes - 1) == cudaErrorInvalidValue,
+      "replay admitted a short arena");
+  check(replayed.prepare(plan, reference, replay_arena, replay_bytes));
+  require(replayed.apply(motion, density, delta, output, storage.stream) == cudaErrorNotSupported,
+          "dense replay published ordinary J/K values or HVP");
+  require(screened.apply(motion, density, delta, output, storage.stream) == cudaErrorNotSupported,
+          "screened plan published ordinary J/K values or HVP");
+  const auto coordinates = 3 * shape.atoms;
+  const auto panels = shape.nao * shape.nao;
+  const auto values = coordinates * (coordinates + panels);
+  auto* table = storage.allocate(values);
+  auto* transaction = reinterpret_cast<int*>(storage.allocate(1));
+  const auto sweep = [&](CudaWb97mvNuclearJk& source) {
+    check(cudaMemsetAsync(transaction, 0, sizeof(int), storage.stream));
+    check(source.enqueue_private_frozen_dense(motion, density, delta, table, transaction,
+                                              storage.stream));
+    int status{};
+    check(cudaMemcpyAsync(&status, transaction, sizeof(status), cudaMemcpyDeviceToHost,
+                          storage.stream));
+    check(cudaStreamSynchronize(storage.stream));
+    return status;
+  };
+  require(sweep(screened) == 0, "screened table rejected a valid density");
+  const auto screened_values = download(table, values);
+  require(sweep(replayed) == 0 && download(table, values) == screened_values,
+          "bounded host replay changed the screened matrix");
+  const auto& replay_work = replayed.work();
+  const auto& retained_work = screened.work();
+  if (expect_indexed)
+    require(retained_work.indexed_component_blocks &&
+                replay_work.indexed_component_blocks == retained_work.indexed_component_blocks,
+            "fixture did not exercise indexed dispatch in retained and replayed sweeps");
+  if (expect_wide)
+    require(
+        retained_work.dispatched_wide_frozen_owners && replay_work.dispatched_wide_frozen_owners,
+        "fixture did not exercise wide owners in retained and replayed sweeps");
+  require(replay_work.component_evaluations == retained_work.component_evaluations &&
+              replay_work.projection_terms_bound == retained_work.projection_terms_bound &&
+              replay_work.reduction_terms == retained_work.reduction_terms &&
+              replay_work.source_groups == retained_work.source_groups,
+          "bounded host replay changed the semantic work");
+  CudaWb97mvNuclearJk contracted;
+  bool contracted_supported{};
+  if (options.part == CudaWb97mvJkPart::coulomb) {
+    int shared_bytes{};
+    check(cudaDeviceGetAttribute(&shared_bytes, cudaDevAttrMaxSharedMemoryPerBlockOptin,
+                                 reference.device_id));
+    contracted_supported = shared_bytes >= hessian_aot::contracted::max_quartet_shared_bytes;
+  }
+  if (contracted_supported) {
+    auto contracted_options = replay_options;
+    contracted_options.contract_frozen_coulomb = true;
+    check(plan.build(shape, shells, contracted_options, nullptr, &certificate));
+    const auto contracted_bytes = plan.bytes();
+    check(contracted.prepare(plan, reference, storage.allocate(contracted_bytes / sizeof(double)),
+                             contracted_bytes));
+    require(
+        contracted.apply(motion, density, delta, output, storage.stream) == cudaErrorNotSupported,
+        "certified contraction published an arbitrary HVP");
+    require(sweep(contracted) == 0, "contracted table rejected valid fixed-density columns");
+    require(contracted.work().integral_source_builds == 1 &&
+                contracted.work().source_groups == retained_sources,
+            "contracted sweep did not visit the certified inventory once");
+    for (std::size_t entry = 0; const auto value : download(table, values))
+      require(std::abs(value - screened_values[entry++]) < 1e-13,
+              "contracted frozen source differs from the certified replay");
+    contracted_options.max_workspace_bytes = bytes;
+    check(plan.build(shape, shells, contracted_options, nullptr, &certificate));
+    require(plan.bytes() <= bytes, "contracted admission bypassed the caller's arena cap");
+  }
+  // Reordering and resizing certified windows changes the rounding boundaries
+  // of translation folds but must not change the authenticated frozen table.
+  options.source_tile = candidates;
+  options.frozen_atom_block_size = 1;
+  check(plan.build(shape, shells, options, nullptr, &certificate));
+  CudaWb97mvNuclearJk wider;
+  const auto wide_bytes = plan.bytes();
+  check(wider.prepare(plan, reference, storage.allocate(wide_bytes / sizeof(double)), wide_bytes));
+  require(sweep(wider) == 0, "wider window rejected a valid density");
+  for (std::size_t entry = 0; const auto value : download(table, values))
+    require(std::abs(value - screened_values[entry++]) < 1e-13,
+            "wider window changed the frozen table");
+  // The manual sparse-center fixture only needs exact actions for shell-bearing
+  // centers. Every other column is identically zero for this J/K component.
+  std::vector<bool> shell_center;
+  if (expect_wide) {
+    shell_center.resize(shape.atoms);
+    for (const auto& shell : system.shells) shell_center[shell.atom_index] = true;
+  }
+  for (std::size_t column = 0; column < coordinates; ++column) {
+    if (expect_wide && !shell_center[column / 3]) {
+      for (std::size_t entry = 0; entry < panels; ++entry)
+        require(screened_values[column * panels + entry] == 0, "empty center changed frozen Fock");
+      for (std::size_t entry = 0; entry < coordinates; ++entry)
+        require(screened_values[coordinates * panels + column * coordinates + entry] == 0,
+                "empty center changed frozen HVP");
+      continue;
+    }
+    std::vector<double> unit(coordinates);
+    unit[column] = 1;
+    check(cudaMemcpyAsync(motion, unit.data(), coordinates * sizeof(double), cudaMemcpyHostToDevice,
+                          storage.stream));
+    check(exact.apply(motion, density, delta, output, storage.stream));
+    for (std::size_t entry = 0; const auto value : download(output.fock_direction, panels))
+      require(std::abs(value - screened_values[column * panels + entry++]) < 1e-13,
+              "screened frozen Fock table differs from exact");
+    for (std::size_t entry = 0; const auto value : download(output.hvp, coordinates))
+      require(
+          std::abs(value - screened_values[coordinates * panels + column * coordinates + entry++]) <
+              1e-13,
+          "screened frozen HVP table differs from exact");
+  }
+  const double outside = 4.25;
+  check(cudaMemcpyAsync(density, &outside, sizeof(double), cudaMemcpyHostToDevice, storage.stream));
+  require(sweep(screened) != 0 && sweep(replayed) != 0,
+          "screened table did not reject out-of-bound density");
+  if (contracted_supported)
+    require(sweep(contracted) != 0, "contracted table bypassed the certificate density bound");
+  const double inside = 0.5;
+  check(cudaMemcpyAsync(density, &inside, sizeof(double), cudaMemcpyHostToDevice, storage.stream));
+  check(cudaMemcpyAsync(delta, &inside, sizeof(double), cudaMemcpyHostToDevice, storage.stream));
+  require(sweep(screened) != 0 && sweep(replayed) != 0,
+          "screened frozen table accepted nonzero density response");
+  if (contracted_supported)
+    require(sweep(contracted) != 0, "contracted frozen table accepted nonzero density response");
+  std::cout << "{\"screened_table\":true}\n";
+}
+
 void run(const char* source, const char* result, const std::string& cache_mode) {
   std::ifstream input(source, std::ios::binary);
   const auto header = read<std::uint64_t>(input, 7);
-  require(header[0] > 0 && header[0] <= 8 && header[1] > 0 && header[1] <= 8 && header[2] <= 1 &&
-              header[3] >= 1 && header[3] <= 2 && header[4] <= 5 && header[6] <= 6,
+  const bool wide_indexed = cache_mode == "wide-indexed-table";
+  require(header[0] > 0 && header[0] <= (wide_indexed ? 512U : 8U) && header[1] > 0 &&
+              header[1] <= 8 && header[2] <= 1 && header[3] >= 1 && header[3] <= 2 &&
+              header[4] <= 6 && header[6] <= 6,
           "invalid fixture header");
   core::System system;
   system.basis_representation = header[2] ? core::kSphericalBasis : core::kCartesianBasis;
@@ -109,11 +312,30 @@ void run(const char* source, const char* result, const std::string& cache_mode) 
   const auto densities = read<double>(input, 2 * panels);
   CudaWb97mvJkOptions options;
   options.part = static_cast<CudaWb97mvJkPart>(header[4]);
+  if (options.part == CudaWb97mvJkPart::full_hybrid)
+    options.full_exchange_fraction = read<double>(input, 1)[0];
+  if (options.part == CudaWb97mvJkPart::exact &&
+      input.peek() != std::ifstream::traits_type::eof()) {
+    const auto radial = read<double>(input, 3);
+    options.range_exchange = CudaWb97mvJkOptions::RangeExchange{radial[0], radial[1], radial[2]};
+  }
   options.radial_tile = header[5];
   if (cache_mode == "tiled") {
     options.max_groups = 16;
     options.source_tile = 1;
   }
+  if (cache_mode == "resident-cap-tiled" || cache_mode == "resident-cap-fallback") {
+    options.max_resident_integral_bytes = 1;
+    options.source_tile = 2;
+    if (cache_mode == "resident-cap-fallback") options.max_source_groups = 1;
+  }
+  if (cache_mode == "fresh-retained" || cache_mode == "fresh-streamed") {
+    options.max_resident_integral_bytes = 1;
+    options.source_tile = 2;
+    if (cache_mode == "fresh-streamed") options.max_retained_window_source_bytes = 0;
+    options.prefer_fresh_direction_batches = true;
+  }
+  if (cache_mode == "streamed") options.source_tile = 0;
   if (cache_mode == "batch-chunked") options.max_batch_projection_bytes = 32ULL << 10;
   if (cache_mode == "projection-budgeted") options.max_batch_projection_bytes = 1;
   if (cache_mode == "streamed" || cache_mode == "budgeted") {
@@ -133,6 +355,31 @@ void run(const char* source, const char* result, const std::string& cache_mode) 
       options.max_workspace_bytes = minimum;
       options.max_batch_workspace_bytes = 128ULL << 20;
     }
+  }
+  if (cache_mode == "fresh-batch-budgeted") {
+    std::size_t full{}, unbatched{};
+    check(cuda_wb97mv_jk_workspace(shape, shells, options, full));
+    auto scalar = options;
+    scalar.max_batch_workspace_bytes = 0;
+    check(cuda_wb97mv_jk_workspace(shape, shells, scalar, unbatched));
+    require(full > unbatched, "fixture needs an optional full batch");
+    // Full batches can keep their metadata and shrink only projection scratch.
+    // Find the true refusal boundary rather than guessing from their full size.
+    auto cap = options;
+    cap.source_tile = 0;
+    auto lower = unbatched, upper = full;
+    while (upper - lower > 1) {
+      cap.max_workspace_bytes = lower + (upper - lower) / 2;
+      std::size_t planned{};
+      check(cuda_wb97mv_jk_workspace(shape, shells, cap, planned));
+      if (planned > unbatched)
+        upper = cap.max_workspace_bytes;
+      else
+        lower = cap.max_workspace_bytes;
+    }
+    options.max_workspace_bytes = lower;
+    options.source_tile = 2;
+    options.prefer_fresh_direction_batches = true;
   }
   std::size_t bytes{};
   check(cuda_wb97mv_jk_workspace(shape, shells, options, bytes));
@@ -160,6 +407,11 @@ void run(const char* source, const char* result, const std::string& cache_mode) 
     return CudaWb97mvJkOutput{buffers[0], buffers[1], buffers[2], buffers[3], buffers[4]};
   };
   const auto output = outputs(pointers);
+  if (cache_mode == "screened-table" || cache_mode == "indexed-table" || wide_indexed) {
+    screened_table(system, shape, shells, options, reference, storage, motion, density, delta,
+                   output, cache_mode != "screened-table", wide_indexed);
+    return;
+  }
   CudaWb97mvNuclearJk response;
   require(response.apply(motion, density, delta, output, storage.stream) ==
               cudaErrorInvalidResourceHandle,
@@ -287,8 +539,103 @@ void run(const char* source, const char* result, const std::string& cache_mode) 
   require(response.apply(motion, density, delta, output, storage.stream) == cudaErrorInvalidValue,
           "nonfinite direction admitted");
   unchanged();
+  auto* transaction = reinterpret_cast<int*>(storage.allocate(1));
+  const auto private_action = [&](std::size_t frozen_column = SIZE_MAX) {
+    check(cudaMemsetAsync(transaction, 0, sizeof(int), storage.stream));
+    check(response.enqueue_private_fresh(motion, density, delta, output, transaction,
+                                         storage.stream, frozen_column));
+    int status{};
+    check(cudaMemcpyAsync(&status, transaction, sizeof(status), cudaMemcpyDeviceToHost,
+                          storage.stream));
+    check(cudaStreamSynchronize(storage.stream));
+    return status;
+  };
+  require(private_action() != 0, "private exact action lost a rejected direction audit");
+  unchanged();
   check(cudaMemcpy(motion, direction.data(), direction.size() * sizeof(double),
                    cudaMemcpyHostToDevice));
+  require(private_action() == 0, "private exact failure contaminated a valid replay");
+  std::array<std::vector<double>, 5> private_output;
+  for (unsigned index = 0; index < 5; ++index)
+    private_output[index] = download(pointers[index], counts[index]);
+  check(response.apply(motion, density, delta, output, storage.stream));
+  for (unsigned index = 0; index < 5; ++index)
+    require(private_output[index] == download(pointers[index], counts[index]),
+            "private exact action changed the checked output");
+  sentinel();
+  require(private_action(0) != 0, "frozen column accepted an arbitrary direction");
+  unchanged();
+  std::vector<double> unit(direction.size());
+  unit.front() = 1;
+  check(cudaMemcpy(motion, unit.data(), unit.size() * sizeof(double), cudaMemcpyHostToDevice));
+  check(cudaMemsetAsync(delta, 0, panels * sizeof(double), storage.stream));
+  const auto before = response.work().component_evaluations;
+  require(private_action(0) == 0, "frozen column rejected valid stationary weights");
+  const auto frozen_components = response.work().component_evaluations - before;
+  const auto frozen_fock = download(pointers[2], counts[2]);
+  const auto frozen_hvp = download(pointers[4], counts[4]);
+  for (const unsigned index : {0, 1, 3})
+    require(download(pointers[index], counts[index]) == std::vector<double>(counts[index], 27),
+            "frozen column overwrote a primal output");
+  check(response.apply(motion, density, delta, output, storage.stream));
+  for (auto index : {2, 4}) {
+    const auto& frozen = index == 2 ? frozen_fock : frozen_hvp;
+    const auto full = download(pointers[index], counts[index]);
+    for (std::size_t element = 0; element < full.size(); ++element)
+      require(std::abs(full[element] - frozen[element]) <= 1e-11 * (1 + std::abs(full[element])),
+              "frozen column changed a directional output");
+  }
+  if (response.work().batched_workspace_bytes)
+    require(frozen_components < response.work().component_evaluations - before - frozen_components,
+            "frozen column evaluated inactive primitive components");
+  if (cache_mode == "fresh-streamed" || cache_mode == "fresh-retained") {
+    const auto coordinates = unit.size();
+    const auto table_size = coordinates * (panels + coordinates);
+    auto* table = storage.allocate(table_size);
+    const auto dense = [&] {
+      return response.enqueue_private_frozen_dense(motion, density, delta, table, transaction,
+                                                   storage.stream);
+    };
+    check(cudaMemsetAsync(transaction, 0, sizeof(int), storage.stream));
+    if (cache_mode == "fresh-retained") {
+      require(dense() == cudaErrorNotSupported, "retained layout changed to source-major");
+    } else {
+      const auto initial_work = response.work().component_evaluations;
+      check(dense());
+      const auto dense_work = response.work().component_evaluations - initial_work;
+      int audit{};
+      check(cudaMemcpyAsync(&audit, transaction, sizeof(audit), cudaMemcpyDeviceToHost,
+                            storage.stream));
+      check(cudaStreamSynchronize(storage.stream));
+      require(audit == 0, "frozen source sweep rejected valid weights");
+      const auto values = download(table, table_size);
+      const auto replay_start = response.work().component_evaluations;
+      for (std::size_t column = 0; column < coordinates; ++column) {
+        for (std::size_t coordinate = 0; coordinate < coordinates; ++coordinate)
+          unit[coordinate] = static_cast<double>(column == coordinate);
+        check(
+            cudaMemcpy(motion, unit.data(), coordinates * sizeof(double), cudaMemcpyHostToDevice));
+        require(private_action(column) == 0, "frozen replay rejected valid weights");
+        const auto fock = download(pointers[2], panels);
+        const auto hvp = download(pointers[4], coordinates);
+        const auto compares = [](double expected, double actual) {
+          return std::abs(expected - actual) <= 3e-12 * (1 + std::abs(expected));
+        };
+        require(
+            std::equal(fock.begin(), fock.end(), values.begin() + column * panels, compares) &&
+                std::equal(hvp.begin(), hvp.end(),
+                           values.begin() + coordinates * panels + column * coordinates, compares),
+            "relative source sweep changed a raw column");
+      }
+      require(dense_work < response.work().component_evaluations - replay_start,
+              "relative source sweep did not elide primitive components");
+    }
+  }
+  check(cudaMemcpy(motion, direction.data(), direction.size() * sizeof(double),
+                   cudaMemcpyHostToDevice));
+  check(cudaMemcpy(delta, densities.data() + panels, panels * sizeof(double),
+                   cudaMemcpyHostToDevice));
+  sentinel();
   for (unsigned index = 0; index < 2 * shape.spins; ++index) {
     const auto offset = index * shape.nao * shape.nao;
     check(cudaMemcpy(density + offset, &nan, sizeof(double), cudaMemcpyHostToDevice));
@@ -349,6 +696,7 @@ void run(const char* source, const char* result, const std::string& cache_mode) 
             << ",\"records\":" << receipt.primitive_records_per_action
             << ",\"components\":" << receipt.component_evaluations
             << ",\"resident_bytes\":" << receipt.resident_integral_bytes
+            << ",\"retained_source_bytes\":" << receipt.retained_window_source_bytes
             << ",\"batch_bytes\":" << receipt.batched_workspace_bytes
             << ",\"streaming_tiles\":" << receipt.streaming_tiles
             << ",\"source_groups\":" << receipt.source_groups
@@ -361,12 +709,14 @@ void run(const char* source, const char* result, const std::string& cache_mode) 
 }  // namespace
 int main(int argc, char** argv) {
   try {
-    require(argc == 3 || argc == 4,
-            "usage: jk-probe source.bin output.bin [resident|streamed|budgeted]");
+    require(argc == 3 || argc == 4, "usage: jk-probe source.bin output.bin [cache-mode]");
     const std::string mode = argc == 4 ? argv[3] : "resident";
     require(mode == "resident" || mode == "streamed" || mode == "budgeted" || mode == "unbatched" ||
                 mode == "batch-budgeted" || mode == "batch-chunked" ||
-                mode == "projection-budgeted" || mode == "tiled",
+                mode == "projection-budgeted" || mode == "tiled" || mode == "resident-cap-tiled" ||
+                mode == "resident-cap-fallback" || mode == "fresh-batch-budgeted" ||
+                mode == "fresh-retained" || mode == "fresh-streamed" || mode == "screened-table" ||
+                mode == "indexed-table" || mode == "wide-indexed-table",
             "invalid cache mode");
     run(argv[1], argv[2], mode);
     return 0;

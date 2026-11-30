@@ -1,4 +1,5 @@
 #include <array>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -165,12 +166,22 @@ void run(const char* input_path, const char* output_path) {
   const auto weights = read<double>(input, 4 * matrix);
   CudaOneElectronOptions options;
   options.radial_tile = header[3];
-  if (header[5] == 1) options.parallel_streams = 0;
+  options.cartesian_monomials = system.basis_representation == core::kCartesianBasis;
+  if (header[5] == 1 || header[5] == 7) options.parallel_streams = 0;
   if (header[5] == 2) options.max_parallel_workspace_bytes = 1;
   if (header[5] == 3) options.max_parallel_tasks = 1;
   if (header[5] == 4) options.parallel_streams = 2;
   std::size_t bytes{};
   check(cuda_one_electron_workspace(shape, shells, options, bytes));
+  auto scalar = options;
+  scalar.parallel_streams = 0;
+  std::size_t minimum_bytes{};
+  check(cuda_one_electron_workspace(shape, shells, scalar, minimum_bytes));
+  // Supply enough memory for the mandatory schedule but not the optional graph.
+  if (header[5] == 5) {
+    require(minimum_bytes < bytes, "capacity fallback fixture has no parallel schedule");
+    bytes = minimum_bytes;
+  }
   std::vector<double> charges;
   for (const auto& atom : system.atoms) charges.push_back(atom.ionic_charge());
   // Poison only after the actual native normalizer and AoBasis owner have packed
@@ -204,9 +215,9 @@ void run(const char* input_path, const char* output_path) {
   CudaOneElectronResponse response;
   require(response.apply(motion, source, output, storage.stream) == cudaErrorInvalidResourceHandle,
           "unprepared source action succeeded");
-  require(response.prepare(shape, shells, options, reference, arena, bytes - 1) ==
+  require(response.prepare(shape, shells, options, reference, arena, minimum_bytes - 1) ==
               cudaErrorInvalidValue,
-          "short arena admitted");
+          "arena smaller than the scalar minimum admitted");
   const auto prepared = response.prepare(shape, shells, options, reference, arena, bytes);
   if (header[4]) {
     require(prepared == cudaErrorInvalidValue &&
@@ -243,6 +254,56 @@ void run(const char* input_path, const char* output_path) {
       require(download(pointers[index], counts[index]) == std::vector<double>(counts[index], 27),
               "failed source action published partial output");
   };
+  auto* transaction = reinterpret_cast<int*>(storage.allocate(1));
+  const auto private_status = [&](std::size_t column = SIZE_MAX) {
+    check(cudaMemsetAsync(transaction, 0, sizeof(int), storage.stream));
+    check(response.enqueue_private(motion, source, output, transaction, storage.stream, column));
+    check(cudaStreamSynchronize(storage.stream));
+    int status{};
+    check(cudaMemcpy(&status, transaction, sizeof(status), cudaMemcpyDeviceToHost));
+    return status;
+  };
+  if (header[5] == 6 || header[5] == 7) {
+    auto frozen_direction = std::vector<double>(direction.size(), 0);
+    frozen_direction.front() = 1;
+    check(cudaMemcpy(motion, frozen_direction.data(), direction.size() * sizeof(double),
+                     cudaMemcpyHostToDevice));
+    for (unsigned panel : {1U, 3U})
+      check(cudaMemset(panels + panel * matrix, 0, matrix * sizeof(double)));
+    check(response.apply(motion, source, output, storage.stream));
+    std::array<std::vector<double>, 6> full;
+    for (unsigned index : {2U, 3U, 5U}) full[index] = download(pointers[index], counts[index]);
+    sentinel();
+    require(private_status(1), "wrong frozen-column hint was accepted");
+    unchanged();
+    const double moving_weight = 1;
+    check(cudaMemcpy(panels + matrix, &moving_weight, sizeof(double), cudaMemcpyHostToDevice));
+    require(private_status(0), "nonzero weight motion was accepted for a frozen column");
+    unchanged();
+    check(cudaMemset(panels + matrix, 0, sizeof(double)));
+    const auto prior = response.work().component_evaluations;
+    require(!private_status(0), "valid frozen column refused");
+    const auto evaluated = response.work().component_evaluations - prior;
+    require(
+        evaluated > 0 && (header[5] == 6 ? evaluated < receipt.component_evaluations_per_action
+                                         : evaluated == receipt.component_evaluations_per_action),
+        "frozen column selected the wrong work bound");
+    for (unsigned index = 0; index < 6; ++index) {
+      const auto actual = download(pointers[index], counts[index]);
+      if (full[index].empty()) {
+        require(actual == std::vector<double>(counts[index], 27),
+                "frozen action wrote a value or gradient panel");
+      } else {
+        for (std::size_t element = 0; element < actual.size(); ++element)
+          require(std::abs(actual[element] - full[index][element]) < 3e-12,
+                  "frozen direction disagrees with the complete action");
+      }
+    }
+    check(cudaMemcpy(motion, direction.data(), direction.size() * sizeof(double),
+                     cudaMemcpyHostToDevice));
+    check(cudaMemcpy(panels, weights.data(), weights.size() * sizeof(double),
+                     cudaMemcpyHostToDevice));
+  }
   sentinel();
   require(response.apply(motion, source, output, nullptr) == cudaErrorInvalidResourceHandle,
           "foreign stream admitted");
@@ -271,8 +332,19 @@ void run(const char* input_path, const char* output_path) {
   require(response.apply(motion, source, output, storage.stream) == cudaErrorInvalidValue,
           "nonfinite direction admitted");
   unchanged();
+  require(private_status(), "private one-electron action lost the failed audit");
+  unchanged();
   check(cudaMemcpy(motion, direction.data(), direction.size() * sizeof(double),
                    cudaMemcpyHostToDevice));
+  require(!private_status(), "private one-electron failure contaminated valid replay");
+  std::array<std::vector<double>, 6> private_output;
+  for (unsigned index = 0; index < 6; ++index)
+    private_output[index] = download(pointers[index], counts[index]);
+  check(response.apply(motion, source, output, storage.stream));
+  for (unsigned index = 0; index < 6; ++index)
+    require(private_output[index] == download(pointers[index], counts[index]),
+            "private one-electron replay disagrees with checked output");
+  sentinel();
   for (unsigned panel = 0; panel < 4; ++panel) {
     check(cudaMemcpy(panels + panel * matrix, &nan, sizeof(double), cudaMemcpyHostToDevice));
     require(response.apply(motion, source, output, storage.stream) == cudaErrorInvalidValue,
@@ -311,7 +383,7 @@ void run(const char* input_path, const char* output_path) {
   check(response.prepare(shape, shells, options, reference, arena, bytes));
   check(response.apply(motion, source, output, storage.stream));
   require(
-      response.prepare(shape, shells, options, reference, arena, bytes - 1) ==
+      response.prepare(shape, shells, options, reference, arena, minimum_bytes - 1) ==
               cudaErrorInvalidValue &&
           response.apply(motion, source, output, storage.stream) == cudaErrorInvalidResourceHandle,
       "failed reprepare retained a live source");

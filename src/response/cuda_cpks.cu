@@ -61,6 +61,18 @@ struct SpinPlan {
   std::size_t energy_matrix{}, metric_motion{}, orbital_motion{};
 };
 
+/** Keep the physical check's failure category even if reconstruction later
+ * updates the sticky status. Both belong to the same publication transaction. */
+struct SolveAudit {
+  double physical_residual_norm;
+  int status;
+  int physical_failure;
+};
+
+constexpr unsigned resident_rows = 32;
+constexpr unsigned resident_warps = 8;
+constexpr unsigned resident_columns = 256;
+
 struct Plan {
   std::size_t matrix{}, matrices{}, dimension{}, bytes{}, tensor_bytes{}, gmres_bytes{};
   std::size_t status{}, densities{}, induced{}, rhs{}, diagonal{}, solution{}, weights{};
@@ -71,6 +83,8 @@ struct Plan {
 bool plan_workspace(const CudaCpksShape& shape, const CudaCpksOptions& options,
                     Plan& plan) noexcept {
   if (!shape.nao || (shape.spins != 1 && shape.spins != 2) ||
+      (options.resident_precision != CudaCpksResidentPrecision::fp64 &&
+       options.resident_precision != CudaCpksResidentPrecision::fp32_proposal) ||
       (shape.spins == 1 && shape.occupied[1]) ||
       !std::isfinite(options.symmetry_absolute_tolerance) ||
       options.symmetry_absolute_tolerance < 0 ||
@@ -86,7 +100,8 @@ bool plan_workspace(const CudaCpksShape& shape, const CudaCpksOptions& options,
     elements += count;
     return true;
   };
-  if (!reserve(1, plan.status)) return false;
+  static_assert(sizeof(SolveAudit) % sizeof(double) == 0);
+  if (!reserve(sizeof(SolveAudit) / sizeof(double), plan.status)) return false;
   const auto& selected = dispatch(shape.spins);
   for (unsigned spin = 0; spin < shape.spins; ++spin) {
     const auto occupied = shape.occupied[spin];
@@ -207,7 +222,8 @@ struct Execution {
   void* context;
   CudaCpksResult& result;
 
-  int* status() const noexcept { return reinterpret_cast<int*>(base + plan.status); }
+  SolveAudit* audit() const noexcept { return reinterpret_cast<SolveAudit*>(base + plan.status); }
+  int* status() const noexcept { return &audit()->status; }
   void* scratch() const noexcept { return base + plan.tensor; }
   cudaError_t check(const double* matrices, std::size_t size, cudaStream_t stream) noexcept {
     check_symmetric<<<maps::blocks(size), 128, 0, stream>>>(
@@ -215,8 +231,8 @@ struct Execution {
         options.symmetry_relative_tolerance, status());
     return cudaGetLastError();
   }
-  cudaError_t induced(cudaStream_t stream) noexcept {
-    ++result.induced_fock_actions;
+  cudaError_t induced(cudaStream_t stream, bool eager = true) noexcept {
+    if (eager) ++result.induced_fock_actions;
     // A provider that omits even one output must fail, not reuse a previous
     // finite Fock element and accidentally pass a false residual gate.
     auto error = cudaMemsetAsync(base + plan.induced, 0xff, plan.matrices * sizeof(double), stream);
@@ -226,6 +242,16 @@ struct Execution {
     return check(base + plan.induced, plan.matrices, stream);
   }
 };
+
+__global__ void subtract_metric_projection(double* rhs, const double* xc_ov, std::size_t dimension,
+                                           int* status) {
+  for (std::size_t index = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; index < dimension;
+       index += std::size_t(gridDim.x) * blockDim.x) {
+    const double value = rhs[index] - xc_ov[index];
+    if (!isfinite(value)) atomicOr(status, 1);
+    rhs[index] = value;
+  }
+}
 
 cudaError_t apply(void* context, const double* rotation, double* output, std::size_t dimension,
                   cudaStream_t stream) noexcept {
@@ -241,7 +267,7 @@ cudaError_t apply(void* context, const double* rotation, double* output, std::si
         plan.tensor_bytes, execution.status(), stream);
     if (error != cudaSuccess) return error;
   }
-  auto error = execution.induced(stream);
+  auto error = execution.induced(stream, false);
   if (error != cudaSuccess) return error;
   for (unsigned spin = 0; spin < execution.shape.spins; ++spin) {
     const auto& block = plan.spin[spin];
@@ -272,38 +298,173 @@ __global__ void unit_rotation(double* output, std::size_t dimension, std::size_t
        index += static_cast<std::size_t>(blockDim.x) * gridDim.x)
     output[index] = index == column ? 1.0 : 0.0;
 }
-__global__ void resident_action(const double* matrix, const double* input, double* output,
-                                std::size_t dimension, int* status) {
+template <typename Storage>
+__global__ void resident_action(const Storage* matrix, const double* input, double* output,
+                                std::size_t dimension) {
   for (std::size_t row = blockIdx.x * blockDim.x + threadIdx.x; row < dimension;
        row += static_cast<std::size_t>(blockDim.x) * gridDim.x) {
     double value{};
     for (std::size_t column = 0; column < dimension; ++column)
       value += matrix[column * dimension + row] * input[column];
-    if (!isfinite(value)) atomicExch(status, 1);
     output[row] = value;
   }
 }
+
+template <typename Storage>
+__global__ void resident_partial_action(const Storage* matrix, const double* input, double* partial,
+                                        std::size_t dimension, std::size_t columns_per_tile) {
+  // A warp reads contiguous rows of each column. Other warps in the CTA
+  // work on disjoint columns, avoiding a single long dependency chain.
+  __shared__ double sums[resident_warps][resident_rows];
+  const auto lane = threadIdx.x % resident_rows;
+  const auto warp = threadIdx.x / resident_rows;
+  const auto row = std::size_t{blockIdx.x} * resident_rows + lane;
+  const auto first = std::size_t{blockIdx.y} * columns_per_tile;
+  const auto last = first + min(columns_per_tile, dimension - first);
+  double value = 0;
+  if (row < dimension) {
+    for (auto column = first + warp; column < last; column += resident_warps)
+      value = fma(static_cast<double>(matrix[column * dimension + row]), input[column], value);
+  }
+  sums[warp][lane] = value;
+  __syncthreads();
+  if (warp == 0 && row < dimension) {
+    for (unsigned other = 1; other < resident_warps; ++other) value += sums[other][lane];
+    partial[blockIdx.y * dimension + row] = value;
+  }
+}
+
+__global__ void finish_resident_action(const double* partial, double* output, std::size_t dimension,
+                                       std::size_t tiles) {
+  for (std::size_t row = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x; row < dimension;
+       row += static_cast<std::size_t>(blockDim.x) * gridDim.x) {
+    double value = 0;
+    for (std::size_t tile = 0; tile < tiles; ++tile) value += partial[tile * dimension + row];
+    output[row] = value;
+  }
+}
+
+__global__ void compress_column(const double* input, float* output, std::size_t dimension) {
+  for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < dimension;
+       index += static_cast<std::size_t>(blockDim.x) * gridDim.x)
+    output[index] = static_cast<float>(input[index]);
+}
+
+__global__ void accumulate_seeded_column(const double* complement, double* column,
+                                         std::size_t dimension, int* status) {
+  for (std::size_t row = blockIdx.x * blockDim.x + threadIdx.x; row < dimension;
+       row += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
+    const auto value = column[row] + complement[row];
+    if (!isfinite(value)) atomicExch(status, 1);
+    column[row] = value;
+  }
+}
+
+__global__ void finish_complete_seed(double* matrix, const double* gaps, std::size_t dimension,
+                                     int* status) {
+  for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < dimension;
+       index += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
+    auto& diagonal = matrix[index * (dimension + 1)];
+    diagonal += gaps[index];
+    if (!isfinite(diagonal)) atomicExch(status, 1);
+  }
+}
 struct ResidentExecution {
-  Execution& execution;
-  const double* matrix;
-  std::size_t& actions;
+  const void* matrix;
+  CudaCpksResidentPrecision precision;
+  double* partial;
+  std::size_t partial_elements;
 };
 cudaError_t apply_resident(void* context, const double* input, double* output,
                            std::size_t dimension, cudaStream_t stream) noexcept {
   auto& resident = *static_cast<ResidentExecution*>(context);
-  ++resident.actions;
-  resident_action<<<maps::blocks(dimension), 128, 0, stream>>>(
-      resident.matrix, input, output, dimension, resident.execution.status());
+  // Widen the column tiles when scratch is tight rather than abandoning the
+  // parallel reduction. Each tile needs one partial per row and one grid-y slot.
+  constexpr std::size_t max_grid_y = 65535;
+  const auto tile_limit =
+      dimension >= 2048 ? std::min(resident.partial_elements / dimension, max_grid_y) : 0;
+  if (tile_limit >= 2) {
+    const auto columns_per_tile =
+        std::max<std::size_t>(resident_columns, (dimension - 1) / tile_limit + 1);
+    const auto tiles = (dimension - 1) / columns_per_tile + 1;
+    // The admitted square matrix fits in size_t bytes, so its row-block
+    // count fits the supported CUDA grid-x range.
+    const dim3 grid(static_cast<unsigned>((dimension - 1) / resident_rows + 1),
+                    static_cast<unsigned>(tiles));
+    if (resident.precision == CudaCpksResidentPrecision::fp32_proposal)
+      resident_partial_action<<<grid, resident_rows * resident_warps, 0, stream>>>(
+          static_cast<const float*>(resident.matrix), input, resident.partial, dimension,
+          columns_per_tile);
+    else
+      resident_partial_action<<<grid, resident_rows * resident_warps, 0, stream>>>(
+          static_cast<const double*>(resident.matrix), input, resident.partial, dimension,
+          columns_per_tile);
+    const auto error = cudaGetLastError();
+    if (error != cudaSuccess) return error;
+    finish_resident_action<<<maps::blocks(dimension), 128, 0, stream>>>(resident.partial, output,
+                                                                        dimension, tiles);
+    return cudaGetLastError();
+  }
+  if (resident.precision == CudaCpksResidentPrecision::fp32_proposal)
+    resident_action<<<maps::blocks(dimension), 128, 0, stream>>>(
+        static_cast<const float*>(resident.matrix), input, output, dimension);
+  else
+    resident_action<<<maps::blocks(dimension), 128, 0, stream>>>(
+        static_cast<const double*>(resident.matrix), input, output, dimension);
   return cudaGetLastError();
 }
+
+std::size_t resident_scalar_bytes(CudaCpksResidentPrecision precision) noexcept {
+  return precision == CudaCpksResidentPrecision::fp32_proposal ? sizeof(float) : sizeof(double);
+}
 __global__ void physical_residual(const double* rhs, const double* gaps, const double* rotation,
-                                  std::size_t dimension, double tolerance, double* norm,
-                                  int* status) {
+                                  std::size_t dimension, double tolerance,
+                                  const CudaGmresDeviceReceipt* replay, SolveAudit* audit) {
+  if (replay) {
+    if (replay->code != static_cast<int>(CudaGmresStatus::converged)) return;
+    tolerance = replay->tolerance;
+  }
   double value{};
   for (std::size_t index = 0; index < dimension; ++index)
     value = hypot(value, rhs[index] - gaps[index] * rotation[index]);
-  *norm = value;
-  if (!isfinite(value) || value > tolerance) atomicExch(status, 1);
+  audit->physical_residual_norm = value;
+  audit->physical_failure = audit->status || !isfinite(value) || value > tolerance;
+  if (audit->physical_failure) audit->status = 1;
+}
+
+__global__ void propagate_failure(const CudaCpksDenseReceipt* aggregate, int* status) {
+  if (aggregate->failure != CudaCpksStatus::running) *status = 1;
+}
+
+__global__ void finish_dense(const CudaGmresDeviceReceipt* solver, const SolveAudit* audit,
+                             bool cached, CudaCpksDenseReceipt* aggregate, int* column_status,
+                             const int* upstream_detail, const double* density,
+                             const double* weights, std::size_t count, double* out_density,
+                             double* out_weights) {
+  const bool solved = solver->code == static_cast<int>(CudaGmresStatus::converged);
+  const bool accepted = solved && !audit->status;
+  for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < count;
+       index += static_cast<std::size_t>(blockDim.x) * gridDim.x) {
+    out_density[index] = accepted ? density[index] : 0.0;
+    out_weights[index] = accepted ? weights[index] : 0.0;
+  }
+  if (blockIdx.x || threadIdx.x) return;
+  aggregate->iterations += solver->iterations;
+  if (cached) {
+    aggregate->cached_actions += 2 * solver->iterations;
+    aggregate->physical_checks += solved;
+    if (audit->physical_failure) aggregate->revoke_cache = 1;
+  }
+  if (aggregate->failure == CudaCpksStatus::running) {
+    aggregate->last = *solver;
+    if (cached && accepted) aggregate->last.residual_norm = audit->physical_residual_norm;
+    if (!accepted) {
+      aggregate->upstream_flags = *column_status | (upstream_detail ? *upstream_detail : 0);
+      aggregate->failure = !solved || audit->physical_failure ? CudaCpksStatus::linear_solve_failed
+                                                              : CudaCpksStatus::numerical_failure;
+    }
+  }
+  if (!accepted) *column_status |= 1;
 }
 
 struct DrainOnFailure {
@@ -332,7 +493,7 @@ cudaError_t cuda_cpks_operator_workspace(const CudaCpksShape& shape, const CudaC
   Plan plan;
   if (!plan_workspace(shape, options, plan) ||
       !multiply_size(plan.dimension, plan.dimension, bytes) ||
-      !multiply_size(bytes, sizeof(double), bytes)) {
+      !multiply_size(bytes, resident_scalar_bytes(options.resident_precision), bytes)) {
     bytes = 0;
     return cudaErrorInvalidValue;
   }
@@ -418,12 +579,15 @@ cudaError_t solve_cuda_cpks(const CudaCpksShape& shape, const CudaCpksOptions& o
                             void* context, double* density_direction,
                             double* weighted_density_direction, void* workspace,
                             std::size_t workspace_bytes, cudaStream_t stream,
-                            CudaCpksResult& result,
-                            CudaCpksOperatorCache* operator_cache) noexcept {
+                            CudaCpksResult& result, CudaCpksOperatorCache* operator_cache,
+                            const int* upstream_status,
+                            CudaCpksDenseReplay* dense_replay) noexcept {
   result = {};
   Plan plan;
   if (!plan_workspace(shape, options, plan) || workspace_bytes < plan.bytes ||
       !reference.authenticate || !induced_fock || reference.stream != stream ||
+      (dense_replay && (!dense_replay->receipt || !dense_replay->column_status ||
+                        options.resident_precision != CudaCpksResidentPrecision::fp64)) ||
       (reference.coefficient_layout != CudaCpksLayout::column_major &&
        reference.coefficient_layout != CudaCpksLayout::row_major))
     return cudaErrorInvalidValue;
@@ -443,21 +607,34 @@ cudaError_t solve_cuda_cpks(const CudaCpksShape& shape, const CudaCpksOptions& o
        {weighted_density_direction, matrices_bytes}}};
   for (auto [pointer, bytes] : inputs)
     if (!interval(pointer, bytes, end)) return cudaErrorInvalidValue;
+  if (upstream_status) {
+    const auto address = reinterpret_cast<std::uintptr_t>(upstream_status);
+    if (address % alignof(int) || address > UINTPTR_MAX - sizeof(int)) return cudaErrorInvalidValue;
+    for (auto [pointer, bytes] : inputs)
+      if (overlaps(upstream_status, sizeof(int), pointer, bytes)) return cudaErrorInvalidValue;
+  }
   for (std::size_t index = 0; index < writes.size(); ++index) {
     const auto [pointer, bytes] = writes[index];
     if (!interval(pointer, bytes, end)) return cudaErrorInvalidValue;
+    if (overlaps(pointer, bytes, upstream_status, upstream_status ? sizeof(int) : 0))
+      return cudaErrorInvalidValue;
     for (auto [input, input_bytes] : inputs)
       if (overlaps(pointer, bytes, input, input_bytes)) return cudaErrorInvalidValue;
     for (std::size_t other = 0; other < index; ++other)
       if (overlaps(pointer, bytes, writes[other].first, writes[other].second))
         return cudaErrorInvalidValue;
   }
-  if (operator_cache && plan.dimension) {
+  bool cached = operator_cache && plan.dimension && !operator_cache->build_refused_;
+  const bool mixed =
+      cached && options.resident_precision == CudaCpksResidentPrecision::fp32_proposal;
+  if (cached) {
     auto& cache = *operator_cache;
     std::size_t required{};
-    if (!multiply_size(plan.dimension, plan.dimension, required) ||
-        !multiply_size(required, sizeof(double), required) || cache.bytes_ < required ||
-        !interval(cache.values_, required, end))
+    if (cache.precision_ != options.resident_precision ||
+        !multiply_size(plan.dimension, plan.dimension, required) ||
+        !multiply_size(required, resident_scalar_bytes(cache.precision_), required) ||
+        cache.bytes_ < required || !interval(cache.values_, required, end) ||
+        overlaps(cache.values_, required, upstream_status, upstream_status ? sizeof(int) : 0))
       return cudaErrorInvalidValue;
     for (auto [pointer, bytes] : inputs)
       if (overlaps(cache.values_, required, pointer, bytes)) return cudaErrorInvalidValue;
@@ -482,12 +659,32 @@ cudaError_t solve_cuda_cpks(const CudaCpksShape& shape, const CudaCpksOptions& o
   error = cudaStreamIsCapturing(stream, &capture);
   if (error != cudaSuccess) return error;
   if (capture != cudaStreamCaptureStatusNone) return cudaErrorStreamCaptureUnsupported;
+  if (upstream_status) {
+    cudaPointerAttributes attributes{};
+    int device{};
+    if ((error = cudaPointerGetAttributes(&attributes, upstream_status)) != cudaSuccess ||
+        (error = cudaGetDevice(&device)) != cudaSuccess)
+      return error;
+    if (attributes.type != cudaMemoryTypeDevice || attributes.device != device)
+      return cudaErrorInvalidValue;
+  }
   DrainOnFailure drain{stream};
   error = cudaMemsetAsync(workspace, 0, plan.bytes, stream);
   if (error != cudaSuccess) return error;
   auto* base = static_cast<double*>(workspace);
   Execution execution{shape, options,      plan,    dispatch(shape.spins),
                       base,  induced_fock, context, result};
+  if (upstream_status) {
+    // Retain the assembly audit until the existing CPKS RHS checkpoint, even
+    // when the rejected producer left an otherwise finite private buffer.
+    error = cudaMemcpyAsync(execution.status(), upstream_status, sizeof(int),
+                            cudaMemcpyDeviceToDevice, stream);
+    if (error != cudaSuccess) return error;
+  }
+  if (dense_replay) {
+    propagate_failure<<<1, 1, 0, stream>>>(dense_replay->receipt, execution.status());
+    if ((error = cudaGetLastError()) != cudaSuccess) return error;
+  }
   error = execution.check(frozen_fock, plan.matrices, stream);
   if (error != cudaSuccess) return error;
   error = execution.check(overlap_direction, plan.matrix, stream);
@@ -510,7 +707,14 @@ cudaError_t solve_cuda_cpks(const CudaCpksShape& shape, const CudaCpksOptions& o
         stream);
     if (error != cudaSuccess) return error;
   }
+  const auto* metric_xc_ov = cached && !mixed && operator_cache->ready_ && shape.spins == 1 &&
+                                     operator_cache->metric_overlap_ == overlap_direction &&
+                                     operator_cache->metric_complement_
+                                 ? operator_cache->metric_xc_ov_
+                                 : nullptr;
+  if (metric_xc_ov) execution.provider = operator_cache->metric_complement_;
   error = execution.induced(stream);
+  execution.provider = induced_fock;
   if (error != cudaSuccess) return error;
   for (unsigned spin = 0; spin < shape.spins; ++spin) {
     const auto& block = plan.spin[spin];
@@ -522,23 +726,68 @@ cudaError_t solve_cuda_cpks(const CudaCpksShape& shape, const CudaCpksOptions& o
                                plan.tensor_bytes, execution.status(), stream);
     if (error != cudaSuccess) return error;
   }
-  bool failed{};
-  error = checkpoint(execution, stream, failed);
-  if (error != cudaSuccess) return error;
-  if (failed) {
-    result.status = CudaCpksStatus::numerical_failure;
-    return cudaSuccess;
+  if (metric_xc_ov) {
+    subtract_metric_projection<<<maps::blocks(plan.dimension), 128, 0, stream>>>(
+        base + plan.rhs, metric_xc_ov, plan.dimension, execution.status());
+    if ((error = cudaGetLastError()) != cudaSuccess) return error;
   }
-  if (operator_cache && plan.dimension && !operator_cache->ready_) {
+  bool failed{};
+  if (!dense_replay || (cached && !operator_cache->ready_)) {
+    error = checkpoint(execution, stream, failed);
+    if (error != cudaSuccess) return error;
+    if (failed) {
+      result.status = CudaCpksStatus::numerical_failure;
+      return cudaSuccess;
+    }
+  }
+  const bool build_operator = cached && !operator_cache->ready_;
+  if (build_operator) {
     auto& cache = *operator_cache;
-    for (std::size_t column = 0; column < plan.dimension; ++column) {
+    bool seeded = false;
+    if (!mixed && cache.seed_) {
+      error = cache.seed_(context, shape, reference, static_cast<double*>(cache.values_), stream);
+      if (error != cudaSuccess && error != cudaErrorNotSupported) return error;
+      seeded = error == cudaSuccess;
+    }
+    if (!mixed && cache.seed_ && !cache.complement_ && !seeded) {
+      cache.build_refused_ = true;
+      cached = false;
+    }
+    const bool complete_seed = seeded && !cache.complement_;
+    // The complement provider never escapes the one-time build. Both
+    // physical residuals and retry GMRES use the complete induced Fock.
+    if (seeded && cache.complement_) execution.provider = cache.complement_;
+    for (std::size_t column = 0; cached && !complete_seed && column < plan.dimension; ++column) {
       unit_rotation<<<maps::blocks(plan.dimension), 128, 0, stream>>>(base + plan.solution,
                                                                       plan.dimension, column);
       if ((error = cudaGetLastError()) != cudaSuccess) return error;
-      error = apply(&execution, base + plan.solution, cache.values_ + column * plan.dimension,
-                    plan.dimension, stream);
+      // The weighted-density output panel is dead until final assembly and
+      // can hold an FP64 column while we encode it into the FP32 lease.
+      auto* column64 = mixed || seeded
+                           ? base + plan.weights
+                           : static_cast<double*>(cache.values_) + column * plan.dimension;
+      error = apply(&execution, base + plan.solution, column64, plan.dimension, stream);
       if (error != cudaSuccess) return error;
+      ++result.induced_fock_actions;
+      if (mixed) {
+        compress_column<<<maps::blocks(plan.dimension), 128, 0, stream>>>(
+            column64, static_cast<float*>(cache.values_) + column * plan.dimension, plan.dimension);
+        if ((error = cudaGetLastError()) != cudaSuccess) return error;
+      } else if (seeded) {
+        accumulate_seeded_column<<<maps::blocks(plan.dimension), 128, 0, stream>>>(
+            column64, static_cast<double*>(cache.values_) + column * plan.dimension, plan.dimension,
+            execution.status());
+        if ((error = cudaGetLastError()) != cudaSuccess) return error;
+      }
       ++cache.columns_;
+    }
+    execution.provider = induced_fock;
+    if (complete_seed) {
+      finish_complete_seed<<<maps::blocks(plan.dimension), 128, 0, stream>>>(
+          static_cast<double*>(cache.values_), base + plan.diagonal, plan.dimension,
+          execution.status());
+      if ((error = cudaGetLastError()) != cudaSuccess) return error;
+      cache.columns_ = plan.dimension;
     }
     error = checkpoint(execution, stream, failed);
     if (error != cudaSuccess) return error;
@@ -552,19 +801,75 @@ cudaError_t solve_cuda_cpks(const CudaCpksShape& shape, const CudaCpksOptions& o
     cache.reference_ = reference;
     cache.provider_ = induced_fock;
     cache.context_ = context;
-    cache.ready_ = true;
+    cache.ready_ = cached;
   }
-  std::size_t unused_actions{};
-  ResidentExecution resident{execution, operator_cache ? operator_cache->values_ : nullptr,
-                             operator_cache ? operator_cache->actions_ : unused_actions};
-  error = solve_cuda_gmres(plan.dimension, options.gmres, operator_cache ? apply_resident : apply,
-                           operator_cache ? static_cast<void*>(&resident) : &execution,
-                           base + plan.rhs, base + plan.diagonal, base + plan.solution,
-                           base + plan.gmres, plan.gmres_bytes, stream, result.gmres);
-  if (error != cudaSuccess) return error;
-  if (!result.gmres.converged()) {
-    result.status = CudaCpksStatus::linear_solve_failed;
-    return cudaSuccess;
+  // Generated maps use tensor scratch only before/after a resident solve. The
+  // physical operator and reconstruction reclaim it on the same stream, after
+  // the cached GMRES (or mixed-precision proposal) no longer needs its partials.
+  ResidentExecution resident{cached ? operator_cache->values_ : nullptr, options.resident_precision,
+                             base + plan.tensor, plan.tensor_bytes / sizeof(double)};
+  auto strict = options.gmres;
+  const double* seed = nullptr;
+  if (cached && !mixed && !dense_replay && operator_cache->guess_) {
+    error = operator_cache->guess_(
+        operator_cache->guess_owner_, static_cast<const double*>(operator_cache->values_),
+        base + plan.rhs, base + plan.solution, plan.dimension, build_operator, stream);
+    if (error == cudaSuccess) {
+      seed = base + plan.solution;
+      result.proposal_seeded = true;
+    } else if (error != cudaErrorNotSupported) {
+      return error;
+    }
+  }
+  if (mixed && strict.max_iterations > 1) {
+    auto proposal = strict;
+    proposal.max_iterations = std::min<std::size_t>(12, strict.max_iterations / 2);
+    // A proposal is not a convergence proof. Reserve the rest of the budget
+    // for the original operator and measure both phases against the same RHS.
+    proposal.relative_tolerance = std::max(proposal.relative_tolerance, 1e-6);
+    CudaGmresResult suggested;
+    error = solve_cuda_gmres(plan.dimension, proposal, apply_resident, &resident, base + plan.rhs,
+                             base + plan.diagonal, base + plan.solution, base + plan.gmres,
+                             plan.gmres_bytes, stream, suggested);
+    if (error != cudaSuccess) return error;
+    operator_cache->actions_ += suggested.operator_actions;
+    result.proposal_iterations = suggested.iterations;
+    result.proposal_operator_actions = suggested.operator_actions;
+    strict.max_iterations -= suggested.iterations;
+    if (suggested.converged() && suggested.iterations) {
+      seed = base + plan.solution;
+      result.proposal_seeded = true;
+    }
+  }
+  const bool use_resident = cached && !mixed;
+  const auto gmres_action = use_resident ? apply_resident : apply;
+  void* gmres_context = use_resident ? static_cast<void*>(&resident) : &execution;
+  const CudaGmresDeviceReceipt* solver_receipt{};
+  if (dense_replay) {
+    auto& solver = dense_replay->solver;
+    if (!solver.receipt()) {
+      error = solver.prepare(plan.dimension, strict, gmres_action, gmres_context, base + plan.rhs,
+                             base + plan.diagonal, base + plan.solution, base + plan.gmres,
+                             plan.gmres_bytes, stream);
+      if (error != cudaSuccess) return error;
+    }
+    error = solver.enqueue(execution.status());
+    if (error != cudaSuccess) return error;
+    solver_receipt = solver.receipt();
+    result.gmres.workspace_bytes = plan.gmres_bytes;
+  } else {
+    error = solve_cuda_gmres(plan.dimension, strict, gmres_action, gmres_context, base + plan.rhs,
+                             base + plan.diagonal, base + plan.solution, base + plan.gmres,
+                             plan.gmres_bytes, stream, result.gmres, seed);
+    if (error != cudaSuccess) return error;
+    if (use_resident)
+      operator_cache->actions_ += result.gmres.operator_actions;
+    else
+      result.induced_fock_actions += result.gmres.operator_actions;
+    if (!result.gmres.converged()) {
+      result.status = CudaCpksStatus::linear_solve_failed;
+      return cudaSuccess;
+    }
   }
   for (unsigned spin = 0; spin < shape.spins; ++spin) {
     const auto& block = plan.spin[spin];
@@ -577,7 +882,7 @@ cudaError_t solve_cuda_cpks(const CudaCpksShape& shape, const CudaCpksOptions& o
   }
   error = execution.induced(stream);
   if (error != cudaSuccess) return error;
-  if (operator_cache && plan.dimension) {
+  if (cached) {
     // The final physical Fock already contains both metric and solved rotation
     // motion. Re-evaluate the compiler's stationarity RHS with that Fock, then
     // subtract the gap term. This is the true residual, not a cached matvec,
@@ -592,23 +897,11 @@ cudaError_t solve_cuda_cpks(const CudaCpksShape& shape, const CudaCpksOptions& o
                                  plan.tensor_bytes, execution.status(), stream);
       if (error != cudaSuccess) return error;
     }
-    ++operator_cache->checks_;
+    if (!dense_replay) ++operator_cache->checks_;
     physical_residual<<<1, 1, 0, stream>>>(
         base + plan.rhs, base + plan.diagonal, base + plan.solution, plan.dimension,
-        result.gmres.tolerance, base + plan.tensor, execution.status());
+        result.gmres.tolerance, solver_receipt, execution.audit());
     if ((error = cudaGetLastError()) != cudaSuccess) return error;
-    error = checkpoint(execution, stream, failed);
-    if (error != cudaSuccess) return error;
-    if (failed) {
-      operator_cache->ready_ = false;
-      result.status = CudaCpksStatus::linear_solve_failed;
-      return cudaSuccess;
-    }
-    error = cudaMemcpyAsync(&result.gmres.residual_norm, base + plan.tensor, sizeof(double),
-                            cudaMemcpyDeviceToHost, stream);
-    if (error != cudaSuccess) return error;
-    if ((error = cudaStreamSynchronize(stream)) != cudaSuccess) return error;
-    result.gmres.checkpoint_bytes += sizeof(int) + sizeof(double);
   }
   for (unsigned spin = 0; spin < shape.spins; ++spin) {
     const auto& block = plan.spin[spin];
@@ -623,8 +916,34 @@ cudaError_t solve_cuda_cpks(const CudaCpksShape& shape, const CudaCpksOptions& o
   if (error != cudaSuccess) return error;
   error = execution.check(base + plan.weights, plan.matrices, stream);
   if (error != cudaSuccess) return error;
-  error = checkpoint(execution, stream, failed);
-  if (error != cudaSuccess) return error;
+  if (dense_replay) {
+    finish_dense<<<maps::blocks(plan.matrices), 128, 0, stream>>>(
+        solver_receipt, execution.audit(), cached, dense_replay->receipt,
+        dense_replay->column_status, dense_replay->upstream_detail, base + plan.densities,
+        base + plan.weights, plan.matrices, density_direction, weighted_density_direction);
+    if ((error = cudaGetLastError()) != cudaSuccess) return error;
+    drain.active = false;
+    return cudaSuccess;
+  }
+  if (cached) {
+    // Reconstruction uses private panels and cannot publish after a failed
+    // physical check. Read both gates once, before either output is copied.
+    SolveAudit audit{};
+    error =
+        cudaMemcpyAsync(&audit, execution.audit(), sizeof(audit), cudaMemcpyDeviceToHost, stream);
+    if (error != cudaSuccess) return error;
+    if ((error = cudaStreamSynchronize(stream)) != cudaSuccess) return error;
+    result.gmres.checkpoint_bytes += sizeof(audit);
+    if (audit.physical_failure) {
+      operator_cache->ready_ = false;
+      result.status = CudaCpksStatus::linear_solve_failed;
+      return cudaSuccess;
+    }
+    result.gmres.residual_norm = audit.physical_residual_norm;
+    failed = audit.status != 0;
+  } else if ((error = checkpoint(execution, stream, failed)) != cudaSuccess) {
+    return error;
+  }
   if (failed) {
     result.status = CudaCpksStatus::numerical_failure;
     return cudaSuccess;

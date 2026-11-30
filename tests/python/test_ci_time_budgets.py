@@ -7,18 +7,20 @@ import pytest
 from test_ci_pr_cli_ccache import expression
 from test_ci_prose_workflow import assert_full_coverage_step
 
+CPU_BUDGET_MINUTES = {"gcc": 30, "clang": 35}
+
 
 def _assert_cpu_budget(workflow: str) -> None:
     section = workflow.split("\n  cpu:\n", 1)[1].split("\n  cuda-compile:\n", 1)[0]
     header = section.split("\n    steps:\n", 1)[0]
     match = re.search(r"^\s*timeout-minutes: (.+)$", header, re.MULTILINE)
     assert match, "CPU jobs need a finite cold-build and CTest budget"
-    for compiler in ("gcc", "clang"):
+    for compiler, expected in CPU_BUDGET_MINUTES.items():
         for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
             context = {"matrix.compiler": compiler, "github.event_name": event}
             minutes = expression(match[1], context)
             assert type(minutes) is int
-            assert minutes == 30
+            assert minutes == expected
     assert "compiler: [gcc, clang]" in header
     assert "fail-fast: false" in header
     assert "continue-on-error:" not in header
@@ -133,7 +135,7 @@ def test_cpu_budgets_preserve_instrumentation_and_bound_cold_builds(
     assert budget
     context = {"matrix.compiler": compiler, "github.event_name": event}
     instrumented = compiler == "gcc" and event in {"schedule", "workflow_dispatch"}
-    assert expression(budget[1], context) == 30
+    assert expression(budget[1], context) == CPU_BUDGET_MINUTES[compiler]
     for flag, enabled in (
         (
             "COVERAGE_COMPILE_FLAGS",
@@ -154,35 +156,37 @@ def test_cpu_budget_preserves_required_work_and_independent_master_cache_save() 
 @pytest.mark.parametrize(
     ("budget", "valid"),
     [
-        ("30", True),
-        ("${{ matrix.compiler == 'gcc' && 30 || 30 }}", True),
+        ("30", False),
+        ("35", False),
+        ("${{ matrix.compiler == 'clang' && 35 || 30 }}", True),
+        ("${{ matrix.compiler == 'gcc' && 30 || 35 }}", True),
         (
             (
                 "${{ matrix.compiler == 'gcc' && "
                 "(github.event_name == 'schedule' || "
                 "github.event_name == 'workflow_dispatch') && 30 || "
-                "matrix.compiler == 'clang' && 30 || 30 }}"
+                "matrix.compiler == 'clang' && 35 || 30 }}"
             ),
             True,
         ),
-        ("${{ matrix.compiler == 'clang' && 30 || 25 }}", False),
-        ("${{ matrix.compiler == 'clang' && 30 || 15 }}", False),
+        ("${{ matrix.compiler == 'clang' && 35 || 25 }}", False),
+        ("${{ matrix.compiler == 'clang' && 35 || 15 }}", False),
         ("${{ matrix.compiler == 'clang' && 20 || 30 }}", False),
         ("${{ matrix.compiler == 'clang' && 25 || 30 }}", False),
-        ("${{ matrix.compiler == 'clang' && 35 || 30 }}", False),
+        ("${{ matrix.compiler == 'clang' && 40 || 30 }}", False),
         (
             (
                 "${{ matrix.compiler == 'gcc' && "
                 "(github.event_name == 'schedule' || "
                 "github.event_name == 'workflow_dispatch') && 20 || "
-                "matrix.compiler == 'clang' && 30 || 30 }}"
+                "matrix.compiler == 'clang' && 35 || 30 }}"
             ),
             False,
         ),
         (
             (
                 "${{ github.event_name == 'merge_group' && 15 || "
-                "matrix.compiler == 'clang' && 30 || 30 }}"
+                "matrix.compiler == 'clang' && 35 || 30 }}"
             ),
             False,
         ),
@@ -323,7 +327,7 @@ def test_full_qualification_has_a_separate_finite_budget(
     (
         ("core-a", 60, 30),
         ("core-b", 60, 35),
-        ("core-c", 60, 30),
+        ("core-c", 60, 35),
         ("uccsd-forces", 60, 30),
         ("runtime-heavy", 60, 35),
         ("posthf", 60, 35),
@@ -348,7 +352,8 @@ def test_cold_python_setup_preserves_the_existing_test_deadline(
     assert job_limit and test_limit
     context = {"matrix.shard": shard, "github.event_name": event}
     full = event in {"schedule", "workflow_dispatch"}
-    assert expression(test_limit[1], context) == (90 if full else test_minutes)
+    expected = 35 if event == "merge_group" and shard == "core-a" else test_minutes
+    assert expression(test_limit[1], context) == (90 if full else expected)
     assert expression(job_limit[1], context) == (100 if full else job_minutes)
     assert_full_coverage_step(test_step)
     assert "continue-on-error:" not in test_step

@@ -7,10 +7,14 @@ the same native executable and a small native launcher.
 
 ## Build and install
 
-Native CLI builds require CMake, a C++20 compiler, nlohmann-json 3.7+,
+Native CLI builds require CMake, a C++20 compiler, build-time Python with
+NumPy 1.24+ for the default host Hessian generators, nlohmann-json 3.7+,
 OpenSSL Crypto and libarchive. On Debian/Ubuntu the extra packages are
 `nlohmann-json3-dev`, `libssl-dev` and `libarchive-dev`.
 On macOS with Homebrew, install `nlohmann-json`, `openssl@3` and `libarchive`.
+If multiple Python installations exist, select the NumPy-bearing interpreter
+with `-DPython3_EXECUTABLE=/path/to/python`. Neither Python nor NumPy is required
+to execute the installed native CLI.
 
 For a CPU build:
 
@@ -53,10 +57,111 @@ package CI checks, see [build and CUDA configuration](../developer/build.md).
 Tagged releases, when published, are listed on
 [GitHub Releases](https://github.com/jinzhezenggroup/generativeqc/releases).
 
-## Compiler-AD WB97M-V Hessian and HVP
+(native-cpu-b3lyp-hessian-and-hvp)=
+## Native CPU Hessian and HVP
+
+With the default stationary CPU primitive inventory enabled,
+`GENERATIVEQC_ENABLE_HOST_KS_HESSIAN=ON` links canonical
+Gaussian/VWN-RPA B3LYP RKS/UKS and its canonical uncut two-body D3(BJ), ATM-off
+composition into the native CPU executable. The default Hessian inventory also
+admits all-electron LDA, PBE, and PBE0 for both RKS and UKS, with Cartesian or
+real-spherical AOs. PBE and PBE0 also admit their named uncut two-body D3(BJ),
+ATM-off methods for both spin states. Both commands use
+the same Direct FP64 batch/response owner as the Python API, with no
+interpreter or runtime compiler. Explicit range-PBE `--method-ir` requests are
+CUDA-only and are never substituted with bare PBE on CPU.
+For dense CPU LDA/PBE RKS, `--response-recycle-block-size N` requests a native
+recycled GMRES group of two to four directions. `--response-sequential` instead
+streams independent solves without recycling or batching RHS actions. The flags
+are mutually exclusive and unavailable for HVP or CUDA. If the chosen schedule
+cannot run, the command fails without substituting a different solver.
+
+The Hessian option defaults to the selected
+`GENERATIVEQC_ENABLE_STATIONARY_CPU_FORCE_AOT` value. Disabling the primitive
+first-derivative inventory therefore also disables the default Hessian endpoint;
+explicitly requesting the Hessian while disabling that prerequisite is an error.
+
+```bash
+generativeqc hessian molecule.xyz --method 'b3lyp-d3(bj)-rks' \
+  --basis sto-3g --representation spherical --backend cpu --json
+generativeqc hvp radical.xyz --method 'b3lyp-d3(bj)-uks' --multiplicity 2 \
+  --basis sto-3g --representation spherical --backend cpu \
+  --direction direction.json --json
+```
+
+For several directions of the same CPU geometry, use `hvp --directions
+directions.json` instead of `--direction`. The file and JSON `value` have shape
+`(nrhs, natoms, 3)` in input order, including when `nrhs` is one. The native
+owner solves SCF once and returns the entire action panel or no result. Use
+`resources --property hvp --hvp-directions N` with the same method, basis and
+resource controls to query the minimum host reservation without reading a
+direction file or running SCF. Native numeric byte caps exclude CLI JSON
+conversion overhead.
+
+Charge, multiplicity, basis and native grid are forwarded, not replaced with
+a cheaper calculation. These examples are interface examples, not chemistry
+or grid-convergence recommendations. CPU execution requires direct FP64.
+The exact linked canonical B3LYP RKS/UKS programs also accept scalar ECPs
+within the native operator and resource bounds, with or without uncut two-body
+D3(BJ). Fitted second-order endpoints remain excluded. The separate
+{ref}`molecular saddle command <native-saddle-cli>` has narrower ECP admission.
+The raw matrix or HVP and scalar energy/work receipt publish only after the
+complete request succeeds. Missing closure or a failed source never publishes
+an electronic-only matrix for the corrected method.
+CPU diagnostics separate nuclear ERI and one-electron primitive visits, source,
+curvature and induced-response XC visits, ECP block/radial/primitive/contraction
+work, and D3 pair/reference work. Nuclear ERI counts do not include the
+integrals inside induced Fock actions; those actions are reported separately.
+Analytic Gaussian ECP work is reported in kernel blocks; its quadrature-only
+radial-layer, AO-point and contraction counters remain zero, not missing work.
+
+In addition to integral/grid/output/response limits, CPU controls include
+`--numeric-budget-bytes` (512 MiB), `--dispersion-budget-bytes` (64 MiB),
+`--ecp-budget-bytes` (128 MiB), `--max-eri-primitives` (100,000,000 nuclear
+primitive visits), `--max-map-terms` (`2**40` contraction/assembly terms), and
+`--max-d3-pairs` (16,777,216 pair visits). Work ceilings cover the whole
+requested matrix or HVP; `saddle` applies the same limits to each complete
+Hessian request. CPU response defaults are
+`--response-rtol 1e-10` and `--response-atol 1e-12`; an explicit absolute
+tolerance is honored unchanged. CUDA device/nonlocal budget flags refuse on
+CPU, rather than being silently ignored. These derivative reservations exclude
+primal SCF/provider storage, export scratch, caller request storage and process
+RSS. Ordered nuclear integral work is still quartic; passing a small CPU
+control does not qualify heavy-element or 25--40-atom transition-state work.
+
+`--cpu-packed-eri-budget-bytes N` opts into exact packed full-range ERI values
+for supported direct FP64 CPU jobs with real-spherical s/p/d/f orbital bases.
+The same flag is available for `run` (including `--forces`) and `saddle`.
+On `run`, the cap covers the retained value array, not derivative scratch or
+process RSS; analytic forces still require the prepared context's force
+capability. An insufficient cap fails preparation without a dense retry. Omit
+the option to retain the ordinary value source. In Python, the equivalent
+provider option is `Calculator(cpu_packed_eri_maximum_bytes=N)`. Combining it
+with a Python `ResourceBudget` keeps the default energy-only. Request forces
+explicitly on `singlepoint`, or pass the result of `estimate_resources` with
+`properties=("energy", "forces")` to `prepare_batch`. The force plan requires
+native derivatives for every item; an energy-only batch cannot upgrade to it.
+
+## Native molecular transition-state task
+
+`generativeqc saddle INPUT.xyz --masses FILE.json --json` executes the native
+local first-order-saddle task, with no Python/JIT or implicit preoptimization.
+See {ref}`the saddle command contract <native-saddle-cli>` for exact B3LYP
+RKS/UKS chemistry, ordered isotope masses, the 100-attempt bound, independent
+convergence controls, failure-state retention and unscaled harmonic publication.
+`generativeqc optimize` remains a separate minimum-only task.
+
+## Compiler-AD DFT Hessian and HVP
 
 The C++ executable exposes native `hessian` and `hvp` commands for canonical
-`wb97m-v-rks` (the default) and `wb97m-v-uks`, in strict FP64 on CUDA. Build with
+`wb97m-v-rks` (the default) and `wb97m-v-uks`, with FP64 response on CUDA. The
+canonical LDA, PBE, PBE0, B3LYP, `r2scan` and `r2scan-3c` selectors (each with
+`-rks` or `-uks`) also support Direct or CUDA DF without nonlocal
+pair work. `r2scan+rvv10-rks` and `r2scan+rvv10-uks` include self-consistent
+rVV10. The r²SCAN selectors require the native stationary build option
+(`GENERATIVEQC_ENABLE_NATIVE_STATIONARY_CUDA=ON`) on NVIDIA CUDA. See the
+[supported methods](hessians.md#supported-methods) for experimental M06-2X and MN15,
+named D3/D4, ECP and fitting combinations. Build with
 `GENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES=ON`. With no explicit inventory, CMake
 generates the complete factorized through-f orbital / through-g auxiliary
 integral-component closure at configure time. An existing cache that explicitly
@@ -66,8 +171,21 @@ closure is an explicit error, never a request to compile or fall back at runtime
 This opt-in path replaces the old Python/CuPy CLI worker, including the response
 solver and stationary assembly, rather than merely precompiling isolated leaves.
 `--compiler-python`, `--compiler-library`, `--cache` and `--timeout-seconds` are
-obsolete and rejected. CPU CLI Hessians are not offered by this native endpoint;
-the separate Python API retains its existing CPU contract.
+obsolete and rejected. WB97M-V CUDA and the CPU Hessian route above have separate
+linked inventories and resource semantics; neither substitutes for the other.
+
+`--precision auto` selects mixed SCF proposals with strict final closure for
+the eligible [all-electron models](hessians.md#supported-methods), including
+CUDA-fitted PBE RKS. This does not select mixed Hessian arithmetic. The JSON
+diagnostics distinguish requested SCF precision, mixed Fock builds, and strict
+physical Fock certification.
+
+CUDA WB97M-V and r²SCAN+rVV10 retain level 3 nonlocal quadrature when you change
+the XC Treutler level with `--grid-level`. Override it with
+`--nonlocal-grid-level 0..9`, or select a separate product quadrature with all
+three `--nonlocal-grid-radial-points`,
+`--nonlocal-grid-polar-points`, and `--nonlocal-grid-azimuth-points` flags.
+The ordinary `--grid-*-points` flags select a product XC grid, shared by default.
 
 For an independently retained inventory, the equivalent complete selection can
 also be generated before configuring CMake:
@@ -123,7 +241,7 @@ interpreter, runtime compiler or reference engine executes in this path.
 Numerical intermediates remain device-resident; native input handling, bounded
 status receipts and final publication are not claimed to be GPU work.
 See [the Hessian contract](../developer/dft_hessian.md) for admitted basis,
-full-rank DF, ECP quadrature and response gates.
+DF cutoff separation, ECP quadrature and response gates.
 
 Controls include `--device-budget-bytes` (2 GiB aggregate independently owned
 response arenas plus CLI output/direction storage; borrowed SCF storage is
@@ -133,7 +251,9 @@ separate), `--integral-budget-bytes` (64 MiB per source), `--grid-budget-bytes` 
 pairs per action). The pair cap is independent of memory; raise it explicitly
 when qualifying a larger grid. Response controls are `--response-rtol` (`1e-10`),
 `--response-atol` (`0`), `--response-restart` (`30`) and
-`--response-max-iterations` (`200`). Use a finite scheduler time limit for real
+`--response-max-iterations` (`200`). Dense `hessian` additionally accepts
+`--response-cache-precision fp32-proposal`; see the [CUDA response cache contract](hessians.md#supported-methods).
+Use a finite scheduler time limit for real
 GPU runs. Missing closure, failed solves, exceeded limits and nonfinite output
 fail with no partial JSON result. Diagnostics distinguish native execution time
 from an external complete-process wall measurement and expose source/response
@@ -360,7 +480,9 @@ generated C++ constants carry the exact semilocal components, coefficients,
 full-/short-/long-range exchange, nonlocal correlation, supported D3/D4 corrections,
 SCF domain, spin and MethodIR identity.
 The native method manifest remains the authority for stable C ABI IDs; these
-composition names are not new ABI IDs. CLI singlepoints and optimization use
+composition names are not new ABI IDs. The same manifest supplies exceptional
+public spellings for the shared KS catalog without cloning scientific programs.
+CLI singlepoints and optimization use
 the [named C/C++ preparation API](native_cpp.md#complete-named-ks-programs), which
 owns complete method assembly and execution.
 
@@ -534,33 +656,48 @@ replaced by a binary-only shortcut.
 
 ## Choose a preliminary density
 
-`run --initial-guess none|hf|lda|minao|huckel` forwards an explicit cold-start
+`run --initial-guess none|auto|hf|lda|minao|huckel` forwards a cold-start
 policy to native preparation. The CLI default is `none`, which retains the
 core-density start. Provider admission and bounded fallback follow the same
 [initial-guess contract](initial_guesses.md) as the SDK and Python API.
 
 ```bash
 generativeqc run molecule.xyz --method rhf --basis sto-3g \
-  --initial-guess huckel --initial-guess-bytes 268435456 --forces --json
+  --initial-guess auto --initial-guess-bytes 268435456 --forces --json
 ```
 
 `--initial-guess-max-iterations` limits preliminary iterations; its native
 default is 32. `--initial-guess-bytes` bounds preliminary numeric payloads;
-zero selects the native 256 MiB default. This is separate from the retained
+zero selects the native provider default (the checked per-system preparation
+bound for Hückel and 256 MiB for other providers). This is separate from the retained
 target calculation and allocator/provider overhead. A cap too small for the
 preparation records `budget_skipped` and uses the native core-density fallback.
 The target's convergence controls remain `--max-iterations`,
 `--energy-tolerance` and `--density-tolerance`.
 
-An explicit provider adds an `initial_guess` JSON record with the actual
+`auto` is opt-in for Direct FP64 CPU RHF/RKS with an expandable Gaussian basis.
+Native model discovery prefers Hückel and uses MINAO if only that automatic
+provider is available. The prepared target checks the actual element, ECP,
+and electron population. A domain miss uses the core density and reports
+`target_declined`, not `budget_skipped`. CUDA, fitted and unrestricted targets
+are outside the CLI's automatic mode.
+
+A resolved provider adds an `initial_guess` JSON record with the actual
 outcome, preliminary work, target attempts, discarded target work, numeric
 capacity and preparation time. Text output reports the provider, outcome and
 numeric capacity. SDK callers can copy the same native record through
 `Calculation::initial_guess_diagnostic()`; an unavailable record is `nullopt`.
+Automatic CLI output adds `resolved_kind`, which is `none` on a domain miss.
 
-These controls currently apply to `run`. Other commands reject them rather
-than ignoring a requested policy or omitting its capacity from a dry-run plan.
-Unsupported method/backend/provider combinations fail at native admission.
+For a supported Direct FP64 CPU RHF/RKS target, pass the same controls to
+`resources` and `run --host-bytes`. The dry run reports the native numeric
+requirement and whether the selected cap permits an attempt. It does not
+predict that the preliminary solve will converge. A cap that would skip
+preparation, or an automatic domain miss, does not reserve a seed or source
+workspace. A short *total*
+host budget does not change the requested guess or silently choose the
+core start: `run` rejects it before preparing SCF. Other commands do not
+accept an active cold-start policy in their inventories.
 
 ## Run correlated methods
 
@@ -593,33 +730,105 @@ reserve/headroom use exact integer rounding. Zero caps permit no allocation.
 `--diis-history 0` resolves to the native default of eight history vectors for
 both execution and planning; it does not disable DIIS or erase its capacities.
 
-Inventories cover CPU RHF/UHF including DF, CPU LDA/PBE RKS/UKS energy plans,
-small conventional CUDA HF, small CUDA DF resident/source/packed alternatives,
+Inventories cover CPU RHF/UHF including DF, CPU LDA/PBE/PBE0/B3LYP RKS/UKS energy plans,
+linked all-electron LDA/PBE RKS/UKS energy with `--density-fitting cpu` on s/p/d/f
+orbital and auxiliary bases, small conventional CUDA HF, small CUDA DF
+resident/source/packed alternatives,
 and conventional CUDA KS energy arenas. ECP workspace uses the same generated
 two-grid/radial-batching policy as native execution. Existing ECP-DF, orbital/
 auxiliary-size and other provider admission limits remain fail-closed.
-Unqualified correlated, tau-dependent, force, density-fitted KS and other
+Unqualified correlated, tau-dependent, force, other density-fitted KS and other
 inventories return JSON `status: unsupported` and exit 2; budget failures return
-`infeasible` and exit 2; feasible plans exit 0. The Python
-`Calculator.estimate_resources` estimator is the entry point that plans a
-qualified force context, because its per-context capability record knows which
-workspace the force consumer reserves. Output includes phase capacities, fleet
+`infeasible` and exit 2; feasible plans exit 0. Output includes phase capacities, fleet
 peaks, resident storage, effective limits, controls, topology/source identities
 and exclusions.
 `scope: native-cli-allocation-inventory-v1` is not a Python `ResourcePlan`
 checkpoint, process-RSS cap or free-memory guarantee.
 
+Add `--forces` to plan the linked Direct FP64 CPU KS force inventory for the
+listed LDA/PBE/PBE0/B3LYP energy programs and supported named corrections. A
+force plan covers s/p/d/f bases. The flag also plans forces for linked,
+all-electron FP64 CPU LDA/PBE RKS/UKS with a single full-range DF J provider.
+With `--cpu-packed-eri-budget-bytes`, planning charges the exact retained spherical
+ERI bytes across all `--batch` copies, separately from the modeled host peak.
+For a single supported CPU calculation (Direct RHF/KS, all-electron Direct UHF,
+or the semilocal DF-KS cases above), pass the same method, basis, fitting,
+initial-guess and force/packed flags to `run --host-bytes N` to admit against
+the modeled host peak before SCF preparation. All-electron Direct UHF accepts
+this cap for energy or energy and forces, without an initial guess provider.
+Fitted HF and ECP UHF inventories remain planning-only for this flag.
+`--host-reserve-bytes` and `--headroom-fraction` reduce the available limit.
+`run --json` reports the modeled peak and effective limit in
+`resource_admission`.
+
+For ordinary, all-electron Direct FP64 CPU LDA/PBE RKS/UKS without density
+fitting, packed ERIs, an initial guess or a corrected/nonlocal graph,
+`run --host-bytes` enforces the quoted inventory through a native host lease
+owned by the public named-KS `Batch` path. Explicit grid controls and force
+requests are included in the same quote and lease. The JSON
+`resource_admission.owner` is `native-direct-cpu-ks-host-lease-v1`; a lease or
+preparation failure stops the command without retrying through an unleased
+calculation. Other Direct CPU inventories may still be estimate-only. For CPU
+DF-KS, native preparation checks the actual system and auxiliary handles
+against the limit and retains the admitted property set. The prepared owner
+decides force capability. These limits do not bound opaque library allocations
+or process RSS. CPU DF-KS plans exclude the materialized DF derivative
+diagnostic, second-order products and preliminary guesses. An energy quote does
+not authorize force replay.
+
+For a single linked Direct FP64 CPU LDA, PBE, PBE0 or canonical B3LYP RKS/UKS
+system (including the named two-body D3(BJ) variants other than LDA), add
+`--property hessian` or `--property hvp` to include the native mandatory
+derivative reservation. Aliases with the same compiled MethodIR and execution
+controls receive the same inventory as the canonical selector. The JSON
+`method_ir_identity` records the scientific program; the full receipt
+`identity` still includes the submitted selector. B3LYP also uses the native
+scalar ECP inventories when admitted by the endpoint.
+No direction file is needed to size an HVP.
+The host peak conservatively overlaps the derivative with the complete energy
+and correction inventories. The dry-run accepts the same derivative byte flags
+as execution, including `--dispersion-budget-bytes`. With
+`--cpu-packed-eri-budget-bytes`, the inventory charges the exact retained packed
+value array instead of the dense array and keeps the ordinary conservative setup
+allowance. `packed_eri_inventory` reports the retained bytes and the separate
+packed cap. It requires a linked endpoint that admits a real-spherical s/p/d/f
+basis. This option also applies to linked CPU LDA/PBE spherical contexts.
+Pass `--host-bytes` to CPU `hessian` or `hvp` to enforce the same combined limit
+before SCF, after deducting any `--host-reserve-bytes` and `--headroom-fraction`. Remaining
+capacity can fund optional derivative storage up to `--numeric-budget-bytes`,
+using the same native capacity policy as the Python `ResourceBudget` path.
+The dry-run reports the minimum modeled peak as `peak_bytes.host` and, with a
+host limit, the selected caps in `derivative_inventory`. Execution reports
+the same admission in `diagnostics.resource_admission`. For admitted Direct CPU
+execution, including explicit packed ERIs and admitted scalar ECPs, it acquires
+a private native host ledger and reports its retained and workspace bytes as
+`native_host_lease`. The combined CLI limit also counts its own HVP direction
+buffer, which is outside the lease. The lease includes ECP setup capacity but
+does not promise optional response schedules, solver convergence, work limits, or
+process RSS. Without a host limit,
+`--numeric-budget-bytes` still caps the derivative itself. CUDA and methods
+without a matching primal inventory do not accept a combined
+Hessian/HVP host budget.
+
 Named PBE D3(BJ), D3(0), and D4(BJ-EEQ-ATM) RKS/UKS energy inventories
 combine the existing PBE inventory with the corresponding public native
 correction-capacity query.
 The electronic graph is checked against the compiled PBE catalog; a shared
-carrier enum does not admit hybrid or range-separated graphs. Correction plan and
-execution storage remains resident per item, including replicated CUDA tables.
+carrier enum does not admit hybrid or range-separated graphs. On CPU, canonical
+PBE0-D3(BJ) RKS combines the ordinary CPU PBE0 inventory with the same native D3
+capacity query. The bare and D3(BJ)-corrected canonical CPU B3LYP variants
+use the same full-range hybrid allocation layout, with the D3 owner charged
+only for the corrected variants. The canonical B3LYP and PBE0 D4(BJ-EEQ-ATM)
+RKS/UKS programs and their exact aliases use this full-range layout plus the
+native D4 fleet query for Direct FP64 all-electron energy and forces. Their
+inventory does not admit packed ERIs, ECPs, derivatives beyond forces, CUDA
+hybrids, or density fitting. Correction plan and execution storage remains
+resident per item, including replicated CUDA tables.
 `correction_inventory` reports those capacities and the equal-share minimum
 for `--dispersion-memory-bytes`. Both this local limit and the complete host/
-device budgets must fit. The legacy `pbe-d4-rks` selector, gCP composites, forces
-and density-fitted KS remain outside this dry-run scope. No compatibility force
-owner is reserved by this energy-only CLI inventory.
+device budgets must fit. The legacy `pbe-d4-rks` selector, gCP composites, CUDA
+KS forces and density-fitted corrections remain outside this dry-run scope. No
+compatibility force owner is reserved.
 
 ## Stable subcommand namespace
 

@@ -293,6 +293,15 @@ reach six for differentiated f functions without exposing a new public basis
 angular momentum. Exact exponential underflow contributes zero. No AO
 magnitude cutoff is applied, and nonfinite outputs fail explicitly.
 
+The host `AoBasis` evaluator groups adjacent selected records sharing an atom
+and primitive range, in chunks of at most ten components. Each group reuses
+displacement, radial exponentials and requested axis polynomials while retaining
+each jet's primitive/expansion-term accumulation and axis multiplication order.
+Scratch is bounded by the through-f/order-three domain, independent of grid and
+molecule size; no full-grid cache is required. Indexed selections are applied
+before grouping, so omitted AOs are not evaluated to fill a shell. The same
+evaluator serves RKS, UKS and spatial derivative consumers.
+
 Conservative pre-AO region envelopes use the same Gaussian primal's sparse AD
 coefficient operator. Absolute contributions are propagated before cancellation;
 they are not replaced by absolute coefficients of a simplified final jet.
@@ -458,7 +467,43 @@ geometry rebinding refreshes center geometry without changing topology. Phase
 storage remains optional, with the bounded cooperative traversal as fallback.
 Adjusted partitions retain logarithmic products.
 
-Equal-radius phased CUDA first derivatives use binary-scaled Becke products by
+Owners with admitted phase storage evaluate this first derivative by default
+on the analytic route: forward mode, without the pair panel. The route reuses
+the phased distance phase and the generated `point_pair` switch and coordinate
+partials, in four lanes:
+
+1. A (point, X) lane forms P_X = prod_{Y!=X} s_XY in the phased neighbor order,
+   as a binary-scaled product of its nonzero factors plus a zero count.
+2. One warp per point normalizes by the largest nonzero exponent.
+3. A (point, G) lane, for G not the owner, sums dP_B/dG over every B with
+   `ds_BG/dG = s'(c1 u_G - c2 e)`, the same expression in both pair
+   orientations, and forms `seed * dw/dG`. The u_G and e parts are summed
+   separately, and the owner pair is evaluated once more after the loop.
+4. One warp per point gives the moving owner `-sum_G`, by translation
+   invariance.
+
+Each (points, atom) block tables its atom's elemental radius adjustments
+against every neighbor. Owners above `stationary_becke_normalize_max_atoms`
+atoms with radii use a fallback instantiation that evaluates the adjustment
+per pair.
+
+The single-zero excluded-product derivative is retained, and saturated
+switches contribute exact zeros. Each pair is evaluated by both of its atoms
+in both the product and the motion lane, so `becke_pair_state_evaluations`
+counts two switch states per ordered pair. No logarithm or pair storage is
+needed. The phased output layout and `geometry_reduce` are unchanged.
+
+`GENERATIVEQC_STATIONARY_BECKE_ROUTE=analytic|phased` is captured when the
+native stationary owner is created. An unset value selects `analytic`, and
+`phased` restores the pair phases. Primitive-adjoint selections keep the pair
+phases, and binary-scaled products apply only there. `stationary_becke_analytic_metrics_v1`
+reports the selected route and the analytic batches, points and switch states.
+The phase metrics count analytic batches without pair domains or panels, at
+five launches per batch. See the
+[decision](../../.agents/notes/implemented/performance/2026-11-19-stationary-becke-analytic-route.md).
+
+On the phased pair route (`GENERATIVEQC_STATIONARY_BECKE_ROUTE=phased`),
+equal-radius CUDA first derivatives use binary-scaled Becke products by
 default for 96–128-atom owners with center geometry, already-admitted phase
 storage, and no primitive-adjoint selection. The lowering retains
 ordered switch products as a mantissa and integer exponent instead of sums
@@ -610,6 +655,39 @@ It contracts all nuclear coordinates with two pair passes per point instead of
 repeating the directional interpreter for each coordinate. Native execution,
 component budgets and output failure gates are distinct from full public
 DFT-force or CUDA qualification.
+
+### Native weight-direction tiles
+
+`dft::MolecularGrid::weight_direction` exports the analytic nuclear motion of
+the exact retained partition weights for a consecutive point tile. Grid points
+translate with their owning atoms; element/radial/angular measures and topology
+stay fixed. The nuclear direction is atom/Cartesian-major. The implementation
+shares its generated norm, ratio, Treutler-adjustment, Becke and normalized-log
+derivatives with `contract_weight_derivative`, including coincident-center and
+clipping conventions. It neither rebuilds displaced grids nor selects a
+reference-engine fallback.
+
+The caller supplies the numeric workspace returned by
+`weight_direction_workspace_bytes(count)`. It contains atom-sized partition
+derivatives and staged point outputs, rather than a full point/nuclear-coordinate
+Jacobian. Retained grid/provider storage, metadata and allocator overhead remain
+outside this query. `weight_direction_work(count)` exposes point and atom-pair
+visits before execution; every requested point traverses every atom pair.
+Bounded scratch therefore does not imply bounded complete-source work. A
+complete nuclear owner must compose this census with all other source work.
+
+Outputs publish only after the tile succeeds. Shape/capacity/nonfinite failures
+leave them unchanged. Workspace must not overlap inputs, outputs or retained
+grid storage; output may overlap the direction but not retained grid storage.
+Independent calls may execute concurrently with disjoint work/output buffers
+while the borrowed grid remains immutable. This source exports **weight motion
+only**, not moving AO jets, frozen XC Fock directions, integral/ECP derivatives
+or a complete molecular Hessian/TS endpoint.
+
+The optional native response target composes these tiles with normalized AO
+motion and a fixed-density GGA Fock direction; see
+[native CPU moving-grid XC source](dft_hessian.md#native-cpu-moving-grid-xc-source)
+for its identity, capacity, ownership and qualification boundaries.
 
 ## Density-fitted KS energies
 

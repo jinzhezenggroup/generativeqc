@@ -11,13 +11,20 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from itertools import product
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 from generativeqc import Calculator, GridSpec, KsOptions, _native
-from test_r1_native_forces import H2, METHODS, forbid_python_force, require_backend
+from test_r1_native_forces import (
+    CPU_AUTO_METHODS,
+    H2,
+    METHODS,
+    forbid_python_force,
+    require_backend,
+)
 from test_treutler_endpoints import reference
 
 if TYPE_CHECKING:
@@ -56,31 +63,95 @@ def installed_force_probe(
     return executable, cli, molecule, empty_path
 
 
-@pytest.mark.parametrize("device", ("cpu", "cuda"))
-@pytest.mark.parametrize("representation", ("cartesian", "spherical"))
-@pytest.mark.parametrize("fitted", (False, True))
-@pytest.mark.parametrize("spin", (0, 1))
 @pytest.mark.parametrize(
-    "method,functional,nonlocal_level",
-    [(method, functional, 0) for method, functional in METHODS]
-    + [("wb97m-v", "WB97M_V", 1)],
+    "device,representation,fitting,spin,method,functional,nonlocal_level,packed_bytes,range_fit",
+    [
+        (
+            device,
+            representation,
+            device if fitted else "none",
+            spin,
+            *program,
+            0,
+            "direct",
+        )
+        for device, representation, fitted, spin, program in product(
+            ("cpu", "cuda"),
+            ("cartesian", "spherical"),
+            (False, True),
+            (0, 1),
+            [(method, functional, 0) for method, functional in METHODS]
+            + [("wb97m-v", "WB97M_V", 1)],
+        )
+    ]
+    + [
+        pytest.param(
+            "cpu",
+            "spherical",
+            "none",
+            spin,
+            method,
+            functional,
+            0,
+            48,
+            "direct",
+            id=f"packed-{method}-{'uks' if spin else 'rks'}",
+        )
+        for method, functional in METHODS
+        if method in ("pbe0", "b3lyp")
+        for spin in (0, 1)
+    ]
+    + [
+        pytest.param(
+            "cpu",
+            "spherical",
+            "auto",
+            spin,
+            method,
+            functional,
+            0,
+            0,
+            "direct",
+            id=f"auto-cpu-curated-{method}-spin{spin}",
+        )
+        for (method, functional), spin in product(CPU_AUTO_METHODS, (0, 1))
+    ]
+    + [
+        pytest.param(
+            "cpu",
+            representation,
+            "auto",
+            spin,
+            "wb97m-v",
+            "WB97M_V",
+            0,
+            0,
+            range_fit,
+            id=f"auto-cpu-wb97mv-{representation}-spin{spin}-{range_fit}",
+        )
+        for representation, spin, range_fit in product(
+            ("cartesian", "spherical"), (0, 1), ("direct", "df")
+        )
+    ],
 )
 def test_installed_products_complete_forces_match_independent_oracle(
     installed_force_probe: tuple[Path, Path, Path, Path],
     device: str,
     representation: str,
-    fitted: bool,
+    fitting: str,
     spin: int,
     method: str,
     functional: str,
     nonlocal_level: int,
+    packed_bytes: int,
+    range_fit: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No product may replace the native force with a Python diagnostic.
 
     The open-shell H2 cation also exercises an empty beta population. Its
     non-axis-aligned bond prevents a one-component-only force comparison.
-    WB97M-V uses the explicitly mixed DF/exact-LR Hamiltonian in every product.
+    CPU Auto wB97M-V covers both the exact and fitted long-range providers.
     """
     require_backend(device)
     if device == "cpu" and method in {"m06-2x", "mn15"}:
@@ -88,11 +159,11 @@ def test_installed_products_complete_forces_match_independent_oracle(
     if device == "cuda" and method == "pbe50":
         pytest.skip("PBE50 SCF has a CPU provider only")
     pytest.importorskip("pyscf")
+    fitted = fitting != "none"
     if fitted and method == "wb97m-v":
-        monkeypatch.setenv("GENERATIVEQC_DF_RANGE_EXCHANGE", "direct")
+        monkeypatch.setenv("GENERATIVEQC_DF_RANGE_EXCHANGE", range_fit)
     forbid_python_force(monkeypatch)
     executable, cli, molecule, empty_path = installed_force_probe
-    fitting = device if fitted else "none"
     completed = subprocess.run(
         [
             str(executable),
@@ -102,6 +173,7 @@ def test_installed_products_complete_forces_match_independent_oracle(
             str(spin),
             fitting,
             str(nonlocal_level),
+            str(packed_bytes),
         ],
         env={**os.environ, "PATH": str(empty_path)},
         check=True,
@@ -111,58 +183,77 @@ def test_installed_products_complete_forces_match_independent_oracle(
     )
     sdk = json.loads(completed.stdout)
     assert sdk["supported_properties"] & _native.PROPERTY_FORCES
+    cli_args = [
+        str(molecule),
+        "--method",
+        f"{'lda_xc_pw' if method == 'lda' else method}-{'uks' if spin else 'rks'}",
+        "--basis",
+        "sto-3g",
+        "--representation",
+        representation,
+        "--density-fitting",
+        fitting,
+        "--backend",
+        device,
+        "--charge",
+        str(spin),
+        "--multiplicity",
+        str(spin + 1),
+        "--units",
+        "bohr",
+        "--grid-level",
+        "0",
+        *(
+            ["--nonlocal-grid-level", str(nonlocal_level)]
+            if method == "wb97m-v"
+            else []
+        ),
+        "--max-iterations",
+        "200",
+        "--energy-tolerance",
+        "1e-12",
+        "--density-tolerance",
+        "1e-10",
+        "--screening-tolerance",
+        "1e-13",
+        *(["--cpu-packed-eri-budget-bytes", str(packed_bytes)] if packed_bytes else []),
+        "--forces",
+        "--json",
+    ]
+    cli_env = {**os.environ, "PATH": str(empty_path)}
+    host_limit = None
+    if packed_bytes:
+        inventory = subprocess.run(
+            [str(cli), "resources", *cli_args],
+            env=cli_env,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        host_limit = json.loads(inventory.stdout)["peak_bytes"]["host"]
+        cli_args += ["--host-bytes", str(host_limit)]
     completed_cli = subprocess.run(
-        [
-            str(cli),
-            "run",
-            str(molecule),
-            "--method",
-            f"{'lda_xc_pw' if method == 'lda' else method}-{'uks' if spin else 'rks'}",
-            "--basis",
-            "sto-3g",
-            "--representation",
-            representation,
-            "--density-fitting",
-            fitting,
-            "--backend",
-            device,
-            "--charge",
-            str(spin),
-            "--multiplicity",
-            str(spin + 1),
-            "--units",
-            "bohr",
-            "--grid-level",
-            "0",
-            *(
-                ["--nonlocal-grid-level", str(nonlocal_level)]
-                if method == "wb97m-v"
-                else []
-            ),
-            "--max-iterations",
-            "200",
-            "--energy-tolerance",
-            "1e-12",
-            "--density-tolerance",
-            "1e-10",
-            "--screening-tolerance",
-            "1e-13",
-            "--forces",
-            "--json",
-        ],
-        env={**os.environ, "PATH": str(empty_path)},
+        [str(cli), "run", *cli_args],
+        env=cli_env,
         check=True,
         capture_output=True,
         text=True,
         timeout=120,
     )
     cli_result = json.loads(completed_cli.stdout)
+    if host_limit is not None:
+        assert cli_result["resource_admission"] == {
+            "modeled_host_peak_bytes": host_limit,
+            "effective_host_limit_bytes": host_limit,
+        }
     calculator = Calculator(
         method=f"{method}-{'uks' if spin else 'rks'}",
         basis="sto-3g",
         basis_representation=representation,
         device=device,
         density_fitting=fitting,
+        cpu_packed_eri_maximum_bytes=packed_bytes,
         ks_options=KsOptions(
             grid=GridSpec.treutler(0),
             nonlocal_grid=(
@@ -174,9 +265,13 @@ def test_installed_products_complete_forces_match_independent_oracle(
         density_tolerance=1e-10,
         screening_tolerance=1e-13,
     )
-    with calculator.prepare_batch(
-        [H2], charges=[spin], multiplicities=[spin + 1]
-    ) as batch:
+    fleet = {"charges": [spin], "multiplicities": [spin + 1]}
+    resource_plan = (
+        calculator.estimate_resources([H2], properties=("energy", "forces"), **fleet)
+        if packed_bytes
+        else None
+    )
+    with calculator.prepare_batch([H2], resource_plan=resource_plan, **fleet) as batch:
         assert batch._native_dft_force_eligible(0)
         cold = batch.execute(strict=True, properties=("energy", "forces")).items[0]
         warm = batch.execute(strict=True, properties=("energy", "forces")).items[0]
@@ -192,6 +287,7 @@ def test_installed_products_complete_forces_match_independent_oracle(
             grid_level=0,
             nonlocal_level=nonlocal_level,
             atom_values=H2,
+            fitted_range=range_fit == "df",
         )
     backend = (
         _native.BACKEND_CUDA if device == "cuda" else _native.BACKEND_CPU_REFERENCE

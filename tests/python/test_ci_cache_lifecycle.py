@@ -58,7 +58,17 @@ def test_cpu_consumers_share_master_namespace_without_publishing() -> None:
 def test_master_cpu_seed_executes_consumer_compiler_and_coverage_modes(
     tmp_path: Path,
 ) -> None:
-    build = _step("master-cpu-cache", "Compile GCC, instrumented GCC, and Clang")
+    job = _job("master-cpu-cache")
+    build_name = "Compile GCC, instrumented GCC, and Clang"
+    prepare_name = "Prepare native CPU seed codegen"
+    assert (
+        job.index("      - name: Prepare Python 3.11 environment\n")
+        < job.index(f"      - name: {prepare_name}\n")
+        < job.index(f"      - name: {build_name}\n")
+    )
+    prepare = _step("master-cpu-cache", prepare_name)
+    assert "uv pip install --python .venv/bin/python numpy" in prepare
+    build = _step("master-cpu-cache", build_name)
     script = textwrap.dedent(build.split("        run: |\n", 1)[1])
     calls = tmp_path / "calls.jsonl"
     cmake = tmp_path / "cmake"
@@ -103,6 +113,7 @@ def test_master_cpu_seed_executes_consumer_compiler_and_coverage_modes(
     for _, args in configures:
         assert "-DGENERATIVEQC_ENABLE_CUDA=OFF" in args
         assert "-DCMAKE_BUILD_TYPE=Release" in args
+        assert f"-DPython3_EXECUTABLE={tmp_path / '.venv/bin/python'}" in args
         assert "-DGENERATIVEQC_COMPILER_CACHE=ccache" in args
     plain, coverage, clang = [args for _, args in configures]
     assert "-DCMAKE_CXX_FLAGS=" in plain and "-DCMAKE_CXX_FLAGS=" in clang
@@ -172,7 +183,7 @@ def test_python_test_timeout_leaves_finite_setup_headroom() -> None:
     assert job_limits and test_limits
     shards = re.search(r"shard: \[([^\]]+)\]", job)
     assert shards
-    extended = {"posthf", "core-b", "compiler-heavy", "runtime-heavy"}
+    extended = {"posthf", "core-b", "core-c", "compiler-heavy", "runtime-heavy"}
     for shard in (value.strip() for value in shards[1].split(",")):
         for event in (
             "pull_request",
@@ -183,7 +194,8 @@ def test_python_test_timeout_leaves_finite_setup_headroom() -> None:
         ):
             context = {"matrix.shard": shard, "github.event_name": event}
             full = event in {"schedule", "workflow_dispatch"}
-            test_minutes = 90 if full else 35 if shard in extended else 30
+            longer = shard in extended or (event == "merge_group" and shard == "core-a")
+            test_minutes = 90 if full else 35 if longer else 30
             assert expression(test_limits[1], context) == test_minutes
             job_minutes = expression(job_limits[1], context)
             assert job_minutes == (100 if full else 60)

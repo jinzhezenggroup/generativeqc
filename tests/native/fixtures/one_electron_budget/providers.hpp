@@ -7,6 +7,7 @@ enum cudaError_t {
   cudaSuccess = 0,
   cudaErrorInvalidValue = 1,
   cudaErrorMemoryAllocation = 2,
+  cudaErrorInvalidDevice = 101,
   cudaErrorUnknown = 999,
   cudaErrorNotSupported = 801,
   cudaErrorInvalidResourceHandle = 400
@@ -40,6 +41,11 @@ inline cudaError_t cudaFree(void* p) {
   }
   return cudaSuccess;
 }
+// The host double has no stream queue. Async ownership uses the same census.
+inline cudaError_t cudaMallocAsync(void** p, std::size_t bytes, cudaStream_t) {
+  return cudaMalloc(p, bytes);
+}
+inline cudaError_t cudaFreeAsync(void* p, cudaStream_t) { return cudaFree(p); }
 inline cudaError_t cudaMemcpyAsync(void* dst, const void* src, std::size_t bytes, int,
                                    cudaStream_t) {
   std::memcpy(dst, src, bytes);
@@ -133,9 +139,10 @@ namespace generativeqc::integrals {
 inline constexpr std::size_t mandatory_bytes = 256, optional_bytes = 512;
 cudaError_t cuda_one_electron_workspace(const CudaOneElectronShape&,
                                         std::span<const CudaOneElectronShell>,
-                                        const CudaOneElectronOptions& options,
-                                        std::size_t& bytes) noexcept {
+                                        const CudaOneElectronOptions& options, std::size_t& bytes,
+                                        CudaOneElectronAdmissionLimit* limit) noexcept {
   bytes = 0;
+  if (limit && options.max_jobs == 1) *limit = {"ordered jobs", 2, options.max_jobs};
   if (options.max_workspace_bytes < mandatory_bytes || options.max_jobs == 1)
     return cudaErrorInvalidValue;
   bytes = options.parallel_streams && options.max_workspace_bytes >= optional_bytes
@@ -162,6 +169,11 @@ cudaError_t CudaOneElectronResponse::prepare(const CudaOneElectronShape& shape,
 }
 cudaError_t CudaOneElectronResponse::apply(const double*, const CudaOneElectronWeights&,
                                            const CudaOneElectronOutput&, cudaStream_t) noexcept {
+  return cudaSuccess;
+}
+cudaError_t CudaOneElectronResponse::enqueue_private(const double*, const CudaOneElectronWeights&,
+                                                     const CudaOneElectronOutput&, int*,
+                                                     cudaStream_t, std::size_t) noexcept {
   return cudaSuccess;
 }
 }  // namespace generativeqc::integrals

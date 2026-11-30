@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
 #include "runtime/host_component_trace.hpp"
 #include "scf/reference/mean_field.hpp"
+#include "scf/solver/cpu_target_eigen.hpp"
+#include "scf/solver/validation_products.hpp"
 
 namespace generativeqc::scf::solver {
 namespace {
@@ -77,12 +80,41 @@ double physical_energy(const Matrix& hcore, double nuclear, const std::vector<Ma
 }
 }  // namespace
 
+Matrix final_density_overlap_root(const Matrix& overlap, std::size_t n,
+                                  const Matrix* orthogonalizer) {
+  const ValidationProducts multiply({}, true);
+  if (orthogonalizer) return multiply(overlap, *orthogonalizer, n);
+  auto frame = cpu_preliminary_eigen(overlap, nullptr, nullptr, n);
+  auto scaled = frame.vectors;
+  for (std::size_t column = 0; column < n; ++column) {
+    if (frame.values[column] < 1e-10)
+      throw std::runtime_error("overlap matrix is singular or severely linearly dependent");
+    const double weight = std::sqrt(frame.values[column]);
+    for (std::size_t row = 0; row < n; ++row) scaled[row * n + column] *= weight;
+  }
+  return multiply(scaled, frame.vectors, n, false, true);
+}
+
+double maximum_orthonormal_density_error(const Matrix& root, const Matrix& reconstructed,
+                                         const Matrix& density, std::size_t n) {
+  Matrix delta(n * n);
+  for (std::size_t k = 0; k < delta.size(); ++k) delta[k] = reconstructed[k] - density[k];
+  const ValidationProducts multiply({}, true);
+  const auto transformed = multiply(multiply(root, delta, n), root, n, false, true);
+  double maximum = 0;
+  for (const double value : transformed) {
+    if (!std::isfinite(value)) return std::numeric_limits<double>::infinity();
+    maximum = std::max(maximum, std::abs(value));
+  }
+  return maximum;
+}
+
 bool validate_final_state(const FinalStateIdentity& current, const Matrix& overlap,
                           const Matrix& hcore, double nuclear_energy,
                           const std::vector<Matrix>& density, const PhysicalFockFrame& fock,
                           const FinalFrameCandidate& orbitals, const FinalStateLimits& limits,
                           FinalStateDiagnostic& diagnostic, std::string& detail,
-                          const FinalStateOperations* operations) {
+                          const FinalStateOperations* operations, const Matrix* overlap_root) {
   diagnostic = {};
   detail.clear();
   runtime::host_trace::Region trace("final_state_validation", dimension(overlap));
@@ -107,6 +139,22 @@ bool validate_final_state(const FinalStateIdentity& current, const Matrix& overl
                               limits, diagnostic, detail))
       return false;
   } else {
+    Matrix detached_root;
+    if (limits.require_canonicality) {
+      if (!overlap_root) {
+        try {
+          detached_root = final_density_overlap_root(overlap, n);
+        } catch (const std::runtime_error& error) {
+          detail = error.what();
+          return false;
+        }
+        overlap_root = &detached_root;
+      }
+      if (overlap_root->size() != n * n || !finite(*overlap_root)) {
+        detail = "invalid final-state overlap root";
+        return false;
+      }
+    }
     for (std::size_t spin = 0; spin < density.size(); ++spin) {
       const auto& frame = orbitals.spins[spin];
       if (!validate_eigen_frame(fock.spins[spin], &overlap, frame.values, frame.vectors, n,
@@ -127,8 +175,6 @@ bool validate_final_state(const FinalStateIdentity& current, const Matrix& overl
       for (std::size_t row = 0; row < n; ++row) electrons += ds[row * n + row];
       for (std::size_t k = 0; k < n * n; ++k) {
         drift = std::hypot(drift, reconstructed[k] - density[spin][k]);
-        diagnostic.maximum_density_error = std::max(diagnostic.maximum_density_error,
-                                                    std::abs(reconstructed[k] - density[spin][k]));
         diagnostic.maximum_commutator =
             std::max(diagnostic.maximum_commutator, std::abs(residual[k]));
         diagnostic.maximum_idempotency_error = std::max(
@@ -140,6 +186,9 @@ bool validate_final_state(const FinalStateIdentity& current, const Matrix& overl
                    std::abs(static_cast<double>(electrons - static_cast<long double>(weight) *
                                                                 current.occupied[spin])));
       if (limits.require_canonicality) {
+        const double error =
+            maximum_orthonormal_density_error(*overlap_root, reconstructed, density[spin], n);
+        diagnostic.maximum_density_error = std::max(diagnostic.maximum_density_error, error);
         // Export's absolute canonicality gate can be stricter than the scaled
         // eigen residual in an ill-conditioned AO metric. Include it in state
         // selection so rejection enters correction before W/reference output.
@@ -221,6 +270,11 @@ FinalStateSelection select_final_state(
       return result;
     }
     std::optional<FinalFrameCandidate> corrected;
+    std::optional<Matrix> overlap_root;
+    const auto density_metric = [&]() -> const Matrix& {
+      if (!overlap_root) overlap_root = final_density_overlap_root(overlap, n, &orthogonalizer);
+      return *overlap_root;
+    };
     const FinalFrameCandidate* frame = candidate;
     double previous_energy = std::numeric_limits<double>::quiet_NaN();
     for (unsigned step = 0;; ++step) {
@@ -238,9 +292,12 @@ FinalStateSelection select_final_state(
           (limits.allow_stationary_reuse ||
            (limits.allow_projector_checked_reuse && compute_weighted_density)) &&
           step == 0 && frame == candidate && !force_rebuild && !limits.require_canonicality;
-      const bool valid = frame && validate_final_state(current, overlap, hcore, nuclear_energy,
-                                                       density, physical, *frame, validation_limits,
-                                                       diagnostic, result.detail, operations);
+      const Matrix* host_root =
+          frame && limits.require_canonicality && !operations ? &density_metric() : nullptr;
+      const bool valid =
+          frame &&
+          validate_final_state(current, overlap, hcore, nuclear_energy, density, physical, *frame,
+                               validation_limits, diagnostic, result.detail, operations, host_root);
       // Only the explicitly stationary route can omit the physical projector.
       // The projector-checked route waives a redundant column-wise eigenframe
       // check, while still proving the same returned occupied density below.
@@ -305,24 +362,61 @@ FinalStateSelection select_final_state(
       if (accepted && compute_weighted_density && !stationary_reuse) {
         runtime::host_trace::Region check("final_state_fixed_point", n);
         ++result.fixed_point_checks;
-        if (!solve_physical(true)) return result;
-        // Reconstructing a retained frame can give exactly zero drift even
-        // when its orbitals came from an older Fock. This projector instead
-        // tests the fixed point of the current physical F[D], before force
-        // weights or occupied-response leases are authorized.
-        for (std::size_t spin = 0; spin < density.size(); ++spin) {
-          double norm = 0;
-          for (std::size_t k = 0; k < n * n; ++k) {
-            const double delta = projected[spin][k] - density[spin][k];
-            norm = std::hypot(norm, delta);
-            diagnostic.maximum_fixed_point_density_error =
-                std::max(diagnostic.maximum_fixed_point_density_error, std::abs(delta));
-          }
-          diagnostic.fixed_point_density_rms =
-              std::max(diagnostic.fixed_point_density_rms, norm / n);
-        }
+        // A resident probe of this exact validated density avoids staging F
+        // and its frame through the host. It never accepts a frame the
+        // canonical route would reject: any failed frame gate falls through.
         const double tolerance =
             std::min(limits.stationarity_tolerance.value_or(1e-8), limits.density_tolerance);
+        std::optional<FinalFixedPointProbe> probe;
+        if (operations && operations->fixed_point)
+          probe = operations->fixed_point(current, overlap, hcore, orthogonalizer, density,
+                                          physical, tolerance, limits.require_canonicality);
+        if (probe) {
+          result.eigen_solves += probe->eigen_solves;
+          result.fixed_point_eigen_solves += probe->eigen_solves;
+        }
+        if (probe && probe->eigen_accepted) {
+          diagnostic.maximum_fixed_point_density_error = probe->maximum_projector_error;
+          diagnostic.fixed_point_density_rms = probe->density_rms;
+          if (!probe->frames.empty()) {
+            // Promote exactly this checked frame/projector on rejection.
+            if (probe->frames.size() != density.size() ||
+                probe->projected.size() != density.size() ||
+                !std::all_of(probe->projected.begin(), probe->projected.end(),
+                             [n](const auto& d) { return symmetric(d, n); })) {
+              result.status = FinalStateStatus::ProviderFailure;
+              result.detail = "invalid resident fixed-point frame or projected density";
+              return result;
+            }
+            evaluated.emplace();
+            evaluated->spins = std::move(probe->frames);
+            projected = std::move(probe->projected);
+          }
+        } else {
+          if (!solve_physical(true)) return result;
+          // Reconstructing a retained frame can give exactly zero drift even
+          // when its orbitals came from an older Fock. This projector instead
+          // tests the fixed point of the current physical F[D], before force
+          // weights or occupied-response leases are authorized.
+          for (std::size_t spin = 0; spin < density.size(); ++spin) {
+            double norm = 0;
+            for (std::size_t k = 0; k < n * n; ++k) {
+              const double delta = projected[spin][k] - density[spin][k];
+              norm = std::hypot(norm, delta);
+              if (!limits.require_canonicality)
+                diagnostic.maximum_fixed_point_density_error =
+                    std::max(diagnostic.maximum_fixed_point_density_error, std::abs(delta));
+            }
+            if (limits.require_canonicality) {
+              const double error = maximum_orthonormal_density_error(
+                  density_metric(), projected[spin], density[spin], n);
+              diagnostic.maximum_fixed_point_density_error =
+                  std::max(diagnostic.maximum_fixed_point_density_error, error);
+            }
+            diagnostic.fixed_point_density_rms =
+                std::max(diagnostic.fixed_point_density_rms, norm / n);
+          }
+        }
         accepted = std::isfinite(diagnostic.maximum_fixed_point_density_error) &&
                    std::isfinite(diagnostic.fixed_point_density_rms) &&
                    diagnostic.maximum_fixed_point_density_error <= tolerance &&

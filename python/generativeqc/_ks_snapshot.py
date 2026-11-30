@@ -46,6 +46,11 @@ from .ks import (
     electronic_method_ir,
     uses_molecular_nonlocal_domain,
 )
+from .ks_diagnostics import (
+    CUDA_R2SCAN_STATIONARY_DOMAIN,
+    CUDA_R2SCAN_STATIONARY_DOMAIN_VERSION,
+    CUDA_SPLIT_HYBRID_STATIONARY_DOMAINS,
+)
 
 _SCF_DOMAIN_VERSION_BY_DOMAIN = {
     domain: version for version, domain in SCF_DOMAIN_BY_VERSION.items()
@@ -53,6 +58,16 @@ _SCF_DOMAIN_VERSION_BY_DOMAIN = {
 _META_GGA_CODES = frozenset(
     item["code"] for item in SEMILOCAL_FAMILIES if item["requires_tau"]
 )
+
+
+def _required_snapshot_proof(library: typing.Any, name: str) -> typing.Any:
+    """Require native provenance rather than reconstructing it from options."""
+    try:
+        return getattr(library, f"generativeqc_ks_snapshot_{name}_v1")
+    except AttributeError as error:
+        raise NotImplementedError(
+            f"native library lacks KS snapshot {name} proof"
+        ) from error
 
 
 def _integral_source_resources(
@@ -266,6 +281,7 @@ class NativeKsSnapshot:
         "nonlocal_density_policy",
         "nonlocal_grid",
         "nonlocal_grid_spec",
+        "scf_domain",
         "stationarity_tolerance",
         "values",
     )
@@ -285,7 +301,13 @@ class NativeKsSnapshot:
             raise AttributeError("native KS snapshot provenance is immutable")
         super().__delattr__(name)
 
-    def __init__(self, batch: typing.Any, index: typing.Any) -> None:
+    def __init__(
+        self,
+        batch: typing.Any,
+        index: typing.Any,
+        *,
+        allow_reference_domain: bool = False,
+    ) -> None:
         if not isinstance(batch, PreparedBatch):
             raise TypeError("stationary snapshot requires a native PreparedBatch")
         if type(index) is not int or not 0 <= index < batch.system_count:
@@ -328,18 +350,15 @@ class NativeKsSnapshot:
             )
             object.__setattr__(self, "_handle", handle.value)
             self.metadata = tuple(metadata)
-            tolerance = getattr(
-                lib, "generativeqc_ks_snapshot_stationarity_tolerance_v1", None
+            tolerance = _required_snapshot_proof(lib, "stationarity_tolerance")
+            allowance = ct.c_double()
+            tolerance.argtypes = [ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_double)]
+            tolerance.restype = ct.c_int
+            _native.check(
+                lib,
+                tolerance(batch._batch, self._handle, ct.byref(allowance)),
+                context=batch._context,
             )
-            allowance = ct.c_double(1e-8)
-            if tolerance is not None:
-                tolerance.argtypes = [ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_double)]
-                tolerance.restype = ct.c_int
-                _native.check(
-                    lib,
-                    tolerance(batch._batch, self._handle, ct.byref(allowance)),
-                    context=batch._context,
-                )
             if not np.isfinite(allowance.value) or not 0 < allowance.value <= 1e-4:
                 raise ValueError("invalid native stationary force allowance")
             self.stationarity_tolerance = allowance.value
@@ -357,6 +376,22 @@ class NativeKsSnapshot:
                     if expected_domain == SPLIT_HYBRID_SCF_DOMAIN
                     else _SCF_DOMAIN_VERSION_BY_DOMAIN.get(expected_domain)
                 )
+            family = SEMILOCAL_FAMILY_BY_CODE.get(functional_code)
+            scf_domain = options.scf_domain
+            if metadata[7] in CUDA_SPLIT_HYBRID_STATIONARY_DOMAINS:
+                raise NotImplementedError(
+                    "legacy KS snapshots cannot consume CUDA variational split-hybrid domains"
+                )
+            if (
+                allow_reference_domain
+                and family is not None
+                and family["symbol"] == "R2scan"
+                and scf_domain == family["scf_domain"]
+                and metadata[0] in (1, 3, 5, 8, 9)
+                and metadata[7] == CUDA_R2SCAN_STATIONARY_DOMAIN_VERSION
+            ):
+                scf_domain = CUDA_R2SCAN_STATIONARY_DOMAIN
+                expected_domain_version = CUDA_R2SCAN_STATIONARY_DOMAIN_VERSION
             if (
                 expected_domain_version is None
                 or metadata[0] not in (1, 2, 3, 4, 5, 6, 7, 8, 9)
@@ -365,6 +400,7 @@ class NativeKsSnapshot:
                 raise NotImplementedError(
                     "unsupported native KS snapshot/domain version"
                 )
+            self.scf_domain = scf_domain
             cpu = metadata[0] in (2, 4, 6, 7)
             if (metadata[12] == 2**64 - 1) != cpu:
                 raise ValueError("native KS snapshot backend/device mismatch")
@@ -406,24 +442,7 @@ class NativeKsSnapshot:
     def fock_provider_proof(self) -> tuple[str, str | None, float]:
         """Read the live native J/K approximation instead of inferring it."""
         self.check_current()
-        binding = getattr(
-            self._library, "generativeqc_ks_snapshot_fock_provider_v1", None
-        )
-        if binding is None:
-            # Older exact-only libraries may omit native provider provenance.
-            # A requested fitted state must never acquire a guessed identity.
-            if (
-                getattr(
-                    self._batch._calculator,
-                    "_density_fitting_mode",
-                    _native.DENSITY_FITTING_NONE,
-                )
-                == _native.DENSITY_FITTING_NONE
-            ):
-                return "exact", ("exact" if self.coefficients[2] else None), 0.0
-            raise NotImplementedError(
-                "native library lacks density-fitted KS provider provenance"
-            )
+        binding = _required_snapshot_proof(self._library, "fock_provider")
         binding.argtypes = [
             ct.c_void_p,
             ct.c_void_p,
@@ -1009,31 +1028,24 @@ class NativeKsSnapshot:
         )
 
     def _decode_nonlocal_grid(self, options: typing.Any) -> None:
-        """Authenticate the independent prescription and exact collocation source.
-
-        A point-count collision is not equality. Legacy snapshots may retain
-        the primary grid only when the caller did not request a distinct rule.
-        """
+        """Read the native independent quadrature or its explicit absence."""
         from generativeqc_compiler.dft.grid import ExplicitGrid, GridSpec
 
         requested = options.nonlocal_grid or options.grid
-        binding = getattr(
-            self._library, "generativeqc_ks_snapshot_nonlocal_grid_v1", None
-        )
+        binding = _required_snapshot_proof(self._library, "nonlocal_grid")
         count = ct.c_size_t()
-        if binding is not None:
-            binding.argtypes = [
-                ct.c_void_p,
-                ct.c_void_p,
-                ct.POINTER(ct.c_double),
-                ct.c_size_t,
-                ct.POINTER(ct.c_size_t),
-            ]
-            binding.restype = ct.c_int
-            _native.check(
-                self._library,
-                binding(self._batch._batch, self._handle, None, 0, ct.byref(count)),
-            )
+        binding.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.POINTER(ct.c_size_t),
+        ]
+        binding.restype = ct.c_int
+        _native.check(
+            self._library,
+            binding(self._batch._batch, self._handle, None, 0, ct.byref(count)),
+        )
         if count.value == 0:
             if options.has_separate_nonlocal_grid:
                 raise ValueError(
@@ -1237,11 +1249,8 @@ class NativeKsSnapshot:
             # Legacy CUDA v1/v3 do not carry Hamiltonian records. Only the
             # live native proof may promote them to all-electron; absence of
             # an ECP suffix alone is insufficient provenance for CPKS.
-            hamiltonian = "all-electron" if self.backend == "cpu" else "unbound"
-            proof = getattr(
-                self._library, "generativeqc_ks_snapshot_hamiltonian_v1", None
-            )
-            if self.backend == "cuda" and proof is not None:
+            if self.backend == "cuda":
+                proof = _required_snapshot_proof(self._library, "hamiltonian")
                 proof.argtypes = [ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_uint32)]
                 proof.restype = ct.c_int
                 kind = ct.c_uint32()
@@ -1249,9 +1258,11 @@ class NativeKsSnapshot:
                     self._library,
                     proof(self._batch._batch, self._handle, ct.byref(kind)),
                 )
-                if kind.value == 0:
-                    hamiltonian = "all-electron"
-            self.hamiltonian = hamiltonian
+                if kind.value != 0:
+                    raise ValueError(
+                        "native CUDA KS snapshot lacks matching ECP records"
+                    )
+            self.hamiltonian = "all-electron"
         self.coefficients = (
             tuple(take((3,))) if self.metadata[0] in (6, 7, 8, 9) else (1.0, 1.0, 0.0)
         )
@@ -1318,7 +1329,7 @@ class NativeKsSnapshot:
             )
         if offset != len(self.values):
             raise ValueError("native KS snapshot wire length mismatch")
-        if self.hamiltonian != "unbound" and not np.isclose(
+        if not np.isclose(
             arrays["occupations"].sum(),
             atoms[:, 0].sum() - sum(self.ecp_cores) - charge,
             atol=1e-10,
@@ -1434,7 +1445,7 @@ class NativeKsSnapshot:
                 {
                     "native_owner": owner,
                     "functional": spec.identity,
-                    "scf_domain": options.scf_domain,
+                    "scf_domain": self.scf_domain,
                     "grid": grid.identity,
                     **(
                         {"grid_provenance": dict(self.grid_provenance)}
@@ -1467,7 +1478,7 @@ class NativeKsSnapshot:
             functional_identity=spec.identity,
             # The derivative bridge consumes this exact SCF point model;
             # interior-v1 remains a separate diagnostic contract.
-            regularization_identity=canonical_hash({"scf_domain": options.scf_domain}),
+            regularization_identity=canonical_hash({"scf_domain": self.scf_domain}),
             provider_identity=canonical_hash(provider_payload),
             owner=owner,
             solve_epoch=epoch,
@@ -1500,6 +1511,7 @@ class NativeKsSnapshot:
         tau: typing.Any = None,
     ) -> typing.Any:
         """Return SCF-domain point energy and Cartesian first derivatives."""
+        self.require_derivative_domain()
         self.check_current()
         if not isinstance(functional, FunctionalSpec):
             raise TypeError("XC point evaluation requires a typed functional")
@@ -1819,6 +1831,13 @@ class NativeKsSnapshot:
         if not np.isfinite(output).all():
             raise ArithmeticError("nonfinite native ECP derivatives")
         return immutable(output)
+
+    def require_derivative_domain(self) -> None:
+        """Disallow the incumbent point and response recipes on reference exports."""
+        if self.scf_domain == CUDA_R2SCAN_STATIONARY_DOMAIN:
+            raise NotImplementedError(
+                "legacy KS derivatives cannot consume the CUDA r2SCAN variational domain"
+            )
 
     def validate(self, state: typing.Any) -> None:
         """Reject copied labels and even self-consistent replacement matrices."""

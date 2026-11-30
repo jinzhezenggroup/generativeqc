@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <stdexcept>
 #include <string_view>
@@ -19,6 +20,8 @@
 
 namespace generativeqc::dft {
 namespace {
+std::atomic<std::uint64_t> next_center_pair_epoch{1};
+
 void require_stationary_call(int status, const std::array<char, 512>& error) {
   // Private executor codes are device/host OOM (2/3) and driver failure (4),
   // not the public enum. Driver failure must not trigger a numerical seed
@@ -228,7 +231,12 @@ CudaStationaryController::CudaStationaryController(const core::System& system, c
     resources_.grid_prepare_device_delta = metrics.prepare_device_delta;
     if (metrics.provider_retained_bytes > storage.provider_allowance)
       throw std::runtime_error("native stationary grid provider exceeds its retained allowance");
-    if (admit_map && capacity.ao_map_bytes && system.ecp_terms.empty()) {
+    // A dense ablation must use this same complete native endpoint, rather
+    // than changing the scientific model or routing through Python forces.
+    // This control can only decline an otherwise admitted optional map.
+    const auto* ao_map_control = std::getenv("GENERATIVEQC_CUDA_FORCE_ACTIVE_AO");
+    const bool ao_map_enabled = !ao_map_control || std::string_view(ao_map_control) != "0";
+    if (ao_map_enabled && admit_map && capacity.ao_map_bytes && system.ecp_terms.empty()) {
       // The controller owns an immutable basis and borrows its parent's frozen
       // quadrature for its entire lifetime. Geometry updates replace that parent
       // and controller. The grid owner additionally checks its geometry epoch,
@@ -256,6 +264,27 @@ CudaStationaryController::CudaStationaryController(const core::System& system, c
 
 CudaStationaryController::~CudaStationaryController() { close(); }
 
+void CudaStationaryController::attach_center_pairs(CudaKsResidentGridBinding& grid) const noexcept {
+  const auto& token = center_pair_token_;
+  if (!binding_->center_pairs || !token || grid.atoms < 2 || grid.device_id != device_ ||
+      grid.quadrature_owner != quadrature_.owner || grid.points != quadrature_.points ||
+      grid.weights != quadrature_.weights || grid.atomic_weights != quadrature_.atomic_weights ||
+      grid.atom_offsets != quadrature_.atom_offsets ||
+      grid.atomic_radii != quadrature_.atomic_radii ||
+      grid.point_count != quadrature_.point_count || grid.atoms != centers_.size() / 3 ||
+      grid.points_per_atom != points_per_atom_ ||
+      grid.coincident_tolerance != coincident_tolerance_ ||
+      grid.partition_iterations != binding_->model.partition_iterations ||
+      grid.density != token.alpha || grid.nao != aos_ || grid.spins != token.spins ||
+      grid.stream != token.stream || grid.owner != token.owner ||
+      grid.solve_epoch != token.solve_epoch || grid.generation != token.generation)
+    return;
+  if (const auto* pairs = binding_->center_pairs(stationary_)) {
+    grid.center_pairs = pairs;
+    grid.center_pair_epoch = center_pair_epoch_;
+  }
+}
+
 void CudaStationaryController::close() noexcept {
   // The stationary consumer borrows the grid stream and tile storage. It must
   // drain/die first on every ordinary and exceptional lifecycle path.
@@ -278,6 +307,7 @@ generativeqc_status CudaStationaryController::gradient(
     const CudaKsResidentFittedProjectionBinding* fitted_projection,
     const CudaKsResidentOccupiedFactorBinding* occupied_factor) {
   detail.clear();
+  center_pair_token_ = {};
   struct ReuseAttempt {
     NonlocalOwner* owner;
     bool complete{};
@@ -338,12 +368,14 @@ generativeqc_status CudaStationaryController::gradient(
         (spec.exchange.present && spec.exchange.coefficient != expected_exchange) ||
         (spec.spin == scf::FockSpin::Restricted ? 1U : 2U) != density.spins)
       throw std::invalid_argument("native stationary profile disagrees with prepared Fock model");
-    if (composite &&
-        (!range || !nonlocal_ || !nonlocal || !*nonlocal || nonlocal->device_id != device_ ||
+    if (binding_->model.nonlocal_b != 0 &&
+        (!nonlocal_ || !nonlocal || !*nonlocal || nonlocal->device_id != device_ ||
          nonlocal->owner != density.owner || nonlocal->solve_epoch != density.solve_epoch ||
          nonlocal->generation != density.generation ||
-         nonlocal->point_count != nonlocal_->quadrature.point_count ||
-         range->spec.exchange.omega != binding_->model.range_omega ||
+         nonlocal->point_count != nonlocal_->quadrature.point_count))
+      throw std::invalid_argument("native nonlocal final-state lease mismatch");
+    if (composite &&
+        (!range || range->spec.exchange.omega != binding_->model.range_omega ||
          range->spec.exchange.coefficient !=
              (density.spins == 1 ? -0.5 : -1.0) *
                  (binding_->model.long_range_exchange - binding_->model.short_range_exchange)))
@@ -414,17 +446,18 @@ generativeqc_status CudaStationaryController::gradient(
       auto* effective = pair.effective.get();
       auto* seeds = pair.seeds.get();
       nlc::enqueue_vv10_molecular_domain_cuda(
-          stream, points, generated::kMolecularVv10DensityThreshold, quadrature.weights,
-          nonlocal->density, nonlocal->gradient, effective, effective + points,
-          effective + 2 * points, pair.errors.get() + 1);
+          stream, points, generated::kMolecularVv10DensityThreshold,
+          generated::kMolecularVv10WeightThreshold, quadrature.weights, nonlocal->density,
+          nonlocal->gradient, effective, effective + points, effective + 2 * points,
+          pair.errors.get() + 1);
       const auto& model = binding_->model;
-      const nlc::Vv10Parameters parameters{nlc::Vv10Variant::vv10, model.nonlocal_b,
+      const nlc::Vv10Parameters parameters{model.nonlocal_variant, model.nonlocal_b,
                                            model.nonlocal_c, model.nonlocal_coefficient};
       const auto* selected = std::getenv("GENERATIVEQC_VV10_PAIR_SCHEDULE");
       const std::string schedule = selected ? selected : "";
-      const bool reuse_admitted = nonlocal_reuse_selected(points) &&
-                                  points <= (std::uint64_t{1} << 32) &&
-                                  model.nonlocal_coefficient <= 0x1p32;
+      const bool reuse_admitted =
+          parameters.variant == nlc::Vv10Variant::vv10 && nonlocal_reuse_selected(points) &&
+          points <= (std::uint64_t{1} << 32) && model.nonlocal_coefficient <= 0x1p32;
       const int* mismatch = nullptr;
       pair.comparison_issued = false;
       if (reuse_admitted && pair.reuse_ready && schedule == pair.reuse_schedule) {
@@ -614,7 +647,7 @@ generativeqc_status CudaStationaryController::gradient(
       if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
       status = composite ? scf::consume_prepared_cuda_direct_rsh_energy_derivatives_device(
                                fock, *range, density.alpha, density.beta, density.matrix_elements,
-                               consume, detail)
+                               consume, detail, allow_spatial_default)
                          : scf::consume_prepared_cuda_direct_shell_full_range_derivatives_device(
                                fock, density.alpha, density.beta, density.matrix_elements, consume,
                                detail,
@@ -680,11 +713,18 @@ generativeqc_status CudaStationaryController::gradient(
         work.discovery_ao_jet_values - previous_grid_work.discovery_ao_jet_values);
     runtime::cuda_trace::trace_counter("grid_discovery_passes",
                                        work.discovery_passes - previous_grid_work.discovery_passes);
-    runtime::cuda_trace::trace_counter("indexed_grid", indexed_grid_ ? 1 : 0);
+    // An admitted FP64 map is not consumed by the separate FP32 grid route.
+    runtime::cuda_trace::trace_counter("indexed_grid", indexed_grid_ && !mixed_grid ? 1 : 0);
     runtime::cuda_trace::trace_counter("cached_geometry", resources_.cached_geometry ? 1 : 0);
     runtime::cuda_trace::trace_counter("grid_tile_points", tile_points_);
     runtime::cuda_trace::trace_counter("shared_nonlocal_grid", shared_nonlocal_grid ? 1 : 0);
     output.swap(candidate);
+    // The force owner and its grid use private streams. Successful terminal
+    // completion fences their writes before publication on the KS lease.
+    if (!mixed_grid && resources_.cached_geometry) {
+      center_pair_token_ = density;
+      center_pair_epoch_ = next_center_pair_epoch.fetch_add(1, std::memory_order_relaxed);
+    }
     reuse_attempt.complete = true;
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (const std::bad_alloc&) {

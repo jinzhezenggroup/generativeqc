@@ -9,10 +9,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from generativeqc_compiler.method.stationary_cuda import _qualified_aot_profile
 from generativeqc_compiler.method.stationary_native_cuda import (
     NATIVE_STATIONARY_CUDA_PROFILES,
     emit_native_stationary_profile_cuda,
+    native_stationary_profile,
 )
 
 if TYPE_CHECKING:
@@ -35,26 +35,40 @@ def test_pair_state_accounting_tracks_executed_schedule(
     tmp_path: Path, native_cxx: NativeCxx
 ) -> None:
     """Reserved FP64 phase panels must not undercount bounded FP32 pair work."""
-    body = _definition(
-        (ROOT / "src/dft/stationary_gradient_cuda.cuh").read_text(),
-        "bool retains_becke_pair_state(",
+    header = (ROOT / "src/dft/stationary_gradient_cuda.cuh").read_text()
+    body = "\n".join(
+        _definition(header, signature)
+        for signature in (
+            "bool retains_becke_pair_state(",
+            "bool analytic_becke_active(",
+            "uint64_t becke_pair_states(",
+        )
     )
     source = tmp_path / "pair_work.cpp"
     source.write_text(
-        "#include <cassert>\n#include <cstddef>\n#include <initializer_list>\n"
+        "#include <cassert>\n#include <cstddef>\n#include <cstdint>\n"
+        "#include <initializer_list>\n"
         "constexpr size_t stationary_becke_retained_max_atoms=32;\n"
         "struct Owner { bool phased_storage; size_t atoms,becke_threads_per_point;\n"
+        "bool becke_analytic,becke_primitive;\n"
         + body
         + "\n};\n"
         + r"""
 int main() {
   for(size_t atoms:{size_t(3),size_t(32),size_t(33),size_t(48),size_t(128)})
     for(size_t threads:{size_t(1),size_t(32)})
-      for(bool phased:{false,true}) for(bool fp32:{false,true}) {
-        const Owner owner{phased,atoms,threads};
+      for(bool phased:{false,true}) for(bool fp32:{false,true})
+      for(bool analytic:{false,true}) for(bool primitive:{false,true}) {
+        const Owner owner{phased,atoms,threads,analytic,primitive};
         const size_t expected = (threads>1 && atoms<=32) || (phased && !fp32) ? 1 : 2;
         assert((owner.retains_becke_pair_state(fp32)?1U:2U)==expected);
         if(!fp32) assert(owner.retains_becke_pair_state()==owner.retains_becke_pair_state(false));
+        // Analytic product and motion lanes each evaluate every ordered pair.
+        const bool forward = phased && !fp32 && analytic && !primitive;
+        assert(owner.analytic_becke_active(fp32)==forward);
+        const uint64_t ordered = 7 * atoms * (atoms - 1);
+        const uint64_t retained = expected == 1 ? ordered / 2 : ordered;
+        assert(owner.becke_pair_states(7, fp32)==(forward ? 2 * ordered : retained));
       }
 }
 """
@@ -71,7 +85,7 @@ def test_cached_phase_reservation_and_bounded_fallback(
 ) -> None:
     """Qualify actual generated policy and allocation arithmetic, not source hashes."""
     generated = emit_native_stationary_profile_cuda(profile)
-    plan = _qualified_aot_profile(profile).plan
+    plan = native_stationary_profile(profile).plan
     policy_begin = generated.index("constexpr size_t native_phased_becke_min_atoms =")
     policy = generated[policy_begin : generated.index(";", policy_begin) + 1]
     runtime = (ROOT / "src/dft/native_stationary_runtime.cuh").read_text()
@@ -107,7 +121,7 @@ constexpr size_t stationary_geometry_max_scratch_bytes = 64U << 20;
         + definitions
         + """
 int main() {
-  for (size_t atoms : {2U, 24U, 32U, 47U, 48U, 64U, 96U, 128U})
+  for (size_t atoms : {2U, 24U, 32U, 47U, 48U, 64U, 96U, 128U, 129U, 144U, 300U})
     for (size_t points : {64U, 128U, 256U, 512U})
       for (size_t lanes : {size_t{1}, points}) {
         const size_t pairs = atoms * (atoms - 1) / 2;
@@ -127,9 +141,6 @@ int main() {
         assert(cached_budget >= bounded_budget);
         if (phase) assert(cached_budget - 1 < minimum + centers + phase);
       }
-  assert(native_phased_becke_bytes(129, 256, 256) == 0);
-  assert(native_numeric_bytes(129, 224, 672, 256, 1,
-                              stationary_spin_blocks, 256, true) > 0);
   bool rejected = false;
   try { (void)native_numeric_bytes(std::numeric_limits<size_t>::max(), 224, 672,
                                   256, 1, stationary_spin_blocks, 256, true); }
@@ -147,27 +158,47 @@ int main() {
 
 
 @pytest.mark.parametrize(
-    ("profile", "native_admitted", "force_tile_points"),
+    ("profile", "native_admitted", "force_tile_points", "atom_count"),
     [
         pytest.param(
             profile,
             True,
             None,
-            id=profile,
+            atom_count,
+            id=f"{profile}-{atom_count}",
         )
         for profile in NATIVE_STATIONARY_CUDA_PROFILES
+        for atom_count in (48, 96, 128)
     ]
     + [
-        pytest.param(profile, True, 1024, id=profile + "-force1024")
+        pytest.param(
+            profile, True, 1024, atom_count, id=f"{profile}-force1024-{atom_count}"
+        )
         for profile in ("pbe_rks", "pbe0_rks", "wb97mv_rks")
+        for atom_count in (48, 96, 128)
+    ]
+    + [
+        pytest.param(
+            "pbe_rks",
+            True,
+            1024,
+            144,
+            id="pbe_rks-force1024-144",
+            marks=pytest.mark.skipif(
+                os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+                reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the large force replay",
+            ),
+        )
     ]
     + [
         # The public upper bound exceeds the geometry lane/scratch cap and
         # must still execute the complete force through its bounded fallback.
-        pytest.param("pbe0_rks", True, 4096, id="pbe0_rks-force4096")
+        pytest.param(
+            "pbe0_rks", True, 4096, atom_count, id=f"pbe0_rks-force4096-{atom_count}"
+        )
+        for atom_count in (48, 96, 128)
     ],
 )
-@pytest.mark.parametrize("atom_count", (48, 96, 128))
 def test_phase_force_matches_energy_derivatives_and_existing_fallback(
     profile: str, native_admitted: bool, force_tile_points: int | None, atom_count: int
 ) -> None:
@@ -194,7 +225,7 @@ def test_phase_force_matches_energy_derivatives_and_existing_fallback(
     calculator = Calculator(
         # Compiler profile identifiers are not public method aliases (e.g.
         # wb97mv_rks). Exercise the exact scientific graph being qualified.
-        method=_qualified_aot_profile(profile).plan.method,
+        method=native_stationary_profile(profile).plan.method,
         basis="sto-3g",
         device="cuda",
         device_id=int(os.environ.get("GENERATIVEQC_TEST_DEVICE_ID", "0")),
@@ -336,6 +367,7 @@ def test_phase_creation_respects_budget_and_preserves_failure_cleanup(
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include "runtime/bounded_workspace.hpp"
 using std::size_t;
 struct uint2 { unsigned first, second; };
 struct DeviceAllocationError : std::runtime_error { using std::runtime_error::runtime_error; };
@@ -381,7 +413,7 @@ void stationary_destroy(void* pointer) {
         + """
 int main() {
   char error[256]{};
-  for (size_t atoms : {24U, 48U, 96U, 128U})
+  for (size_t atoms : {24U, 48U, 96U, 128U, 144U, 300U})
     for (size_t lanes : {1U, 256U}) {
       const size_t centers = 48 * atoms * (atoms - 1) / 2;
       const size_t phase = native_phased_becke_bytes(atoms, 256, lanes);
@@ -414,12 +446,14 @@ int main() {
 """
     )
     executable = native_cxx.build_executable(
-        [source], tmp_path / "phase_creation", compile_args=["-std=c++20", "-O0"]
+        [source],
+        tmp_path / "phase_creation",
+        compile_args=["-std=c++20", "-O0", f"-I{ROOT / 'src'}"],
     )
     subprocess.run([str(executable)], check=True, timeout=10)
 
 
-def test_phase_allocation_driver_fault_is_not_a_seed_retry(
+def test_phase_admission_and_allocation_error_boundaries(
     tmp_path: Path, native_cxx: NativeCxx
 ) -> None:
     """Execute real allocation/error boundaries against inert CUDA operations.
@@ -493,9 +527,10 @@ constexpr size_t native_phased_becke_min_atoms = 48, stationary_spin_blocks = 1,
 constexpr size_t stationary_becke_retained_max_atoms = 32, stationary_becke_max_atoms = 128;
 constexpr size_t stationary_becke_pair_tile_rows = 4, stationary_becke_control_bytes = 16,
                  stationary_becke_threads = 32;
-constexpr bool stationary_becke_cooperative_normalize = false;
+constexpr bool stationary_becke_cooperative_normalize = true;
 constexpr size_t stationary_becke_normalize_max_atoms = 128,
-                 stationary_becke_normalize_point_lanes = 1;
+                 stationary_becke_normalize_point_lanes = 4;
+constexpr size_t phase_worker_shared_bytes = 4096;
 constexpr size_t stationary_geometry_max_lanes = 1024,
                  stationary_geometry_max_scratch_bytes = 64U << 20;
 namespace generativeqc_grid_adjoint {
@@ -516,6 +551,7 @@ struct Owner {
       synchronizations{};
   bool failed{}, topology_ready{}, becke_normalize_supported{}, becke_normalize_cooperative{},
       becke_binary_scaled_requested{};
+  bool becke_analytic{true}, becke_analytic_automatic{true};
   void *center_pairs{};
 };
 struct NativeOwner {
@@ -541,14 +577,18 @@ struct cudaFuncAttributes {
   int maxThreadsPerBlock = 1024;
   size_t sharedSizeBytes = 0;
 };
-template <class F> int cudaFuncGetAttributes(cudaFuncAttributes *, F) { return 0; }
+template <bool> void phased_becke_normalize_cooperative() {}
+cudaFuncAttributes plain_attributes, scaled_attributes;
+int cudaFuncGetAttributes(cudaFuncAttributes *out, void (*kernel)()) {
+  *out = kernel == phased_becke_normalize_cooperative<true> ? scaled_attributes : plain_attributes;
+  return 0;
+}
 size_t blocks(size_t x, size_t n) { return (x + n - 1) / n; }
 struct Input {
   const uint2 *indices;
 };
 Input phased_input(Owner &o, size_t) { return {reinterpret_cast<uint2 *>(o.phased_storage.get())}; }
 void phased_becke_indices(size_t, uint2 *) {}
-template <bool> void phased_becke_normalize_cooperative() {}
 namespace generativeqc_stationary_cuda {}
 """
     source = prefix + "\n".join(
@@ -680,7 +720,9 @@ int main() {
       if (optional_oom) assert(output == std::vector<double>{1.0});
     }
   }
-  const size_t atoms = 96, points = 256;
+  // This shape exceeds the cooperative kernel's extent. A genuine phased
+  // launch can still be admitted, or fail and leave the bounded serial path.
+  const size_t atoms = 144, points = 256;
   const size_t min = allocation(atoms, 224, 672, points, 1, 1, points, false);
   const size_t center = 48 * atoms * (atoms - 1) / 2, phase = phased_allocation(atoms, points);
   auto run = [&](size_t budget, int expected, size_t expected_phase) {
@@ -703,6 +745,7 @@ int main() {
     if (!status) {
       auto *n = static_cast<NativeOwner *>(out);
       assert(n && n->scientific->phased_bytes == expected_phase);
+      assert(n->scientific->becke_analytic == !expected_phase);
       assert(n->scientific->bytes <= budget);
       stationary_destroy(n->scientific);
       delete n;
@@ -728,6 +771,9 @@ int main() {
   props.maxThreadsDim[0] = 127;
   assert(run(min + center + phase, 0, 0));
   props.maxThreadsDim[0] = 1024;
+  props.sharedMemPerBlock = phase_worker_shared_bytes + stationary_becke_control_bytes - 1;
+  assert(run(min + center + phase, 0, 0));
+  props.sharedMemPerBlock = 65536;
   props.maxGridSize[1] = int(atoms * (atoms - 1) / 2) - 1;
   assert(run(min + center + phase, 0, 0));
   props.maxGridSize[1] = 65535;
@@ -747,6 +793,49 @@ int main() {
   select_status = 71;
   assert(run(min + center + phase, 4, 0));
   select_status = 0;
+
+  // Exercise the public configurator directly: native_create's preflight
+  // would otherwise hide an omitted exact-budget check in this entry point.
+  char error[256]{};
+  auto configure = [&](size_t count, size_t headroom, bool scaled, bool normalize, int status) {
+    Owner owner;
+    owner.atoms = count;
+    owner.points = owner.geometry_lanes = points;
+    owner.center_pairs = &owner;
+    owner.bytes = 4096;
+    owner.byte_budget = owner.bytes + headroom;
+    owner.becke_binary_scaled_requested = scaled;
+    const auto requested = phased_allocation(count, points);
+    assert(stationary_configure_phased_becke_v1(&owner, requested, error, sizeof(error)) == status);
+    assert(owner.phased_bytes == (status == 0 ? requested : 0));
+    assert(owner.bytes == 4096 + owner.phased_bytes);
+    assert(owner.becke_normalize_supported == normalize);
+    assert(owner.becke_normalize_cooperative == normalize);
+  };
+  constexpr size_t normalize_atoms = 96;
+  const auto normalize_bytes = phased_allocation(normalize_atoms, points);
+  configure(normalize_atoms, normalize_bytes - 1, false, false, 1);
+  configure(normalize_atoms, normalize_bytes, false, true, 0);
+  configure(atoms, phase, false, false, 0);
+  props.maxThreadsDim[1] = 31;
+  configure(normalize_atoms, normalize_bytes, false, false, 0);
+  props.maxThreadsDim[1] = 32;
+  configure(normalize_atoms, normalize_bytes, false, true, 0);
+  plain_attributes.maxThreadsPerBlock = 127;
+  configure(normalize_atoms, normalize_bytes, false, false, 0);
+  configure(normalize_atoms, normalize_bytes, true, false, 0);
+  plain_attributes.maxThreadsPerBlock = 128;
+  plain_attributes.sharedSizeBytes = props.sharedMemPerBlock + 1;
+  configure(normalize_atoms, normalize_bytes, false, false, 0);
+  plain_attributes.sharedSizeBytes = props.sharedMemPerBlock;
+  configure(normalize_atoms, normalize_bytes, true, true, 0);
+  scaled_attributes.maxThreadsPerBlock = 127;
+  configure(normalize_atoms, normalize_bytes, true, false, 0);
+  scaled_attributes.maxThreadsPerBlock = 128;
+  scaled_attributes.sharedSizeBytes = props.sharedMemPerBlock + 1;
+  configure(normalize_atoms, normalize_bytes, true, false, 0);
+  assert(!live_allocations);
+
   alloc_status = 71;
   const int expect = 4;
   const auto mapped = map_public_status(expect);

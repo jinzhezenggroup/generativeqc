@@ -5,6 +5,8 @@ include_guard(GLOBAL)
 function(generativeqc_add_api_sources target)
   set_property(SOURCE src/api/c_api_ks_hessian.cpp APPEND PROPERTY COMPILE_DEFINITIONS
     "GENERATIVEQC_HAS_NATIVE_HESSIAN=$<BOOL:${GENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES}>")
+  set_property(SOURCE src/api/c_api_ks_host_hessian.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "GENERATIVEQC_HAS_HOST_HESSIAN=$<BOOL:${GENERATIVEQC_ENABLE_HOST_KS_HESSIAN}>")
   target_sources(${target} PRIVATE
     src/api/c_api_batch.cpp
     src/api/c_api_calculation.cpp
@@ -15,6 +17,7 @@ function(generativeqc_add_api_sources target)
     src/api/c_api_prepared_execution.cpp
     src/api/c_api_ks_snapshot.cpp
     src/api/c_api_ks_hessian.cpp
+    src/api/c_api_ks_host_hessian.cpp
     src/api/c_api_fock.cpp
     src/api/c_api_one_electron_gradient.cpp
     src/api/c_api_projection.cpp
@@ -38,6 +41,7 @@ function(generativeqc_add_api_sources target)
     src/api/c_api_scf_effort.cpp
     src/api/c_api_hf_verification.cpp
     src/api/c_api_hf_plan.cpp
+    src/api/c_api_cbs.cpp
     src/api/c_api_correlation_convergence.cpp
     src/api/c_api_precision_admission.cpp
     src/api/c_api_precision_candidate.cpp
@@ -167,11 +171,14 @@ function(generativeqc_add_integrals_scf_sources target)
     target_sources(${target} PRIVATE
       src/integrals/ecp_cuda.cu
       src/scf/cuda/df_derivatives.cu
+      src/scf/cuda/df_metric_shell_derivatives.cu
       src/scf/cuda/df_shell_derivatives.cu
       src/scf/cuda/df_gradient_bridge.cu
       src/scf/cuda/df_response_weights.cu
       src/scf/cuda/one_electron_values.cu
+      src/scf/cuda/one_electron_values_f.cu
       src/scf/cuda/one_electron_derivatives.cu
+      src/scf/cuda/one_electron_derivatives_f.cu
       src/scf/cuda/one_electron_gradient_bridge.cu
       src/scf/cuda/df_coulomb.cpp
       src/scf/cuda/df_exchange.cpp
@@ -359,6 +366,8 @@ function(generativeqc_add_cpu_component_object_targets target)
       src/integrals/s_integrals.cpp
       src/integrals/generated_df_cpu.cpp
       src/integrals/ecp.cpp
+      src/integrals/ecp_direction.cpp
+      src/integrals/ecp_curvature.cpp
       src/integrals/stationary_component_contract.cpp
     CODEGEN
       generativeqc_eri_cpu_codegen

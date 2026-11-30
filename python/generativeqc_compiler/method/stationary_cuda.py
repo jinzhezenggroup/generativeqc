@@ -652,7 +652,8 @@ __global__ void geometry_cooperative_kernel(generativeqc::dft::GridTaskView view
                                 size_t external_stride, size_t external_offset,
                                 size_t geometry_lanes, double* partial, double* scratch,
                                 const generativeqc_grid_adjoint::CenterPair* center_pairs, int* error,
-                                double* phase_seeds, bool bound_point, const double* atomic_radii) {
+                                double* phase_seeds, bool bound_point, const double* atomic_radii,
+                                size_t phase_ao_capacity) {
   // Lanes remain point workers. A whole block cooperates on one worker's panel.
   const size_t lane = blockIdx.x;
   if (lane >= geometry_lanes) return;
@@ -677,8 +678,11 @@ __global__ void geometry_cooperative_kernel(generativeqc::dft::GridTaskView view
   // storage is still dead until the final collective barrier below.
   const size_t pair_bytes = pair_capacity * sizeof(PairState);
   const size_t point_bytes = point_words * sizeof(double);
-  const size_t ao_capacity = pair_bytes > point_bytes
+  // A phased launch without inline Becke reserves only an XC value and AO
+  // panel. Its CUDA launch supplies the capacity of that smaller arena.
+  const size_t inline_ao_capacity = pair_bytes > point_bytes
       ? (pair_bytes - point_bytes) / (3 * sizeof(Arithmetic)) : 0;
+  const size_t ao_capacity = phase_ao_capacity ? phase_ao_capacity : inline_ao_capacity;
   const bool cooperative_ao = ao_capacity != 0;
   auto* point_value = reinterpret_cast<StationaryPointValue*>(geometry_pair_storage);
   auto* ao_gradient = reinterpret_cast<Arithmetic*>(geometry_pair_storage + point_words);
@@ -917,8 +921,20 @@ __global__ void geometry_reduce(const double* partial, size_t na, size_t geometr
   if (*error) return;
   const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= 9 * na) return;
+  const size_t stride = 9 * na;
   double sum = 0;
-  for (size_t lane = 0; lane < geometry_lanes; ++lane) sum += partial[lane * 9 * na + i];
+  size_t lane = 0;
+  // Only 9*na columns exist, so each lane is latency-bound. Issue a batch of
+  // independent loads, then add them in the original lane order: the same
+  // left-to-right FP64 sum, with sixteen loads in flight instead of one.
+  for (; lane + 16 <= geometry_lanes; lane += 16) {
+    double value[16];
+#pragma unroll
+    for (unsigned k = 0; k < 16; ++k) value[k] = partial[(lane + k) * stride + i];
+#pragma unroll
+    for (unsigned k = 0; k < 16; ++k) sum += value[k];
+  }
+  for (; lane < geometry_lanes; ++lane) sum += partial[lane * stride + i];
   output[i] = finite(output[i] + sum, error, 0);
 }
 
@@ -1287,6 +1303,100 @@ def stationary_aot_manifest_integrity(metadata: typing.Mapping[str, object]) -> 
     )
 
 
+STATIONARY_AOT_LIBRARY_STEM = "generativeqc_stationary_force"
+STATIONARY_AOT_BUNDLE_SCHEMA = "generativeqc.stationary-cuda-aot.v4"
+
+
+def _stationary_file_identity(path: Path) -> tuple[int, int, int, int, int]:
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@lru_cache(maxsize=8)
+def _hash_stationary_bundle(
+    path: Path, identity: tuple[int, int, int, int, int]
+) -> str:
+    digest = file_hash(path)
+    if _stationary_file_identity(path) != identity:
+        raise ValueError("stationary CUDA AOT binary changed during validation")
+    return digest
+
+
+def stationary_aot_bundle_fingerprint(path: Path) -> tuple[str, int]:
+    """Reuse the digest across profile admissions, not across file mutations."""
+    identity = _stationary_file_identity(path)
+    digest = _hash_stationary_bundle(path, identity)
+    if _stationary_file_identity(path) != identity:
+        raise ValueError("stationary CUDA AOT binary changed during validation")
+    return digest, identity[2]
+
+
+def stationary_aot_symbol_prefix(name: str) -> str:
+    """Return the packaged entry namespace for an exact profile and domain name."""
+    return f"generativeqc_aot_{name}_"
+
+
+def stationary_wrapper_aliases(
+    wrapper: str,
+    runtime: str,
+    prefix: str,
+    *,
+    transport: str = "",
+    component_adapter: bool = False,
+) -> str:
+    """Isolate generated wrapper symbols without renaming shared primitive owners."""
+    identifiers = set(
+        re.findall(r"\bstationary_[A-Za-z0-9_]+\b", wrapper + runtime + transport)
+    )
+    identifiers.update(re.findall(r"\bgenerativeqc_grid_[A-Za-z0-9_]+\b", wrapper))
+    identifiers.discard("generativeqc_grid_pair_geometry")
+    identifiers.update(
+        ("generativeqc_stationary_cuda", "StationaryPointValue", "ao_pullback")
+    )
+    identifiers.update(
+        f"{name}{suffix}"
+        for name in (
+            "local_ratio_geometry",
+            "local_ratio_prepared",
+            "local_norm",
+            "local_ratio",
+            "local_log",
+            "local_becke",
+        )
+        for suffix in ("", "_fp32")
+    )
+    # The s/p kernel owns this symbol globally; in s/p/d it is a private
+    # dispatch adapter calling the same shared numbered shards in every wrapper.
+    if component_adapter:
+        identifiers.add("first_derivative")
+    return "\n".join(f"#define {name} {prefix}{name}" for name in sorted(identifiers))
+
+
+def emit_stationary_bundled_wrapper_cuda(
+    profile: str,
+    *,
+    component: bool,
+    iterations: int = QUALIFIED_PARTITION_ITERATIONS,
+    source_cache: Path | None = None,
+) -> str:
+    """Emit one exact-plan wrapper for the combined force artifact."""
+    emitter = (
+        emit_stationary_profile_component_aot_wrapper_cuda
+        if component
+        else emit_stationary_profile_aot_wrapper_cuda
+    )
+    wrapper = emitter(profile, iterations=iterations, source_cache=source_cache)
+    name = f"{profile}_spd" if component else profile
+    runtime = asset_path("src/dft/stationary_gradient_cuda.cuh").read_text()
+    aliases = stationary_wrapper_aliases(
+        wrapper,
+        runtime,
+        stationary_aot_symbol_prefix(name),
+        component_adapter=component,
+    )
+    return f"{aliases}\n{wrapper}"
+
+
 def stationary_aot_plan_identity(functional: int, *, spin: str) -> str:
     """Return the legacy semilocal generated-plan identity."""
 
@@ -1346,6 +1456,8 @@ def emit_stationary_profile_aot_wrapper_cuda(
     source_cache: Path | None = None,
     include_reduction: bool = True,
     include_external: bool = False,
+    variational_r2scan: bool = False,
+    variational_split_hybrid: bool = False,
 ) -> str:
     """Emit an exact-plan s/p wrapper for the shared, separably compiled primitives.
 
@@ -1364,6 +1476,8 @@ def emit_stationary_profile_aot_wrapper_cuda(
         source_cache=source_cache,
         include_reduction=include_reduction,
         include_external=include_external,
+        variational_r2scan=variational_r2scan,
+        variational_split_hybrid=variational_split_hybrid,
     )
 
 
@@ -1548,21 +1662,19 @@ def load_stationary_aot_artifact(
     name = _stationary_aot_name(functional, spin, component_domain=domain, plan=plan)
     directory = Path(directory).resolve()
     manifest_path = directory / f"generativeqc_stationary_{name}.json"
+    stem = STATIONARY_AOT_LIBRARY_STEM
     candidates = (
-        directory / f"libgenerativeqc_stationary_{name}.so",
-        directory / f"libgenerativeqc_stationary_{name}.dylib",
-        directory / f"generativeqc_stationary_{name}.dll",
+        directory / f"lib{stem}.so",
+        directory / f"lib{stem}.dylib",
+        directory / f"{stem}.dll",
     )
     library = next((path for path in candidates if path.is_file()), None)
     if library is None or not manifest_path.is_file():
         raise FileNotFoundError(f"missing packaged stationary CUDA artifact for {name}")
     metadata = json.loads(manifest_path.read_text())
     expected = {
-        "schema": (
-            "generativeqc.stationary-cuda-aot.v2"
-            if domain is None
-            else "generativeqc.stationary-cuda-aot.v3"
-        ),
+        "schema": STATIONARY_AOT_BUNDLE_SCHEMA,
+        "symbol_prefix": stationary_aot_symbol_prefix(name),
         "functional": functional,
         "spin": spin,
         "plan_identity": plan.identity,
@@ -1630,10 +1742,10 @@ def load_stationary_aot_artifact(
         )
     ):
         raise ValueError("stationary CUDA AOT weight-program provenance mismatch")
-    digest = file_hash(library)
+    digest, binary_bytes = stationary_aot_bundle_fingerprint(library)
     if (
         metadata.get("binary_sha256") != digest
-        or metadata.get("binary_bytes") != library.stat().st_size
+        or metadata.get("binary_bytes") != binary_bytes
     ):
         raise ValueError("stationary CUDA AOT binary integrity mismatch")
     if metadata.get("manifest_integrity_sha256") != stationary_aot_manifest_integrity(
@@ -1812,6 +1924,8 @@ def emit_stationary_wrapper_cuda(
     staged_point: bool = False,
     source_cache: Path | None = None,
     include_external: bool = False,
+    variational_r2scan: bool = False,
+    variational_split_hybrid: bool = False,
 ) -> typing.Any:
     """Emit the small method-specific TU linked against cached primitive code."""
 
@@ -1828,6 +1942,8 @@ def emit_stationary_wrapper_cuda(
             include_reduction=include_reduction,
             staged_point=staged_point,
             include_external=include_external,
+            variational_r2scan=variational_r2scan,
+            variational_split_hybrid=variational_split_hybrid,
         )[0]
 
     if not isinstance(plan, StationaryGradientPlan):
@@ -1862,6 +1978,8 @@ def emit_stationary_wrapper_cuda(
             iterations=iterations,
             semilocal=semilocal,
             staged_point=staged_point,
+            variational_r2scan=variational_r2scan,
+            variational_split_hybrid=variational_split_hybrid,
         )
         + "namespace generativeqc_stationary_cuda {\n"
         + f"constexpr unsigned stationary_spin_blocks = {plan.spin_blocks};\n"
@@ -1920,6 +2038,8 @@ def cached_stationary_wrapper_cuda(
     include_reduction: bool = True,
     staged_point: bool = False,
     include_external: bool = False,
+    variational_r2scan: bool = False,
+    variational_split_hybrid: bool = False,
 ) -> tuple[str, dict[str, typing.Any]]:
     """Reuse target-independent lowering across AOT builds and runtime JIT.
 
@@ -1944,6 +2064,8 @@ def cached_stationary_wrapper_cuda(
         # Composite range/VV10 sources change layout and reduction semantics.
         # A semilocal-only cache entry cannot satisfy the complete endpoint.
         "include_external": include_external,
+        "variational_r2scan": variational_r2scan,
+        "variational_split_hybrid": variational_split_hybrid,
     }
     recipe = {
         "dependencies": source_hashes(

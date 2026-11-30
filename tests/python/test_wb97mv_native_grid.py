@@ -17,6 +17,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 from generativeqc_compiler.common.array_graph import evaluate_array_graph
+from generativeqc_compiler.dft.nonlocal_policy import (
+    MOLECULAR_VV10_DENSITY_THRESHOLD,
+    MOLECULAR_VV10_WEIGHT_THRESHOLD,
+)
 from generativeqc_compiler.dft.nonlocal_reference import (
     nonlocal_feature_derivatives_reference,
 )
@@ -31,7 +35,9 @@ if typing.TYPE_CHECKING:
     from collections.abc import Iterator
 
 
-def _fixture(spins: int = 2, points: int = 9, *, vacuum: bool = False) -> dict:
+def _fixture(
+    spins: int = 2, points: int = 9, *, vacuum: bool = False, orbitals: int = 4
+) -> dict:
     """Independent Gaussian polynomial jets, including real-spherical d/f.
 
     Coefficients are already normalized basis records, as required by the
@@ -47,6 +53,7 @@ def _fixture(spins: int = 2, points: int = 9, *, vacuum: bool = False) -> dict:
         [(-1, (2, 0, 0)), (-1, (0, 2, 0)), (2, (0, 0, 2))],
         [(2, (0, 0, 3)), (-3, (2, 0, 1)), (-3, (0, 2, 1))],
     ]
+    terms = (terms * ((orbitals + 3) // 4))[:orbitals]
     primitives = np.array([[0.7, 0.8], [1.1, -0.2]] * len(terms))
     records = np.zeros((len(terms), 16))
     for orbital, polynomial in enumerate(terms):
@@ -97,32 +104,31 @@ def _fixture(spins: int = 2, points: int = 9, *, vacuum: bool = False) -> dict:
 
 def _fields(jets: np.ndarray, density: np.ndarray) -> np.ndarray:
     """Independent direct Cartesian contractions (no compiler feature AD)."""
-    return np.array(
-        [
+    fields = []
+    for block in density:
+        # Evaluate the same contractions with dense products; do not repeat a
+        # three-operand sum for each feature at every displaced SCF iterate.
+        contracted = jets @ block.T
+        fields.append(
             [
-                np.einsum("pi,ij,pj->p", jets[0], block, jets[0]),
-                *(
-                    2 * np.einsum("pi,ij,pj->p", jet, block, jets[0])
-                    for jet in jets[1:]
-                ),
-                sum(np.einsum("pi,ij,pj->p", jet, block, jet) for jet in jets[1:]) / 2,
+                np.sum(jets[0] * contracted[0], axis=1),
+                *[2 * np.sum(jet * contracted[0], axis=1) for jet in jets[1:]],
+                np.sum(jets[1:] * contracted[1:], axis=(0, 2)) / 2,
             ]
-            for block in density
-        ]
-    )
+        )
+    return np.asarray(fields)
 
 
 def _assemble(jets: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
     """Independent physical feature cotangent contraction, with tau one-half."""
     result = []
     for block in coefficients:
-        matrix = np.einsum("pi,p,pj->ij", jets[0], block[0], jets[0])
+        matrix = jets[0].T @ (block[0, :, None] * jets[0])
         for axis in range(3):
-            cross = np.einsum("pi,p,pj->ij", jets[axis + 1], block[axis + 1], jets[0])
+            jet = jets[axis + 1]
+            cross = jet.T @ (block[axis + 1, :, None] * jets[0])
             matrix += cross + cross.T
-            matrix += np.einsum(
-                "pi,p,pj->ij", jets[axis + 1], block[4] / 2, jets[axis + 1]
-            )
+            matrix += jet.T @ ((block[4, :, None] / 2) * jet)
         result.append(matrix)
     return np.array(result)
 
@@ -248,6 +254,8 @@ def _native(
         ]
     )
     header = f"{len(fixture['centers'])} {len(fixture['primitives'])} {fixture['nao']} {len(fixture['points'])} {fixture['spins']} {tile} {pairs}\n"
+    if mode == "fixed-rvv10":
+        header += " ".join(map(str, fixture["revised_nonlocal"])) + "\n"
     result = subprocess.run(
         [str(probe), mode],
         input=header + " ".join(map(repr, values.tolist())),
@@ -258,6 +266,15 @@ def _native(
         env=environment,
     )
     return json.loads(result.stdout)
+
+
+def _molecular_vv10_active(
+    total_density: np.ndarray, weights: np.ndarray
+) -> np.ndarray:
+    """Select the physical SCF pair domain before calling the independent oracle."""
+    return (total_density >= float(MOLECULAR_VV10_DENSITY_THRESHOLD)) & (
+        np.abs(weights) > float(MOLECULAR_VV10_WEIGHT_THRESHOLD)
+    )
 
 
 def _independent_potential(
@@ -315,7 +332,14 @@ def _independent_potential(
             2 * vsigma[:, 2] * fields[1, 1:4] + vsigma[:, 1] * fields[0, 1:4]
         )
     total = fields.sum(axis=0)
-    active = total[0] >= 1e-8 if nonlocal_active is None else nonlocal_active
+    active = (
+        fixture.get(
+            "nonlocal_active",
+            (total[0] >= 1e-10) & (np.abs(fixture["weights"]) > 1e-14),
+        )
+        if nonlocal_active is None
+        else nonlocal_active
+    )
     if active.any():
         vrho, vsigma = nonlocal_feature_derivatives_reference(
             fixture["points"][active],
@@ -364,6 +388,31 @@ def test_native_against_independent_libxc_and_vv10(
     assert result["actions"] == 1
     if spins == 2:
         assert np.linalg.norm(actual[1]) > 1e-7
+
+
+@pytest.mark.parametrize("spins", (1, 2))
+def test_wb97mv_fixed_grid_components(probe: Path, spins: int) -> None:
+    fixture = _fixture(spins)
+    semilocal = _native(probe, fixture, mode="fixed-split-semilocal", tile=0, pairs=0)
+    vv10 = _native(probe, fixture, mode="fixed-split-vv10")
+    together = _native(probe, fixture)
+    for result in (semilocal, vv10, together):
+        assert result["prepared"] == result["applied"] == 0
+    assert semilocal["active"] == semilocal["response_pairs"] == 0
+    assert semilocal["workspace"] < together["workspace"]
+    assert vv10["response_pairs"] == together["response_pairs"] > 0
+    density = fixture["density"]
+    expected = _independent_potential(
+        fixture, density, nonlocal_active=np.zeros(len(fixture["points"]), dtype=bool)
+    )
+    np.testing.assert_allclose(semilocal["potential"], expected.ravel(), atol=3e-10)
+    for field in ("potential", "response"):
+        for result in (semilocal, vv10, together):
+            panel = np.asarray(result[field]).reshape(density.shape)
+            np.testing.assert_array_equal(panel, panel.swapaxes(-1, -2))
+        np.testing.assert_allclose(
+            np.asarray(semilocal[field]) + vv10[field], together[field], atol=2e-13
+        )
 
 
 @pytest.mark.parametrize("spins", (1, 2))
@@ -458,6 +507,18 @@ def test_native_failure_does_not_publish(probe: Path, mode: str) -> None:
     result = _native(probe, _fixture(), mode=mode)
     assert result["prepared"] != 0 or result["applied"] != 0
     assert np.all(np.array(result["response"]) == 91.25)
+
+
+@pytest.mark.parametrize("orbitals,points", ((4, 9), (36, 4096), (35, 4097)))
+def test_private_response_propagates_failure_then_replays(
+    probe: Path, orbitals: int, points: int
+) -> None:
+    """Even and partial tiles agree with the checked response after a bad action."""
+    fixture = _fixture(1, points, orbitals=orbitals)
+    fixture["weights"] /= points
+    assert _native(probe, fixture, mode="private-replay", tile=128) == {
+        "private_replay": True
+    }
 
 
 def test_native_work_budget_not_just_storage_budget(probe: Path) -> None:
@@ -617,6 +678,45 @@ def test_live_molecular_grid_reference_and_response(spins: int, physical: bool) 
                 atol=3e-9,
                 rtol=2e-6,
             )
-    active = np.count_nonzero(_fields(jets, fixture["density"]).sum(axis=0)[0] >= 1e-8)
+    active = np.count_nonzero(
+        (_fields(jets, fixture["density"]).sum(axis=0)[0] >= 1e-10)
+        & (np.abs(fixture["weights"]) > 1e-14)
+    )
     assert result["active"] == active
     assert result["reference_pairs"] == result["response_pairs"] == active**2
+
+
+@pytest.mark.parametrize("spins", (1, 2))
+def test_native_signed_weight_boundary_matches_trimmed_grid(
+    probe: Path, spins: int
+) -> None:
+    """Both VV10 pair legs use the fixed signed-weight domain, including equality."""
+    fixture = _fixture(spins)
+    threshold = 1e-14
+    fixture["weights"][:7] = (
+        0,
+        threshold / 2,
+        -threshold / 2,
+        threshold,
+        -threshold,
+        np.nextafter(threshold, np.inf),
+        -np.nextafter(threshold, np.inf),
+    )
+    keep = np.abs(fixture["weights"]) > threshold
+    trimmed = dict(fixture)
+    for name in ("points", "weights"):
+        trimmed[name] = fixture[name][keep].copy()
+    trimmed["jets"] = fixture["jets"][:, keep].copy()
+    actual, expected = _native(probe, fixture), _native(probe, trimmed)
+    # The fixture's final point is vacuum. Pair counts distinguish exact-boundary
+    # admission even when an erroneous tiny-weight contribution rounds away.
+    count = np.count_nonzero(keep) - 1
+    for result in (actual, expected):
+        assert result["prepared"] == result["applied"] == 0
+        assert result["active"] == count
+        assert result["reference_pairs"] == result["response_pairs"] == count**2
+    # Semilocal terms still include the removed tiny weights, below this bound.
+    for field in ("potential", "response"):
+        np.testing.assert_allclose(
+            actual[field], expected[field], atol=2e-12, rtol=2e-10
+        )

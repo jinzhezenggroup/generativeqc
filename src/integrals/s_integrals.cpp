@@ -14,9 +14,12 @@
 #include "generated_nuclear_repulsion.hpp"
 #include "generated_one_electron_st_cpu.hpp"
 #include "generated_stationary_cpu_derivative_dispatch.hpp"
+#include "integrals/cross_overlap_registration.hpp"
 #include "integrals/ecp.hpp"
+#include "integrals/eri_symmetry.hpp"
 #include "integrals/generated_df_cpu.hpp"
 #include "integrals/generated_scalar_ad.hpp"
+#include "integrals/host_factorized_primitives.hpp"
 #include "integrals/range_moments.hpp"
 #include "molecule/basis.hpp"
 #include "molecule/nuclear_gradient.hpp"
@@ -679,19 +682,6 @@ std::size_t eri_index(std::size_t i, std::size_t j, std::size_t k, std::size_t l
   return ((i * n + j) * n + k) * n + l;
 }
 
-std::array<std::array<std::size_t, 4>, 8> eri_permutations(
-    const std::array<std::size_t, 4>& indices) {
-  const auto [i, j, k, l] = indices;
-  return {{{i, j, k, l},
-           {j, i, k, l},
-           {i, j, l, k},
-           {j, i, l, k},
-           {k, l, i, j},
-           {l, k, i, j},
-           {k, l, j, i},
-           {l, k, j, i}}};
-}
-
 template <typename Value>
 void store_eri_symmetry(std::vector<Value>& eri, std::size_t n,
                         const std::array<std::size_t, 4>& indices, const Value& value) {
@@ -789,17 +779,7 @@ std::vector<std::size_t> cartesian_shell_offsets(const core::System& system) {
 
 template <typename Consumer>
 void for_each_eri_shell_quartet(const core::System& system, Consumer&& consume) {
-  for (std::size_t first = 0; first < system.shells.size(); ++first) {
-    for (std::size_t second = 0; second <= first; ++second) {
-      for (std::size_t third = 0; third <= first; ++third) {
-        for (std::size_t fourth = 0; fourth <= third; ++fourth) {
-          if (first == third && second < fourth) continue;
-          const std::array<std::size_t, 4> shells{first, second, third, fourth};
-          consume(shells);
-        }
-      }
-    }
-  }
+  for_each_unique_eri_quartet(system.shells.size(), consume);
 }
 
 template <typename Consumer>
@@ -891,8 +871,9 @@ PreparedCartesianEri prepare_eri_cartesian(
           prefactor};
 }
 
-void build_f_value_eri_shell_quartets(const core::System& system, const std::vector<AoView>& aos,
-                                      std::vector<double>& eri) {
+template <typename Consumer>
+void for_each_f_value_eri_shell_quartet(const core::System& system, const std::vector<AoView>& aos,
+                                        Consumer&& consume) {
   const auto offsets = cartesian_shell_offsets(system);
   std::vector<ValueEriComponent> components;
   for_each_eri_shell_quartet(system, [&](const std::array<std::size_t, 4>& indices) {
@@ -958,9 +939,17 @@ void build_f_value_eri_shell_quartets(const core::System& system, const std::vec
                                                aos[selected[2]].angular, aos[selected[3]].angular));
             }
           }
-    for (const auto& component : components)
-      store_eri_symmetry(eri, aos.size(), component.indices, component.value);
+    consume(indices, std::span<const ValueEriComponent>(components), components.size());
   });
+}
+
+void build_f_value_eri_shell_quartets(const core::System& system, const std::vector<AoView>& aos,
+                                      std::vector<double>& eri) {
+  for_each_f_value_eri_shell_quartet(
+      system, aos, [&](const auto&, auto components, std::size_t count) {
+        for (std::size_t item = 0; item < count; ++item)
+          store_eri_symmetry(eri, aos.size(), components[item].indices, components[item].value);
+      });
 }
 
 void build_value_eri_shell_quartets(const core::System& system, const std::vector<AoView>& aos,
@@ -976,8 +965,8 @@ void build_value_eri_shell_quartets(const core::System& system, const std::vecto
 
 // Invocation-local scratch, independent of molecular size. The unchanged scalar
 // producer still evaluates each canonical Cartesian component exactly once.
-using ValueEriCartesianBlock = std::array<double, 6 * 6 * 6 * 6>;
-static_assert(sizeof(ValueEriCartesianBlock) == 10368);
+using ValueEriCartesianBlock = std::array<double, 10 * 10 * 10 * 10>;
+static_assert(sizeof(ValueEriCartesianBlock) == 80000);
 
 std::size_t eri_block_index(const std::array<std::size_t, 4>& indices,
                             const std::array<std::size_t, 4>& begins,
@@ -988,8 +977,8 @@ std::size_t eri_block_index(const std::array<std::size_t, 4>& indices,
          indices[3] - begins[3];
 }
 
-void assemble_value_eri_cartesian_block(const ValueEriComponents& components, std::size_t count,
-                                        const std::array<std::size_t, 4>& begins,
+void assemble_value_eri_cartesian_block(std::span<const ValueEriComponent> components,
+                                        std::size_t count, const std::array<std::size_t, 4>& begins,
                                         const std::array<std::size_t, 4>& extents,
                                         ValueEriCartesianBlock& block) {
   const std::size_t size = extents[0] * extents[1] * extents[2] * extents[3];
@@ -1007,13 +996,13 @@ void assemble_value_eri_cartesian_block(const ValueEriComponents& components, st
   }
 }
 
+template <class Publish>
 void project_value_eri_shell_quartet(const std::array<std::size_t, 4>& shells,
                                      const std::vector<std::size_t>& public_offsets,
                                      const std::vector<GlobalAoExpansion>& target_aos,
                                      const std::array<std::size_t, 4>& begins,
                                      const std::array<std::size_t, 4>& extents,
-                                     const ValueEriCartesianBlock& block,
-                                     std::vector<double>& eri) {
+                                     const ValueEriCartesianBlock& block, const Publish& publish) {
   const auto [si, sj, sk, sl] = shells;
   const bool same_pair = si == sk && sj == sl;
   for (std::size_t p = public_offsets[si]; p < public_offsets[si + 1]; ++p) {
@@ -1041,33 +1030,34 @@ void project_value_eri_shell_quartet(const std::array<std::size_t, 4>& shells,
               }
             }
           }
-          store_eri_symmetry(eri, target_aos.size(), {p, q, r, s}, value);
+          publish(std::array{p, q, r, s}, value);
         }
       }
     }
   }
 }
 
+template <class Publish>
 void build_spherical_value_eri_shell_quartets(const core::System& system,
                                               const std::vector<AoView>& aos,
                                               const std::vector<GlobalAoExpansion>& target_aos,
                                               const std::vector<std::size_t>& public_offsets,
-                                              std::vector<double>& eri) {
+                                              const Publish& publish) {
   const auto offsets = cartesian_shell_offsets(system);
   ValueEriCartesianBlock block;
-  for_each_value_eri_shell_quartet(
-      system, aos, offsets,
-      [&](const std::array<std::size_t, 4>& shells, const ValueEriComponents& components,
-          std::size_t count) {
-        std::array<std::size_t, 4> begins, extents;
-        for (unsigned slot = 0; slot < 4; ++slot) {
-          begins[slot] = offsets[shells[slot]];
-          extents[slot] = offsets[shells[slot] + 1] - begins[slot];
-        }
-        assemble_value_eri_cartesian_block(components, count, begins, extents, block);
-        project_value_eri_shell_quartet(shells, public_offsets, target_aos, begins, extents, block,
-                                        eri);
-      });
+  const auto project = [&](const std::array<std::size_t, 4>& shells,
+                           std::span<const ValueEriComponent> components, std::size_t count) {
+    std::array<std::size_t, 4> begins, extents;
+    for (unsigned slot = 0; slot < 4; ++slot) {
+      begins[slot] = offsets[shells[slot]];
+      extents[slot] = offsets[shells[slot] + 1] - begins[slot];
+    }
+    assemble_value_eri_cartesian_block(components, count, begins, extents, block);
+    project_value_eri_shell_quartet(shells, public_offsets, target_aos, begins, extents, block,
+                                    publish);
+  };
+  for_each_value_eri_shell_quartet(system, aos, offsets, project);
+  for_each_f_value_eri_shell_quartet(system, aos, project);
 }
 
 void unpack_jets(const std::vector<Jet>& source, std::vector<double>& values,
@@ -1802,8 +1792,61 @@ void position_integrals(const core::System& system, std::span<double> output) {
   }
 }
 
+std::size_t cross_overlap_workspace_bytes(const core::System& target, const core::System& source) {
+  struct Side {
+    std::size_t payload, build_workspace, maximum_angular;
+  };
+  const auto describe = [](const core::System& system) {
+    Side side{checked_product(system.atoms.size(), sizeof(Vec3)), 0, 0};
+    const bool spherical = system.basis_representation == GENERATIVEQC_BASIS_SPHERICAL;
+    for (const auto& shell : system.shells) {
+      const auto angular = shell.angular_momentum;
+      side.maximum_angular = std::max(side.maximum_angular, std::size_t{angular});
+      const auto cart = molecule::cartesian_count(angular);
+      const auto public_aos = molecule::shell_ao_count(angular, system.basis_representation);
+      const auto terms = spherical ? cart : 1;
+      side.payload = checked_sum(side.payload, checked_product(cart, sizeof(AoView)));
+      const auto expansion_bytes = sizeof(GlobalAoExpansion) + terms * sizeof(GlobalExpansionTerm);
+      side.payload = checked_sum(side.payload, checked_product(public_aos, expansion_bytes));
+      const auto components = checked_product(cart, sizeof(molecule::CartesianComponent));
+      auto build = components;
+      // Spherical construction temporarily owns both component lists and the
+      // shell-local expansions before packing into the retained global map.
+      if (spherical) {
+        const auto shell_terms =
+            angular > 3 ? std::max(terms, molecule::kMaximumAuxiliaryAoExpansionTerms) : terms;
+        const auto local_expansion_bytes =
+            sizeof(molecule::AoExpansion) + shell_terms * sizeof(molecule::CartesianExpansionTerm);
+        build = checked_sum(checked_product(2, components),
+                            checked_product(public_aos, local_expansion_bytes));
+        if (angular > 3) build = checked_sum(build, checked_product(cart, sizeof(double)));
+      }
+      side.build_workspace = std::max(side.build_workspace, build);
+    }
+    return side;
+  };
+  const auto left = describe(target), right = describe(source);
+  std::size_t recurrence_bytes{};
+  if (left.maximum_angular > 3 || right.maximum_angular > 3) {
+    // High-angular compatibility evaluates one Cartesian axis at a time.
+    // Cross overlap uses value-only Jets, with no derivative arrays.
+    const auto idim = checked_sum(left.maximum_angular, 1);
+    const auto jdim = checked_sum(right.maximum_angular, 1);
+    const auto entries = checked_product(checked_product(idim, jdim), checked_sum(idim, jdim));
+    recurrence_bytes = checked_product(entries, sizeof(Jet));
+  }
+  return checked_sum(checked_sum(left.payload, right.payload),
+                     std::max({left.build_workspace, right.build_workspace, recurrence_bytes}));
+}
+
 void cross_overlap(const core::System& target, const core::System& source,
                    std::span<double> output) {
+  cross_overlap_registered(target, source, output, nullptr);
+}
+
+void cross_overlap_registered(const core::System& target, const core::System& source,
+                              std::span<double> output,
+                              const std::array<double, 3>* subtract_from_target) {
   const auto nt = molecule::ao_count(target), ns = molecule::ao_count(source);
   if (nt == 0 || ns == 0 || nt > std::numeric_limits<std::size_t>::max() / ns ||
       output.size() != nt * ns) {
@@ -1813,16 +1856,24 @@ void cross_overlap(const core::System& target, const core::System& source,
   const auto source_cartesian = expand_cartesian_aos(source);
   const auto target_public = public_ao_expansions(target);
   const auto source_public = public_ao_expansions(source);
-  auto centers = [](const core::System& system) {
+  auto centers = [](const core::System& system, const std::array<double, 3>* shift) {
     std::vector<Vec3> result;
     result.reserve(system.atoms.size());
     for (const auto& atom : system.atoms) {
-      result.push_back(
-          {Jet(atom.position[0], 0), Jet(atom.position[1], 0), Jet(atom.position[2], 0)});
+      auto position = atom.position;
+      if (shift) {
+        for (std::size_t axis = 0; axis < position.size(); ++axis) {
+          position[axis] -= (*shift)[axis];
+          if (!std::isfinite(position[axis]))
+            throw std::invalid_argument("cross-overlap registration produced nonfinite centres");
+        }
+      }
+      result.push_back({Jet(position[0], 0), Jet(position[1], 0), Jet(position[2], 0)});
     }
     return result;
   };
-  const auto target_centers = centers(target), source_centers = centers(source);
+  const auto target_centers = centers(target, subtract_from_target);
+  const auto source_centers = centers(source, nullptr);
   // Expand only the AO pair being written. The bounded sparse spherical terms
   // avoid a second Cartesian rectangular matrix and preserve both AO orders.
   for (std::size_t i = 0; i < nt; ++i) {
@@ -2090,6 +2141,25 @@ IntegralData transform_integrals(const IntegralData& cartesian, const core::Syst
   return transformed;
 }
 
+PackedSphericalEri build_packed_spherical_eri(const core::System& system,
+                                              std::size_t maximum_bytes) {
+  if (system.basis_representation != GENERATIVEQC_BASIS_SPHERICAL ||
+      std::any_of(system.shells.begin(), system.shells.end(),
+                  [](const core::Shell& shell) { return shell.angular_momentum > 3; }))
+    throw std::invalid_argument("packed Coulomb ERIs require a real spherical s/p/d/f basis");
+  PackedSphericalEri packed(molecule::ao_count(system), maximum_bytes);
+  const auto cartesian = expand_cartesian_aos(system);
+  std::vector<std::size_t> public_offsets;
+  const auto spherical = spherical_expansions(system, &public_offsets);
+  if (spherical.size() != packed.basis())
+    throw std::logic_error("packed Coulomb ERI basis count mismatch");
+  build_spherical_value_eri_shell_quartets(
+      system, cartesian, spherical, public_offsets, [&](const auto& orbit, double value) {
+        packed.store(orbit[0], orbit[1], orbit[2], orbit[3], value);
+      });
+  return packed;
+}
+
 IntegralData build_integrals(const core::System& system, bool include_derivatives,
                              bool include_eri) {
   IntegralData out;
@@ -2106,7 +2176,7 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
   const bool shared_value_geometry =
       !include_derivatives &&
       std::all_of(system.shells.begin(), system.shells.end(),
-                  [](const core::Shell& shell) { return shell.angular_momentum <= 2; });
+                  [](const core::Shell& shell) { return shell.angular_momentum <= 3; });
   const bool spherical_output = system.basis_representation == GENERATIVEQC_BASIS_SPHERICAL;
   const bool shell_local_spherical = include_eri && shared_value_geometry && spherical_output;
   std::vector<std::size_t> target_offsets;
@@ -2175,8 +2245,10 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
   }
 
   if (shell_local_spherical) {
-    build_spherical_value_eri_shell_quartets(system, aos, target_aos, target_offsets,
-                                             spherical_eri);
+    build_spherical_value_eri_shell_quartets(
+        system, aos, target_aos, target_offsets, [&](const auto& orbit, double value) {
+          store_eri_symmetry(spherical_eri, target_aos.size(), orbit, value);
+        });
   } else if (include_eri && !include_derivatives) {
     build_value_eri_shell_quartets(system, aos, out.eri);
     build_f_value_eri_shell_quartets(system, aos, out.eri);
@@ -2388,15 +2460,87 @@ bool supports_packaged_cpu_eri_shell_derivatives(
 }
 
 namespace {
+using PackagedEriBinding = std::array<int, 9>;
+
+#if GENERATIVEQC_LINKED_HOST_ERI_FIRST
+constexpr std::uint64_t packaged_f_passes = 1;
+#else
+constexpr std::uint64_t packaged_f_passes = 3;
+#endif
+
+const PackagedEriBinding* packaged_eri_binding(
+    const std::array<molecule::CartesianComponent, 4>& components) {
+  if (!generated_stationary_dispatch::available) return nullptr;
+  std::size_t component_index = 0;
+  for (const auto& component : components) {
+    const auto label = std::find(std::begin(generated_stationary_dispatch::components),
+                                 std::end(generated_stationary_dispatch::components), component);
+    if (label == std::end(generated_stationary_dispatch::components)) return nullptr;
+    component_index = generated_stationary_dispatch::component_count * component_index +
+                      (label - std::begin(generated_stationary_dispatch::components));
+  }
+  return &generated_stationary_dispatch::bindings[generated_stationary_dispatch::eri_offset +
+                                                  component_index];
+}
+
+/** One native owner restores the generated canonical shell and axis slots.
+ * The record's final field is an explicit kernel weight, not AO normalization. */
+bool evaluate_packaged_eri_derivative(const PackagedEriBinding& binding,
+                                      const std::array<double, 17>& record,
+                                      std::array<double, 12>& derivative) {
+  std::array<double, 17> canonical{};
+  canonical[16] = record[16];
+  for (std::size_t slot = 0; slot < 4; ++slot) {
+    const auto original_slot = static_cast<std::size_t>(binding[2 + slot]);
+    canonical[slot] = record[original_slot];
+    for (std::size_t axis = 0; axis < 3; ++axis)
+      canonical[4 + 3 * slot + axis] = record[4 + 3 * original_slot + binding[6 + axis]];
+  }
+  std::array<double, 12> values{};
+  if (generated_stationary_dispatch::evaluators[binding[0]](binding[1], canonical.data(), 1,
+                                                            values.data()) != 0)
+    return false;
+  for (std::size_t slot = 0; slot < 4; ++slot)
+    for (std::size_t axis = 0; axis < 3; ++axis)
+      derivative[3 * binding[2 + slot] + binding[6 + axis]] = values[3 * slot + axis];
+  return true;
+}
+
 /** Restore compiler-canonicalized slots before channel weighting. A unit
  * external weight evaluates the primitive once for every independent J/K
  * channel; coefficients and public-AO normalization stay in the shared loop. */
-Jet packaged_eri_derivative(const std::array<const core::Primitive*, 4>& primitives,
-                            const std::array<const molecule::CartesianExpansionTerm*, 4>& terms,
-                            const std::array<Vec3, 4>& centers) {
+std::array<double, 12> packaged_eri_derivative(
+    const std::array<const core::Primitive*, 4>& primitives,
+    const std::array<const molecule::CartesianExpansionTerm*, 4>& terms,
+    const std::array<Vec3, 4>& centers) {
   if (std::any_of(terms.begin(), terms.end(), [](const auto* term) {
         return term->component[0] + term->component[1] + term->component[2] == 3;
       })) {
+#if GENERATIVEQC_LINKED_HOST_ERI_FIRST
+    // The complete host Hessian core already links this compiler-owned leaf.
+    // It provides all Cartesian slots in one pass, excluding external weights.
+    std::array<unsigned, 4> angular{};
+    std::array<double, 16> record{};
+    unsigned component = 0;
+    for (std::size_t slot = 0; slot < terms.size(); ++slot) {
+      const auto& powers = terms[slot]->component;
+      const auto degree = powers[0] + powers[1] + powers[2];
+      angular[slot] = degree;
+      // CCA orders descending x, then ascending z for a fixed x.
+      const auto transverse = degree - powers[0];
+      const auto local = transverse * (transverse + 1) / 2 + powers[2];
+      component = component * static_cast<unsigned>(molecule::cartesian_count(degree)) + local;
+      record[slot] = primitives[slot]->exponent;
+      for (std::size_t axis = 0; axis < 3; ++axis)
+        record[4 + 3 * slot + axis] = centers[slot][axis].value;
+    }
+    std::array<double, 13> first{};
+    if (!full_range_primitive_first_cpu(angular.data(), component, record.data(), first.data()))
+      throw std::runtime_error("factorized full-range f-shell ERI derivative failed");
+    std::array<double, 12> values{};
+    std::copy_n(first.begin() + 1, values.size(), values.begin());
+    return values;
+#else
     std::array<double, 4> exponents{};
     std::array<double, 12> positions{}, values{};
     std::array<unsigned, 12> powers{};
@@ -2410,42 +2554,78 @@ Jet packaged_eri_derivative(const std::array<const core::Primitive*, 4>& primiti
     if (generativeqc_full_range_primitive_derivative_cpu(exponents.data(), positions.data(),
                                                          powers.data(), values.data()) != 0)
       throw std::runtime_error("generated full-range f-shell ERI derivative failed");
-    Jet derivative(0.0, 12);
-    std::copy(values.begin(), values.end(), derivative.derivative.begin());
-    return derivative;
+    return values;
+#endif
   }
-  std::size_t component_index = 0;
-  for (const auto* term : terms) {
-    const auto label =
-        std::find(std::begin(generated_stationary_dispatch::components),
-                  std::end(generated_stationary_dispatch::components), term->component);
-    if (label == std::end(generated_stationary_dispatch::components))
-      throw std::invalid_argument("packaged CPU ERI component is unsupported");
-    component_index = generated_stationary_dispatch::component_count * component_index +
-                      (label - std::begin(generated_stationary_dispatch::components));
-  }
-  const auto& binding =
-      generated_stationary_dispatch::bindings[generated_stationary_dispatch::eri_offset +
-                                              component_index];
+  std::array<molecule::CartesianComponent, 4> components{};
+  for (std::size_t slot = 0; slot < 4; ++slot) components[slot] = terms[slot]->component;
+  const auto* binding = packaged_eri_binding(components);
+  if (!binding) throw std::invalid_argument("packaged CPU ERI component is unsupported");
   std::array<double, 17> record{};
   record[16] = 1.0;
   for (std::size_t slot = 0; slot < 4; ++slot) {
-    const auto original_slot = static_cast<std::size_t>(binding[2 + slot]);
-    record[slot] = primitives[original_slot]->exponent;
+    record[slot] = primitives[slot]->exponent;
     for (std::size_t axis = 0; axis < 3; ++axis)
-      record[4 + 3 * slot + axis] = centers[original_slot][binding[6 + axis]].value;
+      record[4 + 3 * slot + axis] = centers[slot][axis].value;
   }
-  std::array<double, 12> values{};
-  if (generated_stationary_dispatch::evaluators[binding[0]](binding[1], record.data(), 1,
-                                                            values.data()) != 0)
+  std::array<double, 12> derivative{};
+  if (!evaluate_packaged_eri_derivative(*binding, record, derivative))
     throw std::runtime_error("packaged CPU ERI derivative failed");
-  Jet derivative(0.0, 12);
-  for (std::size_t slot = 0; slot < 4; ++slot)
-    for (std::size_t axis = 0; axis < 3; ++axis)
-      derivative.derivative[3 * binding[2 + slot] + binding[6 + axis]] = values[3 * slot + axis];
   return derivative;
 }
+
+/** Packaged leaves expose only tangents; their former Jet primal is zero.
+ * Retain the generated scalar-AD multiply/add, including its zero tangent
+ * term and nonfinite primal check, without allocating per primitive/channel.
+ * Channel storage is already sized by the caller; publication remains final. */
+void accumulate_packaged_eri_derivative(Jet& sum, double weight,
+                                        const std::array<double, 12>& derivative) {
+  const generated_scalar_ad::Multiply scale(weight, 0.0);
+  const generated_scalar_ad::Add add(sum.value, scale.value);
+  sum.value = add.value;
+  for (std::size_t coordinate = 0; coordinate < derivative.size(); ++coordinate)
+    sum.derivative[coordinate] =
+        add.tangent(sum.derivative[coordinate], scale.tangent(0.0, derivative[coordinate]));
+}
 }  // namespace
+
+PackagedEriGradientStatus packaged_eri_primitive_gradient(const unsigned* angular,
+                                                          unsigned component, const double* record,
+                                                          double* output) {
+  if (!angular || !record || !output) return PackagedEriGradientStatus::EvaluationFailed;
+  if (!generated_stationary_dispatch::available ||
+      std::any_of(angular, angular + 4, [](unsigned order) { return order > 2; }))
+    return PackagedEriGradientStatus::Unavailable;
+  // This is the public CCA component order, not compiler-canonical shell order.
+  constexpr unsigned powers[3][6][3] = {
+      {{0, 0, 0}},
+      {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
+      {{2, 0, 0}, {1, 1, 0}, {1, 0, 1}, {0, 2, 0}, {0, 1, 1}, {0, 0, 2}}};
+  std::array<molecule::CartesianComponent, 4> components{};
+  unsigned remaining = component;
+  for (int slot = 3; slot >= 0; --slot) {
+    const auto count = (angular[slot] + 1) * (angular[slot] + 2) / 2;
+    std::copy_n(powers[angular[slot]][remaining % count], 3, components[slot].begin());
+    remaining /= count;
+  }
+  if (remaining) return PackagedEriGradientStatus::EvaluationFailed;
+  const auto* binding = packaged_eri_binding(components);
+  if (!binding) return PackagedEriGradientStatus::Unavailable;
+  std::array<double, 17> unscaled{};
+  unscaled[16] = 1.0;
+  for (std::size_t slot = 0; slot < 4; ++slot) {
+    unscaled[slot] = record[slot];
+    for (std::size_t axis = 0; axis < 3; ++axis)
+      // Keep small separations accurate near a large common origin. All four
+      // independent partials still survive until the physical-owner projection.
+      unscaled[4 + 3 * slot + axis] = record[4 + 3 * slot + axis] - record[13 + axis];
+  }
+  std::array<double, 12> gradient{};
+  if (!evaluate_packaged_eri_derivative(*binding, unscaled, gradient))
+    return PackagedEriGradientStatus::EvaluationFailed;
+  std::copy(gradient.begin(), gradient.end(), output);
+  return PackagedEriGradientStatus::Success;
+}
 
 std::vector<std::array<double, 12>> contract_weighted_eri_shell_derivatives(
     const core::System& system, const std::array<std::size_t, 4>& shell_indices,
@@ -2510,7 +2690,7 @@ std::vector<std::array<double, 12>> contract_weighted_eri_shell_derivatives(
                                                            term->component[2] ==
                                                        3;
                                               })
-                          ? 3
+                          ? packaged_f_passes
                           : 1;
                   for (const auto& pi : shells[0]->primitives)
                     for (const auto& pj : shells[1]->primitives)
@@ -2520,13 +2700,16 @@ std::vector<std::array<double, 12>> contract_weighted_eri_shell_derivatives(
                               std::numeric_limits<std::uint64_t>::max() - recurrence_passes)
                             throw std::overflow_error("weighted ERI primitive count overflow");
                           evaluations += recurrence_passes;
-                          const auto derivative =
-                              packaged
-                                  ? packaged_eri_derivative({&pi, &pj, &pk, &pl}, terms, centers)
-                                  : primitive_eri_cartesian(pi.exponent, centers[0], ei.component,
-                                                            pj.exponent, centers[1], ej.component,
-                                                            pk.exponent, centers[2], ek.component,
-                                                            pl.exponent, centers[3], el.component);
+                          Jet derivative;
+                          std::array<double, coordinates> packaged_derivative{};
+                          if (packaged)
+                            packaged_derivative =
+                                packaged_eri_derivative({&pi, &pj, &pk, &pl}, terms, centers);
+                          else
+                            derivative = primitive_eri_cartesian(
+                                pi.exponent, centers[0], ei.component, pj.exponent, centers[1],
+                                ej.component, pk.exponent, centers[2], ek.component, pl.exponent,
+                                centers[3], el.component);
                           for (std::size_t channel = 0; channel < weights.size(); ++channel) {
                             if (weights[channel][weight_index] == 0.0) continue;
                             double component_weight = weights[channel][weight_index];
@@ -2537,8 +2720,12 @@ std::vector<std::array<double, 12>> contract_weighted_eri_shell_derivatives(
                             const double primitive_weight = component_weight * pi.coefficient *
                                                             pj.coefficient * pk.coefficient *
                                                             pl.coefficient;
-                            contracted[channel] =
-                                contracted[channel] + primitive_weight * derivative;
+                            if (packaged)
+                              accumulate_packaged_eri_derivative(
+                                  contracted[channel], primitive_weight, packaged_derivative);
+                            else
+                              contracted[channel] =
+                                  contracted[channel] + primitive_weight * derivative;
                           }
                         }
                 }
@@ -2637,12 +2824,9 @@ std::vector<double> contract_weighted_one_electron_derivative(
   // Pure overlap/Pulay calls have no ECP cotangent and need no quadrature.
   if (!system.ecp_terms.empty() &&
       std::any_of(hcore_weights.begin(), hcore_weights.end(), [](double x) { return x != 0; })) {
-    const auto ecp = checked_ecp_integrals(system, true);
+    const auto gradient = checked_ecp_gradient(system, hcore_weights);
     for (std::size_t coordinate = 0; coordinate < ncoord; ++coordinate)
-      for (std::size_t item = 0; item < matrix_size; ++item)
-        contracted.derivative[coordinate] +=
-            hcore_weights[item] * (ecp.local_derivative[coordinate * matrix_size + item] +
-                                   ecp.nonlocal_derivative[coordinate * matrix_size + item]);
+      contracted.derivative[coordinate] += gradient[coordinate];
   }
   if (!std::isfinite(contracted.value) ||
       !std::all_of(contracted.derivative.begin(), contracted.derivative.end(),

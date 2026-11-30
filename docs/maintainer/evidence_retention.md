@@ -280,14 +280,32 @@ files, preserving the original array bytes and numeric identity checks.
 The same retention checker also enforces the optional
 `benchmark_results_max_bytes` policy field across **all** indexed files under
 `benchmarks/results/`, including manifests and summaries. Its current budget is
-95,845,458 bytes. This includes an exact 2,171,627-byte addition for
+108,840,966 bytes. The
+[rMD17 DFT label-production pilot](../../benchmarks/results/rmd17-pilot-20261129/README.md)
+adds 2,035,791 bytes to the prior 106,805,175-byte limit. The
+[sGDML CCSD(T) label-production pilot](../../benchmarks/results/sgdml-ccsdt-pilot-20261128/README.md)
+adds 1,863,718 bytes to the prior 104,941,457-byte limit. The
+[CCSD(T) equilibrium-geometry addendum](../../benchmarks/results/ccsdt-rese-addendum-20261126/README.md)
+adds 1,259,011 bytes to the prior 103,682,446-byte limit. The
+[conventional CCSD(T) force follow-up](../../benchmarks/results/ccsdt-external-forces-conv-20261126/README.md)
+adds 316,738 bytes to the prior 103,365,708-byte limit. PR #3174 raised the
+earlier 101,151,565-byte budget by 1,034,006 bytes for the
+[external CCSD(T) force evidence](../../benchmarks/results/ccsdt-external-forces-20261125/README.md).
+
+Earlier increases include an exact 2,171,627-byte addition for
 the [two approved HF/DFT figure datasets](../../benchmarks/results/paper-hfdft-cold3-20261115/README.md),
 including their original measurements, readable tables and source reconstruction.
 A separately approved 377,467-byte increase retains the complete 377,913-byte
 [Direct J/K runtime-policy qualification](../../benchmarks/results/issue597-direct-jk-policy-20261114/README.md)
 in PR #3095, using the prior 446 bytes of remaining capacity. A separately
 approved 91,884-byte increase retains the complete R1 force evidence and its
-lossless historical storage reconciliation in PR #3090. This exact combined
+lossless historical storage reconciliation in PR #3090. PR #3083 explicitly
+proposes a further 73,745 bytes for its two compact retained native
+Hessian/saddle records: the 66,270-byte machine-readable evidence and
+7,475-byte explanatory README. Those original bytes preserve source identities,
+bounded failures, unresolved gates and historical numerical controls; the
+allowance does not authorize new raw-array/log dumps or external uploads.
+This exact combined
 indexed total adds no unallocated headroom and preserves the original raw evidence,
 per-file limit, incoming-review budget and scientific checks.
 Many individually sub-limit files cannot

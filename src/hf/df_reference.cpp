@@ -1,7 +1,7 @@
 #include "hf/df_reference.hpp"
 
-#include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 #include "hf/df_reference_status.hpp"
 #include "posthf/capacity.hpp"
@@ -10,6 +10,29 @@
 #include "scf/mean_field.hpp"
 
 namespace generativeqc::hf {
+#if GENERATIVEQC_HAS_CUDA
+namespace {
+/** The SCF plan receipt does not include the separately owned prepared cache. */
+std::size_t retained_prepared_bytes(const scf::DensityFittingScfData& data) {
+  using posthf::checked_add;
+  using posthf::checked_mul;
+  const auto& one = data.one_electron;
+  const auto& raw = data.raw;
+  std::size_t bytes = 0;
+  for (const auto* values :
+       {&one.overlap, &one.hcore, &one.eri, &one.overlap_derivative, &one.hcore_derivative,
+        &one.eri_derivative, &one.nuclear_repulsion_derivative, &raw.metric, &raw.three_center,
+        &raw.metric_derivative, &raw.three_center_derivative, &data.three_center.values,
+        &data.three_center.auxiliary_major_values})
+    bytes = checked_add(bytes, checked_mul(values->capacity(), sizeof(double)));
+  for (const auto* source :
+       {&data.df_gradient_orbital, &data.df_gradient_auxiliary, &data.one_electron_gradient_system})
+    if (*source) bytes = checked_add(bytes, posthf::source_capacity(**source));
+  return bytes;
+}
+}  // namespace
+#endif
+
 DFReference::~DFReference() {
 #if GENERATIVEQC_HAS_CUDA
   scf::destroy_cuda_density_fitting_jk_plan(plan_);
@@ -22,10 +45,9 @@ scf::ScfResult DFReference::solve(const core::System& orbital, const core::Syste
 #if GENERATIVEQC_HAS_CUDA
   if (plan_ || identity_) throw std::logic_error("DF reference owners are single-frame");
   const auto budget = options.reference_memory_budget_bytes;
-  // Reserve both sides of the existing DF planner's separate host/device caps.
-  // Keeping this bounded lease live through correlation is conservative, not a
-  // claim that all reserved bytes are allocated. Never consume the entire CC cap.
-  const auto value_budget = std::min<std::size_t>(budget / 4, 4ULL << 30);
+  // The DF planner uses a separate cap for each side. Allow at most half the
+  // endpoint budget across host and device for preparation and SCF together.
+  const auto value_budget = budget / 4;
   if (!value_budget) throw std::length_error("DF reference has no numeric allowance");
   orbital_ = orbital;
   auxiliary_ = auxiliary;
@@ -39,17 +61,23 @@ scf::ScfResult DFReference::solve(const core::System& orbital, const core::Syste
   auto results = scf::run_rhf_density_fitting_cuda_bucket_cached(
       &plan_, {*orbital_}, auxiliary_, options, {initial_density}, device, &diagnostics, &data_);
   require_df_reference_result(results);
-  if (diagnostics.size() != 1)
-    throw std::logic_error("DF reference has no unique forward metric receipt");
+  if (diagnostics.size() != 1 || data_.size() != 1 || !data_.front())
+    throw std::logic_error("DF reference has no unique forward receipt and prepared cache");
   metric_diagnostic_ = diagnostics.front();
   auto result = std::move(results.front().scf);
   identity_.emplace(orbital, *result.reference);
   reference_ = result.reference;
-  storage_bytes_ = posthf::checked_add(
-      posthf::checked_mul(2, value_budget),
-      posthf::checked_add(identity_->storage_bytes(),
-                          posthf::checked_add(posthf::source_capacity(orbital),
-                                              posthf::source_capacity(auxiliary))));
+  // The plan's resident bounds include lazy SCF storage. Setup scratch and
+  // unused allowance are not carried into correlation; the cached host data
+  // and geometry/frame copies still coexist with the plan.
+  using posthf::checked_add;
+  const auto plan_bytes =
+      checked_add(metric_diagnostic_.host_resident_bytes, metric_diagnostic_.device_resident_bytes);
+  const auto frame_bytes = checked_add(
+      identity_->storage_bytes(),
+      checked_add(posthf::source_capacity(*orbital_), posthf::source_capacity(*auxiliary_)));
+  storage_bytes_ =
+      checked_add(checked_add(plan_bytes, frame_bytes), retained_prepared_bytes(*data_.front()));
   if (storage_bytes_ > budget) throw std::length_error("DF reference exceeds numeric allowance");
   return result;
 #else

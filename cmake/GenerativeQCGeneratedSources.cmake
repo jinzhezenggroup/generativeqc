@@ -21,6 +21,7 @@ function(generativeqc_register_named_ks_catalog target)
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_cli_method_catalog.py"
     OUTPUTS "${CMAKE_CURRENT_BINARY_DIR}/generated/native_method_catalog.hpp"
     DEPENDS ${_generativeqc_named_ks_inputs}
+            "${CMAKE_CURRENT_SOURCE_DIR}/manifests/public_methods.json"
             "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/__init__.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc/basis.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc/data/r2scan3c/def2-mtzvpp-h-ar.json"
@@ -616,17 +617,21 @@ macro(generativeqc_register_host_generated_sources target)
 
   set(GENERATIVEQC_NONLOCAL_PAIR_HEADER
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_nonlocal_pair_native.hpp")
+  set(GENERATIVEQC_NONLOCAL_METHOD_HEADER
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_nonlocal_method_parameters.hpp")
   generativeqc_register_generated_sources(
     NAME generativeqc_nonlocal_pair_codegen
     TARGET ${target}
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_nonlocal_pair_native.py"
-    OUTPUTS "${GENERATIVEQC_NONLOCAL_PAIR_HEADER}"
+    OUTPUTS "${GENERATIVEQC_NONLOCAL_PAIR_HEADER}" "${GENERATIVEQC_NONLOCAL_METHOD_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/nonlocal_pair.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/nonlocal_pair_cuda.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/nonlocal_correlation.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/nonlocal_correlation.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
     ARGS --output "${GENERATIVEQC_NONLOCAL_PAIR_HEADER}"
+         --method-parameters "${GENERATIVEQC_NONLOCAL_METHOD_HEADER}"
     COMMENT "Generating shared CPU/CUDA nonlocal correlation pair algebra")
 
   set(GENERATIVEQC_GFN2_PAIR_CPU_HEADER
@@ -1122,6 +1127,10 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_one_electron_values.cuh")
   set(GENERATIVEQC_ONE_ELECTRON_POLICY_HEADER
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_one_electron_policy.cuh")
+  set(GENERATIVEQC_ONE_ELECTRON_VALUE_FAMILY_HEADER
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_one_electron_value_family.cuh")
+  set(GENERATIVEQC_ONE_ELECTRON_FAMILY_METADATA_HEADER
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_one_electron_family_metadata.cuh")
   generativeqc_register_generated_sources(
     TARGET ${target}
     ADD_TO_TARGET
@@ -1129,25 +1138,35 @@ macro(generativeqc_register_cuda_generated_sources target)
     OUTPUTS
       "${GENERATIVEQC_ONE_ELECTRON_HEADER}"
       "${GENERATIVEQC_ONE_ELECTRON_POLICY_HEADER}"
+      "${GENERATIVEQC_ONE_ELECTRON_VALUE_FAMILY_HEADER}"
+      "${GENERATIVEQC_ONE_ELECTRON_FAMILY_METADATA_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_kernels.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_families_cuda.py"
     ARGS
       --output "${GENERATIVEQC_ONE_ELECTRON_HEADER}"
       --max-angular-momentum 4
+      --family-output "${GENERATIVEQC_ONE_ELECTRON_VALUE_FAMILY_HEADER}"
+      --family-metadata-output "${GENERATIVEQC_ONE_ELECTRON_FAMILY_METADATA_HEADER}"
       --policy-output "${GENERATIVEQC_ONE_ELECTRON_POLICY_HEADER}")
 
   set(GENERATIVEQC_ONE_ELECTRON_DERIVATIVE_HEADER
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_one_electron_derivatives.cuh")
+  set(GENERATIVEQC_ONE_ELECTRON_DERIVATIVE_FAMILY_HEADER
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_one_electron_derivative_family.cuh")
   generativeqc_register_generated_sources(
     TARGET ${target}
     ADD_TO_TARGET
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_one_electron_kernels.py"
     OUTPUTS "${GENERATIVEQC_ONE_ELECTRON_DERIVATIVE_HEADER}"
+      "${GENERATIVEQC_ONE_ELECTRON_DERIVATIVE_FAMILY_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_kernels.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_families_cuda.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/cooperative_schedule.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/one_electron_derivative_policy_cuda.py"
     ARGS --derivatives --max-angular-momentum 4
+      --family-output "${GENERATIVEQC_ONE_ELECTRON_DERIVATIVE_FAMILY_HEADER}"
       --output "${GENERATIVEQC_ONE_ELECTRON_DERIVATIVE_HEADER}")
 
   # AoBasis rejects shells above f at every COSX entry point. Keep full-DF's g
@@ -1443,6 +1462,10 @@ macro(generativeqc_register_cuda_generated_sources target)
 
   set(GENERATIVEQC_R2SCAN_CUDA_HEADER
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_r2scan_device.cuh")
+  set(_r2scan_domain_args)
+  if(GENERATIVEQC_CUDA_VARIATIONAL_R2SCAN)
+    list(APPEND _r2scan_domain_args --variational-value)
+  endif()
   generativeqc_register_generated_sources(
     TARGET ${target}
     ADD_TO_TARGET
@@ -1450,7 +1473,8 @@ macro(generativeqc_register_cuda_generated_sources target)
     OUTPUTS "${GENERATIVEQC_R2SCAN_CUDA_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/semilocal_codegen.py"
-    ARGS --output "${GENERATIVEQC_R2SCAN_CUDA_HEADER}")
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/r2scan_stationary.py"
+    ARGS --output "${GENERATIVEQC_R2SCAN_CUDA_HEADER}" ${_r2scan_domain_args})
 
   set(GENERATIVEQC_WB97MV_CUDA_HEADER
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_wb97mv_device.cuh")
@@ -1468,6 +1492,7 @@ macro(generativeqc_register_cuda_generated_sources target)
   set(GENERATIVEQC_SPLIT_HYBRID_CUDA_HEADER
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_split_hybrid_registry.cuh")
   generativeqc_register_generated_sources(
+    NAME generativeqc_split_hybrid_registry_codegen
     TARGET ${target}
     ADD_TO_TARGET
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_xc_split_hybrid_registry.py"
@@ -1485,6 +1510,27 @@ macro(generativeqc_register_cuda_generated_sources target)
 
   set(GENERATIVEQC_GRID_SOURCE
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_grid_policy.cu")
+  set(_generativeqc_split_hybrid_point_args)
+  set(_generativeqc_split_hybrid_point_headers)
+  foreach(_key IN ITEMS M062X MN15)
+    if(GENERATIVEQC_ENABLE_${_key}_STATIONARY_POINT)
+      string(TOLOWER "${_key}" _stem)
+      set(_method "${_key}")
+      if(_key STREQUAL "M062X")
+        set(_method "M06-2X")
+        set(_stem "m06_2x")
+      endif()
+      set(_point_header "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_${_stem}_stationary_value.cuh")
+      generativeqc_register_generated_sources(
+        TARGET ${target}
+        ADD_TO_TARGET
+        GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_xc_split_hybrid_stationary.py"
+        OUTPUTS "${_point_header}"
+        ARGS --method "${_method}" --output "${_point_header}" --value-only)
+      list(APPEND _generativeqc_split_hybrid_point_headers "${_point_header}")
+      list(APPEND _generativeqc_split_hybrid_point_args --stationary-split-hybrid "${_method}")
+    endif()
+  endforeach()
   set(_generativeqc_grid_ao_schedule_args)
   if(GENERATIVEQC_CUDA_AO_RADIAL_REUSE)
     list(APPEND _generativeqc_grid_ao_schedule_args --ao-radial-reuse)
@@ -1610,10 +1656,12 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${GENERATIVEQC_R2SCAN_CUDA_HEADER}"
       "${GENERATIVEQC_WB97MV_CUDA_HEADER}"
       "${GENERATIVEQC_SPLIT_HYBRID_CUDA_HEADER}"
+      ${_generativeqc_split_hybrid_point_headers}
       "${GENERATIVEQC_LIBXC_SEMILOCAL_CUDA_DIRECTORY}/generated_libxc_semilocal_cuda_registry.hpp"
     COMPILE_OPTIONS "${_generativeqc_grid_fp_contract_option}"
     ARGS --output "${GENERATIVEQC_GRID_SOURCE}"
-      ${_generativeqc_grid_matrix_args} ${_generativeqc_grid_ao_schedule_args})
+      ${_generativeqc_grid_matrix_args} ${_generativeqc_grid_ao_schedule_args}
+      ${_generativeqc_split_hybrid_point_args})
 
   set(GENERATIVEQC_RCCSD_CUDA_SOURCE
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_rccsd_cuda.cu")

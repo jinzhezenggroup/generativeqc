@@ -34,8 +34,12 @@ in `_bytes` are integer byte capacities, never atom counts.
 Hartree/Bohr². `hessian_vector_product` accepts a finite real direction of shape
 `(natoms, 3)` and returns a detached record whose `value` has shape
 `(natoms, 3)`, containing that matrix applied to the direction; no rotational/translational projection or post-hoc symmetrization is
-implied. Integral workspace and full-Hessian publication have separate byte
-budgets. See the [energy/force/Hessian conventions](../learn/energy-force-hessian.md).
+implied. `hessian_vector_products` accepts a nonempty `(nrhs, natoms, 3)` panel
+and returns direction and action arrays of the same shape and order. The linked
+CPU KS owner uses one accepted state and does not form a dense Hessian. Byte
+and work limits apply to the whole panel, and the result is published only if
+every action succeeds. This panel API does not fall back on older libraries or
+other backends. See the [energy/force/Hessian conventions](../learn/energy-force-hessian.md).
 
 (python-calculation-errors)=
 ## Calculation failure and publication
@@ -95,24 +99,63 @@ backend, basis, spin, precision, density fitting, ECP and grid choices.
 native registry and is not a probe proving a requested device/context works.
 Its public discovery cache does not determine a `Calculator`'s registry view:
 the calculator queries its already-selected native library and verifies the
-canonical carrier with the installed named-method ABI when present. An older
-library without that optional lookup retains explicit numeric-ID compatibility;
-a selected lookup/query error or inconsistent publication does not rediscover a
-default library or fall back to cached/Python capability metadata. Public aliases,
-explicit compiler compositions and later contextual admission remain separate.
+canonical carrier with the installed named-method ABI. A library without that
+lookup must be replaced with a matching native build. A missing or failed
+lookup/query or inconsistent publication does not rediscover a default library
+or fall back to a numeric-ID-only query or cached/Python capability metadata.
+Public aliases, explicit compiler compositions and later contextual admission
+remain separate.
+For named KS selectors represented by the native program catalog, registry
+discovery obtains the public carrier without rebuilding a compiler graph.
+Corrected programs can have a different registry carrier from their preparation
+carrier. A catalog miss retains explicit discovery for other selectors; a
+missing or failed query is not a miss. Built-in aliases in the `libxc:`
+namespace are first claimed by the selected native registry; a catalog miss
+retains automatic Libxc compiler discovery and its energy-only capability
+boundary.
+For CPU and CUDA KS selectors present in the shared native catalog, the
+selected library resolves the default graph for that backend, including public
+LDA, D4 and composite aliases. Python attaches a detached `MethodIR` view and
+verifies its identity; explicit functional or composition options on stable
+carriers still undergo their normal validation. The same backend-bound query
+supplies the facade carrier and correction role for represented named programs.
+A detached D3/D4 role selects the separate electronic view and qualifies only
+the correction shape for later budget planning; it does not admit provider
+layouts, derivatives, or a particular capacity. Intrinsic PBE-D4 and
+basis-bound r2SCAN-3c remain distinct. A missing catalog entry retains the
+explicit compiler/compatibility route, but a selected catalog error does not
+retry it.
+
+For a default named graph, the installed catalog resolves implicit
+standard/tight XC quadrature and the default independent VV10 level when the
+primary Treutler level changes. CPU uses the CPU-only v1 policy query; CUDA
+uses the additive backend-bound v2 query without widening v1. Explicit primary
+and nonlocal prescriptions take precedence; explicit legacy tensor grids
+retain their shared default. The exact binding supplies the catalog's SCF
+tail/spin input domain and reports whether the nonlocal memory allowance
+applies. A conflicting explicit domain is still rejected. Runtime CUDA domain
+specializations remain selected by native execution under their own gates;
+the facade receipt does not perform that admission. These queries do not grant
+new methods, endpoints, or resource capability. This is Python facade policy,
+not a change to the SDK's shared-by-omission grid or to derivative admission.
+Older native libraries without the optional backend-bound projection retain
+the compiler grid policy.
 Neither record bypasses per-system or convergence checks. `second_order_capabilities`
 is distinct from first-order properties. Public `hessian`/HVP admission is the
-CPU direct all-electron Cartesian strict-FP64 closed-shell LDA/PBE domain,
-or canonical strict-FP64 WB97M-V with RKS/UKS, CPU/CUDA, Cartesian/spherical,
-direct/full-rank DF and all-electron/scalar-semilocal ECP combinations.
-Per-geometry numerical gates still apply. WB97M-V uses compiler automatic differentiation and implicit CPKS,
-not numerical differentiation of displaced forces. Its bounded scalar-column
-Hessian additionally exposes `grid_budget_bytes` and `max_nonlocal_pairs`;
-the latter is a per-action ordered-pair work cap and may reject a fine/default
-grid. See the [DFT Hessian execution contract](../developer/dft_hessian.md) for
+method-, basis- and backend-specific domain listed in [Supported methods](../user/hessians.md#supported-methods).
+On CUDA, canonical LDA/PBE/PBE0/B3LYP and WB97M-V RKS/UKS admit Direct or
+CUDA density fitting, with or without scalar semilocal ECPs.
+Per-geometry numerical gates still apply. The native CUDA Hessian uses compiler automatic
+differentiation and implicit CPKS, not numerical differentiation of displaced
+forces. `grid_budget_bytes` bounds the numeric grid workspace;
+`max_nonlocal_pairs` is a separate per-action cap on ordered WB97M-V pairs and
+may reject a fine/default grid. See the
+[DFT Hessian execution contract](../developer/dft_hessian.md) for
 the fixed-branch, resource and qualification scope, including the explicit
 device-resident CUDA numerical contract with a linked native AOT package, explicit
-resource/response/quadrature failure gates, and rejection of rank-truncated DF metrics.
+resource/response/quadrature failure gates, and rejection of cutoff-unstable
+DF metrics. Separated truncated CUDA metrics are differentiated on their
+retained branch.
 Public CUDA Hessian/HVP calls need neither CuPy nor a runtime compiler; the
 `cuda-hessian` extra is retained for the separate low-level development owner.
 
@@ -143,6 +186,25 @@ shape. No largest-system padding is introduced. `BatchResult.energies` is a
 fresh float64 `(nsystems,)` array with NaN in failed slots. An individual failed
 record may still contain native scalar diagnostics: inspect `succeeded` before
 consuming its energy. Forces are `None` for failed or energy-only items.
+
+CPU DFT batches default to `ks_export=True`, retaining the certified stationary
+state required by force, Hessian and response consumers. Set `ks_export=False`
+only for energy-only use: the same native SCF owner retains its ordinary physical
+convergence and occupation-stabilization rules, but no derivative snapshot is
+published and force requests are rejected. Explicit `singlepoint(...,
+properties=("energy",))` CPU DFT calls select this energy-only mode automatically.
+SCF convergence alone is not a certificate of an exportable canonical projector.
+
+`PreparedBatch.hessian_vector_products(index, directions, coordinates=...)`
+uses the current verified CPU KS state of one item without running SCF. It
+returns the same immutable action panel as `Calculator.hessian_vector_products`.
+Use the original input index and a nonempty real `(nrhs, natoms_i, 3)` direction
+array. `coordinates=None` authenticates the original prepared geometry; after
+moving an item, pass its exact accepted `(natoms_i, 3)` coordinates in Bohr.
+The operation retains the fleet and composes the action's numerical floor with
+any selected resource reservation, without replanning the primal or publishing
+partial actions. It requires an exportable, accepted state and linked CPU KS
+second-order sources. Missing, failed or stale state is not retried through SCF.
 
 (python-batch-errors)=
 ## Batch failures and strict mode
@@ -177,7 +239,7 @@ resources promptly. Repeated close is safe; execution and native diagnostic
 queries after close raise. Finalization is best-effort cleanup, not a substitute
 for deterministic close.
 
-A prepared batch is not concurrently re-entrant. Execution, checkpointing,
+A prepared batch is not concurrently re-entrant. Execution, HVP, checkpointing,
 projection, warm-start controls, diagnostics and close must not race on one
 plan. Use separate prepared plans for concurrent callers. Successful executions
 can update warm densities. `set_warm_start_updates(False)` freezes existing
@@ -190,6 +252,10 @@ Preparation requires contextual `supports_batch`. Property selection uses the
 calculator's contextual support and rechecks scientific/derivative resource
 admission when needed; changing requested outputs does not change topology or
 scientific identity. Repeated force calls may rebuild response caches.
+For KS forces, the native prepared owner decides admission per item. An
+admitted item stays native even when a neighbor uses a qualified compatibility
+consumer. A missing native capability query or missing selective execution for
+a mixed batch raises before replay; it does not reroute the whole batch.
 A caller-supplied resource plan must match the prepared systems/model/budget.
 Shell-class and inactive-eigensolver profiling are opt-in CUDA diagnostics;
 requesting an unenabled profile raises. Their collection can copy data and

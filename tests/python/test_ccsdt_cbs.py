@@ -48,6 +48,48 @@ def test_cbs_requires_native_plan_before_electronic_execution(
     assert fake_native == []
 
 
+def test_cbs_requires_native_composition_before_electronic_execution(
+    bases: tuple[CBSBasis, CBSBasis],
+    fake_native: list[dict],
+    policy_library: ctypes.CDLL,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An older library must not silently resume the Python composition path."""
+    monkeypatch.setattr(policy_library, "generativeqc_cbs_compose_v1", None)
+    monkeypatch.setattr(
+        cbs_module._native, "load_library", lambda **options: policy_library
+    )
+    with pytest.raises(RuntimeError, match="native composition owner"):
+        CCSDTCBSCalculator(bases, device="cuda")
+    assert fake_native == []
+
+
+@pytest.mark.parametrize("failure", ("missing", "refused"))
+def test_cbs_requires_native_schedule_before_electronic_execution(
+    bases: tuple[CBSBasis, CBSBasis],
+    fake_native: list[dict],
+    policy_library: ctypes.CDLL,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    """An unavailable schedule owner cannot revive Python grouping rules."""
+
+    def refuse(*arguments: Any) -> int:
+        return cbs_module._native.STATUS_INVALID_ARGUMENT
+
+    monkeypatch.setattr(
+        policy_library,
+        "generativeqc_cbs_schedule_query_v1",
+        None if failure == "missing" else refuse,
+    )
+    monkeypatch.setattr(
+        cbs_module._native, "load_library", lambda **options: policy_library
+    )
+    with pytest.raises(RuntimeError, match="schedule"):
+        CCSDTCBSCalculator(bases, device="cuda")
+    assert fake_native == []
+
+
 @pytest.mark.parametrize("multiplicity", (1, 3))
 def test_selected_native_plan_controls_composition_and_component_budgets(
     bases: tuple[CBSBasis, CBSBasis],
@@ -186,7 +228,6 @@ def test_df_cbs_same_reference_groups_and_force_weights(
 @pytest.mark.parametrize(
     "options,error,match",
     (
-        ({"auxiliary_bases": ("sto-3g", "def2-svp")}, NotImplementedError, "CUDA"),
         (
             {"device": "cuda", "auxiliary_bases": ("sto-3g",)},
             ValueError,
@@ -223,6 +264,7 @@ def bases() -> tuple[CBSBasis, CBSBasis]:
 
 @pytest.fixture
 def fake_native(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Exercise compatibility dispatch; real transactions have linked tests."""
     from generativeqc import _native
     from generativeqc._api_types import CcPerformanceResult
 
@@ -314,6 +356,7 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
                 self.method = primary
             return results
 
+    monkeypatch.setattr(cbs_module, "_uses_native_cpu_cbs", lambda *_: False)
     monkeypatch.setattr(cbs_module, "Calculator", FakeCalculator)
     return events
 

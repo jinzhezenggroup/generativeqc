@@ -7,13 +7,19 @@
 #include <stdexcept>
 
 #include "api/error.hpp"
+#include "api/handles.hpp"
+#include "api/host_resources.hpp"
+#include "api/ks_cpu_df_host_budget.hpp"
 #include "dft/cuda_stationary_capacity.hpp"
 #include "dft/dispersion/d3_runtime.hpp"
 #include "dft/dispersion/d4_runtime.hpp"
 #include "dft/grid.hpp"
 #include "dft/scf_diagnostic.hpp"
 #include "generated_ecp_ao.cuh"
+#include "integrals/s_integrals.hpp"
 #include "methods/dft_method.hpp"
+#include "methods/dft_method_preparation.hpp"
+#include "methods/method.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/residency_boundaries.hpp"
@@ -23,21 +29,44 @@
 #include "runtime/resource_usage.hpp"
 #include "scf/cuda_batch.hpp"
 #include "scf/density_fitting.hpp"
+#include "scf/df_fock_capacity.hpp"
 #include "scf/hf_cuda_resources.hpp"
 #include "scf/hf_df_resources.hpp"
 #include "scf/hf_host_resources.hpp"
 #include "scf/initial_guess/huckel_capacity.hpp"
 #include "scf/ks_device_resources.hpp"
+#include "scf/ks_direct_fock_host_capacity.hpp"
 #include "scf/ks_host_resources.hpp"
 #include "scf/preliminary_guess.hpp"
 
 #if GENERATIVEQC_HAS_CUDA
 #include "dft/cuda_ks.hpp"
 #include "dft/cuda_xc.hpp"
+#include "dft/nonlocal_correlation/vv10_runtime.hpp"
 #include "generated_libxc_semilocal_cuda_registry.hpp"
+#include "r2scan_cuda_domain.hpp"
 #include "scf/cuda/matrix_library.hpp"
 #include "scf/cuda_direct_jk.hpp"
 #endif
+
+namespace generativeqc::api {
+
+void CpuKsHostAdmission::append_direct_d3(const core::System& system) {
+  using namespace dft::dispersion;
+  if (system.atoms.size() > kD3MaximumAtomsPerSystem ||
+      std::ranges::any_of(system.atoms, [](const auto& atom) {
+        return atom.atomic_number < 1 || atom.atomic_number > 86;
+      }))
+    throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                               "CPU Direct Hessian host admission excludes this D3 domain");
+  const auto atoms = static_cast<std::uint32_t>(system.atoms.size());
+  const auto layout =
+      ks_d3_resource_usage(GENERATIVEQC_BACKEND_CPU_REFERENCE, std::span(&atoms, 1));
+  // The retained correction can coexist with both primal and derivative scratch.
+  fleet_.add_retained(runtime::size_add(layout.plan_host_bytes, layout.execution_host_bytes));
+}
+
+}  // namespace generativeqc::api
 
 extern "C" {
 
@@ -317,9 +346,10 @@ generativeqc_status generativeqc_ks_stationary_cuda_model_available_v1(
 /** Private shape-only planner authority. Unlike the raw-profile query this
  * parses the production descriptor and shares prepared scientific admission.
  * Unsupported/invalid/unbuilt contexts never mutate the nine-field output. */
-generativeqc_status generativeqc_resource_ks_stationary_cuda_v1(
+static generativeqc_status resource_ks_stationary_cuda(
     const generativeqc_method_descriptor* descriptor, const std::uint64_t* shape,
-    std::size_t shape_count, std::uint64_t* values, std::size_t count) {
+    std::size_t shape_count, std::uint64_t* values, std::size_t count,
+    std::span<const std::uint32_t> elements) {
   if (!descriptor || !shape || shape_count != 7 || !values || count != 9)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (!generativeqc::api::valid_descriptor(descriptor) ||
@@ -330,7 +360,8 @@ generativeqc_status generativeqc_resource_ks_stationary_cuda_v1(
     generativeqc::dft::CudaStationaryCapacity capacity;
     std::string detail;
     const auto status = generativeqc::methods::detail::dft_cuda_stationary_capacity(
-        *descriptor, std::span<const std::uint64_t>(shape, shape_count), capacity, detail);
+        *descriptor, std::span<const std::uint64_t>(shape, shape_count), capacity, detail,
+        elements);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     const auto snapshot = generativeqc::dft::cuda_stationary_capacity_values(capacity);
     std::copy(snapshot.begin(), snapshot.end(), values);
@@ -338,6 +369,23 @@ generativeqc_status generativeqc_resource_ks_stationary_cuda_v1(
   } catch (...) {
     return generativeqc::api::map_exception(nullptr);
   }
+}
+
+generativeqc_status generativeqc_resource_ks_stationary_cuda_v1(
+    const generativeqc_method_descriptor* descriptor, const std::uint64_t* shape,
+    std::size_t shape_count, std::uint64_t* values, std::size_t count) {
+  return resource_ks_stationary_cuda(descriptor, shape, shape_count, values, count, {});
+}
+
+/** Exact ragged-grid receipt from metadata, without rebinding systems or CUDA. */
+GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_stationary_cuda_v2(
+    const generativeqc_method_descriptor* descriptor, const std::uint64_t* shape,
+    std::size_t shape_count, const std::uint32_t* elements, std::size_t element_count,
+    std::uint64_t* values, std::size_t count) {
+  if (!shape || shape_count != 7 || !elements || !element_count || element_count != shape[0])
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  return resource_ks_stationary_cuda(descriptor, shape, shape_count, values, count,
+                                     {elements, element_count});
 }
 
 /** Snapshot retained owners and reserve journal slots before a replay begins.
@@ -420,6 +468,92 @@ void generativeqc_resource_journal_destroy_v1(void* handle) {
  */
 int generativeqc_cpu_resource_inventory_version_v1() { return sizeof(void*) == 8 ? 1 : 0; }
 
+/** Simultaneously live numeric storage of the bounded CPU compatibility
+ * force consumer, not an SCF reservation or a process RSS bound. The two
+ * generated schedule extents are supplied by the consumer that owns them.
+ * Publish the ordered block table only after every size check succeeds. */
+GENERATIVEQC_API int generativeqc_resource_ks_cpu_compat_force_inventory_v1(
+    std::size_t aos, std::size_t atoms, std::size_t primitives, std::size_t grid_points,
+    std::size_t ecp_terms, std::size_t maximum_angular, unsigned sp_shells, std::size_t tile_points,
+    std::size_t primitive_tile, std::size_t integral_terms, std::size_t range_sources, int fitted,
+    int nonlocal_correlation, std::size_t dispatch_entries, std::size_t primitive_record_bytes,
+    std::uint64_t* output, std::size_t count) {
+  if (!output || count != 9 || sp_shells > 3 || (fitted != 0 && fitted != 1) ||
+      (nonlocal_correlation != 0 && nonlocal_correlation != 1))
+    return 1;
+  if (range_sources > 2) return 2;
+  if (maximum_angular > (fitted ? 3U : 2U)) return 3;
+  if (grid_points > 1'000'000) return 5;
+
+  using generativeqc::runtime::size_add;
+  using generativeqc::runtime::size_mul;
+  try {
+    // Both ECP grids can coexist with one radial shell's AO samples.
+    constexpr auto polar = generativeqc::generated::ecp_refined_polar_points;
+    constexpr auto sphere = 2 * polar * polar;
+    constexpr auto radial = generativeqc::generated::ecp_refined_radial_points;
+    const auto square = size_mul(aos, aos);
+    const auto packed =
+        size_add(size_mul(3, atoms), size_add(size_mul(2, primitives), size_mul(16, aos)));
+    const auto snapshot =
+        size_add(size_add(size_add(256, size_mul(8, size_add(atoms, aos))), size_mul(20, square)),
+                 size_add(packed, size_add(size_mul(6, grid_points), size_mul(5, ecp_terms))));
+    std::uint64_t ecp = 0;
+    if (ecp_terms) {
+      // Reserve both the checked-grid compatibility lifetime and the native
+      // analytic provider. This query cannot identify the radial operator.
+      if (generativeqc_resource_ecp_workspace_v1(aos, aos, atoms, primitives, ecp_terms, 0, &ecp))
+        return 6;
+      const auto grid_metadata =
+          size_add(size_add(sphere + radial, aos), size_add(primitives, ecp_terms));
+      const auto panels = size_mul(32, size_mul(square, size_add(1, size_mul(3, atoms))));
+      const auto radial_layer = size_mul(32 * (sphere + 16), aos);
+      const auto checked_grid =
+          size_add(size_add(panels, radial_layer), size_add(size_mul(384, grid_metadata), 4096));
+      ecp = std::max(ecp, static_cast<std::uint64_t>(checked_grid));
+    }
+
+    // The generic provider is operator-frozen. Direct s/p AOT plans can
+    // coexist with it; fitted shapes do not stage component-specific plans.
+    auto range_bytes =
+        range_sources
+            ? size_mul(range_sources,
+                       size_add(256U << 10, size_mul(8, size_add(12, size_mul(3, atoms)))))
+            : 0;
+    if (range_sources && !fitted && maximum_angular <= 1) {
+      const unsigned labels = (sp_shells & 1U) + 3U * ((sp_shells >> 1U) & 1U);
+      const auto staging = size_add(size_mul(primitive_tile, primitive_record_bytes),
+                                    size_add(3 * 13 * 8, primitive_record_bytes));
+      range_bytes = size_add(range_bytes,
+                             size_mul(range_sources * labels * labels * labels * labels, staging));
+    }
+
+    // Snapshot/export copies and previous XC tile stay live across phases.
+    const std::array<std::uint64_t, 9> blocks{
+        size_add(size_mul(64, snapshot),
+                 size_mul(1024, size_add(size_add(1, atoms), size_add(aos, primitives)))),
+        size_mul(8, size_add(size_mul(size_add(size_mul(128, aos), 256), tile_points),
+                             size_mul(64, square))),
+        size_mul(8, size_add(size_add(size_mul(40, primitive_tile), size_mul(128, integral_terms)),
+                             size_mul(256, atoms))),
+        range_bytes,
+        fitted ? 0 : size_mul(3 * 8, size_add(dispatch_entries, size_add(size_mul(3, aos), 46))),
+        32U << 20,
+        ecp,
+        size_mul(192, size_mul(atoms, size_add(square, integral_terms))),
+        nonlocal_correlation
+            ? size_mul(8, size_add(size_add(size_mul(40, grid_points), square), size_mul(3, atoms)))
+            : 0};
+    constexpr auto maximum_bytes =
+        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    if (std::ranges::any_of(blocks, [](auto bytes) { return bytes > maximum_bytes; })) return 6;
+    std::copy(blocks.begin(), blocks.end(), output);
+    return 0;
+  } catch (const std::overflow_error&) {
+    return 6;
+  }
+}
+
 /** Shape-only ECP bound from the same generated policy as execution.
  * Output is transactional; neither grids, AO matrices nor a CUDA context are
  * constructed. CPU metadata cannot distinguish analytic from checked-grid
@@ -477,11 +611,45 @@ int generativeqc_ks_resource_inventory_version_v1() {
   return sizeof(void*) == 8 && sizeof(generativeqc::dft::ScfIteration) <= 128 ? 1 : 0;
 }
 
+/** Shape-only default envelopes for the bounded CUDA compatibility force
+ * consumer. Also returns the expanded envelope and the Direct tile crossover
+ * so an explicit caller budget can use the same policy without being raised.
+ * Available in host-only builds: this query does not claim CUDA admission. */
+GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_cuda_force_limits_v1(
+    std::size_t atoms, int fitted, int all_electron, std::uint64_t* output, std::size_t count) {
+  if (!atoms || (fitted != 0 && fitted != 1) || (all_electron != 0 && all_electron != 1) ||
+      !output || count != 5)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  constexpr std::uint64_t expanded_device = 1ULL << 30, expanded_host = 512ULL << 20;
+  constexpr std::size_t direct_min_atoms = 96, fitted_min_atoms = 48;
+  const bool direct_expanded = all_electron && atoms >= direct_min_atoms;
+  const bool expanded = fitted ? all_electron && atoms >= fitted_min_atoms : direct_expanded;
+  const std::array<std::uint64_t, 5> values{
+      expanded ? expanded_device : 512ULL << 20, expanded ? expanded_host : 256ULL << 20,
+      expanded_device, expanded_host, static_cast<std::uint64_t>(direct_expanded)};
+  std::copy(values.begin(), values.end(), output);
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
 /** Point-program-aware inventory, including tau-dependent work/feature panels.
  * This shape-only query shares the allocator's actual layout and creates no
  * CUDA context. XC includes the borrowed-grid arena and retained MolecularGrid;
  * J/K uses the existing allocator-owned first-order provider storage.
  * The legacy v1 boolean selector remains a compatible adapter. */
+#if GENERATIVEQC_HAS_CUDA
+static std::size_t ks_cuda_xc_and_grid_bytes(std::size_t nao, std::size_t atoms,
+                                             std::size_t primitives, std::size_t points,
+                                             std::size_t spins, std::uint32_t functional,
+                                             std::size_t tile_points) {
+  const auto xc = generativeqc::dft::cuda_xc_layout_shape(
+      atoms, primitives, nao, points, functional, spins == 2, tile_points, false,
+      generativeqc::dft::CudaXcAoPrecision::Fp64, 1.0, 1.0, true);
+  // The borrowed grid owns a fifth array (atomic weights) for derivatives.
+  return generativeqc::runtime::size_add(
+      xc.device_bytes, generativeqc::dft::cuda_resident_grid_bytes(points, atoms));
+}
+#endif
+
 int generativeqc_resource_ks_cuda_v2(std::size_t nao, std::size_t atoms, std::size_t shells,
                                      std::size_t primitives, std::size_t points,
                                      std::size_t diis_history, std::size_t spins,
@@ -493,14 +661,8 @@ int generativeqc_resource_ks_cuda_v2(std::size_t nao, std::size_t atoms, std::si
 #if GENERATIVEQC_HAS_CUDA
   try {
     const auto state = generativeqc::dft::cuda_ks_state_bytes(nao, spins, diis_history);
-    const auto xc = generativeqc::dft::cuda_xc_layout_shape(
-        atoms, primitives, nao, points, static_cast<std::uint32_t>(functional), spins == 2,
-        tile_points, false, generativeqc::dft::CudaXcAoPrecision::Fp64, 1.0, 1.0, true);
-    // The shared grid retains xyz, partition weights and atomic measures.
-    // A nonborrowed XC arena owns only the first four arrays and cannot stand
-    // in for this five-array lifetime, even when XC reads only points/weights.
-    const auto xc_and_grid = generativeqc::runtime::size_add(
-        xc.device_bytes, generativeqc::dft::cuda_resident_grid_bytes(points, atoms));
+    const auto xc_and_grid = ks_cuda_xc_and_grid_bytes(
+        nao, atoms, primitives, points, spins, static_cast<std::uint32_t>(functional), tile_points);
     // Match preparation exactly, including an explicitly bounded automatic
     // force package. Missing force artifacts retain the energy-only storage.
     const auto* automatic = generativeqc::dft::generated::automatic_cuda_point_entry(
@@ -520,6 +682,214 @@ int generativeqc_resource_ks_cuda_v2(std::size_t nao, std::size_t atoms, std::si
   }
 #else
   return 2;
+#endif
+}
+
+/** Mutable rebuild state and shared-grid XC storage. Radial source capacity
+ * is queried separately; neither K matrix implies how its integrals are built. */
+int generativeqc_resource_ks_cuda_rebuild_v1(std::size_t nao, std::size_t atoms,
+                                             std::size_t primitives, std::size_t points,
+                                             std::size_t diis_history, std::size_t spins,
+                                             std::size_t functional, std::size_t tile_points,
+                                             std::size_t exchange, std::size_t range_correction,
+                                             std::uint64_t* output, std::size_t count) {
+  if (!output || count != 2 || diis_history > 64 || (spins != 1 && spins != 2) || exchange > 1 ||
+      range_correction > 1 || functional > std::numeric_limits<std::uint32_t>::max())
+    return 1;
+#if GENERATIVEQC_HAS_CUDA
+  try {
+    const auto state = generativeqc::dft::cuda_ks_rebuild_state_bytes(
+        nao, spins, diis_history, exchange != 0, range_correction != 0);
+    const auto xc = ks_cuda_xc_and_grid_bytes(nao, atoms, primitives, points, spins,
+                                              static_cast<std::uint32_t>(functional), tile_points);
+    output[0] = state;
+    output[1] = xc;
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+#else
+  return 2;
+#endif
+}
+
+/** Canonical r2SCAN+rVV10 or WB97M-V with an optional second grid. The VV10
+ * provider bound covers the KS resident pair arena, not the grid/XC lease.
+ * The optional extra quadrature peak includes the second retained grid. */
+generativeqc_status generativeqc_resource_ks_cuda_nonlocal_v1(
+    std::size_t nao, std::size_t atoms, std::size_t primitives, std::size_t points,
+    std::size_t diis_history, std::size_t spins, std::size_t tile_points,
+    std::size_t nonlocal_points, std::size_t separate_grid, std::size_t wb97mv,
+    std::uint64_t nonlocal_limit, std::uint64_t* output, std::size_t count) {
+  if (!output || count != 4 || diis_history > 64 || (spins != 1 && spins != 2) || !tile_points ||
+      tile_points > std::numeric_limits<std::uint32_t>::max() || !nonlocal_points ||
+      nonlocal_points > std::numeric_limits<std::uint32_t>::max() / 3u || separate_grid > 1 ||
+      wb97mv > 1 || (!separate_grid && points != nonlocal_points) || !nonlocal_limit)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+#if GENERATIVEQC_HAS_CUDA
+  using namespace generativeqc;
+  if (!wb97mv && !dft::kCudaR2scanVariational) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  try {
+    const auto vv10 = dft::nlc::Vv10Plan::resource_usage(GENERATIVEQC_BACKEND_CUDA, nonlocal_points,
+                                                         tile_points, nonlocal_limit);
+    if (vv10.workspace_bytes > nonlocal_limit) return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    const auto state = runtime::size_add(
+        dft::cuda_ks_rebuild_state_bytes(nao, spins, diis_history, wb97mv != 0, wb97mv != 0),
+        vv10.device_workspace_bytes);
+    const auto functional = wb97mv ? dft::semilocal_family_code(dft::SemilocalFamily::Wb97mv)
+                                   : dft::kCudaR2scanVariationalDomain;
+    const auto xc =
+        ks_cuda_xc_and_grid_bytes(nao, atoms, primitives, points, spins, functional, tile_points);
+    const auto separate_xc =
+        separate_grid ? ks_cuda_xc_and_grid_bytes(
+                            nao, atoms, primitives, nonlocal_points, spins,
+                            dft::semilocal_family_code(dft::SemilocalFamily::Pbe), tile_points)
+                      : 0;
+    const auto combined_xc = runtime::size_add(xc, separate_xc);
+    const auto quadrature = separate_grid ? dft::cuda_quadrature_bytes(atoms, nonlocal_points) : 0;
+    output[0] = state;
+    output[1] = combined_xc;
+    output[2] = quadrature;
+    output[3] = vv10.host_workspace_bytes;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(nullptr);
+  }
+#else
+  return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
+}
+
+/** Allocation-free radial Fock inventory for canonical nonlocal KS. Initial
+ * Fock setup precedes both grids; late setup overlaps retained KS capacity.
+ * Auto and its exact retry are exclusive transactions, not coexisting owners.
+ * The final shape field is the orbital ECP term count for one-electron setup.
+ * Returns [retained, initial setup, late excess, host envelope, LR policy]. */
+generativeqc_status generativeqc_resource_ks_cuda_radial_fock_v1(const std::uint64_t* shape,
+                                                                 std::size_t shape_count,
+                                                                 std::uint64_t* values,
+                                                                 std::size_t value_count) {
+  constexpr std::size_t fields = 14, outputs = 5;
+  if (!shape || shape_count != fields || !values || value_count != outputs ||
+      generativeqc::runtime::ranges_overlap(shape, fields * sizeof(*shape), values,
+                                            outputs * sizeof(*values)))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+#if GENERATIVEQC_HAS_CUDA
+  using namespace generativeqc;
+  using namespace methods::detail;
+  using scf::cuda_ks_capacity::sum;
+  using Capacity = std::array<std::uint64_t, 4>;
+  try {
+    for (std::size_t index = 0; index < fields; ++index)
+      if (shape[index] > std::numeric_limits<std::size_t>::max() ||
+          shape[index] > std::numeric_limits<std::int64_t>::max())
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    if (shape[11] > 1 || shape[12] > 2 || shape[10] > shape[1] ||
+        (!shape[11] && (shape[9] || shape[10])) || (shape[11] && !shape[12]))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    const auto basis = [&](std::size_t offset) {
+      return scf::df_source_capacity::shape(shape[0], shape[offset + 2], shape[offset + 3],
+                                            shape[offset], shape[offset + 1]);
+    };
+    const auto orbital = basis(1);
+    const auto auxiliary = basis(5);
+    const bool fitted = shape[11] != 0;
+    // Model defaults match preparation: no LR (0), WB97M-V (1), range-PBE (2).
+    const auto policy = shape[12] ? ks_range_exchange_policy(
+                                        fitted, shape[12] == 1 ? KsRangeExchangePolicy::Automatic
+                                                               : KsRangeExchangePolicy::Exact)
+                                  : KsRangeExchangePolicy::Exact;
+    const auto bare_one_electron = scf::cuda_ks_one_electron_capacity(
+        orbital.cartesian_aos, orbital.atoms, orbital.shells, orbital.primitives);
+    std::uint64_t ecp_device{}, ecp_host{};
+    if (generativeqc_resource_ecp_workspace_v1(orbital.public_aos, orbital.cartesian_aos,
+                                               orbital.atoms, orbital.primitives, shape[13], 1,
+                                               &ecp_device) ||
+        generativeqc_resource_ecp_workspace_v1(orbital.public_aos, orbital.cartesian_aos,
+                                               orbital.atoms, orbital.primitives, shape[13], 0,
+                                               &ecp_host))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    // Each radial owner retires the S/T/V CUDA workspace before ECP, and
+    // retires both before constructing its retained J/K source.
+    const auto one_electron = std::max(bare_one_electron, ecp_device);
+    const auto full_df = [&](std::size_t cap) {
+      const auto device = scf::prepared_df_fock_device_capacity(
+          orbital, auxiliary, cap, 0, shape[10], true, false,
+          scf::requested_df_pair_storage_request() == scf::DfPairStorageRequest::Automatic);
+      const auto host =
+          scf::prepared_df_fock_host_capacity(orbital, auxiliary, device.retained_response_bytes);
+      return std::array<std::uint64_t, 3>{
+          device.retained_response_bytes,
+          std::max({static_cast<std::uint64_t>(device.source_setup_bytes),
+                    static_cast<std::uint64_t>(device.retained_response_bytes), one_electron}),
+          sum({host, ecp_host})};
+    };
+    const auto exact = [&]() {
+      const auto device = scf::cuda_direct_coulomb_device_bytes(
+          1, orbital.public_aos, orbital.atoms, orbital.shells, orbital.primitives, 1, true);
+      const auto host =
+          scf::cuda_ks_direct_fock_host_capacity(orbital, device, bare_one_electron, ecp_host);
+      return std::array<std::uint64_t, 3>{device, std::max<std::uint64_t>(device, one_electron),
+                                          host};
+    };
+    const auto combine = [](auto primary, auto range) -> Capacity {
+      return {sum({primary[0], range[0]}), primary[1], range[1] - range[0],
+              sum({primary[2], range[2]})};
+    };
+    Capacity envelope{};
+    if (!fitted) {
+      // Range-separated Direct SCF reuses its full-range Fock plan for erf-K. The Hessian
+      // separately charges its own generated full/LR derivative workspace.
+      envelope = combine(exact(), std::array<std::uint64_t, 3>{});
+    } else {
+      const auto bytes = static_cast<std::size_t>(shape[9]);
+      if (policy != KsRangeExchangePolicy::Fitted) envelope = combine(full_df(bytes), exact());
+      // A one-byte explicit cap cannot be split but may take auto's retry.
+      if (policy == KsRangeExchangePolicy::Fitted ||
+          (policy == KsRangeExchangePolicy::Automatic && bytes != 1)) {
+        const auto first = ks_fitted_radial_budget(bytes, true, false);
+        const auto second = ks_fitted_radial_budget(bytes, true, true);
+        const auto split = combine(full_df(first), full_df(second));
+        for (std::size_t index = 0; index != envelope.size(); ++index)
+          envelope[index] = std::max(envelope[index], split[index]);
+      }
+    }
+    for (const auto capacity : envelope) (void)sum({capacity});
+    std::copy(envelope.begin(), envelope.end(), values);
+    values[4] = static_cast<unsigned>(policy);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (const methods::MethodError& error) {
+    return error.status();
+  } catch (...) {
+    return api::map_exception(nullptr);
+  }
+#else
+  return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
+}
+
+/** Shape-only pageable envelope for selected-inventory Direct LDA/PBE.
+ * Unlike the radial inventory, this contract cannot opt into MD-J. */
+GENERATIVEQC_API int generativeqc_resource_ks_cuda_direct_host_fock_v1(
+    std::size_t atoms, std::size_t shells, std::size_t primitives, std::size_t aos,
+    std::size_t cartesian_aos, std::uint64_t* output) {
+  if (!output) return -1;
+#if GENERATIVEQC_HAS_CUDA
+  try {
+    using namespace generativeqc;
+    const auto orbital =
+        scf::df_source_capacity::shape(atoms, shells, primitives, aos, cartesian_aos);
+    const auto device =
+        scf::cuda_direct_coulomb_device_bytes(1, aos, atoms, shells, primitives, 1, false);
+    const auto one_electron =
+        scf::cuda_ks_one_electron_capacity(cartesian_aos, atoms, shells, primitives);
+    *output = scf::cuda_ks_direct_fock_host_capacity(orbital, device, one_electron);
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+#else
+  return -1;
 #endif
 }
 
@@ -615,10 +985,12 @@ int generativeqc_resource_quadrature_cuda_v1(std::size_t atoms, std::size_t poin
  * Both passes use scalar/stack storage; aliasing, malformed later records and
  * overflow leave the complete output untouched. No device/provider is probed.
  */
-int generativeqc_resource_ks_cuda_fleet_v1(const std::uint64_t* shapes, std::size_t shape_count,
-                                           std::uint64_t* values, std::size_t value_count) {
-  if (!shapes || !shape_count || shape_count % 13 || !values) return -1;
-  const auto item_count = shape_count / 13;
+static int resource_ks_cuda_fleet(const std::uint64_t* shapes, std::size_t shape_count,
+                                  std::uint64_t* values, std::size_t value_count,
+                                  bool include_fock_setup) {
+  const std::size_t stride = include_fock_setup ? 15 : 13;
+  if (!shapes || !shape_count || shape_count % stride || !values) return -1;
+  const auto item_count = shape_count / stride;
   if (item_count > (std::numeric_limits<std::size_t>::max() - 9) / 6 ||
       value_count != 9 + 6 * item_count)
     return -1;
@@ -628,11 +1000,23 @@ int generativeqc_resource_ks_cuda_fleet_v1(const std::uint64_t* shapes, std::siz
                                 runtime::size_mul(value_count, sizeof(*values))))
       return -1;
     const auto item_at = [&](std::size_t index) {
-      const auto* shape = shapes + 13 * index;
+      const auto* shape = shapes + stride * index;
       if (shape[10] > 1) throw std::invalid_argument("CUDA KS fleet requires a canonical boolean");
-      return scf::CudaKsDeviceResourceItem{shape[0],       shape[1],  shape[2], shape[3], shape[4],
-                                           shape[5],       shape[6],  shape[7], shape[8], shape[9],
-                                           shape[10] != 0, shape[11], shape[12]};
+      return scf::CudaKsDeviceResourceItem{shape[0],
+                                           shape[1],
+                                           shape[2],
+                                           shape[3],
+                                           shape[4],
+                                           shape[5],
+                                           shape[6],
+                                           shape[7],
+                                           shape[8],
+                                           shape[9],
+                                           shape[10] != 0,
+                                           shape[11],
+                                           shape[12],
+                                           include_fock_setup ? shape[13] : 0,
+                                           include_fock_setup ? shape[14] : 0};
     };
     scf::CudaKsDeviceFleetResources fleet;
     for (std::size_t index = 0; index < item_count; ++index) fleet.append(item_at(index));
@@ -646,6 +1030,19 @@ int generativeqc_resource_ks_cuda_fleet_v1(const std::uint64_t* shapes, std::siz
   } catch (...) {
     return -1;
   }
+}
+
+int generativeqc_resource_ks_cuda_fleet_v1(const std::uint64_t* shapes, std::size_t shape_count,
+                                           std::uint64_t* values, std::size_t value_count) {
+  return resource_ks_cuda_fleet(shapes, shape_count, values, value_count, false);
+}
+
+/** CUDA KS fleet v2 appends the initial Fock construction peak and the late
+ * setup allowance to each v1 item row. Retained Fock bytes stay in the Coulomb
+ * slot; DF source temporaries and deferred replay must not be charged there. */
+int generativeqc_resource_ks_cuda_fleet_v2(const std::uint64_t* shapes, std::size_t shape_count,
+                                           std::uint64_t* values, std::size_t value_count) {
+  return resource_ks_cuda_fleet(shapes, shape_count, values, value_count, true);
 }
 
 /** Private execution-scope bridge. The selected CPU plan can explicitly cap
@@ -917,6 +1314,74 @@ int generativeqc_resource_df_source_bytes_v1(std::size_t batch, std::size_t atom
   }
 }
 
+/** Private prepared DF Fock capacity query. The row contains atom count,
+ * (public AOs, Cartesian AOs, shells, primitives) for each of orbital and
+ * auxiliary bases, then requested budget, exact-provider bound, restricted
+ * projection rank, derivative retention, and rank-zero packed J permission.
+ * Returns the retained Fock envelope and complete construction peak. A row
+ * represents one radial owner and does not select a scientific strategy. */
+int generativeqc_resource_prepared_df_fock_v1(const std::uint64_t* shape, std::size_t shape_count,
+                                              std::uint64_t* values, std::size_t value_count) {
+  constexpr std::size_t fields = 14;
+  if (!shape || shape_count != fields || !values || value_count != 2) return 1;
+  try {
+    using namespace generativeqc::scf;
+    if (generativeqc::runtime::ranges_overlap(shape, fields * sizeof(*shape), values,
+                                              2 * sizeof(*values)))
+      return 1;
+    for (std::size_t index = 0; index < fields; ++index)
+      if (shape[index] > std::numeric_limits<std::size_t>::max() ||
+          shape[index] > std::numeric_limits<std::int64_t>::max())
+        return 1;
+    if (shape[12] > 1 || shape[13] > 1 || (shape[11] && shape[13])) return 1;
+    const auto basis = [&](std::size_t offset) {
+      return df_source_capacity::Shape{
+          static_cast<std::size_t>(shape[0]), static_cast<std::size_t>(shape[offset + 2]),
+          static_cast<std::size_t>(shape[offset + 3]), static_cast<std::size_t>(shape[offset]),
+          static_cast<std::size_t>(shape[offset + 1])};
+    };
+    const auto capacity = prepared_df_fock_device_capacity(
+        basis(1), basis(5), shape[9], shape[10], shape[11], shape[12] != 0, shape[13] != 0,
+        requested_df_pair_storage_request() == DfPairStorageRequest::Automatic);
+    const auto setup = std::max(capacity.retained_response_bytes, capacity.source_setup_bytes);
+    if (setup > std::numeric_limits<std::int64_t>::max()) return 1;
+    values[0] = capacity.retained_response_bytes;
+    values[1] = setup;
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+}
+
+/** Same singleton topology row as the device query. The additional result
+ * includes the conservative pageable Fock envelope (not the outer KS host
+ * inventory or an opaque library/driver allocation). */
+int generativeqc_resource_prepared_df_fock_cuda_v1(const std::uint64_t* shape,
+                                                   std::size_t shape_count, std::uint64_t* values,
+                                                   std::size_t value_count) {
+#if GENERATIVEQC_HAS_CUDA
+  if (!shape || shape_count != 14 || !values || value_count != 3 ||
+      generativeqc::runtime::ranges_overlap(shape, shape_count * sizeof(*shape), values,
+                                            value_count * sizeof(*values)))
+    return 1;
+  std::array<std::uint64_t, 3> staged{};
+  if (generativeqc_resource_prepared_df_fock_v1(shape, shape_count, staged.data(), 2)) return 1;
+  try {
+    const auto basis = [&](std::size_t offset) {
+      return generativeqc::scf::df_source_capacity::shape(
+          shape[0], shape[offset + 2], shape[offset + 3], shape[offset], shape[offset + 1]);
+    };
+    staged[2] = generativeqc::scf::prepared_df_fock_host_capacity(basis(1), basis(5), staged[0]);
+    std::copy(staged.begin(), staged.end(), values);
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+#else
+  return 2;
+#endif
+}
+
 /** Private additive shape query for the exact native MINAO preparation bound.
  * Output is transactional; this does not construct a system, SCF or GPU state.
  * Old binaries simply lack the symbol and retain legacy Python planning. */
@@ -932,6 +1397,105 @@ int generativeqc_resource_minao_numeric_capacity_v1(std::size_t target_aos,
   } catch (const std::exception&) {
     return 1;
   }
+}
+
+/** Shape-only private query for a normalized CPU Direct RHF/RKS system. The
+ * RHF-force bit describes the HF solve's own derivative mode, not the separate
+ * stationary RKS force consumer. Output is unchanged on any refusal.
+ */
+generativeqc_status generativeqc_resource_preliminary_cpu_v1(
+    generativeqc_context* context, const generativeqc_system* system,
+    const generativeqc_initial_guess_options* request, std::uint32_t rhf_forces,
+    std::uint64_t* values, std::size_t value_count) {
+  if (!context || !system || !request || !values || value_count != 5 || rhf_forces > 1)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(request)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  std::lock_guard lock(context->mutex);
+  try {
+    if (context->state.executed_backend != generativeqc::core::kCpuReferenceBackend)
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    const auto policy = generativeqc::scf::initial_guess::preliminary_options(request);
+    const auto result = generativeqc::scf::initial_guess::cpu_direct_preliminary_inventory(
+        system->data, *policy, rhf_forces != 0);
+    const std::array output{result.required_numeric_bytes, result.maximum_numeric_bytes,
+                            result.seed_bytes, result.workspace_bytes,
+                            static_cast<std::uint64_t>(result.disposition)};
+    std::ranges::copy(output, values);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&context->last_detail);
+  }
+}
+
+static int resource_preliminary_cpu_shape(
+    const generativeqc_initial_guess_options* request, const std::uint64_t* shape,
+    std::size_t shape_count, const std::int32_t* numbers, std::size_t atom_count,
+    const generativeqc::scf::initial_guess::HuckelShellShape* shells, std::size_t shell_count,
+    int representation, std::int64_t electrons, std::uint32_t multiplicity, std::uint32_t has_ecp,
+    std::uint32_t spin_channels, std::uint64_t* values, std::size_t value_count,
+    bool with_automatic) {
+  if (!generativeqc::api::valid_descriptor(request) || !shape || shape_count != 5 || !numbers ||
+      !atom_count || atom_count > UINT32_MAX || (shell_count && !shells) || !values ||
+      value_count != (with_automatic ? 6u : 5u) || has_ecp > 1 || shape[4] > UINT32_MAX ||
+      std::any_of(shape, shape + 4, [](std::uint64_t value) {
+        return value > std::numeric_limits<std::size_t>::max();
+      }))
+    return -1;
+  try {
+    using namespace generativeqc::scf::initial_guess;
+    const CpuPreliminaryBasisShape basis{atom_count,
+                                         static_cast<std::size_t>(shape[0]),
+                                         static_cast<std::size_t>(shape[1]),
+                                         static_cast<std::size_t>(shape[2]),
+                                         static_cast<std::size_t>(shape[3]),
+                                         static_cast<unsigned>(shape[4])};
+    const auto policy = *preliminary_options(request);
+    if (policy.automatic_cpu != with_automatic) return -1;
+    const auto result = cpu_direct_preliminary_inventory(
+        basis, policy, std::span(numbers, atom_count), std::span(shells, shell_count),
+        representation, electrons, multiplicity, has_ecp != 0, spin_channels);
+    const auto kind = result.disposition == CpuPreliminaryInventory::Disposition::TargetDeclined
+                          ? 0u
+                          : static_cast<std::uint32_t>(policy.kind);
+    const std::array output{result.required_numeric_bytes,
+                            result.maximum_numeric_bytes,
+                            result.seed_bytes,
+                            result.workspace_bytes,
+                            static_cast<std::uint64_t>(result.disposition),
+                            static_cast<std::uint64_t>(kind)};
+    std::copy_n(output.begin(), value_count, values);
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+}
+
+/** Explicit-policy inventory. The shape slots are public/Cartesian AOs,
+ * shells, primitives and maximum angular momentum. Only Huckel needs rows. */
+int generativeqc_resource_preliminary_cpu_shape_v1(
+    const generativeqc_initial_guess_options* request, const std::uint64_t* shape,
+    std::size_t shape_count, const std::int32_t* numbers, std::size_t atom_count,
+    const generativeqc::scf::initial_guess::HuckelShellShape* shells, std::size_t shell_count,
+    int representation, std::int64_t electrons, std::uint32_t multiplicity, std::uint32_t has_ecp,
+    std::uint64_t* values, std::size_t value_count) {
+  return resource_preliminary_cpu_shape(request, shape, shape_count, numbers, atom_count, shells,
+                                        shell_count, representation, electrons, multiplicity,
+                                        has_ecp, 1, values, value_count, false);
+}
+
+/** Automatic Direct FP64 CPU inventory. The caller supplies the immutable
+ * model's spin channel count. A sixth slot publishes the resolved provider
+ * or zero for a topology decline; local budget skips keep the provider ID.
+ * Both query versions leave the entire output unchanged on error. */
+int generativeqc_resource_preliminary_cpu_shape_v2(
+    const generativeqc_initial_guess_options* request, const std::uint64_t* shape,
+    std::size_t shape_count, const std::int32_t* numbers, std::size_t atom_count,
+    const generativeqc::scf::initial_guess::HuckelShellShape* shells, std::size_t shell_count,
+    int representation, std::int64_t electrons, std::uint32_t multiplicity, std::uint32_t has_ecp,
+    std::uint32_t spin_channels, std::uint64_t* values, std::size_t value_count) {
+  return resource_preliminary_cpu_shape(request, shape, shape_count, numbers, atom_count, shells,
+                                        shell_count, representation, electrons, multiplicity,
+                                        has_ecp, spin_channels, values, value_count, true);
 }
 
 /** Private compact-topology query for the native Huckel preparation allowance.
@@ -1096,11 +1660,13 @@ int generativeqc_resource_ks_cpu_host_v1(const std::uint64_t* shape, std::size_t
  * Two scalar passes validate the full request before publishing with O(1)
  * native scratch; malformed later items or aggregate overflow preserve output.
  */
-int generativeqc_resource_ks_cpu_fleet_v1(const std::uint64_t* shapes, std::size_t shape_count,
-                                          std::uint64_t workspace_floor, std::uint64_t* values,
-                                          std::size_t value_count) {
-  if (!shapes || !shape_count || shape_count % 17 || !values) return -1;
-  const auto item_count = shape_count / 17;
+static int ks_cpu_fleet(const std::uint64_t* shapes, std::size_t shape_count,
+                        std::uint64_t workspace_floor, std::uint64_t packed_cap,
+                        std::uint64_t* values, std::size_t value_count, bool forces = false,
+                        bool fitted = false) {
+  const std::size_t item_width = fitted ? 22 : 17;
+  if (!shapes || !shape_count || shape_count % item_width || !values) return -1;
+  const auto item_count = shape_count / item_width;
   if (item_count > (std::numeric_limits<std::size_t>::max() - 15) / 16 ||
       value_count != 15 + 16 * item_count)
     return -1;
@@ -1110,19 +1676,36 @@ int generativeqc_resource_ks_cpu_fleet_v1(const std::uint64_t* shapes, std::size
                                 runtime::size_mul(value_count, sizeof(*values))))
       return -1;
     const auto item_at = [&](std::size_t index) {
-      const auto* shape = shapes + 17 * index;
+      const auto* shape = shapes + item_width * index;
       if (shape[14] > 1 || shape[15] > 1)
         throw std::invalid_argument("CPU KS fleet requires canonical boolean slots");
-      return scf::CpuKsHostResourceShape{
+      scf::CpuKsHostResourceShape item{
           shape[0],  shape[1],  shape[2],       shape[3],       shape[4],  shape[5],
           shape[6],  shape[7],  shape[8],       shape[9],       shape[10], shape[11],
           shape[12], shape[13], shape[14] != 0, shape[15] != 0, shape[16]};
+      if (fitted)
+        item.cpu_df = scf::CpuKsDfHostShape{shape[17], shape[18], shape[19], shape[20], shape[21]};
+      return item;
     };
+    const auto execution = scf::cpu_ks_host_execution(packed_cap != 0, forces);
     scf::CpuKsHostFleetResources fleet(workspace_floor);
-    for (std::size_t index = 0; index < item_count; ++index) fleet.append(item_at(index));
+    auto remaining = packed_cap;
+    bool insufficient = false;
+    for (std::size_t index = 0; index < item_count; ++index) {
+      const auto item = item_at(index);
+      fleet.append(item, 1, execution);
+      if (packed_cap) {
+        const auto value_bytes = scf::cpu_ks_packed_value_bytes(item.orbital_aos);
+        if (value_bytes > remaining)
+          insufficient = true;
+        else
+          remaining -= value_bytes;
+      }
+    }
+    if (insufficient) return 1;
     const auto aggregate = fleet.inventory();
     for (std::size_t index = 0; index < item_count; ++index) {
-      const auto item = scf::cpu_ks_host_resources(item_at(index));
+      const auto item = scf::ks_host_resources(item_at(index), execution);
       std::copy(item.begin(), item.end(), values + 15 + 16 * index);
     }
     std::copy(aggregate.begin(), aggregate.end(), values);
@@ -1130,6 +1713,69 @@ int generativeqc_resource_ks_cpu_fleet_v1(const std::uint64_t* shapes, std::size
   } catch (...) {
     return -1;
   }
+}
+
+int generativeqc_resource_ks_cpu_fleet_v1(const std::uint64_t* shapes, std::size_t shape_count,
+                                          std::uint64_t workspace_floor, std::uint64_t* values,
+                                          std::size_t value_count) {
+  return ks_cpu_fleet(shapes, shape_count, workspace_floor, 0, values, value_count);
+}
+
+/** CPU DF energy fleet capacity. Each 17-slot orbital/grid descriptor is
+ * followed by auxiliary public AOs, Cartesian AOs, shells, primitives and
+ * maximum angular momentum. Output retains the CPU fleet format. Return 2
+ * without publication when diagnostic preparation can materialize dA/dM. */
+int generativeqc_resource_ks_cpu_df_fleet_v1(const std::uint64_t* shapes, std::size_t shape_count,
+                                             std::uint64_t workspace_floor, std::uint64_t* values,
+                                             std::size_t value_count) {
+  if (generativeqc::scf::cpu_materialized_df_derivatives_requested()) return 2;
+  return ks_cpu_fleet(shapes, shape_count, workspace_floor, 0, values, value_count, false, true);
+}
+
+/** Same fitted topology as v1, with the serialized full-range J pullback.
+ * The prepared endpoint must still authenticate the actual force provider.
+ * Materialized derivatives are outside this inventory and publish nothing.
+ */
+int generativeqc_resource_ks_cpu_df_force_fleet_v1(const std::uint64_t* shapes,
+                                                   std::size_t shape_count,
+                                                   std::uint64_t workspace_floor,
+                                                   std::uint64_t* values, std::size_t value_count) {
+  if (generativeqc::scf::cpu_materialized_df_derivatives_requested()) return 2;
+  return ks_cpu_fleet(shapes, shape_count, workspace_floor, 0, values, value_count, true, true);
+}
+
+/** Same host shape and transactional output layout, for caller-validated
+ * spherical s/p/d/f bases. A short whole-fleet packed cap returns 1 without
+ * publication; invalid shape/capacity returns -1. No dense retry or sizing. */
+int generativeqc_resource_ks_cpu_packed_fleet_v1(const std::uint64_t* shapes,
+                                                 std::size_t shape_count, std::uint64_t packed_cap,
+                                                 std::uint64_t* values, std::size_t value_count) {
+  if (!packed_cap || packed_cap > std::numeric_limits<std::size_t>::max()) return -1;
+  return ks_cpu_fleet(shapes, shape_count, 0, packed_cap, values, value_count);
+}
+
+/** Capacity only: the prepared calculation separately authenticates all force
+ * providers. Only the native non-fitted, local, full-range lane consumes it.
+ * Return 2 without publication when this build lacks the derivative package.
+ */
+int generativeqc_resource_ks_cpu_packed_force_fleet_v1(const std::uint64_t* shapes,
+                                                       std::size_t shape_count,
+                                                       std::uint64_t packed_cap,
+                                                       std::uint64_t* values,
+                                                       std::size_t value_count) {
+  if (!packed_cap || packed_cap > std::numeric_limits<std::size_t>::max()) return -1;
+  if (!generativeqc::integrals::has_packaged_cpu_eri_shell_derivatives()) return 2;
+  return ks_cpu_fleet(shapes, shape_count, 0, packed_cap, values, value_count, true);
+}
+
+/** The dense variant of the local full-range CPU force fleet inventory.
+ * A missing derivative package returns 2 without writing caller storage.
+ */
+int generativeqc_resource_ks_cpu_force_fleet_v1(const std::uint64_t* shapes,
+                                                std::size_t shape_count, std::uint64_t* values,
+                                                std::size_t value_count) {
+  if (!generativeqc::integrals::has_packaged_cpu_eri_shell_derivatives()) return 2;
+  return ks_cpu_fleet(shapes, shape_count, 0, 0, values, value_count, true);
 }
 
 /** Shape-only CUDA host lifetimes, including explicitly retained consumers.

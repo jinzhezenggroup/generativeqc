@@ -1,5 +1,6 @@
 """Public global-hybrid admission, detached results, failures and cleanup."""
 
+import re
 import typing
 from dataclasses import replace
 from fractions import Fraction
@@ -99,6 +100,12 @@ def test_public_failures_close_owners_and_do_not_poison_the_next_request(
     options = {"charge": 1, "cache": tmp_path, "solver_options": SOLVER}
     with pytest.raises(ValueError, match="output_budget_bytes"):
         calculator.hessian(ATOMS, output_budget_bytes=1, **options)
+    with pytest.raises(NotImplementedError, match="max_map_terms.*native CPU"):
+        calculator.hessian(ATOMS, max_map_terms=1, **options)
+    with pytest.raises(NotImplementedError, match="max_map_terms.*native CPU"):
+        calculator.hessian_vector_product(ATOMS, DIRECTION, max_map_terms=1, **options)
+    with pytest.raises(NotImplementedError, match="response_budget_bytes.*native CPU"):
+        calculator.hessian(ATOMS, response_budget_bytes=1 << 28, **options)
     with pytest.raises(MemoryError, match="grid_budget_bytes"):
         calculator.hessian_vector_product(
             ATOMS, DIRECTION, grid_budget_bytes=1, **options
@@ -158,11 +165,13 @@ def test_public_uks_raw_matrix_and_failure_recovery(
     )
     assert calculator.second_order_capabilities == {"hvp", "hessian"}
     options = {"multiplicity": 2, "cache": tmp_path, "solver_options": SOLVER}
-    with pytest.raises(MemoryError, match="grid_budget_bytes"):
+    with pytest.raises(
+        (RuntimeError, MemoryError), match="grid_budget_bytes|geometry cap"
+    ):
         calculator.hessian_vector_product(
             atoms, direction, grid_budget_bytes=1, **options
         )
-    with pytest.raises(ResponseSolveError):
+    with pytest.raises((RuntimeError, MemoryError), match="response/GMRES workspace"):
         calculator.hessian_vector_product(
             atoms,
             direction,
@@ -170,8 +179,48 @@ def test_public_uks_raw_matrix_and_failure_recovery(
             cache=tmp_path,
             solver_options=GMRESOptions(max_workspace_bytes=1),
         )
-    matrix = calculator.hessian(atoms, **options)
-    action = calculator.hessian_vector_product(atoms, direction, **options)
+    # A real capped solve must report its nonzero GMRES residual without inventing
+    # a final perturbation residual or returning an HVP. The normal calls below recover.
+    with pytest.raises(
+        RuntimeError, match="nuclear response failed.*max_iterations"
+    ) as failure:
+        calculator.hessian_vector_product(
+            atoms,
+            direction,
+            **(options | {"solver_options": replace(SOLVER, max_iterations=1)}),
+        )
+    message = str(failure.value)
+    assert "final physical residual not evaluated" in message
+    residual = re.search(r"true GMRES residual=([^;]+)", message)
+    assert residual is not None and np.isfinite(float(residual[1]))
+    assert float(residual[1]) > SOLVER.atol
+    for endpoint, args in (
+        (calculator.hessian, (atoms,)),
+        (calculator.hessian_vector_product, (atoms, direction)),
+    ):
+        with pytest.raises((RuntimeError, MemoryError), match="map[- ]work cap"):
+            endpoint(*args, max_map_terms=1, **options)
+        with pytest.raises(
+            ValueError, match="response_budget_bytes.*numeric_budget_bytes"
+        ):
+            endpoint(*args, numeric_budget_bytes=32 << 20, **options)
+        with pytest.raises(ValueError, match="numeric_budget_bytes.*int64"):
+            endpoint(*args, numeric_budget_bytes=True, **options)
+        with pytest.raises(
+            (RuntimeError, MemoryError), match="aggregate numerical reservation"
+        ):
+            endpoint(*args, numeric_budget_bytes=160 << 20, **options)
+    map_cap = 1 << 39
+    matrix = calculator.hessian(
+        atoms,
+        max_map_terms=map_cap,
+        numeric_budget_bytes=768 << 20,
+        response_budget_bytes=256 << 20,
+        **options,
+    )
+    action = calculator.hessian_vector_product(
+        atoms, direction, max_map_terms=map_cap, **options
+    )
     np.testing.assert_allclose(
         matrix.matrix @ direction.ravel(), action.value.ravel(), atol=2e-8, rtol=0
     )
@@ -179,27 +228,53 @@ def test_public_uks_raw_matrix_and_failure_recovery(
     np.testing.assert_allclose(
         matrix.matrix @ np.tile(np.eye(3), (3, 1)), 0, atol=2e-8, rtol=0
     )
+    assert matrix.diagnostics["numeric_budget_bytes"] == 768 << 20
+    assert matrix.diagnostics["response_budget_bytes"] == 256 << 20
+    assert action.diagnostics["numeric_budget_bytes"] == 512 << 20
+    assert action.diagnostics["response_budget_bytes"] == 128 << 20
     for result in (matrix, action):
         assert result.diagnostics["public_calculator_endpoint"]
+        assert result.diagnostics["max_map_terms"] == map_cap
         assert result.diagnostics["spin"] == "polarized"
         assert result.diagnostics["displaced_scf_evaluations"] == 0
         assert result.diagnostics["scf_fock_builds"] > 0
-        assert result.diagnostics["scf_occupied_orbitals"] == (2, 1)
-        assert result.diagnostics["scf_density_shape"] == (2, 3, 3)
-        assert result.diagnostics["scf_physical_residual"] < 2e-10
+        assert result.diagnostics["numerical_runtime"] == "native-cpp-cpu"
+        assert result.diagnostics["response_residual_norm"] < 2e-10
+        assert result.diagnostics["source_energy_error"] < 2e-8
         assert (
-            result.diagnostics["scf_density_sha256"]
-            == matrix.diagnostics["scf_density_sha256"]
+            result.diagnostics["electronic_method_identity"]
+            == calculator.ks_options.method_ir.identity
+        )
+        assert (
+            result.diagnostics["total_method_identity"] == calculator.method_ir.identity
         )
     calculator.clear_cache()
     assert np.isfinite(matrix.matrix).all() and not matrix.matrix.flags.writeable
     assert np.isfinite(action.value).all() and not action.value.flags.writeable
 
 
-def test_unqualified_pbe0_uks_stays_closed() -> None:
-    """A failed unrestricted point provider cannot inherit RKS admission."""
+def test_pbe0_uks_without_linked_native_owner_stays_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing unrestricted point provider cannot inherit RKS admission."""
+    from generativeqc import _native_cpu_hessian
+
+    monkeypatch.setattr(_native_cpu_hessian, "linked_method", lambda *_: False)
     calculator = Calculator(
         method="pbe0-uks", device="cpu", ks_options=KsOptions(grid=GRID)
+    )
+    assert not calculator.second_order_capabilities
+    with pytest.raises(NotImplementedError, match="does not expose public hessian"):
+        calculator.hessian(ATOMS)
+
+
+def test_unqualified_df_pbe0_uks_stays_closed() -> None:
+    """DF must not inherit admission from the linked direct UKS owner."""
+    calculator = Calculator(
+        method="pbe0-uks",
+        device="cpu",
+        density_fitting="cpu",
+        ks_options=KsOptions(grid=GRID),
     )
     assert not calculator.second_order_capabilities
     with pytest.raises(NotImplementedError, match="does not expose public hessian"):
@@ -237,10 +312,10 @@ def test_semantic_admission_does_not_trust_an_identifier(
 
 @pytest.mark.parametrize("method", ("b3lyp-rks", "pbe0-rks"))
 @pytest.mark.parametrize("domain", ("ecp", "g_shell", "auto_precision"))
-def test_unqualified_basis_and_precision_domains_remain_closed(
+def test_basis_and_precision_admission_preserves_the_exact_native_ecp_exception(
     method: str, domain: str
 ) -> None:
-    """Angular, core and precision qualification cannot leak from WB97M-V."""
+    """Only exact B3LYP inherits its own native ECP qualification, not WB97M-V's."""
     from generativeqc import Primitive, Shell
     from test_wb97mv_ecp_hessian import synthetic_basis
 
@@ -257,6 +332,9 @@ def test_unqualified_basis_and_precision_domains_remain_closed(
             Calculator(method=method, device="cpu", **options)
         return
     public = Calculator(method=method, device="cpu", **options)
+    if domain == "ecp" and method == "b3lyp-rks":
+        assert public.second_order_capabilities == {"hessian", "hvp"}
+        return
     assert not public.second_order_capabilities
     with pytest.raises(NotImplementedError, match="does not expose public hessian"):
         public.hessian(ATOMS)

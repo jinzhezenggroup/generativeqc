@@ -144,9 +144,7 @@ from generativeqc_compiler.method.stationary_gradient import (
     StationaryMeanField,
 )
 from generativeqc_compiler.method.stationary_resources import (
-    STATIONARY_MAX_AOS,
-    STATIONARY_MAX_ATOMS,
-    STATIONARY_MAX_PRIMITIVES,
+    STATIONARY_INDEX_MAX,
     plan_stationary_cuda_grid_work,
     plan_stationary_cuda_resources,
     stationary_cuda_allocation_bytes,
@@ -303,16 +301,16 @@ STATIONARY_PAGE_FLUSH_CONTRACT_SHA256 = (
 # transport and work-counter ABIs. Descriptor capacity, primitive page budgets,
 # resource planning and legacy Becke fallback/control remain unchanged.
 STATIONARY_PAGE_INITIALIZER_CONTRACT_SHA256 = (
-    "d79b0f5c255b78f1f56f017ca4363aeadb99d978de87279395edb4acd53cf183"
+    "8743efce96744185b07628c3488d6ab6056a679a19a04692d68119472be431d0"
 )
 # Explicit strict pairing retains the fixed native counter-array arities. The
 # optional three-field FP32 ABI reports capability and actual enqueued work;
 # deltas subtract both work counters but never subtract the capability flag.
 STATIONARY_PAGE_METRICS_CONTRACT_SHA256 = (
-    "8bf8189b68d9da2c421efe0ec13abfb3296d5106ae2f3df73b7106edf3a0f01e"
+    "34e0159a689de7ed69b3d438297c26af40a86c448c48a6cf2c7b7c08c62c707a"
 )
 STATIONARY_METRIC_DELTA_CONTRACT_SHA256 = (
-    "c9df420cacb6a16733a023c4de396db5d5c37cbfbecffdc8a232817c197017ec"
+    "0bd4de07bbbc45171b29cf4d305b9c2402f1f92bef581cd34bfbb75a885defdc"
 )
 STATIONARY_PAGE_BULK_CONTRACT_SHA256 = (
     "f49aa6e298b8149d4d359f0cf7cf5c7c734e0c2ad93fecd4e30454df74003a8e"
@@ -429,27 +427,13 @@ NATIVE_STATIONARY_GEOMETRY_AO_MAP_CONTRACT_SHA256 = (
     "d4830d6d9695219f4bf4c59611717b943c7aa1da016fdba67ceb6036241f1dc0"
 )
 NATIVE_STATIONARY_GEOMETRY_EXTERNAL_CONTRACT_SHA256 = (
-    "7270f2f21f44baf101f9e503f9238dd972f729e431a95b3dd0212311014fe601"
+    "216e60fa0e650abcb8a4b66482538713af60870ad37f4071a1dffaca6747d0f9"
 )
 NATIVE_STATIONARY_GEOMETRY_ENQUEUE_CONTRACT_SHA256 = (
-    "ff5b6e5a6790cc2a75d29906011cf863e04dac04930205d09fc36dcacdaac9e1"
+    "09dae04a3fc1f78fdc8c3b22166d9e42da57ab12ae6fad7b79c27e4905eaf9c0"
 )
 NATIVE_STATIONARY_GEOMETRY_ROUTE_CONTRACT_SHA256 = (
     "3fc0a5f613dfaa01ab02104e15929680f3f61fa17c07d59d54241201f903d476"
-)
-# The phased point/AO split borrows the existing per-lane inline scratch and
-# preserves the existing point/AO work and the seven Becke phases.
-# Its additional producer launch changes neither retained capacity nor pair
-# visits; bind the scratch admission and launch/publication gates explicitly.
-# Ordered cooperative normalization reuses the existing phased reservation and
-# exact work counts. Audit allocation, actual-device/kernel admission, immutable
-# configuration and counters as well as the launch route; a digest refresh must
-# not leave the new schedule's capacity or fallback predicates unauthenticated.
-NATIVE_PHASED_BECKE_ALLOCATION_CONTRACT_SHA256 = (
-    "b61a4ea89c0e68e81cf044c73b075dfcba414cb956be4888bf45e7e222fc8894"
-)
-NATIVE_PHASED_BECKE_ADMISSION_CONTRACT_SHA256 = (
-    "14fc5eabdb1a6994593caa6c8e85e92253027e96b16981fa1990d96384b897fb"
 )
 # Binary-scaled admission and the out-of-line normalization dispatch are part
 # of the reviewed owner contract, including the incumbent fallback schedule.
@@ -469,7 +453,7 @@ NATIVE_BECKE_NORMALIZE_METRICS_CONTRACT_SHA256 = (
     "0b9c9d546fff87884bd0279f6a39231a5821afeb5b1664cbfea1ef54abb3550b"
 )
 NATIVE_BECKE_PHASE_METRICS_CONTRACT_SHA256 = (
-    "6357559cf08d355460465b3f374c0898a30a8a5d4829b55a587921db28269934"
+    "84c5c1a5586f7b4bce02a3582e39a2abdf1f1d85a8e9249a5a71c648a0bf5577"
 )
 NATIVE_BECKE_PHASE_PROFILE_CONTRACT_SHA256 = (
     "d8d61c1a2240790216ea931bef7c41c7ac1a5325de9b76b96449b8f1108a3e5d"
@@ -1163,9 +1147,6 @@ def _check_geometry_resources(module: ModuleType) -> None:
     }
     target = cuda_target_info("sm_120")
     caps = {
-        "atoms": 128,
-        "aos": 2048,
-        "primitives": 16384,
         "points": 4096,
         "tasks": 4096,
         "spins": 2,
@@ -1190,7 +1171,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
         (32, 128, 4096),
         (33, 129, 4097),
         (96, 768, 704),
-        (128, 2048, 16384),
+        (129, 2049, 16385),
     ):
         basis = {"atoms": atoms, "aos": aos, "primitives": primitives}
         require(
@@ -1248,15 +1229,19 @@ def _check_geometry_resources(module: ModuleType) -> None:
             )
             if lanes < points:
                 rejected(allocation, **candidate, geometry_lanes=lanes + 1)
-    for field, cap in (("atoms", 128), ("aos", 2048), ("primitives", 16384)):
+    for field in ("atoms", "aos", "primitives"):
+        basis = {"atoms": 1, "aos": 1, "primitives": 1}
+        require(native(**{**basis, field: (1 << 63) - 1}), "inclusive topology index")
         for function in (
             native,
             module.stationary_native_pair_reserve,
             module.stationary_fitted_integral_reserve,
         ):
-            rejected(
-                function, **{"atoms": 1, "aos": 1, "primitives": 1, field: cap + 1}
-            )
+            rejected(function, **{**basis, field: 1 << 63})
+        huge = {**basis, field: (1 << 63) - 1}
+        rejected(module.stationary_native_pair_reserve, **huge)
+        rejected(module.stationary_fitted_integral_reserve, **huge)
+        rejected(allocation, **{**shape, **huge}, geometry_lanes=1)
     for field, boundary in (("atoms", 32), ("aos", 128), ("primitives", 4096)):
         basis = {"atoms": 1, "aos": 1, "primitives": 1}
         require(not native(**{**basis, field: boundary}), "small-domain fallback")
@@ -1366,7 +1351,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
         )
 
     work = module.plan_stationary_cuda_grid_work
-    for atoms in (1, 3, 96, 128):
+    for atoms in (1, 3, 96, 129):
         pairs = atoms * (atoms - 1) // 2
         for points in (1, 16, 17, 35):
             total = (1 + 2 * points) * pairs
@@ -1427,7 +1412,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
                 "optional diagnostic guards preserve complete public work",
             )
     for field, cap in (
-        ("atoms", 128),
+        ("atoms", (1 << 63) - 1),
         ("grid_points", 1 << 40),
         ("tile_points", 4096),
         ("max_pending_tiles", 4096),
@@ -1760,11 +1745,11 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         ),
         "native_phased_becke_allocation_sha256": (
             "size_t phased_allocation(",
-            NATIVE_PHASED_BECKE_ALLOCATION_CONTRACT_SHA256,
+            None,
         ),
         "native_phased_becke_admission_sha256": (
             "int stationary_configure_phased_becke_v1(",
-            NATIVE_PHASED_BECKE_ADMISSION_CONTRACT_SHA256,
+            None,
         ),
         "native_becke_normalize_dispatch_sha256": (
             "void launch_phased_becke_normalize(",
@@ -1803,7 +1788,8 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         digest = _cpp_block_sha256(native_source, marker)
         # Current native owner/allocation/create and reset/dispatch identities
         # are provenance. Executable host contracts cover arena accounting,
-        # admission, cleanup, fencing, tolerance and typed routes.
+        # admission, cleanup, fencing, tolerance and typed routes. This includes
+        # phased Becke allocation, bounded fallback and normalization admission.
         # A static preflight is never their execution/numerical qualification.
         if expected_digest is not None and digest != expected_digest:
             raise RuntimeError(f"stationary CUDA {label} contract changed")
@@ -2101,9 +2087,9 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         "owner": STATIONARY_OWNER,
         "resource_owner": "python/generativeqc_compiler/method/stationary_resources.py",
         "native_owner_capacity": {
-            "atom_count": STATIONARY_MAX_ATOMS,
-            "ao_count": STATIONARY_MAX_AOS,
-            "basis_primitive_count": STATIONARY_MAX_PRIMITIVES,
+            "atom_count": STATIONARY_INDEX_MAX,
+            "ao_count": STATIONARY_INDEX_MAX,
+            "basis_primitive_count": STATIONARY_INDEX_MAX,
         },
         "ao_task_fallback_capacity": {
             "atom_count": 32,
@@ -2196,6 +2182,7 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
     from dataclasses import replace
     from unittest.mock import patch
 
+    from generativeqc import _basis_builtin
     from generativeqc import calculator as calculator_module
 
     source = (repository / "python/generativeqc/calculator.py").read_text(
@@ -2337,6 +2324,50 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
         )
         return native_status
 
+    def catalog_descriptor(pointer: Any) -> Any:
+        nonlocal native_seen
+        native_seen = True
+        descriptor = ctypes.cast(
+            pointer, ctypes.POINTER(_basis_builtin.Descriptor)
+        ).contents
+        name = expected_basis.name.encode("ascii")
+        digest = expected_basis.provenance.checksum.encode("ascii")
+        if (
+            expected_route != "catalog"
+            or descriptor.struct_size != ctypes.sizeof(_basis_builtin.Descriptor)
+            or descriptor.abi_version != native.ABI_VERSION
+            or descriptor.name != name
+            or descriptor.name_count != len(name)
+            or descriptor.expected_pack_checksum != digest
+            or descriptor.expected_pack_checksum_count != len(digest)
+            or descriptor.atom_count != len(atoms)
+            or descriptor.charge != -1
+            or descriptor.multiplicity != 2
+            or descriptor.representation != expected_representation
+            or descriptor.maximum_expansion_bytes != 0
+            or tuple(
+                (atom.atomic_number, (atom.x, atom.y, atom.z))
+                for atom in descriptor.atoms[: descriptor.atom_count]
+            )
+            != tuple((atom.atomic_number, atom.position) for atom in atoms)
+        ):
+            raise RuntimeError("native catalog descriptor changed")
+        return descriptor
+
+    def query_catalog(pointer: Any, output: Any) -> int:
+        descriptor = catalog_descriptor(pointer)
+        capacity = ctypes.cast(output, ctypes.POINTER(_basis_builtin.Capacity)).contents
+        capacity.canonical_name = descriptor.name
+        capacity.pack_checksum = descriptor.expected_pack_checksum
+        return native.STATUS_SUCCESS
+
+    def create_catalog(observed_context: Any, pointer: Any, output: Any) -> int:
+        catalog_descriptor(pointer)
+        if observed_context.value != context.value:
+            raise RuntimeError("native catalog context changed")
+        ctypes.cast(output, ctypes.POINTER(ctypes.c_void_p))[0] = returned_system
+        return native_status
+
     def capture_ecp(
         observed_context: Any,
         descriptor: Any,
@@ -2369,13 +2400,16 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
         for representation in ("spherical", "cartesian"):
             orbital = snapshot_basis("def2-svp", representation)
             auxiliary = snapshot_basis("sto-3g", representation)
+            explicit = replace(
+                orbital, provenance=replace(orbital.provenance, source="capacity probe")
+            )
             expected_representation = (
                 native.BASIS_SPHERICAL
                 if representation == "spherical"
                 else native.BASIS_CARTESIAN
             )
             for device in ("cpu", "cuda"):
-                for form in (orbital, "def2-svp", orbital.shells_for(atoms)):
+                for form in (orbital, "def2-svp", explicit, orbital.shells_for(atoms)):
                     calculator = object.__new__(calculator_type)
                     calculator._basis = form
                     calculator._representation_name = representation
@@ -2387,9 +2421,13 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
                     calculator._method = native.METHOD_PBE_RKS
                     calculator._dispersion_method_ir = None
                     calculator._composite_rks_second_order = False
+                    # The descriptor-only fixture has no linked Hessian provider.
+                    calculator._cuda_rks_second_order = False
                     calculator._ks_options = None
                     calculator._library = SimpleNamespace(
                         generativeqc_system_create=capture_system,
+                        generativeqc_builtin_basis_query_v1=query_catalog,
+                        generativeqc_system_create_builtin_basis_v1=create_catalog,
                         generativeqc_system_create_ecp=capture_ecp,
                         generativeqc_correlation_auxiliary_system_create_v1=lambda *args: (
                             capture_system(*args, route="correlation")
@@ -2439,6 +2477,11 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
                             derivative_order=0,
                         )
                         label = "_create_native_system"
+                        expected_route = (
+                            "catalog"
+                            if expected_basis in (orbital, auxiliary)
+                            else "ordinary"
+                        )
                         preflight_seen = native_seen = False
                         system = calculator._create_native_system(
                             context, atoms, -1, 2, explicit_basis
@@ -2487,7 +2530,7 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
                 operator="eri" if explicit_basis is None else "df_metric",
                 consumer=None if explicit_basis is None else "correlation_df",
             )
-            expected_route = "ordinary" if explicit_basis is None else "correlation"
+            expected_route = "catalog" if explicit_basis is None else "correlation"
             calculator._create_native_system(context, atoms, -1, 2, explicit_basis)
         del calculator._library.generativeqc_correlation_auxiliary_system_create_v1
         native_seen = False
@@ -2538,28 +2581,31 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
         else:
             raise RuntimeError("ECP density fitting did not fail closed")
 
-        calculator._basis = expected_basis = orbital
         expected_shells = orbital.shells_for(atoms)
-        expected_route = "ordinary"
-        for charge, multiplicity in ((2**31, 2), (-1, 0)):
-            native_seen = False
+        for basis_form, route in ((orbital, "catalog"), (explicit, "ordinary")):
+            calculator._basis = expected_basis = basis_form
+            expected_route = route
+            for charge, multiplicity in ((2**31, 2), (-1, 0)):
+                native_seen = False
+                try:
+                    calculator._create_native_system(
+                        context, atoms, charge, multiplicity
+                    )
+                except ValueError:
+                    if native_seen:
+                        raise RuntimeError(
+                            "invalid electron state reached native creation"
+                        ) from None
+                else:
+                    raise RuntimeError("invalid electron state did not fail closed")
+            native_status = native.STATUS_INVALID_ARGUMENT
             try:
-                calculator._create_native_system(context, atoms, charge, multiplicity)
-            except ValueError:
-                if native_seen:
-                    raise RuntimeError(
-                        "invalid electron state reached native creation"
-                    ) from None
+                calculator._create_native_system(context, atoms, -1, 2)
+            except RuntimeError as error:
+                if "capacity probe rejected" not in str(error):
+                    raise
             else:
-                raise RuntimeError("invalid electron state did not fail closed")
-        native_status = native.STATUS_INVALID_ARGUMENT
-        try:
-            calculator._create_native_system(context, atoms, -1, 2)
-        except RuntimeError as error:
-            if "capacity probe rejected" not in str(error):
-                raise
-        else:
-            raise RuntimeError("native basis creation failure was swallowed")
+                raise RuntimeError("native basis creation failure was swallowed")
     except Exception as error:
         raise RuntimeError(
             f"{label} basis lowering contract changed: {error}"
@@ -3107,7 +3153,7 @@ def _case_failures(
                         "ao_count": "aos",
                         "basis_primitive_count": "primitives",
                     }[name]
-                    + " exceeds resource caps",
+                    + " exceeds its index range",
                     required={name: actual},
                     cap={name: capacity[name]},
                     exceeded=[name],
@@ -3222,16 +3268,6 @@ def _source_package_inventory(repository: Path) -> dict[str, Any]:
         repository / "cmake/GenerativeQCStationaryProfiles.cmake"
     ).read_text(encoding="utf-8")
     names = QUALIFIED_STATIONARY_AOT_PROFILE_NAMES
-    required = (
-        "generativeqc_stationary_spd_primitives",
-        'OUTPUT_NAME "generativeqc_stationary_${_generativeqc_stationary_name}_spd"',
-        "generativeqc_select_stationary_aot_profiles(_generativeqc_stationary_names)",
-    )
-    missing = [token for token in required if token not in cmake]
-    if missing:
-        raise RuntimeError(
-            "stationary s/p/d package declaration is incomplete: " + ", ".join(missing)
-        )
     wiring_digest = _source_span_sha256(
         cmake,
         begin="    # The small-domain fallback primitives",

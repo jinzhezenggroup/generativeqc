@@ -44,7 +44,9 @@ def closure_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "scf/rks_cold_fock.hpp"
 #include "solver/self_consistent.hpp"
+#include "runtime/df_progress_trace.hpp"
 struct Matrix : std::vector<double> {
  using std::vector<double>::vector;
  std::shared_ptr<int> lifetime;
@@ -54,6 +56,7 @@ namespace dft {
 struct EnergyComponents { double value{}; };
 }
 namespace runtime {
+namespace df_progress = generativeqc::runtime::df_progress;
 template<class... T> std::size_t vector_capacities(const T&...) { return 0; }
 std::size_t vector_bytes(const Matrix&) { return 0; }
 std::size_t add_capacity(std::size_t a, std::size_t b) { return a+b; }
@@ -83,6 +86,7 @@ struct Result {
 struct Options {
  unsigned max_iterations; double energy_tolerance=1e-12, density_tolerance=1e-10;
  bool retain_ks_state=true;
+ bool certify_ks_export=false;
 };
 unsigned observed_progress{}, strict_entries{}, full_calls{}, eigen_calls{};
 struct IncrementalState {
@@ -170,6 +174,8 @@ Result run(unsigned budget, bool incremental_xc, int scenario, unsigned& clears)
   if(factor->generation!=identity.generation) throw std::runtime_error("factor identity mismatch");
   result.factor=factor; clears=diis.clears;
  };
+ const generativeqc::scf::RksColdFockDamping* cold_damping = nullptr;
+ const std::size_t proposal_bytes = 0;
 """
         + region
         + r"""

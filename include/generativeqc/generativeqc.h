@@ -147,6 +147,7 @@ typedef struct generativeqc_system generativeqc_system;
 typedef struct generativeqc_calculation generativeqc_calculation;
 typedef struct generativeqc_batch generativeqc_batch;
 typedef struct generativeqc_device_resources generativeqc_device_resources;
+typedef struct generativeqc_host_resources generativeqc_host_resources;
 
 typedef struct generativeqc_d3_batch generativeqc_d3_batch;
 typedef struct generativeqc_d4_batch generativeqc_d4_batch;
@@ -399,7 +400,14 @@ enum {
    * intended only for diagnosing divergent fleets. Leave it disabled during
    * production endpoint timing.
    */
-  GENERATIVEQC_BATCH_ENABLE_INACTIVE_EIGENSOLVER_PROFILING = 1u << 2
+  GENERATIVEQC_BATCH_ENABLE_INACTIVE_EIGENSOLVER_PROFILING = 1u << 2,
+  /** CPU KS energy-only owner: do not retain or certify a derivative snapshot.
+   * Forces and stationary-state export are unavailable for this owner. Ordinary
+   * SCF convergence gates remain unchanged, including stabilized occupations. */
+  GENERATIVEQC_BATCH_DISABLE_KS_EXPORT = 1u << 3,
+  /** Reserve force replay as well as energy/Hessian workspace. Only interpreted
+   * by generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1. */
+  GENERATIVEQC_BATCH_RESERVE_HOST_HESSIAN_FORCES = 1u << 4
 };
 
 /** Number of pair/pair-exchange-reduced s/p/d/f quartet shell classes. */
@@ -752,13 +760,31 @@ GENERATIVEQC_API uint32_t generativeqc_ks_nonlocal_grid_version_v1(void);
  * dispersion. Strings are NUL-terminated and borrowed through preparation.
  * identity may be NULL; otherwise it must match the exact 64-character MethodIR
  * digest. A positive dispersion budget is required by corrected programs. For
- * batches it bounds the aggregate correction owners, divided equally per item. */
+ * batches it bounds the aggregate correction owners, divided equally per item.
+ * Set struct_size to sizeof this descriptor. The v1 entry points also accept
+ * earlier prefixes ending at dispersion_maximum_bytes, cpu_packed_eri_maximum_bytes,
+ * or reserved; omitted fields are zero. */
 typedef struct generativeqc_named_ks_descriptor {
   uint32_t struct_size;
   uint32_t abi_version;
   const char* name;
   const char* identity;
   uint64_t dispersion_maximum_bytes;
+  /** Optional aggregate CPU exact packed ERI value storage. Zero preserves
+   * the ordinary source. A positive budget requires full-range FP64 CPU
+   * values and a real-spherical s/p/d/f basis; no dense retry on refusal. */
+  uint64_t cpu_packed_eri_maximum_bytes;
+  /** Effective modeled host limit in bytes, after reserve and headroom.
+   * Applied to actual CPU FP64 semilocal DF-J systems before preparation.
+   * This is not an allocator-wide or process-RSS cap. */
+  uint64_t cpu_df_host_maximum_bytes;
+  /** ENERGY or ENERGY|FORCES freezes the admitted replay property set.
+   * Zero disables host admission and requires a zero maximum. */
+  generativeqc_property_flags cpu_df_host_properties;
+  uint32_t reserved;
+  /** Optional shared reservation for the same modeled capacity. Requires a
+   * nonzero admitted property mask. Borrowed only during preparation. */
+  const generativeqc_host_resources* host_resources;
 } generativeqc_named_ks_descriptor;
 
 /** Current KS execution-plan ABI schema. No legacy prefix layouts are accepted. */
@@ -931,6 +957,23 @@ GENERATIVEQC_API generativeqc_status generativeqc_initial_guess_auto_system_kind
  */
 GENERATIVEQC_API generativeqc_status generativeqc_initial_guess_auto_kind_v2(
     const generativeqc_initial_guess_auto_policy* request, uint32_t* resolved_kind);
+
+/** @native-contract generativeqc_initial_guess_default_kind_v1
+ * @behavior Select the native automatic cold-start descriptor for a model, preferring
+ * HUCKEL over MINAO when supported. Does not alter explicitly supplied descriptors.
+ * @inputs Same model facts as generativeqc_initial_guess_auto_kind_v1, but atomic_numbers
+ * must be NULL and atom_count zero. Precision describes the seed, not target arithmetic.
+ * @outputs On SUCCESS, writes a kind suitable for initial_guess_options.kind: AUTO_HUCKEL_CPU
+ * or AUTO_CPU on CPU, HUCKEL or MINAO on CUDA, or zero for a core-density start. CPU automatic
+ * kinds still require native per-system admission. CUDA callers must use the corresponding
+ * system policy query before installing a nonzero kind to retain automatic fallback.
+ * @lifetime Borrows the request for the call; retains no storage.
+ * @errors Uses the v1 model query status codes, rejects atom lists, and preserves output on
+ * failure.
+ * @execution Synchronous, allocation-free and context-free; performs no scientific or device work.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_initial_guess_default_kind_v1(
+    const generativeqc_initial_guess_auto_policy* request, uint32_t* descriptor_kind);
 
 /** @native-contract generativeqc_initial_guess_auto_system_kind_v2
  * @behavior Resolve automatic Huckel or Hcore for one system, including its population.
@@ -1538,6 +1581,51 @@ typedef struct generativeqc_device_resource_diagnostic {
   generativeqc_device_resource_admission admission;
 } generativeqc_device_resource_diagnostic;
 
+/** Live modeled host reservations, not allocated bytes or process RSS. */
+typedef struct generativeqc_host_resource_snapshot {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  uint64_t maximum_bytes;
+  uint64_t retained_bytes;
+  uint64_t workspace_bytes;
+  uint64_t owner_count;
+} generativeqc_host_resource_snapshot;
+
+/** @native-contract generativeqc_host_resources_create_v1
+ * @behavior Create an explicit shared cap for modeled native host reservations.
+ * Supported owners sum retained capacity and serialize their setup/replay workspace.
+ * @inputs maximum_bytes is the effective cap after any caller margins; zero is valid.
+ * @outputs Clears the output slot and publishes one metadata handle on success.
+ * @lifetime Destroy the metadata handle with generativeqc_host_resources_destroy_v1.
+ * Successfully prepared owners retain their reservations independently.
+ * @errors A null output returns INVALID_ARGUMENT; allocation failure returns OUT_OF_MEMORY.
+ * @execution Synchronous metadata operation, with no context or backend initialization.
+ * @units Bytes of modeled capacity, excluding opaque library allocations and process RSS.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_host_resources_create_v1(
+    uint64_t maximum_bytes, generativeqc_host_resources** resources);
+
+/** @native-contract generativeqc_host_resources_destroy_v1
+ * @behavior Close the shared cap's metadata handle without revoking outstanding leases.
+ * @inputs A live matching handle, or NULL for a no-op.
+ * @lifetime No further use of the handle is allowed. Prepared owners stay valid.
+ * @execution Must not race another call borrowing this metadata handle.
+ */
+GENERATIVEQC_API void generativeqc_host_resources_destroy_v1(
+    generativeqc_host_resources* resources);
+
+/** @native-contract generativeqc_host_resources_snapshot_v1
+ * @behavior Return the sum of retained reservations, the largest serialized workspace
+ * reservation and the count of active owners (including in-flight preparations).
+ * @inputs A live handle and output tagged with sizeof and GENERATIVEQC_ABI_VERSION.
+ * @outputs One coherent snapshot; no fields are changed on failure.
+ * @errors Null inputs return INVALID_ARGUMENT; incompatible output tags return ABI_MISMATCH.
+ * @execution May run during preparation or replay on another context using this cap.
+ * @units The limit, retained and workspace fields are modeled bytes, not allocator telemetry.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_host_resources_snapshot_v1(
+    const generativeqc_host_resources* resources, generativeqc_host_resource_snapshot* output);
+
 /** @native-contract generativeqc_device_resources_create
  * @behavior Derive allowance-separated numeric admission from selected capacity lifetimes.
  * @inputs Initialize descriptor with sizeof and GENERATIVEQC_ABI_VERSION. buffers contains
@@ -1866,6 +1954,146 @@ typedef struct generativeqc_cbs_extrapolation_plan_v1 {
 GENERATIVEQC_API generativeqc_status generativeqc_cbs_extrapolation_query_v1(
     const generativeqc_cbs_extrapolation_descriptor_v1* descriptor,
     generativeqc_cbs_extrapolation_plan_v1* output);
+
+/** Snapshot identities in low, high and correction order. The first two must
+ * differ; correction may reuse either identity. Spin channels is 1 or 2.
+ * fitted_reference requires fitted correlation. */
+typedef struct generativeqc_cbs_schedule_descriptor_v1 {
+  uint32_t struct_size, abi_version;
+  const char* basis_identity[3];
+  uint32_t spin_channels, fitted, fitted_reference;
+} generativeqc_cbs_schedule_descriptor_v1;
+
+/** One native method endpoint and the extrapolation roles it supplies. The
+ * six role bits follow the coefficient order in the CBS extrapolation plan. */
+typedef struct generativeqc_cbs_scheduled_component_v1 {
+  generativeqc_method method;
+  uint32_t role_mask;
+  double coefficient;
+} generativeqc_cbs_scheduled_component_v1;
+
+/** One basis group. Component zero is the primary calculation, followed by
+ * same-reference companions in native execution order. */
+typedef struct generativeqc_cbs_scheduled_group_v1 {
+  uint32_t basis_slot, component_count;
+  generativeqc_density_fitting_mode density_fitting;
+  generativeqc_cbs_scheduled_component_v1 components[3];
+} generativeqc_cbs_scheduled_group_v1;
+
+typedef struct generativeqc_cbs_schedule_v1 {
+  uint32_t struct_size, abi_version;
+  uint32_t correction_slot, group_count;
+  generativeqc_cbs_scheduled_group_v1 groups[3];
+} generativeqc_cbs_schedule_v1;
+
+/** @native-contract generativeqc_cbs_schedule_query_v1
+ * @behavior Build the sequential CBS component schedule from the extrapolation
+ * plan. A method is emitted once per basis even when it supplies multiple roles
+ * or its combined coefficient is zero. The correction slot uses the same basis
+ * identity decision as CBS convergence allocation.
+ * @inputs Current-ABI descriptors; three lowercase SHA-256 identities, distinct
+ * low and high; spin_channels is 1 or 2; fitted and fitted_reference are Boolean,
+ * and a fitted reference requires fitted correlation. Plan weights and
+ * coefficients must be finite and agree under the six-role ordering.
+ * @outputs Atomically publishes primary-first basis groups, fitting modes, six
+ * observable role assignments, and their combined coefficients.
+ * @errors INVALID_ARGUMENT for invalid descriptor values or inconsistent plan
+ * weights; ABI_MISMATCH for incompatible headers; NUMERICAL_FAILURE for nonfinite
+ * plan values or combined coefficients. Errors leave output unchanged.
+ * @lifetime Borrows descriptors and identity strings for this call only; the
+ * result retains no pointers.
+ * @execution Synchronous constant-storage host planning only. It performs no
+ * electronic solve, basis lookup, resource admission, compiler or device work.
+ * @units Coefficients, role masks, basis slots and spin channel counts are
+ * dimensionless.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_cbs_schedule_query_v1(
+    const generativeqc_cbs_schedule_descriptor_v1* descriptor,
+    const generativeqc_cbs_extrapolation_plan_v1* plan, generativeqc_cbs_schedule_v1* output);
+
+/** Six completed component observables in extrapolation-plan role order.
+ * Each forces pointer is NULL for energy only, or points to force_count
+ * contiguous xyz values. A shared component may supply the same input twice.
+ */
+typedef struct generativeqc_cbs_observables_v1 {
+  uint32_t struct_size, abi_version;
+  double energy[6];
+  const double* forces[6];
+  size_t force_count;
+} generativeqc_cbs_observables_v1;
+
+/** Four outputs in order: total, HF limit, MP2 correlation limit, CCSD(T)
+ * correction. force_blocks has four consecutive blocks of force_count values
+ * each, or is NULL for energy only. force_capacity counts values, not bytes.
+ */
+typedef struct generativeqc_cbs_composition_v1 {
+  uint32_t struct_size, abi_version;
+  double energy[4];
+  double* force_blocks;
+  size_t force_capacity;
+} generativeqc_cbs_composition_v1;
+
+/** @native-contract generativeqc_cbs_compose_v1
+ * @behavior Assemble completed focal-point energy and analytic force components
+ * with the selected extrapolation plan. Form correlation differences before
+ * weighting. No component execution or convergence certification is implied.
+ * @inputs Current-ABI plan, six finite completed components, and output header.
+ * Forces are all omitted (count and capacity zero) or match one nonzero xyz
+ * extent. Caller authenticates model, geometry, backend and convergence.
+ * @outputs Four energies and, if requested, four equal contiguous force blocks.
+ * On failure all output bytes remain unchanged.
+ * @errors INVALID_ARGUMENT for missing data or invalid dimensions;
+ * ABI_MISMATCH for incompatible headers; NUMERICAL_FAILURE for nonfinite
+ * values or intermediates; OUT_OF_MEMORY if force staging cannot be allocated.
+ * @lifetime No storage retained. The force output and output descriptor must
+ * be disjoint. Input component arrays may share storage with one another.
+ * @execution Synchronous host composition with at most four force blocks of
+ * staging. No electronic solve, device, compiler or implicit retry.
+ * @units Hartree and Hartree/Bohr; weights are dimensionless.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_cbs_compose_v1(
+    const generativeqc_cbs_extrapolation_plan_v1* plan,
+    const generativeqc_cbs_observables_v1* components, generativeqc_cbs_composition_v1* output);
+
+/** Stopping-policy inputs using a previously published extrapolation plan.
+ * correction_basis is 0 (low), 1 (high), or 2 (distinct). The caller declares
+ * basis identity. default_standard is 0 (strict) or 1 (routine Standard),
+ * used only when total_budget is NULL. */
+typedef struct generativeqc_cbs_convergence_descriptor_v1 {
+  uint32_t struct_size, abi_version, correction_basis, default_standard;
+  const generativeqc_cbs_extrapolation_plan_v1* extrapolation;
+  const generativeqc_correlation_budget_v1* total_budget;
+} generativeqc_cbs_convergence_descriptor_v1;
+
+/** Detached correlated stopping plan. Zero budget records mean no allowance.
+ * A positive budget can still select strict stopping if below the supported bracket. */
+typedef struct generativeqc_cbs_convergence_result_v1 {
+  uint32_t struct_size, abi_version;
+  double coefficient_l1;
+  generativeqc_correlation_budget_v1 total_budget, component_budget;
+  generativeqc_correlation_limits_v1 limits;
+} generativeqc_cbs_convergence_result_v1;
+
+/** @native-contract generativeqc_cbs_convergence_query_v1
+ * @behavior Use the rounded plan coefficients to allocate one observable
+ * allowance to each unique correlated component. Combine a reused MP2 role
+ * before computing the coefficient L1 amplification. Apply the existing
+ * correlated stopping policy to the resulting per-component allowance.
+ * @inputs Complete current-ABI input and output headers, a finite native
+ * extrapolation plan, and a declared correction basis role. A supplied total
+ * budget requires positive energy and max-force allowances; zero omits RMS.
+ * @outputs Publishes both budgets, amplification and stopping limits together.
+ * Not an observed error or a basis/scientific accuracy certificate.
+ * @errors Invalid arguments, unrepresentable amplification or allocation, and
+ * incompatible ABI headers reject without publishing any portion of the result.
+ * @lifetime Borrows pointers during this call only. Inputs may overlap outputs.
+ * @execution Constant-storage host policy query only; no solve, context, basis
+ * lookup, callback, compiler or device work.
+ * @units Allowances use Hartree and Hartree/Bohr; amplification is dimensionless.
+ */
+GENERATIVEQC_API generativeqc_status
+generativeqc_cbs_convergence_query_v1(const generativeqc_cbs_convergence_descriptor_v1* descriptor,
+                                      generativeqc_cbs_convergence_result_v1* output);
 
 /** Optional cost metadata for numerical two-stage HF plan admission. */
 enum {
@@ -2721,6 +2949,20 @@ GENERATIVEQC_API uint32_t generativeqc_builtin_basis_count_v1(void);
  */
 GENERATIVEQC_API const char* generativeqc_builtin_basis_name_v1(uint64_t index);
 
+/** @native-contract generativeqc_builtin_basis_resolve_name_v1
+ * @behavior Resolve an ASCII built-in name using the same catalog and aliases as native CLI.
+ * @inputs selector points to selector_count readable bytes, without a required NUL terminator.
+ * The supported selector length is 1 to 256 bytes; a name is not a path or system descriptor.
+ * @outputs Returns the NUL-terminated canonical name, or NULL for an invalid or unknown selector.
+ * @lifetime The returned immutable string belongs to the loaded library; no input is retained.
+ * @errors No provider initialization or allocation occurs; a missing name does not admit a
+ * fallback.
+ * @execution Synchronous metadata lookup without a context, device, compiler or runtime file reads.
+ * @units selector_count is in bytes; the return value is not a basis or execution-capability claim.
+ */
+GENERATIVEQC_API const char* generativeqc_builtin_basis_resolve_name_v1(const char* selector,
+                                                                        uint64_t selector_count);
+
 /** @native-contract generativeqc_builtin_basis_query_v1
  * @behavior Query shared AOT basis expansion counts and canonical pack provenance.
  * @inputs Versioned records, a byte-counted name, bounded nonempty atom array and valid
@@ -3327,6 +3569,25 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_prepare(
     generativeqc_context* context, const generativeqc_system* system,
     const generativeqc_method_descriptor* descriptor, generativeqc_calculation** calculation);
 
+/** @native-contract generativeqc_calculation_prepare_with_host_resources_v1
+ * @behavior Prepare one all-electron Direct FP64 CPU RHF/UHF provider with a shared
+ * modeled host lease covering energy and analytic force replay. Derive capacity from
+ * the actual system and method controls before preparing the provider.
+ * @inputs Follow generativeqc_calculation_prepare descriptor rules and provide a live
+ * shared host resource handle. V1 excludes fitting, ECP, and preliminary guess providers.
+ * @outputs Clears the output slot on entry; success publishes one owning calculation.
+ * @lifetime The calculation holds its lease until destruction, even if the host metadata
+ * handle is destroyed. No lease survives a failed preparation.
+ * @errors Unsupported contexts return NOT_IMPLEMENTED, an insufficient shared cap returns
+ * OUT_OF_MEMORY, and invalid input/ABI statuses follow the ordinary prepare contract.
+ * @execution Synchronous. Owners sharing a cap serialize numerical workspace across contexts.
+ * @units Bytes of modeled capacity, not an allocator, free-memory, or process RSS limit.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_prepare_with_host_resources_v1(
+    generativeqc_context* context, const generativeqc_system* system,
+    const generativeqc_method_descriptor* descriptor, const generativeqc_host_resources* resources,
+    generativeqc_calculation** calculation);
+
 /** @native-contract generativeqc_system_create_named_ks_v1
  * @behavior Create a system with the immutable orbital basis defining a named composite.
  * @inputs context/input/name/output are required with current ABI headers. input supplies
@@ -3349,12 +3610,14 @@ GENERATIVEQC_API generativeqc_status generativeqc_system_create_named_ks_v1(
  * headers. descriptor.method must be the PBE_RKS/PBE_UKS transport carrier matching the
  * named program's spin. ks_options, when supplied, contributes execution controls only;
  * the catalog owns every scientific primitive. NULL ks_options selects level-3 quadrature,
- * device-fused XC and a 256 MiB nonlocal budget.
+ * device-fused XC and a 256 MiB nonlocal budget. The optional CPU DF host limit
+ * binds the modeled retained/scratch capacity and the named replay properties.
  * @outputs Clears the output slot on entry and publishes an owned calculation on success.
  * @lifetime Copies all inputs; context must outlive the returned calculation.
  * @errors Unknown/unavailable programs return NOT_IMPLEMENTED; identity/carrier conflicts
  * and changed defining basis data return INVALID_ARGUMENT. Bound composites require their
- * actual normalized orbital snapshot. Usual ABI, capacity and numerical gates apply.
+ * actual normalized orbital snapshot. A short effective CPU DF host limit
+ * returns OUT_OF_MEMORY before scientific preparation. Usual ABI and numerical gates apply.
  * @execution Synchronous native preparation, without Python, SCF or reference engines.
  * @units Energy in Hartree, coordinates in Bohr, capacities in bytes.
  */
@@ -3367,7 +3630,8 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_prepare_named_ks_v
  * @behavior Prepare a complete named KS program for an input-ordered native batch.
  * @inputs systems/system_count and flags follow generativeqc_batch_prepare. The method and
  * named descriptors follow generativeqc_calculation_prepare_named_ks_v1, including exact
- * identity checks and execution-control-only ks_options.
+ * identity checks and execution-control-only ks_options. The CPU DF host limit
+ * covers the aggregate retained fleet plus the largest serialized workspace.
  * @outputs Clears the output slot on entry; success publishes one owning batch.
  * @lifetime Copies inputs and retains the context, which must outlive the batch.
  * @errors Uses the same fail-closed preparation statuses as the single-system endpoint.
@@ -3378,6 +3642,89 @@ GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_v1(
     generativeqc_context* context, const generativeqc_system* const* systems, uint32_t system_count,
     const generativeqc_method_descriptor* descriptor, const generativeqc_named_ks_descriptor* name,
     generativeqc_batch_flags flags, generativeqc_batch** batch);
+
+/** @native-contract generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1
+ * @behavior Prepare an admitted ordinary all-electron Direct CPU FP64 KS fleet. Reserve
+ * retained capacity and the largest serialized workspace on the supplied host ledger.
+ * @inputs Live CPU context, named systems, solver controls, a live host ledger and an effective
+ * local byte limit no greater than INT64_MAX. Request ENERGY or ENERGY | FORCES; force
+ * admission requires KS export.
+ * Only ENABLE_WARM_STARTS and DISABLE_KS_EXPORT batch flags are accepted.
+ * @outputs Clears batch on entry; publishes one owning batch on success. An energy-only lease
+ * cannot execute forces. Admission checks the prepared force capability of every item.
+ * @lifetime Copies inputs and retains the shared ledger; the resource metadata handle may be
+ * destroyed before replay. The context must outlive the batch.
+ * @errors Rejects unqualified programs, incompatible providers or a short local/shared budget;
+ * a refusal publishes no batch or lease and performs no unbudgeted retry.
+ * @execution Synchronous preparation and native replay serialize using the shared workspace.
+ * @units Coordinates in Bohr, energies in Hartree, forces in Hartree/Bohr, capacities in bytes.
+ */
+GENERATIVEQC_API generativeqc_status
+generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1(
+    generativeqc_context* context, const generativeqc_system* const* systems, uint32_t system_count,
+    const generativeqc_method_descriptor* descriptor, const generativeqc_named_ks_descriptor* name,
+    generativeqc_batch_flags flags, const generativeqc_host_resources* resources,
+    uint64_t maximum_bytes, generativeqc_property_flags properties, generativeqc_batch** batch);
+
+/** @native-contract generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1
+ * @behavior Prepare a linked CPU Direct FP64 KS fleet for energy replay and
+ * Hessian/HVP. Charge retained providers and serialized primal workspace plus the declared
+ * derivative workspace against the local effective limit and the supplied shared host ledger.
+ * An explicit packed ERI request charges the actual packed value array and independently
+ * enforces the named descriptor's fleet-wide packed value cap.
+ * Admitted scalar ECP systems include their conservative setup workspace in the lease.
+ * For admitted all-electron methods, RESERVE_HOST_HESSIAN_FORCES additionally models
+ * the native force workspace and enables force replay on the same batch.
+ * @inputs A live CPU context, named systems, a live host ledger, an effective
+ * local byte limit and a positive derivative workspace. Only the warm-start and
+ * host-Hessian force-reservation batch flags are allowed.
+ * @outputs Clears the output slot on entry; success publishes one owning batch.
+ * @lifetime The batch outlives the borrowed resources handle; the context must outlive the batch.
+ * @errors Refuses insufficient capacity, out-of-scope providers and nonpositive derivative caps.
+ * @execution Synchronous; admitted primal replay and derivatives serialize on the same host lease.
+ * @units Capacities in bytes; energy and derivatives follow the named KS and Hessian APIs.
+ */
+GENERATIVEQC_API generativeqc_status
+generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1(
+    generativeqc_context* context, const generativeqc_system* const* systems, uint32_t system_count,
+    const generativeqc_method_descriptor* descriptor, const generativeqc_named_ks_descriptor* name,
+    generativeqc_batch_flags flags, const generativeqc_host_resources* resources,
+    uint64_t maximum_bytes, uint64_t derivative_workspace_bytes, generativeqc_batch** batch);
+
+/** Bounded cold B3LYP RKS orbital proposal policy. The prefix includes the
+ * first, unmixed proposal and counts against the ordinary iteration limit.
+ * Set struct_size and abi_version as for other versioned descriptors, and
+ * leave reserved zero. previous_weight is the fraction of the last proposal
+ * in each later prefix step; maximum_bytes bounds the extra FP64 AO matrix. */
+typedef struct generativeqc_rks_cold_fock_options_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  uint32_t prefix_iterations;
+  uint32_t reserved;
+  double previous_weight;
+  uint64_t maximum_bytes;
+} generativeqc_rks_cold_fock_options_v1;
+
+/** @native-contract generativeqc_batch_prepare_named_ks_cold_rks_v1
+ * @behavior Prepare one direct FP64 CPU B3LYP-D3(BJ) RKS item with optional
+ * warm reuse and a bounded Fock-proposal prefix on the initial cold solve.
+ * The requested physical Fock and strict final verification are not damped.
+ * @inputs Ordinary named KS preparation inputs; system_count is one. The
+ * cold options are required; reserved is zero, weight is strictly between
+ * zero and one, and the prefix is at least two and shorter than the SCF budget.
+ * @outputs Clears the output slot on entry; success publishes an owning batch.
+ * @lifetime Copies all controls and requires the context to outlive the batch.
+ * @errors A malformed size/version returns ABI mismatch; incompatible methods,
+ * invalid cold controls, seeded preliminary stages and insufficient workspace
+ * fail without publishing a batch.
+ * @execution Synchronous; restores, warm SCF and warm retry use no proposal prefix.
+ * @units Coordinates in Bohr, energies in Hartree, the workspace cap in bytes.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_cold_rks_v1(
+    generativeqc_context* context, const generativeqc_system* const* systems, uint32_t system_count,
+    const generativeqc_method_descriptor* descriptor, const generativeqc_named_ks_descriptor* name,
+    const generativeqc_rks_cold_fock_options_v1* cold, generativeqc_batch_flags flags,
+    generativeqc_batch** batch);
 
 /** @native-contract generativeqc_ks_d3_resource_query_v1
  * @behavior Query the capacities of KS's retained per-system D3 correction owners.

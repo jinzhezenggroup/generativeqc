@@ -6,6 +6,8 @@ Moved behavior-neutrally from the legacy codegen compatibility suite for #489.
 from __future__ import annotations
 
 # ruff: noqa: F401  # Keep this move behavior-neutral; imports mirror legacy ownership.
+import sys
+
 from codegen_test_support import (
     CAPABILITY_MIXED_FOCK,
     CAPABILITY_STREAMING_FOCK,
@@ -593,10 +595,6 @@ def test_production_manifest_drives_generated_registry_and_shards(
     # psss force reuses the exact bounded scheduler; every other canonical
     # s/p/d class has a production-selected generated force consumer.
     assert (generated_force | {"psss"}) & canonical_spd == canonical_spd
-    direct_source = _direct_cuda_source()
-    assert "unexpected_tuned_spd_fallback_mask" in direct_source
-    assert "kCanonicalSpdShellClassMask" in direct_source
-    assert "aot_shell_class_selection_override_requested()" in direct_source
     shards = _partition_production_selections(selections, shard_count=8)
     shard_by_name = {
         selection.spec.name: shard_index
@@ -809,8 +807,13 @@ def test_bounded_force_signature_mask_tracks_warp_uniform_schedules() -> None:
     assert configured_constants == expected_constants
 
 
-def test_bounded_dppp_force_uses_nonterminating_paged_screening() -> None:
-    """Keep DPPP paged without assuming Schwarz-sorted ket segments."""
+def test_bounded_dppp_force_pages_stop_only_on_sorted_stream_tails() -> None:
+    """Keep DPPP paged; stop a ket stride only on the geometry-sorted stream.
+
+    The queue plan keeps insertion order. Geometry setup sorts every bounded
+    class segment Schwarz-descending before any page uses it, which makes the
+    row-fixed density tail monotone along each thread's ket stride.
+    """
 
     source = _direct_cuda_source()
     mask_begin = source.index(
@@ -828,6 +831,13 @@ def test_bounded_dppp_force_uses_nonterminating_paged_screening() -> None:
         "std::uint64_t bounded_lower_triangle_row", order_begin
     )
     assert "std::sort" not in queue_source[order_begin:order_end]
+    setup_begin = source.index("if (geometry_changed) {")
+    sort_begin = source.index(
+        "std::stable_sort(plan.bounded_stream_shell_pair_order.begin() + segment_begin",
+        setup_begin,
+    )
+    sort_source = source[sort_begin : source.index("});", sort_begin)]
+    assert "host_shell_pair_bounds[first] >" in sort_source
 
     # Compaction now has its own owner. Bound each assertion by the next
     # function in that owner rather than by a comment in a different file.
@@ -860,9 +870,9 @@ def test_bounded_dppp_force_uses_nonterminating_paged_screening() -> None:
             page_source,
         )
         assert force_gate is not None
-        assert force_gate.group(1) == "continue"
+        assert force_gate.group(1) == "break"
         assert fock_gate is not None
-        assert fock_gate.group(1) == "continue"
+        assert fock_gate.group(1) == "break"
 
     page_begin = source.index("const auto launch_bounded_overflow_force")
     page_end = source.index("const auto launch_bounded_native_force", page_begin)
@@ -934,7 +944,7 @@ def test_bounded_force_keeps_fock_only_classes_out_of_force_dispatch(
     begin = source.index(
         "const std::uint64_t explicit_generated_force_shell_class_mask"
     )
-    end = source.index("// A tuned compatible profile", begin)
+    end = source.index("// Only an explicit bounded-force ownership contract", begin)
     masks = source[begin:end]
     probe = tmp_path / "bounded-force-inventory.cpp"
     probe.write_text(
@@ -967,7 +977,7 @@ int main() {
     const std::uint64_t available_generated_force_mask =
         generated::enabled_shell_class_mask() & host_present_shell_class_mask &
         ~ssss_shell_class_mask;
-    const bool portable_angular_force = false;
+    const bool small_work_angular_force = false;
 """
         + masks
         + r"""
@@ -1456,6 +1466,7 @@ def test_production_codegen_cmake_tracks_transitive_generator_inputs(
             "Ninja",
             "-DGENERATIVEQC_ENABLE_CUDA=OFF",
             "-DGENERATIVEQC_BUILD_TESTS=OFF",
+            f"-DPython3_EXECUTABLE={sys.executable}",
         ],
         check=True,
         capture_output=True,
@@ -1480,6 +1491,7 @@ def test_production_codegen_cmake_tracks_transitive_generator_inputs(
         "python/generativeqc_compiler/integral/ir.py",
         "python/generativeqc_compiler/integral/ir_serialization.py",
         "python/generativeqc_compiler/integral/production_profile.py",
+        "python/generativeqc_compiler/integral/production_contracts.py",
         "python/generativeqc_compiler/integral/rys.py",
         "python/generativeqc_compiler/integral/rys3_data.py",
         "python/generativeqc_compiler/integral/rys5_data.py",

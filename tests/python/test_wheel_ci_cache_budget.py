@@ -29,11 +29,15 @@ def test_cold_wheel_build_reserves_bounded_cache_save_time() -> None:
     job_header = WORKFLOW.split("  build_wheels:\n", 1)[1].split("    steps:\n", 1)[0]
     build = _step("Build and test wheel")
     save = _step("Save completed compiler cache entries")
-    assert _timeout(build) == 330
+    assert _timeout(build) == 345
     assert _timeout(job_header) == 360
     assert _timeout(save) == 10
     assert _timeout(build) + _timeout(save) < _timeout(job_header)
-    assert _timeout(job_header) - _timeout(build) >= 30
+    cleanup = _step("Report wheel container resources and clean up")
+    assert _timeout(build) + _timeout(save) + _timeout(cleanup) + 3 <= _timeout(
+        job_header
+    )
+    assert _timeout(job_header) - _timeout(build) >= 15
     assert "continue-on-error" not in build
     assert "continue-on-error" not in job_header
 
@@ -87,7 +91,7 @@ def test_compiler_cache_saves_partial_progress_without_masking_failure() -> None
     snapshot = _step("Publish bounded wheel compiler snapshot")
     assert "if: steps.wheel_snapshot.outcome == 'success'" in snapshot
     assert "continue-on-error: true" in snapshot
-    assert "retention-days: 1" in snapshot
+    assert "retention-days: 7" in snapshot
     assert _timeout(snapshot) == 2
     package = _step("Package bounded wheel compiler snapshot")
     assert "github.repository == 'jinzhezenggroup/generativeqc'" in package

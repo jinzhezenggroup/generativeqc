@@ -7,27 +7,31 @@ not native numerical or GPU qualification. No source hashes stand in for behavio
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import pytest
+if TYPE_CHECKING:
+    from conftest import NativeCxx
 
 _ROOT = Path(__file__).resolve().parents[2]
 
 _RUNTIME = r"""
 #include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 using cudaStream_t = void*;
 using cudaError_t = int;
-constexpr int cudaSuccess=0, cudaErrorInvalidResourceHandle=1, cudaErrorUnknown=2;
-constexpr int cudaMemcpyDeviceToDevice=0, cudaMemcpyHostToDevice=1;
+constexpr int cudaSuccess=0, cudaErrorInvalidResourceHandle=1, cudaErrorUnknown=2, cudaErrorInvalidValue=3;
+constexpr int cudaMemcpyDeviceToDevice=0, cudaMemcpyHostToDevice=1, cudaMemcpyDeviceToHost=2;
 namespace q {
 struct Task {const void* source; std::function<void()> run;};
 std::vector<Task> pending;
@@ -38,7 +42,6 @@ calls=fail=fences=launches=fail_launch=late_staging=0;
 throw_compute=reject=false;converge=true;}
 void require(bool value,const char* message){if(!value)throw std::runtime_error(message);}
 }
-int cudaMalloc(void** p,std::size_t){*p=nullptr;return 0;}
 int cudaMemsetAsync(void* p,int v,std::size_t n,cudaStream_t){
 if(++q::calls==q::fail)return 17;
 q::pending.push_back({nullptr,[=]{std::memset(p,v,n);}});return 0;}
@@ -51,6 +54,22 @@ for(auto& task:tasks)task.run();return ++q::calls==q::fail?17:0;}
 int cudaGetLastError(){return ++q::launches==q::fail_launch?19:0;}
 void check(int error){if(error)throw std::runtime_error("injected failure");}
 std::size_t product(std::size_t a,std::size_t b){return a*b;}
+namespace runtime::cuda_trace {
+struct TraceShape{std::size_t batch,nao,naux;bool fp64,unused;};
+struct TraceOperation{TraceOperation(const char*,cudaStream_t,TraceShape){}};
+struct TraceRegion{TraceRegion(const char*,cudaStream_t){} void finish(){}};
+void trace_counter(const char*,std::size_t){}
+template<class Function> int trace_call(const char*,cudaStream_t,Function fn){return fn();}
+}
+constexpr int CUBLAS_STATUS_SUCCESS=0;
+namespace generativeqc_tensor {
+struct ColumnGemm{
+void* handle;bool transpose_left,transpose_right;int rows,cols,inner;
+const double *alpha,*left;int left_stride;const double* right;int right_stride;
+const double* beta;double* output;int output_stride;};
+int submit_column_gemm(const ColumnGemm&){throw std::runtime_error("unexpected BLAS call");}
+}
+const char* rhs_failure_reason(int){return "invalid upstream RHS";}
 // Instrument staging destruction without dereferencing storage after its lifetime.
 template<class T>struct TrackedVector:std::vector<T>{
 using std::vector<T>::vector;
@@ -59,31 +78,103 @@ using std::vector<T>::vector;
 namespace maps {unsigned blocks(std::size_t n){return unsigned(n);}}
 void unit(double* p,std::size_t n,std::size_t i){
 q::pending.push_back({nullptr,[=]{std::fill(p,p+n,0);p[i]=1;}});}
-void store_column(const double* p,std::size_t n,std::size_t i,double* out){
-q::pending.push_back({p,[=]{for(std::size_t j=0;j<n;++j)out[j*n+i]=p[j];}});}
+namespace response {
+enum class CudaGmresStatus {running, converged};
+enum class CudaCpksStatus {running, converged, linear_solve_failed};
+enum class CudaCpksResidentPrecision {fp64};
+struct CudaGmresReceipt{
+int code{};std::size_t iterations{},restarts{};
+double rhs_norm{},residual_norm{},tolerance{};
+std::size_t operator_actions{},preconditioner_actions{};CudaGmresStatus status{};};
+struct CudaCpksDenseReceipt{
+std::size_t iterations{};CudaGmresReceipt last;
+CudaCpksStatus failure{};int upstream_flags{};};
+struct CudaCpksDenseReplay{
+CudaCpksDenseReceipt* receipt;int *column_status,*upstream_status;struct{} solver;};
+}
+struct DenseAssemblyAudit{
+std::size_t completed;int failed;response::CudaCpksDenseReceipt cpks;};
+void store_column(const double* p,std::size_t n,std::size_t i,const int* status,
+double* out,DenseAssemblyAudit* audit){
+q::pending.push_back({p,[=]{if(*status){audit->failed=1;return;}
+++audit->completed;for(std::size_t j=0;j<n;++j)out[j*n+i]=p[j];}});}
+namespace core {constexpr int kCartesianBasis=1;}
 void symmetric(const double*,std::size_t,double,double,int*){
 q::pending.push_back({nullptr,[]{}});}
 enum class CudaKsWb97mvHessianStatus{failed,response_not_converged,converged};
+enum class CudaKsWb97mvHessianMode{action_only,dense_and_action,dense_only};
 struct CudaKsWb97mvHessianResult{
 CudaKsWb97mvHessianStatus status=CudaKsWb97mvHessianStatus::failed;
+const char* failure_check{};
+std::size_t completed_directions{};
+struct{response::CudaGmresReceipt gmres;response::CudaCpksStatus status{};}response;
 bool converged()const{return status==CudaKsWb97mvHessianStatus::converged;}};
-struct Atom{double ionic_charge()const{return 1;}};
-struct Primary{struct System{std::vector<Atom> atoms{Atom{},Atom{}};} value;
-const System& system(){return value;}};
+struct Atom{int atomic_number{1};std::array<double,3> position{};double ionic_charge()const{return 1;}};
+struct Primary{struct System{std::vector<Atom> atoms{Atom{},Atom{}};
+int basis_representation=core::kCartesianBasis;} value;
+const System& system(){return value;}
+struct Strategy{struct{struct{bool present{};}exchange;}spec;};
+Strategy strategy(){return {};}};
+enum class Correction {none, d3, d4};
+struct D4Correction {int profile()const{return 0;}};
+namespace dispersion {
+inline const double table[]{1};
+struct D4Tables {
+const double *elements{table}, *references{table}, *reference_c6{table};
+std::size_t element_count{1}, reference_count{1}, reference_c6_count{1};};
+struct ChargeTables {const double *elements{table}, *charge_elements{table};std::size_t element_count{1};};
+D4Tables eeq_d4_host_tables(int){return {};}
+ChargeTables eeq2019_host_tables(){return {};}
+}
 struct Owner{
-cudaStream_t stream=nullptr;double storage[32]{};void* arena=storage;
+cudaStream_t stream=nullptr;double storage[48]{};void* arena=storage;
 std::size_t bytes=sizeof(storage),direction=0,candidate=2,complete=4,status_offset=10,
-coordinates=2,charges=12,pair_atoms=14,pairs=1;
-struct{Primary* primary;}fock;Primary primary;
-struct{double symmetry_absolute_tolerance=1e-7,symmetry_relative_tolerance=1e-7;}options;
-struct{unsigned published_hvps=0,published_hessians=0;}receipt;
+coordinates=2,charges=12,pair_atoms=14,pairs=1,correction_geometry=16,
+d4_numbers=22,d4_elements=24,d4_references=25,d4_c6=26,eeq_parameters=27,dense_audit_offset=32;
+CudaKsWb97mvHessianMode mode{CudaKsWb97mvHessianMode::dense_and_action};
+struct{struct{struct{bool nonlocal_grid{};}model;}identity;}expected;
+struct Geometry{int admit_actions(std::size_t){return 0;}}geometry,vv10_geometry;
+struct{bool d3{};std::optional<D4Correction> d4;}corrections;
+dispersion::D4Tables d4_tables;
+dispersion::ChargeTables eeq_tables;
+bool has_df{},has_ecp{},has_exact{},operator_matrix{},cpks_factor{};
+std::size_t panels{2};
+double *xc_relaxation{},*df_relaxation{};
+struct{void* handle(){return nullptr;}}xc_relaxation_blas;
+struct{struct Shape{std::size_t nao{2},naux{};};Shape shape()const{return {};}}grid_reference;
+struct{decltype(grid_reference) nuclear;}full_df;
+struct{unsigned spins{1};}frame;
+struct{Primary* primary;void* correction{};}fock;Primary primary;
+struct{void collect_dense(const response::CudaCpksDenseReceipt&) {}}cpks_operator;
+struct Induced{
+Owner* owner;
+struct Work{std::size_t resident_pair_bytes{},resident_source_evaluations{},direct_projection_products{};};
+Work work()const{return {};}
+int collect_work(){
+double receipt{};
+const auto e=cudaMemcpyAsync(&receipt,owner->at(owner->candidate),sizeof(receipt),
+cudaMemcpyDeviceToHost,owner->stream);
+const auto completed=cudaStreamSynchronize(owner->stream);
+return e?e:completed;}}
+induced{this};
+struct{double symmetry_absolute_tolerance=1e-7,symmetry_relative_tolerance=1e-7;
+struct{response::CudaCpksResidentPrecision resident_precision{};
+struct{std::size_t max_iterations{20};}gmres;}cpks;}options;
+struct{unsigned published_hvps=0,published_hessians=0,completed_directions=0,cpks_strict_iterations=0;}receipt;
 Owner(){fock.primary=&primary;}
 template<class T=double>T* at(std::size_t p){return reinterpret_cast<T*>(storage+p);}
 int admit(const double*,double*,bool,cudaStream_t){return q::reject?23:0;}
-int prepare_frozen_exact(){return 0;}
-int compute(CudaKsWb97mvHessianResult& r,bool=false,std::size_t=0){
+int prepare_frozen_sources(){return 0;}
+int compute(CudaKsWb97mvHessianResult& r,bool=false,std::size_t=0,
+response::CudaCpksDenseReplay* replay=nullptr){
 if(q::throw_compute)throw std::runtime_error("child exception");
 auto e=cudaMemsetAsync(at(candidate),0,2*sizeof(double),stream);if(e)return e;
+if(replay){
+q::pending.push_back({nullptr,[=]{
+*replay->column_status=q::converge?0:1;
+replay->receipt->last.code=int(response::CudaGmresStatus::converged);
+if(!q::converge)replay->receipt->failure=response::CudaCpksStatus::linear_solve_failed;
+}});r.status=CudaKsWb97mvHessianStatus::converged;return 0;}
 if(!q::converge){r.status=CudaKsWb97mvHessianStatus::response_not_converged;return 0;}
 e=cudaStreamSynchronize(stream);if(!e)r.status=CudaKsWb97mvHessianStatus::converged;
 return e;}
@@ -100,12 +191,13 @@ _MAIN = r"""
 int main(){try{
 int controls=0;
 for(auto stream:{static_cast<void*>(nullptr),reinterpret_cast<void*>(8)}){
-for(bool full:{false,true}){
-q::reset();CudaKsWb97mvHessian owner;owner.impl_->stream=stream;
+for(int mode:{0,1,2}){
+const bool full=mode!=0,deferred=mode==2;
+q::reset();CudaKsWb97mvHessian owner;owner.impl_->stream=stream;owner.impl_->has_df=!deferred;
 double input[2]{1,2},output[4]{27,27,27,27};CudaKsWb97mvHessianResult result;
 auto run=[&]{return full?owner.hessian(output,stream,result):owner.apply(input,output,stream,result);};
 q::require(run()==0&&result.converged()&&q::pending.empty(),"valid action");
-q::require(q::fences==(full?4:2),"extra successful-path fence");
+q::require(q::fences==(full?(deferred?3:5):3),"extra successful-path fence");
 const int calls=q::calls,launches=q::launches;
 const auto prior_hvps=owner.impl_->receipt.published_hvps,
 prior_hessians=owner.impl_->receipt.published_hessians;
@@ -126,11 +218,27 @@ q::require(q::pending.empty(),"child failure retained work");
 q::require(std::all_of(output,output+4,[](double x){return x==27;}),"rejected output changed");++controls;}
 q::reset();q::reject=true;q::require(run()==23&&q::fences==0&&q::calls==0,"admission queued work");++controls;
 }
-for(int failure=0;failure<=4;++failure){q::reset();q::fail=failure;
-const auto e=prepare_upload(stream);
-q::require((e!=0)==(failure!=0),"upload error changed");
-q::require(q::pending.empty()&&q::late_staging==0,"staging died before drain");
-if(!failure)q::require(q::fences==1,"extra successful upload fence");++controls;}
+{
+q::reset();CudaKsWb97mvHessian owner;owner.impl_->stream=stream;
+double input[2]{1,2},output[4]{27,27,27,27};CudaKsWb97mvHessianResult result;
+owner.impl_->mode=CudaKsWb97mvHessianMode::dense_only;
+q::require(owner.apply(input,output,stream,result)==cudaErrorInvalidResourceHandle&&
+!result.converged()&&q::calls==0&&output[0]==27&&output[1]==27,"dense-only action admitted");
+q::require(owner.hessian(output,stream,result)==0&&result.converged(),"dense-only matrix refused");
+q::reset();owner.impl_->mode=CudaKsWb97mvHessianMode::action_only;
+q::require(owner.hessian(output,stream,result)==cudaErrorInvalidResourceHandle&&q::calls==0,
+"action-only matrix admitted");
+q::require(owner.apply(input,output,stream,result)==0&&result.converged(),"action-only HVP refused");
+}
+for(auto correction:{Correction::none,Correction::d3,Correction::d4}){
+q::reset();q::require(prepare_upload(stream,correction)==0,"valid upload");
+q::require(q::pending.empty()&&q::late_staging==0,"successful upload retained work");
+q::require(q::fences==(correction==Correction::none?1:2),"extra successful upload fence");
+const int uploads=q::calls;
+for(int failure=1;failure<=uploads;++failure){q::reset();q::fail=failure;
+q::require(prepare_upload(stream,correction)!=0,"upload error was hidden");
+q::require(q::pending.empty()&&q::late_staging==0,"staging died before drain");++controls;}
+}
 }
 std::cout<<"PASS queued lifetime controls="<<controls<<"\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
@@ -146,41 +254,88 @@ def _translation_unit(source: str) -> str:
     methods = source[start : source.index("CudaKsWb97mvHessianWork ", start)]
     # Only CUDA launch syntax is removed; integer arguments and method bodies stay.
     methods = re.sub(r"<<<.*?>>>", "", methods, flags=re.DOTALL)
-    start = source.index("    check(cudaMalloc(&owner->arena, owner->bytes));")
+    start = source.index("    std::vector<double> charges;")
     uploads = source[start : source.index("    check(owner->geometry.prepare", start)]
     uploads = uploads.replace("std::vector<double>", "TrackedVector<double>")
     uploads = uploads.replace("std::vector<std::size_t>", "TrackedVector<std::size_t>")
-    # The upload test borrows a fixed arena; cudaMalloc's stub must not replace it.
     uploads = uploads.replace(
-        "check(cudaMalloc(&owner->arena, owner->bytes));", "/* preallocated arena */"
+        "std::vector<std::int32_t>", "TrackedVector<std::int32_t>"
     )
     prepare = (
-        "int prepare_upload(cudaStream_t stream){Owner value;auto* owner=&value;"
+        "int prepare_upload(cudaStream_t stream,Correction correction){Owner value;auto* owner=&value;"
+        "owner->corrections.d3=correction==Correction::d3;"
+        "if(correction==Correction::d4)owner->corrections.d4.emplace();"
         "owner->stream=stream;struct{std::size_t atoms=2;}shape;try{"
         + uploads
         + "return 0;}catch(...){return 17;}}\n"
     )
-    return _RUNTIME + guard + methods + prepare + _MAIN
+    geometry = (
+        '#include "dft/cuda_grid_geometry.hpp"\n'
+        "using generativeqc::dft::cuda_grid_cartesian_repair_exhausted;\n"
+    )
+    return _RUNTIME + geometry + guard + methods + prepare + _MAIN
 
 
-def test_stationary_failure_paths_drain_borrows(tmp_path: Path) -> None:
-    compiler = shutil.which("c++")
-    if compiler is None:
-        pytest.skip("requires a C++20 compiler for the host lifetime fixture")
+def test_stationary_failure_paths_drain_borrows(
+    tmp_path: Path, native_cxx: NativeCxx
+) -> None:
     source = (_ROOT / "src/dft/cuda_ks_wb97mv_hessian.cu").read_text()
     fixture = tmp_path / "stationary_lifetime.cpp"
     fixture.write_text(_translation_unit(source))
-    executable = tmp_path / "stationary_lifetime"
-    build = subprocess.run(
-        [compiler, "-std=c++20", "-O0", str(fixture), "-o", str(executable)],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=120,
+    # The queued CUDA double already supplies the runtime types used by the
+    # real geometry header. Resolve its CUDA include without needing a toolkit.
+    (tmp_path / "cuda_runtime_api.h").touch()
+    executable = native_cxx.build_executable(
+        [fixture],
+        tmp_path / "stationary_lifetime",
+        compile_args=("-std=c++20", "-O0", f"-I{tmp_path}", f"-I{_ROOT / 'src'}"),
     )
-    assert build.returncode == 0, build.stderr
     result = subprocess.run(
         [str(executable)], capture_output=True, text=True, check=False, timeout=30
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PASS queued lifetime controls=" in result.stdout
+
+
+def test_transition_projection_rejects_unsupported_selectors(
+    tmp_path: Path, native_cxx: NativeCxx
+) -> None:
+    source = (_ROOT / "src/dft/cuda_wb97mv_grid.cu").read_text()
+    start = source.index("unsigned CudaWb97mvGridResponse::transition_axes()")
+    end = source.index("\n}", start) + 2
+    fixture = tmp_path / "transition_axes.cpp"
+    fixture.write_text(
+        r"""
+#include <cassert>
+#include "dft/semilocal_family.hpp"
+using namespace generativeqc::dft;
+struct CudaWb97mvGridResponse {
+  struct { std::uint32_t functional_code; } options_;
+  unsigned fixed_point_axes_;
+  unsigned transition_axes() const noexcept;
+};
+"""
+        + source[start:end]
+        + r"""
+int main() {
+  const auto axes = [](std::uint32_t code, unsigned count) {
+    return CudaWb97mvGridResponse{{code}, count}.transition_axes();
+  };
+  // M06-2X uses a generated selector, not an entry in SemilocalFamily.
+  constexpr auto m06_2x = std::uint32_t{0x201c2};
+  assert(axes(m06_2x, 0) == 0 && axes(m06_2x, 5) == 0);
+  assert(axes(semilocal_family_code(SemilocalFamily::Lda), 4) == 0);
+  assert(axes(semilocal_family_code(SemilocalFamily::Wb97mv), 4) == 0);
+  assert(axes(semilocal_family_code(SemilocalFamily::Pbe), 4) == 4);
+  assert(axes(semilocal_family_code(SemilocalFamily::B3lyp), 4) == 4);
+  assert(axes(semilocal_family_code(SemilocalFamily::R2scan), 4) == 0);
+  assert(axes(semilocal_family_code(SemilocalFamily::R2scan), 5) == 5);
+}
+"""
+    )
+    executable = native_cxx.build_executable(
+        [fixture],
+        tmp_path / "transition_axes",
+        compile_args=("-std=c++20", "-O0", f"-I{_ROOT / 'src'}"),
+    )
+    subprocess.run([str(executable)], check=True, timeout=30)

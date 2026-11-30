@@ -30,8 +30,10 @@ class InitialGuessSpec:
     guess; a failed seeded target gets one core retry. Allocation failures
     propagate. This is not an automatic profitability or ground-state claim.
 
-    The numeric cap excludes allocator/object/runtime overhead and the target
-    owner. ResourceBudget additionally composes both complete host inventories.
+    With no explicit cap, Hückel reserves its checked shape-dependent numeric
+    bound; other providers default to 256 MiB. This excludes allocator/object/
+    runtime overhead and the target owner. ResourceBudget composes both host
+    inventories.
     """
 
     kind: str = "hf"
@@ -39,7 +41,7 @@ class InitialGuessSpec:
     diis_history: int = 8
     energy_tolerance: float = 1e-6
     density_tolerance: float = 1e-4
-    maximum_numeric_bytes: int = 256 << 20
+    maximum_numeric_bytes: int | None = None
     grid: GridSpec | None = None
 
     def __post_init__(self) -> None:
@@ -51,11 +53,18 @@ class InitialGuessSpec:
         for name, low, high in (
             ("max_iterations", 1, 64),
             ("diis_history", 1, 16),
-            ("maximum_numeric_bytes", 1, 2**63 - 1),
         ):
             value = getattr(self, name)
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f"{name} must be an integer in [{low}, {high}]")
+        cap = self.maximum_numeric_bytes
+        if cap is None:
+            if self.kind != "huckel":
+                object.__setattr__(self, "maximum_numeric_bytes", 256 << 20)
+        elif type(cap) is not int or not 1 <= cap < 2**63:
+            raise ValueError(
+                f"maximum_numeric_bytes must be an integer in [1, {2**63 - 1}]"
+            )
         for name in ("energy_tolerance", "density_tolerance"):
             value = getattr(self, name)
             if (
@@ -112,10 +121,18 @@ class InitialGuessSpec:
             self.diis_history,
             self.energy_tolerance,
             self.density_tolerance,
-            self.maximum_numeric_bytes,
+            self._numeric_byte_limit(0),
             0 if grid is None else grid.radial_points,
             0 if grid is None else grid.angular_polar,
             0 if grid is None else grid.angular_azimuth,
+        )
+
+    def _numeric_byte_limit(self, required: int) -> int:
+        """Zero encodes default Hückel admission in the descriptor only."""
+        return (
+            required
+            if self.maximum_numeric_bytes is None
+            else self.maximum_numeric_bytes
         )
 
 
@@ -126,46 +143,6 @@ def require_initial_guess_library(library: object) -> None:
     query.argtypes, query.restype = [], ctypes.c_uint32
     if query() != 1:
         raise NotImplementedError("unsupported preliminary SCF schema")
-
-
-def supports_automatic_minao(library: object) -> bool:
-    """Require positive provider support; schema 1 alone also describes HF/LDA.
-
-    Automatic selection preserves Hcore on older or incompatible libraries.
-    Explicit policies retain their existing schema and native domain checks.
-    Unexpected query failures remain visible rather than becoming a fallback.
-    """
-    schema = getattr(library, "generativeqc_initial_guess_options_version", None)
-    if schema is None:
-        return False
-    schema.argtypes, schema.restype = [], ctypes.c_uint32
-    if schema() != 1:
-        return False
-    query = getattr(library, "generativeqc_initial_guess_capabilities_v1", None)
-    if query is None:
-        return False
-    query.argtypes, query.restype = [], ctypes.c_uint32
-    return bool(query() & _native.INITIAL_GUESS_CAPABILITY_MINAO)
-
-
-def supports_automatic_huckel(
-    library: object, *, cuda_rhf: bool = False, density_fitting: bool = False
-) -> bool:
-    """Discover provider and target-domain bits; schema alone proves neither."""
-    schema = getattr(library, "generativeqc_initial_guess_options_version", None)
-    query = getattr(library, "generativeqc_initial_guess_capabilities_v1", None)
-    if schema is None or query is None:
-        return False
-    schema.argtypes, schema.restype = [], ctypes.c_uint32
-    if schema() != 1:
-        return False
-    query.argtypes, query.restype = [], ctypes.c_uint32
-    required = _native.INITIAL_GUESS_CAPABILITY_HUCKEL
-    if cuda_rhf:
-        required |= _native.INITIAL_GUESS_CAPABILITY_HUCKEL_CUDA_RHF
-    if density_fitting:
-        required |= _native.INITIAL_GUESS_CAPABILITY_HUCKEL_DF
-    return query() & required == required
 
 
 def _initial_guess_precision(calculator: typing.Any) -> int:
@@ -188,41 +165,20 @@ def _initial_guess_precision(calculator: typing.Any) -> int:
     return calculator._precision_mode
 
 
-def _native_automatic_minao_eligible(
+def _automatic_policy_request(
     calculator: typing.Any,
     *,
     restricted: bool,
     has_ecp: bool,
     atomic_numbers: typing.Sequence[int] = (),
-    electron_count: int | None = None,
-    multiplicity: int | None = None,
-    kind: str = "minao",
-) -> bool | None:
-    """Marshal policy facts, leaving selection to the shared native owner.
-
-    ``None`` means the additive query is absent, not a failed native admission.
-    Query failures stay visible; only old libraries use the compatibility policy.
-    """
-    library = getattr(calculator, "_library", None)
-    system_query = electron_count is not None or multiplicity is not None
-    if system_query and (electron_count is None or multiplicity is None):
-        raise ValueError("automatic system policy requires the complete population")
-    version = 2 if kind == "huckel" else 1
-    query = getattr(
-        library,
-        f"generativeqc_initial_guess_auto_system_kind_v{version}"
-        if system_query
-        else f"generativeqc_initial_guess_auto_kind_v{version}",
-        None,
-    )
-    if query is None:
-        return None
+) -> _native.InitialGuessAutoPolicyDescriptor:
+    """Marshal seed-model facts without deciding provider eligibility."""
     storage = (
         (ctypes.c_int32 * len(atomic_numbers))(*atomic_numbers)
         if atomic_numbers
         else None
     )
-    request = _native.InitialGuessAutoPolicyDescriptor(
+    return _native.InitialGuessAutoPolicyDescriptor(
         ctypes.sizeof(_native.InitialGuessAutoPolicyDescriptor),
         _native.ABI_VERSION,
         calculator._method,
@@ -235,6 +191,40 @@ def _native_automatic_minao_eligible(
         int(has_ecp),
         storage,
         len(atomic_numbers),
+    )
+
+
+def _native_automatic_minao_eligible(
+    calculator: typing.Any,
+    *,
+    restricted: bool,
+    has_ecp: bool,
+    atomic_numbers: typing.Sequence[int] = (),
+    electron_count: int | None = None,
+    multiplicity: int | None = None,
+    kind: str = "minao",
+) -> bool:
+    """Marshal system facts to the selected native seed eligibility owner."""
+    library = getattr(calculator, "_library", None)
+    system_query = electron_count is not None or multiplicity is not None
+    if system_query and (electron_count is None or multiplicity is None):
+        raise ValueError("automatic system policy requires the complete population")
+    version = 2 if kind == "huckel" else 1
+    symbol = (
+        f"generativeqc_initial_guess_auto_system_kind_v{version}"
+        if system_query
+        else f"generativeqc_initial_guess_auto_kind_v{version}"
+    )
+    query = getattr(library, symbol, None)
+    if query is None:
+        raise NotImplementedError(
+            f"native automatic initial-guess policy lacks {symbol}"
+        )
+    request = _automatic_policy_request(
+        calculator,
+        restricted=restricted,
+        has_ecp=has_ecp,
+        atomic_numbers=atomic_numbers,
     )
     query.argtypes = [ctypes.POINTER(_native.InitialGuessAutoPolicyDescriptor)]
     if system_query:
@@ -254,80 +244,51 @@ def _native_automatic_minao_eligible(
 
 
 def _uses_native_automatic_cpu(calculator: typing.Any) -> bool:
-    """Discover the qualified per-item execution path, never infer it from schema 1."""
-    if (
-        not getattr(calculator, "_automatic_initial_guess", False)
-        or getattr(calculator, "_device_name", None) != "cpu"
-    ):
-        return False
-    library = getattr(calculator, "_library", None)
-    policy = getattr(calculator, "_initial_guess", None)
-    huckel = policy is not None and policy.kind == "huckel"
-    supports = supports_automatic_huckel if huckel else supports_automatic_minao
-    if not supports(library):
-        return False
-    query = library.generativeqc_initial_guess_capabilities_v1
-    capability = (
-        _native.INITIAL_GUESS_CAPABILITY_AUTO_HUCKEL_CPU
-        if huckel
-        else _native.INITIAL_GUESS_CAPABILITY_AUTO_CPU
-    )
-    if not query() & capability:
-        return False
-    version = 2 if huckel else 1
-    if not hasattr(library, f"generativeqc_initial_guess_auto_system_kind_v{version}"):
-        raise RuntimeError("native automatic CPU capability lacks its system query")
-    return True
-
-
-def _automatic_minao_model_eligible(
-    calculator: typing.Any, *, restricted: bool, has_ecp: bool
-) -> bool:
-    """Use native model admission, retaining Hcore compatibility with older SDKs."""
-    admitted = _native_automatic_minao_eligible(
-        calculator, restricted=restricted, has_ecp=has_ecp
-    )
-    if admitted is not None:
-        return admitted
-    return (
-        (
-            calculator._device_name == "cpu"
-            or calculator._capabilities.family == "density_functional"
-        )
-        and _initial_guess_precision(calculator) == _native.PRECISION_FP64
-        and calculator._density_fitting_mode == _native.DENSITY_FITTING_NONE
-        and restricted
-        and not has_ecp
-        and calculator._capabilities.family in ("hartree_fock", "density_functional")
-        and supports_automatic_minao(calculator._library)
+    """Read the CPU transport selected by the native default-policy query."""
+    return getattr(calculator, "_native_automatic_initial_guess_kind", None) in (
+        _native.INITIAL_GUESS_AUTO_CPU,
+        _native.INITIAL_GUESS_AUTO_HUCKEL_CPU,
     )
 
 
 def automatic_initial_guess_candidate(
     calculator: typing.Any, *, restricted: bool, has_ecp: bool
-) -> InitialGuessSpec | None:
-    """Select Huckel through native v2; preserve MINAO/Hcore on older libraries."""
-    if supports_automatic_huckel(
-        calculator._library,
-        cuda_rhf=calculator._device_name == "cuda"
-        and calculator._method == _native.METHOD_RHF,
-        density_fitting=calculator._density_fitting_mode
-        != _native.DENSITY_FITTING_NONE,
-    ):
-        admitted = _native_automatic_minao_eligible(
-            calculator, restricted=restricted, has_ecp=has_ecp, kind="huckel"
+) -> tuple[InitialGuessSpec | None, int]:
+    """Return the native-selected controls and transport; zero denotes Hcore."""
+    library = calculator._library
+    query = getattr(library, "generativeqc_initial_guess_default_kind_v1", None)
+    if query is None:
+        raise NotImplementedError(
+            "native library lacks generativeqc_initial_guess_default_kind_v1; "
+            "upgrade the library or pass initial_guess=None to select Hcore explicitly"
         )
-        if admitted is None:
-            raise RuntimeError(
-                "native Huckel capability lacks its automatic policy query"
-            )
-        if admitted:
-            return InitialGuessSpec("huckel")
-    if _automatic_minao_model_eligible(
+    request = _automatic_policy_request(
         calculator, restricted=restricted, has_ecp=has_ecp
-    ):
-        return InitialGuessSpec("minao")
-    return None
+    )
+    query.argtypes = [
+        ctypes.POINTER(_native.InitialGuessAutoPolicyDescriptor),
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    query.restype = ctypes.c_int
+    selected = ctypes.c_uint32(2**32 - 1)
+    _native.check(library, query(ctypes.byref(request), ctypes.byref(selected)))
+    if not selected.value:
+        return None, 0
+    kinds = (
+        {
+            _native.INITIAL_GUESS_AUTO_CPU: "minao",
+            _native.INITIAL_GUESS_AUTO_HUCKEL_CPU: "huckel",
+        }
+        if calculator._device_name == "cpu"
+        else {
+            _native.INITIAL_GUESS_MINAO: "minao",
+            _native.INITIAL_GUESS_HUCKEL: "huckel",
+        }
+    )
+    kind = kinds.get(selected.value)
+    if kind is None:
+        raise RuntimeError("unsupported native automatic initial-guess descriptor kind")
+    return InitialGuessSpec(kind), selected.value
 
 
 def read_initial_guess_diagnostic(
@@ -355,6 +316,13 @@ def read_initial_guess_diagnostic(
     if status == _native.STATUS_NOT_IMPLEMENTED:
         return None
     _native.check(library, status)
+    return decode_initial_guess_diagnostic(out)
+
+
+def decode_initial_guess_diagnostic(
+    out: _native.InitialGuessDiagnosticDescriptor,
+) -> dict:
+    """Decode a detached native initial-guess diagnostic descriptor."""
     outcomes = (
         "disabled",
         "existing_density",
@@ -412,7 +380,7 @@ _MINAO_PRIMITIVES = (
 def _minao_numeric_capacity(
     n: int, numbers: typing.Sequence[int], library: object | None = None
 ) -> int:
-    """Prefer the native preliminary_numeric_capacity formula when available.
+    """Query the loaded native owner or, explicitly offline, a reference bound.
 
     16 square matrices cover caller X/raw/output and validator/eigensolver
     copies. The remaining terms conservatively sum projection buffers, linear
@@ -427,12 +395,11 @@ def _minao_numeric_capacity(
         raise ValueError("MINAO initial guess is currently qualified for H-Ar")
     if not numbers:
         raise ValueError("MINAO initial guess requires at least one atom")
-    query = (
-        None
-        if library is None
-        else getattr(library, "generativeqc_resource_minao_numeric_capacity_v1", None)
-    )
-    if query is not None:
+    if library is not None:
+        symbol = "generativeqc_resource_minao_numeric_capacity_v1"
+        query = getattr(library, symbol, None)
+        if query is None:
+            raise NotImplementedError(f"native MINAO resource planning lacks {symbol}")
         query.argtypes = [
             ctypes.c_size_t,
             ctypes.POINTER(ctypes.c_int32),
@@ -445,9 +412,7 @@ def _minao_numeric_capacity(
         if query(n, atomic_numbers, len(numbers), ctypes.byref(result)) != 0:
             raise ValueError("native MINAO numeric capacity query rejected topology")
         return checked_bytes(int(result.value))
-    # Compatibility for older native libraries without the additive resource
-    # query, and for data-only, library-free resource contract tests. This path
-    # is never used by a current native build exposing the C++ query.
+    # Library-free reference for offline capacity analysis; not an ABI fallback.
     source_n = checked_bytes(
         sum(
             1 if z <= 2 else 2 if z <= 4 else 5 if z <= 10 else 6 if z <= 12 else 9
@@ -473,10 +438,10 @@ def _minao_numeric_capacity(
 def initial_guess_for_systems(
     calculator: typing.Any, systems: typing.Any
 ) -> InitialGuessSpec | None:
-    """Delegate qualified CPU defaults; retain conservative old-library/CUDA behavior.
+    """Delegate CPU defaults per item and CUDA selection once per fleet.
 
     Native CPU automatic kinds resolve their provider or Hcore per prepared item.
-    Compatibility batches share an explicit descriptor, so an unsupported item
+    CUDA batches share an explicit descriptor, so an unsupported item
     keeps that whole batch on Hcore. Explicit choices remain fail-closed.
     """
     policy = calculator._initial_guess
@@ -489,30 +454,50 @@ def initial_guess_for_systems(
     from ._api_types import Atom
     from .ecp import resolve_ecp
 
+    requests = []
     for system in systems:
         atoms = tuple(Atom.from_value(atom) for atom in system)
         core_electrons, ecp_terms = resolve_ecp(calculator._basis, atoms)
-        has_ecp = any(core_electrons) or bool(ecp_terms)
-        admitted = _native_automatic_minao_eligible(
-            calculator,
-            restricted=True,
-            has_ecp=has_ecp,
-            atomic_numbers=tuple(atom.atomic_number for atom in atoms),
-            kind=policy.kind,
+        requests.append(
+            _automatic_policy_request(
+                calculator,
+                restricted=True,
+                has_ecp=any(core_electrons) or bool(ecp_terms),
+                atomic_numbers=tuple(atom.atomic_number for atom in atoms),
+            )
         )
-        if admitted is False:
-            return None
-        if admitted is None and (
-            has_ecp or any(not 1 <= atom.atomic_number <= 18 for atom in atoms)
-        ):
-            return None
-    return policy
+    if not requests:
+        return policy
+    library = calculator._library
+    symbol = "generativeqc_initial_guess_auto_cuda_fleet_kind_v1"
+    query = getattr(library, symbol, None)
+    if query is None:
+        raise NotImplementedError(
+            f"native automatic initial-guess policy lacks {symbol}"
+        )
+    descriptor = _native.InitialGuessAutoPolicyDescriptor
+    descriptors = (descriptor * len(requests))(*requests)
+    query.argtypes = [
+        ctypes.POINTER(descriptor),
+        ctypes.c_size_t,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    query.restype = ctypes.c_int
+    selected = policy.native().kind
+    resolved = ctypes.c_uint32(2**32 - 1)
+    _native.check(
+        library, query(descriptors, len(descriptors), selected, ctypes.byref(resolved))
+    )
+    if resolved.value not in (0, selected):
+        raise RuntimeError("unsupported native automatic initial-guess policy")
+    return policy if resolved.value else None
 
 
 def _huckel_numeric_capacity(
     dimension: int, atomic_aos: int, atoms: int, primitives: int, diis_history: int
 ) -> int:
-    """Portable compatibility bound for old libraries and offline analysis.
+    """Portable reference bound for offline analysis.
 
     Current runtime planning queries the selected native library instead.
     Molecular assembly and strict seed admission are serialized. Sixteen FP64
@@ -547,18 +532,17 @@ def _huckel_preparation_capacity(
     shells: typing.Sequence[typing.Any],
     representation: str,
     diis_history: int,
-    library: object,
+    library: object | None,
 ) -> int:
     """Query native occupied-channel counts and preparation capacity together.
 
     Only topology is marshalled; coordinates and scientific arrays stay out of
-    resource estimation. A missing additive symbol retains old-library planning,
-    while a selected query's refusal propagates without a Python numeric retry.
+    resource estimation. A runtime with a missing or rejecting query cannot
+    borrow the capacity formula reserved for library-free analysis.
     """
     from generativeqc_compiler.common.resources import checked_bytes
 
-    query = getattr(library, "generativeqc_resource_huckel_numeric_capacity_v1", None)
-    if query is None:
+    if library is None:
         atomic_aos = [0] * len(atoms)
         for shell in shells:
             number = atoms[shell.atom_index].atomic_number
@@ -573,6 +557,10 @@ def _huckel_preparation_capacity(
             sum(len(shell.primitives) for shell in shells),
             diis_history,
         )
+    symbol = "generativeqc_resource_huckel_numeric_capacity_v1"
+    query = getattr(library, symbol, None)
+    if query is None:
+        raise NotImplementedError(f"native Huckel resource planning lacks {symbol}")
     if (
         not atoms
         or not shells
@@ -628,6 +616,212 @@ def _huckel_preparation_capacity(
     return checked_bytes(int(result.value))
 
 
+class _PreliminaryShellShape(ctypes.Structure):
+    """Atom-local topology needed only for native Hückel channel counting."""
+
+    _fields_ = [
+        ("atom_index", ctypes.c_size_t),
+        ("angular_momentum", ctypes.c_uint),
+        ("primitives", ctypes.c_size_t),
+    ]
+
+
+def _with_native_cpu_preliminary_resources(
+    request: typing.Any,
+    calculator: typing.Any,
+    systems: typing.Any,
+    policy: InitialGuessSpec,
+    schedule: dict,
+) -> typing.Any | None:
+    """Use the runtime's per-item layout without constructing native handles.
+
+    The automatic query resolves the provider and its layout together.
+    Fitted/CUDA and older images keep their previous contracts; a rejected or
+    malformed receipt never restarts frontend sizing.
+    """
+    automatic = getattr(calculator, "_automatic_initial_guess", False)
+    version = 2 if automatic else 1
+    query = getattr(
+        calculator._library,
+        f"generativeqc_resource_preliminary_cpu_shape_v{version}",
+        None,
+    )
+    if (
+        query is None
+        or request.identity.backend != "cpu"
+        or request.identity.precision != "fp64"
+        or calculator._density_fitting_mode != _native.DENSITY_FITTING_NONE
+    ):
+        return None
+    if automatic and (
+        request.identity.provider not in ("native-hf-direct-v1", "native-ks-direct-v1")
+        or not _uses_native_automatic_cpu(calculator)
+    ):
+        return None
+    from generativeqc_compiler.common.resources import (
+        ResourceEstimate,
+        byte_product,
+        checked_bytes,
+    )
+
+    items = json.loads(request.identity.topology)["items"]
+    if len(items) != len(systems):
+        raise ValueError("CPU preliminary inventory topology does not match the batch")
+    selected = None
+    if policy.kind == "huckel":
+        from ._api_types import Atom
+        from .basis import BasisSet
+        from .calculator import _snapshot_basis
+
+        selected = _snapshot_basis(calculator._basis, calculator._representation_name)
+
+    query.argtypes = [
+        ctypes.POINTER(_native.InitialGuessOptionsDescriptor),
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.c_size_t,
+        ctypes.POINTER(_PreliminaryShellShape),
+        ctypes.c_size_t,
+        ctypes.c_int,
+        ctypes.c_int64,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+    ]
+    if automatic:
+        query.argtypes += [ctypes.c_uint32]
+    query.argtypes += [ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t]
+    query.restype = ctypes.c_int
+    descriptor = policy.native(automatic_cpu=automatic)
+    provider = 5 if policy.kind == "huckel" else 3
+    retained = workspace = 0
+    decisions = []
+    resolved_kinds = []
+    for system, item in zip(systems, items, strict=True):
+        orbital, electrons = item["orbital"], item["electrons"]
+        numbers = (ctypes.c_int32 * len(electrons["atomic_numbers"]))(
+            *electrons["atomic_numbers"]
+        )
+        shape = (ctypes.c_uint64 * 5)(
+            *(
+                orbital[key]
+                for key in (
+                    "nbf",
+                    "cartesian_nbf",
+                    "shells",
+                    "primitives",
+                    "maximum_angular",
+                )
+            )
+        )
+        rows, shell_count = None, 0
+        if policy.kind == "huckel":
+            shells = (
+                selected.shells_for(tuple(Atom.from_value(atom) for atom in system))
+                if isinstance(selected, BasisSet)
+                else selected
+            )
+            shell_count = len(shells)
+            rows = (_PreliminaryShellShape * shell_count)(
+                *(
+                    (shell.atom_index, shell.angular_momentum, len(shell.primitives))
+                    for shell in shells
+                )
+            )
+        size = 6 if automatic else 5
+        values = (ctypes.c_uint64 * size)(*([2**64 - 1] * size))
+        if query(
+            ctypes.byref(descriptor),
+            shape,
+            len(shape),
+            numbers,
+            len(numbers),
+            rows,
+            shell_count,
+            _native.BASIS_SPHERICAL
+            if orbital["representation"] == "spherical"
+            else _native.BASIS_CARTESIAN,
+            electrons["electron_count"],
+            electrons["multiplicity"],
+            any(electrons["ecp_core_electrons"]) or bool(orbital.get("ecp_terms")),
+            *((item["spins"],) if automatic else ()),
+            values,
+            len(values),
+        ):
+            raise ValueError(
+                "native CPU preliminary inventory rejected topology or policy"
+            )
+        required, cap, seed, scratch, decision, *kind = map(checked_bytes, values)
+        if cap != policy._numeric_byte_limit(required) or (
+            (
+                decision == 0
+                and (
+                    not 0 < required <= cap
+                    or seed != byte_product(8, orbital["nbf"], orbital["nbf"])
+                    or checked_bytes(seed + scratch) < required
+                )
+            )
+            or (decision == 1 and (required <= cap or seed or scratch))
+            or (decision == 2 and (policy.kind != "lda" or required or seed or scratch))
+            or (decision == 3 and (not automatic or required or seed or scratch))
+            or decision not in (0, 1, 2, 3)
+            or (automatic and kind != [0 if decision == 3 else provider])
+        ):
+            raise ValueError(
+                "native CPU preliminary inventory returned an inconsistent layout"
+            )
+        retained = checked_bytes(retained + seed)
+        workspace = max(workspace, scratch)
+        decisions.append(decision)
+        resolved_kinds.extend(kind)
+
+    if automatic:
+        schedule = {
+            **schedule,
+            "initial_guess_execution": "native-auto-cpu-v1",
+            "initial_guess_resolved_kinds": resolved_kinds,
+        }
+    identity = replace(
+        request.identity,
+        schedule=json.dumps(
+            {
+                **schedule,
+                "initial_guess_inventory": f"native-cpu-direct-preliminary-v{version}",
+                "initial_guess_dispositions": decisions,
+            },
+            sort_keys=True,
+        ),
+    )
+    extra = (
+        (
+            ResourceEstimate(
+                f"all retained {policy.kind.upper()} cold seeds",
+                retained,
+                "pageable",
+                0,
+                0,
+            ),
+            ResourceEstimate(
+                "largest serialized CPU preliminary workspace",
+                workspace,
+                "pageable",
+                0,
+                0,
+            ),
+        )
+        if retained or workspace
+        else ()
+    )
+    return replace(
+        request,
+        identity=identity,
+        candidates=tuple(
+            replace(candidate, estimates=(*candidate.estimates, *extra))
+            for candidate in request.candidates
+        ),
+    )
+
+
 def with_initial_guess_resources(
     request: typing.Any,
     calculator: typing.Any,
@@ -644,11 +838,23 @@ def with_initial_guess_resources(
     policy = initial_guess_for_systems(calculator, systems)
     if policy is None:
         return request
+    # Preliminary capacity cannot repair a missing base allocation contract.
+    if request.unsupported_reason is not None:
+        return request
     schedule = {
         **json.loads(request.identity.schedule),
         "initial_guess": policy.to_payload(),
     }
     identity = replace(request.identity, schedule=json.dumps(schedule, sort_keys=True))
+    # A missing target inventory stays unsupported; do not query its
+    # preliminary owner's policy or replace the target's diagnostic.
+    if not request.candidates:
+        return replace(request, identity=identity)
+    native = _with_native_cpu_preliminary_resources(
+        request, calculator, systems, policy, schedule
+    )
+    if native is not None:
+        return native
     if policy.kind == "huckel":
         from generativeqc_compiler.common.resources import (
             ResourceEstimate,
@@ -707,6 +913,8 @@ def with_initial_guess_resources(
                 policy.diis_history,
                 calculator._library,
             )
+            if capacity > policy._numeric_byte_limit(capacity):
+                continue
             retained = checked_bytes(retained + seed)
             largest_workspace = max(largest_workspace, capacity - seed)
         if automatic_cpu:

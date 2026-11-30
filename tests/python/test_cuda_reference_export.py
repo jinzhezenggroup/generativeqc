@@ -37,7 +37,7 @@ inline const char* cudaGetErrorString(cudaError_t status) {
         """#include "scf/mean_field.hpp"
 #include <stdexcept>
 namespace generativeqc::scf {
-void validate_physical_reference(PhysicalReference&) {
+void validate_physical_reference(PhysicalReference&, const reference::Matrix*) {
   throw std::logic_error("fault-injected transport must not reach numerical validation");
 }
 }

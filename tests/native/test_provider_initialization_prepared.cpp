@@ -7,11 +7,19 @@
 
 #include "api/device_resources.hpp"
 #include "api/handles.hpp"
+#include "api/ks_cpu_df_host_budget.hpp"
 #include "api/provider_initialization_intent.hpp"
+#include "dft/grid.hpp"
+#include "integrals/ecp.hpp"
+#include "methods/dft_method_preparation.hpp"
 #include "methods/named_ks_catalog.hpp"
 #include "methods/provider_initialization_intent.hpp"
 #include "methods/provider_initialization_lifetime.hpp"
+#include "molecule/basis.hpp"
 #include "runtime/resource_ledger.hpp"
+#include "scf/density_fitting.hpp"
+#include "scf/preliminary_guess.hpp"
+#include "scf/stationary_integral_gradient.hpp"
 
 namespace {
 std::weak_ptr<generativeqc::runtime::DeviceResourceLedger> ledger_witness;
@@ -65,8 +73,10 @@ std::unique_ptr<PreparedCalculation> prepare_calculation(core::ContextState&, co
                                                          const generativeqc_method_descriptor&,
                                                          const core::System*,
                                                          const named_ks::Dispersion* dispersion,
-                                                         std::uint64_t dispersion_bytes) {
-  require(!dispersion && !dispersion_bytes, "legacy metadata factory received named dispersion");
+                                                         std::uint64_t dispersion_bytes,
+                                                         std::uint64_t packed_eri_bytes) {
+  require(!dispersion && !dispersion_bytes && !packed_eri_bytes,
+          "legacy metadata factory received named KS resources");
   return std::make_unique<MetadataPlan>();
 }
 void prepare_calculation_with_provider_initialization_intent_into(
@@ -81,10 +91,60 @@ namespace named_ks {
 // This fixture covers legacy/pending publisher ownership; actual named models
 // have their own native catalog and SDK qualification tests.
 const Method* find_method(std::string_view) noexcept { std::abort(); }
+const Method* cpu_df_energy_program(std::string_view) noexcept { std::abort(); }
 void electronic_options(const Method&, generativeqc_ks_options&) noexcept { std::abort(); }
 void validate_bound_basis(const Method&, const core::System&) { std::abort(); }
 }  // namespace named_ks
+namespace detail {
+// Any entry into the DF host admission path violates this metadata-only probe.
+scf::ScfOptions dft_options(const generativeqc_method_descriptor&, generativeqc_backend,
+                            NativeKsExecutionPlan&) {
+  std::abort();
+}
+dft::GridSpec ks_grid_options(const generativeqc_method_descriptor&, scf::ScfOptions&,
+                              const NativeKsExecutionPlan&) {
+  std::abort();
+}
+}  // namespace detail
 }  // namespace generativeqc::methods
+
+namespace generativeqc::api {
+// The metadata-only publisher must not enter the scientific host planner.
+void CpuKsHostAdmission::append_direct_d3(const core::System&) { std::abort(); }
+void validate_host_hessian_system(const core::System&, std::string_view) { std::abort(); }
+}  // namespace generativeqc::api
+
+extern "C" int generativeqc_resource_ecp_workspace_v1(std::size_t, std::size_t, std::size_t,
+                                                      std::size_t, std::size_t, int,
+                                                      std::uint64_t*) {
+  std::abort();
+}
+
+namespace generativeqc::scf {
+bool cpu_materialized_df_derivatives_requested() noexcept { std::abort(); }
+std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System&, bool, bool) {
+  std::abort();
+}
+namespace initial_guess {
+// The fake CUDA context must not enter CPU Direct HF resource admission.
+std::optional<PreliminaryOptions> preliminary_options(const generativeqc_initial_guess_options*) {
+  std::abort();
+}
+}  // namespace initial_guess
+}  // namespace generativeqc::scf
+
+namespace generativeqc::integrals {
+std::size_t ecp_workspace_capacity(const core::System&) { std::abort(); }
+}  // namespace generativeqc::integrals
+
+namespace generativeqc::dft {
+std::size_t grid_point_count(const core::System&, const GridSpec&) { std::abort(); }
+}  // namespace generativeqc::dft
+
+namespace generativeqc::molecule {
+std::size_t ao_count(const core::System&) noexcept { std::abort(); }
+std::size_t cartesian_ao_count(const core::System&) noexcept { std::abort(); }
+}  // namespace generativeqc::molecule
 
 int main(int argc, char** argv) {
   using namespace generativeqc;

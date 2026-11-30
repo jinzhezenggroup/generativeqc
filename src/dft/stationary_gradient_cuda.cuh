@@ -48,6 +48,8 @@ struct Owner {
        becke_primitive_configured = false;
   unsigned becke_primitive_mode{};
   bool becke_binary_scaled_requested = false, becke_binary_scaled_automatic = true;
+  // Forward-mode partition derivative without the phased pair panel.
+  bool becke_analytic = true, becke_analytic_automatic = true;
   double geometry_tolerance{};
   unsigned long long* becke_zero_seed_points{};
   bool becke_zero_seed_requested = true, becke_zero_seed_configured = false;
@@ -71,6 +73,8 @@ struct Owner {
       becke_pair_state_evaluations{}, phased_batches{};
   uint64_t becke_primitive_batches{}, becke_primitive_reverse_pair_visits{};
   uint64_t phased_points{}, becke_profile_batches{};
+  // Subset of phased batches/points executed by the analytic forward lanes.
+  uint64_t analytic_batches{}, analytic_points{};
   uint64_t becke_binary_scaled_batches{}, becke_binary_scaled_points{};
   uint64_t restricted_point_batches{}, restricted_point_count{}, general_point_batches{},
       general_point_count{};
@@ -81,9 +85,23 @@ struct Owner {
     return (bool(phased_storage) && !fp32_geometry) ||
            (becke_threads_per_point > 1 && atoms <= stationary_becke_retained_max_atoms);
   }
+  bool analytic_becke_active(bool fp32_geometry = false) const {
+    return bool(phased_storage) && !fp32_geometry && becke_analytic && !becke_primitive;
+  }
+  // Switch states evaluated per tile by the executed schedule: the retained
+  // phase panel evaluates each unordered pair once, the bounded kernels each
+  // ordered pair once, and the analytic product and motion lanes each ordered
+  // pair once per lane (the motion owner lane is replaced by one owner pair).
+  uint64_t becke_pair_states(size_t points, bool fp32_geometry = false) const {
+    const uint64_t ordered = uint64_t(points) * atoms * (atoms - 1);
+    if (analytic_becke_active(fp32_geometry)) return 2 * ordered;
+    return ordered / (retains_becke_pair_state(fp32_geometry) ? 2 : 1);
+  }
   bool binary_scaled_becke_active() const {
     static_assert(generativeqc_grid_scaled::maximum_scaled_atoms == 128);
-    return !adjusted_partition && becke_binary_scaled_requested &&
+    // Binary scaling lowers the pair route's products; analytic lanes keep
+    // their own scaled products and never read it.
+    return !adjusted_partition && !analytic_becke_active() && becke_binary_scaled_requested &&
            (!becke_binary_scaled_automatic ||
             generativeqc::dft::binary_scaled_becke_automatic(atoms)) &&
            generativeqc::dft::binary_scaled_becke_eligible(
@@ -103,8 +121,11 @@ struct Owner {
 };
 size_t phased_allocation(size_t atoms, size_t points) {
   static_assert(sizeof(size_t) == 8 && sizeof(double) == 8 && sizeof(uint2) == 8);
-  const size_t pairs = atoms * (atoms - 1) / 2;
-  return 8 * (4 * pairs * points + (12 * atoms + 2) * points + pairs);
+  using generativeqc::runtime::size_add;
+  using generativeqc::runtime::size_mul;
+  const size_t pairs = size_mul(atoms, atoms - 1) / 2;
+  const size_t fields = size_add(size_mul(12, atoms), 2);
+  return size_mul(8, size_add(size_mul(size_add(size_mul(4, pairs), fields), points), pairs));
 }
 PhasedBeckeInput phased_input(Owner& owner, size_t points) {
   const size_t pairs = owner.atoms * (owner.atoms - 1) / 2;
@@ -289,7 +310,7 @@ __global__ void geometry_cooperative_kernel(
     size_t na, const double* weights, const double* raw, const double* external,
     size_t external_stride, size_t external_offset, size_t geometry_lanes, double* partial,
     double* scratch, const generativeqc_grid_adjoint::CenterPair* center_pairs, int* error,
-    double* phase_seeds, bool bound_point, const double* atomic_radii);
+    double* phase_seeds, bool bound_point, const double* atomic_radii, size_t phase_ao_capacity);
 __global__ void geometry_reduce(const double* partial, size_t na, size_t geometry_lanes,
                                 double* output, int* error);
 #if !defined(GENERATIVEQC_NATIVE_SHARED_REDUCTION)
@@ -330,6 +351,14 @@ __global__ void stationary_grid_owners(const size_t* offsets, size_t atoms, size
     owners[p] = low;
   }
 }
+// An AO-only phase needs one shared XC value and one gradient per thread,
+// independent of the atom count and of the inline Becke block's shared arena.
+constexpr size_t phase_worker_threads = 128;
+constexpr size_t phase_worker_shared_bytes =
+    ((sizeof(StationaryPointValue) + sizeof(double) - 1) / sizeof(double) +
+     3 * phase_worker_threads) *
+    sizeof(double);
+
 void launch_geometry(Owner& owner, cudaStream_t stream, generativeqc::dft::GridTaskView view,
                      const double* work, const int64_t* ao_atoms, const int64_t* owners,
                      size_t owner_offset, size_t points_per_atom, const double* centers, size_t na,
@@ -368,7 +397,7 @@ void launch_geometry(Owner& owner, cudaStream_t stream, generativeqc::dft::GridT
              owner.becke_shared_bytes - stationary_becke_control_bytes, stream>>>(
               view, work, ao_atoms, owners, owner_offset, points_per_atom, centers, na, weights,
               raw, external, external_stride, external_offset, geometry_lanes, partial, scratch,
-              center_pairs, error, nullptr, false, radii);
+              center_pairs, error, nullptr, false, radii, 0);
     else
       geometry_kernel<float>
           <<<blocks(geometry_lanes, owner.geometry_threads), owner.geometry_threads, 0, stream>>>(
@@ -378,9 +407,16 @@ void launch_geometry(Owner& owner, cudaStream_t stream, generativeqc::dft::GridT
     cuda_check(cudaPeekAtLastError());
     return;
   }
+  const bool phase_ao_only = phased_active && owner.becke_threads_per_point == 1;
+  const auto ao_threads = phase_ao_only ? phase_worker_threads : owner.becke_threads_per_point;
+  const auto ao_shared = phase_ao_only ? phase_worker_shared_bytes
+                         : owner.becke_threads_per_point > 1
+                             ? owner.becke_shared_bytes - stationary_becke_control_bytes
+                             : 0;
+  const auto phase_ao_capacity = phase_ao_only ? phase_worker_threads : 0;
   PhasedBeckeInput phased{};
   if (phased_active) {
-    if (geometry_lanes != view.npoint || !center_pairs || owner.becke_threads_per_point <= 1)
+    if (geometry_lanes != view.npoint || !center_pairs)
       throw std::invalid_argument("phased Becke lane/cache contract changed");
     phased = phased_input(owner, view.npoint);
     phased.normalized_adjoints = owner.becke_primitive && owner.becke_primitive_mode == 2;
@@ -429,25 +465,21 @@ void launch_geometry(Owner& owner, cudaStream_t stream, generativeqc::dft::GridT
       owner.restricted_point_count += view.npoint;
     }
     ++owner.launches;
-    geometry_cooperative_kernel<true, double>
-        <<<geometry_lanes, owner.becke_threads_per_point,
-           owner.becke_shared_bytes - stationary_becke_control_bytes, stream>>>(
-            view, work, ao_atoms, owners, owner_offset, points_per_atom, centers, na, weights, raw,
-            external, external_stride, external_offset, geometry_lanes, partial, scratch,
-            center_pairs, error, phased.seeds, false, radii);
+    geometry_cooperative_kernel<true, double><<<geometry_lanes, ao_threads, ao_shared, stream>>>(
+        view, work, ao_atoms, owners, owner_offset, points_per_atom, centers, na, weights, raw,
+        external, external_stride, external_offset, geometry_lanes, partial, scratch, center_pairs,
+        error, phased.seeds, false, radii, phase_ao_capacity);
     cuda_check(cudaPeekAtLastError());
-  } else if (owner.becke_threads_per_point > 1)
+  } else if (phase_ao_only || owner.becke_threads_per_point > 1)
     // The template flag denotes a fully prepared phased-Becke seed, not merely
     // an external XC value. Staged points still need geometry_point_setup to
     // form that seed and either publish it or contract inline partition motion.
     // Selecting <true> here silently drops Becke response on nonphased tiles.
-    geometry_cooperative_kernel<false, double>
-        <<<geometry_lanes, owner.becke_threads_per_point,
-           owner.becke_shared_bytes - stationary_becke_control_bytes, stream>>>(
-            view, work, ao_atoms, owners, owner_offset, points_per_atom, centers, na, weights, raw,
-            external, external_stride, external_offset, geometry_lanes, partial, scratch,
-            center_pairs, error, phased.seeds,
-            !external && stationary_restricted_point_selected(restricted_point), radii);
+    geometry_cooperative_kernel<false, double><<<geometry_lanes, ao_threads, ao_shared, stream>>>(
+        view, work, ao_atoms, owners, owner_offset, points_per_atom, centers, na, weights, raw,
+        external, external_stride, external_offset, geometry_lanes, partial, scratch, center_pairs,
+        error, phased.seeds, !external && stationary_restricted_point_selected(restricted_point),
+        radii, phase_ao_capacity);
   else
     geometry_kernel<double>
         <<<blocks(geometry_lanes, owner.geometry_threads), owner.geometry_threads, 0, stream>>>(
@@ -464,7 +496,49 @@ void launch_geometry(Owner& owner, cudaStream_t stream, generativeqc::dft::GridT
     ++owner.general_point_batches;
     owner.general_point_count += view.npoint;
   }
-  if (phased_active) {
+  if (phased_active && owner.becke_analytic && !owner.becke_primitive) {
+    // Same distance phase and output layout; products, normalization and the
+    // partition derivative are forward-mode lanes with no pair panel.
+    const dim3 atom_blocks(blocks(view.npoint, 128), na);
+    // Normalization and owner folds use one warp per point.
+    const unsigned point_blocks = blocks(32 * view.npoint, 128);
+    phased.binary_scaled_products = false;
+    // Radii adjustments are tabled per atom block unless a block cannot hold
+    // every neighbor; that fallback evaluates each adjustment per pair.
+    const bool fallback = radii && na > stationary_becke_normalize_max_atoms;
+    profile_record(owner, owner.becke_events[0], stream);
+    phased_becke_atom<0><<<atom_blocks, 128, 0, stream>>>(phased);
+    profile_record(owner, owner.becke_events[1], stream);
+    if (fallback)
+      analytic_becke_products<true><<<atom_blocks, 128, 0, stream>>>(phased);
+    else
+      analytic_becke_products<false><<<atom_blocks, 128, 0, stream>>>(phased);
+    profile_record(owner, owner.becke_events[2], stream);
+    profile_record(owner, owner.becke_events[3], stream);
+    analytic_becke_normalize<<<point_blocks, 128, 0, stream>>>(phased);
+    profile_record(owner, owner.becke_events[4], stream);
+    profile_record(owner, owner.becke_events[5], stream);
+    if (fallback)
+      analytic_becke_motion<true><<<atom_blocks, 128, 0, stream>>>(phased);
+    else
+      analytic_becke_motion<false><<<atom_blocks, 128, 0, stream>>>(phased);
+    profile_record(owner, owner.becke_events[6], stream);
+    analytic_becke_owner<<<point_blocks, 128, 0, stream>>>(phased);
+    profile_record(owner, owner.becke_events[7], stream);
+    owner.launches += 5;
+    ++owner.phased_batches;
+    owner.phased_points += view.npoint;
+    ++owner.analytic_batches;
+    owner.analytic_points += view.npoint;
+    if (owner.profile) {
+      cuda_check(cudaEventSynchronize(owner.becke_events[7]));
+      ++owner.synchronizations;
+      ++owner.becke_profile_batches;
+      for (size_t phase = 0; phase < 7; ++phase)
+        profile_elapsed(owner, owner.becke_phase_ms[phase], owner.becke_events[phase],
+                        owner.becke_events[phase + 1]);
+    }
+  } else if (phased_active) {
     const dim3 atom_blocks(blocks(view.npoint, 128), na);
     const dim3 pair_blocks(blocks(view.npoint, 128), na * (na - 1) / 2);
     // These events follow the AO/XC seed producer on its borrowed stream.
@@ -581,6 +655,12 @@ int stationary_create(int device, int major, int minor, size_t na, size_t n, siz
     p->becke_binary_scaled_requested = binary_scaled_requested;
     p->becke_binary_scaled_automatic =
         std::getenv("GENERATIVEQC_STATIONARY_BECKE_SCALED_PRODUCTS") == nullptr;
+    const char* route = std::getenv("GENERATIVEQC_STATIONARY_BECKE_ROUTE");
+    if (route && std::strcmp(route, "phased") != 0 && std::strcmp(route, "analytic") != 0)
+      throw std::invalid_argument(
+          "GENERATIVEQC_STATIONARY_BECKE_ROUTE requires phased or analytic");
+    p->becke_analytic = !route || std::strcmp(route, "analytic") == 0;
+    p->becke_analytic_automatic = route == nullptr;
     p->aos = n;
     p->primitives = nprimitive;
     p->points = np;
@@ -705,17 +785,21 @@ int stationary_configure_phased_becke_v1(void* pointer, size_t bytes, char* erro
         bytes > owner->byte_budget - owner->bytes)
       throw std::invalid_argument("phased Becke concurrent byte budget mismatch");
     if (owner->atoms <= stationary_becke_retained_max_atoms ||
-        owner->geometry_lanes != owner->points || !owner->center_pairs ||
-        owner->becke_threads_per_point <= 1)
+        owner->geometry_lanes != owner->points || !owner->center_pairs)
       return;
     cudaDeviceProp property{};
     cuda_check(cudaGetDeviceProperties(&property, owner->context.device));
     const size_t pairs = owner->atoms * (owner->atoms - 1) / 2;
+    const auto grid_x = size_t(property.maxGridSize[0]);
+    const auto grid_y = size_t(property.maxGridSize[1]);
     // Phased partition response uses ordinary CUDA kernels. Admission depends
     // on their launch dimensions and retained byte budget, not a GPU model.
-    if (property.maxThreadsPerBlock < 128 || property.maxThreadsDim[0] < 128 ||
-        pairs > size_t(property.maxGridSize[1]) ||
-        blocks(owner->points, 128) > size_t(property.maxGridSize[0]))
+    // Allow for the widest normalization (one warp per point) and index setup.
+    if (property.maxThreadsPerBlock < 128 || property.maxThreadsDim[0] < 128 || pairs > grid_y ||
+        owner->atoms > grid_y || owner->atoms > grid_x || owner->points > grid_x ||
+        (owner->becke_threads_per_point == 1 &&
+         phase_worker_shared_bytes + stationary_becke_control_bytes >
+             size_t(property.sharedMemPerBlock)))
       return;
     try {
       owner->phased_storage.allocate(owner->context.device, bytes, owner->context.stream);
@@ -728,6 +812,12 @@ int stationary_configure_phased_becke_v1(void* pointer, size_t bytes, char* erro
       // Preserve the driver's type before crossing the stationary C ABI.
       throw DeviceRuntimeError(failure.what());
     }
+    // Preserve the established analytic default where the inline schedule was
+    // already qualified. Newly admitted owners retain each unordered pair once
+    // rather than multiplying their partition work. Explicit analytic remains
+    // available on either launch shape.
+    if (owner->becke_analytic_automatic && owner->becke_threads_per_point == 1)
+      owner->becke_analytic = false;
     auto input = phased_input(*owner, owner->points);
     phased_becke_indices<<<owner->atoms, 128, 0, owner->context.stream>>>(
         owner->atoms, const_cast<uint2*>(input.indices));
@@ -845,32 +935,47 @@ int stationary_becke_primitive_metrics_v1(void* pointer, uint64_t* output, size_
 int stationary_becke_phase_metrics_v1(void* pointer, uint64_t* output, size_t count) {
   auto* owner = static_cast<generativeqc_stationary_cuda::Owner*>(pointer);
   if (!owner || !output || count != 17) return 1;
+  // Analytic batches share the distance, normalization and motion lane domains
+  // but no pair domain or pair panel; their own work is reported separately.
   const uint64_t points = owner->phased_points;
+  const uint64_t pair_points = points - owner->analytic_points;
   const uint64_t atom_entries = points * owner->atoms;
-  const uint64_t pairs = points * owner->atoms * (owner->atoms - 1) / 2;
+  const uint64_t pairs = pair_points * owner->atoms * (owner->atoms - 1) / 2;
   const bool coefficients = owner->becke_primitive && owner->becke_primitive_mode == 1;
   const uint64_t reverse_words = coefficients ? 2 : 4;
   // Dense launched domains and logical distinct panel values, not hardware
   // transactions or completed work from a failed force. Conditional primal/log
   // reads and scalar transcendental evaluations are deliberately not inferred.
-  const uint64_t values[]{owner->phased_batches,
-                          points,
-                          atom_entries,
-                          pairs,
-                          2 * pairs,
-                          atom_entries,
-                          pairs,
-                          2 * pairs,
-                          atom_entries,
-                          7 * owner->phased_batches,
-                          4 * 8 * pairs,
-                          reverse_words * 8 * pairs,
-                          2 * reverse_words * 8 * pairs,
-                          coefficients ? 2 * 3 * 8 * pairs : 0,
-                          owner->becke_profile_batches,
-                          8 * owner->becke_profile_batches,
-                          owner->becke_profile_batches};
+  const uint64_t values[]{
+      owner->phased_batches,
+      points,
+      atom_entries,
+      pairs,
+      2 * pairs,
+      atom_entries,
+      pairs,
+      2 * pairs,
+      atom_entries,
+      7 * (owner->phased_batches - owner->analytic_batches) + 5 * owner->analytic_batches,
+      4 * 8 * pairs,
+      reverse_words * 8 * pairs,
+      2 * reverse_words * 8 * pairs,
+      coefficients ? 2 * 3 * 8 * pairs : 0,
+      owner->becke_profile_batches,
+      8 * owner->becke_profile_batches,
+      owner->becke_profile_batches};
   std::copy(values, values + 17, output);
+  return 0;
+}
+/** Route selected at creation, analytic batches/points, and the switch states
+ * their product and motion lanes evaluate. Optional ABI; read outside timing. */
+int stationary_becke_analytic_metrics_v1(void* pointer, uint64_t* output, size_t count) {
+  auto* owner = static_cast<generativeqc_stationary_cuda::Owner*>(pointer);
+  if (!owner || !output || count != 4) return 1;
+  output[0] = owner->becke_analytic;
+  output[1] = owner->analytic_batches;
+  output[2] = owner->analytic_points;
+  output[3] = 2 * owner->analytic_points * owner->atoms * (owner->atoms - 1);
   return 0;
 }
 int stationary_becke_phase_profile_v1(void* pointer, double* output, size_t count) {
@@ -1178,8 +1283,7 @@ int stationary_geometry_external(void* pointer, const generativeqc::dft::GridTas
       p->launches += 2;
       p->point_count += view->npoint;
       p->pair_visits += view->npoint * p->atoms * (p->atoms - 1);
-      p->becke_pair_state_evaluations +=
-          view->npoint * p->atoms * (p->atoms - 1) / (p->retains_becke_pair_state() ? 2 : 1);
+      p->becke_pair_state_evaluations += p->becke_pair_states(view->npoint);
       if (!p->center_pairs)
         p->center_distance_evaluations += view->npoint * p->atoms * (p->atoms - 1);
       ++p->geometry_batches;
@@ -1243,8 +1347,7 @@ int stationary_geometry_external_device(void* pointer, const generativeqc::dft::
       p->launches += 2;
       p->point_count += view->npoint;
       p->pair_visits += view->npoint * p->atoms * (p->atoms - 1);
-      p->becke_pair_state_evaluations +=
-          view->npoint * p->atoms * (p->atoms - 1) / (p->retains_becke_pair_state() ? 2 : 1);
+      p->becke_pair_state_evaluations += p->becke_pair_states(view->npoint);
       if (!p->center_pairs)
         p->center_distance_evaluations += view->npoint * p->atoms * (p->atoms - 1);
       ++p->geometry_batches;
@@ -1304,8 +1407,7 @@ int stationary_geometry_external_device_enqueue(
     p->launches += 2;
     p->point_count += view->npoint;
     p->pair_visits += view->npoint * p->atoms * (p->atoms - 1);
-    p->becke_pair_state_evaluations +=
-        view->npoint * p->atoms * (p->atoms - 1) / (p->retains_becke_pair_state() ? 2 : 1);
+    p->becke_pair_state_evaluations += p->becke_pair_states(view->npoint);
     if (!p->center_pairs)
       p->center_distance_evaluations += view->npoint * p->atoms * (p->atoms - 1);
     ++p->geometry_batches;
@@ -1350,8 +1452,7 @@ int stationary_geometry_external_device_molecular_enqueue(
     p->launches += 2;
     p->point_count += view->npoint;
     p->pair_visits += view->npoint * p->atoms * (p->atoms - 1);
-    p->becke_pair_state_evaluations +=
-        view->npoint * p->atoms * (p->atoms - 1) / (p->retains_becke_pair_state() ? 2 : 1);
+    p->becke_pair_state_evaluations += p->becke_pair_states(view->npoint);
     if (!p->center_pairs)
       p->center_distance_evaluations += view->npoint * p->atoms * (p->atoms - 1);
     ++p->geometry_batches;
@@ -1395,8 +1496,7 @@ static int stationary_geometry_external_device_molecular_resident_weights_to_sou
     p->launches += 2;
     p->point_count += view->npoint;
     p->pair_visits += view->npoint * p->atoms * (p->atoms - 1);
-    p->becke_pair_state_evaluations +=
-        view->npoint * p->atoms * (p->atoms - 1) / (p->retains_becke_pair_state() ? 2 : 1);
+    p->becke_pair_state_evaluations += p->becke_pair_states(view->npoint);
     if (!p->center_pairs)
       p->center_distance_evaluations += view->npoint * p->atoms * (p->atoms - 1);
     ++p->geometry_batches;
@@ -1454,8 +1554,7 @@ static int stationary_geometry_molecular_resident_weights_enqueue_impl(
     p->launches += 2;
     p->point_count += view->npoint;
     p->pair_visits += view->npoint * p->atoms * (p->atoms - 1);
-    p->becke_pair_state_evaluations += view->npoint * p->atoms * (p->atoms - 1) /
-                                       (p->retains_becke_pair_state(fp32_geometry) ? 2 : 1);
+    p->becke_pair_state_evaluations += p->becke_pair_states(view->npoint, fp32_geometry);
     if (!p->center_pairs)
       p->center_distance_evaluations += view->npoint * p->atoms * (p->atoms - 1);
     ++p->geometry_batches;
@@ -1559,8 +1658,7 @@ int stationary_geometry_molecular_enqueue(void* pointer,
     p->launches += 2;
     p->point_count += view->npoint;
     p->pair_visits += view->npoint * p->atoms * (p->atoms - 1);
-    p->becke_pair_state_evaluations +=
-        view->npoint * p->atoms * (p->atoms - 1) / (p->retains_becke_pair_state() ? 2 : 1);
+    p->becke_pair_state_evaluations += p->becke_pair_states(view->npoint);
     if (!p->center_pairs)
       p->center_distance_evaluations += view->npoint * p->atoms * (p->atoms - 1);
     ++p->geometry_batches;
@@ -1604,8 +1702,7 @@ int stationary_geometry_enqueue(void* pointer, const generativeqc::dft::GridTask
     p->launches += 2;
     p->point_count += view->npoint;
     p->pair_visits += view->npoint * p->atoms * (p->atoms - 1);
-    p->becke_pair_state_evaluations +=
-        view->npoint * p->atoms * (p->atoms - 1) / (p->retains_becke_pair_state() ? 2 : 1);
+    p->becke_pair_state_evaluations += p->becke_pair_states(view->npoint);
     if (!p->center_pairs)
       p->center_distance_evaluations += view->npoint * p->atoms * (p->atoms - 1);
     ++p->geometry_batches;

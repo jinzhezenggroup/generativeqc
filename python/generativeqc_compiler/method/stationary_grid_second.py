@@ -11,17 +11,20 @@ import math
 import typing
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from functools import cache
+from functools import cache, lru_cache
 
 from generativeqc_compiler.common.array_execution import arrays as np
 from generativeqc_compiler.common.array_graph import evaluate_array_graph
 from generativeqc_compiler.common.arrays import immutable
 from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.dft.nonlocal_policy import MOLECULAR_VV10_DENSITY_THRESHOLD
+from generativeqc_compiler.dft.nonlocal_policy import (
+    MOLECULAR_VV10_DENSITY_THRESHOLD,
+    MOLECULAR_VV10_WEIGHT_THRESHOLD,
+)
 from generativeqc_compiler.integral.expr import Graph
 from generativeqc_compiler.method.nonlocal_pair import (
-    vv10_grid_beta,
-    vv10_grid_pair_expression,
+    nonlocal_grid_beta,
+    nonlocal_grid_pair_expression,
 )
 from generativeqc_compiler.tensor import (
     Index,
@@ -33,6 +36,8 @@ from generativeqc_compiler.tensor import (
     execute,
     input_tensor,
     linearize,
+    reassociate_einsums,
+    rewrite,
 )
 from generativeqc_compiler.xc.coefficients import coefficient_program
 from generativeqc_compiler.xc.program import XCProgram, build_program, output_set
@@ -46,17 +51,35 @@ from generativeqc_compiler.xc.wb97mv_maple import (
 
 FIELD_COUNT = 9
 FIELD_LAYOUT = ("rho", "gx", "gy", "gz", "tau", "weight", "x", "y", "z")
+
+
+def _nonlocal_active(fields: np.ndarray) -> np.ndarray:
+    """Apply the molecular VV10 density and quadrature-weight domain."""
+    return (fields[0] >= float(MOLECULAR_VV10_DENSITY_THRESHOLD)) & (
+        np.abs(fields[5]) > float(MOLECULAR_VV10_WEIGHT_THRESHOLD)
+    )
+
+
 GRID_FIELD_WORKSPACE_PANELS = 32
 
 
-@cache
-def feature_programs(points: int, nao: int) -> tuple:
+@lru_cache(maxsize=None, typed=True)
+def feature_programs(
+    points: int, nao: int, *, shared_contractions: bool = False
+) -> tuple:
     """Generate primal/first/mixed rho, Cartesian gradient and tau programs.
 
     The second JVP differentiates the first tangent too, so moving AO bases and
     a right-hand density response are both present in a mixed nuclear partial.
     No point-by-AO-pair panel is materialized.
+
+    The explicit shared schedule reuses the generic binary contraction planner
+    before AD and exact CSE afterward. New intermediates have at most one point
+    and one AO axis; signed densities need no PSD factorization or new formula.
+    The default mathematical program and other consumers remain unchanged.
     """
+    if type(shared_contractions) is not bool:
+        raise TypeError("shared_contractions must be bool")
     point = Index("point", IndexSpace("point", "batch", points))
     orbital = Index("ao", IndexSpace("ao", "ao", nao))
     other = Index("other", orbital.space)
@@ -88,8 +111,19 @@ def feature_programs(points: int, nao: int) -> tuple:
             ),
         }
     )
+    if shared_contractions:
+        primal = rewrite(
+            reassociate_einsums(
+                primal,
+                max_intermediate_axes={"ao": 1, "batch": 1},
+                require_degree_reduction=False,
+            ),
+            "exact_cse",
+        )
     names = ("density", "ao0", "ao1", "ao2", "ao3")
     first = linearize(primal, names).program
+    if shared_contractions:
+        first = rewrite(first, "exact_cse")
     return primal, first
 
 
@@ -124,15 +158,22 @@ def features(
     return np.stack([result[label] for label in labels])
 
 
-@cache
-def _mixed_program(points: int, nao: int) -> Program:
-    """Differentiate a fixed-density left AO motion along the full right leg.
+@lru_cache(maxsize=None, typed=True)
+def feature_mixed_program(
+    points: int,
+    nao: int,
+    *,
+    density_response: bool = True,
+    shared_contractions: bool = False,
+) -> Program:
+    """Differentiate a fixed-density left AO motion along an explicit right leg.
 
     The left leg is a nuclear partial, never an independent density response.
-    The right leg still differentiates density, AOs and the left AO tangent,
-    preserving both AO legs and every right-density cross term.
+    The ordinary right leg differentiates density, AOs and the left AO tangent.
+    Frozen source consumers explicitly disable density response, retaining both
+    moving AO legs without adding a second copy of stationary relaxation.
     """
-    primal, _ = feature_programs(points, nao)
+    primal, _ = feature_programs(points, nao, shared_contractions=shared_contractions)
     first = linearize(primal, ("ao0", "ao1", "ao2", "ao3")).program
     replacements = {}
     for node in first.nodes:
@@ -148,8 +189,15 @@ def _mixed_program(points: int, nao: int) -> Program:
     renamed = Program(
         {name: replacements[value] for name, value in first.outputs.items()}
     )
-    inputs = tuple(node.attrs["name"] for node in renamed.nodes if node.op == "input")
-    return linearize(renamed, inputs).program
+    if type(density_response) is not bool:
+        raise TypeError("density_response must be bool")
+    inputs = tuple(
+        node.attrs["name"]
+        for node in renamed.nodes
+        if node.op == "input" and (density_response or node.attrs["name"] != "density")
+    )
+    mixed = linearize(renamed, inputs).program
+    return rewrite(mixed, "exact_cse") if shared_contractions else mixed
 
 
 def _mixed_features(
@@ -161,7 +209,7 @@ def _mixed_features(
     delta_density: np.ndarray,
     max_bytes: int,
 ) -> np.ndarray:
-    program = _mixed_program(jets.shape[1], jets.shape[2])
+    program = feature_mixed_program(jets.shape[1], jets.shape[2])
     feeds = {
         "density": density,
         "d_density": delta_density,
@@ -183,7 +231,7 @@ def _mixed_features(
 
 @cache
 def _density_mixed_program(points: int, nao: int) -> Program:
-    mixed = _mixed_program(points, nao)
+    mixed = feature_mixed_program(points, nao)
     return Program({"value": mixed.outputs["d_d_rho"]})
 
 
@@ -238,10 +286,8 @@ class GridPartials:
 
 
 @cache
-def _pair_program(spec: typing.Any) -> tuple:
-    """Differentiate the VV10 energy, including both legs' changing local scales."""
-    if spec.variant != "vv10":
-        raise NotImplementedError("second-order nonlocal grid currently requires VV10")
+def _pair_program(spec: typing.Any, *, runtime_parameters: bool = False) -> tuple:
+    """Differentiate the nonlocal energy in both legs with fixed b and c."""
     graph = Graph()
     legs = [
         [graph.variable(f"{side}{index}") for index in range(FIELD_COUNT)]
@@ -249,7 +295,14 @@ def _pair_program(spec: typing.Any) -> tuple:
     ]
 
     first, second = legs
-    energy = vv10_grid_pair_expression(graph, first, second, spec)
+    parameters = (
+        (graph.variable("damping"), graph.variable("gradient_scale"))
+        if runtime_parameters
+        else None
+    )
+    energy = nonlocal_grid_pair_expression(
+        graph, first, second, spec, parameters=parameters
+    )
     gradients = tuple(graph.differentiate(energy, variable) for variable in first)
     leaves = {
         f"{side}{index}": graph.variable(f"d{side}{index}")
@@ -294,7 +347,7 @@ class StationaryGridSecondOrder:
     """Bounded compiler-AD grid partials with an optional VV10 contribution.
 
     The Libxc work policy is applied outside functional differentiation, exactly
-    as in SCF. The VV10 rho>=1e-8 mask is fixed on both legs. Work and temporary
+    as in SCF. The molecular VV10 active mask is fixed on both legs. Work and temporary
     pair capacity have independent explicit limits; neither is a scaling claim.
     Without VV10 no pair graph, pair work or pair-work admission is introduced.
     The full-range B88/VWN-RPA/LYP family differentiates the shared native
@@ -441,9 +494,7 @@ class StationaryGridSecondOrder:
         base = np.zeros_like(fields)
         delta = np.zeros_like(fields)
         if self.nonlocal_primitive is not None:
-            count = np.count_nonzero(
-                fields[0] >= float(MOLECULAR_VV10_DENSITY_THRESHOLD)
-            )
+            count = np.count_nonzero(_nonlocal_active(fields))
             if count * count > self.max_pair_evaluations:
                 raise ValueError("VV10 second-order work exceeds max_nonlocal_pairs")
         active_indices = np.flatnonzero(
@@ -588,7 +639,7 @@ class StationaryGridSecondOrder:
         """Apply the one total-density VV10 graph for either spin convention."""
         if self.nonlocal_primitive is None:
             return 0.0, np.zeros_like(fields), np.zeros_like(fields), 0
-        indices = np.flatnonzero(fields[0] >= float(MOLECULAR_VV10_DENSITY_THRESHOLD))
+        indices = np.flatnonzero(_nonlocal_active(fields))
         count = len(indices)
         pairs = count * count
         if pairs > self.max_pair_evaluations:
@@ -601,7 +652,7 @@ class StationaryGridSecondOrder:
         tile = min(64, int(math.sqrt(max(0, remaining) / (32 * node_count))))
         if count and tile < 1:
             raise MemoryError("VV10 AD pair tile exceeds grid_budget_bytes")
-        beta = vv10_grid_beta(primitive.spec)
+        beta = nonlocal_grid_beta(primitive.spec)
         factor = float(primitive.coefficient)
         for start in range(0, count, max(1, tile)):
             row = indices[start : start + tile]

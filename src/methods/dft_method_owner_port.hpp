@@ -112,7 +112,8 @@ class KsBatchOwnerPort {
   virtual generativeqc_status resident_grid_reference(std::size_t index,
                                                       const dft::CudaKsFinalStateToken& expected,
                                                       dft::CudaKsResidentGridBinding& binding,
-                                                      std::string& detail) = 0;
+                                                      std::string& detail,
+                                                      dft::CudaKsGridRole role) = 0;
 
   virtual generativeqc_status fixed_density_profile(std::size_t index,
                                                     const dft::CudaKsFinalStateToken& expected,
@@ -140,12 +141,27 @@ class KsBatchOwnerPort {
                                                       KsDerivativeSnapshot& output,
                                                       std::string& detail) = 0;
 
+  virtual generativeqc_status borrow_host_derivative_sources(std::size_t,
+                                                             const dft::CudaKsFinalStateToken&,
+                                                             KsHostDerivativeSources& output,
+                                                             std::string& detail) {
+    output = {};
+    detail = "prepared KS owner has no native CPU derivative-source binding";
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  }
+
   /** Borrow only immutable integral geometry under the caller's context lock.
    * No grid, density or final-state arrays are copied/exported. */
   virtual generativeqc_status borrow_integral_system(std::size_t index,
                                                      const dft::CudaKsFinalStateToken& expected,
                                                      const core::System*& output,
                                                      std::string& detail) = 0;
+
+  virtual generativeqc_status borrow_hessian_corrections(std::size_t,
+                                                         const dft::CudaKsFinalStateToken&,
+                                                         KsHessianCorrections&, std::string&) {
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  }
 };
 
 }  // namespace generativeqc::methods::detail

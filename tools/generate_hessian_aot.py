@@ -137,6 +137,23 @@ def _emit_factorized_program(request: IntegralRequest) -> str:
         map(str, (*request.angular, *(0 for _ in range(4 - len(request.angular)))))
     )
     components = ",".join(map(str, request.components))
+    # The factorized recurrence takes omega for ERI, metric and three-center
+    # leaves. Expanded schedules still publish only the fixed selector.
+    runtime = request.radial != "full_range"
+    if runtime:
+        identity = canonical_hash(
+            {
+                "schema": "generativeqc.hessian-integral-aot/runtime-omega-v1",
+                "fixed_reference": integral_program_identity(request),
+            }
+        )
+    else:
+        identity = integral_program_identity(request)
+    range_callback = (
+        f"&factorized_range_integral_callback<{family},{radial},{padded},{components}>"
+        if runtime
+        else "nullptr"
+    )
     return f'''
 #include "dft/hessian_aot.hpp"
 #include "dft/factorized_hessian_integral.hpp"
@@ -146,11 +163,12 @@ const Program& program_{request.name}() noexcept {{
   static constexpr std::array<unsigned,{len(request.angular)}> angular{{{angular}}};
   static constexpr std::array<std::uint32_t,{len(request.components)}> components{{{components}}};
   static const Program program{{
-    "{request.name}","{integral_program_identity(request)}",Kind::integral,{{}},{1 + 6 * request.centers},components,
+    "{request.name}","{identity}",Kind::integral,{{}},{1 + 6 * request.centers},components,
     {request.centers},{request.record_stride},nullptr,nullptr,
     &factorized_integral_callback<{family},{radial},{padded},{components}>,
     {{"{request.family}",angular,"{request.radial}",{request.payload()["omega"]:.17g}}},
-    &factorized_integral_batch_callback<{family},{radial},{padded},{components}>
+    &factorized_integral_batch_callback<{family},{radial},{padded},{components}>,
+    {range_callback}
   }};
   return program;
 }}
@@ -190,6 +208,7 @@ def emit_program(inventory: Inventory, name: str) -> str:
     inputs, components = (), ()
     centers, stride = 0, 0
     angular, signature = (), "{}"
+    integral_batch = "nullptr"
     callbacks = ["nullptr", "nullptr", "nullptr"]
     if name == "ao":
         source, identity = emit_resident_ao(), _ao_identity()
@@ -216,7 +235,8 @@ def emit_program(inventory: Inventory, name: str) -> str:
             "coulomb_metric",
         ):
             return _emit_factorized_program(request)
-        source, identity = emit_integral(request)
+        batched = request.family in ("overlap", "kinetic", "nuclear_attraction")
+        source, identity = emit_integral(request, batched=batched)
         kind = "integral"
         centers, stride = request.centers, request.record_stride
         components, outputs = request.components, 1 + 6 * request.centers
@@ -236,6 +256,9 @@ def emit_program(inventory: Inventory, name: str) -> str:
                 for index in range(len(components))
             },
         }
+        if batched:
+            integral_batch = f"&{prefix}_batch"
+            aliases["generativeqc_resident_integral_batch"] = f"{prefix}_batch"
     quoted_inputs = ",".join(json.dumps(value) for value in inputs)
     packed_components = ",".join(str(value) for value in components)
     return (
@@ -254,7 +277,7 @@ const Program& program_{name}() noexcept {{
   [[maybe_unused]] static constexpr std::array<unsigned, {len(angular)}> angular{{{",".join(map(str, angular))}}};
   static const Program program{{
     "{name}", "{identity}", Kind::{kind}, inputs, {outputs}, components,
-    {centers}, {stride}, {", ".join(callbacks)}, {signature}
+    {centers}, {stride}, {", ".join(callbacks)}, {signature}, {integral_batch}
   }};
   return program;
 }}

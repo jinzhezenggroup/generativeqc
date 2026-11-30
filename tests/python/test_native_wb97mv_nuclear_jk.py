@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 import numpy as np
 import pytest
 
-PARTS = ("exact", "primary", "correction", "coulomb", "short", "long")
+PARTS = ("exact", "primary", "correction", "coulomb", "short", "long", "full_hybrid")
 
 
 def _fixture(spins: int = 2, spherical: bool = False, angular: int = 1) -> dict:
@@ -66,6 +66,12 @@ def _write_fixture(
             np.array(radial, dtype=np.float64).tofile(output)
         np.asarray(fixture["direction"], dtype=np.float64).tofile(output)
         np.asarray(fixture["panels"], dtype=np.float64).tofile(output)
+        if part == "full_hybrid":
+            np.array([fixture.get("exchange_fraction", 0.25)], dtype=np.float64).tofile(
+                output
+            )
+        if part == "exact" and "range_exchange" in fixture:
+            np.asarray(fixture["range_exchange"], dtype=np.float64).tofile(output)
 
 
 def _native(
@@ -88,11 +94,15 @@ def _native(
         [executable, str(source), str(result), cache_mode],
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
         timeout=180,
         env={**os.environ, "PYTHONHOME": "/nonexistent", "PYTHONPATH": "/nonexistent"},
     )
+    assert completed.returncode == 0, completed.stderr
     receipt = json.loads(completed.stdout)
+    if cache_mode in {"screened-table", "indexed-table", "wide-indexed-table"}:
+        assert receipt == {"screened_table": True} and not result.exists()
+        return (), receipt
     if reject:
         assert receipt == {"prepare_rejected": True} and not result.exists()
         return (), receipt
@@ -107,6 +117,70 @@ def _native(
         ),
         values[1 + 2 * panel :].reshape(2, *fixture["centers"].shape),
     ), receipt
+
+
+def test_screened_frozen_jk_is_private_and_bounded(tmp_path: Path) -> None:
+    fixture = _fixture(spins=1)
+    fixture["centers"][1, 0] += 18.0
+    fixture["panels"][1] = 0
+    _native(fixture, tmp_path, part="full_hybrid", cache_mode="screened-table")
+
+
+@pytest.mark.parametrize(
+    "primitives,p_centers,part",
+    (
+        (1, 2, "full_hybrid"),
+        (3, 2, "full_hybrid"),
+        (3, 3, "full_hybrid"),
+        (3, 2, "coulomb"),
+    ),
+)
+def test_indexed_frozen_jk_matches_dense_replay(
+    tmp_path: Path, primitives: int, p_centers: int, part: str
+) -> None:
+    """Cover short and two-chunk radial folds, including three distinct p centers."""
+    fixture = _fixture(spins=1)
+    shells = [(0, int(p_centers == 3), 0.8), (1, 1, 0.7), (2, 1, 0.6), (3, 0, 0.9)]
+    nao = sum(3 if angular else 1 for _, angular, _ in shells)
+    fixture.update(
+        numbers=np.array([1, 8, 8, 1]),
+        centers=np.array(
+            [[0.0, 0.0, 0.0], [1.3, -0.2, 0.5], [0.4, 1.6, -0.9], [20, 0, 0]]
+        ),
+        shells=[
+            (
+                atom,
+                angular,
+                [
+                    [exponent + 0.3 * index, (-0.4) ** index]
+                    for index in range(primitives)
+                ],
+            )
+            for atom, angular, exponent in shells
+        ],
+        nao=nao,
+        panels=np.stack([0.25 * np.eye(nao) + 0.05, np.zeros((nao, nao))]),
+        direction=np.zeros((4, 3)),
+    )
+    _native(fixture, tmp_path, part=part, cache_mode="indexed-table")
+    if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1":
+        # Two pairs alias if truncated to eight bits. Empty centers keep the
+        # quartet census identical while exercising the actual dense layout.
+        ids = np.array([0, 256, 255, 511])
+        centers = np.zeros((512, 3))
+        centers[ids] = fixture["centers"]
+        numbers = np.ones(512, dtype=np.int64)
+        numbers[ids] = fixture["numbers"]
+        fixture.update(
+            numbers=numbers,
+            centers=centers,
+            shells=[
+                (ids[atom], angular, radial)
+                for atom, angular, radial in fixture["shells"]
+            ],
+            direction=np.zeros_like(centers),
+        )
+        _native(fixture, tmp_path, part=part, cache_mode="wide-indexed-table")
 
 
 def _oracle(fixture: dict, part: str) -> tuple:
@@ -136,18 +210,24 @@ def _oracle(fixture: dict, part: str) -> tuple:
     def primal(centers: np.ndarray, density: np.ndarray) -> tuple:
         displaced = molecule.set_geom_(centers, unit="Bohr", inplace=False)
         full = displaced.intor("int2e", aosym="s1") / scale
-        with displaced.with_range_coulomb(0.3):
+        short_fraction, correction, omega = fixture.get(
+            "range_exchange", (0.15, 0.85, 0.3)
+        )
+        with displaced.with_range_coulomb(omega):
             long = displaced.intor("int2e", aosym="s1") / scale
         coulomb = (
-            full if part in ("exact", "primary", "coulomb") else np.zeros_like(full)
+            full
+            if part in ("exact", "primary", "coulomb", "full_hybrid")
+            else np.zeros_like(full)
         )
         exchange = {
-            "exact": 0.15 * full + 0.85 * long,
+            "exact": short_fraction * full + correction * long,
             "primary": 0.15 * full,
             "correction": 0.85 * long,
             "coulomb": np.zeros_like(full),
             "short": 0.15 * (full - long),
             "long": long,
+            "full_hybrid": fixture.get("exchange_fraction", 0.25) * full,
         }[part]
         fock = np.broadcast_to(
             np.einsum("cd,abcd->ab", density.sum(axis=0), coulomb), density.shape
@@ -228,6 +308,68 @@ def _qualify(fixture: dict, values: tuple, part: str) -> None:
 
 
 @pytest.mark.parametrize("spins", (1, 2))
+def test_native_jk_runtime_omega_batch_and_scalar(spins: int, tmp_path: Path) -> None:
+    """Compare both launch contracts against the same signed, non-WB97M-V ERIs."""
+    fixture = _fixture(spins, spherical=True)
+    fixture["range_exchange"] = (0.65, -0.45, 0.33)
+    batched, batch_work = _native(fixture, tmp_path)
+    scalar, scalar_work = _native(fixture, tmp_path, cache_mode="unbatched")
+    assert batch_work["batch_bytes"] > 0
+    assert scalar_work["batch_bytes"] == 0
+    _qualify(fixture, batched, "exact")
+    _qualify(fixture, scalar, "exact")
+    for actual, expected in zip(batched, scalar, strict=True):
+        np.testing.assert_allclose(actual, expected, atol=3e-12, rtol=3e-12)
+
+
+@pytest.mark.parametrize(("angular", "part"), ((0, "full_hybrid"), (1, "coulomb")))
+def test_native_jk_retained_window_budget_fallback(
+    angular: int, part: str, tmp_path: Path
+) -> None:
+    """Retention and immediate replay share the same canonical Direct sources."""
+    fixture = _fixture(spins=1, angular=angular)
+    retained, retained_work = _native(
+        fixture, tmp_path, part=part, cache_mode="fresh-retained"
+    )
+    streamed, streamed_work = _native(
+        fixture, tmp_path, part=part, cache_mode="fresh-streamed"
+    )
+    assert retained_work["retained_source_bytes"] > 0
+    assert streamed_work["retained_source_bytes"] == 0
+    # The streaming plan may spend part of the saved bytes on reusable
+    # geometry scratch; retained source bytes are not the arena size delta.
+    assert streamed_work["bytes"] < retained_work["bytes"]
+    assert retained_work["streaming_tiles"] == streamed_work["streaming_tiles"] > 1
+    assert retained_work["components"] == streamed_work["components"]
+    for actual, expected in zip(retained, streamed, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+    _qualify(fixture, retained, part)
+
+
+@pytest.mark.parametrize(
+    ("radials", "angular"), ((1, 0), (2, 1), (3, 0), (3, 1), (4, 1))
+)
+def test_native_jk_full_range_radial_pair(
+    radials: int, angular: int, tmp_path: Path
+) -> None:
+    """Compare short, two-chunk, and over-cap primitive lists with libcint."""
+    fixture = _fixture(spins=1, angular=angular)
+    basis = [[1.05, 0.8], [0.41, -0.15], [0.17, 0.25], [0.06, -0.04]]
+    fixture["shells"] = [(0, 0, basis[:radials]), (1, angular, basis[:radials])]
+    full, full_work = _native(
+        fixture, tmp_path, part="full_hybrid", tile=64, cache_mode="fresh-retained"
+    )
+    split, split_work = _native(
+        fixture, tmp_path, part="full_hybrid", tile=32, cache_mode="fresh-retained"
+    )
+    assert full_work["components"] == split_work["components"]
+    assert full_work["records"] == split_work["records"]
+    for actual, expected in zip(full, split, strict=True):
+        np.testing.assert_allclose(actual, expected, atol=3e-12, rtol=3e-12)
+    _qualify(fixture, full, "full_hybrid")
+
+
+@pytest.mark.parametrize("spins", (1, 2))
 @pytest.mark.parametrize("tile", (2, 64))
 def test_native_jk_batched_sources_and_ordered_budget_fallback(
     spins: int, tile: int, tmp_path: Path
@@ -241,8 +383,12 @@ def test_native_jk_batched_sources_and_ordered_budget_fallback(
         "batch-chunked",
         "unbatched",
         "batch-budgeted",
+        "fresh-batch-budgeted",
         "projection-budgeted",
         "tiled",
+        "resident-cap-tiled",
+        "resident-cap-fallback",
+        "streamed",
     ):
         outputs[mode], receipts[mode] = _native(
             fixture, tmp_path, tile=tile, cache_mode=mode
@@ -250,8 +396,9 @@ def test_native_jk_batched_sources_and_ordered_budget_fallback(
         _qualify(fixture, outputs[mode], "exact")
     assert receipts["resident"]["batch_bytes"] > 0
     assert receipts["batch-chunked"]["batch_bytes"] > 0
+    # Raw radial data may determine the shared scratch size for both routes.
     assert (
-        receipts["batch-chunked"]["batch_bytes"] < receipts["resident"]["batch_bytes"]
+        receipts["batch-chunked"]["batch_bytes"] <= receipts["resident"]["batch_bytes"]
     )
     assert (
         receipts["batch-chunked"]["projection_launches"]
@@ -272,10 +419,18 @@ def test_native_jk_batched_sources_and_ordered_budget_fallback(
     )
     for field in ("projection_launches", "reduction_launches"):
         assert receipts["resident"][field] < receipts["unbatched"][field]
-    assert receipts["tiled"]["streaming_tiles"] > 1
-    assert receipts["tiled"]["source_groups"] == 12
-    for actual, expected in zip(outputs["tiled"], outputs["resident"], strict=True):
-        np.testing.assert_allclose(actual, expected, atol=3e-12, rtol=3e-12)
+    for mode in ("tiled", "resident-cap-tiled", "fresh-batch-budgeted"):
+        receipt = receipts[mode]
+        assert receipt["streaming_tiles"] > 1
+        assert receipt["source_groups"] == receipts["resident"]["source_groups"]
+        assert receipt["components"] == receipts["resident"]["components"]
+        assert receipt["components"] < receipts["streamed"]["components"]
+        assert receipt["integral_launches"] < receipts["streamed"]["integral_launches"]
+        for actual, expected in zip(outputs[mode], outputs["resident"], strict=True):
+            np.testing.assert_allclose(actual, expected, atol=3e-12, rtol=3e-12)
+    fallback = receipts["resident-cap-fallback"]
+    assert fallback["streaming_tiles"] == fallback["resident_bytes"] == 0
+    assert fallback["components"] == receipts["streamed"]["components"]
 
 
 @pytest.mark.parametrize("spins", (1, 2))

@@ -84,8 +84,8 @@ analytic nuclear forces.
 
 The installed C SDK separately exports `generativeqc_saddle_correct_v1` from
 `generativeqc/saddle.h`. This bounded local eigenvector-following owner accepts
-caller-supplied energy/gradient and raw-Hessian callbacks; it does not provide
-a molecular TS task or extend the method domains of `generativeqc optimize`.
+caller-supplied energy/gradient and raw-Hessian callbacks; the corrector itself
+does not establish chemistry or extend the method domains of `generativeqc optimize`.
 The caller must bind one qualified physical model, basis, grid and electronic
 state policy across all geometries. No external optimizer, reference engine,
 lower-level preliminary method or displaced production derivative is launched
@@ -125,14 +125,191 @@ for callback lifetimes, output capacities and failure semantics. This callback
 API is algorithm infrastructure, not independent molecular or Ni/ECP TS
 qualification.
 
+(native-saddle-cli)=
+## Native molecular saddle command
+
+`generativeqc saddle` is a separate Python-free molecular task over the same
+native corrector. Unlike `optimize`, it never introduces a cheaper preliminary
+method, basis or grid. It requires a negative target mode in a nonstationary
+starting geometry; it is not a minimum-escape or reaction-path search.
+
+```bash
+generativeqc saddle near-saddle.xyz --method 'b3lyp-d3(bj)-rks' \
+  --basis sto-3g --representation spherical --backend cpu \
+  --masses masses.json --max-attempts 100 --progress-json --json
+```
+
+`masses.json` must contain one positive finite physical/isotopic mass in dalton
+per atom, in XYZ order. There is no implicit isotope assignment. Coordinates
+follow `--units` (Angstrom by default). Optional `--initial-mode FILE.json`
+contains a nonzero finite `natoms`-by-3 Cartesian target direction. Molecular
+rigid projection is mandatory; it never removes small vibrational eigenvalues.
+
+The current domain is the linked canonical Gaussian/VWN-RPA B3LYP RKS/UKS
+CPU direct-FP64 domain, optionally with uncut two-body D3(BJ), ATM off.
+The command defaults to bare `b3lyp-rks`; choose UKS and the supplied
+multiplicity explicitly. DF, CUDA, semilocal-only and range/nonlocal
+molecular saddle paths refuse. The CLI admits spherical scalar Cs46 or I28
+def2-ECP with `b3lyp-d3(bj)-rks` and `--accepted-frame-warm-start`. The
+actual potential parameters must match; a frozen-core count is not enough.
+Cs46 requires explicit `--cold-fock-damping`. For I28, omit that option and
+use `--initial-radius 0.015 --maximum-radius 0.03 --minimum-occupied-overlap 0.99`
+(smaller radii or a higher overlap threshold are allowed). These two ECPs
+cannot be combined in one saddle calculation. Prepared native force admission is checked
+before SCF, and each raw Hessian consumes that geometry's actual retained
+native batch. No Python, runtime compiler, reference engine, displaced SCF
+or external optimizer runs. Occupied-root continuity is checked separately
+for each spin against the last accepted geometry, not a rejected trial.
+The first SCF is always cold. Later SCFs also start cold by default. With
+`--accepted-frame-warm-start`, the solver instead uses a bounded native snapshot
+from the last frame with accepted forces and Hessian. Every trial still runs a
+fresh SCF and checks occupied overlap independently. A missing, unused or
+rejected seed, including a cold fallback, fails the evaluation rather than
+silently changing initialization policy. Warm starts alone do not admit ECP saddles.
+
+For linked `b3lyp-d3(bj)-rks`, `--cold-fock-damping PREFIX WEIGHT BYTES`
+optionally mixes early orbital proposals on the first SCF only. It requires
+`--accepted-frame-warm-start`, at least two prefix iterations and a previous
+proposal weight strictly between zero and one. The first proposal is unmixed;
+the prefix is shorter than and consumes the ordinary SCF iteration budget. The
+byte cap bounds one retained FP64 AO-square proposal, not total RSS. The
+physical Fock, residuals and strict final verification are unchanged. A
+reservation refusal is an evaluation failure, not an undamped retry.
+
+All five convergence controls remain independent:
+
+| Flag | Default | Unit |
+| --- | --- | --- |
+| `--energy-change` | `1e-6` | Hartree |
+| `--gradient-rms` | `3e-4` | Hartree/Bohr |
+| `--gradient-max` | `4.5e-4` | Hartree/Bohr |
+| `--displacement-rms` | `1.2e-3` | Angstrom |
+| `--displacement-max` | `1.8e-3` | Angstrom |
+
+`--max-attempts` defaults to 100 and cannot exceed 100; accepted **and rejected**
+steps consume that budget. Reaching the cap stops without fresh-final
+verification, even if the last accepted step meets the five criteria. Initial
+preparation and fresh-final verification are counted separately as derivative
+work. Trust-radius controls are
+`--initial-radius 0.1`, `--minimum-radius 1e-8`, and `--maximum-radius 0.5`
+(Bohr). Other controls are `--curvature-tolerance 1e-7`,
+`--raw-symmetry-tolerance 1e-10` (Hartree/Bohr²),
+`--minimum-mode-overlap 0.5`, `--minimum-occupied-overlap 0.7`, and
+`--acceptance-ratio 0.1`. SCF defaults are 240 iterations, `--diis-history 8`,
+`--energy-tolerance 1e-13`, and `--density-tolerance 1e-11`. The final JSON
+records these controls; explicit values do not relax native accepted-state
+verification.
+Derivative work/response controls are the same as
+[the native CPU Hessian command](native_cli.md#native-cpu-hessian-and-hvp).
+
+The saddle task accepts the same optional packed ERI value cap described in
+[the native CPU Hessian command](native_cli.md#native-cpu-hessian-and-hvp).
+It applies throughout the solve, independently of cold Fock damping and
+accepted-frame warm starts. Neither proposal mixing nor a warm seed can make
+an over-budget packed request fall back to ordinary values.
+
+`--saddle-budget-bytes` (128 MiB) bounds the corrector and, separately, final
+harmonic analysis. `--root-budget-bytes` (128 MiB) bounds retained orbital
+panels and root-tracking matrices, including the current orbital export
+reservation and any retained native seed snapshots. Once an accepted frame
+exists, it also includes the modeled cross-geometry overlap workspace. Mass-centroid
+registration shifts only the centres used by the overlap; it does not copy the
+normalized basis or alter the trial system used by SCF and derivatives. The root
+panels, overlap workspace and retained state must fit before SCF preparation.
+Capturing a new seed has a separate check against the remaining root budget. These
+are owner-specific numeric bounds, not an aggregate RSS promise; other primal/provider
+scratch, allocation metadata, JSON and process overhead are excluded. `--output-budget-bytes`
+also admits the task's dense result panels. `--max-coordinates` imposes an
+optional tighter geometry limit; otherwise the checked byte budgets control
+admission. Bounded storage does not imply practical electronic work at the
+largest admitted dimension.
+
+For qualified CPU Direct FP64 saddle runs, `--host-bytes` also admits an
+aggregate **modeled** host peak. Optional
+`--host-reserve-bytes` and `--headroom-fraction` reduce the effective limit. One
+two-frame envelope covers caller panels, accepted/trial systems, coefficients
+and occupied-root tracking while the corrector and native energy/forces/Hessian
+batch coexist. With `--accepted-frame-warm-start`, that envelope includes both
+detached seed snapshots; the native batch lease also covers physical validation
+in the seed's source metric before restoring it. A qualified cold Fock damping
+prefix adds its proposal matrix to the first SCF's lease; the explicit proposal
+cap still applies. The separately qualified Cs46 and I28 protocols retain their
+operator and optimizer gates; their lease includes ECP setup, the bounded force
+source, and seed source-metric preparation. The batch requires at least the
+larger of the dense Hessian minimum and physical orbital export scratch. Spare
+bytes, up to the derivative
+cap, allow the faster Hessian schedules when they fit. Final harmonic analysis
+is checked separately from the electronic phase. The individual saddle, root and
+derivative budgets still apply. With `--json`, `host_admission` reports the
+effective limit and the minimum and selected modeled peaks for admitted phases;
+this is not a process RSS limit and excludes JSON, metadata parsing, allocator
+overhead and unmodeled provider storage.
+
+With `--json`, stdout contains one final `generativeqc.native-molecular-saddle-result/v1`
+record. `--progress-json` streams derivative-stage and last-accepted optimizer
+observations as JSON lines to stderr. `in_progress` is an observation, not a
+termination reason; read the final receipt for the outcome. The result separates
+optimizer attempts, SCF iterations/Fock builds and completed Hessian-source work.
+The latter includes response, integral, moving-grid XC, scalar ECP and D3 work
+where applicable, not work from the separate primal force or an unfinished
+Hessian. A freshly verified
+minimum or higher-index saddle reports `other_index`, `stationary_verified=true`
+and `converged=false`. Available harmonics describe the verified stationary
+point, not a successful first-order saddle. Each native
+energy/gradient evaluation additionally reports `system_prepare`, `batch_prepare`
+and `scf_forces` phase starts and completions (or failures), with coordinates
+and elapsed time; terminal phase records include `phase_seconds`. A phase start
+is not evidence of convergence or completed work. If the process is interrupted
+before a terminal record, use the external wall timer rather than the last
+record's timestamp as the total duration. Completed derivative records identify
+actual `accepted_frame_warm_start` use and retained `root_seed_snapshot_bytes`.
+
+For deeper CPU SCF diagnostics, set `GENERATIVEQC_DF_PROGRESS_TRACE` to a fresh
+JSONL path. The separate append-only journal records RKS/UKS SCF scopes, basis
+and grid sizes, physical-evaluation durations and completed iteration/Fock-build
+observations, plus terminal counts and convergence when the call returns.
+A physical evaluation or SCF scope returning is not itself convergence; a missing
+scope end denotes interrupted/incomplete evidence. This diagnostic does not
+change tolerances or count in-flight work as completed in the final result.
+
+The last fully accepted coordinates, energy, gradient and **raw** Hessian survive
+algorithm failures. An initial derivative failure has no accepted state and
+publishes null derivative panels plus the original coordinates. A verified
+stationary result additionally publishes mass-weighted and Cartesian normal
+modes and signed, **unscaled** frequencies in cm⁻¹. Harmonic analysis checks
+raw symmetry before roundoff averaging its own copy; the published raw Hessian
+is unchanged. Cartesian curvatures are explicitly separate from frequencies.
+Harmonic rank/index disagreement or mode-publication failure retains the
+verified geometry but prevents a successful task result.
+
+For independent electronic-root checks, `--occupied-state-budget-bytes N`
+adds `occupied_state` to the final record. It contains native-order AO rows
+and occupied orbital columns, with one channel for RKS or alpha then beta for
+UKS. The coefficients come from the frame that supplied the published
+derivatives, including the fresh final verification on convergence. No new
+SCF is run, and no rejected trial coefficients are emitted. The separate budget
+covers the FP64 coefficient payload, not JSON overhead. Without an accepted
+state the field is null; an export refusal also leaves it null, reports
+`occupied_state_export_failure`, and makes the requested endpoint unsuccessful
+without removing the derivative receipt.
+
+Exit zero requires a freshly verified first-order saddle **and** successful
+harmonic publication. Other indices, nonnegative targets, attempt/resource
+limits, derivative failures and cancellation are not success. SIGINT/SIGTERM
+request cancellation after the current synchronous derivative stage completes;
+they do not interrupt native source cleanup. Input/closure/argument refusals
+before the task starts produce no result. Small all-electron controls do not
+qualify Ni/ECP transition states or practical 25–40-atom complete electronic work.
+
 ## Python saddle interfaces
 
 `generativeqc.saddle.correct_saddle` binds that same native corrector to Python
 energy/gradient and raw-Hessian callbacks. It does not reimplement the optimizer.
 `generativeqc.saddle.optimize_saddle` supplies the molecular adapter, using an
 existing `Calculator` without switching the method, basis or grid. These APIs do
-not change `generativeqc optimize`, which remains a Python-free minimum search;
-there is not yet a molecular TS CLI task.
+not change `generativeqc optimize`, which remains a Python-free minimum search.
+The separate {ref}`native saddle command <native-saddle-cli>` binds the same
+derivative owners without Python.
 
 ### Small all-electron control
 
@@ -185,31 +362,73 @@ endpoint includes fresh final derivatives, not just the last accepted step.
 (python-saddle-backends)=
 ### Admission and execution
 
-The molecular adapter requires an already qualified public Hessian and forces,
-CPU FP64 direct all-electron unpolarized full-range hybrid RKS, and one fixed
-charge with multiplicity one. Semilocal-only, range/nonlocal, UKS, ECP, DF and
-CUDA calculators are not admitted by this adapter. A qualified uncut two-body
-D3(BJ) correction remains part of the same total MethodIR. This narrower adapter
-does not promote an unqualified derivative domain. In particular, it does not
-deliver the requested Ni/I/Cs transition-state endpoint.
+The molecular adapter requires an admitted public Hessian and a prepared native
+force owner, CPU FP64 direct canonical B3LYP RKS/UKS, and one fixed charge
+and multiplicity. Restricted calculations require multiplicity one; UKS must
+already have public Hessian admission. Semilocal-only, range/nonlocal, DF
+and CUDA calculators are not admitted by this adapter. A qualified uncut two-body
+D3(BJ) correction remains part of the same total MethodIR. Scalar ECP saddle
+admission requires real-spherical canonical B3LYP-D3(BJ) RKS,
+`accepted_frame_warm_start=True`, and `initial_guess=None` on the calculator.
+Cs46 def2-ECP requires explicit `cold_fock_damping=RksColdFockDamping(...)`.
+I28 def2-ECP instead requires `cold_fock_damping=None`,
+`options=SaddleOptions(project_rigid_motions=True, initial_radius=0.015,
+maximum_radius=0.03)` or smaller radii (Bohr), and
+`minimum_occupied_overlap=0.99` or higher. Each ECP center must use the actual
+qualified def2 operator; mixing the two ECP families is not admitted for saddle
+correction. These restrictions do not qualify arbitrary initial geometries.
 
-One prepared native SCF supplies energy/forces and the raw Hessian at each
-geometry. All electronic owners close before additive D3 curvature publication.
-No reference engine, finite differences, external optimizer or preliminary
-lower-level calculation runs in production. Independent cold SCFs must preserve
-the occupied subspace relative to the **last accepted** state: the smallest
-principal cross-geometry AO overlap must meet `minimum_occupied_overlap`
-(default `0.9`). Rejected trial roots never replace the accepted reference.
+One prepared native SCF supplies native energy/forces and the raw Hessian at each
+geometry. The Hessian callback consumes that retained batch through the same
+native CPU bridge as `Calculator.hessian`; coupled response and exactly-once
+D3 curvature are composed in C++. Python does not reconstruct AO/grid owners,
+solve electronic response or compile derivative code at runtime. Missing native
+force or second-order closure fails explicitly rather than falling back to the
+development Python numerical path. Canonical C and integer occupations cross a
+separate bounded bridge only for root tracking, not to implement derivatives.
+The obsolete molecular `cache` option is removed; no compiler cache is needed
+by this precompiled endpoint. No reference engine, finite differences, external
+optimizer or preliminary lower-level calculation runs in production.
+
+`max_eri_primitives` and `max_map_terms` optionally override the native primitive
+and contraction/assembly work caps for each complete Hessian request, as defined in the
+[native CPU derivative contract](../developer/dft_hessian.md#linked-native-cpu-hessian-endpoint).
+It is not a bound on time, induced-Fock work or the complete optimization, and
+does not promote an unqualified molecular domain.
+
+Each SCF must preserve the occupied subspace relative to the **last accepted**
+state: the smallest
+principal cross-geometry AO overlap in **each occupied spin channel** must meet
+`minimum_occupied_overlap` (default `0.9`). Each channel retains its integer
+population; an empty channel must remain empty. Independent occupied-orbital
+gauge rotations do not change this test, and one continuous spin cannot mask
+a root change in the other. Rejected trial roots never replace the accepted reference.
+Pass `accepted_frame_warm_start=True` for the same opt-in snapshot policy as
+the CLI; `root_overlap_budget_bytes` then also accounts for the retained
+accepted and trial seed storage. This is continuation of an occupied branch,
+not a guarantee that it is the lowest-energy root.
+With canonical B3LYP-D3(BJ) RKS and `Calculator(..., initial_guess=None)`, pass
+`cold_fock_damping=RksColdFockDamping(prefix_iterations, previous_weight, maximum_bytes)`
+from `generativeqc.saddle` for the same bounded first-frame proposal policy.
+For this comparison alone, the current AO centres are translated to the last
+accepted geometry's mass-weighted centre. This removes arbitrary whole-molecule
+translation, which otherwise attenuates compact core-orbital overlaps even for
+an unchanged state. AO coefficients do not change under this translation.
+Rotations are not registered because the finite angular grid has a fixed
+orientation. Production coordinates, derivatives, steps and the unaligned
+convergence RMS conventions are unchanged. Evaluation records report the
+comparison frame and its translation in Bohr.
 This fail-closed local policy is not an electronic stability proof, a guarantee
 of the global ground state or an unrestricted root-selection algorithm.
 
 (python-saddle-values)=
 ### Inputs and outputs
 
-Atoms and callback coordinates use Bohr in fixed nucleus order, with at most
-300 Cartesian components. Molecular calls require one positive physical or
-isotopic mass per atom in dalton. Derivative callbacks return Hartree energy,
-gradient (not forces) of shape `(N, 3)` in Hartree/Bohr and raw Hessian of shape
+Atoms and callback coordinates use Bohr in fixed nucleus order and must fit
+the native numerical budget and any explicit coordinate limit. Molecular calls
+require one positive physical or isotopic mass per atom in dalton. Derivative
+callbacks return Hartree energy, gradient (not forces) of shape `(N, 3)` in
+Hartree/Bohr and raw Hessian of shape
 `(3N, 3N)` in Hartree/Bohr². Inputs must be real and finite; complex, boolean
 and string arrays are not silently converted. The native reference controls,
 attempt counting and unaligned `3N` RMS conventions are defined above.
@@ -221,6 +440,13 @@ geometry and receipt, even after rejection. Returning true cancels; None/false
 continues. `evaluation_progress` additionally receives start/complete/failed
 derivative stages, coordinates, elapsed seconds and completed SCF/response work.
 Those observer calls are not optimizer iterations.
+
+`RksColdFockDamping` is immutable. `prefix_iterations` is an integer from 2
+through `2**32 - 1` and must be less than the solver's SCF iteration limit.
+The first proposal is unmixed; each later proposal in the prefix mixes in
+`previous_weight` of the previous proposal, strictly between 0 and 1. These
+steps count against the normal SCF limit. `maximum_bytes` is a positive
+integer less than `2**63` for the extra retained FP64 AO-square matrix.
 
 `SaddleResult` separates native execution from verified convergence. Inspect
 `converged`, `receipt`, `detail` and `failures`; zero C execution status alone is
@@ -235,6 +461,8 @@ symmetry gate; the optimizer result always retains the unmodified raw Hessian.
 ### Failure publication
 
 Invalid controls, shapes, units and masses raise ValueError or TypeError.
+Invalid `RksColdFockDamping` fields raise ValueError at construction; a
+prefix incompatible with the SCF limit is rejected when preparing the solve.
 Unqualified molecular domains raise NotImplementedError before SCF; native
 numeric-capacity and molecular output preflight refusals raise MemoryError.
 Library and ABI errors raise RuntimeError. Exceptions from derivative, progress
@@ -250,7 +478,7 @@ Publication also fails if harmonic rigid-mode rank differs from the native
 optimizer, or if a verified native saddle's negative-mode count changes after
 mass weighting. The latter check includes soft negative modes, not only
 significant imaginary frequencies; no mode is deleted to obtain agreement.
-Completed SCF/response counts do not invent partially completed failed work;
+Completed SCF and Hessian-source counts do not include unfinished work;
 `work_counters_complete` and `work_counters_scope` make that limitation explicit.
 The attempt cap, a nonnegative target, lost tracking, ambiguous curvature and
 cancellation are never reported as successful index-one convergence.
@@ -264,8 +492,21 @@ usable after callback return. No callback retains a borrowed C pointer, and no
 prepared electronic owner survives the molecular endpoint, including failures.
 Changing the calculator's physical model during a callback fails explicitly.
 
-`maximum_numeric_bytes` bounds the native optimizer only; overlap, integral,
-grid and output controls bound their named providers independently. Neither
+The initial cold RKS preparation copies `RksColdFockDamping` controls and
+owns its retained proposal matrix. The cap covers only that extra matrix,
+not ordinary SCF scratch. Warm continuations and warm retries do not retain
+or use the cold proposal prefix.
+
+`SaddleOptions.maximum_numeric_bytes` bounds the native optimizer only. The
+separate `optimize_saddle` keyword `numeric_budget_bytes` (default 512 MiB)
+bounds each native Hessian's aggregate numerical reservation. The nested
+`response_budget_bytes` (default 128 MiB) bounds response resources, including
+optional resident coordinate sources. Overlap, integral, grid and output
+controls keep their own bounds. Changing a capacity neither raises the work
+caps nor qualifies a new molecular domain. The root
+overlap budget separately admits canonical-frame export (verified frame,
+staged C and caller C) and the rectangular cross-geometry overlap matrix;
+it excludes producer eigensolver scratch and detached Python copies. Neither
 these bounds nor their sum is a whole-process peak-RSS claim. Complete endpoint
 seconds include preparation, derivative work, native optimization and final
 mode analysis. Qualification must independently measure process peak memory

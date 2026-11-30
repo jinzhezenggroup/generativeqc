@@ -17,9 +17,13 @@ capability authorities, serialization, and status handling.
 - [generativeqc_initial_guess_auto_kind_v1](#native-c-generativeqc-initial-guess-auto-kind-v1)
 - [generativeqc_initial_guess_auto_system_kind_v1](#native-c-generativeqc-initial-guess-auto-system-kind-v1)
 - [generativeqc_initial_guess_auto_kind_v2](#native-c-generativeqc-initial-guess-auto-kind-v2)
+- [generativeqc_initial_guess_default_kind_v1](#native-c-generativeqc-initial-guess-default-kind-v1)
 - [generativeqc_initial_guess_auto_system_kind_v2](#native-c-generativeqc-initial-guess-auto-system-kind-v2)
 - [generativeqc_calculation_get_initial_guess_diagnostic](#native-c-generativeqc-calculation-get-initial-guess-diagnostic)
 - [generativeqc_batch_get_initial_guess_diagnostic](#native-c-generativeqc-batch-get-initial-guess-diagnostic)
+- [generativeqc_host_resources_create_v1](#native-c-generativeqc-host-resources-create-v1)
+- [generativeqc_host_resources_destroy_v1](#native-c-generativeqc-host-resources-destroy-v1)
+- [generativeqc_host_resources_snapshot_v1](#native-c-generativeqc-host-resources-snapshot-v1)
 - [generativeqc_device_resources_create](#native-c-generativeqc-device-resources-create)
 - [generativeqc_device_resources_destroy](#native-c-generativeqc-device-resources-destroy)
 - [generativeqc_device_resources_read](#native-c-generativeqc-device-resources-read)
@@ -30,6 +34,9 @@ capability authorities, serialization, and status handling.
 - [generativeqc_scf_effort_verify_v1](#native-c-generativeqc-scf-effort-verify-v1)
 - [generativeqc_correlation_convergence_query_v1](#native-c-generativeqc-correlation-convergence-query-v1)
 - [generativeqc_cbs_extrapolation_query_v1](#native-c-generativeqc-cbs-extrapolation-query-v1)
+- [generativeqc_cbs_schedule_query_v1](#native-c-generativeqc-cbs-schedule-query-v1)
+- [generativeqc_cbs_compose_v1](#native-c-generativeqc-cbs-compose-v1)
+- [generativeqc_cbs_convergence_query_v1](#native-c-generativeqc-cbs-convergence-query-v1)
 - [generativeqc_hf_plan_query_v1](#native-c-generativeqc-hf-plan-query-v1)
 - [generativeqc_hf_verify_final_v1](#native-c-generativeqc-hf-verify-final-v1)
 - [generativeqc_response_recycle_capacity_v1_get](#native-c-generativeqc-response-recycle-capacity-v1-get)
@@ -63,6 +70,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_system_create_basis_template_v1](#native-c-generativeqc-system-create-basis-template-v1)
 - [generativeqc_builtin_basis_count_v1](#native-c-generativeqc-builtin-basis-count-v1)
 - [generativeqc_builtin_basis_name_v1](#native-c-generativeqc-builtin-basis-name-v1)
+- [generativeqc_builtin_basis_resolve_name_v1](#native-c-generativeqc-builtin-basis-resolve-name-v1)
 - [generativeqc_builtin_basis_query_v1](#native-c-generativeqc-builtin-basis-query-v1)
 - [generativeqc_system_create_builtin_basis_v1](#native-c-generativeqc-system-create-builtin-basis-v1)
 - [generativeqc_system_destroy](#native-c-generativeqc-system-destroy)
@@ -81,9 +89,13 @@ capability authorities, serialization, and status handling.
 - [generativeqc_basis_project_cpu_v1](#native-c-generativeqc-basis-project-cpu-v1)
 - [generativeqc_system_df_gradient_cuda](#native-c-generativeqc-system-df-gradient-cuda)
 - [generativeqc_calculation_prepare](#native-c-generativeqc-calculation-prepare)
+- [generativeqc_calculation_prepare_with_host_resources_v1](#native-c-generativeqc-calculation-prepare-with-host-resources-v1)
 - [generativeqc_system_create_named_ks_v1](#native-c-generativeqc-system-create-named-ks-v1)
 - [generativeqc_calculation_prepare_named_ks_v1](#native-c-generativeqc-calculation-prepare-named-ks-v1)
 - [generativeqc_batch_prepare_named_ks_v1](#native-c-generativeqc-batch-prepare-named-ks-v1)
+- [generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1](#native-c-generativeqc-batch-prepare-named-ks-with-direct-host-resources-v1)
+- [generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1](#native-c-generativeqc-batch-prepare-named-ks-with-host-hessian-resources-v1)
+- [generativeqc_batch_prepare_named_ks_cold_rks_v1](#native-c-generativeqc-batch-prepare-named-ks-cold-rks-v1)
 - [generativeqc_ks_d3_resource_query_v1](#native-c-generativeqc-ks-d3-resource-query-v1)
 - [generativeqc_ks_d4_resource_query_v1](#native-c-generativeqc-ks-d4-resource-query-v1)
 - [generativeqc_calculation_prepare_named_ks_with_device_resources_v1](#native-c-generativeqc-calculation-prepare-named-ks-with-device-resources-v1)
@@ -193,8 +205,13 @@ capability authorities, serialization, and status handling.
 - [generativeqc::System::get](#native-cpp-generativeqc-system-get)
 - [generativeqc::System::atom_count](#native-cpp-generativeqc-system-atom-count)
 - [generativeqc::CalculationResult](#native-cpp-generativeqc-calculationresult)
+- [generativeqc::HostResources](#native-cpp-generativeqc-hostresources)
+- [generativeqc::HostResources::HostResources](#native-cpp-generativeqc-hostresources-hostresources)
+- [generativeqc::HostResources::snapshot](#native-cpp-generativeqc-hostresources-snapshot)
+- [generativeqc::HostResources::get](#native-cpp-generativeqc-hostresources-get)
 - [generativeqc::Calculation](#native-cpp-generativeqc-calculation)
 - [generativeqc::Calculation::Calculation](#native-cpp-generativeqc-calculation-calculation)
+- [generativeqc::Calculation::Calculation-host-resources](#native-cpp-generativeqc-calculation-calculation-host-resources)
 - [generativeqc::Calculation::Calculation-named-ks](#native-cpp-generativeqc-calculation-calculation-named-ks)
 - [generativeqc::Calculation::~Calculation](#native-cpp-generativeqc-calculation-destructor-calculation)
 - [generativeqc::Calculation::Calculation-copy](#native-cpp-generativeqc-calculation-calculation-copy)
@@ -207,11 +224,21 @@ capability authorities, serialization, and status handling.
 - [generativeqc::DensityFittingMetricDiagnostic](#native-cpp-generativeqc-densityfittingmetricdiagnostic)
 - [generativeqc::Batch](#native-cpp-generativeqc-batch)
 - [generativeqc::Batch::Batch](#native-cpp-generativeqc-batch-batch)
+- [generativeqc::Batch::prepare_named_ks](#native-cpp-generativeqc-batch-prepare-named-ks)
+- [generativeqc::Batch::prepare_named_ks_with_direct_host_resources](#native-cpp-generativeqc-batch-prepare-named-ks-with-direct-host-resources)
 - [generativeqc::Batch::~Batch](#native-cpp-generativeqc-batch-destructor-batch)
 - [generativeqc::Batch::Batch-copy](#native-cpp-generativeqc-batch-batch-copy)
 - [generativeqc::Batch::operator=-copy](#native-cpp-generativeqc-batch-copy-assignment-copy)
 - [generativeqc::Batch::Batch-move](#native-cpp-generativeqc-batch-batch-move)
 - [generativeqc::Batch::size](#native-cpp-generativeqc-batch-size)
+- [generativeqc::Batch::ks_hessian](#native-cpp-generativeqc-batch-ks-hessian)
+- [generativeqc::Batch::ks_hvp](#native-cpp-generativeqc-batch-ks-hvp)
+- [generativeqc::Batch::ks_cpu_hessian](#native-cpp-generativeqc-batch-ks-cpu-hessian)
+- [generativeqc::Batch::ks_cpu_hessian_recycled](#native-cpp-generativeqc-batch-ks-cpu-hessian-recycled)
+- [generativeqc::Batch::ks_cpu_hessian_sequential](#native-cpp-generativeqc-batch-ks-cpu-hessian-sequential)
+- [generativeqc::Batch::ks_cpu_hvp](#native-cpp-generativeqc-batch-ks-cpu-hvp)
+- [generativeqc::Batch::ks_cpu_hvp_batch](#native-cpp-generativeqc-batch-ks-cpu-hvp-batch)
+- [generativeqc::Batch::ks_cpu_hvp_batch_minimum_bytes](#native-cpp-generativeqc-batch-ks-cpu-hvp-batch-minimum-bytes)
 - [generativeqc::Batch::execute](#native-cpp-generativeqc-batch-execute)
 - [generativeqc::Batch::clear_warm_starts](#native-cpp-generativeqc-batch-clear-warm-starts)
 - [generativeqc::Batch::set_warm_start_updates](#native-cpp-generativeqc-batch-set-warm-start-updates)
@@ -226,9 +253,26 @@ capability authorities, serialization, and status handling.
 - [generativeqc::KsComposition::add_semilocal](#native-cpp-generativeqc-kscomposition-add-semilocal)
 - [generativeqc::KsComposition::add_exact_exchange](#native-cpp-generativeqc-kscomposition-add-exact-exchange)
 - [generativeqc::KsComposition::prepare](#native-cpp-generativeqc-kscomposition-prepare)
+- [generativeqc_ks_hessian_cuda_version_v2](#native-c-generativeqc-ks-hessian-cuda-version-v2)
+- [generativeqc_ks_hessian_default_options_v2](#native-c-generativeqc-ks-hessian-default-options-v2)
+- [generativeqc_ks_hessian_cuda_v2](#native-c-generativeqc-ks-hessian-cuda-v2)
+- [generativeqc_ks_hessian_cpu_version_v1](#native-c-generativeqc-ks-hessian-cpu-version-v1)
+- [generativeqc_ks_hessian_cpu_method_v1](#native-c-generativeqc-ks-hessian-cpu-method-v1)
+- [generativeqc_ks_hessian_cpu_model_match_v1](#native-c-generativeqc-ks-hessian-cpu-model-match-v1)
+- [generativeqc_ks_hessian_cpu_default_options_v1](#native-c-generativeqc-ks-hessian-cpu-default-options-v1)
+- [generativeqc_ks_hessian_cpu_minimum_bytes_v1](#native-c-generativeqc-ks-hessian-cpu-minimum-bytes-v1)
+- [generativeqc_ks_hessian_cpu_v1](#native-c-generativeqc-ks-hessian-cpu-v1)
+- [generativeqc_ks_hessian_cpu_recycled_v1](#native-c-generativeqc-ks-hessian-cpu-recycled-v1)
+- [generativeqc_ks_hessian_cpu_sequential_v1](#native-c-generativeqc-ks-hessian-cpu-sequential-v1)
+- [generativeqc_ks_hvp_cpu_batch_v1](#native-c-generativeqc-ks-hvp-cpu-batch-v1)
+- [generativeqc_ks_hvp_cpu_batch_minimum_bytes_v1](#native-c-generativeqc-ks-hvp-cpu-batch-minimum-bytes-v1)
+- [generativeqc_ks_hvp_cpu_prepared_minimum_bytes_v1](#native-c-generativeqc-ks-hvp-cpu-prepared-minimum-bytes-v1)
 - [generativeqc_precision_admission_query_v1](#native-c-generativeqc-precision-admission-query-v1)
 - [generativeqc_precision_candidate_query_v1](#native-c-generativeqc-precision-candidate-query-v1)
 - [generativeqc_precision_controls_query_v1](#native-c-generativeqc-precision-controls-query-v1)
+- [generativeqc_precision_candidate_action_query_v1](#native-c-generativeqc-precision-candidate-action-query-v1)
+- [generativeqc_precision_audit_seed_action_query_v1](#native-c-generativeqc-precision-audit-seed-action-query-v1)
+- [generativeqc_precision_audit_seed_capture_query_v1](#native-c-generativeqc-precision-audit-seed-capture-query-v1)
 - [generativeqc_precision_execution_callback_v1](#native-c-generativeqc-precision-execution-callback-v1)
 - [generativeqc_precision_execution_run_v1](#native-c-generativeqc-precision-execution-run-v1)
 - [generativeqc_observable_comparison_query_v1](#native-c-generativeqc-observable-comparison-query-v1)
@@ -249,6 +293,8 @@ capability authorities, serialization, and status handling.
 - [generativeqc_saddle_progress_v1](#native-c-generativeqc-saddle-progress-v1)
 - [generativeqc_saddle_cancellation_v1](#native-c-generativeqc-saddle-cancellation-v1)
 - [generativeqc_saddle_correct_v1](#native-c-generativeqc-saddle-correct-v1)
+- [generativeqc_cbs_execute_v1](#native-c-generativeqc-cbs-execute-v1)
+- [generativeqc_cbs_execution_result_release_v1](#native-c-generativeqc-cbs-execution-result-release-v1)
 
 (native-c-generativeqc-ks-nonlocal-grid-version-v1)=
 ## generativeqc_ks_nonlocal_grid_version_v1
@@ -391,6 +437,33 @@ population, preparation-budget, or density gates. HF requires the RHF method.
 
 **Execution.** Synchronous, allocation-free discovery; no context, device, or scientific work.
 
+(native-c-generativeqc-initial-guess-default-kind-v1)=
+## generativeqc_initial_guess_default_kind_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_initial_guess_default_kind_v1 ( const generativeqc_initial_guess_auto_policy * request , uint32_t * descriptor_kind ) ;
+```
+
+**Behavior.** Select the native automatic cold-start descriptor for a model, preferring
+HUCKEL over MINAO when supported. Does not alter explicitly supplied descriptors.
+
+**Inputs.** Same model facts as generativeqc_initial_guess_auto_kind_v1, but atomic_numbers
+must be NULL and atom_count zero. Precision describes the seed, not target arithmetic.
+
+**Outputs.** On SUCCESS, writes a kind suitable for initial_guess_options.kind: AUTO_HUCKEL_CPU
+or AUTO_CPU on CPU, HUCKEL or MINAO on CUDA, or zero for a core-density start. CPU automatic
+kinds still require native per-system admission. CUDA callers must use the corresponding
+system policy query before installing a nonzero kind to retain automatic fallback.
+
+**Lifetime.** Borrows the request for the call; retains no storage.
+
+**Errors.** Uses the v1 model query status codes, rejects atom lists, and preserves output on
+failure.
+
+**Execution.** Synchronous, allocation-free and context-free; performs no scientific or device work.
+
 (native-c-generativeqc-initial-guess-auto-system-kind-v2)=
 ## generativeqc_initial_guess_auto_system_kind_v2
 
@@ -470,6 +543,70 @@ to the caller. Keep the owner and its context alive throughout the call.
 and destruction. No concurrent execute/query or destroy/use is supported.
 
 **Units.** Capacity is bytes and preparation_seconds is seconds; work counters are counts.
+
+(native-c-generativeqc-host-resources-create-v1)=
+## generativeqc_host_resources_create_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_host_resources_create_v1 ( uint64_t maximum_bytes , generativeqc_host_resources * * resources ) ;
+```
+
+**Behavior.** Create an explicit shared cap for modeled native host reservations.
+Supported owners sum retained capacity and serialize their setup/replay workspace.
+
+**Inputs.** maximum_bytes is the effective cap after any caller margins; zero is valid.
+
+**Outputs.** Clears the output slot and publishes one metadata handle on success.
+
+**Lifetime.** Destroy the metadata handle with generativeqc_host_resources_destroy_v1.
+Successfully prepared owners retain their reservations independently.
+
+**Errors.** A null output returns INVALID_ARGUMENT; allocation failure returns OUT_OF_MEMORY.
+
+**Execution.** Synchronous metadata operation, with no context or backend initialization.
+
+**Units.** Bytes of modeled capacity, excluding opaque library allocations and process RSS.
+
+(native-c-generativeqc-host-resources-destroy-v1)=
+## generativeqc_host_resources_destroy_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API void generativeqc_host_resources_destroy_v1 ( generativeqc_host_resources * resources ) ;
+```
+
+**Behavior.** Close the shared cap's metadata handle without revoking outstanding leases.
+
+**Inputs.** A live matching handle, or NULL for a no-op.
+
+**Lifetime.** No further use of the handle is allowed. Prepared owners stay valid.
+
+**Execution.** Must not race another call borrowing this metadata handle.
+
+(native-c-generativeqc-host-resources-snapshot-v1)=
+## generativeqc_host_resources_snapshot_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_host_resources_snapshot_v1 ( const generativeqc_host_resources * resources , generativeqc_host_resource_snapshot * output ) ;
+```
+
+**Behavior.** Return the sum of retained reservations, the largest serialized workspace
+reservation and the count of active owners (including in-flight preparations).
+
+**Inputs.** A live handle and output tagged with sizeof and GENERATIVEQC_ABI_VERSION.
+
+**Outputs.** One coherent snapshot; no fields are changed on failure.
+
+**Errors.** Null inputs return INVALID_ARGUMENT; incompatible output tags return ABI_MISMATCH.
+
+**Execution.** May run during preparation or replay on another context using this cap.
+
+**Units.** The limit, retained and workspace fields are modeled bytes, not allocator telemetry.
 
 (native-c-generativeqc-device-resources-create)=
 ## generativeqc_device_resources_create
@@ -750,6 +887,104 @@ solve, basis lookup, Python/compiler, device work, callback or implicit retry.
 
 **Units.** Exponents, cardinal numbers, weights and coefficients are dimensionless.
 Complete component energies/forces retain Hartree and Hartree/Bohr units.
+
+(native-c-generativeqc-cbs-schedule-query-v1)=
+## generativeqc_cbs_schedule_query_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_cbs_schedule_query_v1 ( const generativeqc_cbs_schedule_descriptor_v1 * descriptor , const generativeqc_cbs_extrapolation_plan_v1 * plan , generativeqc_cbs_schedule_v1 * output ) ;
+```
+
+**Behavior.** Build the sequential CBS component schedule from the extrapolation
+plan. A method is emitted once per basis even when it supplies multiple roles
+or its combined coefficient is zero. The correction slot uses the same basis
+identity decision as CBS convergence allocation.
+
+**Inputs.** Current-ABI descriptors; three lowercase SHA-256 identities, distinct
+low and high; spin_channels is 1 or 2; fitted and fitted_reference are Boolean,
+and a fitted reference requires fitted correlation. Plan weights and
+coefficients must be finite and agree under the six-role ordering.
+
+**Outputs.** Atomically publishes primary-first basis groups, fitting modes, six
+observable role assignments, and their combined coefficients.
+
+**Errors.** INVALID_ARGUMENT for invalid descriptor values or inconsistent plan
+weights; ABI_MISMATCH for incompatible headers; NUMERICAL_FAILURE for nonfinite
+plan values or combined coefficients. Errors leave output unchanged.
+
+**Lifetime.** Borrows descriptors and identity strings for this call only; the
+result retains no pointers.
+
+**Execution.** Synchronous constant-storage host planning only. It performs no
+electronic solve, basis lookup, resource admission, compiler or device work.
+
+**Units.** Coefficients, role masks, basis slots and spin channel counts are
+dimensionless.
+
+(native-c-generativeqc-cbs-compose-v1)=
+## generativeqc_cbs_compose_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_cbs_compose_v1 ( const generativeqc_cbs_extrapolation_plan_v1 * plan , const generativeqc_cbs_observables_v1 * components , generativeqc_cbs_composition_v1 * output ) ;
+```
+
+**Behavior.** Assemble completed focal-point energy and analytic force components
+with the selected extrapolation plan. Form correlation differences before
+weighting. No component execution or convergence certification is implied.
+
+**Inputs.** Current-ABI plan, six finite completed components, and output header.
+Forces are all omitted (count and capacity zero) or match one nonzero xyz
+extent. Caller authenticates model, geometry, backend and convergence.
+
+**Outputs.** Four energies and, if requested, four equal contiguous force blocks.
+On failure all output bytes remain unchanged.
+
+**Errors.** INVALID_ARGUMENT for missing data or invalid dimensions;
+ABI_MISMATCH for incompatible headers; NUMERICAL_FAILURE for nonfinite
+values or intermediates; OUT_OF_MEMORY if force staging cannot be allocated.
+
+**Lifetime.** No storage retained. The force output and output descriptor must
+be disjoint. Input component arrays may share storage with one another.
+
+**Execution.** Synchronous host composition with at most four force blocks of
+staging. No electronic solve, device, compiler or implicit retry.
+
+**Units.** Hartree and Hartree/Bohr; weights are dimensionless.
+
+(native-c-generativeqc-cbs-convergence-query-v1)=
+## generativeqc_cbs_convergence_query_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_cbs_convergence_query_v1 ( const generativeqc_cbs_convergence_descriptor_v1 * descriptor , generativeqc_cbs_convergence_result_v1 * output ) ;
+```
+
+**Behavior.** Use the rounded plan coefficients to allocate one observable
+allowance to each unique correlated component. Combine a reused MP2 role
+before computing the coefficient L1 amplification. Apply the existing
+correlated stopping policy to the resulting per-component allowance.
+
+**Inputs.** Complete current-ABI input and output headers, a finite native
+extrapolation plan, and a declared correction basis role. A supplied total
+budget requires positive energy and max-force allowances; zero omits RMS.
+
+**Outputs.** Publishes both budgets, amplification and stopping limits together.
+Not an observed error or a basis/scientific accuracy certificate.
+
+**Errors.** Invalid arguments, unrepresentable amplification or allocation, and
+incompatible ABI headers reject without publishing any portion of the result.
+
+**Lifetime.** Borrows pointers during this call only. Inputs may overlap outputs.
+
+**Execution.** Constant-storage host policy query only; no solve, context, basis
+lookup, callback, compiler or device work.
+
+**Units.** Allowances use Hartree and Hartree/Bohr; amplification is dimensionless.
 
 (native-c-generativeqc-hf-plan-query-v1)=
 ## generativeqc_hf_plan_query_v1
@@ -1601,6 +1836,31 @@ GENERATIVEQC_API const char * generativeqc_builtin_basis_name_v1 ( uint64_t inde
 
 **Units.** index is dimensionless; names use the established case/underscore aliases on input.
 
+(native-c-generativeqc-builtin-basis-resolve-name-v1)=
+## generativeqc_builtin_basis_resolve_name_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API const char * generativeqc_builtin_basis_resolve_name_v1 ( const char * selector , uint64_t selector_count ) ;
+```
+
+**Behavior.** Resolve an ASCII built-in name using the same catalog and aliases as native CLI.
+
+**Inputs.** selector points to selector_count readable bytes, without a required NUL terminator.
+The supported selector length is 1 to 256 bytes; a name is not a path or system descriptor.
+
+**Outputs.** Returns the NUL-terminated canonical name, or NULL for an invalid or unknown selector.
+
+**Lifetime.** The returned immutable string belongs to the loaded library; no input is retained.
+
+**Errors.** No provider initialization or allocation occurs; a missing name does not admit a
+fallback.
+
+**Execution.** Synchronous metadata lookup without a context, device, compiler or runtime file reads.
+
+**Units.** selector_count is in bytes; the return value is not a basis or execution-capability claim.
+
 (native-c-generativeqc-builtin-basis-query-v1)=
 ## generativeqc_builtin_basis_query_v1
 
@@ -2215,6 +2475,34 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 **Units.** Method energy tolerances use Hartree; geometries use Bohr. Resource limits are bytes,
 and convergence residuals retain the method-specific descriptor meanings.
 
+(native-c-generativeqc-calculation-prepare-with-host-resources-v1)=
+## generativeqc_calculation_prepare_with_host_resources_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_prepare_with_host_resources_v1 ( generativeqc_context * context , const generativeqc_system * system , const generativeqc_method_descriptor * descriptor , const generativeqc_host_resources * resources , generativeqc_calculation * * calculation ) ;
+```
+
+**Behavior.** Prepare one all-electron Direct FP64 CPU RHF/UHF provider with a shared
+modeled host lease covering energy and analytic force replay. Derive capacity from
+the actual system and method controls before preparing the provider.
+
+**Inputs.** Follow generativeqc_calculation_prepare descriptor rules and provide a live
+shared host resource handle. V1 excludes fitting, ECP, and preliminary guess providers.
+
+**Outputs.** Clears the output slot on entry; success publishes one owning calculation.
+
+**Lifetime.** The calculation holds its lease until destruction, even if the host metadata
+handle is destroyed. No lease survives a failed preparation.
+
+**Errors.** Unsupported contexts return NOT_IMPLEMENTED, an insufficient shared cap returns
+OUT_OF_MEMORY, and invalid input/ABI statuses follow the ordinary prepare contract.
+
+**Execution.** Synchronous. Owners sharing a cap serialize numerical workspace across contexts.
+
+**Units.** Bytes of modeled capacity, not an allocator, free-memory, or process RSS limit.
+
 (native-c-generativeqc-system-create-named-ks-v1)=
 ## generativeqc_system_create_named_ks_v1
 
@@ -2256,7 +2544,8 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_prepare_named_ks_v
 headers. descriptor.method must be the PBE_RKS/PBE_UKS transport carrier matching the
 named program's spin. ks_options, when supplied, contributes execution controls only;
 the catalog owns every scientific primitive. NULL ks_options selects level-3 quadrature,
-device-fused XC and a 256 MiB nonlocal budget.
+device-fused XC and a 256 MiB nonlocal budget. The optional CPU DF host limit
+binds the modeled retained/scratch capacity and the named replay properties.
 
 **Outputs.** Clears the output slot on entry and publishes an owned calculation on success.
 
@@ -2264,7 +2553,8 @@ device-fused XC and a 256 MiB nonlocal budget.
 
 **Errors.** Unknown/unavailable programs return NOT_IMPLEMENTED; identity/carrier conflicts
 and changed defining basis data return INVALID_ARGUMENT. Bound composites require their
-actual normalized orbital snapshot. Usual ABI, capacity and numerical gates apply.
+actual normalized orbital snapshot. A short effective CPU DF host limit
+returns OUT_OF_MEMORY before scientific preparation. Usual ABI and numerical gates apply.
 
 **Execution.** Synchronous native preparation, without Python, SCF or reference engines.
 
@@ -2283,7 +2573,8 @@ GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_v1 ( ge
 
 **Inputs.** systems/system_count and flags follow generativeqc_batch_prepare. The method and
 named descriptors follow generativeqc_calculation_prepare_named_ks_v1, including exact
-identity checks and execution-control-only ks_options.
+identity checks and execution-control-only ks_options. The CPU DF host limit
+covers the aggregate retained fleet plus the largest serialized workspace.
 
 **Outputs.** Clears the output slot on entry; success publishes one owning batch.
 
@@ -2294,6 +2585,97 @@ identity checks and execution-control-only ks_options.
 **Execution.** Synchronous; replay and failure isolation use the ordinary native batch API.
 
 **Units.** Coordinates in Bohr, energies in Hartree and capacities in bytes.
+
+(native-c-generativeqc-batch-prepare-named-ks-with-direct-host-resources-v1)=
+## generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1 ( generativeqc_context * context , const generativeqc_system * const * systems , uint32_t system_count , const generativeqc_method_descriptor * descriptor , const generativeqc_named_ks_descriptor * name , generativeqc_batch_flags flags , const generativeqc_host_resources * resources , uint64_t maximum_bytes , generativeqc_property_flags properties , generativeqc_batch * * batch ) ;
+```
+
+**Behavior.** Prepare an admitted ordinary all-electron Direct CPU FP64 KS fleet. Reserve
+retained capacity and the largest serialized workspace on the supplied host ledger.
+
+**Inputs.** Live CPU context, named systems, solver controls, a live host ledger and an effective
+local byte limit no greater than INT64_MAX. Request ENERGY or ENERGY | FORCES; force
+admission requires KS export.
+Only ENABLE_WARM_STARTS and DISABLE_KS_EXPORT batch flags are accepted.
+
+**Outputs.** Clears batch on entry; publishes one owning batch on success. An energy-only lease
+cannot execute forces. Admission checks the prepared force capability of every item.
+
+**Lifetime.** Copies inputs and retains the shared ledger; the resource metadata handle may be
+destroyed before replay. The context must outlive the batch.
+
+**Errors.** Rejects unqualified programs, incompatible providers or a short local/shared budget;
+a refusal publishes no batch or lease and performs no unbudgeted retry.
+
+**Execution.** Synchronous preparation and native replay serialize using the shared workspace.
+
+**Units.** Coordinates in Bohr, energies in Hartree, forces in Hartree/Bohr, capacities in bytes.
+
+(native-c-generativeqc-batch-prepare-named-ks-with-host-hessian-resources-v1)=
+## generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1 ( generativeqc_context * context , const generativeqc_system * const * systems , uint32_t system_count , const generativeqc_method_descriptor * descriptor , const generativeqc_named_ks_descriptor * name , generativeqc_batch_flags flags , const generativeqc_host_resources * resources , uint64_t maximum_bytes , uint64_t derivative_workspace_bytes , generativeqc_batch * * batch ) ;
+```
+
+**Behavior.** Prepare a linked CPU Direct FP64 KS fleet for energy replay and
+Hessian/HVP. Charge retained providers and serialized primal workspace plus the declared
+derivative workspace against the local effective limit and the supplied shared host ledger.
+An explicit packed ERI request charges the actual packed value array and independently
+enforces the named descriptor's fleet-wide packed value cap.
+Admitted scalar ECP systems include their conservative setup workspace in the lease.
+For admitted all-electron methods, RESERVE_HOST_HESSIAN_FORCES additionally models
+the native force workspace and enables force replay on the same batch.
+
+**Inputs.** A live CPU context, named systems, a live host ledger, an effective
+local byte limit and a positive derivative workspace. Only the warm-start and
+host-Hessian force-reservation batch flags are allowed.
+
+**Outputs.** Clears the output slot on entry; success publishes one owning batch.
+
+**Lifetime.** The batch outlives the borrowed resources handle; the context must outlive the batch.
+
+**Errors.** Refuses insufficient capacity, out-of-scope providers and nonpositive derivative caps.
+
+**Execution.** Synchronous; admitted primal replay and derivatives serialize on the same host lease.
+
+**Units.** Capacities in bytes; energy and derivatives follow the named KS and Hessian APIs.
+
+(native-c-generativeqc-batch-prepare-named-ks-cold-rks-v1)=
+## generativeqc_batch_prepare_named_ks_cold_rks_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_cold_rks_v1 ( generativeqc_context * context , const generativeqc_system * const * systems , uint32_t system_count , const generativeqc_method_descriptor * descriptor , const generativeqc_named_ks_descriptor * name , const generativeqc_rks_cold_fock_options_v1 * cold , generativeqc_batch_flags flags , generativeqc_batch * * batch ) ;
+```
+
+**Behavior.** Prepare one direct FP64 CPU B3LYP-D3(BJ) RKS item with optional
+warm reuse and a bounded Fock-proposal prefix on the initial cold solve.
+The requested physical Fock and strict final verification are not damped.
+
+**Inputs.** Ordinary named KS preparation inputs; system_count is one. The
+cold options are required; reserved is zero, weight is strictly between
+zero and one, and the prefix is at least two and shorter than the SCF budget.
+
+**Outputs.** Clears the output slot on entry; success publishes an owning batch.
+
+**Lifetime.** Copies all controls and requires the context to outlive the batch.
+
+**Errors.** A malformed size/version returns ABI mismatch; incompatible methods,
+invalid cold controls, seeded preliminary stages and insufficient workspace
+fail without publishing a batch.
+
+**Execution.** Synchronous; restores, warm SCF and warm retry use no proposal prefix.
+
+**Units.** Coordinates in Bohr, energies in Hartree, the workspace cap in bytes.
 
 (native-c-generativeqc-ks-d3-resource-query-v1)=
 ## generativeqc_ks_d3_resource_query_v1
@@ -5242,6 +5624,70 @@ destruction. Default zero initialization alone does not mean a solve succeeded.
 **Units.** Energy is Hartree and forces Hartree/Bohr; residual meanings remain method-specific,
 with SCF density-update and physical measures separate.
 
+(native-cpp-generativeqc-hostresources)=
+## generativeqc::HostResources
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+class HostResources
+```
+
+**Behavior.** Own the metadata handle for a shared modeled native host cap.
+
+**Lifetime.** Prepared owners retain their leases independently of this handle.
+
+**Execution.** Do not race destruction with borrowing or querying the handle.
+
+(native-cpp-generativeqc-hostresources-hostresources)=
+## generativeqc::HostResources::HostResources
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+explicit HostResources ( std :: uint64_t maximum_bytes )
+```
+
+**Behavior.** Construct a metadata-only shared host cap.
+
+**Inputs.** maximum_bytes is the effective modeled cap; zero is valid.
+
+**Errors.** Throws Error if the native handle could not be created.
+
+**Execution.** Synchronous; initializes no compute backend.
+
+(native-cpp-generativeqc-hostresources-snapshot)=
+## generativeqc::HostResources::snapshot
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+generativeqc_host_resource_snapshot snapshot ( ) const
+```
+
+**Behavior.** Read one coherent modeled-reservation snapshot.
+
+**Outputs.** Retained bytes, largest serialized workspace, cap and owner count.
+
+**Errors.** Throws Error on native failure or a moved-from object.
+
+**Execution.** Safe with native preparation and execution on separate contexts.
+
+(native-cpp-generativeqc-hostresources-get)=
+## generativeqc::HostResources::get
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+const generativeqc_host_resources * get ( ) const noexcept
+```
+
+**Behavior.** Borrow the native metadata handle for synchronous preparation.
+
+**Outputs.** A non-owning handle, or NULL after move.
+
+**Lifetime.** The wrapper must outlive uses of the borrowed handle.
+
 (native-cpp-generativeqc-calculation)=
 ## generativeqc::Calculation
 
@@ -5293,6 +5739,29 @@ Allocation failures may throw standard exceptions.
 
 **Units.** Uses C descriptor atomic units: Bohr geometry, Hartree energies and Hartree/Bohr
 forces; memory limits are bytes.
+
+(native-cpp-generativeqc-calculation-calculation-host-resources)=
+## generativeqc::Calculation::Calculation-host-resources
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+Calculation ( Context & context , const System & system , const generativeqc_method_descriptor & method , const HostResources & resources )
+```
+
+**Behavior.** Prepare all-electron Direct FP64 CPU RHF/UHF with a shared host lease.
+
+**Inputs.** Supply a live context, system, method descriptor and host cap. The v1 C
+admission rules apply; no fitting, ECP, or preliminary guess provider is allowed.
+
+**Lifetime.** The lease survives closing the metadata handle and ends with the calculation.
+The context must outlive the calculation.
+
+**Errors.** Throws Error with native detail on capacity or preparation failure.
+
+**Execution.** Synchronous; the shared cap serializes workspace across its owners.
+
+**Units.** Bytes of modeled capacity; not process RSS or allocator telemetry.
 
 (native-cpp-generativeqc-calculation-calculation-named-ks)=
 ## generativeqc::Calculation::Calculation-named-ks
@@ -5569,6 +6038,60 @@ null System element before preparation; allocation failures may throw standard e
 **Units.** Uses C descriptor atomic units: Bohr geometry, Hartree energies and Hartree/Bohr
 forces; memory limits are bytes.
 
+(native-cpp-generativeqc-batch-prepare-named-ks)=
+## generativeqc::Batch::prepare_named_ks
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+static Batch prepare_named_ks ( Context & context , std :: span < const System * const > systems , const generativeqc_method_descriptor & method , const generativeqc_named_ks_descriptor & name , generativeqc_batch_flags flags = GENERATIVEQC_BATCH_ENABLE_WARM_STARTS , const generativeqc_device_resources * resources = nullptr )
+```
+
+**Behavior.** Prepare a batch using the native named KS graph and correction catalog.
+
+**Inputs.** Live context, nonempty systems, solver controls, named selector and optional
+exact MethodIR identity; optional resources select retained CUDA admission.
+An optional CPU DF host limit in the named descriptor binds fleet capacity
+and the allowed replay properties.
+
+**Outputs.** Returns the owning native Batch.
+
+**Lifetime.** Native preparation copies inputs and shares supplied resources; the context
+must outlive the batch. Descriptors and their pointer fields are borrowed only here.
+
+**Errors.** Invalid inputs or native refusal throw Error; no unbudgeted or alternate retry.
+
+**Execution.** Synchronous preparation and ordinary native batch replay.
+
+**Units.** Geometry in Bohr, energies in Hartree and capacities in bytes.
+
+(native-cpp-generativeqc-batch-prepare-named-ks-with-direct-host-resources)=
+## generativeqc::Batch::prepare_named_ks_with_direct_host_resources
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+static Batch prepare_named_ks_with_direct_host_resources ( Context & context , std :: span < const System * const > systems , const generativeqc_method_descriptor & method , const generativeqc_named_ks_descriptor & name , const HostResources & resources , std :: uint64_t maximum_bytes , generativeqc_property_flags properties , generativeqc_batch_flags flags = GENERATIVEQC_BATCH_ENABLE_WARM_STARTS )
+```
+
+**Behavior.** Own a named Direct CPU KS batch under a shared host lease.
+
+**Inputs.** Live CPU context, named systems, solver controls, host pool, a local byte cap
+no greater than INT64_MAX and ENERGY or ENERGY | FORCES. Force budgets require KS export.
+
+**Outputs.** Returns the owning batch. An energy-only owner cannot replay forces.
+
+**Lifetime.** Copies inputs and shares the ledger; destroying resources does not close the batch.
+The context must outlive the returned Batch.
+
+**Errors.** Throws Error on invalid input, unqualified program or insufficient capacity;
+no alternate retry is attempted.
+
+**Execution.** Synchronous preparation; replay serializes with other users of the pool's scratch.
+
+**Units.** Coordinate lengths in Bohr, energies in Hartree, forces in Hartree/Bohr and caps in
+bytes.
+
 (native-cpp-generativeqc-batch-destructor-batch)=
 ## generativeqc::Batch::~Batch
 
@@ -5658,24 +6181,202 @@ Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
 
 **Execution.** Synchronous read; serialize against lifetime changes.
 
+(native-cpp-generativeqc-batch-ks-hessian)=
+## generativeqc::Batch::ks_hessian
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+generativeqc_ks_hessian_receipt_v2 ks_hessian ( std :: size_t index , std :: span < double > output , const generativeqc_ks_hessian_options_v2 * options = nullptr )
+```
+
+**Behavior.** Compute the raw CUDA KS Hessian from the item's current accepted SCF state.
+
+**Inputs.** Original input index, disjoint output span of exactly (3*N)^2 doubles, and
+optional bounded response controls. Execute the batch successfully first.
+
+**Outputs.** Row-major matrix in the span and a detached work receipt as the return value.
+
+**Errors.** Throws Error on native failure; output remains unchanged.
+
+**Lifetime.** Borrows only for the synchronous call; serialize batch and context operations.
+
+**Units.** Matrix in Hartree/Bohr^2; capacities in bytes.
+
+(native-cpp-generativeqc-batch-ks-hvp)=
+## generativeqc::Batch::ks_hvp
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+generativeqc_ks_hessian_receipt_v2 ks_hvp ( std :: size_t index , std :: span < const double > direction , std :: span < double > output , const generativeqc_ks_hessian_options_v2 * options = nullptr )
+```
+
+**Behavior.** Apply the CUDA KS Hessian without constructing a dense matrix.
+
+**Inputs.** Original input index, finite direction and disjoint output spans of exactly 3*N
+doubles each, and optional bounded response controls. Execute the batch first.
+
+**Outputs.** Atom-major Cartesian action and a detached work receipt as the return value.
+
+**Errors.** Throws Error on native failure or empty direction; output remains unchanged.
+
+**Lifetime.** Borrows only for the synchronous call; serialize batch and context operations.
+
+**Units.** Hartree/Bohr^2 action on the supplied direction; capacities in bytes.
+
+(native-cpp-generativeqc-batch-ks-cpu-hessian)=
+## generativeqc::Batch::ks_cpu_hessian
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+generativeqc_ks_host_hessian_receipt_v1 ks_cpu_hessian ( std :: size_t index , std :: span < double > output , const generativeqc_ks_host_hessian_options_v1 & options )
+```
+
+**Behavior.** Compute the raw CPU KS Hessian from the item's current accepted SCF state.
+
+**Inputs.** Original input index, disjoint output span of exactly (3*N)^2 doubles, and
+initialized CPU options identifying the accepted system. Execute the batch first.
+
+**Outputs.** Row-major matrix and a detached work receipt as the return value.
+
+**Errors.** Throws Error on native failure; output remains unchanged, with no fallback.
+
+**Lifetime.** Borrows only for the synchronous call; serialize batch and context operations.
+
+**Units.** Matrix in Hartree/Bohr^2; capacities in bytes.
+
+(native-cpp-generativeqc-batch-ks-cpu-hessian-recycled)=
+## generativeqc::Batch::ks_cpu_hessian_recycled
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+generativeqc_ks_host_hessian_receipt_v1 ks_cpu_hessian_recycled ( std :: size_t index , std :: span < double > output , const generativeqc_ks_host_hessian_options_v1 & options , std :: size_t block_size )
+```
+
+**Behavior.** Compute a raw LDA/PBE CPU RKS Hessian with recycled RHS groups and Cartesian or
+real-spherical AOs; PBE may include linked D3(BJ).
+
+**Inputs.** Same options and output as ks_cpu_hessian, plus a group size between two and four.
+
+**Outputs.** Row-major matrix and a detached work receipt.
+
+**Errors.** Throws Error on refusal without changing output; never substitutes another schedule.
+
+**Lifetime.** Vectors are local to one group on one accepted state.
+
+**Units.** Matrix in Hartree/Bohr^2; capacities in bytes.
+
+(native-cpp-generativeqc-batch-ks-cpu-hessian-sequential)=
+## generativeqc::Batch::ks_cpu_hessian_sequential
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+generativeqc_ks_host_hessian_receipt_v1 ks_cpu_hessian_sequential ( std :: size_t index , std :: span < double > output , const generativeqc_ks_host_hessian_options_v1 & options )
+```
+
+**Behavior.** Compute a raw LDA/PBE CPU RKS Hessian with one independent CPKS solve at a time.
+
+**Inputs.** Same accepted state, options and dense output as ks_cpu_hessian. Supports Cartesian
+and real-spherical AOs, with linked PBE-D3(BJ) correction when prepared.
+
+**Outputs.** Row-major matrix and a detached work receipt.
+
+**Errors.** Throws Error on refusal without changing output; never substitutes another schedule.
+
+**Lifetime.** Borrows only for the synchronous call; serialize batch and context operations.
+
+**Units.** Matrix in Hartree/Bohr^2; capacities in bytes.
+
+(native-cpp-generativeqc-batch-ks-cpu-hvp)=
+## generativeqc::Batch::ks_cpu_hvp
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+generativeqc_ks_host_hessian_receipt_v1 ks_cpu_hvp ( std :: size_t index , std :: span < const double > direction , std :: span < double > output , const generativeqc_ks_host_hessian_options_v1 & options )
+```
+
+**Behavior.** Apply the CPU KS Hessian without constructing a dense matrix.
+
+**Inputs.** Original input index, finite direction and disjoint output spans of exactly 3*N
+doubles each, and initialized CPU options identifying the accepted system.
+
+**Outputs.** Atom-major Cartesian action and a detached work receipt as the return value.
+
+**Errors.** Throws Error on native failure or empty direction; output remains unchanged.
+
+**Lifetime.** Borrows only for the synchronous call; serialize batch and context operations.
+
+**Units.** Hartree/Bohr^2 action on the supplied direction; capacities in bytes.
+
+(native-cpp-generativeqc-batch-ks-cpu-hvp-batch)=
+## generativeqc::Batch::ks_cpu_hvp_batch
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+generativeqc_ks_host_hessian_receipt_v1 ks_cpu_hvp_batch ( std :: size_t index , std :: span < const double > directions , std :: span < double > output , const generativeqc_ks_host_hessian_options_v1 & options )
+```
+
+**Behavior.** Apply one accepted CPU KS Hessian to multiple independent Cartesian directions.
+
+**Inputs.** Same state and options as ks_cpu_hvp; disjoint packed input and output spans with
+equal sizes and one or more complete 3*N directions for N atoms.
+
+**Outputs.** Direction-major actions and a detached aggregate work receipt.
+
+**Errors.** Throws Error on malformed or failed requests without changing output.
+
+**Lifetime.** Synchronous; serialize batch and context operations.
+
+**Units.** Hartree/Bohr^2 action on each supplied direction; capacities in bytes.
+
+(native-cpp-generativeqc-batch-ks-cpu-hvp-batch-minimum-bytes)=
+## generativeqc::Batch::ks_cpu_hvp_batch_minimum_bytes
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+std :: size_t ks_cpu_hvp_batch_minimum_bytes ( std :: size_t index , std :: size_t directions , const generativeqc_ks_host_hessian_options_v1 & options )
+```
+
+**Behavior.** Quote an action panel directly from the accepted CPU KS item.
+
+**Inputs.** Original item index, positive direction count, and expected geometry/options
+as for ks_cpu_hvp_batch.
+
+**Outputs.** Width-one reservation floor, including complete action publication.
+
+**Errors.** Throws Error if the accepted item or budget is inadmissible.
+
+**Lifetime.** Synchronous; serialize batch and context operations.
+
+**Execution.** Borrows the native normalized sources; does not run SCF or response.
+
+**Units.** Capacity in bytes; direction count is dimensionless.
+
 (native-cpp-generativeqc-batch-execute)=
 ## generativeqc::Batch::execute
 
 Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
 
 ```cpp
-std :: vector < BatchItemResult > execute ( const std :: vector < std :: optional < std :: vector < double > > > & coordinates = { } )
+std :: vector < BatchItemResult > execute ( const std :: vector < std :: optional < std :: vector < double > > > & coordinates = { } , bool compute_forces = true )
 ```
 
 **Behavior.** Run the fleet and return input-ordered per-item results.
 
 **Inputs.** coordinates is empty to reuse all prepared geometries, or has size() optional
 vectors. nullopt selects that item's prepared geometry; a supplied vector has exactly 3*N
-Bohr values in atom/xyz order.
+Bohr values in atom/xyz order. Pass compute_forces=false for energy-only preparation.
 
-**Outputs.** Returns a vector of BatchItemResult with one status per input. The wrapper
-requests forces for every item; failures have cleared force vectors. It also queries
-per-item SCF and correlation records.
+**Outputs.** Returns a vector of BatchItemResult with one status per input. Force vectors
+are empty for energy-only calls and failures. The wrapper also queries per-item SCF
+and correlation records.
 
 **Lifetime.** Temporary coordinate buffers are borrowed during the synchronous call; returned
 vectors own all copied output.
@@ -5798,7 +6499,7 @@ selects the force schedule independently with automatic SCF tiling.
 Source: [ks.hpp](../../include/generativeqc/ks.hpp)
 
 ```cpp
-inline Calculation prepare_named_ks ( Context & context , const System & system , generativeqc_method_descriptor method , const std :: string & name , KsGrid grid = { } , std :: uint64_t nonlocal_bytes = 256 ull < < 20 , std :: uint64_t dispersion_bytes = 256 ull < < 20 , const char * identity = nullptr , std :: optional < KsGrid > nonlocal_grid = std :: nullopt )
+inline Calculation prepare_named_ks ( Context & context , const System & system , generativeqc_method_descriptor method , const std :: string & name , KsGrid grid = { } , std :: uint64_t nonlocal_bytes = 256 ull < < 20 , std :: uint64_t dispersion_bytes = 256 ull < < 20 , const char * identity = nullptr , std :: optional < KsGrid > nonlocal_grid = std :: nullopt , std :: uint64_t packed_eri_bytes = 0 , std :: uint64_t cpu_df_host_bytes = 0 , generativeqc_property_flags cpu_df_host_properties = 0 , const generativeqc_host_resources * host_resources = nullptr )
 ```
 
 **Behavior.** Prepare a catalog KS graph, including range exchange, nonlocal correlation and
@@ -5808,6 +6509,11 @@ dispersion when present. The native library owns scientific assembly and admissi
 supplies the matching PBE spin carrier and solver controls. grid and budgets are explicit
 execution policy; this helper replaces method.ks_options with those controls.
 nonlocal_grid independently prescribes VV10 quadrature; omission shares grid.
+packed_eri_bytes optionally bounds the retained exact spherical CPU ERI values;
+zero keeps the ordinary provider. Forces still use the prepared derivative owner.
+cpu_df_host_bytes and cpu_df_host_properties optionally admit a named CPU
+semilocal DF-J calculation against an effective modeled host limit. Pass
+host_resources to additionally reserve from a shared cap.
 
 **Outputs.** Returns one owned Calculation.
 
@@ -6009,6 +6715,329 @@ Native capabilities still govern execution, including rejection of unsupported D
 **Units.** Grid radii/tolerances use Bohr, exchange range uses inverse Bohr, and energies use
 Hartree when the returned calculation is subsequently executed.
 
+(native-c-generativeqc-ks-hessian-cuda-version-v2)=
+## generativeqc_ks_hessian_cuda_version_v2
+
+Source: [ks_hessian.h](../../include/generativeqc/ks_hessian.h)
+
+```cpp
+GENERATIVEQC_API uint32_t generativeqc_ks_hessian_cuda_version_v2 ( void ) ;
+```
+
+**Behavior.** Discover the linked CUDA Hessian ABI, independent of device initialization.
+
+**Outputs.** Returns 2 if linked, 0 otherwise. Not a per-method or per-device capability.
+
+**Execution.** Allocation-free host metadata query; no context needed.
+
+(native-c-generativeqc-ks-hessian-default-options-v2)=
+## generativeqc_ks_hessian_default_options_v2
+
+Source: [ks_hessian.h](../../include/generativeqc/ks_hessian.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_ks_hessian_default_options_v2 ( generativeqc_ks_hessian_options_v2 * options ) ;
+```
+
+**Behavior.** Initialize current bounded CUDA Hessian/HVP options, including size and ABI version.
+
+**Inputs.** Pointer to writable options storage.
+
+**Outputs.** Overwrites the descriptor. Fields can be changed before execution.
+
+**Errors.** A null pointer returns INVALID_ARGUMENT.
+
+**Execution.** Allocation-free host metadata query; works without the CUDA provider.
+
+**Units.** Capacities in bytes; response tolerances use the native FP64 residual convention.
+
+(native-c-generativeqc-ks-hessian-cuda-v2)=
+## generativeqc_ks_hessian_cuda_v2
+
+Source: [ks_hessian.h](../../include/generativeqc/ks_hessian.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_ks_hessian_cuda_v2 ( generativeqc_batch * batch , size_t index , const generativeqc_ks_hessian_options_v2 * options , const double * direction , size_t direction_count , double * output , size_t output_count , generativeqc_ks_hessian_receipt_v2 * receipt ) ;
+```
+
+**Behavior.** Differentiate an accepted physical CUDA KS state for one prepared batch item.
+
+**Inputs.** Live batch, original input index, initialized options and receipt (set struct_size
+and abi_version). For N atoms, supply NULL/0 direction and exactly (3N)^2 outputs, or a
+finite 3N-entry direction and exactly 3N outputs. The four host records/panels are disjoint.
+
+**Outputs.** Raw row-major Hessian or atom-major Cartesian HVP, plus a detached work receipt.
+
+**Lifetime.** No pointers are retained. Serialize against other batch/context operations.
+
+**Errors.** Malformed requests, unqualified/stale states, failed convergence and resource
+exhaustion fail without changing either output. Missing linked providers never fall back.
+
+**Execution.** Synchronous FP64 CUDA response on the accepted SCF provider. Checks the batch's
+shared device ledger if present; downloads only the terminal derivative, not SCF panels.
+
+**Units.** Coordinates/direction in Bohr coordinate conventions; Hessian in Hartree/Bohr^2;
+HVP is the linear action in the supplied direction. Capacities in bytes.
+
+(native-c-generativeqc-ks-hessian-cpu-version-v1)=
+## generativeqc_ks_hessian_cpu_version_v1
+
+Source: [ks_hessian.h](../../include/generativeqc/ks_hessian.h)
+
+```cpp
+GENERATIVEQC_API uint32_t generativeqc_ks_hessian_cpu_version_v1 ( void ) ;
+```
+
+**Behavior.** Discover the linked CPU Hessian ABI without initializing a context.
+
+**Outputs.** Returns 1 if linked, 0 otherwise; not a per-system capability.
+
+**Execution.** Allocation-free host metadata query.
+
+(native-c-generativeqc-ks-hessian-cpu-method-v1)=
+## generativeqc_ks_hessian_cpu_method_v1
+
+Source: [ks_hessian.h](../../include/generativeqc/ks_hessian.h)
+
+```cpp
+GENERATIVEQC_API uint32_t generativeqc_ks_hessian_cpu_method_v1 ( const char * identity ) ;
+```
+
+**Behavior.** Query the linked CPU derivative catalog by exact MethodIR identity.
+
+**Inputs.** NUL-terminated native electronic or total MethodIR identity.
+
+**Outputs.** Returns 1 if linked for the identity, 0 for null, missing or unknown identity.
+
+**Execution.** Host metadata query; prepared state and capacity admission are separate.
+
+(native-c-generativeqc-ks-hessian-cpu-model-match-v1)=
+## generativeqc_ks_hessian_cpu_model_match_v1
+
+Source: [ks_hessian.h](../../include/generativeqc/ks_hessian.h)
+
+```cpp
+GENERATIVEQC_API uint32_t generativeqc_ks_hessian_cpu_model_match_v1 ( const char * electronic_identity , const char * total_identity ) ;
+```
+
+**Behavior.** Authenticate a linked bare electronic Hessian closure and a total
+method that uses that same closure, with any correction resolved natively.
+
+**Inputs.** Two NUL-terminated MethodIR identities; use the same value for a
+bare method. The first identity must not carry a correction.
+
+**Outputs.** UNLINKED if the library cannot bind the electronic identity;
+ELECTRONIC_ONLY if it binds but the total method is missing or uses another
+closure; MATCHED if both identities select the same linked electronic owner.
+
+**Execution.** Host metadata only; no SCF, Hessian, capacity or system admission.
+
+(native-c-generativeqc-ks-hessian-cpu-default-options-v1)=
+## generativeqc_ks_hessian_cpu_default_options_v1
+
+Source: [ks_hessian.h](../../include/generativeqc/ks_hessian.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_ks_hessian_cpu_default_options_v1 ( generativeqc_ks_host_hessian_options_v1 * options ) ;
+```
+
+**Behavior.** Initialize bounded CPU derivative defaults, size and ABI version.
+
+**Inputs.** Pointer to writable options storage.
+
+**Outputs.** Overwrites the descriptor; the caller must set expected system fields.
+
+**Errors.** A null pointer returns INVALID_ARGUMENT.
+
+**Execution.** Does not require a context or linked CPU Hessian provider.
+
+**Units.** Capacities in bytes; tolerances apply to the physical response residual.
+
+(native-c-generativeqc-ks-hessian-cpu-minimum-bytes-v1)=
+## generativeqc_ks_hessian_cpu_minimum_bytes_v1
+
+Source: [ks_hessian.h](../../include/generativeqc/ks_hessian.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_ks_hessian_cpu_minimum_bytes_v1 ( generativeqc_context * context , const generativeqc_system * system , const char * method , uint32_t dense , const generativeqc_ks_host_hessian_options_v1 * options , size_t * minimum_bytes ) ;
+```
+
+**Behavior.** Return the mandatory numerical reservation used by CPU Hessian execution.
+
+**Inputs.** Live context and normalized orbital system, exact total MethodIR identity or
+a native named KS selector (including any correction), dense=1 for a matrix or 0
+for HVP, and initialized CPU v1 options. The query ignores numeric_bytes, expected
+geometry and solver settings.
+
+**Outputs.** Numerical byte floor, including the configured grid and response capacities.
+
+**Lifetime.** Borrows inputs synchronously; serialize with context operations. Inputs and
+output must not overlap, and no pointers are retained.
+
+**Errors.** Unsupported program/system, invalid inputs or modeled sub-cap violations
+leave the result unchanged. Meeting the floor does not guarantee later grid, solver,
+work-cap, optional-schedule or final-state admission.
+
+**Execution.** Shape and correction sizing only; no SCF, grid construction or ERI work census.
+
+**Units.** Bytes; this is a modeled derivative reservation, not a measure of process RSS.
+
+(native-c-generativeqc-ks-hessian-cpu-v1)=
+## generativeqc_ks_hessian_cpu_v1
+
+Source: [ks_hessian.h](../../include/generativeqc/ks_hessian.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_ks_hessian_cpu_v1 ( generativeqc_batch * batch , size_t index , const generativeqc_ks_host_hessian_options_v1 * options , const double * direction , size_t direction_count , double * output , size_t output_count , generativeqc_ks_host_hessian_receipt_v1 * receipt ) ;
+```
+
+**Behavior.** Differentiate one accepted CPU KS batch item, including any prepared native D3.
+
+**Inputs.** Live batch, original input index, initialized options and receipt (set struct_size
+and abi_version). Expected elements/coordinates/charge/spin must match the live state.
+For N atoms, supply NULL/0 direction and exactly (3N)^2 outputs, or a finite 3N-entry
+direction and exactly 3N outputs. All caller and borrowed source buffers must be disjoint.
+
+**Outputs.** Raw row-major matrix or atom-major Cartesian HVP and a detached work receipt.
+
+**Lifetime.** No pointers retained; serialize against other batch/context operations.
+
+**Errors.** Malformed, stale, unsupported, nonconverged, or over-budget requests fail
+without changing either output. No provider, Python, or compiler fallback.
+
+**Execution.** Synchronous FP64 CPU derivative of the current verified physical SCF state.
+
+**Units.** Geometry in Bohr; Hessian in Hartree/Bohr^2; HVP acts on the supplied direction.
+
+(native-c-generativeqc-ks-hessian-cpu-recycled-v1)=
+## generativeqc_ks_hessian_cpu_recycled_v1
+
+Source: [ks_hessian.h](../../include/generativeqc/ks_hessian.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_ks_hessian_cpu_recycled_v1 ( generativeqc_batch * batch , size_t index , const generativeqc_ks_host_hessian_options_v1 * options , size_t block_size , double * output , size_t output_count , generativeqc_ks_host_hessian_receipt_v1 * receipt ) ;
+```
+
+**Behavior.** Differentiate a verified Direct FP64 LDA/PBE RKS batch item with Cartesian or
+real-spherical AOs; PBE may include linked D3(BJ).
+
+**Inputs.** Same batch, expected system options and detached publication as CPU v1 dense;
+block_size is two through four, not exceeding the number of Cartesian coordinates.
+
+**Outputs.** Raw row-major matrix and complete derivative work receipt.
+
+**Lifetime.** Synchronous; the recycle space resets at every group and borrows no caller storage.
+
+**Errors.** Invalid, unsupported, stale, nonconverged and over-budget requests publish nothing.
+A requested group that does not fit is not replaced by an independent schedule.
+
+**Execution.** The same native stationary owner with sequential, recycled GMRES initial guesses.
+Every response still passes the physical residual test.
+
+**Units.** Block size in RHS directions; geometry in Bohr; Hessian in Hartree/Bohr^2.
+
+(native-c-generativeqc-ks-hessian-cpu-sequential-v1)=
+## generativeqc_ks_hessian_cpu_sequential_v1
+
+Source: [ks_hessian.h](../../include/generativeqc/ks_hessian.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_ks_hessian_cpu_sequential_v1 ( generativeqc_batch * batch , size_t index , const generativeqc_ks_host_hessian_options_v1 * options , double * output , size_t output_count , generativeqc_ks_host_hessian_receipt_v1 * receipt ) ;
+```
+
+**Behavior.** Differentiate a verified Direct FP64 LDA/PBE RKS item with Cartesian or
+real-spherical AOs; PBE may include linked D3(BJ).
+
+**Inputs.** Same live batch, expected system, options and detached buffers as CPU v1 dense.
+
+**Outputs.** Raw row-major matrix and complete derivative work receipt.
+
+**Lifetime.** Synchronous; retains no caller buffers.
+
+**Errors.** Invalid, unsupported, stale, nonconverged and over-budget requests publish nothing.
+
+**Execution.** Stream one physical CPKS solve at a time, without recycled initial guesses or
+concurrent RHS actions. Geometry-only source reuse remains available when it fits.
+
+**Units.** Geometry in Bohr; Hessian in Hartree/Bohr^2.
+
+(native-c-generativeqc-ks-hvp-cpu-batch-v1)=
+## generativeqc_ks_hvp_cpu_batch_v1
+
+Source: [ks_hessian.h](../../include/generativeqc/ks_hessian.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_ks_hvp_cpu_batch_v1 ( generativeqc_batch * batch , size_t index , const generativeqc_ks_host_hessian_options_v1 * options , const double * directions , size_t direction_count , double * output , size_t output_count , generativeqc_ks_host_hessian_receipt_v1 * receipt ) ;
+```
+
+**Behavior.** Apply the stationary CPU KS Hessian to multiple directions of one accepted item,
+without constructing the dense molecular Hessian.
+
+**Inputs.** Same state and options as generativeqc_ks_hessian_cpu_v1. For N atoms, provide a
+nonempty contiguous array of complete 3N-entry finite Cartesian directions. Counts are in
+doubles; output_count equals direction_count. All caller/source buffers must be disjoint.
+
+**Outputs.** Actions in input order with the same layout, and one detached aggregate receipt.
+
+**Lifetime.** Synchronous; retains no caller buffers. Serialize batch/context operations.
+
+**Errors.** Invalid, stale, unsupported, over-budget or failed response leaves both destinations
+unchanged. Output, integral, grid, and applicable correction work gates cover the whole batch.
+
+**Execution.** Independent FP64 CPKS solves on the same state. Concurrent RHS actions use bounded
+groups when admitted; otherwise columns stream without changing the response equations.
+
+**Units.** Geometry in Bohr; Hartree/Bohr^2 action on the supplied direction.
+
+(native-c-generativeqc-ks-hvp-cpu-batch-minimum-bytes-v1)=
+## generativeqc_ks_hvp_cpu_batch_minimum_bytes_v1
+
+Source: [ks_hessian.h](../../include/generativeqc/ks_hessian.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_ks_hvp_cpu_batch_minimum_bytes_v1 ( generativeqc_context * context , const generativeqc_system * system , const char * method , size_t directions , const generativeqc_ks_host_hessian_options_v1 * options , size_t * minimum_bytes ) ;
+```
+
+**Behavior.** Size the mandatory CPU action-panel reservation before preparing the SCF state.
+
+**Inputs.** Same normalized system, exact method and options as the CPU Hessian byte query;
+directions is a positive count of complete Cartesian perturbations, not a count of doubles.
+
+**Outputs.** Detached width-one numerical floor including the whole action publication and snapshot.
+
+**Lifetime.** Synchronous; borrows no buffers on return. Serialize context operations.
+
+**Errors.** Invalid shape, unsupported system or insufficient component capacity leaves output
+unchanged. Success does not guarantee numerical convergence or execution-time work admission.
+
+**Execution.** Shape-only native planning; does not solve SCF or allocate response panels.
+
+**Units.** Capacity in bytes; direction count is dimensionless.
+
+(native-c-generativeqc-ks-hvp-cpu-prepared-minimum-bytes-v1)=
+## generativeqc_ks_hvp_cpu_prepared_minimum_bytes_v1
+
+Source: [ks_hessian.h](../../include/generativeqc/ks_hessian.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_ks_hvp_cpu_prepared_minimum_bytes_v1 ( generativeqc_batch * batch , size_t index , size_t directions , const generativeqc_ks_host_hessian_options_v1 * options , size_t * minimum_bytes ) ;
+```
+
+**Behavior.** Quote the mandatory CPU action-panel bytes from the accepted batch item.
+
+**Inputs.** Live batch, original input index, positive number of Cartesian directions,
+and initialized host options with the expected geometry, charge and multiplicity.
+
+**Outputs.** Detached width-one numerical floor, using the live normalized sources.
+
+**Lifetime.** Synchronous; serialize operations on the batch and its context.
+
+**Errors.** Missing, stale, unsupported or over-budget sources leave the output unchanged.
+
+**Execution.** Does not normalize a new system, copy a response frame, or run SCF.
+
+**Units.** Capacity in bytes; direction count is dimensionless.
+
 (native-c-generativeqc-precision-admission-query-v1)=
 ## generativeqc_precision_admission_query_v1
 
@@ -6104,6 +7133,92 @@ This neither admits an arithmetic provider nor supplies an observable-error proo
 
 **Units.** Energy allowance is Eh; force allowances are Eh/bohr; controls use existing
 native SCF units. Explicit tighter caller controls remain unchanged.
+
+(native-c-generativeqc-precision-candidate-action-query-v1)=
+## generativeqc_precision_candidate_action_query_v1
+
+Source: [precision_admission.h](../../include/generativeqc/precision_admission.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_precision_candidate_action_query_v1 ( const generativeqc_precision_candidate_action_context_v1 * context , generativeqc_precision_candidate_action_v1 * output ) ;
+```
+
+**Behavior.** Select validation, one strict FP64 retry, or preservation of the
+original native failure for a prepared application-precision candidate.
+Only GENERATIVEQC_STATUS_NUMERICAL_FAILURE may use the budget-Fock retry
+policy.
+
+**Inputs.** Nonnull versioned context and output. Retry policy is disabled or
+budget-Fock; candidate_status is a public native status code.
+
+**Outputs.** Transactionally write policy version 1 and one typed action.
+
+**Errors.** INVALID_ARGUMENT for an unknown policy/status or malformed flags;
+ABI_MISMATCH for incompatible descriptor headers. Output stays unchanged.
+
+**Lifetime.** Inputs are copied before output is written; no pointer is retained.
+
+**Execution.** Constant-storage, allocation-free host decision; no solve, device,
+Python policy fallback, resource allocation or implicit retry is performed.
+
+**Units.** Action and status values are dimensionless enum codes.
+
+(native-c-generativeqc-precision-audit-seed-action-query-v1)=
+## generativeqc_precision_audit_seed_action_query_v1
+
+Source: [precision_admission.h](../../include/generativeqc/precision_admission.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_precision_audit_seed_action_query_v1 ( const generativeqc_precision_audit_seed_action_context_v1 * context , generativeqc_precision_audit_seed_action_v1 * output ) ;
+```
+
+**Behavior.** Select whether an independent audit seed is restored, dropped as
+stale, kept unused for a cold verification, or absent for a cold solve.
+A matching audit seed is never restored for fallback verification.
+
+**Inputs.** Nonnull versioned context and output. Role and Boolean facts use the
+declared enums/codes; identity_matches must be zero when no seed is present.
+
+**Outputs.** Transactionally write policy version 1 and one typed action.
+
+**Errors.** INVALID_ARGUMENT for unknown roles, malformed flags, or identity
+facts without a seed; ABI_MISMATCH for incompatible descriptor headers.
+Output stays unchanged on failure.
+
+**Lifetime.** Inputs are copied before output is written; no pointer is retained.
+
+**Execution.** Constant-storage, allocation-free host decision; no solve,
+snapshot read/write, device work, Python fallback, or lease ownership change.
+
+**Units.** Action and role values are dimensionless enum codes.
+
+(native-c-generativeqc-precision-audit-seed-capture-query-v1)=
+## generativeqc_precision_audit_seed_capture_query_v1
+
+Source: [precision_admission.h](../../include/generativeqc/precision_admission.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_precision_audit_seed_capture_query_v1 ( const generativeqc_precision_audit_seed_capture_context_v1 * context , generativeqc_precision_audit_seed_capture_v1 * output ) ;
+```
+
+**Behavior.** Decide whether to try retaining an independent audit seed after a
+successful regular FP64 audit with warm-start updates enabled. Fallback
+verification and disabled updates never retain or replace audit history.
+
+**Inputs.** Nonnull versioned context and output. Role is one of the declared
+audit-seed roles; success and update facts are Boolean codes.
+
+**Outputs.** Transactionally write policy version 1 and RETAIN or SKIP.
+
+**Errors.** INVALID_ARGUMENT for unknown roles or malformed Boolean facts;
+ABI_MISMATCH for incompatible descriptor headers. Output stays unchanged.
+
+**Lifetime.** Inputs are copied before output is written; no pointer is retained.
+
+**Execution.** Constant-storage, allocation-free host decision; no solve,
+snapshot read/write, resource allocation, Python fallback or lease ownership.
+
+**Units.** Role and decision values are dimensionless enum codes.
 
 (native-c-generativeqc-precision-execution-callback-v1)=
 ## generativeqc_precision_execution_callback_v1
@@ -6603,6 +7718,7 @@ typedef int ( * generativeqc_saddle_progress_v1 ) ( void * user , const generati
 
 **Inputs.** user is the caller's context; receipt and count coordinates describe
 the last fully accepted state, not an unaccepted trial geometry.
+An ATTEMPT_LIMIT status in this callback is provisional, not termination.
 
 **Outputs.** Return zero to continue or nonzero to request cancellation.
 
@@ -6651,13 +7767,15 @@ GENERATIVEQC_API generativeqc_status generativeqc_saddle_correct_v1 ( const gene
 **Behavior.** Execute the native local first-order-saddle corrector with exact initial,
 accepted-step and final Hessians. Every accepted/rejected trial consumes one attempt
 from max_attempts<=100; initial preparation and final verification are separate calls.
+Exhausting the cap retains the last valid state without fresh-final verification.
 A nonstationary input requires an already negative target mode, not minimum escape.
 
 **Inputs.** Initialize options and receipt with sizeof(type) and GENERATIVEQC_ABI_VERSION.
 All controls are explicit, finite and positive; coordinate triples are finite Bohr.
 project_rigid_motions is zero or one. The optional initial_mode has count values.
 All numerical output pointers and detail are required and must not overlap inputs
-or one another. coordinate_count<=max_coordinates<=300. detail_capacity>=1.
+or one another. coordinate_count must fit max_coordinates and the checked numeric budget.
+detail_capacity>=1.
 evaluator is required; progress and cancelled may be NULL. Callbacks bind one fixed
 physical model/state policy; this mathematical owner does not establish their chemistry.
 
@@ -6684,3 +7802,80 @@ semantics. Serialize calls sharing callback resources.
 **Units.** Energy Hartree, coordinates/trust radii Bohr, gradients Hartree/Bohr, raw Hessians
 Hartree/Bohr^2; displacement convergence controls and receipts are Angstrom. Curvatures
 are unweighted Cartesian vibrational curvatures, not mass-weighted frequencies.
+
+(native-c-generativeqc-cbs-execute-v1)=
+## generativeqc_cbs_execute_v1
+
+Source: [cbs_execution.h](../../include/generativeqc/cbs_execution.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_cbs_execute_v1 ( generativeqc_context * context , const generativeqc_cbs_execution_descriptor_v1 * descriptor , generativeqc_cbs_execution_result_v1 * output ) ;
+```
+
+**Behavior.** Execute one prepared same-reference owner per scheduled basis group,
+release it before preparing the next, and compose completed observables with
+generativeqc_cbs_compose_v1. No component equations are reimplemented.
+
+**Inputs.** Current-ABI schedule, extrapolation plan, context, and one validated
+system plus primary method descriptor per unique group in schedule order. Each
+method and fitting mode must match the native schedule. CPU fitting is limited
+to unrestricted correlation-fitted groups with a conventional UHF reference;
+restricted fitted CCSD(T) and fitted HF references are not admitted. CUDA
+retains its existing fitted modes. Systems must share
+geometry, charge, multiplicity, basis representation, and scalar ECP Hamiltonian;
+basis identities and basis-family consistency remain caller attestations. The
+context selects the existing CPU or CUDA correlated path. CPU/CUDA methods,
+fitting support, and per-group correlation budgets retain ordinary prepare
+semantics. Request energy, or energy and forces. Force mode needs ten output
+xyz blocks disjoint from the result descriptor and a staging cap for fourteen
+xyz blocks. Optional device_resources binds every group to the same CUDA ledger.
+
+**Outputs.** Atomically publishes four composite energies, six role summaries,
+detached group diagnostics, elapsed group times, and optional composite plus
+component forces. Diagnostics are copied before each group owner is destroyed.
+Variable-length precision-work rows remain owned by the result until
+generativeqc_cbs_execution_result_release_v1 is called exactly once.
+
+**Errors.** INVALID_ARGUMENT for inconsistent inputs, ABI_MISMATCH for incompatible
+descriptor headers, OUT_OF_MEMORY for insufficient force staging, and the first
+native preparation/execution/composition failure otherwise. Nonconvergence and
+backend substitution fail the transaction. Result and force storage are unchanged
+on every failure.
+
+**Lifetime.** Borrows inputs and output only for the call. Each calculation and its
+isolated context workspace are destroyed before the next group. No callback,
+Python execution, retry, or group owner survives the call.
+
+**Execution.** Synchronous and serialized by the supplied context lock. The native
+schedule and composer perform host planning/composition; existing method owners
+perform all electronic work.
+
+**Units.** Energies are Hartree, forces Hartree/Bohr, staging bytes, and timing seconds.
+
+(native-c-generativeqc-cbs-execution-result-release-v1)=
+## generativeqc_cbs_execution_result_release_v1
+
+Source: [cbs_execution.h](../../include/generativeqc/cbs_execution.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_cbs_execution_result_release_v1 ( generativeqc_cbs_execution_result_v1 * result ) ;
+```
+
+Release variable-length diagnostic rows returned by one successful CBS transaction.
+Fixed-size summaries and caller-owned force storage are not freed. A result may be
+released once; initialize pointer fields to NULL before execution.
+
+**Behavior.** Release variable-length CBS precision-work rows owned by a completed result.
+
+**Inputs.** A full-size current-ABI result previously returned by generativeqc_cbs_execute_v1.
+
+**Outputs.** All library-owned row pointers are cleared. Fixed diagnostic summaries remain.
+
+**Errors.** ABI_MISMATCH for an incompatible result descriptor; INVALID_ARGUMENT for NULL.
+
+**Lifetime.** Call exactly once for each successful transaction before reusing or discarding
+the result descriptor. Force buffers remain caller-owned.
+
+**Execution.** Synchronous; releases only detached telemetry and no native calculation owner.
+
+**Units.** Event/operator row counts follow the embedded precision-work detail descriptor.

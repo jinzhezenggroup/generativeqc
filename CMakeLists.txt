@@ -8,6 +8,7 @@ include(GNUInstallDirs)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerativeQCGenerated.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerativeQCHessianAot.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerativeQCHostHessianAot.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerativeQCGeneratedSources.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerativeQCSources.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerativeQCCuda.cmake")
@@ -75,12 +76,30 @@ option(GENERATIVEQC_ENABLE_NATIVE_STATIONARY_CUDA
        ${GENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT})
 option(GENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES
        "Build opt-in native compiler-AD Hessians with full f/g closure by default" OFF)
+option(GENERATIVEQC_ENABLE_M062X_STATIONARY_POINT
+       "Enable the development energy-derived M06-2X CUDA molecular model" OFF)
+option(GENERATIVEQC_ENABLE_MN15_STATIONARY_POINT
+       "Enable the development energy-derived MN15 CUDA molecular model" OFF)
 set(GENERATIVEQC_HESSIAN_AOT_INVENTORY
     "" CACHE FILEPATH
     "Optional explicit Hessian AOT inventory; empty selects complete factorized orbital-f/auxiliary-g closure")
+option(GENERATIVEQC_ENABLE_HOST_HESSIAN_AOT_LEAVES
+       "Build CPU scalar AD leaves only, not a complete native Hessian endpoint" OFF)
+option(GENERATIVEQC_ENABLE_HOST_KS_RESPONSE
+       "Build native CPU fixed-geometry KS response, not a complete Hessian endpoint" OFF)
+set(GENERATIVEQC_HOST_HESSIAN_AOT_INVENTORY
+    "${CMAKE_CURRENT_SOURCE_DIR}/manifests/host_hessian_aot_catalog.json" CACHE FILEPATH
+    "Explicit build-time physical-method inventory for CPU Hessian scalar leaves")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerativeQCStationaryProfiles.cmake")
 option(GENERATIVEQC_ENABLE_STATIONARY_CPU_FORCE_AOT
        "Build packaged stationary CPU first-derivative artifacts" ON)
+option(GENERATIVEQC_ENABLE_HOST_KS_HESSIAN
+       "Link native CPU stationary full-range GGA-hybrid Hessian execution"
+       ${GENERATIVEQC_ENABLE_STATIONARY_CPU_FORCE_AOT})
+if(GENERATIVEQC_ENABLE_HOST_KS_HESSIAN)
+  set(GENERATIVEQC_ENABLE_HOST_HESSIAN_AOT_LEAVES ON)
+  set(GENERATIVEQC_ENABLE_HOST_KS_RESPONSE ON)
+endif()
 option(GENERATIVEQC_BUILD_TESTS "Build native tests" ON)
 option(GENERATIVEQC_BUILD_CLI "Build the Python-free native command-line executable" ON)
 option(GENERATIVEQC_MONOLITHIC_CLI
@@ -329,6 +348,17 @@ endif()
 if(GENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES AND NOT GENERATIVEQC_ENABLE_CUDA)
   message(FATAL_ERROR "Hessian AOT leaves require CUDA")
 endif()
+set(GENERATIVEQC_CUDA_VARIATIONAL_R2SCAN OFF)
+if(GENERATIVEQC_ENABLE_CUDA AND GENERATIVEQC_ENABLE_NATIVE_STATIONARY_CUDA AND
+   GENERATIVEQC_CUDA_PROVIDER STREQUAL "nvidia" AND CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
+  set(GENERATIVEQC_CUDA_VARIATIONAL_R2SCAN ON)
+endif()
+configure_file(src/dft/r2scan_cuda_domain.hpp.in generated/r2scan_cuda_domain.hpp @ONLY)
+if((GENERATIVEQC_ENABLE_M062X_STATIONARY_POINT OR GENERATIVEQC_ENABLE_MN15_STATIONARY_POINT) AND
+   (NOT GENERATIVEQC_CUDA_VARIATIONAL_R2SCAN OR NOT GENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES))
+  message(FATAL_ERROR "The variational split hybrids require NVIDIA CUDA with native force and Hessian AOT")
+endif()
+configure_file(src/dft/split_hybrid_cuda_domain.hpp.in generated/dft/split_hybrid_cuda_domain.hpp @ONLY)
 
 if(NOT GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS STREQUAL "" AND
    NOT GENERATIVEQC_ENABLE_CUDA)
@@ -373,6 +403,22 @@ generativeqc_configure_private_cpu_linalg(generativeqc)
 generativeqc_add_gfn2_runtime(generativeqc)
 generativeqc_add_component_sources(generativeqc)
 generativeqc_register_host_generated_sources(generativeqc)
+
+# Keep prerequisite scalar leaves separate from complete-endpoint admission.
+# They do not change CLI capability macros or link a Python response owner.
+if(GENERATIVEQC_ENABLE_HOST_HESSIAN_AOT_LEAVES)
+  generativeqc_add_host_hessian_aot(generativeqc_host_hessian_aot
+    "${GENERATIVEQC_HOST_HESSIAN_AOT_INVENTORY}")
+endif()
+if(GENERATIVEQC_ENABLE_HOST_KS_RESPONSE)
+  if(GENERATIVEQC_ENABLE_HOST_KS_HESSIAN)
+    generativeqc_add_host_ks_response(generativeqc_host_ks_response
+      generativeqc_host_hessian_aot generativeqc LINK_INTO_CORE)
+  else()
+    generativeqc_add_host_ks_response(generativeqc_host_ks_response
+      generativeqc_host_hessian_aot generativeqc)
+  endif()
+endif()
 
 # A local tuned library may replace this build only when its scientific source
 # and generator are identical. Paths and Git metadata are deliberately excluded
@@ -465,6 +511,12 @@ endif()
 # Keep the public library/CLI/wheel artifact unchanged while isolating CPU-only
 # solver and basis objects behind their own incremental compile boundaries.
 generativeqc_add_cpu_component_object_targets(generativeqc)
+if(GENERATIVEQC_ENABLE_HOST_KS_HESSIAN)
+  # Only the core-owned integral objects link with the host first-order jet.
+  # Standalone targets that compile the same source keep the force-only leaf.
+  target_compile_definitions(generativeqc_host_integrals PRIVATE
+    GENERATIVEQC_LINKED_HOST_ERI_FIRST=1)
+endif()
 
 set_target_properties(generativeqc PROPERTIES OUTPUT_NAME generativeqc)
 if(NOT GENERATIVEQC_PYTHON_WHEEL)
@@ -501,11 +553,16 @@ if(GENERATIVEQC_BUILD_CLI)
   find_package(LibArchive REQUIRED)
   add_executable(generativeqc_cli src/cli/main.cpp src/cli/native_basis.cpp
                  src/cli/geometry_command.cpp src/cli/json.cpp src/cli/profiles.cpp
-                 src/cli/resources.cpp src/cli/hessian.cpp)
+                 src/cli/resources.cpp src/cli/hessian.cpp src/cli/saddle.cpp)
   generativeqc_link_cli_core(generativeqc_cli)
   if(GENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES)
     target_link_libraries(generativeqc_cli PRIVATE generativeqc_hessian_aot)
     target_compile_definitions(generativeqc_cli PRIVATE GENERATIVEQC_CLI_NATIVE_HESSIAN=1)
+    if(GENERATIVEQC_PYTHON_WHEEL)
+      # The CLI Hessian also owns CUDA stream and device-buffer operations.
+      # Hidden imports in the core DSO cannot resolve the executable's calls.
+      generativeqc_attach_cuda_implib(generativeqc_cli)
+    endif()
   else()
     target_compile_definitions(generativeqc_cli PRIVATE GENERATIVEQC_CLI_NATIVE_HESSIAN=0)
   endif()
@@ -522,9 +579,8 @@ if(GENERATIVEQC_BUILD_CLI)
   set_target_properties(generativeqc_cli PROPERTIES OUTPUT_NAME generativeqc)
   if(GENERATIVEQC_PYTHON_WHEEL)
     # A native PATH launcher finds the full CLI in the adjacent wheel package.
-    # The full binary stays beside its shared library for relocatable RPATH;
-    # Normal native commands never invoke Python. The explicitly selected
-    # hessian/hvp compiler-runtime extension has its own interpreter contract.
+    # The full binary stays beside its shared library for relocatable RPATH.
+    # Native commands, including Hessian replay, never invoke Python.
     add_executable(generativeqc_wheel_launcher src/cli/wheel_launcher.cpp)
     set_target_properties(generativeqc_wheel_launcher PROPERTIES
       OUTPUT_NAME generativeqc
@@ -559,7 +615,7 @@ if(GENERATIVEQC_BUILD_TESTS)
                      $<TARGET_FILE:generativeqc_cli> $<TARGET_FILE:generativeqc_cli_json_probe>
                      $<TARGET_FILE:generativeqc_cli_profile_probe>)
     set_tests_properties(generativeqc_cli_runtime_contract PROPERTIES
-                         ENVIRONMENT "GENERATIVEQC_TEST_MONOLITHIC=$<BOOL:${GENERATIVEQC_MONOLITHIC_CLI}>")
+                         ENVIRONMENT "GENERATIVEQC_TEST_MONOLITHIC=$<BOOL:${GENERATIVEQC_MONOLITHIC_CLI}>;GENERATIVEQC_TEST_CPU_FORCE_AOT=$<BOOL:${GENERATIVEQC_ENABLE_STATIONARY_CPU_FORCE_AOT}>")
     add_test(NAME generativeqc_cli_methodir_codegen
              COMMAND "${Python3_EXECUTABLE}"
                      "${CMAKE_CURRENT_SOURCE_DIR}/tests/python/test_cli_method_catalog_codegen.py")
@@ -590,8 +646,15 @@ if(GENERATIVEQC_BUILD_TESTS)
                      "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/test_cli_hessian.py"
                      $<TARGET_FILE:generativeqc_cli>)
     set_tests_properties(generativeqc_cli_hessian_contract PROPERTIES
-                         ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/python;OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;GENERATIVEQC_TEST_MONOLITHIC=$<BOOL:${GENERATIVEQC_MONOLITHIC_CLI}>"
+                         ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/python;OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;GENERATIVEQC_TEST_MONOLITHIC=$<BOOL:${GENERATIVEQC_MONOLITHIC_CLI}>;GENERATIVEQC_TEST_HOST_HESSIAN=$<BOOL:${GENERATIVEQC_ENABLE_HOST_KS_HESSIAN}>"
                          TIMEOUT 600)
+    add_test(NAME generativeqc_cli_saddle_contract
+             COMMAND "${Python3_EXECUTABLE}"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/test_cli_saddle.py"
+                     $<TARGET_FILE:generativeqc_cli>)
+    set_tests_properties(generativeqc_cli_saddle_contract PROPERTIES
+                         ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/python;OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;GENERATIVEQC_TEST_HOST_HESSIAN=$<BOOL:${GENERATIVEQC_ENABLE_HOST_KS_HESSIAN}>"
+                         TIMEOUT 300)
     add_test(NAME generativeqc_cli_rhf_cpu
              COMMAND generativeqc_cli run
                      "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h2_bohr.xyz"

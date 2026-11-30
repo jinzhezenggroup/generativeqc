@@ -14,9 +14,20 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def _translation_unit(source: str) -> str:
     host = source[: source.index("unsigned blocks(")]
-    host = host.replace('#include "response/grid_geometry_response.cuh"', "")
-    host = host.replace("namespace ad = generativeqc_grid_geometry_ad;", "")
-    start = source.index("cudaError_t cuda_grid_geometry_workspace(")
+    # The extracted helper is compiled with a host-only C++ compiler.
+    host = host.replace("__host__ __device__ ", "")
+    # The layout/admission logic does not use these device contraction headers.
+    for header in ("cuda_contraction.cuh", "cuda_square_linalg.hpp"):
+        host = host.replace(f'#include "tensor/{header}"\n', "")
+    # Only the generated jet's storage contributes to host layout. Keep the
+    # production pair records and their size assertions, without CUDA codegen.
+    host = host.replace(
+        '#include "response/grid_geometry_response.cuh"',
+        "namespace generativeqc_grid_geometry_ad { "
+        "struct Jet { double value, left, right, mixed; }; }",
+    )
+    # Keep the production extent query alongside the workspace it guards.
+    start = source.index("bool cuda_grid_tiled_cartesian_atom_extent(")
     workspace = source[
         start : source.index(
             "cudaError_t CudaGridGeometryResponse::authenticate(", start
@@ -31,6 +42,9 @@ def _translation_unit(source: str) -> str:
         + r"""
 int main() {
   using namespace generativeqc::dft;
+  assert(!cuda_grid_tiled_cartesian_atom_extent(0));
+  assert(cuda_grid_tiled_cartesian_atom_extent(97));
+  assert(!cuda_grid_tiled_cartesian_atom_extent(SIZE_MAX));
   CudaGridGeometryOptions options;
   CudaGridGeometryShape shape{2, 4, 2, 8, 0, 4};
   options.max_ao_primitive_terms = 20 * shape.points * shape.ao_primitive_terms;

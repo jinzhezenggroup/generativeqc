@@ -50,7 +50,14 @@ HARNESS = r"""
 #include "runtime/resource_ledger.hpp"
 #include "scf/coulomb_exchange_work.hpp"
 #include "scf/initial_guess/preliminary_types.hpp"
+#include "scf/rks_cold_fock.hpp"
 #include "scf/target_fock_work.hpp"
+namespace generativeqc::scf {
+bool cpu_materialized_df_derivatives_requested() noexcept {
+  assert(false && "CUDA seed probe must not inspect CPU DF derivative mode");
+  return false;
+}
+}  // namespace generativeqc::scf
 namespace scf = generativeqc::scf;
 namespace initial_guess = scf::initial_guess;
 namespace runtime {
@@ -267,6 +274,7 @@ struct Plan {
   bool preparation_skipped{};
   Plan() { policy->kind = initial_guess::PreliminaryKind::Minao; }
   const System& system() const { return system_; }
+  bool density_fitted_range_exchange() const noexcept { return false; }
   CudaKsPlan* cuda_plan() { return &cuda; }
   const auto& initial_guess_policy() const { return policy; }
   void invalidate_final_state() { cuda.invalidate_final_state(); }
@@ -281,7 +289,8 @@ struct Plan {
   // This fixture models cold preparation without a NumericCap DF reservation.
   // The production batch preflight must see that there is no energy-only promise.
   bool has_energy_only_df_capacity_promise() const noexcept { return false; }
-  scf::ScfResult run_cpu(const std::vector<double>*, bool, bool, bool) {
+  scf::ScfResult run_cpu(const std::vector<double>*, bool, bool, bool,
+                         const scf::RksColdFockDamping*) {
     throw std::logic_error("unexpected CPU execution");
   }
   std::optional<std::vector<double>> prepare_cold_initial_guess(
@@ -318,7 +327,9 @@ struct Owner : PreparedBatch, BatchWarmStarts {
   std::vector<System> systems_{1};
   std::unique_ptr<runtime::DeviceCapacityReservation> capacity_;
   std::vector<Item> items_{1};
+  std::optional<scf::RksColdFockDamping> cold_damping_;
   bool warm_enabled_{true}, warm_updates_{true};
+  const bool require_streamed_cpu_df_{false};
   generativeqc_backend backend_{GENERATIVEQC_BACKEND_CUDA};
   ExecutionPlan execution_plan_;
   std::size_t size() const noexcept override { return items_.size(); }

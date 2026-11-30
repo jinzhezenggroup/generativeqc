@@ -6,21 +6,22 @@ including density-fitted (DF) targets.
 Other domains keep the ordinary Hcore guess. An already available explicit,
 imported or warm density always takes precedence. Use `initial_guess=None` to
 restore Hcore explicitly, or an `InitialGuessSpec` to request a provider and its
-preparation limits. The low-level C API remains explicit-policy driven.
-Automatic selection also requires the supported preliminary-guess schema and a
-positive Hückel provider bit from `generativeqc_initial_guess_capabilities_v1()`.
-CUDA RHF and DF additionally require their respective target-domain capability
-bits; an older provider bit alone does not imply those integrations. Libraries
-without the new provider retain their previous exact-domain MINAO default when
-advertised, otherwise Hcore. Missing queries and unknown schemas retain Hcore.
-Explicit `InitialGuessSpec` requests retain native provider/domain checks.
+preparation limits. The low-level C API remains explicit-policy driven: SDK
+callers can query `generativeqc_initial_guess_default_kind_v1()` to obtain the
+model's default descriptor kind, then set it explicitly. Python and the CLI's
+opt-in `--initial-guess auto` use this same native model query. The query
+requires positive provider and domain capabilities; it does not make the
+per-system choice. Python requires this query for automatic selection; a
+library without it reports the unsupported ABI instead of selecting a seed in
+Python. Explicit requests and `initial_guess=None` do not query automatic policy.
 
 Native CPU automatic admission resolves each item's element, ECP and population
 independently: unsupported items keep Hcore without disabling supported neighbors.
-Resource planning charges only admitted seeds. CUDA and older-library admission
-remains conservative at batch scope: an unsupported element or ECP keeps that
-whole batch on Hcore. Where the target has a qualified resource plan, eligible
-items include the same Hückel numeric inventory as an explicit request.
+Resource planning charges only admitted seeds. CUDA admission uses a native
+fleet query: an unsupported element or ECP keeps the whole batch on Hcore
+without selecting a different preliminary provider. Where the target has a
+qualified resource plan, eligible items include the same Hückel numeric
+inventory as an explicit request.
 Only ECP records belonging to atoms actually present in that batch affect this
 decision; an unused ECP-bearing element in a basis snapshot does not disable an
 otherwise admitted automatic seed. Explicit preliminary requests still retain
@@ -232,9 +233,11 @@ Changing the policy of an existing prepared batch requires preparing a new batch
 ## Bounds and fallback
 
 `maximum_numeric_bytes` bounds the preliminary phase's numeric payload using a
-conservative preflight. Its 256 MiB default is an **additional-phase** limit,
-not a process-RSS or whole-calculation budget. Object headers, allocator/BLAS
-storage and the retained target owner are outside that narrow cap.
+conservative preflight. The Hückel default (`None`) uses the checked per-system
+preparation bound, so a larger basis does not by itself trigger a skip. Other
+providers default to 256 MiB. An explicit positive cap still skips preparation
+when it is below the estimate. Object headers, allocator/BLAS storage and the
+retained target owner are outside this cap.
 
 For a whole-endpoint host budget, use the ordinary `ResourceBudget`. For
 HF/LDA the planner conservatively composes the complete preparation inventory

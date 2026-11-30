@@ -6,10 +6,17 @@ import argparse
 import ast
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "python")]
+
+from generativeqc_compiler.integral.production_profile import (
+    _qualified_rys_task_classes,
+)
+
 DEFAULT_INVENTORY = ROOT / "manifests/maintenance/default_promotion_inventory.json"
 SCHEMA = "generativeqc.default-promotion-inventory"
 SCHEMA_VERSION = 1
@@ -408,13 +415,12 @@ def _discover_rys_task_default(root: Path) -> dict[str, str]:
     for profile in profiles.values():
         if not isinstance(profile, dict):
             raise TypeError("Rys-task default target/class admission drifted")
-        classes = profile.get("preferred_rys_task_fock_shell_classes", [])
-        if (
-            not isinstance(classes, list)
-            or any(not isinstance(item, str) or not item for item in classes)
-            or len(classes) != len(set(classes))
-        ):
-            raise ValueError("Rys-task default target/class admission drifted")
+        try:
+            _qualified_rys_task_classes(profile, architecture="sm_120")
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                "Rys-task default target/class admission drifted"
+            ) from error
         enabled = profile.get("prefer_rys_task_fock", False)
         if not isinstance(enabled, bool):
             raise TypeError("Rys-task default target/class admission drifted")
@@ -735,6 +741,7 @@ def _discover_ks_phase_values(root: Path) -> dict[str, str]:
     names.extend(re.findall(r'"(GENERATIVEQC_KS_EARLY_FINAL_PROBE)"', source))
     names.extend(re.findall(r'"(GENERATIVEQC_CUDA_KS_CONVERGENCE)"', source))
     names.extend(re.findall(r'"(GENERATIVEQC_VV10_RMS_HANDOFF)"', source))
+    names.extend(re.findall(r'"(GENERATIVEQC_VV10_COLD_SEED_STAGE)"', source))
     names.extend(
         re.findall(
             r'"(GENERATIVEQC_KS_(?:RANGE_)?(?:HOST|DISK)_(?:MAX_BYTES|TILE_BYTES|BUCKET_MASK))"',
@@ -800,14 +807,15 @@ def _discover_prepared_df_controls(root: Path) -> dict[str, str]:
     }
 
 
-def _discover_nonlocal_force_reuse(root: Path) -> dict[str, str]:
-    """Register native force reuse; executed numerical/work gates own admission."""
+def _discover_stationary_force_controls(root: Path) -> dict[str, str]:
+    """Register native force controls; executable gates own map/reuse admission."""
     relative = Path("src/dft/cuda_stationary_controller.cpp")
     source = re.sub(r"//[^\n]*|/\*.*?\*/", " ", _read(root / relative), flags=re.DOTALL)
     return {
         f"dft-policy:{name}": relative.as_posix()
         for name in re.findall(
-            r'"(GENERATIVEQC_VV10_COMPONENT_REUSE|GENERATIVEQC_STATIONARY_SHARED_GRID)"',
+            r'"(GENERATIVEQC_VV10_COMPONENT_REUSE|GENERATIVEQC_STATIONARY_SHARED_GRID|'
+            r'GENERATIVEQC_CUDA_FORCE_ACTIVE_AO)"',
             source,
         )
     }
@@ -850,7 +858,7 @@ def discover_controls(root: Path = ROOT) -> dict[str, str]:
         _discover_public_precision(root),
         _discover_runtime_controls(root),
         _discover_prepared_df_controls(root),
-        _discover_nonlocal_force_reuse(root),
+        _discover_stationary_force_controls(root),
         _discover_nonlocal_pair_controls(root),
         _discover_ks_phase_values(root),
         _discover_direct_source_construction(root),

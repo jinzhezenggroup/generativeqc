@@ -5,7 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import typing
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -39,6 +39,7 @@ from ._result_translation import (
     read_correlation_result as _read_correlation_result,
 )
 from ._warm_state import WarmStartState
+from .host_resources import HostResources
 from .ks_diagnostics import (
     KsDiagnostic,
     KsTransportDiagnostic,
@@ -229,16 +230,65 @@ class PreparedBatch:
         warm_start: bool = True,
         shell_class_profiling: bool = False,
         inactive_eigensolver_profiling: bool = False,
+        ks_export: bool = True,
         resource_plan: typing.Any = None,
+        host_resources: HostResources | None = None,
+        host_hessian_workspace_bytes: int | None = None,
+        _cold_rks_fock: _native.RksColdFockOptions | None = None,
+        _hessian_request: typing.Any = None,
+        _resource_properties: frozenset[str] | None = None,
     ) -> None:
         """Prepare native systems and method resources for repeated batch evaluation.
 
         Charges and multiplicities default to zero and one per system. Explicit
         sequences must match the nonempty batch; an optional resource plan must
-        match the requested systems, method, and calculator budget.
+        match the requested systems, method, and calculator budget. A shared
+        host cap additionally requires an admitted CPU KS, Direct CPU Hessian,
+        or Direct CUDA KS resource plan.
         """
         if not systems:
             raise ValueError("a batch requires at least one system")
+        if host_resources is not None and not isinstance(host_resources, HostResources):
+            raise TypeError("host_resources must be a HostResources instance")
+        if host_hessian_workspace_bytes is not None:
+            from generativeqc_compiler.common.resources import checked_bytes
+
+            checked_bytes(host_hessian_workspace_bytes, "host Hessian workspace")
+            if not host_hessian_workspace_bytes or host_resources is None:
+                raise ValueError(
+                    "host Hessian workspace must be positive and needs HostResources"
+                )
+            if not (
+                ks_export
+                and calculator._native_cpu_second_order
+                and _hessian_request is None
+                and _cold_rks_fock is None
+                and not shell_class_profiling
+                and not inactive_eigensolver_profiling
+            ):
+                raise NotImplementedError(
+                    "host Hessian workspace requires an ordinary linked CPU derivative batch"
+                )
+        self._host_hessian_workspace_bytes = host_hessian_workspace_bytes
+        if _cold_rks_fock is not None and (
+            resource_plan is not None or len(systems) != 1
+        ):
+            raise NotImplementedError(
+                "cold RKS Fock damping requires one unprofiled native item"
+            )
+        if not isinstance(ks_export, bool):
+            raise TypeError("ks_export must be a boolean")
+        if not ks_export and not (
+            calculator._device_name == "cpu"
+            and calculator._capabilities.family == "density_functional"
+        ):
+            raise ValueError("ks_export=False requires a CPU DFT calculator")
+        self._ks_export = ks_export
+        if _hessian_request is not None and resource_plan is None:
+            raise ValueError(
+                "native Hessian capacity requires its composed resource plan"
+            )
+        self._hessian_request = _hessian_request
         self._last_statuses = None
         self._dispersion_batch: typing.Any = None
         self._native_dispersion: typing.Any = None
@@ -276,7 +326,18 @@ class PreparedBatch:
         )
         self._effective_ks_options = self._ks_profile_selection.options
         self.resource_plan = resource_plan
-        self._planned_properties = None
+        self._planned_properties = (
+            frozenset({"energy"})
+            if host_hessian_workspace_bytes is not None
+            else _resource_properties
+        )
+        self._packed_force_plan = False
+        self._dense_force_plan = False
+        self._cpu_df_plan = False
+        self._cpu_df_force_plan = False
+        self._cpu_direct_host_plan = False
+        self._cpu_direct_host_force_plan = False
+        self._cuda_ks_host_plan = False
         from ._cpu_force_resources import qualified_direct_semilocal_context
 
         self._output_aware_cpu_forces = qualified_direct_semilocal_context(calculator)
@@ -284,17 +345,20 @@ class PreparedBatch:
             calculator._capabilities.family == "density_functional"
             and resource_plan is not None
         ):
-            self._planned_properties = next(
-                (
-                    request.identity.observables
-                    for request in resource_plan.requests
-                    if request.name == "ks"
-                ),
+            ks_request = next(
+                (request for request in resource_plan.requests if request.name == "ks"),
                 None,
             )
+            if ks_request is not None:
+                self._planned_properties = ks_request.identity.observables
+        self._cpu_hybrid_energy_plan = (
+            (resource_plan is not None or calculator._resource_budget is not None)
+            and frozenset(self._planned_properties or ()) == {"energy"}
+            and calculator._direct_cpu_hybrid_energy_plan(self._effective_ks_options)
+        )
         prepared_properties = (
             calculator._resource_properties(self._planned_properties)
-            if self._output_aware_cpu_forces
+            if self._output_aware_cpu_forces or self._cpu_hybrid_energy_plan
             else calculator._capabilities.supported_properties
         )
         for atoms in self._systems:
@@ -304,15 +368,22 @@ class PreparedBatch:
         self.resource_diagnostics = None
         self._resource_ledger = None
         self._resource_prepare = None
-        self._cuda_d4_resource_replay = None
+        self._fixed_ks_resource_replay = None
+        self._allow_native_dense_force_replay = True
         dispersion_request = None
         resource_native_name = None
-        if resource_plan is not None or calculator._resource_budget is not None:
+        native_graph = calculator._dispersion_method_ir
+        if (
+            resource_plan is not None
+            or calculator._resource_budget is not None
+            or host_hessian_workspace_bytes is not None
+        ):
             from ._named_ks import select_resource_program
+            from .resources_ks import native_cpu_df_program, native_dense_force_request
 
+            native_graph = calculator._resource_dispersion_graph()
             share_native_program = (
-                calculator._device_name == "cuda"
-                and calculator._dispersion_method_ir is not None
+                calculator._device_name == "cuda" and native_graph is not None
             )
             request = calculator._resource_request(
                 self._systems,
@@ -325,7 +396,42 @@ class PreparedBatch:
             if share_native_program:
                 request, resource_native_name = request
             else:
-                resource_native_name = select_resource_program(calculator, request)
+                resource_native_name = native_cpu_df_program(request)
+                self._cpu_df_plan = resource_native_name is not None
+                self._cpu_df_force_plan = (
+                    self._cpu_df_plan and "forces" in request.identity.observables
+                )
+                if self._cpu_df_force_plan and not ks_export:
+                    raise ValueError("CPU DF force plans require ks_export=True")
+                if not self._cpu_df_plan:
+                    resource_native_name = select_resource_program(calculator, request)
+            # Both supplied and internally planned packed requests must bind
+            # the force promise before native preparation and replay setup.
+            self._packed_force_plan = bool(
+                calculator._cpu_packed_eri_maximum_bytes
+                and "forces" in request.identity.observables
+            )
+            if self._packed_force_plan and not ks_export:
+                raise ValueError("packed force plans require ks_export=True")
+            # Implicit calculator budgets also create a plan here; its force
+            # authority has the same preparation and replay requirements.
+            self._dense_force_plan = native_dense_force_request(request)
+            if (
+                host_resources is not None
+                and host_hessian_workspace_bytes is None
+                and not self._cpu_df_plan
+                and calculator._device_name == "cpu"
+                and request.name == "ks"
+                and request.identity.backend == "cpu"
+            ):
+                from ._named_ks import select_named_program
+
+                native_graph = calculator.method_ir
+                resource_native_name = resource_native_name or select_named_program(
+                    self._library,
+                    native_graph,
+                    _native.BACKEND_CPU_REFERENCE,
+                )
             dispersion_request = calculator._dispersion_resource_request(
                 self._systems,
                 request,
@@ -341,10 +447,14 @@ class PreparedBatch:
                 else (request, dispersion_request)
             )
             if resource_plan is None:
+                from generativeqc_compiler.common.resources import ResourceBudget
+
                 from .resources_planning import plan_resources
 
                 self.resource_plan = plan_resources(
-                    requests, calculator._resource_budget, library=self._library
+                    requests,
+                    calculator._resource_budget or ResourceBudget(),
+                    library=self._library,
                 )
             else:
                 owned = {r.name: r for r in resource_plan.requests}
@@ -365,18 +475,33 @@ class PreparedBatch:
                 from .resources_planning import validate_resource_plan
 
                 validate_resource_plan(self.resource_plan, library=self._library)
+            if _hessian_request is not None:
+                from ._hessian_resources import HESSIAN_RESOURCE_OWNER
+
+                if not any(
+                    component.name == HESSIAN_RESOURCE_OWNER
+                    and component == _hessian_request
+                    and component.identity.backend == request.identity.backend
+                    for component in self.resource_plan.requests
+                ):
+                    raise ValueError("Hessian request does not match its resource plan")
             if request.identity.backend == "cuda":
                 from .resources_native import NativeDeviceLedger
 
+                components = (
+                    (dispersion_request.name,)
+                    if resource_native_name is not None
+                    and dispersion_request is not None
+                    else ()
+                )
+                if _hessian_request is not None:
+                    components = (*components, HESSIAN_RESOURCE_OWNER)
                 self._resource_ledger = NativeDeviceLedger(
                     self._library,
                     self.resource_plan,
                     owner=request.name,
                     prepared_kind="batch",
-                    component_owners=(dispersion_request.name,)
-                    if resource_native_name is not None
-                    and dispersion_request is not None
-                    else (),
+                    component_owners=components,
                 )
                 self._resource_prepare = self._resource_ledger.prepared_call
             if request.identity.backend == "cuda" and (
@@ -385,24 +510,102 @@ class PreparedBatch:
                 raise NotImplementedError(
                     "CUDA resource plans exclude optional profiling allocations"
                 )
+        host_hessian_budget = None
+        if host_hessian_workspace_bytes is not None:
+            from generativeqc_compiler.common.resources import MAX_BYTES
+
+            if resource_native_name is None and native_graph is None:
+                from ._named_ks import select_named_program
+
+                native_graph = calculator.method_ir
+                resource_native_name = select_named_program(
+                    self._library, native_graph, _native.BACKEND_CPU_REFERENCE
+                )
+            if (
+                resource_native_name is None
+                or self._cpu_df_plan
+                or any(
+                    component not in requests
+                    for component in self.resource_plan.requests
+                )
+            ):
+                raise NotImplementedError(
+                    "host Hessian workspace requires a named Direct CPU primal resource plan"
+                )
+            self._dense_force_plan = False
+            host_hessian_budget = (
+                self.resource_plan.budget.limits().get("host", MAX_BYTES),
+                host_hessian_workspace_bytes,
+            )
+        self._cuda_ks_host_plan = (
+            host_resources is not None
+            and self._resource_ledger is not None
+            and request.name == "ks"
+            and frozenset(request.identity.observables) == {"energy"}
+            and dispersion_request is None
+            and _hessian_request is None
+            and _cold_rks_fock is None
+        )
+        direct_host_observables = (
+            frozenset(request.identity.observables)
+            if self.resource_plan is not None
+            else frozenset()
+        )
+        self._cpu_direct_host_force_plan = "forces" in direct_host_observables
+        self._cpu_direct_host_plan = (
+            host_resources is not None
+            and self.resource_plan is not None
+            and calculator._device_name == "cpu"
+            and request.name == "ks"
+            and request.identity.backend == "cpu"
+            and direct_host_observables
+            in (frozenset({"energy"}), frozenset({"energy", "forces"}))
+            and not self._cpu_df_plan
+            and not calculator._cpu_packed_eri_maximum_bytes
+            and host_hessian_budget is None
+            and _hessian_request is None
+            and _cold_rks_fock is None
+            and dispersion_request is None
+            and resource_native_name is not None
+            and (
+                not self._cpu_direct_host_force_plan
+                or (self._dense_force_plan and ks_export)
+            )
+        )
+        if not self._cpu_direct_host_plan:
+            self._cpu_direct_host_force_plan = False
+        if host_resources is not None and not (
+            self._cpu_df_plan
+            or host_hessian_budget
+            or self._cpu_direct_host_plan
+            or self._cuda_ks_host_plan
+        ):
+            raise NotImplementedError(
+                "shared host resources require a supported CPU KS, CPU Hessian, or Direct CUDA KS plan"
+            )
         self._model_signature = calculator._model_signature()
-        if (
+        fixed_cuda_d4 = (
             resource_native_name is not None
             and request.identity.backend == "cuda"
             and dispersion_request is not None
             and dispersion_request.name == "d4"
             and calculator._initial_guess is None
+        )
+        if (
+            fixed_cuda_d4
+            or self._packed_force_plan
+            or self._dense_force_plan
+            or self._cpu_df_plan
         ):
-            # Native D4 retains its complete conservative force capacity across
-            # replays. The validated request can outlive planning as long as
-            # both the scientific snapshot and planning inputs remain intact.
-            self._cuda_d4_resource_replay = (
+            # These plans cover the full output set across replay. No shape
+            # query is needed until the planning or scientific inputs change.
+            self._fixed_ks_resource_replay = (
                 self._resource_replay_inputs(),
                 request,
             )
         self._basis_metadata = tuple(
             calculator.basis_metadata(atoms, charge=charge, multiplicity=multiplicity)
-            if self._cuda_d4_resource_replay is None
+            if not (fixed_cuda_d4 or self._cpu_df_plan)
             else calculator._basis_metadata_from_snapshot(
                 atoms,
                 charge=charge,
@@ -458,6 +661,8 @@ class PreparedBatch:
                 systems=self._systems,
             )
             flags = _native.BATCH_ENABLE_WARM_STARTS if warm_start else 0
+            if not ks_export:
+                flags |= _native.BATCH_DISABLE_KS_EXPORT
             if shell_class_profiling:
                 flags |= _native.BATCH_ENABLE_SHELL_CLASS_PROFILING
             if inactive_eigensolver_profiling:
@@ -465,7 +670,17 @@ class PreparedBatch:
 
             native_name = resource_native_name
             if (
-                calculator._dispersion_method_ir is not None
+                calculator._cpu_packed_eri_maximum_bytes
+                or self._dense_force_plan
+                or self._cpu_df_plan
+            ):
+                native_graph = calculator.method_ir
+            if native_name is not None and calculator._cuda_intrinsic_pbe_d4:
+                # Native catalog admission checks the electronic carrier and
+                # replaces the scientific terms with the certified full graph.
+                method.method = _native.METHOD_PBE_RKS
+            if (
+                native_graph is not None
                 and self.resource_plan is None
                 and calculator._precision_mode == _native.PRECISION_FP64
             ):
@@ -473,32 +688,139 @@ class PreparedBatch:
 
                 native_name = select_named_program(
                     self._library,
-                    calculator._dispersion_method_ir,
+                    native_graph,
                     _native.BACKEND_CUDA
                     if calculator._device_name == "cuda"
                     else _native.BACKEND_CPU_REFERENCE,
                 )
 
+            if calculator._cpu_packed_eri_maximum_bytes and native_name is None:
+                raise NotImplementedError(
+                    "packed ERI storage requires linked named KS preparation"
+                )
+            if self._dense_force_plan and native_name is None:
+                raise NotImplementedError(
+                    "native dense force plans require linked named KS"
+                )
+            if self._cpu_df_plan and native_name is None:
+                raise NotImplementedError(
+                    "CPU DF plans require linked named KS preparation"
+                )
+
             def prepare() -> typing.Any:
+                cpu_direct_host_budget = None
+                if self._cpu_direct_host_plan:
+                    from generativeqc_compiler.common.resources import MAX_BYTES
+
+                    cpu_direct_host_budget = (
+                        self.resource_plan.budget.limits().get("host", MAX_BYTES),
+                        _native.PROPERTY_ENERGY
+                        | (
+                            _native.PROPERTY_FORCES
+                            if self._cpu_direct_host_force_plan
+                            else 0
+                        ),
+                    )
+                if self._cuda_ks_host_plan:
+                    from generativeqc_compiler.common.resources import MAX_BYTES
+
+                    if native_name is not None:
+                        raise NotImplementedError(
+                            "shared CUDA KS host resources require a Direct LDA/PBE descriptor"
+                        )
+                    prepare_host = getattr(
+                        self._library,
+                        "generativeqc_internal_ks_batch_prepare_with_host_device_v1",
+                        None,
+                    )
+                    if prepare_host is None:
+                        raise NotImplementedError(
+                            "native shared CUDA KS host preparation is unavailable"
+                        )
+                    prepare_host.argtypes = [
+                        ctypes.c_void_p,
+                        ctypes.POINTER(ctypes.c_void_p),
+                        ctypes.c_uint32,
+                        ctypes.POINTER(_native.MethodDescriptor),
+                        ctypes.c_uint32,
+                        ctypes.c_void_p,
+                        ctypes.c_void_p,
+                        ctypes.c_uint64,
+                        ctypes.POINTER(ctypes.c_void_p),
+                    ]
+                    prepare_host.restype = ctypes.c_int
+                    limit = self.resource_plan.budget.limits().get("host", MAX_BYTES)
+                    with host_resources._borrow(self._library) as shared:
+                        return prepare_host(
+                            self._context,
+                            handle_array,
+                            count,
+                            ctypes.byref(method),
+                            flags,
+                            self._resource_ledger.handle,
+                            shared,
+                            limit,
+                            ctypes.byref(self._batch),
+                        )
                 if native_name is not None:
                     from ._named_ks import prepare_named_batch
 
-                    return prepare_named_batch(
-                        self._library,
-                        self._context,
-                        handle_array,
-                        count,
-                        method,
-                        flags,
-                        ctypes.byref(self._batch),
-                        native_name,
-                        calculator._dispersion_method_ir,
-                        calculator._dispersion_memory_budget_bytes,
-                        resources=(
-                            self._resource_ledger.handle
-                            if self._resource_ledger is not None
-                            else None
-                        ),
+                    borrow = (
+                        host_resources._borrow(self._library)
+                        if host_resources is not None
+                        else nullcontext()
+                    )
+                    with borrow as shared:
+                        return prepare_named_batch(
+                            self._library,
+                            self._context,
+                            handle_array,
+                            count,
+                            method,
+                            flags,
+                            ctypes.byref(self._batch),
+                            native_name,
+                            native_graph,
+                            calculator._dispersion_memory_budget_bytes,
+                            resources=(
+                                self._resource_ledger.handle
+                                if self._resource_ledger is not None
+                                else None
+                            ),
+                            cpu_packed_eri_maximum_bytes=calculator._cpu_packed_eri_maximum_bytes,
+                            cold_rks_fock=_cold_rks_fock,
+                            **(
+                                {"host_hessian_budget": host_hessian_budget}
+                                if host_hessian_budget is not None
+                                else {}
+                            ),
+                            **(
+                                {"host_resources": shared} if shared is not None else {}
+                            ),
+                            **(
+                                {"cpu_direct_host_budget": cpu_direct_host_budget}
+                                if cpu_direct_host_budget is not None
+                                else {}
+                            ),
+                            **(
+                                {
+                                    "cpu_df_host_budget": (
+                                        self.resource_plan.peak_bytes["host"],
+                                        _native.PROPERTY_ENERGY
+                                        | (
+                                            _native.PROPERTY_FORCES
+                                            if self._cpu_df_force_plan
+                                            else 0
+                                        ),
+                                    )
+                                }
+                                if self._cpu_df_plan
+                                else {}
+                            ),
+                        )
+                if _cold_rks_fock is not None:
+                    raise NotImplementedError(
+                        "cold RKS Fock damping requires named native KS"
                     )
                 if self._resource_prepare is not None:
                     return self._resource_prepare(
@@ -552,18 +874,43 @@ class PreparedBatch:
                     phase="preparation",
                     native_managed=self._resource_prepare is not None,
                 )
-                check_resource_status(self._library, status, self.resource_diagnostics)
+                check_resource_status(
+                    self._library,
+                    status,
+                    self.resource_diagnostics,
+                    context=(
+                        self._context
+                        if host_hessian_budget is not None
+                        or self._cuda_ks_host_plan
+                        or self._cpu_direct_host_plan
+                        else None
+                    ),
+                )
                 from .resources_ks import configure_native_cuda_stationary_batch
 
                 configure_native_cuda_stationary_batch(
                     self._library, self._batch, self.resource_plan
                 )
-            if native_name is not None:
+                if self._packed_force_plan and not self._native_dft_force_eligible():
+                    raise NotImplementedError(
+                        "packed force plans require native derivatives for every prepared item"
+                    )
+                if self._cpu_df_force_plan and not self._native_dft_force_eligible():
+                    raise NotImplementedError(
+                        "CPU DF force plans require native derivatives for every prepared item"
+                    )
+                if (
+                    self._dense_force_plan
+                    and ks_export
+                    and not self._native_dft_force_eligible()
+                ):
+                    raise NotImplementedError(
+                        "native dense force plans require native derivatives for every prepared item"
+                    )
+            if native_name is not None and calculator._dispersion_method_ir is not None:
                 from ._named_ks import NativeKsDispersion
 
-                self._native_dispersion = NativeKsDispersion(
-                    self, calculator._dispersion_method_ir
-                )
+                self._native_dispersion = NativeKsDispersion(self, native_graph)
                 self._intrinsic_dispersion_energy = True
             if (
                 calculator._dispersion_method_ir is not None
@@ -645,6 +992,12 @@ class PreparedBatch:
                 )
                 planned = dict(candidate.decisions)
                 diagnostic = self.dispersion_diagnostic
+                from .dispersion import R2SCAN3CRuntimeDiagnostic
+
+                if isinstance(diagnostic, R2SCAN3CRuntimeDiagnostic):
+                    # The D4 sub-plan has an exact typed receipt; gCP's native
+                    # allocations are charged by the same device ledger.
+                    diagnostic = diagnostic.d4
                 actual = {
                     "plan_host_bytes": diagnostic.plan_host_bytes,
                     "execution_host_bytes": diagnostic.execution_host_bytes,
@@ -841,6 +1194,7 @@ class PreparedBatch:
                         basis.natom,
                         density_fitted=density_fitted,
                         hamiltonian=source.hamiltonian,
+                        library=self._library,
                     )
                 tile_policy = "budget-auto" if tile_points is None else "fixed"
                 policy_tile_points = tile_points
@@ -1074,8 +1428,6 @@ class PreparedBatch:
             raise NotImplementedError(
                 "public CPU forces require a qualified ECP or all-electron owner"
             )
-        if len(atoms) > 8:
-            raise ValueError("CPU public force dense-export domain exceeded")
         with NativeAO(
             atoms,
             basis=calculator._basis,
@@ -1115,6 +1467,7 @@ class PreparedBatch:
                     )
                     is not None
                 ),
+                library=self._library,
             )
             if sum(inventory.values()) > CPU_FORCE_HOST_CAP:
                 raise ValueError("CPU force additional-host byte budget exceeded")
@@ -1167,9 +1520,8 @@ class PreparedBatch:
         """Use only the native *prepared* item capability for force routing.
 
         This deliberately does not duplicate PBE/PBE0, CPU/DF, spin, ECP, or
-        MethodIR admission predicates in Python. Older libraries and native
-        contexts without the full force provider keep the existing Python
-        force path; an actual query error is never silently downgraded.
+        MethodIR admission predicates in Python. A current native query may
+        decline force admission; a missing query cannot make that decision.
         ``index=None`` queries the complete fleet; a slot queries only that
         immutable prepared system, without repeating qualification in Python.
         """
@@ -1177,7 +1529,9 @@ class PreparedBatch:
             self._library, "generativeqc_ks_batch_supported_properties_v1", None
         )
         if query is None:
-            return False
+            raise NotImplementedError(
+                "native library lacks the prepared KS batch property query"
+            )
         query.argtypes = [
             ctypes.c_void_p,
             ctypes.c_uint32,
@@ -1212,6 +1566,7 @@ class PreparedBatch:
             calculator._device_id,
             calculator._method_name,
             calculator._representation_name,
+            calculator._cpu_packed_eri_maximum_bytes,
             calculator._capabilities.supported_properties,
             self._systems,
             self._charges,
@@ -1221,7 +1576,7 @@ class PreparedBatch:
             None
             if self._effective_ks_options is calculator._ks_options
             else self._effective_ks_options.to_payload(),
-            self._planned_properties,
+            frozenset(self._planned_properties or ()),
             dict(os.environ),
         )
 
@@ -1229,8 +1584,8 @@ class PreparedBatch:
         """Validate replay capacity; rebudget optional CPU force scratch.
 
         ``execute`` has already checked the scientific model and initial-guess
-        identity. Only a complete native CUDA D4 owner may reuse its immutable
-        prepared request; all other paths retain full request reconstruction.
+        identity. Native CUDA D4 and selected native CPU plans may reuse their
+        immutable prepared request; other paths keep full reconstruction.
         External plans still undergo full validation before native preparation.
         """
         calculator = self._calculator
@@ -1239,13 +1594,16 @@ class PreparedBatch:
             "multiplicities": self._multiplicities,
             "ks_options": self._effective_ks_options,
         }
-        replay = self._cuda_d4_resource_replay
+        replay = self._fixed_ks_resource_replay
         inputs = self._resource_replay_inputs() if replay is not None else None
         expected = (
             replay[1]
             if replay is not None and inputs == replay[0]
             else calculator._resource_request(
-                self._systems, **options, properties=self._planned_properties
+                self._systems,
+                **options,
+                properties=self._planned_properties,
+                _allow_native_dense_forces=self._allow_native_dense_force_replay,
             )
         )
         if expected != next(
@@ -1257,14 +1615,33 @@ class PreparedBatch:
                 f"{expected.name.upper()} resource inputs or execution schedule changed after preparation"
             )
         if replay is not None:
-            self._cuda_d4_resource_replay = (inputs, expected)
-        if not self._output_aware_cpu_forces and properties <= frozenset(
-            expected.identity.observables
-        ):
+            self._fixed_ks_resource_replay = (inputs, expected)
+        if (
+            self._packed_force_plan
+            or self._dense_force_plan
+            or self._cpu_df_plan
+            or not self._output_aware_cpu_forces
+        ) and properties <= frozenset(expected.identity.observables):
             return expected, self.resource_plan
+        if expected.identity.backend == "cuda" and (
+            self._native_dispersion is not None
+            or calculator._cuda_split_hybrid_stationary is not None
+            or calculator._cuda_direct_hybrid_energy_plan
+            or calculator._cuda_pbe_range_stationary
+        ):
+            raise NotImplementedError(
+                "CUDA KS energy-only resource plans cannot replay forces; "
+                "prepare a new batch with qualified force capacity"
+            )
         candidate = self.resource_plan
+        # A fleet prepared against an energy-only envelope did not have to
+        # pass the native force admission check. Keep its existing upgrade
+        # policy and require the conservative derivative reservation.
         current = calculator._resource_request(
-            self._systems, **options, properties=properties
+            self._systems,
+            **options,
+            properties=properties,
+            _allow_native_dense_forces=False,
         )
         if current != expected:
             # Preserve provider selections, phases, other owners and the budget.
@@ -1310,10 +1687,10 @@ class PreparedBatch:
         conservative derivative reservations survive energy-only replays.
         Generated force failures retain the original exception type and detail
         in the failed item's ``status_message``, including in strict mode.
-        DFT force routing uses each native prepared item's capability. With a
-        current library, qualified items keep native force execution even when
-        a neighbor needs the compatibility consumer. Older libraries without
-        selective execution retain their whole-fleet compatibility behavior.
+        DFT force routing uses each native prepared item's capability.
+        Qualified items keep native force execution even when a neighbor
+        needs the compatibility consumer. An incomplete native routing ABI
+        fails before replay rather than downgrading the fleet.
 
         Coordinates use Bohr. This call is synchronous and must not race another
         operation on this plan. ``strict=False`` preserves input-ordered item
@@ -1325,6 +1702,20 @@ class PreparedBatch:
         self._ensure_open()
         from .initial_guess import read_initial_guess_diagnostic
 
+        if properties is None and (
+            self._host_hessian_workspace_bytes is not None
+            or self._cuda_ks_host_plan
+            or self._cpu_hybrid_energy_plan
+        ):
+            properties = ("energy",)
+        if (
+            properties is None
+            and self.resource_plan is not None
+            and self._calculator._cpu_packed_eri_maximum_bytes
+        ):
+            properties = (
+                ("energy", "forces") if self._packed_force_plan else ("energy",)
+            )
         if properties is None:
             properties = self._calculator._default_properties(
                 batch=True,
@@ -1349,6 +1740,39 @@ class PreparedBatch:
             raise ValueError(f"unsupported properties: {names}")
         unsupported = requested - self._calculator._capabilities.supported_properties
         compute_forces = "forces" in requested
+        if compute_forces and self._cuda_ks_host_plan:
+            raise NotImplementedError(
+                "force replay is outside the admitted CUDA KS host budget"
+            )
+        if (
+            compute_forces
+            and self._cpu_direct_host_plan
+            and not self._cpu_direct_host_force_plan
+        ):
+            raise NotImplementedError(
+                "force replay is outside the admitted Direct CPU KS host budget"
+            )
+        if compute_forces and self._cpu_hybrid_energy_plan:
+            raise NotImplementedError(
+                "Direct CPU hybrid energy-only resource plans cannot replay forces"
+            )
+        if compute_forces and self._host_hessian_workspace_bytes is not None:
+            raise NotImplementedError(
+                "force replay is outside the admitted CPU Hessian host budget"
+            )
+        if compute_forces and self._cpu_df_plan and not self._cpu_df_force_plan:
+            raise NotImplementedError("CPU DF KS host resource plans cover energy only")
+        if (
+            compute_forces
+            and self.resource_plan is not None
+            and self._calculator._cpu_packed_eri_maximum_bytes
+            and not self._packed_force_plan
+        ):
+            raise NotImplementedError(
+                "packed ERI energy-only plans cannot replay forces; prepare with an explicit force plan"
+            )
+        if compute_forces and not self._ks_export:
+            raise ValueError("forces require ks_export=True")
         public_dft_forces = (
             compute_forces
             and self._calculator._capabilities.family == "density_functional"
@@ -1364,6 +1788,18 @@ class PreparedBatch:
             public_dft_forces and self._native_dft_force_eligible(index)
             for index in range(count)
         )
+        if compute_forces and self._packed_force_plan and not all(native_dft_forces):
+            raise NotImplementedError(
+                "packed force plans cannot replay with compatibility derivatives"
+            )
+        if compute_forces and self._dense_force_plan and not all(native_dft_forces):
+            raise NotImplementedError(
+                "native dense force budgets cannot fund compatibility derivatives"
+            )
+        if compute_forces and self._cpu_df_force_plan and not all(native_dft_forces):
+            raise NotImplementedError(
+                "CPU DF force budgets cannot fund compatibility derivatives"
+            )
         if (
             public_dft_forces
             and self._calculator._automatic_libxc_name is not None
@@ -1377,19 +1813,19 @@ class PreparedBatch:
                 "automatic CUDA forces require a packaged native stationary "
                 "profile and an admitted all-electron s/p FP64 context for every item"
             )
-        selected_execute = getattr(
-            self._library, "generativeqc_ks_batch_execute_selected_forces_v1", None
-        )
         mixed_native_forces = any(native_dft_forces) and not all(native_dft_forces)
-        if mixed_native_forces and selected_execute is None:
-            # Older libraries interpret any force buffer as a whole-fleet
-            # request. Preserve their compatibility route; never pass a mixed
-            # request that could force an unqualified neighbor into native work.
-            native_dft_forces = (False,) * count
-            mixed_native_forces = False
+        execute_native = self._library.generativeqc_batch_execute
+        if mixed_native_forces:
+            execute_native = getattr(
+                self._library, "generativeqc_ks_batch_execute_selected_forces_v1", None
+            )
+            if execute_native is None:
+                raise NotImplementedError(
+                    "native library lacks selective KS batch force execution"
+                )
         # Method-level metadata can be conservative (for example, an ECP
         # combination). Only the immutable prepared owner may add force support;
-        # a missing/old native query must never enable an unqualified fallback.
+        # a method-level property alone cannot extend the native force domain.
         if unsupported and not (
             unsupported == {"forces"} and public_dft_forces and all(native_dft_forces)
         ):
@@ -1403,11 +1839,18 @@ class PreparedBatch:
             compute_forces and not compatibility
             for compatibility in compatibility_forces
         )
-        execute_native = (
-            selected_execute
-            if mixed_native_forces
-            else self._library.generativeqc_batch_execute
-        )
+        if (
+            self._hessian_request is not None
+            and self._hessian_request.identity.backend == "cuda"
+            and self._hessian_request.identity.observables == ("hessian",)
+            and not compute_forces
+            and coordinates is None
+        ):
+            execute_native = getattr(
+                self._library,
+                "generativeqc_ks_batch_execute_hessian_reference_v1",
+                execute_native,
+            )
         if compute_forces and self._output_aware_cpu_forces:
             # Energy-default preparation admits only value operators. Recheck
             # derivative support before a later explicit force replay; never
@@ -1886,10 +2329,74 @@ class PreparedBatch:
                     error.resource_diagnostics = self.resource_diagnostics
                 raise
         if execution_plan is not None and all(item.succeeded for item in result.items):
+            if execution_plan is not self.resource_plan:
+                # The replay upgrade was admitted against the conservative
+                # force inventory, not an unprepared native dense owner.
+                self._allow_native_dense_force_replay = False
             self.resource_plan = execution_plan
             if self._calculator._capabilities.family == "density_functional":
                 self._planned_properties = frozenset(current.identity.observables)
         return result
+
+    def hessian_vector_products(
+        self,
+        index: int,
+        directions: typing.Any,
+        *,
+        coordinates: Sequence[Sequence[float]] | np.ndarray | None = None,
+        output_budget_bytes: int = 64 << 20,
+        integral_budget_bytes: int = 64 << 20,
+        grid_budget_bytes: int = 128 << 20,
+        solver_options: typing.Any = None,
+        max_eri_primitives: int | None = None,
+        max_map_terms: int | None = None,
+        numeric_budget_bytes: int | None = None,
+        response_budget_bytes: int | None = None,
+    ) -> typing.Any:
+        """Apply linked CPU KS Hessian directions to one accepted batch item.
+
+        Execute with KS export enabled before requesting an action. The index
+        is in original input order. By default authenticate the preparation
+        geometry; after replay at moved coordinates, supply that exact geometry
+        in Bohr. A stale, failed, missing or unsupported state raises rather
+        than running another SCF. Each panel is detached and published only on
+        complete success. The derivative capacity is composed with any existing
+        reserved fleet without changing its plan. Serialize with replay and
+        close. See :ref:`python-batch-values`, :ref:`python-batch-errors`, and
+        :ref:`python-batch-ownership`.
+        """
+        from ._native_cpu_hessian import run_prepared_panel
+
+        self._ensure_open()
+        if type(index) is not int or not 0 <= index < self.system_count:
+            raise ValueError("prepared HVP requires a valid original system index")
+        atoms = self._systems[index]
+        if coordinates is not None:
+            raw = np.asarray(coordinates)
+            if raw.shape != (len(atoms), 3) or raw.dtype.kind not in "iuf":
+                raise ValueError("coordinates must be finite with shape (natoms, 3)")
+            with np.errstate(over="ignore", invalid="ignore"):
+                xyz = np.asarray(raw, dtype=np.float64)
+            if not np.isfinite(xyz).all():
+                raise ValueError("coordinates must be finite with shape (natoms, 3)")
+            atoms = tuple(
+                Atom(atom.atomic_number, tuple(float(value) for value in position))
+                for atom, position in zip(atoms, xyz, strict=True)
+            )
+        return run_prepared_panel(
+            self,
+            index,
+            atoms,
+            directions,
+            integral_budget_bytes=integral_budget_bytes,
+            grid_budget_bytes=grid_budget_bytes,
+            output_budget_bytes=output_budget_bytes,
+            solver_options=solver_options,
+            max_eri_primitives=max_eri_primitives,
+            max_map_terms=max_map_terms,
+            numeric_budget_bytes=numeric_budget_bytes,
+            response_budget_bytes=response_budget_bytes,
+        )
 
     def save_checkpoint(
         self, path: typing.Any, *, max_bytes: typing.Any = 256 << 20

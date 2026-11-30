@@ -6,6 +6,7 @@
 #include <limits>
 
 #include "api/ks_dispersion.hpp"
+#include "dft/grid.hpp"
 #include "methods/method.hpp"
 #include "molecule/basis.hpp"
 #include "molecule/basis_geometry_identity.hpp"
@@ -17,6 +18,15 @@ namespace generativeqc::methods::named_ks {
 std::span<const Method> methods() noexcept { return generated::kMethods; }
 
 const Method* find_method(std::string_view name) noexcept { return generated::find_method(name); }
+
+const Method* cpu_df_energy_program(std::string_view identity) noexcept {
+  if (identity.empty()) return nullptr;
+  for (const auto name : {"lda_xc_pw-rks", "lda_xc_pw-uks", "pbe-rks", "pbe-uks"}) {
+    const auto* entry = find_method(name);
+    if (entry && entry->cpu && entry->identity == identity) return entry;
+  }
+  return nullptr;
+}
 
 std::span<const generativeqc_ks_semilocal_component> components(const Method& method) noexcept {
   return std::span(generated::kComponents).subspan(method.component_offset, method.component_count);
@@ -78,6 +88,14 @@ void validate_bound_basis(const Method& method, const core::System& system) {
 
 }  // namespace generativeqc::methods::named_ks
 
+namespace {
+bool valid_method_identity(std::string_view identity) noexcept {
+  return identity.size() == 64 && std::all_of(identity.begin(), identity.end(), [](char digit) {
+           return (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f');
+         });
+}
+}  // namespace
+
 extern "C" generativeqc_status generativeqc_ks_catalog_name_v1(const char* identity,
                                                                generativeqc_backend backend,
                                                                const char** name) {
@@ -85,10 +103,7 @@ extern "C" generativeqc_status generativeqc_ks_catalog_name_v1(const char* ident
       (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE && backend != GENERATIVEQC_BACKEND_CUDA))
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   const std::string_view requested(identity);
-  if (requested.size() != 64 || !std::all_of(requested.begin(), requested.end(), [](char c) {
-        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-      }))
-    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!valid_method_identity(requested)) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   *name = nullptr;
   for (const auto& entry : generativeqc::methods::named_ks::methods())
     if (entry.identity == requested &&
@@ -96,6 +111,15 @@ extern "C" generativeqc_status generativeqc_ks_catalog_name_v1(const char* ident
       *name = entry.name.data();
       break;
     }
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+extern "C" generativeqc_status generativeqc_ks_cpu_df_energy_program_v1(const char* identity,
+                                                                        const char** name) {
+  if (!identity || !name || !valid_method_identity(identity))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const auto* entry = generativeqc::methods::named_ks::cpu_df_energy_program(identity);
+  *name = entry ? entry->name.data() : nullptr;
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
@@ -111,7 +135,148 @@ bool disjoint(const void* first, std::size_t first_bytes, const void* second,
   return first_address + first_bytes <= second_address ||
          second_address + second_bytes <= first_address;
 }
+
+template <typename Binding>
+generativeqc_status catalog_binding(const char* name, std::size_t name_size,
+                                    generativeqc_backend backend, Binding* output) {
+  if (!output || output->struct_size != sizeof(*output) ||
+      output->abi_version != GENERATIVEQC_ABI_VERSION || !name || !name_size || name_size > 256 ||
+      (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE && backend != GENERATIVEQC_BACKEND_CUDA) ||
+      !disjoint(output, sizeof(*output), name, name_size))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const std::string_view selector(name, name_size);
+  if (selector.find('\0') != std::string_view::npos) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+
+  const auto* entry = generativeqc::methods::named_ks::find_method(selector);
+  Binding binding{};
+  binding.struct_size = sizeof(binding);
+  binding.abi_version = GENERATIVEQC_ABI_VERSION;
+  if (entry && (backend == GENERATIVEQC_BACKEND_CUDA ? entry->cuda : entry->cpu)) {
+    binding.identifier = entry->source.data();
+    binding.identity = entry->identity.data();
+    binding.spin = entry->spin;
+    if constexpr (requires { binding.correction_role; }) {
+      binding.facade_carrier = entry->registry_carrier;
+      if (entry->bound_basis || entry->dispersion.composite_profile)
+        binding.correction_role = GENERATIVEQC_KS_CATALOG_CORRECTION_BOUND;
+      else if (!entry->dispersion.kind)
+        binding.correction_role = GENERATIVEQC_KS_CATALOG_CORRECTION_NONE;
+      else if (entry->registry_carrier == GENERATIVEQC_METHOD_PBE_D4_RKS)
+        binding.correction_role = GENERATIVEQC_KS_CATALOG_CORRECTION_INTRINSIC;
+      else
+        binding.correction_role = GENERATIVEQC_KS_CATALOG_CORRECTION_DETACHED;
+    }
+  }
+  *output = binding;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
 }  // namespace
+
+extern "C" generativeqc_status generativeqc_ks_catalog_lookup_v1(
+    const char* name, std::size_t name_size, generativeqc_backend backend,
+    generativeqc_ks_catalog_binding_v1* output) {
+  return catalog_binding(name, name_size, backend, output);
+}
+
+extern "C" generativeqc_status generativeqc_ks_catalog_lookup_v2(
+    const char* name, std::size_t name_size, generativeqc_backend backend,
+    generativeqc_ks_catalog_binding_v2* output) {
+  return catalog_binding(name, name_size, backend, output);
+}
+
+namespace {
+struct CatalogExecutionPolicyValues {
+  std::int32_t xc_level;
+  std::int32_t vv10_level;
+  std::uint32_t has_nonlocal_correlation;
+};
+
+CatalogExecutionPolicyValues catalog_execution_policy_values(
+    const generativeqc::methods::named_ks::Method& entry, std::uint32_t tight,
+    std::uint32_t explicit_version, std::uint32_t explicit_level) noexcept {
+  using generativeqc::dft::kDefaultTreutlerLevel;
+  using generativeqc::dft::kTightTreutlerLevel;
+  const auto default_level = tight ? kTightTreutlerLevel : kDefaultTreutlerLevel;
+  const auto level = explicit_version ? explicit_level : default_level;
+  const bool treutler = !explicit_version || explicit_version == 4;
+  const std::uint32_t nonlocal = entry.nonlocal.variant != 0;
+  const bool split = nonlocal && treutler && level != kDefaultTreutlerLevel;
+  return {explicit_version ? -1 : static_cast<std::int32_t>(level),
+          split ? static_cast<std::int32_t>(kDefaultTreutlerLevel) : -1, nonlocal};
+}
+}  // namespace
+
+extern "C" generativeqc_status generativeqc_ks_catalog_execution_policy_v1(
+    const char* name, std::size_t name_size, const char* identity, std::size_t identity_size,
+    std::uint32_t tight, std::uint32_t explicit_version, std::uint32_t explicit_level,
+    generativeqc_ks_catalog_execution_policy_result_v1* output) {
+  if (!output || output->struct_size != sizeof(*output) ||
+      output->abi_version != GENERATIVEQC_ABI_VERSION || !name || !name_size || name_size > 256 ||
+      !identity || identity_size != 64 || tight > 1 || explicit_version > 4 ||
+      (explicit_version == 4 ? explicit_level > 9 : explicit_level != 0) ||
+      !disjoint(output, sizeof(*output), name, name_size) ||
+      !disjoint(output, sizeof(*output), identity, identity_size))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const std::string_view selector(name, name_size), digest(identity, identity_size);
+  if (selector.find('\0') != std::string_view::npos || !valid_method_identity(digest))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const auto* entry = generativeqc::methods::named_ks::find_method(selector);
+  if (!entry || !entry->cpu || entry->identity != digest)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+
+  const auto values =
+      catalog_execution_policy_values(*entry, tight, explicit_version, explicit_level);
+  *output = {sizeof(*output),   GENERATIVEQC_ABI_VERSION, values.xc_level,
+             values.vv10_level, entry->domain.data(),     values.has_nonlocal_correlation};
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+extern "C" generativeqc_status generativeqc_ks_catalog_execution_policy_v2(
+    const char* name, std::size_t name_size, const char* identity, std::size_t identity_size,
+    generativeqc_backend backend, std::uint32_t tight, std::uint32_t explicit_version,
+    std::uint32_t explicit_level, generativeqc_ks_catalog_execution_policy_result_v2* output) {
+  if (!output || output->struct_size != sizeof(*output) ||
+      output->abi_version != GENERATIVEQC_ABI_VERSION || !name || !name_size || name_size > 256 ||
+      !identity || identity_size != 64 ||
+      (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE && backend != GENERATIVEQC_BACKEND_CUDA) ||
+      tight > 1 || explicit_version > 4 ||
+      (explicit_version == 4 ? explicit_level > 9 : explicit_level != 0) ||
+      !disjoint(output, sizeof(*output), name, name_size) ||
+      !disjoint(output, sizeof(*output), identity, identity_size))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const std::string_view selector(name, name_size), digest(identity, identity_size);
+  if (selector.find('\0') != std::string_view::npos || !valid_method_identity(digest))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const auto* entry = generativeqc::methods::named_ks::find_method(selector);
+  if (!entry || !(backend == GENERATIVEQC_BACKEND_CUDA ? entry->cuda : entry->cpu) ||
+      entry->identity != digest)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+
+  const auto values =
+      catalog_execution_policy_values(*entry, tight, explicit_version, explicit_level);
+  *output = {sizeof(*output),
+             GENERATIVEQC_ABI_VERSION,
+             static_cast<std::int32_t>(backend),
+             values.xc_level,
+             values.vv10_level,
+             entry->domain.data(),
+             values.has_nonlocal_correlation};
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+extern "C" generativeqc_status generativeqc_ks_catalog_registry_carrier_v1(const char* name,
+                                                                           std::size_t name_size,
+                                                                           std::int32_t* carrier) {
+  if (!name || !name_size || name_size > 256 || !carrier ||
+      !disjoint(carrier, sizeof(*carrier), name, name_size))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const std::string_view selector(name, name_size);
+  if (selector.find('\0') != std::string_view::npos) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+
+  const auto* entry = generativeqc::methods::named_ks::find_method(selector);
+  *carrier = entry ? entry->registry_carrier : 0;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
 
 /** Private additive named-program transport. A zero selection is an explicit
  * compiler/custom/old-catalog route, not failure or scientific fallback. An

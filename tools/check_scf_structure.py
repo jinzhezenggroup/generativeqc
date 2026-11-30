@@ -236,6 +236,7 @@ CUDA_ALLOWED["cuda_df_runtime"] = tuple(
     "scf/cuda_density_fitting_integrals.hpp",
     "scf/density_fitting.hpp",
     "scf/df_exchange_policy.hpp",
+    "scf/df_fock_capacity.hpp",
     # Shared scalar proof limits carry no backend or method-driver ownership.
     "scf/df_density_seed_policy.hpp",
     "scf/df_streamed_k_policy.hpp",
@@ -379,7 +380,10 @@ CUDA_ALLOWED["cuda_direct_fock_lowering"] = ("scf/aot_shell_registry.hpp",)
 # This new leaf allowance is an exact path, not a module-name prefix: a file
 # such as generated_shell_task.hpp.cuh must not acquire device implementation.
 CUDA_EXACT_ALLOWED = {
-    "cuda_df_runtime": ("tensor/cuda_square_linalg.hpp",),
+    "cuda_df_runtime": (
+        "scf/cuda_df_index_limits.hpp",
+        "tensor/cuda_square_linalg.hpp",
+    ),
     "cuda_direct_fock_lowering": ("scf/generated_shell_task.hpp",),
     # Shared leaf arithmetic carries generated scalar AD, not integral traversal.
     "cuda_integral_numerics": (
@@ -428,6 +432,7 @@ CUDA_ALLOWED["cuda_direct_provider_host"] = (
     "scf/md_transform_layout.hpp",
     "scf/aot_shell_registry.hpp",
     "scf/cuda/direct_jk_kernels.hpp",
+    "scf/cuda/direct_response_pair_kernels.hpp",
     "scf/cuda/direct_md_j.hpp",
     "scf/cuda/packed_basis.",
     "scf/cuda/checked_layout.",
@@ -470,6 +475,7 @@ CUDA_ALLOWED["cuda_one_electron_export"] = tuple(
 )
 CUDA_MODULES["cuda_provider_kernel_interfaces"] = (
     "direct_jk_kernels.hpp",
+    "direct_response_pair_kernels.hpp",
     "direct_md_j.hpp",
     "one_electron_export_kernels.hpp",
 )
@@ -479,6 +485,13 @@ CUDA_ALLOWED["cuda_provider_kernel_interfaces"] = (
     "scf/cuda/direct_spd_force_schedule.hpp",
     "scf/cuda/packed_basis.",
     "scf/direct_block_domain.hpp",
+)
+CUDA_MODULES["cuda_direct_response_pair_consumer"] = (
+    "direct_response_pair_kernels.cu",
+)
+CUDA_ALLOWED["cuda_direct_response_pair_consumer"] = (
+    "scf/cuda/direct_queue_index.cuh",
+    "scf/cuda/direct_response_pair_kernels.hpp",
 )
 CUDA_MODULES["canonical_source_layout"] = ("direct_source_layout.hpp",)
 CUDA_ALLOWED["canonical_source_layout"] = ()

@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc import Atom, Calculator, KsOptions
+from generativeqc import Atom, Calculator, KsOptions, Primitive, Shell
 from generativeqc.ks import (
     cuda_mixed_density_fitted_force_eligible,
     cuda_range_only_force_basis_eligible,
@@ -145,6 +145,12 @@ def _assert_public_mixed_df_gate(
 
     owner = SimpleNamespace(
         _device_name="cuda",
+        # Exercise a typed electronic graph, not the legacy PBE-D4 selector.
+        _method=(
+            _native.METHOD_PBE_UKS
+            if method.spin == "polarized"
+            else _native.METHOD_PBE_RKS
+        ),
         _precision_mode=_native.PRECISION_FP64,
         _basis="sto-3g",
         _automatic_libxc_name=None,
@@ -204,13 +210,7 @@ def test_public_range_only_gate_matches_the_ordinary_geometry_domain(
     spin: str, angular_momentum: int
 ) -> None:
     """Reject f shells before preparation; do not narrow the separate NLC owner."""
-    basis = SimpleNamespace(
-        elements=(
-            SimpleNamespace(
-                shells=(SimpleNamespace(angular_momentum=angular_momentum),)
-            ),
-        )
-    )
+    basis = (Shell(0, angular_momentum, (Primitive(1.0, 1.0),)),)
     method = resolve_method(
         MethodSpec(
             "PBE-range-basis-control",
@@ -470,7 +470,7 @@ def test_cpu_mixed_snapshot_is_revoked_by_warm_replay() -> None:
             snapshot.close()
 
 
-def test_cpu_mixed_dense_limit_rejects_before_snapshot_export(
+def test_cpu_mixed_host_budget_rejects_before_snapshot_export(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from types import SimpleNamespace
@@ -482,7 +482,10 @@ def test_cpu_mixed_dense_limit_rejects_before_snapshot_export(
 
     def oversized_inventory(basis: Any, **options: Any) -> Any:
         metadata = SimpleNamespace(
-            natom=basis.natom, nao=65, nprimitive=basis.nprimitive, shells=basis.shells
+            natom=basis.natom,
+            nao=2048,
+            nprimitive=basis.nprimitive,
+            shells=basis.shells,
         )
         return original_inventory(metadata, **options)
 
@@ -492,7 +495,7 @@ def test_cpu_mixed_dense_limit_rejects_before_snapshot_export(
 
     def unexpected_export(*args: Any, **kwargs: Any) -> None:
         raise AssertionError(
-            "unsupported orbital domain must reject before snapshot export"
+            "insufficient host budget must reject before snapshot export"
         )
 
     monkeypatch.setattr(StationaryKsState, "from_native", unexpected_export)
@@ -512,7 +515,7 @@ def test_cpu_mixed_dense_limit_rejects_before_snapshot_export(
     )
     with (
         calc.prepare_batch([atoms]) as batch,
-        pytest.raises(ValueError, match="dense-export"),
+        pytest.raises(ValueError, match="additional-host byte budget"),
     ):
         batch._public_dft_cpu_force(0, tuple(Atom.from_value(atom) for atom in atoms))
 
@@ -540,7 +543,7 @@ def test_cpu_mixed_dense_limit_rejects_before_snapshot_export(
 )
 @pytest.mark.parametrize(
     "device,force_route",
-    (("cpu", "reference"), ("cuda", "native"), ("cuda", "compatibility")),
+    (("cpu", "compatibility"), ("cuda", "native"), ("cuda", "compatibility")),
 )
 def test_complete_mixed_df_forces_against_independent_energies(
     spin: int,
@@ -587,7 +590,7 @@ def test_complete_mixed_df_forces_against_independent_energies(
         # Keep the native endpoint and retained Python consumer in separate
         # owners: an explicit compatibility call may consume a final-state lease.
         compatibility = device == "cuda" and force_route == "compatibility"
-        if compatibility:
+        if force_route == "compatibility":
             monkeypatch.setattr(
                 batch, "_native_dft_force_eligible", lambda index=None: False
             )

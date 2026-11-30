@@ -6,7 +6,12 @@
 #include <string_view>
 
 #include "dft/generated_semilocal_compositions.hpp"
+#include "dft/nonlocal_correlation/vv10_parameters.hpp"
 #include "scf/cuda_derivative_sources.hpp"
+
+namespace generativeqc_grid_pair_geometry {
+struct CenterPair;
+}
 
 namespace generativeqc::dft {
 struct CudaXcPointProgram;
@@ -20,6 +25,7 @@ struct CudaStationaryModel {
   double semilocal_exchange_scale{}, semilocal_correlation_scale{}, full_range_exchange{};
   double short_range_exchange{}, long_range_exchange{}, range_omega{};
   double nonlocal_b{}, nonlocal_c{}, nonlocal_coefficient{};
+  nlc::Vv10Variant nonlocal_variant{nlc::Vv10Variant::vv10};
   bool operator==(const CudaStationaryModel&) const = default;
 };
 
@@ -76,6 +82,9 @@ struct CudaStationaryBinding {
   const char* consumer_profile{};
   /** Charged tile bytes and cumulative point launches/evaluations, when staged. */
   int (*point_metrics)(void*, std::uint64_t*, std::size_t){};
+  /** Read-only FP64 triangular geometry; the controller authorizes borrowing
+   * it only after terminal completion and revokes the lease before reset. */
+  const generativeqc_grid_pair_geometry::CenterPair* (*center_pairs)(const void*){};
 };
 
 /** Return only statically linked profiles, or nullptr for an unavailable one. */

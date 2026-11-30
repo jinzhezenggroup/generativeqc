@@ -21,6 +21,7 @@
 #include "dft/cuda_ks_cold_factor_policy.hpp"
 #include "dft/cuda_ks_diis_policy.hpp"
 #include "dft/cuda_ks_final_validation_policy.hpp"
+#include "dft/cuda_ks_hessian_reference_scope.hpp"
 #include "dft/cuda_ks_kernels.hpp"
 #include "dft/cuda_ks_precision.hpp"
 #include "dft/cuda_xc.hpp"
@@ -30,6 +31,9 @@
 #include "dft/ks_stopping_policy.hpp"
 #include "dft/ks_tile_policy.hpp"
 #include "dft/mixed_precision_warmup.hpp"
+#include "dft/r2scan_cuda_selection.hpp"
+#include "dft/r2scan_rvv10_model.hpp"
+#include "dft/split_hybrid_cuda_selection.hpp"
 #include "dft/xc.hpp"
 #include "generated_libxc_semilocal_cuda_registry.hpp"
 #include "generated_split_hybrid_registry.cuh"
@@ -167,6 +171,7 @@ std::size_t sum(std::size_t a, std::size_t b) {
 /** Numeric arena view shared by allocation and metadata-only planning. */
 struct KsStateStorage {
   scf::cuda_df::ValidationPartial* final_validation_partial{};
+  double* final_validation_root{};
   double *hcore{}, *overlap{}, *x{}, *j{}, *exchange{}, *range_exchange{}, *density{}, *proposal{},
       *warm{}, *warm_orbitals{}, *fock{}, *residual{}, *tmp1{}, *tmp2{}, *effective{},
       *masked_matrix_output{}, *fock_history{}, *residual_history{}, *gram{}, *raw_gram{},
@@ -266,9 +271,10 @@ struct KsStateStorage {
     reserve(final_enabled, 1);
     reserve(control, 1);
     reserve(scalar_records, kCudaKsChunkCapacity);
-    // Reuse four existing iteration matrices after final-frame selection. Only
-    // bounded scalar reductions need additional, publicly charged storage.
+    // Reuse four iteration matrices; reserve one root shared across spins
+    // and bounded scalar reductions for the final proof.
     // Tiny owners use their existing native products, not a new BLAS allowance.
+    reserve(final_validation_root, matrix);
     reserve(final_validation_partial, resident_final_validation_partial_count(n));
     return bytes;
   }
@@ -296,6 +302,13 @@ std::size_t cuda_ks_state_bytes(std::size_t n, unsigned spins, unsigned history,
                        incremental_direct_jk, cuda_ks_incremental_diis_gram_requested(n, history),
                        scf::diis_work_requested(), nullptr),
       n <= kSmallEigensolverLimit ? 0 : scf::ordinary_eigensolver_workspace_allowance(n));
+}
+
+std::size_t cuda_ks_rebuild_state_bytes(std::size_t nao, unsigned spins, unsigned history,
+                                        bool exchange, bool range_correction) {
+  const auto state = cuda_ks_state_bytes(nao, spins, history, exchange, range_correction);
+  // A later geometry rebuild may enable the history-square DIIS diagnostic.
+  return sum(state, product(sizeof(double), product(history, history)));
 }
 
 std::size_t cuda_ks_point_batch_budget(const CudaXcLayout& layout) {
@@ -449,6 +462,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
   // Eligible strict solves may replace the conservative AO-maximum margin
   // only with a successful complete canonical final-state proof.
   bool early_final_probe_requested{}, standard_convergence_model{}, standard_nonlocal_model{};
+  bool default_model_grid{};
   bool strict_convergence{};
   mutable std::optional<CudaKsFinalStateToken> cached_final_token;
   KsFinalStateDiagnostic final_validation_diagnostic;
@@ -476,7 +490,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
   runtime::CompiledExecutionRegion device_chunk_region;
   std::unique_ptr<scf::cuda_execution::DirectJkSourceLease> phase_source;
   bool phase_source_cold{};
-  bool phase_source_range{};
+  bool phase_source_range{}, phase_source_hessian_reference{};
   double range_warm_energy{std::numeric_limits<double>::infinity()};
   double range_warm_energy_correction{};
   std::string range_bucket_policy, range_capacity_policy, range_selection_policy;
@@ -542,6 +556,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
   void retire_phase_source(bool audit) {
     range_warm_energy = std::numeric_limits<double>::infinity();
     phase_source_range = false;
+    phase_source_hessian_reference = false;
     phase_source_screening = 0.0;
     if (!phase_source) return;
     auto retired = std::move(phase_source);
@@ -587,6 +602,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
       return;
     const auto& strategy = provider.strategy();
     const auto& source_strategy = has_range_correction ? *range_correction : strategy;
+    const auto& system = provider.system();
+    const auto direct_nbf = molecule::cartesian_ao_count(system);
+    const bool managed_source =
+        runtime::active_device_resource_ledger && CudaKsHessianReferenceScope::active() && cold &&
+        !frozen_warm && !warm_updates && !mixed_source && !has_exchange && !nonlocal_correlation &&
+        !has_range_correction && spins == 1 && direct_nbf > 96 && direct_nbf <= 256 &&
+        system.ecp_terms.empty() && functional == semilocal_family_code(SemilocalFamily::R2scan);
     // Residency changes storage for exact ERIs; it cannot replace a fitted
     // radial operator. A fitted primary may have either kind of independent
     // LR provider, so the provider's existence alone does not admit this cache.
@@ -603,15 +625,14 @@ struct CudaKsPlan::Impl : KsStateStorage {
     if (((fitted_coulomb || fitted_exchange) && !separate_direct_range) || incremental_direct_jk ||
         (precision_schedule.any_lower_precision() && !strict_refinement &&
          !experimental_mixed_point && !mixed_source) ||
-        runtime::active_device_resource_ledger ||
+        (runtime::active_device_resource_ledger && !managed_source) ||
         strategy.spec.coulomb.op != scf::FockOperator::FullRange ||
         strategy.spec.exchange.op != scf::FockOperator::FullRange)
       return;
-    const auto& system = provider.system();
-    const auto direct_nbf = molecule::cartesian_ao_count(system);
     unsigned maximum_angular = 0;
     for (const auto& shell : system.shells)
       maximum_angular = std::max(maximum_angular, shell.angular_momentum);
+    if (managed_source && maximum_angular > 1) return;
     // The fitted composition qualifies generated SPD consumers only. Higher
     // angular sources require their own primary-provider census/consumer proof.
     if ((fitted_coulomb || fitted_exchange) && separate_direct_range && maximum_angular > 2) return;
@@ -660,9 +681,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_HOST_TILE_BYTES"
                                          : "GENERATIVEQC_KS_HOST_TILE_BYTES"),
         256ULL << 20);
-    if (!host.valid || !host_tile.valid ||
-        (host.ceiling && (!host_tile.ceiling || host_tile.ceiling > (512ULL << 20) ||
-                          host_tile.ceiling % sizeof(double))))
+    const bool usable_host_tile = host_tile.ceiling && host_tile.ceiling % sizeof(double) == 0;
+    if (!host.valid || !host_tile.valid || (host.ceiling && !usable_host_tile))
       throw std::invalid_argument("invalid KS host ERI cache capacity, bucket mask or tile size");
     // Local temporary spill is independently bounded and only considered for
     // repeated strict sources. A RAM-file/network directory has zero capacity.
@@ -684,8 +704,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_DISK_BUCKET_MASK"
                                          : "GENERATIVEQC_KS_DISK_BUCKET_MASK"),
         disk_limit, automatic_disk);
-    if (!disk.valid || (disk.ceiling && (!host_tile.ceiling || host_tile.ceiling > (512ULL << 20) ||
-                                         host_tile.ceiling % sizeof(double))))
+    if (!disk.valid || (disk.ceiling && !usable_host_tile))
       throw std::invalid_argument("invalid KS temporary ERI disk capacity, mask or tile size");
     const auto generic_fock =
         maximum_angular == 3 && scf::cuda_direct_jk_value_census_available(
@@ -722,6 +741,14 @@ struct CudaKsPlan::Impl : KsStateStorage {
         return;
       }
     }
+    std::optional<runtime::DeviceUnpromisedCapacityScope> unpromised;
+    auto source_budget = options.reference_memory_budget_bytes
+                             ? options.reference_memory_budget_bytes
+                             : std::numeric_limits<std::size_t>::max();
+    if (managed_source) {
+      unpromised.emplace();
+      source_budget = std::min(source_budget, runtime::device_resource_available(device));
+    }
     // KS/XC/grid/DIIS/eigensolver and prepared-provider storage is admitted
     // before optional values. Include host setup, not just free device VRAM.
     auto required = sum(resource.state_device_bytes, resource.xc_device_bytes);
@@ -748,8 +775,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     phase_source_screening = mixed_source_proposal_screening(
         mixed_source_coarse_screening_requested,
         mixed_source && budget_stationarity && has_exchange && !has_range_correction &&
-            !nonlocal_correlation && standard_convergence_model && spins == 1 &&
-            maximum_angular <= 2 && configured_chunk_width() == 1,
+            !nonlocal_correlation && standard_convergence_model && default_model_grid &&
+            spins == 1 && maximum_angular <= 2 && configured_chunk_width() == 1,
         source_strategy.screening_tolerance);
     const char* combined_source = std::getenv("GENERATIVEQC_KS_COMBINED_RANGE_SOURCE");
     const bool combine_source_requested =
@@ -762,22 +789,20 @@ struct CudaKsPlan::Impl : KsStateStorage {
     std::optional<DirectJkExchangeCombination> combination;
     if (combine_source_eligible && (!composite_build || std::strcmp(composite_build, "0") != 0))
       combination = DirectJkExchangeCombination{provider.strategy().spec, range_correction->spec};
-    check(phase_source->prepare(
-              device, {system}, options.max_iterations, direct_nbf, required,
-              options.reference_memory_budget_bytes ? options.reference_memory_budget_bytes
-                                                    : std::numeric_limits<std::size_t>::max(),
-              selection,
-              has_range_correction ? "cuda_ks_range_resident_values_prepare"
-                                   : "cuda_ks_resident_values_prepare",
-              source_cold_phase, generic_fock, phase_source_screening, buckets.ceiling, false,
-              auto_policy, buckets.mask, spins,
-              (automatic_range || separate_direct_range ||
-               (has_exchange && (host.ceiling || disk.ceiling) && !mixed_source)) &&
-                  !std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
-              has_exchange && !mixed_source ? host.ceiling : 0, host.mask, host_tile.ceiling,
-              has_exchange && !mixed_source ? disk.ceiling : 0, disk.mask, disk_directory,
-              combination ? &*combination : nullptr),
-          phase_source->reason());
+    check(
+        phase_source->prepare(device, {system}, options.max_iterations, direct_nbf, required,
+                              source_budget, selection,
+                              has_range_correction ? "cuda_ks_range_resident_values_prepare"
+                                                   : "cuda_ks_resident_values_prepare",
+                              source_cold_phase, generic_fock, phase_source_screening,
+                              buckets.ceiling, false, auto_policy, buckets.mask, spins,
+                              (automatic_range || separate_direct_range ||
+                               (has_exchange && (host.ceiling || disk.ceiling) && !mixed_source)) &&
+                                  !std::getenv("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK"),
+                              has_exchange && !mixed_source ? host.ceiling : 0, host.mask,
+                              host_tile.ceiling, has_exchange && !mixed_source ? disk.ceiling : 0,
+                              disk.mask, disk_directory, combination ? &*combination : nullptr),
+        phase_source->reason());
     // Default only inside the existing repeated cold range-source admission;
     // explicit qualification may exercise smaller or non-automatic owners.
     if (combine_source_eligible && phase_source->active() &&
@@ -815,6 +840,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       return;
     }
     phase_source_range = has_range_correction;
+    phase_source_hessian_reference = managed_source;
     if (phase_source_range) {
       range_selection_policy = range_policy_value("GENERATIVEQC_KS_RANGE_RESIDENT_VALUES");
       range_bucket_policy = range_policy_value("GENERATIVEQC_KS_RESIDENT_BUCKET_MASK");
@@ -873,6 +899,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
     runtime::cuda_trace::TraceOperation trace(
         has_exchange ? "cuda_ks_exact_jk_shared" : "cuda_ks_exact_j", stream,
         {1, n, 0, resident_source, false});
+    const auto& preparation = provider.diagnostic();
+    runtime::cuda_trace::trace_counter("prepared_fock_device_bytes", preparation.device_bytes);
+    runtime::cuda_trace::trace_counter("prepared_fock_budget_bytes",
+                                       preparation.device_budget_bytes);
+    runtime::cuda_trace::trace_counter(
+        "prepared_generated_coulomb", scf::cuda_direct_jk_generated_coulomb_available(
+                                          provider.cuda_direct_source(), provider.strategy().spec));
     if (resident_source) {
       // Source construction already recorded its completed recurrences once.
       // A resident F[D] executes FP64 products/scatter and no new recurrences.
@@ -933,6 +966,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
   bool standard_stationarity_allowance_active() const noexcept {
     return standard_ks_stationarity_allowance(
         standard_convergence_active(), standard_nonlocal_model, options.export_physical_reference);
+  }
+
+  bool standard_nonlocal_proposal_model() const noexcept {
+    return default_model_grid && standard_nonlocal_model;
   }
 
   double physical_stationarity_tolerance() const noexcept {
@@ -1744,16 +1781,25 @@ struct CudaKsPlan::Impl : KsStateStorage {
       throw std::invalid_argument("CUDA KS received an unsupported execution policy");
     if (nonlocal_correlation) {
       const auto* family = semilocal_family_metadata_from_code(functional);
-      if (!family || !family->native_nonlocal_correlation)
+      const auto& parameters = nonlocal_correlation->parameters();
+      const bool revised =
+          family && r2scan_rvv10_model_matches(
+                        family->family, parameters, options.semilocal_exchange_scale,
+                        options.semilocal_correlation_scale, has_exchange || has_range_correction);
+      if (!family || (!family->native_nonlocal_correlation && !revised))
         throw std::invalid_argument("CUDA KS nonlocal composition has no native family capability");
       device_nonlocal =
           options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
-      const auto expected_domain = family->molecular_nonlocal_domain
+      const auto expected_domain = family->molecular_nonlocal_domain || revised
                                        ? nlc::Vv10DensityDomain::MolecularV1
                                        : nlc::Vv10DensityDomain::StrictPositive;
-      if (device_nonlocal &&
-          (!family->cuda_nonlocal_correlation || nonlocal_domain != expected_domain ||
-           nonlocal_correlation->parameters().variant != nlc::Vv10Variant::vv10))
+      if (revised && (!device_nonlocal || point_functional() != kCudaR2scanVariationalDomain ||
+                      nonlocal_grid.spec().partition_iterations != 3))
+        throw std::invalid_argument(
+            "r2SCAN+rVV10 requires the FP64 variational point domain and partition order 3");
+      if (device_nonlocal && (nonlocal_domain != expected_domain ||
+                              (!revised && (!family->cuda_nonlocal_correlation ||
+                                            parameters.variant != nlc::Vv10Variant::vv10))))
         throw std::invalid_argument(
             "device-resident CUDA nonlocal KS lacks a qualified family/domain capability");
       if (!device_nonlocal &&
@@ -1820,8 +1866,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     if (resident_grid && resident_grid.device != device)
       throw std::invalid_argument("CUDA KS resident grid belongs to a different device");
     const bool borrow_resident_grid = static_cast<bool>(resident_grid);
-    xc_layout = cuda_xc_layout(basis, grid, functional, spins == 2, tile, CudaXcAoPrecision::Fp64,
-                               options.semilocal_exchange_scale,
+    xc_layout = cuda_xc_layout(basis, grid, point_functional(), spins == 2, tile,
+                               CudaXcAoPrecision::Fp64, options.semilocal_exchange_scale,
                                options.semilocal_correlation_scale, borrow_resident_grid);
     if (options.nonlocal_grid)
       nonlocal_xc_layout = cuda_xc_layout(
@@ -1829,7 +1875,37 @@ struct CudaKsPlan::Impl : KsStateStorage {
           CudaXcAoPrecision::Fp64, 0.0, 0.0, static_cast<bool>(nonlocal_grid.cuda_view()));
     const auto fock_precision = scf::cuda_fock_precision_capabilities(strategy);
     const bool application_precision = options.application_precision_budget[0] > 0.0;
-    bool fitted_xc_budget = false;
+    const bool fitted_local_rks =
+        options.precision_mode == GENERATIVEQC_PRECISION_AUTO && fitted_coulomb &&
+        !fitted_exchange && !has_exchange && !has_range_correction && !nonlocal_correlation &&
+        spins == 1 &&
+        options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused &&
+        options.semilocal_exchange_scale == 1.0 && options.semilocal_correlation_scale == 1.0 &&
+        provider.system().ecp_terms.empty() &&
+        std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
+                     [](const auto& atom) { return atom.ecp_core != 0; });
+    const bool fitted_pbe =
+        fitted_local_rks && functional == semilocal_family_code(SemilocalFamily::Pbe);
+    const bool ordinary_fitted_auto = fitted_pbe && !application_precision;
+    unsigned maximum_angular = 0;
+    if (application_precision || ordinary_fitted_auto)
+      for (const auto& shell : provider.system().shells)
+        maximum_angular = std::max(maximum_angular, shell.angular_momentum);
+    const auto aos = (application_precision || ordinary_fitted_auto)
+                         ? molecule::ao_count(provider.system())
+                         : 0U;
+    const auto atoms = provider.system().atoms.size();
+    // Share the bounded XC-only proposal with the application-budget route.
+    // Ordinary AUTO can fall back to strict execution of the same fitted model;
+    // it never receives the application's relaxed stationarity allowance.
+    const bool fitted_xc_warmup =
+        fitted_local_rks && grid_spec == default_grid_spec() && aos >= 24 && aos <= 1200 &&
+        atoms >= 2 && atoms <= 96 && maximum_angular <= 2 &&
+        (ordinary_fitted_auto ||
+         admit_application_df_xc_budget(
+             options.application_precision_budget,
+             fitted_pbe || functional == semilocal_family_code(SemilocalFamily::R2scan)));
+    budget_fock = fitted_xc_warmup;
     if (application_precision) {
       for (const auto* control :
            {"GENERATIVEQC_EXPERIMENTAL_PBE_POINT_FP32",
@@ -1838,36 +1914,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
         if (std::getenv(control))
           throw std::invalid_argument(
               "application precision cannot inherit experimental overrides");
-      unsigned maximum_angular = 0;
-      for (const auto& shell : provider.system().shells)
-        maximum_angular = std::max(maximum_angular, shell.angular_momentum);
-      // DF has no mixed J provider. A separate local pure-J qualification
-      // admits only XC matrix products, with the existing bounded proposal and
-      // strict physical closure. Never report a nonexistent FP32 DF recurrence.
-      fitted_xc_budget =
-          options.precision_mode == GENERATIVEQC_PRECISION_AUTO && fitted_coulomb &&
-          !fitted_exchange && !has_exchange && !has_range_correction && !nonlocal_correlation &&
-          grid_spec == default_grid_spec() &&
-          (functional == semilocal_family_code(SemilocalFamily::Pbe) ||
-           functional == semilocal_family_code(SemilocalFamily::R2scan)) &&
-          options.semilocal_exchange_scale == 1.0 && options.semilocal_correlation_scale == 1.0 &&
-          molecule::ao_count(provider.system()) >= 24 &&
-          molecule::ao_count(provider.system()) <= 1200 && provider.system().atoms.size() >= 2 &&
-          provider.system().atoms.size() <= 96 && maximum_angular <= 2 &&
-          provider.system().ecp_terms.empty() &&
-          admit_application_df_xc_budget(
-              options.application_precision_budget,
-              spins == 1 && options.xc_execution_schedule ==
-                                scf::ScfOptions::XcExecutionSchedule::DeviceFused);
-      budget_fock =
-          options.precision_mode == GENERATIVEQC_PRECISION_AUTO &&
-          (fitted_xc_budget ||
-           admit_application_fock(
-               options.application_precision_budget, molecule::ao_count(provider.system()),
-               provider.system().atoms.size(), maximum_angular,
-               spins == 1 && options.xc_execution_schedule ==
-                                 scf::ScfOptions::XcExecutionSchedule::DeviceFused,
-               provider.system().ecp_terms.empty(), fock_precision.coulomb));
+      budget_fock = options.precision_mode == GENERATIVEQC_PRECISION_AUTO &&
+                    (fitted_xc_warmup ||
+                     admit_application_fock(
+                         options.application_precision_budget, aos, atoms, maximum_angular,
+                         spins == 1 && options.xc_execution_schedule ==
+                                           scf::ScfOptions::XcExecutionSchedule::DeviceFused,
+                         provider.system().ecp_terms.empty(), fock_precision.coulomb));
       budget_stationarity =
           budget_fock && (options.energy_tolerance > 1e-10 || options.density_tolerance > 1e-8 ||
                           options.screening_tolerance > 1e-12);
@@ -1905,14 +1958,15 @@ struct CudaKsPlan::Impl : KsStateStorage {
       experimental_mixed_history = std::strcmp(selected, "1") == 0;
     }
     precision_schedule = resolve_cuda_ks_precision_schedule(
-        application_precision && !experimental_mixed_point && !budget_fock
+        ((application_precision && !experimental_mixed_point && !budget_fock) ||
+         (ordinary_fitted_auto && !fitted_xc_warmup && !experimental_mixed_point))
             ? std::optional<generativeqc_precision_mode>{GENERATIVEQC_PRECISION_FP64}
             : options.precision_mode,
         xc_layout.fast_paths, fitted_coulomb, nonlocal_correlation != nullptr,
         experimental_mixed_point, experimental_mixed_contractions,
         budget_fock ? fock_precision : scf::CudaFockPrecisionCapabilities{}, has_range_correction,
         range_correction && scf::cuda_range_exchange_precision_capability(*range_correction),
-        fitted_xc_budget);
+        fitted_xc_warmup);
     if (precision_schedule.any_lower_precision()) {
       mixed_warmup =
           resolve_mixed_precision_warmup(std::getenv("GENERATIVEQC_KS_MIXED_SWITCH_RESIDUAL"),
@@ -1936,23 +1990,28 @@ struct CudaKsPlan::Impl : KsStateStorage {
          provider.system().ecp_terms.empty() &&
              std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
                           [](const auto& atom) { return atom.ecp_core != 0; })});
-    early_final_probe_requested = early_final_probe_default_model(
-        functional, options.semilocal_exchange_scale, options.semilocal_correlation_scale,
-        exchange_coefficient, grid_spec == default_grid_spec());
+    const auto default_grid = default_grid_spec();
+    const bool default_xc_grid = grid_spec == default_grid;
+    // Grid-qualified optimizations retain their preparation domain. The
+    // Standard stopping model describes the operator on the selected grids.
+    default_model_grid =
+        default_xc_grid && (!nonlocal_correlation || nonlocal_grid.spec() == default_grid);
+    const bool probe_composition =
+        early_final_probe_composition(functional, options.semilocal_exchange_scale,
+                                      options.semilocal_correlation_scale, exchange_coefficient);
+    early_final_probe_requested = default_xc_grid && probe_composition;
     // Primitive 450 is the complete M06-2X functional. Its solver error is
     // qualified separately from the retained default-grid error; exact mixing
     // and the complete final-state proof remain required.
     standard_convergence_model =
-        early_final_probe_requested ||
+        probe_composition ||
         (functional == (0x20000U | 450U) && options.semilocal_exchange_scale == 1.0 &&
-         options.semilocal_correlation_scale == 1.0 && exchange_coefficient == -0.27 &&
-         grid_spec == default_grid_spec());
+         options.semilocal_correlation_scale == 1.0 && exchange_coefficient == -0.27);
     // Resolve the complete canonical model from the compiler-owned catalog.
     // A point-family/name match alone cannot authorize a custom RSH or VV10.
     const auto* standard_nonlocal = methods::named_ks::find_method("wb97m-v-rks");
     if (standard_nonlocal && functional == semilocal_family_code(SemilocalFamily::Wb97mv) &&
         options.semilocal_exchange_scale == 1.0 && options.semilocal_correlation_scale == 1.0 &&
-        grid_spec == default_grid_spec() && nonlocal_grid.spec() == default_grid_spec() &&
         nonlocal_correlation && range_correction &&
         nonlocal_domain == nlc::Vv10DensityDomain::MolecularV1 &&
         nonlocal_correlation->parameters() ==
@@ -2026,7 +2085,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
                      [](const auto& atom) { return atom.ecp_core != 0; });
     const bool auto_incremental = admit_ks_incremental_cold_auto(
-        {options.incremental_direct_jk_auto, n, provider.system().atoms.size(),
+        {options.incremental_direct_jk_auto && !automatic_program, n,
+         provider.system().atoms.size(),
          static_cast<bool>(fock_binding) && !fitted_coulomb && !fitted_exchange && has_exchange &&
              spins == 1 && !has_range_correction && !nonlocal_correlation &&
              scf::direct_jk_incremental_exact_eligible(strategy) &&
@@ -2198,9 +2258,28 @@ struct CudaKsPlan::Impl : KsStateStorage {
     ks_arena_bytes =
         partition(n, spins, history, has_exchange, has_range_correction, incremental_direct_jk,
                   incremental_diis_gram, diis_work_enabled, nullptr);
-    resource.state_device_bytes = sum(ks_arena_bytes, nonlocal_arena_bytes);
     resource.xc_device_bytes =
         host_unfused ? 0 : (admit_ao ? ao_selection_bound.device_bytes : xc_layout.device_bytes);
+    const bool optional_incremental =
+        incremental_direct_jk && auto_incremental && !options.incremental_direct_jk;
+    std::size_t ordinary_arena_bytes{};
+    const auto retire_optional_incremental = [&] {
+      incremental_direct_jk = false;
+      incremental_direct_jk_policy = {};
+      ks_arena_bytes = ordinary_arena_bytes;
+      resource.state_device_bytes = sum(ks_arena_bytes, nonlocal_arena_bytes);
+    };
+    if (optional_incremental) {
+      ordinary_arena_bytes = partition(n, spins, history, has_exchange, has_range_correction, false,
+                                       incremental_diis_gram, diis_work_enabled, nullptr);
+      std::size_t free{}, total{};
+      check(cudaMemGetInfo(&free, &total));
+      const auto concurrent_bytes = sum(resource.xc_device_bytes, nonlocal_arena_bytes);
+      if (!admit_ks_incremental_anchor(sum(ordinary_arena_bytes, concurrent_bytes),
+                                       sum(ks_arena_bytes, concurrent_bytes), free))
+        retire_optional_incremental();
+    }
+    resource.state_device_bytes = sum(ks_arena_bytes, nonlocal_arena_bytes);
     resource.grid_device_bytes = borrow_resident_grid ? resident_grid.device_bytes : 0;
     resource.provider_device_bytes = provider.diagnostic().device_bytes;
     if (range_provider)
@@ -2245,7 +2324,18 @@ struct CudaKsPlan::Impl : KsStateStorage {
       resource.retained_host_numeric_bytes =
           sum(resource.retained_host_numeric_bytes, ao_selection_bound.host_peak_bytes);
     try {
-      check(runtime::resource_cuda_malloc(&arena, ks_arena_bytes));
+      bool host_oom = false;
+      auto arena_status = runtime::resource_cuda_malloc(&arena, ks_arena_bytes, &host_oom);
+      if (optional_incremental && incremental_direct_jk &&
+          arena_status == cudaErrorMemoryAllocation && !host_oom) {
+        // Free memory is a snapshot, so allow one ordinary allocation after a
+        // genuine device allocation miss. Explicit opt-in never downgrades.
+        const auto pending = cudaGetLastError();
+        if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation) check(pending);
+        retire_optional_incremental();
+        arena_status = runtime::resource_cuda_malloc(&arena, ks_arena_bytes);
+      }
+      check(arena_status);
       partition(n, spins, history, has_exchange, has_range_correction, incremental_direct_jk,
                 incremental_diis_gram, diis_work_enabled, arena);
       if (nonlocal_arena_bytes) {
@@ -2330,8 +2420,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
       if (!host_unfused) {
         // Device-fused XC setup drains this same stream.
         xc = std::make_unique<CudaXcPlan>(
-            basis, grid, functional, spins == 2, tile, xc_arena, resource.xc_device_bytes, stream,
-            CudaXcAoPrecision::Fp64, options.semilocal_exchange_scale,
+            basis, grid, point_functional(), spins == 2, tile, xc_arena, resource.xc_device_bytes,
+            stream, CudaXcAoPrecision::Fp64, options.semilocal_exchange_scale,
             options.semilocal_correlation_scale, borrow_resident_grid);
         if (options.nonlocal_grid) {
           resource.xc_device_bytes = sum(resource.xc_device_bytes, nonlocal_xc_layout.device_bytes);
@@ -2663,24 +2753,23 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // Incremental storage is a prepared capability, but a previously audited
     // resident density needs the ordinary full-density warm proof. Re-entering
     // the delta controller would discard that energy history and force extra
-    // full builds even when no delta was applied. External/moved seeds do not
-    // carry this immutable owner's warm provenance and retain the cold policy.
-    // Keep unqualified UKS/ECP/range/nonlocal owners on their existing policy.
+    // full builds even when no delta was applied. Keep unqualified
+    // UKS/ECP/range/nonlocal owners on their existing policy.
     // Recompute on every begin so a later cold solve restores the capability.
     const bool ordinary_incremental_warm =
         use_warm && spins == 1 && !has_range_correction && !nonlocal_correlation &&
         provider.system().ecp_terms.empty() &&
         std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
                      [](const auto& atom) { return atom.ecp_core != 0; });
-    // A native cold guess is still a cold solve even when represented by an
-    // explicit density buffer. Its existing provenance comes from the native
-    // initial-guess owner, never from external/imported/moved seeds.
-    // Retained warm states use the existing full-density one-Fock proof. Explicit
-    // opt-in callers retain their original external-seed eligibility.
+    // A moved hybrid may use the bounded delta controller after building its
+    // first full-density anchor at the new geometry. The preceding item's J/K
+    // and energy history never enter this owner. Pure J keeps its cold policy.
+    const bool admitted_owned_seed =
+        seed_origin == CudaKsSeedOrigin::NativeColdGuess ||
+        (seed_origin == CudaKsSeedOrigin::MovedBatchDensity && has_exchange);
     incremental_direct_jk = ks_incremental_solve_active(
         incremental_direct_jk_policy.active, options.incremental_direct_jk_auto,
-        ordinary_incremental_warm, input != nullptr,
-        seed_origin == CudaKsSeedOrigin::NativeColdGuess);
+        ordinary_incremental_warm, input != nullptr, admitted_owned_seed);
     // Only an owner with the complete Standard full-density closure may use a
     // bounded chain of screened proposals. J/K linearity is independent of
     // the XC family; inherit the ordinary Standard owner's existing model
@@ -2691,7 +2780,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // warm performs no proposals.
     incremental_proposals_active = incremental_direct_jk && incremental_proposals_requested &&
                                    provider.strategy().screening_tolerance > 0.0 &&
-                                   standard_convergence_active();
+                                   default_model_grid && standard_convergence_active();
     runtime::cuda_trace::trace_counter("incremental_proposals", incremental_proposals_active);
     runtime::cuda_trace::trace_counter(
         "incremental_refresh_interval",
@@ -2715,11 +2804,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
         (!precision_schedule.any_lower_precision() || budget_fock) && !incremental_direct_jk &&
         !use_warm && options.max_iterations > 2;
     nonlocal_outer_active = outer_requested && nonlocal_initialization;
+    const bool nonlocal_proposal_model = standard_nonlocal_proposal_model();
+    const bool standard_stopping = standard_convergence_active();
     const auto* rms_handoff = std::getenv("GENERATIVEQC_VV10_RMS_HANDOFF");
-    nonlocal_rms_handoff = admit_nonlocal_rms_handoff(
-                               nonlocal_outer_active, standard_nonlocal_model,
-                               standard_convergence_active(), fitted_coulomb, fitted_exchange) &&
-                           (!rms_handoff || std::string_view(rms_handoff) == "1");
+    nonlocal_rms_handoff =
+        admit_nonlocal_rms_handoff(nonlocal_outer_active, nonlocal_proposal_model,
+                                   standard_stopping, fitted_coulomb, fitted_exchange) &&
+        (!rms_handoff || std::string_view(rms_handoff) == "1");
     fast_anchor_active = fast_anchor_arena && nonlocal_outer_active &&
                          configured_chunk_width() == 1 && !runtime::active_device_resource_ledger;
     fast_anchor_ready = pending_fast_delta = false;
@@ -2753,10 +2844,17 @@ struct CudaKsPlan::Impl : KsStateStorage {
                                      [](const auto& atom) { return atom.ecp_core != 0; }) &&
                         std::any_of(provider.system().atoms.begin(), provider.system().atoms.end(),
                                     [](const auto& atom) { return atom.atomic_number > 18; });
-    nonlocal_seed_stage = nonlocal_initialization && (!outer_requested || native_cold_seed);
-    nonlocal_inner_residual_tolerance = standard_nonlocal_model && standard_convergence_active()
-                                            ? physical_stationarity_tolerance()
-                                            : 1e-9;
+    // Qualified Standard owners anchor VV10 on a native cold guess directly, as
+    // for transported densities. GENERATIVEQC_VV10_COLD_SEED_STAGE=1 restores the
+    // semilocal/RSH-only provisional seed solve; other owners always keep it.
+    const auto* cold_seed_stage_selection = std::getenv("GENERATIVEQC_VV10_COLD_SEED_STAGE");
+    const bool cold_seed_stage =
+        (cold_seed_stage_selection && std::string_view(cold_seed_stage_selection) == "1") ||
+        !skip_nonlocal_cold_seed_stage(nonlocal_proposal_model, standard_stopping);
+    nonlocal_seed_stage =
+        nonlocal_initialization && (!outer_requested || (native_cold_seed && cold_seed_stage));
+    nonlocal_inner_residual_tolerance =
+        nonlocal_proposal_model && standard_stopping ? physical_stationarity_tolerance() : 1e-9;
     nonlocal_frozen_stage = pending_nonlocal_frozen = false;
     nonlocal_anchor_generation = 0;
     nonlocal_inner_iterations = nonlocal_exact_epoch_iterations = 0;
@@ -3047,9 +3145,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
       run_resident_nonlocal_cuda([&] {
         nlc::enqueue_vv10_molecular_domain_cuda(
             stream, nonlocal_grid.point_count(), generated::kMolecularVv10DensityThreshold,
-            quadrature.weights, nonlocal_raw_density, nonlocal_raw_gradient,
-            nonlocal_effective_weights, nonlocal_effective_density, nonlocal_effective_gradient,
-            nonlocal_domain_error);
+            generated::kMolecularVv10WeightThreshold, quadrature.weights, nonlocal_raw_density,
+            nonlocal_raw_gradient, nonlocal_effective_weights, nonlocal_effective_density,
+            nonlocal_effective_gradient, nonlocal_domain_error);
       });
       enqueue_nonlocal_pairs(quadrature.points);
       nonlocal_source.enqueue_replay_nonlocal_potential(nonlocal_effective_weights,
@@ -3281,6 +3379,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
           retire_phase_source(false);
         else
           audit_phase_source();
+        if (phase_source_hessian_reference) retire_phase_source(false);
         if (auditing_phase && output.converged && warm_updates) {
           // Preserve the accepted source-schedule energy before preparing the
           // independent incumbent fallback. Both refer to the same warm D.
@@ -3694,9 +3793,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
       run_resident_nonlocal_cuda([&] {
         nlc::enqueue_vv10_molecular_domain_cuda(
             stream, nonlocal_grid.point_count(), generated::kMolecularVv10DensityThreshold,
-            quadrature.weights, nonlocal_raw_density, nonlocal_raw_gradient,
-            nonlocal_effective_weights, nonlocal_effective_density, nonlocal_effective_gradient,
-            nonlocal_domain_error);
+            generated::kMolecularVv10WeightThreshold, quadrature.weights, nonlocal_raw_density,
+            nonlocal_raw_gradient, nonlocal_effective_weights, nonlocal_effective_density,
+            nonlocal_effective_gradient, nonlocal_domain_error);
       });
       domain_trace.finish();
       runtime::cuda_trace::TraceRegion pair_trace("nonlocal_pair_features", stream);
@@ -4553,10 +4652,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // publishing convergence or a warm seed. Rejection resumes the intact
     // DIIS proposal and invalidates only the borrowed orbital scratch.
     // Provisional occupied Focks cannot certify or cache a canonical frame.
-    // Direct UKS needs the same proof as RI-K: do not replace an already
-    // canonical physical density by a destabilizing unextrapolated update.
+    // RI-J without exchange needs the same proof as RI-K and Direct UKS:
+    // a small DIIS density change does not certify the physical eigenframe.
     const bool canonical_final_probe =
-        !occupied_stage && (fitted_exchange || spins == 2) && !budget_fock &&
+        !occupied_stage && (fitted_coulomb || fitted_exchange || spins == 2) && !budget_fock &&
         !has_range_correction && !nonlocal_correlation &&
         !precision_schedule.any_lower_precision() && configured_chunk_width() == 1 &&
         provider.system().ecp_terms.empty() &&
@@ -4564,7 +4663,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
                      [](const auto& atom) { return atom.ecp_core != 0; });
     // On a soft orbital manifold the extrapolated density can move much more
     // than the actual unshifted canonical density. Audit the latter directly:
-    // its AO-maximum density bound is stricter than the proposal RMS gate.
+    // its Löwdin-metric maximum is a separate gate from the AO proposal RMS.
     if (!orbital_policy && canonical_final_probe && has_energy_history && full_energy_history &&
         output.energy_change < options.energy_tolerance &&
         physical.residual < physical_stationarity_tolerance() &&
@@ -4699,7 +4798,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
     } else if (nonlocal_outer_active && !converged) {
       output.converged = false;
       is_active = output.iterations < options.max_iterations;
-      const double target_residual_gate = standard_nonlocal_model && standard_convergence_active()
+      const bool standard_nonlocal_proposals =
+          standard_nonlocal_proposal_model() && standard_convergence_active();
+      const double target_residual_gate = standard_nonlocal_proposals
                                               ? physical_stationarity_tolerance()
                                               : std::min(1e-9, options.density_tolerance);
       if (confirm_nonlocal_stationary_density || physical.maximum_residual < target_residual_gate ||
@@ -4710,9 +4811,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
       } else {
         nonlocal_frozen_stage = true;
         nonlocal_inner_iterations = 0;
-        nonlocal_inner_residual_tolerance = nonlocal_inner_tolerance(
-            budget_stationarity || (standard_nonlocal_model && standard_convergence_active()),
-            physical.maximum_residual, options.density_tolerance);
+        nonlocal_inner_residual_tolerance =
+            nonlocal_inner_tolerance(budget_stationarity || standard_nonlocal_proposals,
+                                     physical.maximum_residual, options.density_tolerance);
         // The just-computed target Fock is also the first exact Fock of this
         // fixed-potential inner problem. Retain that one valid DIIS entry.
       }
@@ -4885,9 +4986,51 @@ struct CudaKsPlan::Impl : KsStateStorage {
     diis_work_published = true;
   }
 
+  /** A private XC launcher key; public family and permanent method identity are unchanged. */
+  std::uint32_t point_functional() const noexcept {
+    const auto split_domain = cuda_split_hybrid_variational_domain(functional);
+    if (split_domain && !range_correction && !nonlocal_correlation) {
+      const auto& system = grid.system();
+      const bool all_electron = system.ecp_terms.empty() &&
+                                std::none_of(system.atoms.begin(), system.atoms.end(),
+                                             [](const auto& atom) { return atom.ecp_core != 0; });
+      std::size_t maximum_angular = 0;
+      for (const auto& shell : system.shells)
+        maximum_angular = std::max(maximum_angular, std::size_t{shell.angular_momentum});
+      // The Direct AOT Hessian covers spherical f, independent of the
+      // smaller force inventory. Keep the existing Cartesian SCF policy.
+      const bool angular_domain =
+          all_electron
+              ? (maximum_angular <= 2 || system.basis_representation == core::kSphericalBasis ||
+                 provider.strategy().spec.coulomb.approximation ==
+                     scf::FockApproximation::DensityFitted)
+              : cuda_split_hybrid_ecp_angular_domain(system, 3);
+      if (angular_domain &&
+          use_cuda_split_hybrid_variational(functional, options, provider.strategy(), spins,
+                                            grid_spec, maximum_angular))
+        return split_domain;
+    }
+    if (!is_semilocal_family(functional, SemilocalFamily::R2scan) ||
+        provider.strategy().spec.exchange.present || range_correction ||
+        (nonlocal_correlation &&
+         !r2scan_rvv10_model_matches(SemilocalFamily::R2scan, nonlocal_correlation->parameters(),
+                                     options.semilocal_exchange_scale,
+                                     options.semilocal_correlation_scale, false)))
+      return functional;
+    std::size_t maximum_angular = 0;
+    for (const auto& shell : grid.system().shells)
+      maximum_angular = std::max(maximum_angular, std::size_t{shell.angular_momentum});
+    return use_cuda_r2scan_variational(options, grid_spec, maximum_angular)
+               ? kCudaR2scanVariationalDomain
+               : functional;
+  }
+
   /** Domain follows the bound scientific program, not its transport family. */
   std::uint32_t point_domain_version() const {
     if (automatic_program) return automatic_program->domain_version;
+    const auto point = point_functional();
+    if (point == kCudaR2scanVariationalDomain || is_linked_cuda_split_hybrid_point(point))
+      return point;
     return generated::split_hybrid_registered(functional)
                ? 4U
                : semilocal_family_domain_version(semilocal_family_from_code(functional));
@@ -4915,6 +5058,16 @@ struct CudaKsPlan::Impl : KsStateStorage {
     return identity;
   }
 
+  /** An AUTO owner may have lower-precision schedules and retained proposal
+   * storage. Only a completed full-target FP64 phase can lend the Fock. */
+  bool strict_physical_fock() const noexcept {
+    return (!precision_schedule.any_lower_precision() || strict_refinement) &&
+           !pending_mixed_coulomb && !pending_mixed_exchange && !pending_mixed_resident &&
+           !pending_mixed_density && !pending_mixed_point && !pending_mixed_contractions &&
+           !pending_mixed_range_exchange && !pending_mixed_range_resident &&
+           !pending_mixed_nonlocal && !pending_nonlocal_seed && !pending_nonlocal_frozen;
+  }
+
   const CudaKsFinalStateToken& token_reference() const {
     if (!final_state_ready || !output.converged || is_active || is_pending || is_failed ||
         !solve_epoch || !final_generation)
@@ -4926,7 +5079,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     if (!cached_final_token ||
         cached_final_token->identity.determinant.solve_epoch != solve_epoch ||
         cached_final_token->identity.determinant.factor.density_generation != final_generation)
-      cached_final_token = CudaKsFinalStateToken{1, final_identity()};
+      cached_final_token =
+          CudaKsFinalStateToken{1, final_identity(), strict_physical_fock(), budget_stationarity};
     return *cached_final_token;
   }
 
@@ -4987,7 +5141,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       rejection.precision(17);
       rejection << detail << "; commutator_ao_max=" << products.maximum_commutator
                 << ", density_rms=" << products.density_rms
-                << ", canonical_density_ao_max=" << products.maximum_density_error << " (limit="
+                << ", canonical_density_lowdin_max=" << products.maximum_density_error << " (limit="
                 << (limits.stationarity_tolerance
                         ? std::min(*limits.stationarity_tolerance, limits.density_tolerance)
                         : 1e-8)
@@ -5042,9 +5196,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
       input.physical_fock = true;
       input.transposed_operators = true;
     }
-    const ResidentFinalValidationWorkspace workspace{{tmp1, tmp2, residual, effective},
-                                                     final_validation_partial,
-                                                     resident_final_validation_partial_count(n)};
+    const ResidentFinalValidationWorkspace workspace{
+        {tmp1, tmp2, residual, effective, final_validation_root},
+        final_validation_partial,
+        resident_final_validation_partial_count(n)};
     ResidentFinalValidationTransfers transfers;
     const auto record = [&] {
       movement.scalar_d2h_bytes += transfers.device_to_host_bytes;
@@ -5056,7 +5211,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     };
     try {
       const bool valid = resident_final_state_products(
-          matrix_products.view(), std::span(inputs.data(), spins), workspace, canonical, nuclear,
+          matrix_products.view(), std::span(inputs.data(), spins), workspace, x, canonical, nuclear,
           diagnostic, detail, &transfers);
       record();
       return valid;
@@ -5153,8 +5308,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // the same resident validation products as an ordinary solve; the earlier
     // delta trajectory does not require exporting matrices to re-prove them.
     const bool ordinary_final_operator =
-        !incremental_direct_jk ||
-        (standard_convergence_active() && final_closure && incremental_energy_full_builds >= 2);
+        !incremental_direct_jk || (default_model_grid && standard_convergence_active() &&
+                                   final_closure && incremental_energy_full_builds >= 2);
     const bool full_range_global_hybrid =
         has_exchange && restricted_global_hybrid_exchange_coefficient(exchange_coefficient) &&
         !has_range_correction && !nonlocal_correlation && ordinary_final_operator &&
@@ -5184,10 +5339,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // AUTO can propose mixed iterates and then close with fresh FP64 F[D].
     // The final proof consumes that strict frame; the historical proposal
     // schedule does not change its algebra or relax any token/numerical gate.
-    const bool strict_final_arithmetic =
-        !precision_schedule.any_lower_precision() || strict_refinement;
     const bool default_device_validation = device_final_validation_default_eligible(
-        n, spins, full_range_global_hybrid, strict_final_arithmetic, full_range_coulomb_only);
+        n, spins, full_range_global_hybrid, expected.strict_physical_fock, full_range_coulomb_only);
     const bool device_validation = device_final_validation_requested(
                                        std::getenv("GENERATIVEQC_CUDA_KS_DEVICE_FINAL_VALIDATION"),
                                        default_device_validation) &&
@@ -5685,17 +5838,22 @@ generativeqc_status CudaKsPlan::resident_final_fock_sources(const CudaKsFinalSta
   CudaKsResidentOrbitalFrameBinding frame;
   const auto status = resident_final_orbital_frame(expected, frame, detail);
   if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
-  CudaKsResidentFockBinding candidate{frame.device_id,
-                                      &impl_->provider,
-                                      impl_->range_correction ? &*impl_->range_correction : nullptr,
-                                      impl_->hcore,
-                                      impl_->fock,
-                                      frame.nao,
-                                      frame.spins,
-                                      frame.stream,
-                                      frame.owner,
-                                      frame.solve_epoch,
-                                      frame.generation};
+  CudaKsResidentFockBinding candidate{
+      frame.device_id,
+      &impl_->provider,
+      impl_->range_correction ? &*impl_->range_correction : nullptr,
+      impl_->hcore,
+      impl_->fock,
+      frame.nao,
+      frame.spins,
+      frame.stream,
+      frame.owner,
+      frame.solve_epoch,
+      frame.generation,
+      impl_->range_correction && impl_->range_correction->spec.exchange.approximation ==
+                                     scf::FockApproximation::DensityFitted
+          ? impl_->range_provider
+          : nullptr};
   if (!candidate) {
     detail = "CUDA KS resident Fock sources are unavailable";
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
@@ -5706,36 +5864,37 @@ generativeqc_status CudaKsPlan::resident_final_fock_sources(const CudaKsFinalSta
 
 generativeqc_status CudaKsPlan::resident_final_grid(const CudaKsFinalStateToken& expected,
                                                     CudaKsResidentGridBinding& binding,
-                                                    std::string& detail) const {
+                                                    std::string& detail,
+                                                    CudaKsGridRole role) const {
   binding = {};
   CudaKsResidentOrbitalFrameBinding frame;
   const auto status = resident_final_orbital_frame(expected, frame, detail);
   if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
-  if (!impl_->xc) {
+  const bool separate = role == CudaKsGridRole::separate_nonlocal;
+  const auto& xc = separate ? impl_->nonlocal_xc : impl_->xc;
+  const auto& molecular_grid = separate ? impl_->nonlocal_grid : impl_->grid;
+  if (!xc || (separate && !expected.identity.model.nonlocal_grid)) {
     detail = "resident basis/grid requires a device-fused CUDA XC owner";
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   }
   try {
-    const auto& layout = impl_->xc->layout();
+    const auto& layout = xc->layout();
     // SCF may integrate a private exact permutation. Derivative ownership and
     // atomic measures use the retained canonical order, authenticated below.
-    const auto grid = impl_->xc->canonical_grid_view();
-    CudaKsResidentGridBinding candidate{frame.device_id,   impl_->xc->packed_basis(),
-                                        grid.points,       grid.weights,
-                                        frame.density,     layout.natom,
-                                        layout.nprimitive, layout.nao,
-                                        grid.point_count,  frame.spins,
-                                        frame.stream,      frame.owner,
-                                        frame.solve_epoch, frame.generation};
+    const auto grid = xc->canonical_grid_view();
+    CudaKsResidentGridBinding candidate{
+        frame.device_id, xc->packed_basis(), grid.points,       grid.weights,     frame.density,
+        layout.natom,    layout.nprimitive,  layout.nao,        grid.point_count, frame.spins,
+        frame.stream,    frame.owner,        frame.solve_epoch, frame.generation};
     if (!candidate || layout.response || layout.nao != frame.nao || layout.spins != frame.spins ||
         layout.npoint != grid.point_count || reinterpret_cast<void*>(grid.stream) != frame.stream)
       throw std::logic_error("CUDA KS resident basis/grid storage is inconsistent");
-    const auto quadrature = impl_->grid.cuda_view();
+    const auto quadrature = molecular_grid.cuda_view();
     if (quadrature) {
       if (quadrature.device != frame.device_id || quadrature.points != grid.points ||
           quadrature.weights != grid.weights || quadrature.point_count != grid.point_count)
         throw std::logic_error("CUDA KS moving-grid source is not its canonical XC quadrature");
-      const auto& spec = impl_->grid.spec();
+      const auto& spec = molecular_grid.spec();
       candidate.atomic_weights = quadrature.atomic_weights;
       candidate.points_per_atom = spec.version == 4 ? 0 : grid_points_per_atom(spec);
       candidate.partition_iterations = spec.partition_iterations;

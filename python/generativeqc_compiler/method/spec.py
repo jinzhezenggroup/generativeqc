@@ -32,6 +32,7 @@ from .dispersion import (
     D3Spec,
     D4Spec,
     DispersionCorrectionPrimitive,
+    b3lyp_d3_bj_spec,
     d4_eeq_spec_for_method,
     pbe0_d3_bj_spec,
     pbe0_d3_zero_spec,
@@ -43,6 +44,7 @@ from .dispersion import (
 )
 from .gcp import GCPSpec, GeometricCounterpoisePrimitive, r2scan3c_gcp
 from .nonlocal_correlation import (
+    R2SCAN_RVV10,
     NonlocalCorrelationPrimitive,
     NonlocalCorrelationSpec,
 )
@@ -730,6 +732,11 @@ METHOD_CATALOG = MappingProxyType(
             "R2SCAN",
             (("MGGA_X_R2SCAN", Fraction(1)), ("MGGA_C_R2SCAN", Fraction(1))),
         ),
+        "R2SCAN+RVV10": MethodSpec(
+            "R2SCAN+RVV10",
+            (("MGGA_X_R2SCAN", Fraction(1)), ("MGGA_C_R2SCAN", Fraction(1))),
+            nonlocal_correlation=R2SCAN_RVV10,
+        ),
         "RSCAN": MethodSpec(
             "RSCAN",
             (("MGGA_X_RSCAN", Fraction(1)), ("MGGA_C_RSCAN", Fraction(1))),
@@ -855,6 +862,11 @@ METHOD_CATALOG = MappingProxyType(
         ),
         **_GENERATED_LIBXC_METHOD_SPECS,
         **_GENERATED_SPLIT_HYBRID_METHOD_SPECS,
+        "B3LYP-D3(BJ)": replace(
+            _GENERATED_LIBXC_METHOD_SPECS["B3LYP"],
+            identifier="B3LYP-D3(BJ)",
+            dispersion=b3lyp_d3_bj_spec(),
+        ),
     }
 )
 

@@ -1,4 +1,4 @@
-"""Optional named-basis system materialization, never offline metadata resolution."""
+"""Native named-basis selection and materialization for installed execution."""
 
 from __future__ import annotations
 
@@ -45,26 +45,85 @@ class Capacity(ctypes.Structure):
     ]
 
 
-def eligible(library: Any, basis: Any) -> bool:
-    """Require the complete immutable built-in record, not a custom display name.
+_CATALOG_SELECTION_SYMBOLS = (
+    "generativeqc_builtin_basis_count_v1",
+    "generativeqc_builtin_basis_name_v1",
+    "generativeqc_builtin_basis_resolve_name_v1",
+    "generativeqc_bundled_basis_catalog_sha256",
+    "generativeqc_builtin_basis_query_v1",
+    "generativeqc_system_create_builtin_basis_v1",
+)
 
-    Offline BasisSet APIs stay native-free. Old libraries and explicit custom
-    records retain their existing validated-descriptor route. A discovered
-    protocol's error is never interpreted as eligibility for a Python retry.
-    """
+
+def is_catalog_record(basis: Any) -> bool:
+    """Recognize the immutable built-in record, independent of library support."""
     if type(basis) is not BasisSet:
         return False
     from ._model_resolution import _bundled_basis_name
 
-    if _bundled_basis_name(basis) is None:
-        return False
-    return all(
-        getattr(library, name, None) is not None
-        for name in (
-            "generativeqc_builtin_basis_query_v1",
-            "generativeqc_system_create_builtin_basis_v1",
+    return _bundled_basis_name(basis) is not None
+
+
+def _require_symbol(library: Any, name: str) -> Any:
+    """Do not reinterpret an installed ABI mismatch as a different basis route."""
+    entry = getattr(library, name, None)
+    if entry is None:
+        raise RuntimeError(
+            f"selected native library lacks the built-in basis protocol: {name}"
         )
-    )
+    return entry
+
+
+def resolve_record(library: Any, selector: str, representation: str) -> BasisSet:
+    """Resolve a Calculator's name natively, then attach portable provenance.
+
+    Missing symbols, native refusal, and pack mismatch are final. Offline
+    metadata readers use the separate, library-free snapshot API.
+    """
+    from ._model_resolution import _named_basis_record
+
+    resolve = _require_symbol(library, "generativeqc_builtin_basis_resolve_name_v1")
+    resolve.argtypes = [ctypes.c_char_p, ctypes.c_uint64]
+    resolve.restype = ctypes.c_char_p
+    encoded = selector.encode("utf-8")
+    canonical = resolve(encoded, len(encoded))
+    if not canonical:
+        raise NotImplementedError(f"bundled basis {selector!r} is unavailable")
+    checksum = _require_symbol(library, "generativeqc_bundled_basis_catalog_sha256")
+    checksum.argtypes = []
+    checksum.restype = ctypes.c_char_p
+    try:
+        record = _named_basis_record(canonical.decode("ascii"), representation)
+    except NotImplementedError as error:
+        raise RuntimeError(
+            "native builtin basis name is absent from package metadata"
+        ) from error
+    if canonical != record.name.encode(
+        "ascii"
+    ) or checksum() != record.provenance.checksum.encode("ascii"):
+        raise RuntimeError(
+            "native builtin basis catalog does not match package metadata"
+        )
+    return record
+
+
+def resolve_record_if_selected(
+    library: Any, selector: Any, representation: str | None
+) -> BasisSet | None:
+    """Resolve named built-ins natively when the selected library advertises them.
+
+    Libraries with no built-in catalog retain the portable metadata route. A
+    partial catalog or any native refusal is authoritative and is never retried
+    through Python. Explicit records and local JSON paths are not selectors.
+    """
+    if library is None or not isinstance(selector, str) or selector.endswith(".json"):
+        return None
+    if not any(
+        getattr(library, symbol, None) is not None
+        for symbol in _CATALOG_SELECTION_SYMBOLS
+    ):
+        return None
+    return resolve_record(library, selector, representation or "cartesian")
 
 
 def create_system(
@@ -79,10 +138,12 @@ def create_system(
 ) -> ctypes.c_void_p:
     """Marshal atom metadata; native AOT expansion and existing normalization own data.
 
-    The caller must validate consumer capabilities and eligibility first. Pack,
+    The caller must validate consumer capabilities and catalog identity first. Pack,
     ABI, admission and physical validation errors propagate without retry. The
     byte limit excludes normalized system/provider and caller storage.
     """
+    query = _require_symbol(library, "generativeqc_builtin_basis_query_v1")
+    create = _require_symbol(library, "generativeqc_system_create_builtin_basis_v1")
     charge = checked_integer(charge, "ionic charge", low=-(2**31), high=2**31 - 1)
     multiplicity = checked_integer(multiplicity, "multiplicity", low=1, high=2**31 - 1)
     checked_integer(len(atoms), "atom count", low=1, high=2**32 - 1)
@@ -112,7 +173,6 @@ def create_system(
         expected_pack_checksum=checksum,
         expected_pack_checksum_count=len(checksum),
     )
-    query = library.generativeqc_builtin_basis_query_v1
     query.argtypes = [ctypes.POINTER(Descriptor), ctypes.POINTER(Capacity)]
     query.restype = ctypes.c_int
     capacity = Capacity(
@@ -128,7 +188,6 @@ def create_system(
         raise RuntimeError(
             "native builtin basis query returned inconsistent provenance"
         )
-    create = library.generativeqc_system_create_builtin_basis_v1
     create.argtypes = [
         ctypes.c_void_p,
         ctypes.POINTER(Descriptor),

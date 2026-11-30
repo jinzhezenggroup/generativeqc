@@ -27,7 +27,9 @@ controls, including automatic Hückel/MINAO preparation when admitted. The stand
 `estimate_hf_resources` estimator describes the Hcore target inventory; use
 `initial_guess=None` when executing that exact inventory, or use the calculator
 estimator to include its active preparation policy. `singlepoint` also accepts
-the calculator's budget and attaches diagnostics to its result. Unsupported or
+the calculator's budget and attaches diagnostics to its result. Budgeted CPU KS
+singlepoints delegate energy/force admission directly to their prepared batch;
+no separate calculator estimate is needed. Unsupported or
 infeasible plans fail before native
 context creation in these execution endpoints. Constructing a CUDA calculator
 itself can select a profile and initialize the CUDA runtime; use the standalone
@@ -68,9 +70,41 @@ and empty occupied subspaces. The query uses one metadata counter per atom and
 linear work in atoms plus shells; it creates no scientific arrays or GPU state.
 The planner retains all cold seeds and the largest serialized preparation
 workspace alongside the target inventory. This is a conservative numeric bound,
-not a measurement of provider allocations or whole-process memory. A missing
-symbol keeps old-library portable sizing; a discovered query's rejection is an
-error and never triggers a portable retry.
+not a measurement of provider allocations or whole-process memory. MINAO uses
+the native `generativeqc_resource_minao_numeric_capacity_v1` query for the same
+purpose. For either seed provider, a missing or rejecting sizing query prevents
+planning against that loaded library. Portable bounds are reserved for
+library-free analysis, not for admission of a linked calculation.
+
+Explicit Direct FP64 CPU RHF/RKS plans in the CLI and Python share the native
+cold-start layout. The CLI queries the normalized system; Python passes the
+already planned AO topology through `generativeqc_resource_preliminary_cpu_shape_v1`
+without allocating a context, basis values or scientific state. Both charge
+one seed per eligible item and the largest serialized source workspace, on
+top of the conservative target envelope. HF and coarse LDA include the full
+source inventory. The CLI reports the native requirement and cap; Python
+records the inventory owner and per-item decision in the schedule identity.
+Only a known local-cap skip or native source-domain decline removes that
+item's reservation. The aggregate host budget never changes the explicit
+policy. Older libraries without the compact query and other execution domains
+retain their existing planning contracts; a detected query that rejects or
+publishes malformed data is an error.
+
+For automatic MINAO and Hückel on Direct FP64 CPU HF/KS, Python and the CLI's
+opt-in `--initial-guess auto` use the version-2 compact query to obtain the
+resolved provider and capacity together.
+The query takes the target's spin channels separately from its multiplicity.
+The schedule records each resolved kind and disposition: out-of-domain items
+use the core density, while a local-cap skip retains the provider ID and
+reports `budget_skipped` at cold execution. Neither reserves source storage;
+an aggregate host shortage still rejects the plan. Older libraries missing
+`generativeqc_resource_preliminary_cpu_shape_v2` retain the split policy and
+capacity queries. This does not change the CLI's default core start or
+fitted/CUDA planning.
+
+Hückel uses the checked per-system estimate as its default local cap. An
+explicit smaller cap skips an oversized seed and removes its reservation;
+a whole-endpoint budget still needs to cover every admitted seed.
 
 With an already-loaded library exposing `generativeqc_resource_compose_v1`,
 runtime `plan_resources(..., library=library)`, calculator estimation and
@@ -102,11 +136,12 @@ silently replace a user-selected alternative with a cheaper one. Native
 authority also rechecks changed optional CPU force workspace before a
 force replay, preserving all live owners and selections. The revised plan is
 published only after successful execution; rejection leaves the energy plan
-and warm state usable. Discovered native errors propagate without retrying
-portable selection. Missing symbols
-or libraries retain provider-free portable planning; this adapter never loads a
-library itself. The compiler's separate portable planner remains available for
-offline generation without importing the runtime.
+and warm state usable. A selected library must provide native composition;
+an absent query or a native rejection never retries portable selection or
+validates a supplied plan using Python peaks. Library-free planning remains
+provider-free and offline. This adapter never loads a library itself, and the
+compiler's separate portable planner remains available without importing the
+runtime.
 
 `ResourcePlan` retains its portable data-only schema, independent derived-byte
 validation and serialization. A plan is not a native allocation receipt or
@@ -151,6 +186,10 @@ topologies by orbital/electron/primitive compatibility, checks Cartesian,
 auxiliary and atom dimensions, and composes the existing source-upload, DIIS
 and tile-planner leaves. Python packs scalar metadata and renders labels;
 it does not choose tile capacities or recompute the fleet's numeric bounds.
+The CUDA HF DF `resources` plan is a host-only shape query, even in a CPU-only
+build; a feasible quote is not a statement about CUDA availability. Explicitly
+budgeted RHF uses checked indexing and phase capacities rather than a fixed AO
+ceiling. Large unbudgeted and large UHF requests remain outside this envelope.
 
 The owner preserves resident/recomputed alternatives, explicit packed and
 packed-single selection, occupied/automatic exchange reservations, requested
@@ -340,7 +379,7 @@ library-free planning retain explicit portable shape arithmetic.
 Python still owns basis expansion and mathematical provenance in this planner;
 these counts are not complete allocation, provider, lease or RSS authority.
 
-CPU RHF/UHF calculator plans with a discovered
+CPU RHF/UHF calculator plans require the selected library's
 `generativeqc_resource_hf_cpu_fleet_v1` query obtain their per-item phase bounds,
 summed fleet retained capacity and maximum serialized workspace from the same
 allocation-free C++ owners as the native CLI. Direct and density-fitted
@@ -350,10 +389,11 @@ query validates every item before publishing any capacities; invalid later
 items, overlapping buffers and aggregate signed-int64 overflow leave output
 unchanged. Native rejection propagates without a Python retry.
 
-Schedule identity records phase and fleet sizing owners separately. Libraries
-with only `generativeqc_resource_hf_cpu_host_v1` retain native phase sizing and
-portable fleet composition; library-free dry runs and older libraries retain
-portable metadata sizing without implicitly loading a provider. Declared-capacity
+Schedule identity records phase and fleet sizing owners separately. The standalone
+phase query is not a fleet contract. A selected runtime without fleet sizing,
+or without native ECP workspace sizing for an ECP fleet, cannot admit the plan.
+Explicit library-free dry runs retain portable metadata sizing without loading
+a provider. Declared-capacity
 selection and admission use the separately discovered native composition owner
 described above; prepared leases remain frontend-owned. Native fleet sizing is
 not complete endpoint/RSS allocation accounting.
@@ -372,22 +412,37 @@ or inconsistent publication never restarts Python arithmetic. This does not
 change density-fitted HF, scientific admission, prepared lease ownership or the
 exclusion of provider/allocator retention and complete simultaneously-live RSS.
 
-CPU KS calculator plans with a discovered
-`generativeqc_resource_ks_cpu_fleet_v1` query use the same allocation-free native
-owners as the installed CLI for per-item diagnostics, twelve retained-owner
+Ordinary CPU KS calculator plans require the selected library's
+`generativeqc_resource_ks_cpu_fleet_v1` query. It uses the same allocation-free
+native owners as the installed CLI for per-item diagnostics, twelve retained-owner
 totals and serialized preparation/SCF workspace. The query validates the entire
 fleet and the complete signed-int64 retained-plus-workspace peak before
-publication. A caller-supplied workspace floor preserves the existing CPU force
-consumer allowance without implying native admission of that consumer; its
-eligibility and allowance policy remain frontend-owned. Restricted AO caches
-remain transient, and nonlocal provider sub-budgets remain explicit.
+publication. For qualified dense Direct CPU named KS force plans,
+`generativeqc_resource_ks_cpu_force_fleet_v1` instead includes native force
+outputs and serialized derivative workspace, using the same inventory as the
+CLI. Plans use the smaller bound only for the selected named program and
+check native force capability on every prepared item before replay. Corrected
+programs also need their separate native correction reservation. When the
+force inventory or named derivative package is absent, the ordinary CPU
+fleet query retains the conservative compatibility workspace floor; a
+malformed or rejected native inventory is an error. Nonlocal provider
+sub-budgets remain explicit.
 
-Native rejection never retries Python sizing. Schedule identity records item
-and fleet authority separately. Libraries exposing only
-`generativeqc_resource_ks_cpu_host_v1` keep native per-item sizing and portable
-fleet composition; old/no-library dry runs retain portable metadata sizing
-without implicitly loading a provider. Neither sizing query executes
-quadrature, integrals or SCF. Native admission/leases and full simultaneously-live
+For budgeted direct CPU energy with `cpu_packed_eri_maximum_bytes`, the
+packed fleet query uses the same native inventory as the CLI. It charges the
+exact retained value array for every item and keeps the existing serialized
+setup allowance. The packed cap separately gates the sum of those arrays;
+the global host cap still covers the complete modeled peak. Plan identity
+binds the provider and packed cap. The route requires a linked named local
+LDA/GGA program with full-range J/K and a real-spherical s/p/d/f basis;
+force replay, missing native inventory, and undersized packed caps do not
+fall back to dense storage.
+
+Native rejection never retries Python sizing. A per-item query alone cannot
+admit a live fleet, and CPU ECP fleets require native ECP workspace sizing.
+Explicit library-free dry runs retain portable metadata sizing without loading
+a provider. Schedule identity records the selected inventory. No sizing query
+executes quadrature, integrals or SCF. Native admission/leases and full simultaneously-live
 allocator/RSS receipts remain outside this bridge.
 
 CUDA KS host inventories use the same `scf::KsHostFleetResources` owner through
@@ -407,6 +462,21 @@ selected native refusal or inconsistent publication cannot retry that path.
 Schedule identity records CUDA host fleet authority separately from device
 inventory and ECP queries. Device fleet composition and complete
 provider/allocation/lease authority are outside this host bridge.
+
+The native prepared DF Fock device inventory sizes one radial owner from
+orbital/auxiliary topology and the native fitted value/response policy. It
+returns retained capacity separately from source construction, including the
+temporary auxiliary metric. The CUDA KS device fleet v2 composer accepts both
+Fock construction and deferred setup peaks without treating them as retained
+storage. Full-range and fitted long-range owners do not share a value or
+metric allowance. These private queries do not admit a fitted KS
+`ResourceBudget` by themselves. The qualified PBE composition replaces the
+Direct provider estimate and charges a conservative fitted host envelope
+overlapping all other owners, including native source packing, metric setup
+and bounded optional staging. DF metric setup checks both the host and device
+eigensolver workspace requests against the native shape bound before allocating
+either workspace. See the [Hessian guide](../developer/dft_hessian.md) for the
+qualified second-order budget domain.
 
 HF/KS ECP workspace sizing uses the already loaded library's
 `generativeqc_resource_ecp_workspace_v1` query, shared with the native CLI.
@@ -436,6 +506,8 @@ checks local budget eligibility; global declared-capacity selection uses the
 separately discovered native composition owner. The prepared native D3 owner
 continues to enforce its local retained-byte cap. These numeric capacities are
 not process RSS receipts or new CUDA scientific qualification.
+For CUDA Hessian/HVP, an exact catalog D3 energy plan must select the native
+KS correction owner; a standalone correction is not part of the native response.
 
 Named D4(BJ)-EEQ global planning requires the native
 `generativeqc_ks_d4_resource_query_v1` protocol and an admitted complete KS program.
@@ -443,11 +515,13 @@ It sums the actual per-system correction owners, including replicated tables,
 and uses the largest individual retained capacity times the fleet size for the
 existing equal-share dispersion cap. The standalone D4 worker schedule and this
 query share one native sizing authority. CPU plans also reserve the native-sized
-standalone correction-gradient owner for an electronic force compatibility path;
-CUDA plans require the existing native stationary-capacity context. Selected
-native failures propagate. Missing inventory support leaves ordinary D4 available
-but rejects global D4 plans. Composite D4/gCP and electronic domains already
-excluded by KS planning remain unsupported.
+standalone correction-gradient owner for an electronic force compatibility path.
+CUDA D4 force plans require the existing native stationary-capacity context.
+Energy-only plans may use separate electronic and correction inventories on the
+same native ledger, including for Hessian/HVP preparation. They cannot replay
+forces. Canonical CUDA r²SCAN-3c additionally accounts for gCP; other composite
+and unqualified electronic domains remain unsupported. Missing inventory support
+leaves ordinary D4 available but rejects global D4 plans; selected failures propagate.
 
 Complete native CUDA D4 batches retain their validated electronic resource request
 across replay. The scientific model and remaining planning inputs, including the
@@ -516,13 +590,23 @@ Property coverage differs by entry point, and the difference is deliberate:
 - `Calculator.estimate_resources(..., properties=(...))` plans the properties
   that calculator context actually advertises. A
   [direct all-electron CPU semilocal force](../user/dft_density_fitting.md)
-  context that requests `"forces"` reserves the transient CPU force workspace
-  floor. The retained CUDA force owner is a separate CUDA-backend reservation;
-  it is not part of the CPU plan.
-- The Python-free `generativeqc resources` dry run still reports unsupported for
-  `--forces` and for density-fitted KS, because its scalar v1 layout does not
-  enumerate the prepared force or fitted-provider storage. It fails closed
-  rather than presenting an energy envelope as a force plan.
+  context can reserve force capacity up front with `properties=("energy", "forces")`.
+  A later force request on an energy-only dense batch still requires admitting
+  the conservative compatibility floor. The retained CUDA force owner is a
+  separate CUDA-backend reservation; it is not part of the CPU plan.
+- Native dense and explicit packed CPU KS force plans reserve the selected ERI
+  values and force output vectors for every item, and the maximum serialized
+  phase workspace.
+  The force phase includes the verified spin frame and the greater of the
+  native integral source capacity and the overlapping semilocal AO/Becke
+  buffers. This is a declared numeric inventory, excluding integral recurrence
+  temporaries, allocator overhead and BLAS/runtime internals. No compatibility
+  force consumer or late upgrade from a packed energy-only batch is covered.
+- The Python-free `generativeqc resources --forces` dry run uses the same
+  native force inventory for its qualified Direct CPU KS programs, with either
+  dense or explicitly packed values. `run --host-bytes` uses that same layout
+  before preparation. The CLI still refuses unqualified force and fitted KS
+  inventory rather than presenting an energy envelope as a complete plan.
 - Automatic (Libxc-inventoried) CUDA KS is energy-only in both entry points;
   `include_forces` is rejected before planning.
 

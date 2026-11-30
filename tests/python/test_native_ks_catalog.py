@@ -150,6 +150,224 @@ def library() -> Any:
     return selected
 
 
+@pytest.mark.parametrize(
+    ("selector", "identifier", "spin"),
+    (
+        ("lda-rks", "LDA_XC_PW", "unpolarized"),
+        ("lda-uks", "LDA_XC_PW", "polarized"),
+        ("pbe-rks", "PBE", "unpolarized"),
+        ("pbe-uks", "PBE", "polarized"),
+        ("r2scan-rks", "R2SCAN", "unpolarized"),
+        ("r2scan-uks", "R2SCAN", "polarized"),
+        ("pbe-d4-rks", "PBE-D4(BJ-EEQ-ATM)", "unpolarized"),
+        ("wb97m-v", "WB97M-V", "unpolarized"),
+        ("r2scan-3c", "R2SCAN-3c", "unpolarized"),
+        ("pbeh-rks", "PBEH", "unpolarized"),
+        ("b3lypg-uks", "B3LYPG", "polarized"),
+        ("pbe-d3(bj)-uks", "PBE-D3(BJ)", "polarized"),
+    ),
+)
+def test_cpu_constructor_binds_the_native_named_selector(
+    library: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    selector: str,
+    identifier: str,
+    spin: str,
+) -> None:
+    from generativeqc import ks
+
+    original = ks._public_dft_binding
+
+    def forbidden(requested: str) -> tuple[str, str]:
+        assert requested != selector, "native selector retried Python alias discovery"
+        return original(requested)
+
+    monkeypatch.setattr(ks, "_public_dft_binding", forbidden)
+    calculator = Calculator(
+        method=selector.upper(), ks_options=KsOptions(grid=GridSpec(8, 4, 8))
+    )
+    assert (
+        calculator.method_ir.identity == resolve_method(identifier, spin=spin).identity
+    )
+    assert calculator.method_ir.spin == spin
+
+
+@pytest.mark.parametrize("selector", ["pbeh-rks", "lda-rks", "pbe-rks", "r2scan-3c"])
+def test_cpu_constructor_cannot_retry_a_native_identity_mismatch(
+    library: Any, monkeypatch: pytest.MonkeyPatch, selector: str
+) -> None:
+    from generativeqc import _named_ks
+
+    def mismatched(*args: Any) -> int:
+        binding = ctypes.cast(args[-1], ctypes.POINTER(_named_ks._CatalogBindingV2))
+        binding.contents.identifier = b"PBE0"
+        binding.contents.identity = b"0" * 64
+        binding.contents.spin = 1
+        binding.contents.correction_role = _named_ks.CorrectionRole.NONE
+        return 0
+
+    monkeypatch.setattr(_native, "load_library", lambda **kwargs: library)
+    monkeypatch.setattr(library, "generativeqc_ks_catalog_lookup_v2", mismatched)
+    with pytest.raises(RuntimeError, match="native KS catalog identity disagrees"):
+        Calculator(method=selector)
+
+
+@pytest.mark.parametrize(
+    ("selector", "canonical"),
+    [("pbeh-rks", "PBEH"), ("lda-rks", "LDA_XC_PW"), ("r2scan-3c", "R2SCAN-3c")],
+)
+def test_cpu_constructor_preserves_older_catalog_compatibility(
+    library: Any, monkeypatch: pytest.MonkeyPatch, selector: str, canonical: str
+) -> None:
+    class PreviousLibrary:
+        def __getattr__(self, name: str) -> Any:
+            if name in (
+                "generativeqc_ks_catalog_lookup_v1",
+                "generativeqc_ks_catalog_lookup_v2",
+            ):
+                raise AttributeError(name)
+            return getattr(library, name)
+
+    monkeypatch.setattr(_native, "load_library", lambda **kwargs: PreviousLibrary())
+    calculator = Calculator(method=selector)
+    assert calculator.method_ir.identity == resolve_method(canonical).identity
+
+
+@pytest.mark.parametrize(
+    ("selector", "role", "carrier"),
+    [
+        ("pbe-rks", "NONE", "pbe-rks"),
+        ("b3lyp-d3(bj)-rks", "DETACHED", "pbe-rks"),
+        ("b3lyp-d4(bj-eeq-atm)-uks", "DETACHED", "pbe-uks"),
+        ("pbe-d4-rks", "INTRINSIC", "pbe-d4-rks"),
+        ("r2scan-3c", "BOUND", "r2scan-rks"),
+    ],
+)
+def test_catalog_binds_the_facade_correction_role(
+    library: Any, selector: str, role: str, carrier: str
+) -> None:
+    from generativeqc._named_ks import CorrectionRole, resolve_named_model
+
+    binding = resolve_named_model(library, selector, _native.BACKEND_CPU_REFERENCE)
+    assert binding is not None
+    assert binding.correction_role is CorrectionRole[role]
+    assert binding.facade_carrier == carrier
+
+
+def test_native_named_identity_matches_catalog_without_compiler_resolution(
+    library: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from generativeqc._named_ks import native_named_model_identity
+
+    expected = resolve_method("B3LYP-D3(BJ)", spin="unpolarized").identity
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("native named identity query constructed compiler MethodIR")
+
+    monkeypatch.setattr("generativeqc_compiler.method.resolve_method", forbidden)
+    assert (
+        native_named_model_identity(
+            library, "b3lyp-d3(bj)-rks", _native.BACKEND_CPU_REFERENCE
+        )
+        == expected
+    )
+
+
+def test_native_named_identity_miss_is_final_but_missing_abi_is_legacy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from generativeqc import _named_ks
+    from generativeqc._named_ks import native_named_model_identity
+
+    def miss(_selector: bytes, _size: int, _backend: int, output: Any) -> int:
+        binding = ctypes.cast(
+            output, ctypes.POINTER(_named_ks._CatalogBindingV2)
+        ).contents
+        binding.identifier = None
+        binding.identity = None
+        binding.spin = 0
+        binding.correction_role = 0
+        binding.facade_carrier = 0
+        return _native.STATUS_SUCCESS
+
+    selected = SimpleNamespace(generativeqc_ks_catalog_lookup_v2=miss)
+    with pytest.raises(NotImplementedError, match="does not contain"):
+        native_named_model_identity(
+            selected, "b3lyp-d3(bj)-rks", _native.BACKEND_CPU_REFERENCE
+        )
+
+    legacy = SimpleNamespace()
+    assert (
+        native_named_model_identity(
+            legacy, "b3lyp-d3(bj)-rks", _native.BACKEND_CPU_REFERENCE
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize("selector", ["b3lyp-d3(bj)-rks", "b3lyp-d4(bj-eeq-atm)-rks"])
+def test_current_named_correction_uses_catalog_not_compiler_carrier(
+    library: Any, monkeypatch: pytest.MonkeyPatch, selector: str
+) -> None:
+    import numpy as np
+    from generativeqc import ks
+
+    atoms = [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))]
+    options = KsOptions(grid=GridSpec(8, 4, 8))
+
+    class V1Catalog:
+        def __getattr__(self, name: str) -> Any:
+            if name == "generativeqc_ks_catalog_lookup_v2":
+                raise AttributeError(name)
+            return getattr(library, name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_native, "load_library", lambda **kwargs: V1Catalog())
+        legacy = Calculator(method=selector, ks_options=options)
+
+    def forbidden(*_args: Any) -> None:
+        pytest.fail("current catalog retried compiler carrier selection")
+
+    monkeypatch.setattr(ks, "_named_dft_carrier_for_ir", forbidden)
+    current = Calculator(method=selector, ks_options=options)
+    assert current.method_ir.identity == legacy.method_ir.identity
+    assert current.ks_options.method_ir.identity == legacy.ks_options.method_ir.identity
+    assert current.method_ir.identity != current.ks_options.method_ir.identity
+    expected = legacy.singlepoint(atoms, properties=("energy", "forces"))
+    actual = current.singlepoint(atoms, properties=("energy", "forces"))
+    assert actual.energy == expected.energy
+    np.testing.assert_array_equal(actual.forces, expected.forces)
+    assert actual.dispersion.energy == expected.dispersion.energy
+    np.testing.assert_array_equal(
+        actual.dispersion.gradient, expected.dispersion.gradient
+    )
+
+
+def test_bad_correction_role_cannot_retry_older_catalog(
+    library: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from generativeqc import _named_ks
+
+    identifier = resolve_method("PBE").identity.encode("ascii")
+
+    def bad_role(*args: Any) -> int:
+        binding = ctypes.cast(args[-1], ctypes.POINTER(_named_ks._CatalogBindingV2))
+        binding.contents.identifier = b"PBE"
+        binding.contents.identity = identifier
+        binding.contents.spin = 1
+        binding.contents.correction_role = 112
+        return 0
+
+    def forbidden(*_args: Any) -> int:
+        pytest.fail("malformed current receipt fell back to the v1 catalog")
+
+    monkeypatch.setattr(_native, "load_library", lambda **kwargs: library)
+    monkeypatch.setattr(library, "generativeqc_ks_catalog_lookup_v2", bad_role)
+    monkeypatch.setattr(library, "generativeqc_ks_catalog_lookup_v1", forbidden)
+    with pytest.raises(RuntimeError, match="invalid native KS catalog correction role"):
+        Calculator(method="pbe-rks")
+
+
 def program(descriptor: Any) -> tuple:
     """Detach the scientific wire while deliberately ignoring pointer identity."""
     return (

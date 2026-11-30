@@ -4,7 +4,10 @@
 #include "api/device_resources.hpp"
 #include "api/error.hpp"
 #include "api/handles.hpp"
+#include "api/hf_cpu_host_budget.hpp"
+#include "api/host_resources.hpp"
 #include "api/initial_guess_diagnostic.hpp"
+#include "api/ks_cpu_df_host_budget.hpp"
 #include "api/ks_diagnostic.hpp"
 #include "api/named_ks_inputs.hpp"
 #include "api/native_method_inputs.hpp"
@@ -29,7 +32,8 @@ generativeqc_status prepare_candidate(
     const generativeqc_method_descriptor* descriptor, generativeqc_calculation** calculation,
     const std::optional<scf::ProviderInitializationIntent>& pending,
     const std::shared_ptr<runtime::DeviceResourceLedger>& resource_owner,
-    const generativeqc_named_ks_descriptor* named = nullptr) {
+    const generativeqc_named_ks_descriptor* named = nullptr,
+    const generativeqc_host_resources* hf_host_resources = nullptr) {
   generativeqc::runtime::host_trace::Region trace("calculation_prepare");
   if (context == nullptr || system == nullptr || descriptor == nullptr || calculation == nullptr) {
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
@@ -51,7 +55,7 @@ generativeqc_status prepare_candidate(
     generativeqc::runtime::DeviceResourceScope resources(resource_owner);
     std::optional<generativeqc::api::NamedKsInputs> named_inputs;
     if (named) {
-      named_inputs.emplace(*descriptor, *named, context->state.executed_backend);
+      named_inputs.emplace(*descriptor, named, context->state.executed_backend);
       descriptor = &named_inputs->method.base;
       generativeqc::methods::named_ks::validate_bound_basis(*named_inputs->program, system->data);
     }
@@ -61,9 +65,34 @@ generativeqc_status prepare_candidate(
           "auxiliary handle role requires its matching method and density-fitting backend";
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     }
+    generativeqc_property_flags admitted_properties{};
+    std::unique_lock<std::mutex> host_workspace;
+    std::shared_ptr<runtime::HostResourceLease> host_lease;
+    if (named_inputs && named_inputs->selection.cpu_df_host_properties) {
+      generativeqc::api::CpuKsHostAdmission admission(*named_inputs,
+                                                      context->state.executed_backend);
+      admission.append(system->data, generativeqc::api::native_auxiliary_basis(*descriptor));
+      admitted_properties = admission.properties();
+      host_workspace = admission.use_workspace();
+      host_lease = admission.reserve();
+    } else if (hf_host_resources) {
+      const auto inventory =
+          cpu_direct_hf_host_inventory(context->state.executed_backend, system->data, *descriptor);
+      const auto& ledger = hf_host_resources->ledger;
+      host_workspace = ledger->use_workspace();
+      try {
+        host_lease =
+            std::make_shared<runtime::HostResourceLease>(ledger, inventory[0], inventory[1]);
+      } catch (const std::bad_alloc&) {
+        throw methods::MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                   "Direct CPU HF shared host capacity exceeds the limit");
+      }
+    }
     auto candidate = std::make_unique<generativeqc_calculation>();
     candidate->context = context;
     candidate->resource_ledger = resource_owner;
+    candidate->host_lease = std::move(host_lease);
+    candidate->cpu_df_host_properties = admitted_properties;
     if (pending) {
       if (context->provider_initialization_calculation)
         throw std::runtime_error("context retains an explicit provider owner");
@@ -89,8 +118,13 @@ generativeqc_status prepare_candidate(
           named_inputs && named_inputs->program->dispersion.kind
               ? &named_inputs->program->dispersion
               : nullptr,
-          named ? named->dispersion_maximum_bytes : 0);
+          named_inputs ? named_inputs->selection.dispersion_maximum_bytes : 0,
+          named_inputs ? named_inputs->selection.cpu_packed_eri_maximum_bytes : 0);
     }
+    if (admitted_properties &&
+        (candidate->plan->supported_properties() & admitted_properties) != admitted_properties)
+      throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                                 "prepared CPU DF KS owner lacks a budgeted property");
     *calculation = candidate.release();
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
@@ -195,6 +229,76 @@ generativeqc_status generativeqc_initial_guess_auto_kind_v2(
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
+/** Private allocation-free query for a fleet sharing one CUDA seed descriptor.
+ * An ineligible item disables the selected provider for the whole fleet; it
+ * never switches providers. Validation errors preserve the caller's output. */
+GENERATIVEQC_API generativeqc_status generativeqc_initial_guess_auto_cuda_fleet_kind_v1(
+    const generativeqc_initial_guess_auto_policy* requests, size_t count, uint32_t selected_kind,
+    uint32_t* resolved_kind) {
+  if (!requests || !count || !resolved_kind ||
+      (selected_kind != GENERATIVEQC_INITIAL_GUESS_MINAO &&
+       selected_kind != GENERATIVEQC_INITIAL_GUESS_HUCKEL))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+
+  const auto query = selected_kind == GENERATIVEQC_INITIAL_GUESS_HUCKEL
+                         ? generativeqc_initial_guess_auto_kind_v2
+                         : generativeqc_initial_guess_auto_kind_v1;
+  bool eligible = true;
+  for (size_t index = 0; index < count; ++index) {
+    const auto& request = requests[index];
+    if (!generativeqc::api::valid_descriptor(&request)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+    if (request.backend != GENERATIVEQC_BACKEND_CUDA || !request.atom_count ||
+        request.method != requests[0].method ||
+        request.precision_mode != requests[0].precision_mode ||
+        request.density_fitting_mode != requests[0].density_fitting_mode ||
+        request.restricted != requests[0].restricted)
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    uint32_t item_kind = 0;
+    const auto status = query(&request, &item_kind);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    eligible = eligible && item_kind == selected_kind;
+  }
+  *resolved_kind = eligible ? selected_kind : 0;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+generativeqc_status generativeqc_initial_guess_default_kind_v1(
+    const generativeqc_initial_guess_auto_policy* request, uint32_t* descriptor_kind) {
+  if (!request || !descriptor_kind) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(request)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  if (request->atomic_numbers || request->atom_count) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+
+  uint32_t provider = 0;
+  auto status = generativeqc_initial_guess_auto_kind_v2(request, &provider);
+  if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+  const auto capabilities = generativeqc_initial_guess_capabilities_v1();
+  const bool cpu = request->backend == GENERATIVEQC_BACKEND_CPU_REFERENCE;
+  const bool fitted = request->density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE;
+  // Discovery returns the execution descriptor, not just an eligible provider:
+  // only the CPU automatic kinds can be shared across heterogeneous systems.
+  uint32_t huckel = GENERATIVEQC_INITIAL_GUESS_CAPABILITY_HUCKEL;
+  if (cpu)
+    huckel |= GENERATIVEQC_INITIAL_GUESS_CAPABILITY_AUTO_HUCKEL_CPU;
+  else if (request->method == GENERATIVEQC_METHOD_RHF)
+    huckel |= GENERATIVEQC_INITIAL_GUESS_CAPABILITY_HUCKEL_CUDA_RHF;
+  if (fitted) huckel |= GENERATIVEQC_INITIAL_GUESS_CAPABILITY_HUCKEL_DF;
+  if (provider == GENERATIVEQC_INITIAL_GUESS_HUCKEL && (capabilities & huckel) == huckel) {
+    *descriptor_kind =
+        cpu ? GENERATIVEQC_INITIAL_GUESS_AUTO_HUCKEL_CPU : GENERATIVEQC_INITIAL_GUESS_HUCKEL;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  }
+
+  status = generativeqc_initial_guess_auto_kind_v1(request, &provider);
+  if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+  uint32_t minao = GENERATIVEQC_INITIAL_GUESS_CAPABILITY_MINAO;
+  if (cpu) minao |= GENERATIVEQC_INITIAL_GUESS_CAPABILITY_AUTO_CPU;
+  *descriptor_kind =
+      provider == GENERATIVEQC_INITIAL_GUESS_MINAO && (capabilities & minao) == minao
+          ? (cpu ? GENERATIVEQC_INITIAL_GUESS_AUTO_CPU : GENERATIVEQC_INITIAL_GUESS_MINAO)
+          : 0;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
 generativeqc_status generativeqc_initial_guess_auto_system_kind_v2(
     const generativeqc_initial_guess_auto_policy* request, int64_t electron_count,
     uint32_t multiplicity, uint32_t* resolved_kind) {
@@ -223,6 +327,16 @@ generativeqc_status generativeqc_calculation_prepare(
     generativeqc_context* context, const generativeqc_system* system,
     const generativeqc_method_descriptor* descriptor, generativeqc_calculation** calculation) {
   return generativeqc::api::prepare_candidate(context, system, descriptor, calculation, {}, {});
+}
+
+generativeqc_status generativeqc_calculation_prepare_with_host_resources_v1(
+    generativeqc_context* context, const generativeqc_system* system,
+    const generativeqc_method_descriptor* descriptor, const generativeqc_host_resources* resources,
+    generativeqc_calculation** calculation) {
+  if (calculation) *calculation = nullptr;
+  if (!resources) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  return generativeqc::api::prepare_candidate(context, system, descriptor, calculation, {}, {},
+                                              nullptr, resources);
 }
 
 generativeqc_status generativeqc_calculation_prepare_named_ks_v1(
@@ -257,8 +371,9 @@ generativeqc_status generativeqc_system_create_named_ks_v1(
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   std::lock_guard<std::recursive_mutex> lock(context->mutex);
   try {
+    const auto selection = generativeqc::api::copy_named_ks_descriptor(named);
     const auto& program =
-        generativeqc::api::named_ks_program(*named, context->state.executed_backend);
+        generativeqc::api::named_ks_program(selection, context->state.executed_backend);
     if (!program.bound_basis)
       throw generativeqc::methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                                                "named method does not define an orbital basis");
@@ -321,6 +436,7 @@ generativeqc_status generativeqc_calculation_get_supported_properties_v1(
   if (!calculation || !properties) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   std::lock_guard<std::recursive_mutex> lock(calculation->context->mutex);
   *properties = calculation->plan->supported_properties();
+  if (calculation->cpu_df_host_properties) *properties &= calculation->cpu_df_host_properties;
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
@@ -380,6 +496,11 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
     return GENERATIVEQC_STATUS_ABI_MISMATCH;
   }
   const bool omit_forces = output->forces == nullptr && output->force_count == 0;
+  if (!generativeqc::api::cpu_df_host_replay_allowed(calculation->cpu_df_host_properties,
+                                                     !omit_forces)) {
+    calculation->context->last_detail = "replay is outside the admitted CPU DF KS host budget";
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  }
   if (output->forces == nullptr && !omit_forces) {
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
@@ -420,6 +541,8 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
   if (mp2 && !ccsdt) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
 
   try {
+    auto host_workspace = calculation->host_lease ? calculation->host_lease->use_workspace()
+                                                  : std::unique_lock<std::mutex>{};
     // NULL/zero is an execution request, not merely a copy-out choice: the
     // backend must not launch or assemble analytic-force work in this mode.
     generativeqc::methods::Result native = calculation->plan->execute(

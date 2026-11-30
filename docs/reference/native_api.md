@@ -58,8 +58,26 @@ radius-table behavior for native callers as well as Python. It governs the
 | `generativeqc_calculation_prepare/destroy` | Prepare and dispose of single-system method state |
 | `generativeqc_calculation_execute` | Execute synchronously; callers provide the output descriptor and force buffer when requested |
 | `generativeqc_batch_prepare/destroy` | Own and release a persistent ragged-fleet plan |
+| `generativeqc_cbs_execute_v1` / `generativeqc_cbs_execution_result_release_v1` | Execute scheduled CBS groups sequentially and release detached variable-length diagnostics |
 | `generativeqc_batch_execute` | Execute the fleet with per-input result statuses rather than assuming every member succeeded |
 | `generativeqc_context_get_last_detail` | Borrow context detail; copy it before another context operation because D4/nonlocal calls may clear it even on success |
+
+## Native CBS execution
+
+`generativeqc_cbs_execute_v1` consumes the native CBS schedule and already
+prepared system/method descriptors in one synchronous transaction. It delegates
+same-reference component runs to the existing calculation API and composition to
+`generativeqc_cbs_compose_v1`; one calculation owner is released before the next
+basis group is prepared. Force and result buffers are staged so any failed group
+leaves caller-visible scientific output unchanged. The descriptor's existing
+per-group convergence and memory budgets are preserved. See the exact
+{ref}`CBS execution contract <native-c-generativeqc-cbs-execute-v1>`
+and the {ref}`CBS workflow guide <python-cbs-ownership>`.
+
+On CPU, fitted execution is limited to unrestricted correlation-fitted
+UHF/UMP2/UCCSD(T) groups with a conventional UHF reference. Restricted fitted
+CCSD(T), fitted HF references, and external host resource budgets remain
+unadmitted; CUDA fitted contracts are unchanged.
 
 For bundled Gaussian bases, `generativeqc_system_create_bundled` accepts an
 atom-only full-size system descriptor, a bundled name and an optional expected
@@ -67,8 +85,14 @@ catalog checksum. `generativeqc_bundled_basis_catalog_sha256` identifies the
 compiled source pack; supplying it as the expected checksum binds external
 metadata to that exact catalog. The C++ `System(context, atoms, basis_name, ...)`
 constructor uses the same expansion and existing normalization/validation owner.
+`generativeqc_builtin_basis_resolve_name_v1` resolves a byte-counted selector
+without atoms or a context. The CLI and installed Python `Calculator` use the
+same case and underscore aliases. Python checks the native catalog checksum
+before attaching its packaged reproducibility metadata. A library lacking the
+installed resolver or constructor is refused for bundled execution; offline
+basis metadata lookup stays independent of native loading.
 These paths read no basis files, import no Python and invoke no compiler at
-runtime. They do not broaden any method/backend capability.
+runtime in the native SDK and CLI. They do not broaden any method/backend capability.
 
 For caller-supplied FP64 data, `generativeqc_system_create_basis_template_v1`
 accepts the same atom-only system descriptor and an element-local template

@@ -109,7 +109,11 @@ macro(generativeqc_add_native_tests)
                              "${CMAKE_CURRENT_SOURCE_DIR}/include")
   generativeqc_native_test(generativeqc_saddle_optimizer_tests
                        tests/native/test_saddle_optimizer.cpp NO_GENERATIVEQC)
+  generativeqc_native_test(generativeqc_harmonic_modes_tests
+                       tests/native/test_harmonic_modes.cpp NO_GENERATIVEQC)
   generativeqc_native_test(generativeqc_saddle_api_tests tests/native/test_saddle_api.cpp)
+  generativeqc_native_test(generativeqc_cli_molecular_system_tests
+                       tests/native/test_cli_molecular_system.cpp)
   generativeqc_native_test(generativeqc_ks_mixed_warmup_tests
                        tests/native/test_ks_mixed_warmup.cpp NO_GENERATIVEQC)
   generativeqc_native_test(generativeqc_cuda_value_work_tests
@@ -243,6 +247,7 @@ macro(generativeqc_add_native_tests)
   generativeqc_native_test(generativeqc_ecp_cpu_tests tests/native/test_ecp_cpu.cpp)
   target_sources(generativeqc_ecp_cpu_tests PRIVATE tests/native/ecp_reference.cpp)
   generativeqc_native_test(generativeqc_ecp_gaussian_tests tests/native/test_ecp_gaussian.cpp)
+  generativeqc_native_test(generativeqc_ecp_direction_tests tests/native/test_ecp_direction.cpp)
   target_sources(generativeqc_ecp_gaussian_tests PRIVATE tests/native/ecp_reference.cpp)
   add_dependencies(generativeqc_ecp_projector_tests generativeqc_ecp_codegen)
   target_include_directories(generativeqc_ecp_projector_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -397,6 +402,7 @@ macro(generativeqc_add_native_tests)
     "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_definitions(generativeqc_dft_tests PRIVATE
     GENERATIVEQC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(generativeqc_dft_tests PRIVATE generativeqc)
   add_test(NAME generativeqc_dft_tests COMMAND generativeqc_dft_tests)
 
   generativeqc_native_test(generativeqc_d3_atm_reference_tests tests/native/test_d3_atm.cpp NO_GENERATIVEQC)
@@ -567,7 +573,8 @@ macro(generativeqc_add_native_tests)
       "${GENERATIVEQC_LIBXC_SEMILOCAL_CUDA_DIRECTORY}"
       "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/dft" "${CMAKE_CURRENT_BINARY_DIR}/generated")
-    target_link_libraries(generativeqc_dft_cuda_tests PRIVATE CUDA::cudart CUDA::cublas ${CMAKE_DL_LIBS})
+    target_link_libraries(generativeqc_dft_cuda_tests PRIVATE
+      generativeqc CUDA::cudart CUDA::cublas ${CMAKE_DL_LIBS})
     set_target_properties(generativeqc_dft_cuda_tests PROPERTIES CUDA_STANDARD 20)
     add_test(NAME generativeqc_dft_cuda_tests COMMAND generativeqc_dft_cuda_tests)
     add_test(NAME generativeqc_dft_cuda_mixed_matrix_tests COMMAND generativeqc_dft_cuda_tests --mixed-matrix-contractions)
@@ -653,6 +660,9 @@ macro(generativeqc_add_native_tests)
   endif()
 
   generativeqc_native_test(generativeqc_native_api_inputs_tests tests/native/test_native_api_inputs.cpp)
+  generativeqc_native_test(generativeqc_cbs_execute_tests tests/native/test_cbs_execute.cpp NO_SRC_INCLUDE)
+  generativeqc_native_test(generativeqc_ks_hessian_sdk_tests
+                           tests/native/test_ks_hessian_sdk.cpp NO_SRC_INCLUDE)
   generativeqc_native_test(generativeqc_basis_catalog_tests tests/native/test_basis_catalog.cpp)
   generativeqc_native_test(generativeqc_basis_template_tests tests/native/test_basis_template.cpp)
   generativeqc_native_test(generativeqc_basis_catalog_sdk_tests tests/native/test_basis_catalog_sdk.cpp NO_SRC_INCLUDE)
@@ -680,6 +690,37 @@ macro(generativeqc_add_native_tests)
                        tests/native/test_range_exchange_runtime.cpp)
   generativeqc_native_test(generativeqc_scf_diagnostic_tests tests/native/test_scf_diagnostic.cpp)
   generativeqc_native_test(generativeqc_dft_density_source_tests tests/native/test_dft_density_source.cpp)
+  generativeqc_native_test(generativeqc_ks_host_source_binding_tests
+                       tests/native/test_ks_host_source_binding.cpp)
+  if(GENERATIVEQC_ENABLE_HOST_KS_HESSIAN)
+    add_test(NAME generativeqc_ks_host_hessian_sdk_tests
+             COMMAND generativeqc_ks_hessian_sdk_tests --cpu)
+    set_tests_properties(generativeqc_ks_host_hessian_sdk_tests PROPERTIES
+      ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1" TIMEOUT 120)
+    if(GENERATIVEQC_BUILD_CLI)
+      if(Python3_EXECUTABLE AND NOT GENERATIVEQC_MONOLITHIC_CLI)
+        get_target_property(_host_hessian_parity_inventory generativeqc_host_hessian_aot
+                            GENERATIVEQC_HOST_SCALAR_INVENTORY)
+        add_test(NAME generativeqc_ks_host_hessian_frontend_parity
+          COMMAND "${Python3_EXECUTABLE}"
+                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/test_ks_host_hessian_frontend_parity.py"
+                  $<TARGET_FILE:generativeqc_ks_hessian_sdk_tests> $<TARGET_FILE:generativeqc_cli>
+                  "${_host_hessian_parity_inventory}")
+        set_tests_properties(generativeqc_ks_host_hessian_frontend_parity PROPERTIES
+          ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/python;GENERATIVEQC_LIBRARY=$<TARGET_FILE:generativeqc>;OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1"
+          TIMEOUT 120)
+      endif()
+      generativeqc_native_test(generativeqc_cli_molecular_evaluator_tests
+                           tests/native/test_cli_molecular_evaluator.cpp
+                           LIBRARIES nlohmann_json::nlohmann_json)
+      set_tests_properties(generativeqc_cli_molecular_evaluator_tests PROPERTIES
+        ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1" TIMEOUT 120)
+    endif()
+    generativeqc_native_test(generativeqc_ks_host_hessian_tests
+                         tests/native/test_ks_host_hessian.cpp)
+    set_tests_properties(generativeqc_ks_host_hessian_tests PROPERTIES
+      ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1" TIMEOUT 240)
+  endif()
   generativeqc_native_test(generativeqc_dft_restricted_point_tests
                        tests/native/test_dft_restricted_point.cpp)
   add_dependencies(generativeqc_dft_restricted_point_tests generativeqc_libxc_semilocal_cpu_codegen)

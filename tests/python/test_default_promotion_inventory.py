@@ -72,6 +72,19 @@ def test_shared_force_grid_control_requires_registration() -> None:
     )
 
 
+def test_native_force_dense_ablation_requires_diagnostic_registration() -> None:
+    """The same-binary opt-out must retain an owner, not imply map promotion."""
+    payload = _payload()
+    control = "dft-policy:GENERATIVEQC_CUDA_FORCE_ACTIVE_AO"
+    entry = next(entry for entry in payload["entries"] if control in entry["controls"])
+    assert entry["classification"] == "diagnostic-test-only"
+    payload["entries"].remove(entry)
+    assert any(
+        "unregistered audited controls" in error and control in error
+        for error in validate_inventory(payload, root=ROOT)
+    )
+
+
 @pytest.mark.parametrize("suffix", ["SOURCE", "BUILD"])
 def test_combined_range_source_requires_registration(suffix: str) -> None:
     """The coefficient-bound K and producer defaults retain rollback owners."""
@@ -516,7 +529,12 @@ def test_rys_task_manifest_preferences_require_renewed_qualification(
     )
     manifest = json.loads(source.read_text())
     profiles = manifest["architectures"]
-    classes = profiles["sm_120"]["preferred_rys_task_fock_shell_classes"]
+    from generativeqc_compiler.integral.production_contracts import (
+        RYS_TASK_FOCK_CLASS_SETS,
+    )
+
+    classes = list(RYS_TASK_FOCK_CLASS_SETS["bounded_spd"])
+    profiles["sm_120"]["preferred_rys_task_fock_shell_classes"] = classes
     if mutation == "class":
         classes.append("ssss")
     elif mutation == "target":

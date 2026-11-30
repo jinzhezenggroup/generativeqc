@@ -15,6 +15,26 @@ from generate_cli_method_catalog import render, rows
 
 
 class NativeMethodirProjectionTests(unittest.TestCase):
+    def test_b3lyp_bj_complete_native_program_uses_canonical_total_identity(
+        self,
+    ) -> None:
+        from generativeqc_compiler.method.spec import resolve_method
+
+        table = {row.name: row for row in rows()}
+        for spin, suffix in (("unpolarized", "rks"), ("polarized", "uks")):
+            total = resolve_method("B3LYP-D3(BJ)", spin=spin)
+            row = table[f"b3lyp-d3(bj)-{suffix}"]
+            bare = table[f"b3lyp-{suffix}"]
+            self.assertTrue(row.cpu)
+            self.assertEqual(row.identity, total.identity)
+            self.assertEqual(row.components, bare.components)
+            self.assertEqual(row.exchange, bare.exchange)
+            correction = total.primitives[-1].specification
+            self.assertEqual(
+                row.dispersion[:6],
+                (1, correction.s6, correction.s8, 0, correction.a1, correction.a2),
+            )
+
     def test_generator_needs_no_installed_runtime_dependencies(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "catalog.hpp"
@@ -116,6 +136,12 @@ class NativeMethodirProjectionTests(unittest.TestCase):
         self.assertEqual(nonlocal_row.range_omega, 0.3)
         self.assertEqual(nonlocal_row.exchange, ((2, 0.15, 0.3), (3, 1.0, 0.3)))
         self.assertEqual(nonlocal_row.nonlocal_correlation, (1, 6.0, 0.01, 1.0))
+        for suffix in ("rks", "uks"):
+            revised = table[f"r2scan+rvv10-{suffix}"]
+            self.assertTrue(revised.cuda)
+            self.assertFalse(revised.cpu)
+            self.assertEqual(revised.exchange, ())
+            self.assertEqual(revised.nonlocal_correlation, (2, 11.95, 0.0093, 1.0))
         for name in ("pbe-d3(bj)-rks", "pbe0-d3(0)-uks", "b3lyp-d4(bj-eeq-atm)-rks"):
             self.assertTrue(table[name].cpu)
             self.assertNotEqual(table[name].dispersion[0], 0)

@@ -24,7 +24,11 @@ struct CudaKsWb97mvResponseOptions {
    * extra provider metadata remain charged to max_device_bytes; zero disables. */
   std::size_t max_resident_integral_bytes{64ULL << 20};
   bool defer_resident_integrals{false};
+  /** Private dense Direct caller: audit the reference after optional row admission. */
+  bool audit_after_resident_admission{false};
   std::size_t max_affine_term_visits{100'000'000};
+  /** Padded products in generated shared-memory tiles, charged separately. */
+  std::size_t max_matrix_terms{1'000'000'000};
   std::uint64_t max_direct_eri_evaluations{16'777'216};
   double reference_absolute_tolerance{3e-9};
   double reference_relative_tolerance{3e-9};
@@ -32,11 +36,17 @@ struct CudaKsWb97mvResponseOptions {
 
 struct CudaKsWb97mvResponseWork {
   std::size_t device_bytes{}, affine_reference_terms{}, affine_action_terms{};
+  std::size_t matrix_reference_terms{}, matrix_action_terms{};
   std::uint64_t reference_quartets{}, reference_eris{}, response_quartets{}, response_eris{};
   std::uint64_t actions{};
   std::size_t resident_integral_bytes{};
   std::uint64_t resident_source_evaluations{};
-  CudaWb97mvGridWork grid{};
+  std::size_t resident_pair_bytes{};
+  std::uint64_t reference_pair_products{};
+  std::uint64_t response_pair_product_bound{};
+  std::size_t transition_workspace_bytes{};
+  std::uint64_t direct_projection_products{};
+  CudaWb97mvGridWork grid{}, separate_vv10{};
 };
 
 /** Authenticated fixed-geometry physical induced Fock for native WB97M-V KS.
@@ -67,18 +77,57 @@ class CudaKsWb97mvResponse {
                               const CudaKsFinalStateToken& expected,
                               const CudaKsWb97mvResponseOptions& options, std::string& detail);
   cudaError_t apply(const double* direction, double* output, cudaStream_t stream) noexcept;
+  /** Last action's static failure stage; null after a successful publication. */
+  const char* failure_check() const noexcept;
+  /** Read aggregate audited action counts once at the outer publication fence. */
+  cudaError_t collect_work() noexcept;
   CudaKsWb97mvResponseWork work() const noexcept;
   /** Optional post-preparation admission, before the first action. Composite
    * owners call this only after all mandatory consumers have reserved storage.
    * The additional-byte cap includes extra provider metadata, not just values.
-   * A resource refusal keeps the exact replay; numerical/device faults fail. */
-  generativeqc_status retain_integrals(std::size_t maximum_additional_bytes, std::string& detail);
-  /** Directly compatible with solve_cuda_cpks, passing this owner as context. */
+   * Dense repeated-RHS callers can also admit an AO pair layout. A
+   * resource refusal keeps exact replay; numerical/device faults fail.
+   * Only a dense-only owner may request certified small-value omission.
+   * If the reference audit was deferred, this call must complete it before
+   * the first action, even when the row layout is not admitted. */
+  generativeqc_status retain_integrals(std::size_t maximum_additional_bytes, bool repeated_rhs,
+                                       std::string& detail, bool dense_only = false);
+  /** Spend only the remaining enclosing budget on fixed semilocal XC work. */
+  cudaError_t retain_fixed_grid_points(std::size_t maximum_additional_bytes) noexcept;
+  /** Bound the optional one-time RKS transition projection scratch and work. */
+  cudaError_t retain_transition_builder(const response::CudaCpksShape& shape,
+                                        std::size_t maximum_additional_bytes) noexcept;
+  /** Check the finite arithmetic envelope of a complete pure RKS projection,
+   * before the enclosing owner sets aside a CPKS matrix. */
+  bool can_seed_fitted_operator(const response::CudaCpksShape& shape) const noexcept;
+  bool can_seed_direct_operator(const response::CudaCpksShape& shape) const noexcept;
+  bool has_transition_builder() const noexcept;
+  /** Reserve optional batched metric RHS storage over the interleaved
+   * [coordinate][core/overlap][AO][AO] lease of the dense Hessian. */
+  cudaError_t retain_metric_projection(const double* frozen_core, std::size_t max_bytes) noexcept;
+  const double* metric_projection(std::size_t column) const noexcept;
+  static cudaError_t seed_fitted_operator(void* context, const response::CudaCpksShape& shape,
+                                          const response::CudaCpksReference& reference,
+                                          double* matrix, cudaStream_t stream) noexcept;
+  static cudaError_t seed_direct_operator(void* context, const response::CudaCpksShape& shape,
+                                          const response::CudaCpksReference& reference,
+                                          double* matrix, cudaStream_t stream) noexcept;
+  static cudaError_t seed_local_xc(void* context, const response::CudaCpksShape& shape,
+                                   const response::CudaCpksReference& reference, double* matrix,
+                                   cudaStream_t stream) noexcept;
+  static cudaError_t induced_nonlocal_fock(void* context, const double* direction, double* output,
+                                           const response::CudaCpksShape& shape,
+                                           cudaStream_t stream) noexcept;
+  /** Enqueue into CPKS's private output; audit failure poisons the panel.
+   * CPKS owns stream completion and failure draining. Do not expose this panel
+   * without checking it. Call collect_work at the outer endpoint boundary. */
   static cudaError_t induced_fock(void* context, const double* direction, double* output,
                                   const response::CudaCpksShape& shape,
                                   cudaStream_t stream) noexcept;
 
  private:
+  cudaError_t apply_impl(const double* direction, double* output, cudaStream_t stream,
+                         bool private_panel, bool local_xc = true) noexcept;
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

@@ -1,4 +1,4 @@
-"""Built-in materialization ownership, full-record identity and explicit compatibility."""
+"""Built-in materialization ownership, full-record identity and explicit custom data."""
 
 import ctypes
 import typing
@@ -7,9 +7,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc import Atom, Calculator, _basis_builtin, _native
+from generativeqc import Atom, Calculator, _basis_builtin, _model_resolution, _native
 from generativeqc._model_resolution import _named_basis_record
 from generativeqc.basis import BasisSet
+from generativeqc.resources_hf import hf_resource_request
 
 
 @pytest.fixture
@@ -31,6 +32,252 @@ def native_context() -> typing.Iterator[tuple[typing.Any, ctypes.c_void_p]]:
         yield library, context
     finally:
         library.generativeqc_context_destroy(context)
+
+
+def test_calculator_resolves_orbital_and_auxiliary_aliases(
+    native_context: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use native names before looking up the package's metadata records."""
+    library, _ = native_context
+    if not hasattr(library, "generativeqc_builtin_basis_resolve_name_v1"):
+        pytest.skip("requires the installed native basis name resolver")
+    expected = Calculator(
+        basis="sto-3g", auxiliary_basis="def2-svp", density_fitting="cpu"
+    )
+
+    def canonical_only(name: str, representation: str) -> BasisSet:
+        assert name in ("sto-3g", "def2-svp")
+        return _named_basis_record(name, representation)
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", canonical_only)
+    calculator = Calculator(
+        basis="STO_3G", auxiliary_basis="DEF2_SVP", density_fitting="cpu"
+    )
+    atoms = [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]
+    assert calculator.basis_metadata(atoms) == expected.basis_metadata(atoms)
+    assert calculator.singlepoint(atoms).energy == expected.singlepoint(atoms).energy
+    with pytest.raises(NotImplementedError, match="bundled basis.*unavailable"):
+        Calculator(basis="not-a-bundled-basis")
+
+
+def test_builtin_selector_refuses_missing_resolver_and_pack_mismatch() -> None:
+    """Installed selection cannot retry through the portable metadata catalog."""
+    with pytest.raises(RuntimeError, match="lacks the built-in basis protocol"):
+        _basis_builtin.resolve_record(SimpleNamespace(), "STO_3G", "cartesian")
+    mismatched_library = SimpleNamespace(
+        generativeqc_builtin_basis_resolve_name_v1=lambda *_args: b"sto-3g",
+        generativeqc_bundled_basis_catalog_sha256=lambda: b"0" * 64,
+    )
+    with pytest.raises(RuntimeError, match="does not match package metadata"):
+        _basis_builtin.resolve_record(mismatched_library, "sto-3g", "cartesian")
+
+
+def test_hf_resource_alias_uses_installed_catalog_before_python_metadata(
+    native_context: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library, _ = native_context
+    expected = _named_basis_record("sto-3g", "cartesian")
+    native_record = _basis_builtin.resolve_record(library, "STO_3G", "cartesian")
+    assert native_record.identity == expected.identity
+    assert (
+        native_record.provenance.checksum
+        == library.generativeqc_bundled_basis_catalog_sha256().decode("ascii")
+    )
+
+    original = _model_resolution._named_basis_record
+    calls = []
+
+    def canonical_only(name: str, representation: str) -> BasisSet:
+        calls.append((name, representation))
+        assert name == "sto-3g"
+        return original(name, representation)
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", canonical_only)
+    hf_resource_request(
+        [[("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]],
+        basis="STO_3G",
+        library=library,
+    )
+    assert calls == [("sto-3g", "cartesian")]
+
+
+def test_ks_resource_alias_uses_installed_catalog_before_python_metadata(
+    native_context: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep KS basis metadata tied to the selected library's canonical pack."""
+    from generativeqc.resources_ks import ks_resource_request
+
+    library, _ = native_context
+    canonical_record = _named_basis_record("sto-3g", "cartesian")
+    original = _model_resolution._named_basis_record
+    calls = []
+
+    def canonical_only(name: str, representation: str) -> BasisSet:
+        calls.append((name, representation))
+        assert name == "sto-3g"
+        return original(name, representation)
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", canonical_only)
+    atoms = [[("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]]
+    alias = ks_resource_request(
+        atoms, method="pbe-rks", basis="STO_3G", backend="cpu", library=library
+    )
+    assert calls == [("sto-3g", "cartesian")]
+
+    canonical = ks_resource_request(
+        atoms,
+        method="pbe-rks",
+        basis=canonical_record,
+        backend="cpu",
+        library=library,
+    )
+    assert alias.identity == canonical.identity
+    assert alias.candidates == canonical.candidates
+
+
+@pytest.mark.parametrize(
+    ("library", "error_type", "message"),
+    (
+        (
+            SimpleNamespace(generativeqc_builtin_basis_resolve_name_v1=lambda *_: None),
+            NotImplementedError,
+            "bundled basis.*unavailable",
+        ),
+        (
+            SimpleNamespace(generativeqc_builtin_basis_query_v1=object()),
+            RuntimeError,
+            "lacks the built-in basis protocol",
+        ),
+    ),
+)
+def test_ks_resource_catalog_refusal_never_retries_python(
+    monkeypatch: pytest.MonkeyPatch,
+    library: typing.Any,
+    error_type: type[Exception],
+    message: str,
+) -> None:
+    """An advertised catalog owns both selector misses and ABI completeness."""
+    from generativeqc.resources_ks import ks_resource_request
+
+    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+        raise AssertionError("KS catalog refusal retried Python basis metadata")
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", forbidden)
+    with pytest.raises(error_type, match=message):
+        ks_resource_request(
+            [[("H", (0, 0, 0))]],
+            method="pbe-rks",
+            basis="not-a-bundled-basis",
+            backend="cpu",
+            library=library,
+        )
+
+
+def test_ks_resource_explicit_basis_keeps_caller_owned_data(
+    native_context: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit same-name records do not become catalog selectors."""
+    from generativeqc.resources_ks import ks_resource_request
+
+    library, _ = native_context
+    explicit = changed_record()
+
+    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+        raise AssertionError("explicit KS basis selected the built-in catalog")
+
+    monkeypatch.setattr(_basis_builtin, "resolve_record", forbidden)
+    request = ks_resource_request(
+        [[("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]],
+        method="pbe-rks",
+        basis=explicit,
+        backend="cpu",
+        library=library,
+    )
+    assert request.candidates
+
+
+def test_prepared_ks_builtin_basis_matches_explicit_record_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prepared PBE uses native catalog creation without changing custom data."""
+    builtin = Calculator(
+        method="pbe-rks", basis="STO_3G", device="cpu", initial_guess=None
+    )
+    record = _named_basis_record("sto-3g", "cartesian")
+    explicit_record = replace(
+        record,
+        provenance=replace(record.provenance, source="explicit test record"),
+    )
+    explicit = Calculator(
+        method="pbe-rks", basis=explicit_record, device="cpu", initial_guess=None
+    )
+    original_create = _basis_builtin.create_system
+    created = []
+
+    def observe_create(*args: typing.Any, **kwargs: typing.Any) -> ctypes.c_void_p:
+        created.append(args[2].name)
+        return original_create(*args, **kwargs)
+
+    monkeypatch.setattr(_basis_builtin, "create_system", observe_create)
+    atoms = [[("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]]
+    with builtin.prepare_batch(atoms) as builtin_batch:
+        builtin_result = builtin_batch.execute(strict=True).items[0]
+    assert created == ["sto-3g"]
+
+    with explicit.prepare_batch(atoms) as explicit_batch:
+        explicit_result = explicit_batch.execute(strict=True).items[0]
+    assert created == ["sto-3g"]
+    assert builtin_result.energy == explicit_result.energy
+    assert (
+        builtin_result.basis_metadata["orbital"]["mathematical_identity"]
+        == explicit_result.basis_metadata["orbital"]["mathematical_identity"]
+    )
+
+
+def test_hf_resource_native_basis_refusal_is_final(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    library = SimpleNamespace(
+        generativeqc_builtin_basis_query_v1=object(),
+        generativeqc_builtin_basis_resolve_name_v1=lambda *_args: None,
+    )
+
+    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+        raise AssertionError("native catalog refusal retried Python basis metadata")
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", forbidden)
+    with pytest.raises(NotImplementedError, match="bundled basis.*unavailable"):
+        hf_resource_request([[("H", (0, 0, 0))]], basis="not-bundled", library=library)
+
+
+def test_hf_resource_partial_native_catalog_does_not_fall_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    library = SimpleNamespace(generativeqc_builtin_basis_query_v1=object())
+
+    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+        raise AssertionError("partial catalog retried Python basis metadata")
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", forbidden)
+    with pytest.raises(RuntimeError, match="lacks the built-in basis protocol"):
+        hf_resource_request([[("H", (0, 0, 0))]], basis="sto-3g", library=library)
+
+
+def test_hf_resource_explicit_basis_keeps_caller_owned_data(
+    native_context: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library, _ = native_context
+    explicit = changed_record()
+
+    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+        raise AssertionError("explicit basis selected the built-in catalog")
+
+    monkeypatch.setattr(_basis_builtin, "resolve_record", forbidden)
+    hf_resource_request(
+        [[("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]],
+        basis=explicit,
+        library=library,
+    )
 
 
 def overlap(
@@ -74,15 +321,15 @@ def test_native_system_avoids_python_primitive_materialization(
         Atom.from_value(value)
         for value in [("O", (0, 0, 0)), ("H", (0, -1.4, 1.1)), ("H", (0, 1.4, 1.1))]
     ]
+    shells = calculator._basis.shells_for(atoms)
     size = sum(
         2 * shell.angular_momentum + 1
         if representation == "spherical"
         else (shell.angular_momentum + 1) * (shell.angular_momentum + 2) // 2
-        for shell in calculator._basis.shells_for(atoms)
+        for shell in shells
     )
-    with monkeypatch.context() as compatibility:
-        compatibility.setattr(_basis_builtin, "eligible", lambda *args: False)
-        reference = calculator._create_native_system(context, atoms, 0, 1)
+    explicit = Calculator(basis=shells, basis_representation=representation)
+    reference = explicit._create_native_system(context, atoms, 0, 1)
     try:
         expected = overlap(library, context, reference, size)
     finally:
@@ -117,28 +364,51 @@ def changed_record() -> BasisSet:
     )
 
 
-def test_custom_same_name_never_selects_catalog(native_context: typing.Any) -> None:
-    library, _ = native_context
+def test_custom_same_name_never_selects_catalog() -> None:
     original = _named_basis_record("sto-3g", "cartesian")
     custom = changed_record()
     assert original.name == custom.name and original.identity != custom.identity
-    assert _basis_builtin.eligible(library, original)
-    assert not _basis_builtin.eligible(library, custom)
+    assert _basis_builtin.is_catalog_record(original)
+    assert not _basis_builtin.is_catalog_record(custom)
 
 
-def test_old_protocol_keeps_explicit_compatibility() -> None:
-    record = _named_basis_record("sto-3g", "cartesian")
-    assert not _basis_builtin.eligible(SimpleNamespace(), record)
-    assert not _basis_builtin.eligible(
-        SimpleNamespace(generativeqc_builtin_basis_query_v1=lambda *args: 0), record
-    )
+@pytest.mark.parametrize(
+    "missing",
+    (
+        "generativeqc_builtin_basis_query_v1",
+        "generativeqc_system_create_builtin_basis_v1",
+    ),
+)
+def test_missing_catalog_symbol_cannot_route_to_other_constructor(
+    native_context: typing.Any, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    library, context = native_context
+    calculator = Calculator(basis="sto-3g")
+
+    class IncompleteLibrary:
+        def __getattr__(self, name: str) -> typing.Any:
+            if name == missing:
+                raise AttributeError(name)
+            if name in {
+                "generativeqc_system_create",
+                "generativeqc_system_create_bundled",
+                "generativeqc_system_create_basis_template_v1",
+            }:
+                raise AssertionError(
+                    "catalog ABI mismatch selected another constructor"
+                )
+            return getattr(library, name)
+
+    monkeypatch.setattr(calculator, "_library", IncompleteLibrary())
+    with pytest.raises(RuntimeError, match=missing):
+        calculator._create_native_system(
+            context, [Atom.from_value(("H", (0, 0, 0)))], 0, 2
+        )
 
 
-@pytest.mark.parametrize("compatibility", ("custom-record", "old-library"))
-def test_compatibility_preserves_actual_basis_data(
+def test_custom_execution_preserves_actual_basis_data(
     native_context: typing.Any,
     monkeypatch: pytest.MonkeyPatch,
-    compatibility: str,
 ) -> None:
     library, context = native_context
     atoms = [Atom.from_value(("H", (0, 0, distance))) for distance in (-0.7, 0.7)]
@@ -156,21 +426,15 @@ def test_compatibility_preserves_actual_basis_data(
                 "generativeqc_builtin_basis_query_v1",
                 "generativeqc_system_create_builtin_basis_v1",
             }:
-                if compatibility == "old-library":
-                    return None
                 raise AssertionError("a custom record selected built-in table data")
             return getattr(library, name)
 
-    if compatibility == "custom-record":
-        calculator = Calculator(basis=changed_record())
+    calculator = Calculator(basis=changed_record())
     monkeypatch.setattr(calculator, "_library", CompatibilityLibrary())
     system = calculator._create_native_system(context, atoms, 0, 1)
     try:
         actual = overlap(library, context, system, 2)
-        if compatibility == "custom-record":
-            assert abs(actual[0, 1] - expected[0, 1]) > 1e-5
-        else:
-            np.testing.assert_allclose(actual, expected, atol=2e-14, rtol=0)
+        assert abs(actual[0, 1] - expected[0, 1]) > 1e-5
     finally:
         library.generativeqc_system_destroy(system)
 

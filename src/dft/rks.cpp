@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 #include <optional>
 #include <stdexcept>
@@ -20,6 +21,7 @@
 #include "dft/nonlocal_correlation/vv10_runtime.hpp"
 #include "dft/semilocal_family.hpp"
 #include "dft/xc.hpp"
+#include "runtime/df_progress_trace.hpp"
 #include "runtime/resource_usage.hpp"
 #include "scf/fock_build.hpp"
 #include "scf/fock_prepared.hpp"
@@ -27,6 +29,7 @@
 #include "scf/mean_field.hpp"
 #include "scf/preliminary_guess.hpp"
 #include "scf/reference/mean_field.hpp"
+#include "scf/rks_cold_fock.hpp"
 #include "scf/solver/diis.hpp"
 #include "scf/solver/proposal_control.hpp"
 #include "solver/self_consistent.hpp"
@@ -520,6 +523,7 @@ RksEvaluation evaluate_rks(PrimaryPlan& plan, const PreparedFockPlan* long_range
                            dft::nlc::Vv10DensityDomain nonlocal_domain,
                            const dft::RksAoCache* ao_cache,
                            std::optional<dft::XcIntegral> xc_override = std::nullopt) {
+  runtime::df_progress::Scope trace("rks_physical_evaluation");
   const auto& strategy = plan.strategy();
   const auto& ints = plan.one_electron();
   const auto jk = plan.build(density);
@@ -584,7 +588,8 @@ ScfResult run_rks(
     const dft::MolecularGrid& grid, const ScfOptions& options,
     const std::vector<double>* initial_density, RksXcEvaluator evaluate_xc, const char* method_name,
     dft::nlc::Vv10Plan* nonlocal_correlation,
-    dft::nlc::Vv10DensityDomain nonlocal_domain = dft::nlc::Vv10DensityDomain::StrictPositive) {
+    dft::nlc::Vv10DensityDomain nonlocal_domain = dft::nlc::Vv10DensityDomain::StrictPositive,
+    const RksColdFockDamping* cold_damping = nullptr) {
   if (options.xc_density_route != dft::XcDensityRoute::DensityMatrix &&
       options.xc_density_route != dft::XcDensityRoute::OccupiedOrbitals)
     throw std::invalid_argument("unsupported RKS XC density route");
@@ -646,6 +651,9 @@ ScfResult run_rks(
     throw std::invalid_argument("RSH correction refuses a stale or incompatible source binding");
 
   const std::size_t n = ints.nbf;
+  const auto proposal_bytes =
+      cold_damping ? cold_damping->proposal_bytes(n, options.max_iterations) : 0;
+  if (initial_density) cold_damping = nullptr;
   const std::size_t occupied = static_cast<std::size_t>(system.electron_count / 2);
   if (occupied > n) throw std::runtime_error("basis has fewer orbitals than occupied pairs");
   if (options.preliminary_guess) {
@@ -667,6 +675,11 @@ ScfResult run_rks(
       throw std::invalid_argument("preliminary SCF is not qualified for this Fock provider");
     }
   }
+  // This opt-in journal survives an interrupted synchronous SCF call; it is
+  // separate from the completed-state work ledger and never implies convergence.
+  runtime::df_progress::Scope trace("rks_scf");
+  runtime::df_progress::number("basis_dimension", basis.nao);
+  runtime::df_progress::number("grid_points", grid.point_count());
   const Matrix orthogonalizer = symmetric_orthogonalizer(ints.overlap, n);
   std::optional<EigenResult> initial_orbitals;
   Matrix density = prepare_initial_density(system, ints, orthogonalizer, occupied, initial_density,
@@ -848,22 +861,44 @@ ScfResult run_rks(
   const double residual_tolerance = std::min(1.0e-9, options.density_tolerance);
   const auto run_stage = [&](Matrix stage_density, bool strict_full, bool retain_current,
                              unsigned iteration_offset, unsigned iteration_budget) {
+    const auto* damping = iteration_offset == 0 ? cold_damping : nullptr;
+    auto previous_proposal = damping ? std::make_unique_for_overwrite<double[]>(n * n) : nullptr;
+    if (damping) {
+      runtime::df_progress::number("cold_fock_prefix_iterations", damping->prefix_iterations);
+      runtime::df_progress::number("cold_fock_workspace_bytes", proposal_bytes);
+    }
     const ::generativeqc::solver::SelfConsistentPolicy stage_policy{
         iteration_budget, options.energy_tolerance, options.density_tolerance, residual_tolerance,
         true};
     return ::generativeqc::solver::run_self_consistent(
         std::move(stage_density), stage_policy,
-        [&](const Matrix& current_density, unsigned) {
+        [&](const Matrix& current_density, unsigned iteration) {
+          if (previous_proposal && iteration > damping->prefix_iterations)
+            previous_proposal.reset();
+          const auto proposal_capacity = previous_proposal ? proposal_bytes : 0;
           const auto current_factor = factor;
           const auto current_identity = identity;
           ++result.fock_builds;
-          const auto physical = evaluate_current(current_density, 0, strict_full);
+          const auto physical = evaluate_current(current_density, proposal_capacity, strict_full);
           const Matrix residual =
               commutator_residual(physical.fock, current_density, ints.overlap, n);
-          const Matrix effective_fock = diis.update(physical.fock, residual);
+          Matrix effective_fock;
+          if (previous_proposal) {
+            // Only diagonalization sees the proposal. Energy and the physical
+            // commutator above still come from the undamped requested Fock.
+            effective_fock = physical.fock;
+            if (iteration > 1)
+              for (std::size_t index = 0; index < effective_fock.size(); ++index)
+                effective_fock[index] = (1 - damping->previous_weight) * effective_fock[index] +
+                                        damping->previous_weight * previous_proposal[index];
+            std::copy(effective_fock.begin(), effective_fock.end(), previous_proposal.get());
+          } else {
+            effective_fock = diis.update(physical.fock, residual);
+          }
           orbitals = generalized_eigen(effective_fock, orthogonalizer, n);
-          const auto iteration_bytes =
-              runtime::vector_capacities(physical.fock, residual, effective_fock);
+          const auto iteration_bytes = runtime::add_capacity(
+              runtime::vector_capacities(physical.fock, residual, effective_fock),
+              proposal_capacity);
           Matrix next_density = next_density_from_orbitals(current_density, iteration_bytes);
           runtime::sample_cpu_capacity(runtime::add_capacity(
               retained_capacity(current_density),
@@ -918,6 +953,8 @@ ScfResult run_rks(
                                 progress.state_rms,
                                 progress.residual_rms,
                                 {evaluation.spin_electrons, evaluation.spin_electrons}});
+          runtime::df_progress::number("completed_iteration", reported_iteration);
+          runtime::df_progress::number("completed_fock_builds", result.fock_builds);
           if (incremental_state && !strict_full)
             incremental_state->observe_progress(progress.residual_rms);
         });
@@ -985,6 +1022,9 @@ ScfResult run_rks(
     diagnostic.physical_residual = ks.physical_residual;
     retain_factor();
     result.density = std::move(density);
+    runtime::df_progress::number("terminal_iterations", result.iterations);
+    runtime::df_progress::number("terminal_fock_builds", result.fock_builds);
+    runtime::df_progress::number("terminal_converged", result.converged);
     return result;
   }
 
@@ -1025,20 +1065,23 @@ ScfResult run_rks(
                          ks.physical_residual < residual_tolerance &&
                          (!ordinary_primary || residual_max_abs(final_residual) <=
                                                    std::min(1.0e-8, options.density_tolerance));
-      if (result.converged && evaluate_xc.program) {
+      if (result.converged && (evaluate_xc.program || options.certify_ks_export)) {
         // Export diagonalizes this last F[D], not the pre-rebuild operator.
         // Certify its projector now so a rejected closure can spend the
         // unused SCF budget instead of publishing an unexportable state.
         orbitals = generalized_eigen(final.fock, orthogonalizer, n);
         projected = density_from_orbitals(orbitals.vectors, n, occupied, 2.0);
         const double canonical_change = density_rms(projected, density);
+        const double canonical_tolerance = options.certify_ks_export
+                                               ? residual_tolerance
+                                               : std::min(1.0e-8, options.density_tolerance);
         double maximum_change = 0.0;
         for (std::size_t index = 0; index < density.size(); ++index)
           maximum_change = std::max(maximum_change, std::abs(projected[index] - density[index]));
         result.density_rms = std::max(result.density_rms, canonical_change);
         ks.density_change = result.density_rms;
-        result.converged = canonical_change < std::min(1.0e-8, options.density_tolerance) &&
-                           maximum_change <= 1.0e-8;
+        result.converged =
+            canonical_change < canonical_tolerance && maximum_change <= canonical_tolerance;
       }
       runtime::sample_cpu_capacity(
           runtime::add_capacity(retained_capacity(density),
@@ -1055,6 +1098,9 @@ ScfResult run_rks(
   diagnostic.physical_residual = ks.physical_residual;
   retain_factor();
   result.density = std::move(density);
+  runtime::df_progress::number("terminal_iterations", result.iterations);
+  runtime::df_progress::number("terminal_fock_builds", result.fock_builds);
+  runtime::df_progress::number("terminal_converged", result.converged);
   return result;
 }
 
@@ -1176,7 +1222,14 @@ ScfResult run_curated_semilocal_ks(const PreparedFockPlan& plan, const dft::AoBa
 
 ScfResult run_b3lyp_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
                         const dft::MolecularGrid& grid, const ScfOptions& options,
-                        double exact_exchange, const std::vector<double>* initial_density) {
+                        double exact_exchange, const std::vector<double>* initial_density,
+                        const RksColdFockDamping* cold_damping) {
+  if (cold_damping && (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
+                       options.precision_mode.value_or(GENERATIVEQC_PRECISION_FP64) !=
+                           GENERATIVEQC_PRECISION_FP64 ||
+                       options.preliminary_guess || options.incremental_direct_jk ||
+                       options.incremental_direct_jk_auto))
+    throw std::invalid_argument("cold Fock damping requires direct FP64 B3LYP RKS");
   auto spec = make_global_hybrid_fock_spec(FockSpin::Restricted, exact_exchange);
   spec.exchange.present = exact_exchange != 0.0;
   if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE) {
@@ -1189,7 +1242,7 @@ ScfResult run_b3lyp_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
     throw std::invalid_argument("B3LYP plan does not match the generated MethodIR composition");
   return run_rks(plan, nullptr, basis, grid, options, initial_density,
                  RksXcEvaluator(evaluate_b3lyp_xc_rks, dft::SemilocalFamily::B3lyp), "B3LYP",
-                 nullptr);
+                 nullptr, dft::nlc::Vv10DensityDomain::StrictPositive, cold_damping);
 }
 
 ScfResult run_wb97mv_rks(const PreparedFockPlan& primary, const PreparedFockPlan& correction,

@@ -21,6 +21,11 @@ bool cpu_stationary_direct_force_work_admitted(const core::System& system, bool 
                                                std::size_t grid_points,
                                                std::size_t tile_points) noexcept;
 
+/** Shape-only bound used by Direct force replay, including the ECP provider
+ * selected for this system. No offsets, matrices or integrals are built. */
+std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System& system,
+                                                             bool hybrid, bool unrestricted);
+
 /** Compact hcore, Pulay, Coulomb and exchange positive derivatives, in that order.
  * Capacity covers owned numeric publication/weight buffers, not recurrence
  * scratch, allocator overhead or the retained SCF owner. Semantic counts are
@@ -40,6 +45,9 @@ struct CpuStationaryIntegralGradient {
  * authenticates the MethodIR/Fock composition and the live final-state token. This helper
  * validates the exact full-range source and contracts bounded shell-local weights
  * into derivatives; it neither owns an SCF solver nor publishes a final force.
+ * Ordered cotangents are folded over distinct eightfold shell-permutation orbits
+ * before recurrence evaluation. This is physical nuclear-gradient reuse, not
+ * an independent-slot derivative identity or an assumption of symmetric D/W.
  * UKS requires both beta blocks, including explicit zero matrices for an empty
  * beta population. Compact flattening serves the compiler-owned spin layout;
  * its live capacities are charged, without copying any density equations.

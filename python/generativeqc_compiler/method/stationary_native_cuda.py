@@ -8,11 +8,11 @@ the same as the independently qualified packaged stationary wrappers.
 from __future__ import annotations
 
 import json
-import re
 from fractions import Fraction
 from functools import cache
 from typing import TYPE_CHECKING
 
+from generativeqc_compiler.common.nonlocal_correlation import RVV10
 from generativeqc_compiler.common.paths import asset_path
 from generativeqc_compiler.common.provenance import canonical_hash, file_hash
 from generativeqc_compiler.dft._generated_native_semilocal import SEMILOCAL_FAMILIES
@@ -35,17 +35,21 @@ from .stationary_cuda import (
     COMPOSITE_STATIONARY_CUDA_EXTERNAL_SOURCES,
     QUALIFIED_PARTITION_ITERATIONS,
     QUALIFIED_STATIONARY_AOT_PROFILE_NAMES,
+    StationaryAotProfile,
     _qualified_aot_profile,
     emit_stationary_profile_aot_wrapper_cuda,
     emit_stationary_wrapper_cuda,
     qualified_sp_requests,
     stationary_aot_profile_contract_identity,
     stationary_runtime_sources,
+    stationary_wrapper_aliases,
 )
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+
+NATIVE_RVV10_PROFILES = ("r2scan_rvv10_rks", "r2scan_rvv10_uks")
 
 NATIVE_STATIONARY_CUDA_PROFILES = (
     tuple(
@@ -55,7 +59,18 @@ NATIVE_STATIONARY_CUDA_PROFILES = (
         <= set(COMPOSITE_STATIONARY_CUDA_EXTERNAL_SOURCES)
     )
     + AUTOMATIC_STATIONARY_AOT_PROFILE_NAMES
+    + NATIVE_RVV10_PROFILES
 )
+
+
+def native_stationary_profile(profile: str) -> StationaryAotProfile:
+    """Resolve the revised nonlocal graph without changing the ordinary XC profile."""
+    if profile in NATIVE_RVV10_PROFILES:
+        base = _qualified_aot_profile(profile.replace("_rvv10", ""))
+        return StationaryAotProfile(
+            "r2scan_rvv10", base.functional, "R2SCAN+RVV10", base.spin
+        )
+    return _qualified_aot_profile(profile)
 
 
 def native_stationary_model(profile: str) -> tuple[int, int, Fraction, Fraction]:
@@ -65,7 +80,7 @@ def native_stationary_model(profile: str) -> tuple[int, int, Fraction, Fraction]
     point programs require their exact component graph; scalable programs carry
     the actual outer X/C weights, including nonstandard hybrid compositions.
     """
-    plan = compile_ks_execution_plan(_qualified_aot_profile(profile).plan.method)
+    plan = compile_ks_execution_plan(native_stationary_profile(profile).plan.method)
     functional = plan.semilocal.functional
     actual = dict(functional.components)
     if profile.startswith("libxc_"):
@@ -141,7 +156,12 @@ def native_stationary_model(profile: str) -> tuple[int, int, Fraction, Fraction]
 
 
 def emit_native_stationary_profile_cuda(
-    profile: str, *, staged_point: bool = False, source_cache: Path | None = None
+    profile: str,
+    *,
+    staged_point: bool = False,
+    source_cache: Path | None = None,
+    variational_r2scan: bool = False,
+    variational_split_hybrid: bool = False,
 ) -> str:
     """Isolate one unchanged scientific wrapper and emit its typed native table.
 
@@ -151,7 +171,28 @@ def emit_native_stationary_profile_cuda(
     """
     if profile not in NATIVE_STATIONARY_CUDA_PROFILES:
         raise ValueError(f"unsupported native stationary CUDA profile: {profile}")
-    selected = _qualified_aot_profile(profile)
+    selected = native_stationary_profile(profile)
+    revised_nonlocal = profile in NATIVE_RVV10_PROFILES
+    variational_r2scan = variational_r2scan or revised_nonlocal
+    record = next(
+        (
+            record
+            for record in SEMILOCAL_FAMILIES
+            if record["code"] == selected.functional
+        ),
+        None,
+    )
+    if variational_r2scan and (
+        record is None or record["stationary_kernel"] != "r2scan" or staged_point
+    ):
+        raise ValueError("variational r2SCAN requires a curated fused r2SCAN profile")
+    split_domain = {
+        SPLIT_HYBRIDS["M06-2X"]["functional_code"]: "kCudaM062XVariationalDomain",
+        SPLIT_HYBRIDS["MN15"]["functional_code"]: "kCudaMN15VariationalDomain",
+    }.get(selected.functional)
+    if variational_split_hybrid and (split_domain is None or staged_point):
+        raise ValueError("variational split hybrid requires a curated fused profile")
+    variational = variational_r2scan or variational_split_hybrid
     plan = selected.plan
     sources = stationary_runtime_sources(plan, include_external=True)
     if sources != plan.source_names or len(sources) > 64:
@@ -184,46 +225,37 @@ def emit_native_stationary_profile_cuda(
             functional=selected.functional,
             plan=plan,
             include_reduction=False,
-            staged_point=True,
+            staged_point=staged_point,
             source_cache=source_cache,
             include_external=True,
+            variational_r2scan=variational_r2scan,
         )
-        if staged_point
+        if staged_point or revised_nonlocal
         else emit_stationary_profile_aot_wrapper_cuda(
             profile,
             include_reduction=False,
             source_cache=source_cache,
             include_external=True,
+            variational_r2scan=variational_r2scan,
+            variational_split_hybrid=variational_split_hybrid,
         )
     )
     runtime = asset_path("src/dft/stationary_gradient_cuda.cuh").read_text()
     transport = asset_path("src/dft/native_stationary_runtime.cuh").read_text()
-    identifiers = set(
-        re.findall(r"\bstationary_[A-Za-z0-9_]+\b", wrapper + runtime + transport)
+    profile_name = (
+        f"{profile}_variational"
+        if variational and not revised_nonlocal
+        else (shared or profile)
     )
-    identifiers.update(re.findall(r"\bgenerativeqc_grid_[A-Za-z0-9_]+\b", wrapper))
-    identifiers.update(
-        ("generativeqc_stationary_cuda", "StationaryPointValue", "ao_pullback")
-    )
-    identifiers.update(
-        f"{name}{suffix}"
-        for name in (
-            "local_ratio_geometry",
-            "local_ratio_prepared",
-            "local_norm",
-            "local_ratio",
-            "local_log",
-            "local_becke",
-        )
-        for suffix in ("", "_fp32")
-    )
-    prefix = f"generativeqc_native_{shared or profile}_"
+    prefix = f"generativeqc_native_{profile_name}_"
     source_identity = canonical_hash(
         {
             "schema": "generativeqc.native-stationary-source.v1",
             "contract": (
                 native_stationary_shared_contract(profile)
                 if shared
+                else {"variational_rvv10": True, "source_plan": plan.identity}
+                if revised_nonlocal
                 else stationary_aot_profile_contract_identity(profile)
             ),
             "wrapper": wrapper,
@@ -240,9 +272,7 @@ def emit_native_stationary_profile_cuda(
             ),
         }
     )
-    aliases = "\n".join(
-        f"#define {name} {prefix}{name}" for name in sorted(identifiers)
-    )
+    aliases = stationary_wrapper_aliases(wrapper, runtime, prefix, transport=transport)
     slots = {name: sources.index(name) for name in sources}
     exchange_slot = slots.get("exact_exchange", -1)
     integral_mask = sum(
@@ -264,11 +294,18 @@ def emit_native_stationary_profile_cuda(
     )
     if functional != selected.functional:
         raise ValueError("stationary profile and native point selector disagree")
-    profile_name = shared or profile
     plan_identity = source_identity if shared else plan.identity
     method_identity = "" if shared else plan.method.identity
     if shared:
         functional = domain = 0
+    domain_literal = f"{domain}U"
+    domain_header = ""
+    if variational_r2scan:
+        domain_literal = "kCudaR2scanVariationalDomain"
+        domain_header = '#include "r2scan_cuda_domain.hpp"\n'
+    elif variational_split_hybrid:
+        domain_literal = split_domain
+        domain_header = '#include "dft/split_hybrid_cuda_domain.hpp"\n'
     execution = compile_ks_execution_plan(plan.method)
     ranged = {
         term.operator: term
@@ -282,7 +319,11 @@ def emit_native_stationary_profile_cuda(
     ):
         raise ValueError("native stationary range graph requires matched SR/LR")
     nlc = execution.nonlocal_correlation
-    if bool(ranged) != bool(nlc):
+    if revised_nonlocal and (
+        nlc is None or nlc.spec.variant != RVV10 or ranged or plan.exchange is not None
+    ):
+        raise ValueError("native r2SCAN+rVV10 requires rVV10 without exact exchange")
+    if not revised_nonlocal and bool(ranged) != bool(nlc):
         raise ValueError(
             "native stationary composite requires complete range/VV10 providers"
         )
@@ -330,15 +371,16 @@ const CudaStationaryBinding& native_stationary_profile_{profile_name}() {{
       native_numeric_bytes, native_create, native_topology, native_reset_geometry, native_nuclear,
       native_consume_integrals, native_geometry<false>, native_finish_gradient,
       native_source_span, native_metrics, native_destroy,
-      {{{functional}U, {domain}U, {plan.spin_blocks}U, {QUALIFIED_PARTITION_ITERATIONS}U,
+      {{{functional}U, {domain_literal}, {plan.spin_blocks}U, {QUALIFIED_PARTITION_ITERATIONS}U,
        {exact_cuda_literal(exchange_scale)}, {exact_cuda_literal(correlation_scale)},
-       {exchange}, {range_values}}},
+       {exchange}, {range_values}, nlc::Vv10Variant::{"rvv10" if revised_nonlocal else "vv10"}}},
       stationary_fp32_point_capable ? native_geometry<true> : nullptr, native_grid_topology,
       native_nonlocal_slot >= 0 ? native_nonlocal_geometry : nullptr,
       {json.dumps(source_identity)}, nullptr,
       {"native_bind_point" if shared else "nullptr"},
       {json.dumps(source_identity) if shared else "nullptr"},
-      {json.dumps(profile_name)}, {"native_point_metrics" if shared else "nullptr"}
+      {json.dumps(profile_name)}, {"native_point_metrics" if shared else "nullptr"},
+      native_center_pairs
   }};
   return binding;
 }}
@@ -346,7 +388,8 @@ const CudaStationaryBinding& native_stationary_profile_{profile_name}() {{
 """
     return (
         '#include "dft/cuda_stationary_binding.hpp"\n'
-        "#define GENERATIVEQC_NATIVE_SHARED_REDUCTION 1\n"
+        + domain_header
+        + "#define GENERATIVEQC_NATIVE_SHARED_REDUCTION 1\n"
         + ("#define GENERATIVEQC_NATIVE_STAGED_POINT 1\n" if shared else "")
         + f"// stationary-reduction-program: {reduction_program.logical_hash}\n"
         + aliases
@@ -438,8 +481,28 @@ const CudaStationaryBinding& native_stationary_profile_{profile}() {{
 """
 
 
+def native_stationary_variational_profiles(
+    *, include_variational_r2scan: bool, variational_split_hybrids: tuple[str, ...]
+) -> frozenset[str]:
+    """List the separately linked physical-point variants for both spin owners."""
+    return frozenset(
+        f"{method}_{spin}"
+        for method, enabled in (
+            ("r2scan", include_variational_r2scan),
+            ("m06_2x", "M06-2X" in variational_split_hybrids),
+            ("mn15", "MN15" in variational_split_hybrids),
+        )
+        if enabled
+        for spin in ("rks", "uks")
+    )
+
+
 def native_stationary_package_sources(
-    profiles: tuple[str, ...], *, fused_profiles: tuple[str, ...] = ()
+    profiles: tuple[str, ...],
+    *,
+    fused_profiles: tuple[str, ...] = (),
+    include_variational_r2scan: bool = False,
+    variational_split_hybrids: tuple[str, ...] = (),
 ) -> dict[str, str]:
     """Map deterministic output names to their representative profile.
 
@@ -454,6 +517,10 @@ def native_stationary_package_sources(
     if set(fused_profiles) - set(profiles):
         raise ValueError("fused profiles must belong to the selected force package")
     sources = {}
+    variational = native_stationary_variational_profiles(
+        include_variational_r2scan=include_variational_r2scan,
+        variational_split_hybrids=variational_split_hybrids,
+    )
     for profile in sorted(profiles):
         if (
             profile in AUTOMATIC_STATIONARY_AOT_PROFILE_NAMES
@@ -464,15 +531,29 @@ def native_stationary_package_sources(
             sources.setdefault(f"native_{group}.cu", profile)
         else:
             sources[f"native_{profile}.cu"] = profile
+            if profile in variational:
+                sources[f"native_{profile}_variational.cu"] = profile
     return sources
 
 
-def emit_native_stationary_registry_cpp(profiles: tuple[str, ...]) -> str:
+def emit_native_stationary_registry_cpp(
+    profiles: tuple[str, ...],
+    *,
+    include_variational_r2scan: bool = False,
+    variational_split_hybrids: tuple[str, ...] = (),
+) -> str:
     """Emit a deterministic registry containing only the linked profile objects."""
     if len(set(profiles)) != len(profiles) or any(
         profile not in NATIVE_STATIONARY_CUDA_PROFILES for profile in profiles
     ):
         raise ValueError("invalid native stationary CUDA registry inventory")
+    variational = native_stationary_variational_profiles(
+        include_variational_r2scan=include_variational_r2scan,
+        variational_split_hybrids=variational_split_hybrids,
+    )
+    profiles += tuple(
+        f"{profile}_variational" for profile in profiles if profile in variational
+    )
     lines = [
         '#include "dft/cuda_stationary_binding.hpp"',
         "namespace generativeqc::dft {",
