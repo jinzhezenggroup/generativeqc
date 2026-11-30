@@ -1,0 +1,1 @@
+{"net_force": 1e-4, "net_torque": 1e-3, "note": "tune-block observation gates; measure gates are frozen from the tune distributions before the measure block"}
