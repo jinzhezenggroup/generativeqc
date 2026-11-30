@@ -254,6 +254,57 @@ def test_catalog_binds_the_facade_correction_role(
     assert binding.facade_carrier == carrier
 
 
+def test_native_named_identity_matches_catalog_without_compiler_resolution(
+    library: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from generativeqc._named_ks import native_named_model_identity
+
+    expected = resolve_method("B3LYP-D3(BJ)", spin="unpolarized").identity
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("native named identity query constructed compiler MethodIR")
+
+    monkeypatch.setattr("generativeqc_compiler.method.resolve_method", forbidden)
+    assert (
+        native_named_model_identity(
+            library, "b3lyp-d3(bj)-rks", _native.BACKEND_CPU_REFERENCE
+        )
+        == expected
+    )
+
+
+def test_native_named_identity_miss_is_final_but_missing_abi_is_legacy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from generativeqc import _named_ks
+    from generativeqc._named_ks import native_named_model_identity
+
+    def miss(_selector: bytes, _size: int, _backend: int, output: Any) -> int:
+        binding = ctypes.cast(
+            output, ctypes.POINTER(_named_ks._CatalogBindingV2)
+        ).contents
+        binding.identifier = None
+        binding.identity = None
+        binding.spin = 0
+        binding.correction_role = 0
+        binding.facade_carrier = 0
+        return _native.STATUS_SUCCESS
+
+    selected = SimpleNamespace(generativeqc_ks_catalog_lookup_v2=miss)
+    with pytest.raises(NotImplementedError, match="does not contain"):
+        native_named_model_identity(
+            selected, "b3lyp-d3(bj)-rks", _native.BACKEND_CPU_REFERENCE
+        )
+
+    legacy = SimpleNamespace()
+    assert (
+        native_named_model_identity(
+            legacy, "b3lyp-d3(bj)-rks", _native.BACKEND_CPU_REFERENCE
+        )
+        is None
+    )
+
+
 @pytest.mark.parametrize("selector", ["b3lyp-d3(bj)-rks", "b3lyp-d4(bj-eeq-atm)-rks"])
 def test_current_named_correction_uses_catalog_not_compiler_carrier(
     library: Any, monkeypatch: pytest.MonkeyPatch, selector: str

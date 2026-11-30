@@ -5,7 +5,13 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, GridSpec, KsOptions
+from generativeqc import (
+    Calculator,
+    GridSpec,
+    HostResources,
+    KsOptions,
+    ResourceAllocationError,
+)
 from generativeqc._dft_gradient import StationaryDerivativeContract, StationaryKsState
 from generativeqc._stationary_cpu import complete_rks_gradient_diagnostic
 from generativeqc.basis import (
@@ -133,7 +139,7 @@ def ecp_auxiliary_basis(representation: str) -> tuple[dict[str, typing.Any], Bas
     return raw_auxiliary, auxiliary
 
 
-@pytest.mark.parametrize("method", ["pbe-rks", "pbe-uks"])
+@pytest.mark.parametrize("method", ["lda-rks", "lda-uks", "pbe-rks", "pbe-uks"])
 @pytest.mark.parametrize("representation", ["cartesian", "spherical"])
 @pytest.mark.parametrize("density_fitting", ["cpu", "auto"])
 def test_native_cpu_df_j_preserves_the_ecp_hamiltonian(
@@ -171,6 +177,7 @@ def test_native_cpu_df_j_preserves_the_ecp_hamiltonian(
             multiplicity=spin + 1,
         ) as ao,
     ):
+        assert prepared._native_dft_force_eligible(0)
         cold, warm = (
             prepared.execute(strict=True, properties=("energy", "forces")).items[0]
             for _ in range(2)
@@ -218,8 +225,8 @@ def test_native_cpu_df_j_preserves_the_ecp_hamiltonian(
         np.testing.assert_allclose(result.forces, -expected_gradient, atol=1e-7, rtol=0)
 
 
-@pytest.mark.parametrize("method", ["lda-rks", "pbe0-rks"])
-def test_cpu_ecp_density_fitting_auto_rejects_non_pbe_df_j(method: str) -> None:
+@pytest.mark.parametrize("method", ["pbe0-rks", "r2scan-rks"])
+def test_cpu_ecp_density_fitting_auto_rejects_other_profiles(method: str) -> None:
     atoms, orbital, _ = fixture(representation="spherical")
     _, auxiliary = ecp_auxiliary_basis("spherical")
     calculator = Calculator(
@@ -234,6 +241,56 @@ def test_cpu_ecp_density_fitting_auto_rejects_non_pbe_df_j(method: str) -> None:
         NotImplementedError, match="ECP density-fitting execution is not yet validated"
     ):
         calculator.prepare_batch([atoms])
+
+
+@pytest.mark.parametrize("method,spin", [("lda-rks", 0), ("pbe-uks", 1)])
+@pytest.mark.parametrize("fitting", ["cpu", "auto"])
+def test_cpu_ecp_df_j_shared_host_cap(
+    method: str, spin: int, fitting: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native allocation admission uses the same peak as the fitted ECP quote."""
+    forbid_python_force(monkeypatch)
+    atoms, orbital, _ = fixture(spin=spin, representation="spherical")
+    _, auxiliary = ecp_auxiliary_basis("spherical")
+    calculator = Calculator(
+        method=method,
+        basis=orbital,
+        auxiliary_basis=auxiliary,
+        density_fitting=fitting,
+        initial_guess=None,
+        ks_options=KsOptions(grid=GRID),
+    )
+    fleet = {"charges": [spin], "multiplicities": [spin + 1]}
+    properties = ("energy", "forces")
+    plan = calculator.estimate_resources(
+        [atoms], properties=properties, **fleet
+    ).require_feasible()
+    peak = plan.peak_bytes["host"]
+    retained = plan.resident_bytes["host"]
+    with HostResources(peak - 1) as pool:
+        before = pool.snapshot()
+        with pytest.raises(ResourceAllocationError):
+            calculator.prepare_batch(
+                [atoms], resource_plan=plan, host_resources=pool, **fleet
+            )
+        assert pool.snapshot() == before
+    with calculator.prepare_batch([atoms], **fleet) as unbudgeted:
+        expected = unbudgeted.execute(strict=True, properties=properties).items[0]
+    with HostResources(peak) as pool:
+        with calculator.prepare_batch(
+            [atoms], resource_plan=plan, host_resources=pool, **fleet
+        ) as prepared:
+            receipt = pool.snapshot()
+            assert (
+                receipt.retained_bytes,
+                receipt.workspace_bytes,
+                receipt.owner_count,
+            ) == (retained, peak - retained, 1)
+            actual = prepared.execute(strict=True, properties=properties).items[0]
+            assert pool.snapshot() == receipt
+            np.testing.assert_array_equal(actual.forces, expected.forces)
+            assert actual.energy == expected.energy
+        assert pool.snapshot().owner_count == 0
 
 
 @pytest.mark.parametrize("method", ["lda-rks", "pbe-rks", "lda-uks", "pbe-uks"])

@@ -271,14 +271,13 @@ storage/contraction/derivative mappings under a **fixed** auxiliary basis,
 metric threshold and memory hint. It does not switch direct and fitted
 Hamiltonians, tune the metric cutoff, or enable single-precision storage.
 The domain is full-rank RHF: either at most 16 orbital and 128 auxiliary AOs,
-or explicitly budgeted generated-source execution with at most 768 orbital
-and 768 auxiliary AOs. The larger route retains bounded ordinary AO/metric
+or explicitly budgeted generated-source execution within CUDA index and memory
+capacity. The larger route retains bounded ordinary AO/metric
 eigensolver workspaces, separately budgeted response tiles and singleton retry
 storage. It does not depend on Direct-HF's small-eigensolver inventory.
-Larger dimensions, unbudgeted large resident execution and composed KS/DF
-resource admission remain refused rather than run without the allocation gate.
-This extension applies to Calculator and the Python tuning/replay frontend;
-the Python-free native CLI retains its separate small-DF preflight limits.
+Unbudgeted large resident execution and composed KS/DF resource admission remain
+refused rather than run without the allocation gate. The Python-free native
+CLI uses the same DF inventory for its `resources` command.
 The memory hint is still checked by the native phase planners: a dimension
 within this envelope does not imply that a small hint is feasible. In particular,
 large force execution receives half of that hint and must also fit its fixed

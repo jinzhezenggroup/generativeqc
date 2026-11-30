@@ -1,0 +1,21 @@
+{
+  "revision": "99443e1d8cf06f43cf01b93d88e8b03a347ce132",
+  "tree": "10932dcf7c8c67bf277541f997736b25879f725e",
+  "source_archive_sha256": "fe86896303f5a2413eadcbc5f35b8dae53a858b2efa83b11c58937dd5f782fe8",
+  "native_source_identity": "3c8add6bfd862d86431d6bc8331bee3d57dcefcb30855861e22a6ca22e689087",
+  "task_files": {
+    "run_task.py": "dfd3cd044a6197952439cdf8443f6713beb1339b21c737d8319944e59e10ca2b",
+    "stage_remote.py": "cfc3051690540b19445989e273b2a62bd3736bcd9f18b182e1fa86af250c0d8f",
+    "bse_inputs.py": "f459cdd121ac7226f28de3b31b30f6c2c8ac90b40250da3243b526350f213b59",
+    "inputs/bse-def2-tzvpd-v1.json.xz": "f61e2db9650cb3567d27866dd054c151e0513559ee42c835a734a6f9e2fa1664",
+    "stream/dft_stream.py": "273dbb5bcfd4918034bca71a2fa364476c89860e9c3cbb9a9a7ff8343aaf7d6a",
+    "stream/run_streams.py": "f64a421fb54393dce1d3b658e20806ad5b248fcd0d1032a81c9e235d543fc047",
+    "stream/bse_inputs.py": "f459cdd121ac7226f28de3b31b30f6c2c8ac90b40250da3243b526350f213b59",
+    "stream/gates-measure.json": "ac038cc2b88a79d973ffb6a62e689a22bf80f663e2e992c4f12f5964dee83e4c"
+  },
+  "authorization": "User 2026-11-29 confirmed in the omol25-probe session: self-submitted pilot Jobs; v2 rerun agreed with claude-fix-paper",
+  "protocol": {
+    "build": "master 99443e1d8 (#3246 merged), #3181 flags, pbe_rks;wb97mv_rks;wb97mv_uks",
+    "measure": "rMD17 measure block, GQC + GPU4PySCF default, pre-registered supplement e8f97a173"
+  }
+}

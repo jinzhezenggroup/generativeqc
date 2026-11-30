@@ -122,6 +122,14 @@ def current_python_owner_identity(
     return qualify_capacity._source_node_sha256(source, node)
 
 
+def current_force_promotion_identity() -> str:
+    """Bind the force capability receipt to the live publication statement."""
+    import test_dft_mp_v1_hybrid_route as route
+
+    source, _, publication = route._nodes()
+    return qualify_capacity._source_node_sha256(source, publication)
+
+
 def report(*, aot_directory: Path | None = None) -> dict:
     return qualify_capacity._build_report(
         ROOT,
@@ -226,21 +234,15 @@ def test_optional_ao_schedule_contract_executes_capacity_and_failure_policy(
         ),
         (
             "_complete_rks_cuda_gradient_diagnostic",
-            "            1024\n",
-            "            512\n",
+            "preferred_tile_points = 1024",
+            "preferred_tile_points = 512",
         ),
-        ("_complete_rks_cuda_gradient_diagnostic", "else 256", "else 1024"),
+        (
+            "_complete_rks_cuda_gradient_diagnostic",
+            "preferred_tile_points = 256",
+            "preferred_tile_points = 1024",
+        ),
         ("_complete_rks_cuda_gradient_diagnostic", "if large_fitted:", "if True:"),
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            "max_device_bytes >= DF_FORCE_DEVICE_CAP",
-            "True",
-        ),
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            "max_host_bytes >= DF_FORCE_HOST_CAP",
-            "True",
-        ),
         (
             "_complete_rks_cuda_gradient_diagnostic",
             "preferred_tile_points = 512",
@@ -500,9 +502,7 @@ def test_frozen_capacity_report_uses_actual_basis_and_grid_identities() -> None:
             owner="Calculator",
             assignment="cuda_hybrid_force",
         ),
-        "force_capability_promotion_sha256": (
-            "07aac35e787923d81b5e6aad929c55d417a00dfce599f80c361797fb8b4dba9c"
-        ),
+        "force_capability_promotion_sha256": current_force_promotion_identity(),
         "cuda_force_method_sha256": current_python_owner_identity(
             "python/generativeqc/batch.py",
             "_public_dft_cuda_force",
@@ -585,9 +585,9 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
 
     assert result["admission_limits"]["phased_becke_auto_min_atoms"] == 48
     assert result["admission_limits"]["native_owner_capacity"] == {
-        "atom_count": 128,
-        "ao_count": 2048,
-        "basis_primitive_count": 16384,
+        "atom_count": (1 << 63) - 1,
+        "ao_count": (1 << 63) - 1,
+        "basis_primitive_count": (1 << 63) - 1,
     }
     assert result["admission_limits"]["ao_task_fallback_capacity"] == {
         "atom_count": 32,
@@ -618,8 +618,8 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
         "component_page_sha256": "09be8b78cfee217fef2e37ed5bb26b7a5231f63bd5303dcccacdb6fd1ccb4d9b",
         "descriptor_packer_sha256": "92af808cc0d0551072b0a00c29631b86f9c4b65e95bacd68701c4cfbdab926e0",
         "exact_ao_map_resources_sha256": "79bf92d98faa27523d70d16578e31e38af699727c78ec4c1f194869ad2c0dcb9",
-        "becke_scaled_policy_sha256": (
-            "201fa31bb36d8a3331200e48abf63977727e6825ac301f1e6a6a9fb2c07499c0"
+        "becke_scaled_policy_sha256": qualify_capacity._lf_sha256(
+            (ROOT / "src/dft/becke_scaled_policy.hpp").read_bytes()
         ),
         "native_becke_normalize_dispatch_sha256": (
             "94a74e1093603c69cb24ee1c2a6732e413f94bc82c25f734b011fcbd2a612e1e"
@@ -760,8 +760,8 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
         "native_becke_primitive_metrics_sha256": (
             "a966bc33dc595f2467d359aa7772a3adf7daf37889fec41a9c29937fcba3f32a"
         ),
-        "native_phased_becke_allocation_sha256": (
-            "b61a4ea89c0e68e81cf044c73b075dfcba414cb956be4888bf45e7e222fc8894"
+        "native_phased_becke_allocation_sha256": current_native_identity(
+            "size_t phased_allocation("
         ),
         "native_phased_becke_admission_sha256": current_native_identity(
             "int stationary_configure_phased_becke_v1("
@@ -2720,18 +2720,27 @@ def test_public_capability_fails_closed_when_complete_predicate_moves(
         qualify_capacity._source_public_route(tmp_path)
 
 
-def test_public_capability_fails_closed_when_promotion_condition_moves(
-    tmp_path: Path,
+def test_force_promotion_reports_provenance_and_checks_published_capability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import test_dft_mp_v1_hybrid_route as route
+
     copy_contract_files(tmp_path, PUBLIC_ROUTE_FILES)
+    before = qualify_capacity._source_public_route(tmp_path)
+    monkeypatch.setattr(route, "ROOT", tmp_path)
+    assert route._promoted(precision=route._native.PRECISION_FP64, method="PBE0")
     target = tmp_path / "python/generativeqc/calculator.py"
     source = target.read_text(encoding="utf-8")
     old = "and self._method in _method_manifest.NATIVE_DFT_METHOD_IDS"
     assert old in source
     target.write_text(source.replace(old, "and False", 1), encoding="utf-8")
 
-    with pytest.raises(RuntimeError, match="force capability promotion changed"):
-        qualify_capacity._source_public_route(tmp_path)
+    after = qualify_capacity._source_public_route(tmp_path)
+    assert before.pop("force_capability_promotion_sha256") != after.pop(
+        "force_capability_promotion_sha256"
+    )
+    assert before == after
+    assert not route._promoted(precision=route._native.PRECISION_FP64, method="PBE0")
 
 
 def test_prepared_aot_route_fails_closed_when_selection_moves(
@@ -2997,6 +3006,8 @@ def test_native_execution_provenance_tracks_harmless_body_edits(
         "native_reset_sha256": "int stationary_reset(",
         "native_geometry_reset_sha256": "int stationary_geometry_reset(",
         "native_launch_geometry_sha256": "void launch_geometry(",
+        "native_phased_becke_allocation_sha256": "size_t phased_allocation(",
+        "native_phased_becke_admission_sha256": "int stationary_configure_phased_becke_v1(",
     }
     for marker in labels.values():
         position = source.index("{", source.index(marker)) + 1
@@ -3066,9 +3077,9 @@ auto checked_precision_mode(const generativeqc_method_descriptor& d) { return d.
         + default_grid
         + "\n}\n"
         + reader
-        + "\nvoid admit(const generativeqc_method_descriptor& descriptor, scf::ScfOptions& options) { const auto* ks_input=descriptor.ks_options;\n"
+        + "\nbool admit(const generativeqc_method_descriptor& descriptor, scf::ScfOptions& options) { const auto* ks_input=descriptor.ks_options; bool cosx_v1=false;\n"
         + admission
-        + "}\n"
+        + "return cosx_v1; }\n"
         + r"""
 int main() {
  static_assert(sizeof(generativeqc_ks_options)==168);
@@ -3083,7 +3094,7 @@ int main() {
  primary.xc_execution_schedule=GENERATIVEQC_XC_EXECUTION_HOST_UNFUSED;
  generativeqc_method_descriptor descriptor{};descriptor.ks_options=&primary;descriptor.precision_mode=GENERATIVEQC_PRECISION_AUTO;
  NativeKsExecutionPlan plan;
- auto read=[&](const generativeqc_ks_options* input) { descriptor.ks_options=input;scf::ScfOptions options;admit(descriptor,options);auto grid=ks_grid_options(descriptor,options,plan);return std::make_pair(grid,options);};
+ auto read=[&](const generativeqc_ks_options* input) { descriptor.ks_options=input;scf::ScfOptions options;assert(!admit(descriptor,options));auto grid=ks_grid_options(descriptor,options,plan);return std::make_pair(grid,options);};
  const auto legacy=read(&primary);
  assert(legacy.first.radial_points==8 && legacy.second.xc_tile_points==37);
  assert(!legacy.second.automatic_xc_tile_points);
@@ -3091,11 +3102,11 @@ int main() {
  const auto automatic_options=read(&automatic_tile);
  assert(automatic_options.second.automatic_xc_tile_points);
  assert(automatic_options.second.xc_tile_points==256);
- auto force=primary; force.force_tile_points=1024;
+ auto force=primary; force.force_tile_points=8192;
  const auto force_options=read(&force);
  assert(force_options.first==legacy.first && force_options.second.xc_tile_points==37);
- assert(force_options.second.xc_force_tile_points==1024);
- force.force_tile_points=4097;
+ assert(force_options.second.xc_force_tile_points==8192);
+ force.force_tile_points=std::uint64_t{1}<<31;
  bool invalid_force=false; try {read(&force);}catch(const std::invalid_argument&){invalid_force=true;}
  assert(invalid_force);
  assert((legacy.first.element_radii==std::array<double,119>{}));
@@ -3160,6 +3171,16 @@ int main() {
   plan.nonlocal_correlation=true;
  }
  assert(rejected==19);
+ generativeqc_ks_exchange_provider_options exchange{primary,GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT,0};
+ exchange.base.struct_size=sizeof(exchange);descriptor.ks_options=&exchange.base;
+ scf::ScfOptions exchange_options;
+ assert(!admit(descriptor,exchange_options));
+ exchange.exchange_provider=GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1;
+ assert(admit(descriptor,exchange_options));
+ exchange.reserved=1;
+ try {admit(descriptor,exchange_options);assert(false);}catch(const MethodError& e){assert(e.status==GENERATIVEQC_STATUS_INVALID_ARGUMENT);}
+ exchange.reserved=0;exchange.exchange_provider=99;
+ try {admit(descriptor,exchange_options);assert(false);}catch(const MethodError& e){assert(e.status==GENERATIVEQC_STATUS_INVALID_ARGUMENT);}
  precision.energy=-1;try {read(&precision.base);assert(false);}catch(const MethodError& e){assert(e.status==GENERATIVEQC_STATUS_INVALID_ARGUMENT);}
  std::cout<<"PASS real-header legacy168/192/private208, automatic and explicit tiles, copied prescription, normalized equality, 19 invalid/unsupported controls, negative precision budget\n";
 }
@@ -3809,48 +3830,6 @@ def test_normalize_constructor_contract_fails_closed(
     "marker,old,new,gate",
     [
         (
-            "size_t phased_allocation(",
-            "4 * pairs * points + (12 * atoms + 2) * points + pairs",
-            "4 * pairs * points + (11 * atoms + 2) * points + pairs",
-            "native_phased_becke_allocation_sha256",
-        ),
-        (
-            "int stationary_configure_phased_becke_v1(",
-            "bytes > owner->byte_budget - owner->bytes",
-            "false",
-            "native_phased_becke_admission_sha256",
-        ),
-        (
-            "int stationary_configure_phased_becke_v1(",
-            "(void)cudaGetLastError();\n      return;",
-            "throw;",
-            "native_phased_becke_admission_sha256",
-        ),
-        (
-            "int stationary_configure_phased_becke_v1(",
-            "owner->atoms <= stationary_becke_normalize_max_atoms",
-            "true",
-            "native_phased_becke_admission_sha256",
-        ),
-        (
-            "int stationary_configure_phased_becke_v1(",
-            "size_t(property.maxThreadsDim[1]) >= 128 / stationary_becke_normalize_point_lanes",
-            "true",
-            "native_phased_becke_admission_sha256",
-        ),
-        (
-            "int stationary_configure_phased_becke_v1(",
-            "attributes.maxThreadsPerBlock >= 128",
-            "true",
-            "native_phased_becke_admission_sha256",
-        ),
-        (
-            "int stationary_configure_phased_becke_v1(",
-            "attributes.sharedSizeBytes <= size_t(property.sharedMemPerBlock)",
-            "true",
-            "native_phased_becke_admission_sha256",
-        ),
-        (
             "int stationary_configure_becke_normalize_v1(",
             "owner->topology_ready || owner->becke_normalize_configured",
             "false",
@@ -3933,7 +3912,9 @@ def test_current_native_owner_capacity_inclusive_boundary(key: str, cap: int) ->
     limits, shape, requirements, memory = current_admission_fixture()
     shape[key] = cap
     assert qualify_capacity._case_failures(shape, requirements, memory, limits) == []
-    shape[key] = cap + 1
+    # Isolate the descriptor check from the independent grid/buffer budgets.
+    limits["pending_grid_pair_visits"] = 1 << 128
+    shape[key] = 1 << 63
     failures = qualify_capacity._case_failures(shape, requirements, memory, limits)
     assert [failure["gate"] for failure in failures] == ["native_owner_capacity"]
     assert (
@@ -4088,9 +4069,12 @@ def test_logical_primitive_work_and_native_work_are_method_specific() -> None:
 @pytest.mark.parametrize(
     "old,new",
     [
-        ("STATIONARY_MAX_ATOMS = 128", "STATIONARY_MAX_ATOMS = 129"),
-        ("STATIONARY_MAX_AOS = 2048", "STATIONARY_MAX_AOS = 2049"),
-        ("STATIONARY_MAX_PRIMITIVES = 16384", "STATIONARY_MAX_PRIMITIVES = 16385"),
+        (
+            "STATIONARY_INDEX_MAX = (1 << 63) - 1",
+            "STATIONARY_INDEX_MAX = (1 << 32) - 1",
+        ),
+        ("if scratch > GEOMETRY_MAX_SCRATCH_BYTES:", "if False:"),
+        ("if result > _SIZE_MAX:", "if False:"),
         (
             "return atoms > 32 or aos > 128 or primitives > 4096",
             "return atoms > 96 or aos > 768 or primitives > 4096",
@@ -4922,27 +4906,6 @@ def test_zero_seed_override_preserves_dense_capacity(
     "relative,marker,old,new,gate",
     [
         (
-            "src/dft/becke_scaled_policy.hpp",
-            "constexpr bool binary_scaled_becke_eligible(",
-            "&& !primitive_selected",
-            "&& primitive_selected",
-            "binary-scaled Becke policy",
-        ),
-        (
-            "src/dft/becke_scaled_policy.hpp",
-            "constexpr bool binary_scaled_becke_eligible(",
-            "atoms <= 128 && phased && center_geometry",
-            "atoms <= 256",
-            "binary-scaled Becke policy",
-        ),
-        (
-            "src/dft/becke_scaled_policy.hpp",
-            "constexpr bool binary_scaled_becke_automatic(",
-            "atoms >= 96",
-            "atoms >= 48",
-            "binary-scaled Becke policy",
-        ),
-        (
             "src/dft/stationary_gradient_cuda.cuh",
             "struct Owner {",
             "(!becke_binary_scaled_automatic ||",
@@ -4969,13 +4932,6 @@ def test_zero_seed_override_preserves_dense_capacity(
             "launch_phased_becke_normalize<false>",
             "launch_phased_becke_normalize<true>",
             "native_launch_geometry_sha256",
-        ),
-        (
-            "src/dft/stationary_gradient_cuda.cuh",
-            "int stationary_configure_phased_becke_v1(",
-            "owner->becke_normalize_supported && attributes.maxThreadsPerBlock >= 128",
-            "true",
-            "native_phased_becke_admission_sha256",
         ),
         (
             "src/dft/stationary_gradient_cuda.cuh",

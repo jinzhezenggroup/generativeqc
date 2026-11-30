@@ -1668,7 +1668,10 @@ The CUDA frontend forwards GMRES relative/absolute tolerances, restart, iteratio
 reorthogonalization and workspace limits. Native GMRES checks true residuals
 itself; nondefault Python stagnation, residual-frequency or breakdown controls
 are explicitly unsupported, not silently discarded. Response storage plus
-caller device input/output has an independent 2 GiB endpoint cap. Host staging
+caller device input/output has a default 2 GiB endpoint cap. A dense Hessian
+with at least 4 GiB of grid allowance, 3 GiB of integral allowance, and an
+explicit aggregate or per-device `ResourceBudget` can use the available device
+lease beyond that default. Host staging
 and immutable publication share the output budget. `cache` remains a CPU/development
 compatibility argument and does not activate compilation on CUDA.
 The native Hessian bridge respects a device ledger already owned by its prepared
@@ -1678,8 +1681,9 @@ promised to another native provider. The public `ResourceBudget` planner does
 compose SCF and Hessian requests for models already covered by the CUDA KS
 inventory. It conservatively overlaps the declared SCF peak with the host
 direction, output staging/publication and a hard device response allowance
-that includes terminal input/output. The allowance is bounded by the effective
-aggregate and per-device budgets as well as the independent endpoint cap.
+that includes terminal input/output. The allowance is bounded by both effective
+device budgets when present, after reserves and overlapping owners; the default
+endpoint cap stays in force unless the dense opt-in above lifts it.
 Native admission still checks the actual response workspace against that
 allowance. Successful calls report the plan and native allocation ledger in
 `diagnostics["resources"]`; these are not measurements of total process RSS,
@@ -1695,6 +1699,13 @@ ECP terms and is supported for a single system. This energy-only preparation
 inventory does not expand the domain of budgeted force requests.
 Full-range hybrids reserve their K matrices and, for RKS, the fitted occupied
 projection.
+
+The cold Direct r²SCAN RKS reference for a budgeted dense CUDA Hessian can
+reuse exact ERI values across SCF iterations. This optional cache is admitted
+within the standard Direct source policy and the ledger's unpromised capacity;
+it cannot spend memory promised to the Hessian. An unavailable cache keeps the
+incumbent exact Direct build. Any retained values are audited and released
+before the converged reference is handed to the response owner.
 
 The nonlocal inventory covers Direct and fitted r²SCAN+rVV10 and WB97M-V with
 orbital bases through f and fitted auxiliary bases through g, subject to the
@@ -2063,6 +2074,12 @@ Zero right density gives the frozen nuclear grid Fock; nonzero right density
 includes its total directional response. This is not the integral Fock or a
 complete stationary Hessian.
 
+For a wide, dense Hessian, the frozen grid can also retain four density–AO
+product panels. Their actual size is charged to both the grid lease and the
+remaining device budget after the other retained response maps. If either
+budget is too small or the allocation is refused, the grid uses the existing
+uncached contraction.
+
 The ordinary fixed-grid layout remains the default and incurs no nuclear
 storage or traversal. Nuclear admission separately bounds caller arena bytes,
 ordered pair evaluations and compiler-counted materialized affine term visits,
@@ -2120,6 +2137,12 @@ matrices, first directions and weighted mixed response with independent displace
 libcint/PySCF values. The standalone probe starts from the native System
 normalizer/AoBasis; actual RKS/UKS Direct/DF owner tests also compare primal H/S
 with the accepted native frame and verify revocation without publication.
+
+For canonical Cartesian monomial records and contiguous generated component
+blocks, each native AO pair uses only its matching integral component. Device
+preparation checks the monomials and their order before accepting the quoted
+schedule. Projection work counts the selected components; spherical expansions
+and noncontiguous component blocks retain the general contraction.
 
 `src/dft/cuda_wb97mv_nuclear_jk.hpp` supplies the separate native ordered-quartet
 J/K nuclear source. Compiler TensorIR VJP/JVP generates the RKS/UKS energy,
@@ -2376,7 +2399,11 @@ the two geometry layouts share the geometry cap, and the two XC layouts share
 the grid-response cap. Admit mandatory tiles before growing optional storage.
 
 Full Hessians may additionally retain frozen exact J/K Fock derivatives and
-frozen HVP columns under `max_frozen_exact_bytes` and the aggregate byte budget.
+frozen HVP columns under the aggregate byte budget and any explicit native
+`max_frozen_exact_bytes`. Without an override, ordinary grids retain their
+smaller cache target. A larger wide-grid cache uses spare capacity unless the
+screened dense-only source requires it, in which case the columns are reserved
+before that source is admitted.
 The compiler-AD integral source is traversed once per nuclear coordinate.
 Because exact J/K energy is quadratic in the signed spin densities, its solved
 density contribution is the contraction `F_R(D) : dD`. This retains only
@@ -2384,6 +2411,14 @@ density contribution is the contraction `F_R(D) : dD`. This retains only
 HVPs do not construct this cache. Zero capacity, insufficient aggregate storage
 or optional allocation failure preserves the original directional source passes.
 DF uses this cache only for its exact LR correction; fitted-primary AD is unchanged.
+
+Full Hessians may separately retain Cartesian core and overlap derivatives.
+On a wide grid the default admits that cache by its actual size and the
+remaining device lease. Larger wide-grid caches use slack after other optional
+providers have been considered; ordinary grids retain their smaller defaults.
+An explicit native `max_frozen_core_bytes` limits either layout. Zero,
+insufficient capacity and allocation refusal keep the directional
+one-electron replay.
 
 The exact nuclear source admits a bounded canonical-source tiled schedule when
 the complete ordered schedule exceeds its group, work or arena bound, or when

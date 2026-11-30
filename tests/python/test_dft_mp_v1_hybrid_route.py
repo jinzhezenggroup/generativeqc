@@ -5,7 +5,7 @@ they do not load a native library or claim AUTO numerical qualification.
 """
 
 import ast
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 from types import MethodType, SimpleNamespace
@@ -70,6 +70,12 @@ def _nodes() -> tuple[str, dict[str, ast.Assign], ast.If]:
     return source, assignments, promotions[0]
 
 
+@dataclass
+class _ForceCapabilities:
+    family: str = "density_functional"
+    supported_properties: frozenset[str] = frozenset({"energy"})
+
+
 def _promoted(
     *,
     precision: int,
@@ -84,10 +90,12 @@ def _promoted(
     composite: str | None = None,
     automatic_package: bool = False,
     discovery_calls: list[dict] | None = None,
+    exchange_provider: str | None = None,
 ) -> bool:
     _, assignments, promotion = _nodes()
     options = SimpleNamespace(
         xc_schedule="device_fused",
+        exchange_provider=exchange_provider,
         method_ir=(
             resolve_bulk_ks(automatic_name, spin=spin).method
             if automatic_name is not None
@@ -117,7 +125,7 @@ def _promoted(
         _screening_tolerance=1e-12,
         _precision_mode=precision,
         _ks_options=options,
-        _capabilities=SimpleNamespace(family="density_functional"),
+        _capabilities=_ForceCapabilities(),
         _method=(
             _native.METHOD_PBE_UKS if spin == "polarized" else _native.METHOD_PBE_RKS
         ),
@@ -168,6 +176,7 @@ def _promoted(
         "DispersionCorrectionPrimitive": DispersionCorrectionPrimitive,
         "_native": _native,
         "_method_manifest": method_manifest,
+        "replace": replace,
     }
     if blocked == "cpu":
         owner._device_name = "cpu"
@@ -259,7 +268,6 @@ def _promoted(
     ) + [
         ("density_fitted_force", assignments["density_fitted_force"].value),
         ("cuda_hybrid_force", assignments["cuda_hybrid_force"].value),
-        ("promoted", promotion.test),
     ]
     for name, expression in predicates:
         scope[name] = eval(  # noqa: S307 - execute only the trusted repository predicate
@@ -269,7 +277,27 @@ def _promoted(
                 **scope,
             },
         )
-    return scope["promoted"]
+    exec(  # noqa: S102 - only the constructor-reachable publication from trusted source
+        compile(
+            ast.Module(body=[promotion], type_ignores=[]), "<force promotion>", "exec"
+        ),
+        {"__builtins__": {}, **scope},
+    )
+    assert "energy" in owner._capabilities.supported_properties
+    return "forces" in owner._capabilities.supported_properties
+
+
+def test_explicit_cosx_publishes_forces_for_admitted_native_methods() -> None:
+    """Exercise publication after native COSX options have been admitted."""
+    options = {"precision": _native.PRECISION_FP64, "blocked": "host-unfused"}
+    assert not _promoted(**options)
+    assert _promoted(**options, exchange_provider="cosx-v1")
+    for blocked in ("wrong-family", "unregistered-method", "unqualified-ecp"):
+        assert not _promoted(
+            precision=_native.PRECISION_FP64,
+            blocked=blocked,
+            exchange_provider="cosx-v1",
+        )
 
 
 @pytest.mark.parametrize("precision", (_native.PRECISION_FP64, _native.PRECISION_AUTO))

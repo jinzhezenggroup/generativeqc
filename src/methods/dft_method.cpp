@@ -864,30 +864,30 @@ class KsPreparedState final : public KsSingleOwnerPort {
     if (composite && (!scf::native_range_force_available ||
                       execution_plan_.semilocal_family != dft::SemilocalFamily::Wb97mv ||
                       !execution_plan_.range_exchange || !execution_plan_.nonlocal_correlation ||
-                      !range_strategy_ || !nonlocal_ ||
-                      execution_plan_.range_omega != scf::native_range_force_omega))
+                      !range_strategy_ || !nonlocal_))
       return false;
-    // Auto is not itself a derivative provider. LDA/PBE DF-J and qualified
-    // wB97M-V can reuse the explicit CPU owners after the resolved Fock terms
-    // and all-electron domain have been authenticated.
+    // Auto is not itself a derivative provider. Match the actual CPU fit and
+    // the existing stationary profile before sharing the explicit fit owner.
     const auto& strategy = fock_.strategy();
     const auto& spec = strategy.spec;
-    const bool ordinary_df_j = !composite && !execution_plan_.automatic_program &&
-                               !spec.exchange.present &&
-                               options_.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+    const bool ordinary_fp64 = !composite && !execution_plan_.automatic_program &&
+                               options_.precision_mode == GENERATIVEQC_PRECISION_FP64;
+    const bool ordinary_df_j = ordinary_fp64 && !spec.exchange.present &&
                                (execution_plan_.semilocal_family == dft::SemilocalFamily::Lda ||
                                 execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe);
     const bool system_has_ecp = !system_.ecp_terms.empty() ||
                                 std::any_of(system_.atoms.begin(), system_.atoms.end(),
                                             [](const auto& atom) { return atom.ecp_core != 0; });
-    const bool automatic_cpu_pbe_ecp =
-        ordinary_df_j && execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe &&
-        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
+    const bool automatic_cpu_df_j_ecp =
+        ordinary_df_j && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
         strategy.backend == scf::FockBackend::Cpu && system_has_ecp;
+    const bool ordinary_uncorrected_auto_fit =
+        ordinary_fp64 && strategy.precision == scf::FockPrecision::Float64 &&
+        !execution_plan_.dispersion.kind && !execution_plan_.d4_correction;
     const bool automatic_cpu_fit =
-        (ordinary_df_j || composite) &&
+        (ordinary_df_j || composite || ordinary_uncorrected_auto_fit) &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
-        strategy.backend == scf::FockBackend::Cpu && (!system_has_ecp || automatic_cpu_pbe_ecp);
+        strategy.backend == scf::FockBackend::Cpu && (!system_has_ecp || automatic_cpu_df_j_ecp);
     if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
         (options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
          options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
@@ -1110,8 +1110,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
     // Explicit stationarity also tightens canonical density reconstruction to
     // the requested tolerance before stationary second-order reuse is allowed.
     limits.stationarity_tolerance = std::min(1e-9, options_.density_tolerance);
+    const auto root = scf::solver::final_density_overlap_root(ints.overlap, ints.nbf, &x);
     if (!dft::validate_ks_final_state(current.identity, ints.overlap, ints.hcore, *cpu_physical_,
-                                      candidate, limits, compute_weighted_density, state, detail)) {
+                                      candidate, limits, compute_weighted_density, state, detail,
+                                      nullptr, &root)) {
       invalidate_final_state();
       return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
     }
@@ -4345,13 +4347,14 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     if (dispersion->composite_profile == 0) {
       std::vector<std::uint32_t> atom_counts;
       atom_counts.reserve(systems.size());
-      const auto bound = dispersion->kind == 3 ? dft::dispersion::kD4MaximumAtoms
-                                               : dft::dispersion::kD3MaximumAtomsPerSystem;
       for (const auto& system : systems) {
-        if (system.atoms.size() > bound)
+        const auto count = system.atoms.size();
+        if (dispersion->kind == 3 ? !dft::dispersion::d4_runtime_atom_count_indexable(
+                                        context.requested_backend, count)
+                                  : count > dft::dispersion::kD3MaximumAtomsPerSystem)
           throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                            "dispersion system exceeds the production per-system atom bound");
-        atom_counts.push_back(static_cast<std::uint32_t>(system.atoms.size()));
+                            "dispersion topology exceeds the provider's atom indexing range");
+        atom_counts.push_back(static_cast<std::uint32_t>(count));
       }
       const auto correction_cap =
           dispersion->kind == 3
@@ -4417,7 +4420,7 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     return std::ranges::all_of(system.shells,
                                [](const auto& shell) { return shell.angular_momentum <= 3; });
   };
-  const bool cpu_pbe_df_ecp =
+  const bool cpu_semilocal_df_j_ecp =
       context.requested_backend == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
       (options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
        (options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
@@ -4438,7 +4441,8 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
       !execution_plan.range_exchange && !execution_plan.nonlocal_correlation && !dispersion &&
       !execution_plan.d4_correction && !execution_plan.automatic_program &&
       !execution_plan.generated_split_hybrid &&
-      execution_plan.semilocal_family == dft::SemilocalFamily::Pbe &&
+      (execution_plan.semilocal_family == dft::SemilocalFamily::Lda ||
+       execution_plan.semilocal_family == dft::SemilocalFamily::Pbe) &&
       execution_plan.full_range_exchange == 0 && options.semilocal_exchange_scale == 1 &&
       options.semilocal_correlation_scale == 1;
   bool require_streamed_cpu_df = false;
@@ -4487,17 +4491,17 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
         execution_plan.semilocal_family != dft::SemilocalFamily::Wb97mv && !cuda_canonical_df_ecp &&
         !cuda_range_pbe_df_ecp && !revised_nonlocal && !split_hybrid_df_ecp &&
-        !(cpu_pbe_df_ecp && supports_fitted_angular(system)))
+        !(cpu_semilocal_df_j_ecp && supports_fitted_angular(system)))
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "DFT ECP density fitting is not qualified");
     // Check the incremental ECP builder before constructing any prepared Fock
     // providers. This bounds ECP setup, not aggregate host usage: explicit
     // shared CPU DF host promises still exclude ECP until their inventory does.
-    if (cpu_pbe_df_ecp &&
+    if (cpu_semilocal_df_j_ecp &&
         integrals::ecp_workspace_capacity(system) > dft::cpu_stationary_force_source_bytes)
       throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                         "CPU DF KS ECP preparation exceeds its source budget");
-    require_streamed_cpu_df |= cpu_pbe_df_ecp;
+    require_streamed_cpu_df |= cpu_semilocal_df_j_ecp;
   }
   return std::make_unique<KsPreparedBatch>(
       capabilities, std::move(systems), execution_plan, std::move(options), std::move(grid),

@@ -926,10 +926,13 @@ cache for admitted cold strict long-range sources. Unset selects the smaller of
 limits and usage at every ancestor. Unknown capacity disables automatic host
 storage. Set `0` to disable it or a byte count for an explicit ceiling. The
 ceiling includes pageable values, two pinned staging tiles and host descriptors;
-`GENERATIVEQC_KS_RANGE_HOST_TILE_BYTES` caps each tile (default 256 MiB, maximum
-512 MiB, divisible by eight). Tiles shrink to fit remaining device capacity
-without evicting GPU buckets; diagnostic traces report the actual staging bytes.
-Two equally sized device tiles are also charged to the complete consumer budget.
+`GENERATIVEQC_KS_RANGE_HOST_TILE_BYTES` caps each tile (default 256 MiB, positive
+and divisible by eight). Tiles shrink to fit the host and complete consumer
+allowances, available device capacity, and eligible ERI inventory. This leaves
+room for values and descriptors without evicting GPU buckets. Two equally sized
+device tiles are charged to the complete consumer budget; diagnostic traces
+report the actual staging bytes. Temporary-file replay uses the same tile
+ceiling with its own numeric staging allowance.
 The host tier requires an admitted GPU source; a refused source retains Direct.
 
 `GENERATIVEQC_KS_RANGE_HOST_BUCKET_MASK` optionally restricts eligible omitted

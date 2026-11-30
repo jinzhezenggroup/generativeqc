@@ -18,7 +18,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 from generativeqc import Calculator, GridSpec, KsOptions, _native
-from test_r1_native_forces import H2, METHODS, forbid_python_force, require_backend
+from test_r1_native_forces import (
+    CPU_AUTO_METHODS,
+    H2,
+    METHODS,
+    forbid_python_force,
+    require_backend,
+)
 from test_treutler_endpoints import reference
 
 if TYPE_CHECKING:
@@ -94,6 +100,21 @@ def installed_force_probe(
         for method, functional in METHODS
         if method in ("pbe0", "b3lyp")
         for spin in (0, 1)
+    ]
+    + [
+        pytest.param(
+            "cpu",
+            "spherical",
+            "auto",
+            spin,
+            method,
+            functional,
+            0,
+            0,
+            "direct",
+            id=f"auto-cpu-curated-{method}-spin{spin}",
+        )
+        for (method, functional), spin in product(CPU_AUTO_METHODS, (0, 1))
     ]
     + [
         pytest.param(

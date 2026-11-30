@@ -135,7 +135,9 @@ def final_model_admission(
     source.write_text(
         r"""
 #include <cmath>
+#include <stdexcept>
 #include <string_view>
+#include "dft/cosx_ks_model.hpp"
 #include "dft/cuda_xc_point_program.hpp"
 #include "dft/global_hybrid_fock.hpp"
 #include "dft/ks_final_state.hpp"
@@ -168,6 +170,10 @@ const RestrictedSemilocalPointProgram* automatic_restricted_libxc_program(std::s
 }
 }
 namespace generativeqc::scf {
+FockCosxSpec make_cosx_v1_spec(std::size_t, std::size_t, std::size_t, unsigned,
+                              double, std::array<double, 119>) {
+  throw std::logic_error("COSX identity is outside this probe");
+}
 void validate_resolved_fock_build(const ResolvedFockBuild&) {}
 void require_wb97mv_composition(const ResolvedFockBuild&, const ResolvedFockBuild&,
                                 const dft::nlc::Vv10Parameters&) {}

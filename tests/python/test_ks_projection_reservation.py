@@ -58,8 +58,8 @@ def reservation_probe(
     initializer_end = prepared.index(
         "    validate_resolved_fock_build", initializer_start
     )
-    fock_start = method.index("        fock_(system_")
-    fock_end = method.index("\n        basis_(", fock_start)
+    fock_start = method.index("        ordinary_fock_(")
+    fock_end = method.index("\n        fock_(", fock_start)
     call_start = prepared.index(
         "      checked(create_cuda_density_fitting_jk_plan_from_source("
     )
@@ -169,7 +169,7 @@ void allocate(const DensityFittingTilePlan& tiles) {
     unit += r"""
 struct NativeKsExecutionPlan {
   unsigned spin_channels=1;
-  bool range_exchange=false;
+  bool range_exchange=false, cosx_v1=false;
   const void* automatic_program{};
   bool density_fitted_range_exchange=false;
 };
@@ -188,8 +188,9 @@ unsigned ks_direct_derivative_order(const scf::ResolvedFockBuild&, generativeqc_
 std::size_t ks_provider_bytes(const core::System&, generativeqc_backend, unsigned) {
   assert(false); return 0;
 }
-scf::Capture method_prepare(core::System system_, NativeKsExecutionPlan execution_plan_,
+scf::Capture method_prepare(core::System system_, NativeKsExecutionPlan execution_plan,
     const scf::ResolvedFockBuild& strategy) {
+  const auto& execution_plan_ = execution_plan;
   scf::ScfOptions options_;
   options_.resolved_fock_build = strategy;
   options_.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_AUTO;
@@ -201,10 +202,13 @@ scf::Capture method_prepare(core::System system_, NativeKsExecutionPlan executio
 """
     unit += (
         method[fock_start:fock_end]
-        .replace("        fock_(", "  scf::Capture result(")
+        .replace("        ordinary_fock_(", "  auto result = (")
+        .replace(
+            "std::make_unique<scf::PreparedFockPlan>", "std::make_unique<scf::Capture>"
+        )
         .rstrip(",")
     )
-    unit += ";\nreturn result; }\n"
+    unit += ";\nassert(result); return std::move(*result); }\n"
     unit += r"""
 int main(int argc, char** argv) {
   assert(argc == 2);
