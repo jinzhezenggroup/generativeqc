@@ -1,10 +1,12 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 namespace generativeqc::dft::dispersion {
 
-inline constexpr std::size_t kD3MaximumAtomsPerSystem = 4096;
+// Public replay and gradient descriptors count Cartesian values in uint32_t.
+inline constexpr std::size_t kD3ReplayAtomLimit = UINT32_MAX / 3u;
 
 /** Shared physical two-body BJ parameters; all distances are in bohr. */
 struct D3Parameters {

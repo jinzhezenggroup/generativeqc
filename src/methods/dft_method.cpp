@@ -4248,7 +4248,7 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
         const auto count = system.atoms.size();
         if (dispersion->kind == 3 ? !dft::dispersion::d4_runtime_atom_count_indexable(
                                         context.requested_backend, count)
-                                  : count > dft::dispersion::kD3MaximumAtomsPerSystem)
+                                  : count > dft::dispersion::kD3ReplayAtomLimit)
           throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                             "dispersion topology exceeds the provider's atom indexing range");
         atom_counts.push_back(static_cast<std::uint32_t>(count));
