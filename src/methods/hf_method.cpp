@@ -334,8 +334,7 @@ class HfPreparedBatch final : public PreparedBatch,
         result.target_fock_work->begin_attempt();
         result.target_fock_work->finish_attempt(
             item.status == GENERATIVEQC_STATUS_SUCCESS
-                ? scf::completed_hf_fock_work(item.scf, item.warm_start_fallback,
-                                              counted_cuda_df_)
+                ? scf::completed_hf_fock_work(item.scf, item.warm_start_fallback, counted_cuda_df_)
                 : std::nullopt);
       }
       result.calculation = adapt_result(std::move(item.scf), item.executed_backend);
