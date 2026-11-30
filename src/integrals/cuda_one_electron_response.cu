@@ -22,6 +22,7 @@ struct DeviceJob {
   // descriptors repeat for every attracted shell pair and nuclear center.
   std::uint8_t powers[16][2]{};
   unsigned components{}, centers{}, family{};
+  unsigned first_cartesian_component_plus_one{};
 };
 struct Job {
   const aot::Program* program{};
@@ -69,15 +70,33 @@ bool append(Layout& plan, std::size_t count, std::size_t width, std::size_t& off
   return true;
 }
 unsigned cartesian_count(unsigned angular) { return (angular + 1) * (angular + 2) / 2; }
-std::array<unsigned, 3> powers(unsigned angular, unsigned component) {
+struct CartesianPowers {
+  unsigned x_power{}, y_power{}, z_power{};
+};
+__host__ __device__ CartesianPowers powers(unsigned angular, unsigned component) {
   for (unsigned first = angular + 1; first-- > 0;)
     for (unsigned second = angular - first + 1; second-- > 0;)
       if (!component--) return {first, second, angular - first - second};
   return {};
 }
 
-std::uint8_t pack_powers(const std::array<unsigned, 3>& axis) {
-  return static_cast<std::uint8_t>(axis[0] | (axis[1] << 2) | (axis[2] << 4));
+std::uint8_t pack_powers(CartesianPowers axis) {
+  return static_cast<std::uint8_t>(axis.x_power | (axis.y_power << 2) | (axis.z_power << 4));
+}
+
+/** A contiguous Cartesian block can index the generated component directly.
+ * Zero retains the general expansion for noncontiguous program inventories. */
+unsigned first_cartesian_component(const aot::Program& program, bool monomials) {
+  if (!monomials) return 0;
+  const unsigned first = program.components.front();
+  for (std::size_t index = 0; index < program.components.size(); ++index)
+    if (program.components[index] != first + index) return 0;
+  return first + 1;
+}
+
+std::size_t projected_pairs(const CudaOneElectronShell& first, const CudaOneElectronShell& second,
+                            unsigned cartesian_begin) {
+  return cartesian_begin ? 1 : first.ao_count * second.ao_count;
 }
 
 // This is integer package admission, not numerical integral construction. Every
@@ -108,7 +127,7 @@ cudaError_t schedule(const CudaOneElectronShape& shape,
     if (shell.atom >= shape.atoms || shell.angular > 3 || !shell.primitive_count ||
         shell.primitive_begin != primitive_begin || shell.ao_begin != ao_begin ||
         (shell.ao_count != cartesian_count(shell.angular) &&
-         shell.ao_count != 2 * shell.angular + 1) ||
+         (options.cartesian_monomials || shell.ao_count != 2 * shell.angular + 1)) ||
         !add(primitive_begin, shell.primitive_count) || !add(ao_begin, shell.ao_count) ||
         primitive_begin > shape.primitives || ao_begin > shape.nao)
       return cudaErrorInvalidValue;
@@ -189,9 +208,12 @@ cudaError_t schedule(const CudaOneElectronShape& shape,
   };
   if (!visit_shell_programs([&](unsigned, const auto& first, const auto& second,
                                 const auto* program, std::size_t radials, std::size_t copies) {
+        const auto cartesian_begin =
+            first_cartesian_component(*program, options.cartesian_monomials);
         return multiply(radials, program->components.size(), count) &&
                multiply(count, copies, count) && add(plan.components, count) &&
-               multiply(first.ao_count * second.ao_count, program->components.size(), count) &&
+               multiply(projected_pairs(first, second, cartesian_begin), program->components.size(),
+                        count) &&
                multiply(count, (radials - 1) / options.radial_tile + 1, count) &&
                multiply(count, 9, count) && multiply(count, copies, count) &&
                add(plan.projections, count) && multiply(radials, copies, count) &&
@@ -217,6 +239,8 @@ cudaError_t schedule(const CudaOneElectronShape& shape,
         job.device.components = program->components.size();
         job.device.centers = program->centers;
         job.device.family = family;
+        job.device.first_cartesian_component_plus_one =
+            first_cartesian_component(*program, options.cartesian_monomials);
         for (unsigned component = 0; component < job.device.components; ++component) {
           const auto flat = program->components[component];
           const auto width = cartesian_count(second.angular);
@@ -397,7 +421,7 @@ __global__ void finite_values(const double* values, std::size_t count, int* stat
 }
 __global__ void validate_basis(CudaOneElectronShape shape, const CudaOneElectronShell* shells,
                                std::size_t count, const double* basis, const double* charges,
-                               int* status) {
+                               bool cartesian_monomials, int* status) {
   const auto* primitives = basis + 3 * shape.atoms;
   const auto* records = primitives + 2 * shape.primitives;
   for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x;
@@ -424,6 +448,12 @@ __global__ void validate_basis(CudaOneElectronShape shape, const CudaOneElectron
           degree += power;
         }
         if (degree != shell.angular) atomicExch(status, 1);
+      }
+      if (cartesian_monomials) {
+        const auto expected = powers(shell.angular, orbital);
+        if (record[3] != 1 || record[4] != expected.x_power || record[5] != expected.y_power ||
+            record[6] != expected.z_power)
+          atomicExch(status, 1);
       }
     }
   }
@@ -504,11 +534,16 @@ __device__ void project_task(CudaOneElectronShape shape, const DeviceJob* job, c
       job->family ? weights.core_direction[index] : weights.overlap_direction[index];
   const auto coordinates = 3 * job->centers;
   double value{}, motion{}, gradient[9]{}, hvp[9]{};
-  for (unsigned component = 0; component < job->components; ++component) {
+  const auto cartesian_begin = job->first_cartesian_component_plus_one;
+  const unsigned local = cartesian_begin ? pair + 1 - cartesian_begin : 0;
+  const unsigned end = cartesian_begin ? local + (local < job->components) : job->components;
+  for (unsigned component = local; component < end; ++component) {
     // AoBasis owns both Cartesian normalization and spherical expansion. Raw
     // primitive coefficients therefore must not apply either a second time.
-    const auto projection = coefficient(aos + 16 * first, job->powers[component][0]) *
-                            coefficient(aos + 16 * second, job->powers[component][1]);
+    const auto projection = cartesian_begin
+                                ? aos[16 * first + 7] * aos[16 * second + 7]
+                                : coefficient(aos + 16 * first, job->powers[component][0]) *
+                                      coefficient(aos + 16 * second, job->powers[component][1]);
     const auto* integral = raw + component * (1 + 2 * coordinates);
     for (unsigned coordinate = 0; coordinate < coordinates; ++coordinate) {
       double result[4];
@@ -1020,7 +1055,7 @@ cudaError_t CudaOneElectronResponse::prepare(const CudaOneElectronShape& shape,
     if (error == cudaSuccess) {
       validate_basis<<<blocks(std::max({shells.size(), shape.primitives, shape.atoms})), 128, 0,
                        stream>>>(shape, device_shells, shells.size(), reference.basis,
-                                 reference.charges, status);
+                                 reference.charges, state.options.cartesian_monomials, status);
       error = cudaGetLastError();
     }
     error = error == cudaSuccess ? gate(status, stream) : drain(error, stream);
@@ -1139,7 +1174,9 @@ cudaError_t CudaOneElectronResponse::apply_impl(const double* direction,
     for (const auto& job : state.jobs) {
       if (!frozen_one_electron_active(job.device.atoms, job.device.centers, frozen_atom)) continue;
       components += job.radials * job.device.components;
-      projections += 9 * job.device.first.ao_count * job.device.second.ao_count *
+      projections += 9 *
+                     projected_pairs(job.device.first, job.device.second,
+                                     job.device.first_cartesian_component_plus_one) *
                      job.device.components * ((job.radials - 1) / state.options.radial_tile + 1);
     }
   }
@@ -1263,7 +1300,9 @@ cudaError_t CudaOneElectronResponse::apply_impl(const double* direction,
       if (error == cudaSuccess) {
         state.work.component_evaluations += count * job.device.components;
         state.work.projection_terms +=
-            job.device.first.ao_count * job.device.second.ao_count * job.device.components * 9;
+            projected_pairs(job.device.first, job.device.second,
+                            job.device.first_cartesian_component_plus_one) *
+            job.device.components * 9;
         project<<<1, 128, 0, stream>>>(shape, jobs + index, reference.basis, direction, weights,
                                        raw, candidate, projected, status, false);
         error = cudaGetLastError();

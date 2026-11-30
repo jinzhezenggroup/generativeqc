@@ -35,6 +35,9 @@ struct CudaOneElectronOptions {
   std::uint64_t max_projection_terms{268'435'456};
   double symmetry_absolute_tolerance{1e-12};
   double symmetry_relative_tolerance{1e-10};
+  /** Request the validated Cartesian monomial projection. Basis records must
+   * be single monomials in the canonical Cartesian order. */
+  bool cartesian_monomials{};
 };
 
 /** Actual immutable normalized basis and effective point-charge source.
