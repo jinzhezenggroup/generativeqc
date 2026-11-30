@@ -641,7 +641,7 @@
     }
   },
   "manifest_sha256": "0b8e367ec3387a07a15f6f922de3c7e9aa0019a9362e34e2fc78f581196a0890",
-  "preprocessed_sha256": "cbd0dcee5d954587a871f415ccd770062d7b8c913a30a32b4874102d302938c4",
+  "preprocessed_sha256": "f4d6c6f026d60a795b7dec4ddca14cf4c4cc83967bea71d893ae80498d38f417",
   "schema": "generativeqc.direct-jk-aot-resource-ledger",
   "schema_version": 1,
   "shard_source_sha256": "270747aa1910fe2c92634511a44dadeb1fc5019e56e2e885aace2b8fb8d86076",
