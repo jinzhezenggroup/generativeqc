@@ -24,6 +24,8 @@ BECKE_COOPERATIVE_CONTROL_BYTES = 16
 # Topology stores atom IDs and primitive ranges in signed int64. Admission
 # below is tighter where a derived allocation or complete work would not fit.
 STATIONARY_INDEX_MAX = (1 << 63) - 1
+# The downstream CUDA grid contractions use signed 32-bit point extents.
+STATIONARY_MAX_TILE_POINTS = (1 << 31) - 1
 _SIZE_MAX = (1 << 64) - 1
 _TileLayout = TypeVar("_TileLayout")
 
@@ -56,11 +58,17 @@ def plan_stationary_cuda_grid_schedule(
     if type(grid_points) is not int or not 1 <= grid_points <= _SIZE_MAX:
         raise ValueError("stationary CUDA grid_points must be a positive uint64")
     if tile_points is not None and (
-        type(tile_points) is not int or not 1 <= tile_points <= 4096
+        type(tile_points) is not int
+        or not 1 <= tile_points <= STATIONARY_MAX_TILE_POINTS
     ):
-        raise ValueError("stationary CUDA tile_points must be None or in [1,4096]")
-    if type(preferred_tile_points) is not int or not 1 <= preferred_tile_points <= 4096:
-        raise ValueError("stationary CUDA preferred_tile_points must be in [1,4096]")
+        raise ValueError("stationary CUDA tile_points must be None or a positive int32")
+    if (
+        type(preferred_tile_points) is not int
+        or not 1 <= preferred_tile_points <= STATIONARY_MAX_TILE_POINTS
+    ):
+        raise ValueError(
+            "stationary CUDA preferred_tile_points must be a positive int32"
+        )
     candidates = (
         (tile_points,)
         if tile_points is not None
@@ -120,7 +128,7 @@ def plan_stationary_cuda_grid_work(
     for name, value, cap in (
         ("atoms", atoms, STATIONARY_INDEX_MAX),
         ("grid_points", grid_points, 1 << 40),
-        ("tile_points", tile_points, 4096),
+        ("tile_points", tile_points, STATIONARY_MAX_TILE_POINTS),
         ("max_pending_tiles", max_pending_tiles, 4096),
         ("max_pending_pair_visits", max_pending_pair_visits, 1 << 40),
     ):
@@ -186,7 +194,7 @@ def stationary_cuda_allocation_bytes(
     """Exact arena bytes, including both lane panels and the error reserve."""
     _validate_basis_shape(atoms, aos, primitives)
     for name, value, cap in (
-        ("points", points, 4096),
+        ("points", points, STATIONARY_MAX_TILE_POINTS),
         ("tasks", tasks, 4096),
         ("spins", spins, 2),
         ("sources", sources, 128),

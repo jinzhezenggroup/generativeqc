@@ -304,8 +304,10 @@ requiring at least 512 AOs, 524288 grid points and 1 GiB free device memory:
 density-fitted owners use 512 SCF points and Direct owners 1024. Other nonlocal
 owners, including low-rate FP64 devices, retain 256.
 
-`force_tile_points` independently bounds CUDA stationary-force batches (1..4096
-points). When omitted, an explicit SCF tile is inherited. With automatic SCF,
+`force_tile_points` independently bounds CUDA stationary-force batches. An
+explicit bound is a positive signed 32-bit point count, subject to the force
+owner's working-storage and work limits. When omitted, an explicit SCF tile is
+inherited. With automatic SCF,
 ordinary CUDA semilocal XC also defaults to 1024 force points, so a bare call
 uses the same two-consumer schedule as an explicit 1024-point SCF tile.
 Nonlocal large strict-FP64, gradient-dependent RKS owners, both Direct and
