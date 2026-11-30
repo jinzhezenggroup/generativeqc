@@ -1961,13 +1961,6 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     check(owner->sum_weights(lease.density, owner->at(owner->weights), owner->totals));
     check(owner->gate());
     check(owner->authenticate());
-    if (dense && owner->options.grid.wide_cartesian_grid) {
-      const auto prior = owner->grid.work().workspace_bytes;
-      check(owner->grid.retain_wide_nuclear_products(
-                std::min<std::size_t>(768ULL << 20, owner->remaining)),
-            "stationary Hessian optional wide nuclear AO products");
-      owner->charge(owner->grid.work().workspace_bytes - prior);
-    }
     if (dense && !separate && owner->grid.admits_cartesian_mixed(coordinates)) {
       const auto* energy = owner->grid.private_becke_energy();
       const auto fold_bytes = owner->geometry.cartesian_weight_fold_workspace();
@@ -2083,6 +2076,14 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       check(owner->induced.retain_metric_projection(owner->frozen_core, owner->remaining),
             "stationary Hessian optional projected metric RHS");
       owner->charge(owner->induced.work().device_bytes - prior);
+    }
+    if (dense && owner->options.grid.wide_cartesian_grid) {
+      // The grid checks the actual panel against its own lease as well. Leave
+      // this growing cache last so it cannot displace the other retained maps.
+      const auto prior = owner->grid.work().workspace_bytes;
+      check(owner->grid.retain_wide_nuclear_products(owner->remaining),
+            "stationary Hessian optional wide nuclear AO products");
+      owner->charge(owner->grid.work().workspace_bytes - prior);
     }
     owner->receipt.nuclear_pairs = owner->pairs;
     impl_ = std::move(owner);
