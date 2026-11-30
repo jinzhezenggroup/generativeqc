@@ -1667,22 +1667,19 @@ class PreparedBatch:
         return current, candidate
 
     def _item_failure_detail(self, index: int) -> str | None:
-        getter = getattr(
-            self._library, "generativeqc_batch_get_item_failure_detail_v1", None
-        )
-        if getter is None:
-            return None
+        """Copy the native detail, if published, from the current replay."""
+        getter = self._library.generativeqc_batch_get_item_failure_detail_v1
         size = ctypes.c_size_t()
         required = ctypes.byref(size)
-        if getter(self._batch, index, None, 0, required) != _native.STATUS_SUCCESS:
+        status = getter(self._batch, index, None, 0, required)
+        if status == _native.STATUS_NOT_IMPLEMENTED:
             return None
+        _native.check(self._library, status)
         capacity = size.value
         buffer = ctypes.create_string_buffer(capacity)
-        if (
-            getter(self._batch, index, buffer, capacity, required)
-            != _native.STATUS_SUCCESS
-        ):
-            return None
+        _native.check(
+            self._library, getter(self._batch, index, buffer, capacity, required)
+        )
         return buffer.value.decode("utf-8", errors="replace") or None
 
     def execute(

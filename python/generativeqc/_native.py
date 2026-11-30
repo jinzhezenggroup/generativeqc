@@ -1780,18 +1780,14 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
     library.generativeqc_batch_destroy.argtypes = [ctypes.c_void_p]
     library.generativeqc_batch_get_system_count.argtypes = [ctypes.c_void_p]
     library.generativeqc_batch_get_system_count.restype = ctypes.c_uint32
-    item_failure_detail = getattr(
-        library, "generativeqc_batch_get_item_failure_detail_v1", None
-    )
-    if item_failure_detail is not None:
-        item_failure_detail.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_uint32,
-            ctypes.POINTER(ctypes.c_char),
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_size_t),
-        ]
-        item_failure_detail.restype = ctypes.c_int
+    library.generativeqc_batch_get_item_failure_detail_v1.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_char),
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    library.generativeqc_batch_get_item_failure_detail_v1.restype = ctypes.c_int
     library.generativeqc_batch_get_last_shell_class_profile.argtypes = [
         ctypes.c_void_p,
         ctypes.POINTER(ShellClassProfileEntry),

@@ -137,13 +137,33 @@ def test_native_item_failure_details_survive_copy_and_clear_on_replay() -> None:
     assert buffer.value.decode() == result.items[2].status_detail == detail
 
 
-def test_native_item_failure_with_older_library_symbol_set(
+def test_native_library_requires_item_failure_detail_accessor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    symbol = "generativeqc_batch_get_item_failure_detail_v1"
+
+    class LibraryWithoutAccessor(ctypes.CDLL):
+        """Hide just the required export, leaving the rest of the ABI intact."""
+
+        def __getattr__(self, name: str) -> typing.Any:
+            if name == symbol:
+                raise AttributeError(name)
+            return super().__getattr__(name)
+
+    monkeypatch.setattr(_native.ctypes, "CDLL", LibraryWithoutAccessor)
+    with pytest.raises(AttributeError, match=symbol):
+        _native.load_library()
+
+
+def test_native_item_failure_without_published_detail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calculator = Calculator(method="lda-rks", basis="sto-3g", device="cpu")
     with calculator.prepare_batch([SYSTEM]) as prepared:
         monkeypatch.setattr(
-            prepared._library, "generativeqc_batch_get_item_failure_detail_v1", None
+            prepared._library,
+            "generativeqc_batch_get_item_failure_detail_v1",
+            lambda *_arguments: _native.STATUS_NOT_IMPLEMENTED,
         )
         result = prepared.execute([XYZ[:1]], properties=("energy",))
     assert result.failure_indices == (0,)
@@ -152,3 +172,33 @@ def test_native_item_failure_with_older_library_symbol_set(
     with pytest.raises(RuntimeError) as caught:
         result.raise_for_failures()
     assert str(caught.value) == "batched item failures: 0: invalid argument"
+
+
+@pytest.mark.parametrize("fail_on_copy", [False, True], ids=["size-query", "copy"])
+def test_native_item_failure_detail_query_errors_raise(
+    monkeypatch: pytest.MonkeyPatch, fail_on_copy: bool
+) -> None:
+    calculator = Calculator(method="lda-rks", basis="sto-3g", device="cpu")
+    with calculator.prepare_batch([SYSTEM]) as prepared:
+        getter = prepared._library.generativeqc_batch_get_item_failure_detail_v1
+
+        def failing_query(
+            handle: typing.Any,
+            index: int,
+            buffer: ctypes.Array[ctypes.c_char] | None,
+            capacity: int,
+            required: typing.Any,
+        ) -> int:
+            if fail_on_copy and buffer is None:
+                return getter(handle, index, buffer, capacity, required)
+            return _native.STATUS_INVALID_ARGUMENT
+
+        monkeypatch.setattr(
+            prepared._library,
+            "generativeqc_batch_get_item_failure_detail_v1",
+            failing_query,
+        )
+        with pytest.raises(
+            RuntimeError, match="GENERATIVEQC error .*: invalid argument"
+        ):
+            prepared.execute([XYZ[:1]], properties=("energy",))
