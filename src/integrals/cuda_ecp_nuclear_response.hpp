@@ -26,6 +26,9 @@ struct CudaEcpNuclearOptions {
   // The stationary adapter reserves the spin-sum work only on contractions.
   std::uint64_t max_contraction_affine_terms{UINT64_MAX};
   bool allow_validation{true};
+  /** Serial potential term visits per action, including any confirmation.
+   * 9.6M visits/action was qualified on a two-AO RTX 5090 fixture in #3357. */
+  std::uint64_t max_potential_term_visits{9'600'000};
 };
 
 /** Actual immutable normalized AoBasis and residual Gaussian ECP terms.
