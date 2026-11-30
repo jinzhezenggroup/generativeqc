@@ -31,7 +31,7 @@ generativeqc_status validate_cuda_cpks_source(const generativeqc_fock_plan* plan
 generativeqc_status create_cuda_cpks_response(
     generativeqc_fock_plan* plan, const core::System& system, const scf::FockBuildSpec& spec,
     int device, const double* coefficients, std::size_t coefficient_count, const double* energies,
-    std::size_t energy_count, unsigned occupied, unsigned vector_slots,
+    std::size_t energy_count, unsigned occupied, std::size_t vector_slots,
     std::size_t device_budget_bytes, const CudaDensityResponseAction& density_response,
     generativeqc_rhf_response_resident** output);
 

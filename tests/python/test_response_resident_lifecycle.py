@@ -25,7 +25,8 @@ def _owner(owner_type: typing.Any = CudaResidentRHFResponse) -> typing.Any:
     owner._closed = False
     owner._backend = SimpleNamespace(_ensure_open=lambda: None)
     owner.problem = SimpleNamespace(compatibility_identity="synthetic")
-    owner._free = [0, 1]
+    owner._next_slot = 0
+    owner._free = []
     owner._live = set()
     owner._retained = set()
     owner._vectors = WeakValueDictionary()
@@ -145,7 +146,6 @@ def test_solver_releases_temporaries_even_when_a_profiler_retains_them(
     # Leave room for the solver's conservative preflight; this test exercises
     # cleanup of a retained frame, independently of vector-slot admission.
     owner.vector_slots = 64
-    owner._free = list(reversed(range(owner.vector_slots)))
     retained = []
 
     def retaining_solver(*args: typing.Any, **kwargs: typing.Any) -> typing.Any:

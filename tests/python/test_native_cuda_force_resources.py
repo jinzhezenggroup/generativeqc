@@ -98,6 +98,11 @@ def planning_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         return _native.STATUS_SUCCESS
 
     return SimpleNamespace(
+        generativeqc_resource_ks_cuda_force_limits_v1=(
+            _native.load_library(
+                device="cpu"
+            ).generativeqc_resource_ks_cuda_force_limits_v1
+        ),
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_ks_options_version=lambda: 1,
         generativeqc_resource_ks_cuda_v1=state,
@@ -382,8 +387,9 @@ def test_rvv10_force_budget_uses_ragged_native_receipts(
 
 
 @pytest.mark.parametrize("native_binding", [True, False], ids=["linked", "unavailable"])
+@pytest.mark.parametrize("method", ["pbe-rks", "lda-rks", "r2scan-rks"])
 def test_ordinary_fitted_force_receipts_compose_for_the_entire_fleet(
-    planning_library: SimpleNamespace, native_binding: bool
+    planning_library: SimpleNamespace, native_binding: bool, method: str
 ) -> None:
     """A missing stationary item preserves the whole fitted compatibility plan."""
     cpu = _native.load_library(device="cpu")
@@ -410,12 +416,18 @@ def test_ordinary_fitted_force_receipts_compose_for_the_entire_fleet(
     request = resources_ks.ks_resource_request(
         [H2, HE],
         backend="cuda",
-        method="pbe-rks",
+        method=method,
         include_forces=True,
         library=planning_library,
         ks_options=KsOptions(grid=GridSpec()),
         _fitted=(None, 0, 1e-10),
     )
+    if not native_binding and method != "pbe-rks":
+        assert not request.candidates
+        assert request.unsupported_reason == (
+            "budgeted fitted CUDA LDA and r2SCAN forces require a native stationary inventory"
+        )
+        return
     assert not request.unsupported_reason
     plan = plan_resources([request], ResourceBudget()).require_feasible()
     assert any(
@@ -459,10 +471,23 @@ def test_rvv10_force_budget_requires_native_stationary_receipt(
     os.environ.get("GENERATIVEQC_ORDINARY_FITTED_FORCE_CUDA_TEST") != "1",
     reason="explicit Slurm gate with linked ordinary stationary profiles",
 )
-@pytest.mark.parametrize("functional", ["PBE", "PBE0", "B3LYP"])
+@pytest.mark.parametrize(
+    "functional,reference_functional",
+    [
+        ("LDA", "LDA_X,LDA_C_PW"),
+        ("PBE", "PBE"),
+        ("PBE0", "PBE0"),
+        ("B3LYP", "B3LYP"),
+        ("R2SCAN", "R2SCAN"),
+    ],
+    ids=["LDA", "PBE", "PBE0", "B3LYP", "R2SCAN"],
+)
 @pytest.mark.parametrize("spin", [0, 1], ids=["rks", "uks"])
 def test_ordinary_fitted_cuda_force_replays_at_minimum_native_budget(
-    functional: str, spin: int, monkeypatch: pytest.MonkeyPatch
+    functional: str,
+    reference_functional: str,
+    spin: int,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Exercise a ragged fitted fleet against independent moving-grid forces."""
     from generativeqc.batch import PreparedBatch
@@ -545,7 +570,7 @@ def test_ordinary_fitted_cuda_force_replays_at_minimum_native_budget(
         energy, forces = reference(
             calculator,
             fitted=True,
-            functional=functional,
+            functional=reference_functional,
             spin=spin,
             atom_values=atoms,
             grid_level=1,
@@ -574,10 +599,17 @@ def test_stationary_reservations_remain_inside_native_ledger_limit(
         ledger.close()
 
 
-def test_unbuilt_descriptor_capacity_preserves_output_and_validates_abi() -> None:
-    """Exercise the compiled host ABI, not the metadata doubles above."""
-    calculator = Calculator(method="pbe-rks")
+def test_descriptor_capacity_matches_build_and_validates_abi() -> None:
+    """Check the same supported shape with either linked or unbuilt PBE AOT."""
+    grid = GridSpec(24, 12, 24)
+    calculator = Calculator(method="pbe-rks", ks_options=KsOptions(grid=grid))
     library = calculator._library
+    model_available = library.generativeqc_ks_stationary_cuda_model_available_v1
+    model_available.argtypes = [
+        ctypes.POINTER(_native.MethodDescriptor),
+        ctypes.POINTER(ctypes.c_int),
+    ]
+    model_available.restype = ctypes.c_int
     query = library.generativeqc_resource_ks_stationary_cuda_v1
     query.argtypes = [
         ctypes.POINTER(_native.MethodDescriptor),
@@ -589,24 +621,39 @@ def test_unbuilt_descriptor_capacity_preserves_output_and_validates_abi() -> Non
     query.restype = ctypes.c_int
     descriptor = calculator._method_descriptor(systems=[H2])
     shape = (ctypes.c_uint64 * 7)(2, 2, 6, 2 * 24 * 12 * 24, 0, 0, 0)
-    output = (ctypes.c_uint64 * 9)(*[991] * 9)
-    assert (
-        query(ctypes.byref(descriptor), shape, 7, output, 9)
-        == _native.STATUS_NOT_IMPLEMENTED
+    sentinel = [991] * 9
+    output = (ctypes.c_uint64 * 9)(*sentinel)
+    linked = ctypes.c_int(-1)
+    assert model_available(ctypes.byref(descriptor), ctypes.byref(linked)) == (
+        _native.STATUS_SUCCESS
     )
-    assert list(output) == [991] * 9
+    assert linked.value in (0, 1)
+    status = query(ctypes.byref(descriptor), shape, 7, output, 9)
+    if linked.value:
+        assert status == _native.STATUS_SUCCESS
+        grid_bytes, provider, minimum, cached, total, retained, *launch = output
+        assert 0 < minimum <= cached
+        assert 0 < total == grid_bytes + provider + minimum
+        assert retained == grid_bytes + provider + cached
+        assert all(launch)
+    else:
+        assert status == _native.STATUS_NOT_IMPLEMENTED
+        assert list(output) == sentinel
+
+    output[:] = sentinel
     descriptor.abi_version += 1
     assert (
         query(ctypes.byref(descriptor), shape, 7, output, 9)
         == _native.STATUS_ABI_MISMATCH
     )
+    assert list(output) == sentinel
     descriptor.abi_version -= 1
     shape[0] = 0
     assert (
         query(ctypes.byref(descriptor), shape, 7, output, 9)
         == _native.STATUS_INVALID_ARGUMENT
     )
-    assert list(output) == [991] * 9
+    assert list(output) == sentinel
 
 
 def test_cpu_prepared_capacity_is_unqualified_and_transactional() -> None:

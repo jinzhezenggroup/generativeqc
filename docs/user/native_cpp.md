@@ -29,6 +29,45 @@ calculation releases its reservation. This is not allocator telemetry or an RSS
 bound. Fitting, ECP, preliminary guess providers, and CUDA are outside this
 Direct HF admission.
 
+## Shared host cap for Direct CPU KS batches
+
+For named, all-electron, strict-FP64 Direct CPU LDA/PBE RKS or UKS fleets, use
+`Batch::prepare_named_ks_with_direct_host_resources` (C ABI:
+`generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1`). Set the
+method descriptor to the PBE RKS or UKS transport carrier matching the catalog
+program's spin; the named selector chooses the electronic model. Force requests
+must include KS export, and every prepared item must advertise analytic forces.
+An energy-only lease cannot later be used for forces.
+
+Create one shared pool, then prepare each fleet with its own effective local
+cap:
+
+```cpp
+generativeqc::HostResources pool{shared_limit_bytes};
+auto batch = generativeqc::Batch::prepare_named_ks_with_direct_host_resources(
+    context, systems, controls, named_program, pool, fleet_limit_bytes,
+    GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES);
+```
+
+For force admission, keep `GENERATIVEQC_BATCH_DISABLE_KS_EXPORT` unset.
+
+Pass the effective per-batch byte cap as `maximum_bytes` and a
+`HostResources` pool with its own shared cap. The per-batch cap covers that
+fleet's retained capacity plus its largest serialized workspace. The shared
+pool covers retained capacity across all live leases plus the largest workspace
+among them. Preparation and replay using the same pool serialize workspace use,
+including across contexts. A short local or shared cap fails preparation without
+publishing a batch or retrying without the lease.
+
+The ordinary LDA/PBE admission excludes density fitting, packed ERIs, ECPs,
+preliminary guesses, and incremental Direct J/K. Do not infer admission for a
+hybrid or corrected model from this LDA/PBE scope: the native provider checks
+the exact program and execution options. The reservation is a modeled numeric
+capacity bound, not a process-RSS limit. Preparation copies its inputs and
+retains the shared ledger; the `HostResources` metadata object may be destroyed
+after preparation, but the `Context` must outlive the batch. Destroying the
+batch releases its reservation.
+
 ## Complete named KS programs
 
 Use `generativeqc::prepare_named_ks` for compiler catalog names. With an existing

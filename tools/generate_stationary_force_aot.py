@@ -24,6 +24,7 @@ from generativeqc_compiler.method.stationary_cuda import (
     QUALIFIED_SPD_AOT_SHARDS,
     QUALIFIED_SPD_COMPONENTS,
     emit_stationary_aot_cuda,
+    emit_stationary_bundled_wrapper_cuda,
     emit_stationary_component_aot_wrapper_cuda,
     emit_stationary_profile_aot_cuda,
     emit_stationary_profile_aot_wrapper_cuda,
@@ -81,12 +82,33 @@ def main() -> None:
     split.add_argument(
         "--wrapper-only", action="store_true", help="Emit an s/p profile wrapper only"
     )
+    split.add_argument(
+        "--bundle-wrapper",
+        action="store_true",
+        help="Emit a namespaced package wrapper",
+    )
     parser.add_argument(
         "--all-shards",
         action="store_true",
         help="Emit all shared s/p/d primitive shards in one generation pass",
     )
     args = parser.parse_args()
+    if args.bundle_wrapper:
+        if (
+            args.profile is None
+            or args.functional is not None
+            or args.spin is not None
+            or args.shard_index is not None
+        ):
+            parser.error("--bundle-wrapper requires exactly one --profile")
+        source = emit_stationary_bundled_wrapper_cuda(
+            args.profile,
+            component=args.component_domain == "spd",
+            iterations=args.iterations,
+            source_cache=args.source_cache,
+        )
+        write_if_changed(args.output, source)
+        return
     if args.source_cache is not None and not (
         args.primitive_only or args.wrapper_only or args.component_domain == "spd"
     ):

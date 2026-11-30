@@ -53,6 +53,7 @@ struct Layout {
   std::size_t bytes{}, matrix{}, matrices{}, fields{}, basis_elements{}, ao_elements{};
   std::size_t status{}, count{}, active{}, ao{}, base{}, direction{}, coefficients{};
   std::size_t reference{}, candidate{}, pairs{}, tensor{}, tensor_bytes{};
+  std::size_t pair_tile_points{};
   maps::Extents extents{};
   std::size_t full_fields{}, base_partial{}, right_partial{}, left_fields{}, mixed_fields{};
   std::size_t right_ao{}, right_density{}, right_weights{}, right_points{}, zero_density{};
@@ -103,8 +104,7 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
       ((wb97mv || unscaled) && (options.exchange_scale != 1 || options.correlation_scale != 1)) ||
       !std::isfinite(options.exchange_scale) || options.exchange_scale < 0 ||
       !std::isfinite(options.correlation_scale) || options.correlation_scale < 0 ||
-      (nonlocal && (!options.pair_tile_points || options.pair_tile_points > 256 ||
-                    !options.max_pair_evaluations)))
+      (nonlocal && !options.max_pair_evaluations))
     return false;
   if (options.revised_nonlocal) {
     const auto& parameters = *options.revised_nonlocal;
@@ -128,8 +128,11 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
       !product(plan.ao_elements, 4, plan.ao_elements))
     return false;
   const bool wide_grid = options.wide_cartesian_grid;
+  const bool cartesian_tiles = cuda_grid_tiled_cartesian_atom_extent(shape.atoms);
+  // Wide contractions pass the AO order to the signed cuBLAS interface.
+  // Their checked work and byte plans, not a fixed basis size, bound admission.
   if ((wide_grid && (!factored || !options.supports_wide_cartesian_grid() || shape.nao <= 96 ||
-                     shape.nao > 256 || shape.atoms > 96 || shape.points > 96 * 1024)) ||
+                     shape.nao > std::numeric_limits<int>::max() || shape.points > 96 * 1024)) ||
       (factored &&
        (nonlocal || shape.spins != 1 || shape.points < 4096 ||
         (options.nuclear_response && !options.max_nuclear_adjoint_bytes) ||
@@ -151,19 +154,18 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
   };
   static_assert(sizeof(std::size_t) <= sizeof(double));
   plan.extents = {shape.nao, shape.points};
-  std::size_t features{}, potential{}, pair_elements{};
-  if ((!factored && (maps::workspace_features(plan.extents, features) != cudaSuccess ||
-                     maps::workspace_potential(plan.extents, potential) != cudaSuccess)) ||
-      (nonlocal && (!product(std::min(shape.points, options.pair_tile_points),
-                             std::min(shape.points, options.pair_tile_points), pair_elements) ||
-                    !product(pair_elements, options.nuclear_response ? 10 : 4, pair_elements))))
+  std::size_t features{}, potential{};
+  if (!factored && (maps::workspace_features(plan.extents, features) != cudaSuccess ||
+                    maps::workspace_potential(plan.extents, potential) != cudaSuccess))
     return false;
   plan.tensor_bytes = std::max(features, potential);
   if (wide_grid && !options.nuclear_response) {
     // CPKS uses the same admitted contractions, but needs neither moving AO
     // panels nor nuclear adjoint scratch. One feature product per AO field.
-    plan.tensor_bytes =
-        2 * ad::FixedPotential::ao_count * shape.nao * potential_tile_limit * sizeof(double);
+    if (!product(shape.nao,
+                 2 * ad::FixedPotential::ao_count * potential_tile_limit * sizeof(double),
+                 plan.tensor_bytes))
+      return false;
     using nuclear_maps::add_work;
     if (!add_work(plan.reference_work, {shape.points, shape.nao, shape.nao, 4}) ||
         !add_work(plan.reference_work,
@@ -181,13 +183,15 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
       // Every consumer is bound to the three-strip feature kernel, tiled
       // potential and read-only fused adjoint. Do not reserve affine scratch
       // or admit an affine fallback under these lower semantic work counts.
-      std::size_t energy_bytes{}, sum_work{};
+      std::size_t energy_bytes{}, sum_work{}, matrix_bytes{}, tile_bytes{};
       if (nuclear_maps::workspace_energy_sum(plan.nuclear_extents, energy_bytes) != cudaSuccess ||
-          !nuclear_maps::work_energy_sum(plan.nuclear_extents, sum_work))
+          !nuclear_maps::work_energy_sum(plan.nuclear_extents, sum_work) ||
+          !product(plan.matrix, 2 * sizeof(double), matrix_bytes) ||
+          !product(shape.nao,
+                   2 * ad::MovingPotential::ao_count * potential_tile_limit * sizeof(double),
+                   tile_bytes))
         return false;
-      plan.tensor_bytes = std::max(
-          {energy_bytes, 2 * plan.matrix * sizeof(double),
-           2 * ad::MovingPotential::ao_count * shape.nao * potential_tile_limit * sizeof(double)});
+      plan.tensor_bytes = std::max({energy_bytes, matrix_bytes, tile_bytes});
       using nuclear_maps::add_work;
       const auto feature_bound = [&](std::size_t& total, unsigned products, unsigned epilogue) {
         const auto rows = wide_grid ? shape.nao : 96;
@@ -241,14 +245,41 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
         return false;
     }
   }
+  const auto tensor_elements = plan.tensor_bytes / sizeof(double);
+  std::size_t pair_elements{};
+  if (nonlocal) {
+    const auto fields = options.nuclear_response ? 10U : 4U;
+    plan.pair_tile_points = std::min(shape.points, options.pair_tile_points);
+    if (!plan.pair_tile_points) {
+      // Pair tiles and affine maps use the same stream, and each tile is
+      // reduced before a map can reuse its scratch. Grow within the sum of
+      // the incumbent pair reservation and the tensor-map reservation.
+      const auto seed = std::min(shape.points, std::size_t{256});
+      const auto pair_capacity = tensor_elements / fields + seed * seed;
+      const auto pair_limit = std::min<std::uint64_t>(pair_capacity, options.max_pair_evaluations);
+      // Bisection by division keeps the capacity proof exact at integer limits.
+      std::size_t lower = 1, upper = std::min<std::uint64_t>(shape.points, pair_limit);
+      while (lower < upper) {
+        const auto middle = lower + (upper - lower + 1) / 2;
+        if (middle <= pair_limit / middle)
+          lower = middle;
+        else
+          upper = middle - 1;
+      }
+      plan.pair_tile_points = lower;
+    }
+    if (!product(plan.pair_tile_points, plan.pair_tile_points, pair_elements) ||
+        !product(pair_elements, fields, pair_elements))
+      return false;
+  }
   if (!reserve(1, plan.status) ||
       (nonlocal && (!reserve(1, plan.count) || !reserve(shape.points, plan.active))) ||
       !reserve(plan.ao_elements, plan.ao) || !reserve(plan.fields, plan.base) ||
       !reserve(plan.fields, plan.direction) || !reserve(plan.fields, plan.coefficients) ||
       !reserve(plan.matrices, plan.reference) || !reserve(plan.matrices, plan.candidate) ||
-      !reserve(pair_elements, plan.pairs) ||
-      !reserve(plan.tensor_bytes / sizeof(double), plan.tensor))
+      !reserve(std::max(pair_elements, tensor_elements), plan.tensor))
     return false;
+  plan.pairs = plan.tensor;
   if (options.nuclear_response &&
       (!reserve(plan.full_fields, plan.base_partial) ||
        !reserve(plan.full_fields, plan.right_partial) ||
@@ -275,8 +306,8 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
     if (fused) {
       // The fused build keeps its products in registers. Reserve only the
       // later column reduction scratch for the geometry producer's full warp.
-      scratch_bytes = 3 * std::min(shape.atoms, cuda_grid_tiled_cartesian_atoms) * adjoint_blocks *
-                      sizeof(double);
+      const auto rows = cartesian_tiles ? 3 * shape.atoms : std::size_t{1};
+      scratch_bytes = rows * adjoint_blocks * sizeof(double);
       planned = adjoints::work_fused_ao({shape.nao, shape.points}, plan.adjoint_build_work);
     } else {
       planned = adjoints::workspace_feature_direction(extents, first) == cudaSuccess &&
@@ -343,7 +374,7 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
       const auto before = elements;
       // Packed rows are cheap in the small, fused Cartesian domain. Keep the
       // original masked scan when the adjoint cannot spare the extra storage.
-      if (fused && shape.atoms >= 12 && shape.atoms <= cuda_grid_tiled_cartesian_atoms &&
+      if (fused && shape.atoms >= 12 && cartesian_tiles &&
           (!reserve((shape.atoms * (shape.nao + 1) + 1) / 2, plan.cartesian_ao_owners) ||
            !fits())) {
         elements = before;
@@ -384,7 +415,7 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
       elements = before;
   }
   if (options.nuclear_response && plan.adjoint_bytes && shape.spins == 1 && !nonlocal &&
-      shape.atoms > cuda_grid_cartesian_atoms && shape.atoms <= cuda_grid_tiled_cartesian_atoms &&
+      shape.atoms > cuda_grid_cartesian_atoms && cartesian_tiles &&
       code == semilocal_family_code(SemilocalFamily::R2scan)) {
     // Never evict a required jet or adjoint to admit this optional lattice mask.
     const auto before = elements;
@@ -2365,10 +2396,10 @@ cudaError_t CudaWb97mvGridResponse::evaluate(bool response, bool defer_status) n
   auto& pairs = response ? work_.response_pairs : work_.reference_pairs;
   const auto work = static_cast<std::uint64_t>(count) * count;
   if (!defer_status && work > UINT64_MAX - pairs) return failure(cudaErrorInvalidValue);
-  for (std::size_t row = 0; row < count; row += options_.pair_tile_points)
-    for (std::size_t column = 0; column < count; column += options_.pair_tile_points) {
-      const auto rows = std::min(count - row, options_.pair_tile_points);
-      const auto columns = std::min(count - column, options_.pair_tile_points);
+  for (std::size_t row = 0; row < count; row += plan.pair_tile_points)
+    for (std::size_t column = 0; column < count; column += plan.pair_tile_points) {
+      const auto rows = std::min(count - row, plan.pair_tile_points);
+      const auto columns = std::min(count - column, plan.pair_tile_points);
       if (const auto& revised = options_.revised_nonlocal)
         ad::rvv10_pairs<<<maps::blocks(rows * columns), 128, 0, stream>>>(
             arena + plan.base, arena + plan.direction, reference_.weights, reference_.points,
@@ -2477,10 +2508,10 @@ cudaError_t CudaWb97mvGridResponse::evaluate_nuclear(bool response, bool defer_s
         shape_.points, response, partials, arena + plan.energy, status);
   auto error = cudaGetLastError();
   if (error != cudaSuccess) return drain(error, stream);
-  for (std::size_t row = 0; row < count; row += options_.pair_tile_points)
-    for (std::size_t column = 0; column < count; column += options_.pair_tile_points) {
-      const auto rows = std::min(count - row, options_.pair_tile_points);
-      const auto columns = std::min(count - column, options_.pair_tile_points);
+  for (std::size_t row = 0; row < count; row += plan.pair_tile_points)
+    for (std::size_t column = 0; column < count; column += plan.pair_tile_points) {
+      const auto rows = std::min(count - row, plan.pair_tile_points);
+      const auto columns = std::min(count - column, plan.pair_tile_points);
       if (const auto& revised = options_.revised_nonlocal)
         nuclear_ad::rvv10_pairs<<<maps::blocks(rows * columns), 128, 0, stream>>>(
             arena + plan.base, arena + plan.direction, reference_.weights, reference_.points,
