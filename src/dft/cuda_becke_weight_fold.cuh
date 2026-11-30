@@ -96,7 +96,8 @@ __global__ void tile_rank(int atoms, int owner, const Vector* centers, const Rad
   const int atom = threadIdx.x, point = blockIdx.x;
   const int coordinates = 3 * atoms;
   const int pitch = coordinates * (2 * atoms + 2);
-  __shared__ double pvalues[96], denominator, fraction;
+  extern __shared__ double pvalues[];
+  __shared__ double denominator, fraction;
   radii += point * atoms;
   edges += point * (atoms * (atoms - 1) / 2);
   products += point * atoms;
