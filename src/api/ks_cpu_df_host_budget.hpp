@@ -108,10 +108,10 @@ class CpuKsHostAdmission {
       if (derivative_workspace_ && forces() && !saddle_ecp_forces_)
         throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                                    "CPU Hessian host force reservation requires all electrons");
-      if (!derivative_workspace_)
+      if (!derivative_workspace_ && !auxiliary)
         throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                                   "CPU DF KS host admission excludes effective core potentials");
-      validate_host_hessian_system(system, hessian_identity_);
+                                   "CPU DF KS ECP host admission requires an explicit auxiliary");
+      if (derivative_workspace_) validate_host_hessian_system(system, hessian_identity_);
       if (generativeqc_resource_ecp_workspace_v1(orbital.aos, orbital.cartesian_aos,
                                                  system.atoms.size(), orbital.primitives,
                                                  system.ecp_terms.size(), 0, &ecp_workspace))

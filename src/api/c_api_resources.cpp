@@ -1683,8 +1683,17 @@ static int ks_cpu_fleet(const std::uint64_t* shapes, std::size_t shape_count,
           shape[0],  shape[1],  shape[2],       shape[3],       shape[4],  shape[5],
           shape[6],  shape[7],  shape[8],       shape[9],       shape[10], shape[11],
           shape[12], shape[13], shape[14] != 0, shape[15] != 0, shape[16]};
-      if (fitted)
+      if (fitted) {
+        if (item.ecp_terms) {
+          std::uint64_t workspace{};
+          if (generativeqc_resource_ecp_workspace_v1(item.orbital_aos, item.cartesian_aos,
+                                                     item.atoms, item.primitives, item.ecp_terms, 0,
+                                                     &workspace) ||
+              workspace != item.ecp_workspace)
+            throw std::invalid_argument("CPU DF KS fleet requires the native ECP workspace");
+        }
         item.cpu_df = scf::CpuKsDfHostShape{shape[17], shape[18], shape[19], shape[20], shape[21]};
+      }
       return item;
     };
     const auto execution = scf::cpu_ks_host_execution(packed_cap != 0, forces);

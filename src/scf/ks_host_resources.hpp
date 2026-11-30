@@ -140,11 +140,11 @@ inline std::array<std::uint64_t, 16> ks_host_resources(
   if (forces && (shape.nonlocal_correlation || shape.maximum_angular > 3))
     throw std::invalid_argument("CPU KS force inventory requires local XC and s/p/d/f topology");
   const auto& df = shape.cpu_df;
-  if (df &&
-      (!cpu || packed_eri || shape.nonlocal_correlation || shape.ecp_terms || shape.ecp_workspace ||
-       shape.maximum_angular > 3 || !df->aos || df->cartesian_aos < df->aos || !df->shells ||
-       df->shells > df->aos || df->primitives < df->shells || df->maximum_angular > 3))
-    throw std::invalid_argument("CPU DF KS inventory requires all-electron s/p/d/f topology");
+  if (df && (!cpu || packed_eri || shape.nonlocal_correlation ||
+             ((shape.ecp_terms != 0) != (shape.ecp_workspace != 0)) || shape.maximum_angular > 3 ||
+             !df->aos || df->cartesian_aos < df->aos || !df->shells || df->shells > df->aos ||
+             df->primitives < df->shells || df->maximum_angular > 3))
+    throw std::invalid_argument("CPU DF KS inventory requires a valid s/p/d/f topology");
   const auto orbital_square = product({shape.orbital_aos, shape.orbital_aos});
   const auto cartesian_square = product({shape.cartesian_aos, shape.cartesian_aos});
   const auto orbital_fourth = cpu && !df ? product({orbital_square, orbital_square}) : 0;
@@ -269,7 +269,10 @@ inline std::array<std::uint64_t, 16> ks_host_resources(
                       product({8, shape.atoms, shape.atoms}), product({64, shape.atoms}), 8});
   Bytes setup = 0;
   if (df) {
-    setup = sum({df_setup, quadrature, basis});
+    // The one-electron ECP builder runs during preparation. The retained
+    // H'/S' panels are already charged to the provider; the streamed force
+    // consumes those panels instead of rebuilding the ECP operator.
+    setup = sum({df_setup, quadrature, basis, shape.ecp_workspace});
   } else if (cpu) {
     // Both spherical value sources use the same shell-quartet visitor. Keep
     // the ordinary setup allowance; only the retained value extent changes.
