@@ -547,7 +547,7 @@ def assert_policy(workflow: dict[str, Any], action: dict[str, Any]) -> None:
     for job, primary in [
         ("master-cpu-cache", "master_cpu_ccache"),
         ("cpu", "cpu_ccache"),
-        ("python", "python_ccache"),
+        ("python-native", "python_ccache"),
         ("cpu-benchmark", "benchmark_ccache"),
     ]:
         scope = workflow["jobs"][job]
@@ -570,7 +570,7 @@ def assert_policy(workflow: dict[str, Any], action: dict[str, Any]) -> None:
                     ("", "prose"),
                 ]:
                     prose = (
-                        job in {"cpu", "python"}
+                        job in {"cpu", "python-native"}
                         and selector_outcome == "success"
                         and test_scope == "prose"
                     )

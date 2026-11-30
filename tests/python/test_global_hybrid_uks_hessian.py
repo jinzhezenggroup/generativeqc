@@ -116,7 +116,7 @@ def test_full_range_coupled_response_matches_independent_spin_blocks(
 
 
 def test_full_range_uks_raw_hessian_matches_independent_moving_grid_gradients(
-    full_range_uks: tuple, tmp_path: Path, record_property: object
+    full_range_uks: tuple, cpu_hessian_jit_cache: Path, record_property: object
 ) -> None:
     """Freeze raw 2e-8 invariants and independent 1e-5 Eh/Bohr² matrix gates.
 
@@ -136,10 +136,10 @@ def test_full_range_uks_raw_hessian_matches_independent_moving_grid_gradients(
             CompositeRKSResponse.from_native(batch, basis) as operator,
         ):
             result = composite_rks_hvp(
-                operator, DIRECTION, cache=tmp_path, solver_options=SOLVER
+                operator, DIRECTION, cache=cpu_hessian_jit_cache, solver_options=SOLVER
             )
             hessian = composite_rks_hessian(
-                operator, cache=tmp_path, solver_options=SOLVER
+                operator, cache=cpu_hessian_jit_cache, solver_options=SOLVER
             )
             assert not result.diagnostics["public_calculator_endpoint"]
             assert not hessian.diagnostics["public_calculator_endpoint"]
@@ -178,7 +178,7 @@ def test_full_range_uks_raw_hessian_matches_independent_moving_grid_gradients(
             )
             second = np.random.default_rng(2944).normal(size=DIRECTION.shape) * 0.03
             other = composite_rks_hvp(
-                operator, second, cache=tmp_path, solver_options=SOLVER
+                operator, second, cache=cpu_hessian_jit_cache, solver_options=SOLVER
             )
             assert np.sum(second * result.value) == pytest.approx(
                 np.sum(DIRECTION * other.value), abs=2e-8
@@ -229,7 +229,7 @@ def test_full_range_uks_raw_hessian_matches_independent_moving_grid_gradients(
 
 
 def test_full_range_uks_wrong_spin_state_and_failed_response_recover(
-    full_range_uks: tuple, tmp_path: Path
+    full_range_uks: tuple, cpu_hessian_jit_cache: Path
 ) -> None:
     """Keep charge/spin identities, generation invalidation and bounded failures."""
     calculator, _, representation = full_range_uks
@@ -272,14 +272,14 @@ def test_full_range_uks_wrong_spin_state_and_failed_response_recover(
                     composite_rks_hvp(
                         current,
                         DIRECTION,
-                        cache=tmp_path,
+                        cache=cpu_hessian_jit_cache,
                         solver_options=GMRESOptions(max_workspace_bytes=1),
                     )
                 with pytest.raises(ResponseSolveError):
                     composite_rks_hvp(
                         current,
                         DIRECTION,
-                        cache=tmp_path,
+                        cache=cpu_hessian_jit_cache,
                         solver_options=GMRESOptions(
                             atol=1e-14, rtol=1e-13, max_iterations=1
                         ),
@@ -287,7 +287,10 @@ def test_full_range_uks_wrong_spin_state_and_failed_response_recover(
                 with pytest.raises(ValueError, match="output_budget_bytes"):
                     composite_rks_hessian(current, output_budget_bytes=1)
                 recovered = composite_rks_hvp(
-                    current, DIRECTION, cache=tmp_path, solver_options=SOLVER
+                    current,
+                    DIRECTION,
+                    cache=cpu_hessian_jit_cache,
+                    solver_options=SOLVER,
                 )
                 assert recovered.diagnostics["response_residual_norm"] < 2e-10
                 assert not recovered.diagnostics["public_calculator_endpoint"]

@@ -364,27 +364,25 @@ def test_cpu_coupled_consumer_links_and_runs_without_python_on_path(
         f'set_target_properties(native_core PROPERTIES IMPORTED_LOCATION "{core.as_posix()}"\n'
         f'  INTERFACE_INCLUDE_DIRECTORIES "{ROOT.as_posix()}/include")\n'
         "generativeqc_add_host_ks_response(host_cpks host_leaves native_core)\n"
+        # The standalone macros belong to the probe entry points, not grid.cpp.
+        f'add_library(probe_grid OBJECT "{ROOT.as_posix()}/src/dft/grid.cpp")\n'
+        f'target_include_directories(probe_grid PRIVATE "{tmp_path.as_posix()}")\n'
+        "target_link_libraries(probe_grid PRIVATE host_cpks)\n"
         f'add_executable(consumer consumer.cpp "{ROOT.as_posix()}/tests/native/host_ks_response_probe.cpp")\n'
         "target_link_libraries(consumer PRIVATE host_cpks)\n"
-        f'add_executable(nuclear_consumer nuclear.cpp "{ROOT.as_posix()}/tests/native/host_xc_nuclear_probe.cpp"\n'
-        f'  "{ROOT.as_posix()}/src/dft/grid.cpp")\n'
-        f'target_include_directories(nuclear_consumer PRIVATE "{tmp_path.as_posix()}")\n'
-        "target_link_libraries(nuclear_consumer PRIVATE host_cpks)\n"
+        f'add_executable(nuclear_consumer nuclear.cpp "{ROOT.as_posix()}/tests/native/host_xc_nuclear_probe.cpp")\n'
+        "target_link_libraries(nuclear_consumer PRIVATE host_cpks probe_grid)\n"
         f'add_executable(integral_consumer integral.cpp "{ROOT.as_posix()}/tests/native/host_nuclear_integrals_probe.cpp")\n'
         "target_link_libraries(integral_consumer PRIVATE host_cpks)\n"
         f'add_executable(mixed_consumer "{ROOT.as_posix()}/tests/native/host_mixed_primitives_probe.cpp")\n'
         "target_compile_definitions(mixed_consumer PRIVATE GENERATIVEQC_HOST_MIXED_STANDALONE)\n"
         "target_link_libraries(mixed_consumer PRIVATE host_cpks)\n"
-        f'add_executable(grid_column_consumer "{ROOT.as_posix()}/tests/native/host_grid_mixed_geometry_probe.cpp"\n'
-        f'  "{ROOT.as_posix()}/src/dft/grid.cpp")\n'
+        f'add_executable(grid_column_consumer "{ROOT.as_posix()}/tests/native/host_grid_mixed_geometry_probe.cpp")\n'
         "target_compile_definitions(grid_column_consumer PRIVATE GENERATIVEQC_MIXED_GRID_STANDALONE=1)\n"
-        f'target_include_directories(grid_column_consumer PRIVATE "{tmp_path.as_posix()}")\n'
-        "target_link_libraries(grid_column_consumer PRIVATE host_cpks)\n"
-        f'add_executable(xc_column_consumer "{ROOT.as_posix()}/tests/native/host_xc_column_probe.cpp"\n'
-        f'  "{ROOT.as_posix()}/src/dft/grid.cpp")\n'
+        "target_link_libraries(grid_column_consumer PRIVATE host_cpks probe_grid)\n"
+        f'add_executable(xc_column_consumer "{ROOT.as_posix()}/tests/native/host_xc_column_probe.cpp")\n'
         "target_compile_definitions(xc_column_consumer PRIVATE GENERATIVEQC_XC_COLUMN_STANDALONE=1)\n"
-        f'target_include_directories(xc_column_consumer PRIVATE "{tmp_path.as_posix()}")\n'
-        "target_link_libraries(xc_column_consumer PRIVATE host_cpks)\n"
+        "target_link_libraries(xc_column_consumer PRIVATE host_cpks probe_grid)\n"
     )
     (tmp_path / "consumer.cpp").write_text(
         r"""

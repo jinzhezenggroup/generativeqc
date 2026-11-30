@@ -31,7 +31,7 @@ def test_reference_setup_is_after_build_and_before_reference_tests() -> None:
     ]
     names = re.findall(r"^      - name: (.+)$", python_job, flags=re.MULTILINE)
     assert (
-        names.index("Build the CPU native library")
+        names.index("Install shared Python CPU test package")
         < names.index("Prepare pinned GFN1 and D3 reference inputs")
         < names.index("Run Python tests with coverage")
     )

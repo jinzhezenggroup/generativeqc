@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes as ct
+import os
 import subprocess
 import time
 from typing import TYPE_CHECKING, Any, cast
@@ -375,19 +376,23 @@ def test_raw_stationary_symmetry_translation_bilinearity_and_d3_once(
 
 
 def test_native_stationary_executable_without_python(native: Any) -> None:
+    env = {
+        "PATH": "/no-python",
+        "PYTHONPATH": "/no-python",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+    }
+    if "LD_LIBRARY_PATH" in os.environ:
+        env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
     result = subprocess.run(
         [str(native._hessian_executable)],
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
         timeout=300,
-        env={
-            "PATH": "/no-python",
-            "PYTHONPATH": "/no-python",
-            "OMP_NUM_THREADS": "1",
-            "OPENBLAS_NUM_THREADS": "1",
-        },
+        env=env,
     )
+    assert result.returncode == 0, result.stdout + result.stderr
     assert "native stationary RKS/UKS columns" in result.stdout
 
 

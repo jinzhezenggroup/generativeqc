@@ -68,7 +68,14 @@ def test_valid_scratch_or_stdout_is_preserved(
     assert json.loads(rendered) == payload
 
 
-def test_direct_script_applies_guard_before_probe_execution(tmp_path: Path) -> None:
+@pytest.mark.parametrize("repository_on_pythonpath", [False, True])
+def test_direct_script_applies_guard_before_probe_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository_on_pythonpath: bool
+) -> None:
+    if repository_on_pythonpath:
+        monkeypatch.setenv("PYTHONPATH", str(Path(sweep.__file__).resolve().parents[1]))
+    else:
+        monkeypatch.delenv("PYTHONPATH", raising=False)
     directory = tmp_path / "benchmarks"
     directory.mkdir()
     for filename in ("cpu_linalg_sweep.py", "_retention.py"):

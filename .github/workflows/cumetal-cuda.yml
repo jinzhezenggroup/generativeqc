@@ -60,6 +60,9 @@ jobs:
     name: CUDA runtime tests (CuMetal / Apple GPU)
     needs: merge_queue_liveness
     if: needs.merge_queue_liveness.outputs.active != 'false'
+    permissions:
+      contents: read
+      actions: read
     outputs:
       test_scope: ${{ steps.prose_scope.outcome == 'success' && steps.prose_scope.outputs.scope == 'prose' && 'prose' || 'full' }}
     runs-on: macos-26
@@ -263,6 +266,51 @@ jobs:
           restore-keys: |
             cumetal-qc-jit-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.CUMETAL_TOOLCHAIN_ID }}-${{ env.CUMETAL_COMMIT }}-cumetal-ir-fast48-
 
+      # Merge groups cannot see PR-owned caches. On a normal-cache miss,
+      # reuse only verified compiler objects from a successful master night.
+      - name: Discover trusted CuMetal compiler snapshot
+        id: cumetal_snapshot
+        if: github.repository == 'jinzhezenggroup/generativeqc' && steps.generativeqc_ccache.outcome == 'success' && steps.generativeqc_ccache.outputs.cache-matched-key == '' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .venv/bin/python tools/ci_cpu_ccache_snapshot.py discover --profile cumetal
+
+      - name: Download trusted CuMetal compiler snapshot
+        id: cumetal_snapshot_download
+        if: steps.cumetal_snapshot.outcome == 'success' && steps.cumetal_snapshot.outputs.artifact_id != '' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          artifact-ids: ${{ steps.cumetal_snapshot.outputs.artifact_id }}
+          run-id: ${{ steps.cumetal_snapshot.outputs.run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ steps.cumetal_snapshot.outputs.stage }}/download
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Verify and activate CuMetal compiler snapshot
+        if: steps.cumetal_snapshot_download.outcome == 'success' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          CUMETAL_CACHE_STAGE: ${{ steps.cumetal_snapshot.outputs.stage }}
+        run: |
+          set -eu
+          .venv/bin/python tools/ci_cpu_ccache_snapshot.py verify --profile cumetal
+          .venv/bin/python tools/ci_cpu_ccache_snapshot.py activate --profile cumetal
+
+      - name: Discard CuMetal compiler snapshot staging
+        if: always() && steps.cumetal_snapshot.outputs.stage != '' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          CUMETAL_CACHE_STAGE: ${{ steps.cumetal_snapshot.outputs.stage }}
+        run: .venv/bin/python tools/ci_cpu_ccache_snapshot.py cleanup --profile cumetal
+
       - name: Build pinned CuMetal
         if: (steps.cache-cumetal.outputs.cache-hit != 'true') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         env:
@@ -296,27 +344,6 @@ jobs:
       - name: Verify CuMetal
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         run: CUMETAL_ROOT="$CUMETAL_PREFIX" "$CUMETAL_PREFIX/bin/cumetal" doctor
-
-      - name: Compare exact retained CuMetal PTX
-        id: retained_ptx
-        # A compiler result cannot replace the real QC endpoint gate below.
-        if: (github.event_name == 'pull_request' && github.event.pull_request.number == 1997 && github.event.action == 'synchronize' && github.event.before == '48e7afd1cb8e52f0abb85af08727e7684b969631' && github.run_attempt == 1) && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        continue-on-error: true
-        timeout-minutes: 2
-        env:
-          CUMETAL_ROOT: /tmp/cumetal-install
-          DYLD_LIBRARY_PATH: /tmp/cuda-metal/build
-          CUMETAL_COMPARISON_OUTPUT: ${{ runner.temp }}/cumetal-retained-ptx
-        run: .venv/bin/python .github/scripts/compare_cumetal_ptx.py
-
-      - name: Preserve exact-input CuMetal compiler comparison
-        if: (always() && steps.retained_ptx.outcome != 'skipped' && steps.retained_ptx.outcome != '') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: cumetal-retained-ptx-comparison
-          path: ${{ runner.temp }}/cumetal-retained-ptx
-          if-no-files-found: warn
-          retention-days: 1
 
       - name: Generate a CMake CUDA toolkit backed by CuMetal
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
@@ -468,64 +495,6 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/python:${{ github.workspace }}
         run: .venv/bin/python .github/scripts/run_cumetal_cuda_pytests.py
 
-      - name: Diagnose one CuMetal RHF timeout
-        id: qc_timeout_diagnostic
-        # Observe one timed-out strict gate with its partially warmed JIT cache.
-        # This result can never replace the required endpoint acceptance result.
-        if: (failure() && github.event_name == 'pull_request' && github.event.pull_request.number == 1997 && github.event.action == 'synchronize' && github.event.before == 'de9eebb88be4d7ded840a35541daff2ce43a7a44' && github.run_attempt == 1 && steps.qc_gate.outcome == 'failure' && steps.qc_gate.outputs.rhf_timed_out == 'true') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        continue-on-error: true
-        timeout-minutes: 4
-        env:
-          CUMETAL_ROOT: /tmp/cumetal-install
-          DYLD_LIBRARY_PATH: /tmp/cuda-metal/build
-          GENERATIVEQC_LIBRARY: ${{ github.workspace }}/build-cumetal/libgenerativeqc.dylib
-          PYTHONPATH: ${{ github.workspace }}/python:${{ github.workspace }}
-          CUMETAL_PTX_BACKEND: cumetal-ir
-          CUMETAL_FP64_MODE: fast48
-          CUMETAL_CACHE_DIR: ${{ env.CUMETAL_QC_JIT_CACHE_DIR }}
-          CUMETAL_DIAGNOSTIC_OUTPUT: ${{ runner.temp }}/cumetal-timeout-diagnostic
-          CUMETAL_DIAGNOSTIC_PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: .venv/bin/python .github/scripts/diagnose_cumetal_timeout.py
-
-      - name: Preserve one-shot CuMetal timeout diagnostic
-        if: (always() && steps.qc_timeout_diagnostic.outcome != 'skipped' && steps.qc_timeout_diagnostic.outcome != '') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: cumetal-timeout-diagnostic-only
-          path: ${{ runner.temp }}/cumetal-timeout-diagnostic
-          if-no-files-found: warn
-          retention-days: 1
-
-      - name: Capture one CuMetal PTX compiler diagnostic
-        # One authorized capture only: the first CI attempt for the next update
-        # from this exact PR head. This never substitutes for the failed gate.
-        id: qc_ptx_diagnostic
-        if: (failure() && github.event_name == 'pull_request' && github.event.pull_request.number == 1997 && github.event.action == 'synchronize' && github.event.before == '0f67b413da60fa3d146eead32360901adeda4698' && github.run_attempt == 1 && steps.qc_gate.outcome == 'failure') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        continue-on-error: true
-        timeout-minutes: 4
-        env:
-          CUMETAL_ROOT: /tmp/cumetal-install
-          DYLD_LIBRARY_PATH: /tmp/cuda-metal/build
-          GENERATIVEQC_LIBRARY: ${{ github.workspace }}/build-cumetal/libgenerativeqc.dylib
-          PYTHONPATH: ${{ github.workspace }}/python:${{ github.workspace }}
-          CUMETAL_DIAGNOSTIC_OUTPUT: ${{ runner.temp }}/cumetal-ptx-diagnostic
-          CUMETAL_DIAGNOSTIC_PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: .venv/bin/python .github/scripts/diagnose_cumetal_ptx.py
-
-      - name: Preserve one-shot CuMetal compiler diagnostic
-        if: (always() && steps.qc_ptx_diagnostic.outcome != 'skipped' && steps.qc_ptx_diagnostic.outcome != '') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: cumetal-ptx-diagnostic-only
-          path: |
-            ${{ runner.temp }}/cumetal-ptx-diagnostic/diagnostic.json
-            ${{ runner.temp }}/cumetal-ptx-diagnostic/*.txt
-            ${{ runner.temp }}/cumetal-ptx-diagnostic/legacy-capture.xml
-            ${{ runner.temp }}/cumetal-ptx-diagnostic/ptx/*.ptx
-            ${{ runner.temp }}/cumetal-ptx-diagnostic/typed-output.metal
-          if-no-files-found: warn
-          retention-days: 1
-
       - name: Preserve CUDA test results
         if: always() && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -570,6 +539,25 @@ jobs:
         with:
           path: ${{ env.CUMETAL_QC_JIT_CACHE_DIR }}
           key: ${{ steps.cumetal_qc_jit_cache.outputs.cache-primary-key }}
+
+      - name: Package bounded master CuMetal compiler snapshot
+        id: cumetal_snapshot_package
+        if: github.repository == 'jinzhezenggroup/generativeqc' && github.event_name == 'schedule' && github.ref == 'refs/heads/master' && steps.qc_qualification.outcome == 'success' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        timeout-minutes: 2
+        continue-on-error: true
+        run: .venv/bin/python tools/ci_cpu_ccache_snapshot.py package --profile cumetal
+
+      - name: Preserve bounded master CuMetal compiler snapshot
+        if: steps.cumetal_snapshot_package.outcome == 'success' && steps.cumetal_snapshot_package.outputs.path != '' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: cumetal-ccache-master-macos26-arm64-v1-${{ github.run_attempt }}
+          path: ${{ steps.cumetal_snapshot_package.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
 
       - name: Preserve CuMetal QC endpoint diagnostics
         if: always() && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')

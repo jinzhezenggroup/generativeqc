@@ -83,8 +83,8 @@ def test_typed_geometry_helpers_link_across_native_profiles(
 
 
 @pytest.mark.parametrize("profile", TEST_PROFILES)
-def test_native_binding_retains_scientific_wrapper(profile: str) -> None:
-    """Token ownership changes cannot rewrite equations, literals or IR hashes."""
+def test_native_binding_preserves_scientific_wrapper_and_plan(profile: str) -> None:
+    """Check wrapper ownership and plan metadata against the same emission."""
     wrapper = emit_stationary_profile_aot_wrapper_cuda(
         profile, include_reduction=False, include_external=True
     )
@@ -118,15 +118,9 @@ def test_native_binding_retains_scientific_wrapper(profile: str) -> None:
         "stationary_destroy",
     ):
         assert aliases[symbol] == f"generativeqc_native_{profile}_{symbol}"
-    assert native == emit_native_stationary_profile_cuda(profile)
-
-
-@pytest.mark.parametrize("profile", TEST_PROFILES)
-def test_native_transport_metadata_comes_from_plan(profile: str) -> None:
     plan = _qualified_aot_profile(profile).plan
-    source = emit_native_stationary_profile_cuda(profile)
-    assert plan.identity in source
-    assert plan.method.identity in source
+    assert plan.identity in native
+    assert plan.method.identity in native
     integral_sources = (
         "one_electron",
         "coulomb",
@@ -140,14 +134,14 @@ def test_native_transport_metadata_comes_from_plan(profile: str) -> None:
         for name in integral_sources
         if name in plan.source_names
     )
-    assert f"native_required_integral_mask = {mask};" in source
+    assert f"native_required_integral_mask = {mask};" in native
     assert (
         f"native_nuclear_kind = {qualified_sp_requests().index(('nuclear', ()))};"
-        in source
+        in native
     )
-    assert f"sources, {len(plan.source_names)}, {plan.spin_blocks}," in source
+    assert f"sources, {len(plan.source_names)}, {plan.spin_blocks}," in native
     exchange_slot = plan.source_names.index("exact_exchange") if plan.exchange else -1
-    assert f"native_exchange_slot = {exchange_slot};" in source
+    assert f"native_exchange_slot = {exchange_slot};" in native
 
 
 @pytest.mark.parametrize(

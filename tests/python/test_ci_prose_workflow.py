@@ -14,7 +14,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
-JOBS = ("cpu", "cuda-compile", "cuda-resources", "cuda-direct-aot", "python")
+CLASSIFIER_JOBS = (
+    "cpu",
+    "cuda-compile",
+    "cuda-resources",
+    "cuda-direct-aot",
+    "python-native",
+)
 CHEAP_CPU = {
     "Audit generated CUDA ABI call coverage",
     "Test native CLI archive/metadata contracts",
@@ -137,7 +143,7 @@ def instances() -> list[tuple[str, dict[str, str | bool]]]:
     result: list[tuple[str, dict[str, str | bool]]] = [
         ("cpu", {"matrix.compiler": compiler}) for compiler in ("gcc", "clang")
     ]
-    result.extend((name, {}) for name in JOBS[1:4])
+    result.extend((name, {}) for name in CLASSIFIER_JOBS[1:])
     shards = re.search(r"shard: \[([^\]]+)\]", job("python"))
     assert shards is not None
     result.extend(
@@ -147,10 +153,10 @@ def instances() -> list[tuple[str, dict[str, str | bool]]]:
 
 
 class ProseWorkflowTests(unittest.TestCase):
-    def test_all_thirteen_instances_keep_cheap_checks_and_skip_only_heavy_steps(
+    def test_ci_instances_keep_cheap_checks_and_skip_only_heavy_steps(
         self,
     ) -> None:
-        self.assertEqual(len(instances()), 13)
+        self.assertEqual(len(instances()), 14)
         for name, matrix in instances():
             for event in ("pull_request", "merge_group"):
                 for failed in (False, True):
@@ -202,7 +208,7 @@ class ProseWorkflowTests(unittest.TestCase):
     def test_classifier_executes_before_heavy_steps_without_another_runner(
         self,
     ) -> None:
-        for name in JOBS:
+        for name in CLASSIFIER_JOBS:
             with self.subTest(job=name):
                 header = job(name).split("    steps:\n", 1)[0]
                 self.assertIn("    needs: merge_queue_liveness\n", header)
@@ -216,7 +222,7 @@ class ProseWorkflowTests(unittest.TestCase):
     def test_actual_shell_requires_successful_exact_output_and_bounded_event(
         self,
     ) -> None:
-        for name in JOBS:
+        for name in CLASSIFIER_JOBS:
             step = steps(name)[SELECTOR]
             script = textwrap.dedent(step.split("        run: |\n", 1)[1])
             self.assertNotIn("${{", script)

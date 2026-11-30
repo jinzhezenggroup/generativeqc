@@ -47,6 +47,7 @@ PROBE_SHARDS = frozenset(
     }
 )
 PROBE_EVENTS = frozenset({"schedule", "workflow_dispatch"})
+SCHEDULED_PROFILES = frozenset({"probe", "cumetal"})
 CANONICAL_REPOSITORY = "jinzhezenggroup/generativeqc"
 WHEEL_IMAGE = "quay.io/manylinux_cuda/manylinux_2_28_x86_64_cuda12_9:2026.06.30-1"
 
@@ -66,6 +67,11 @@ def select_profile(name: str, shard: str | None = None) -> None:
         return
     if shard is not None:
         raise ValueError("only probe snapshots accept a shard")
+    if name == "cumetal":
+        PROFILE, LABEL, STAGE_ENV = "cumetal", "CuMetal", "CUMETAL_CACHE_STAGE"
+        ARTIFACT = "cumetal-ccache-master-macos26-arm64-v1"
+        WORKFLOW = ".github/workflows/cumetal-cuda.yml"
+        return
     if name != "wheel":
         raise ValueError("unsupported snapshot profile")
     PROFILE, LABEL, STAGE_ENV = "wheel", "wheel", "WHEEL_CACHE_STAGE"
@@ -77,6 +83,8 @@ def select_profile(name: str, shard: str | None = None) -> None:
 
 
 def cache_root() -> Path:
+    if PROFILE == "cumetal":
+        return Path("/tmp/generativeqc-ccache")
     if PROFILE in {"wheel", "probe"}:
         root = Path(os.environ["RUNNER_TEMP"])
         if not root.is_absolute():
@@ -131,6 +139,13 @@ def output(**values: object) -> None:
         handle.writelines(f"{key}={value}\n" for key, value in values.items())
 
 
+def producer_events() -> frozenset[str]:
+    """Keep scheduled and push snapshots in disjoint trust domains."""
+    if PROFILE == "cumetal":
+        return frozenset({"schedule"})
+    return PROBE_EVENTS if PROFILE == "probe" else frozenset({"push"})
+
+
 def identity(producer_event: str | None = None) -> dict[str, str]:
     result = {
         "format": ARTIFACT,
@@ -141,11 +156,22 @@ def identity(producer_event: str | None = None) -> dict[str, str]:
         "image_os": "ubuntu24",
         "arch": "X64",
         "ccache_version": os.environ["CCACHE_VERSION"]
-        if PROFILE != "wheel"
+        if PROFILE not in {"wheel", "cumetal"}
         else "4.14",
     }
     if PROFILE == "wheel":
         result.update(wheel_toolchain())
+    elif PROFILE == "cumetal":
+        result.update(
+            event="schedule",
+            image_os="macos26",
+            arch="ARM64",
+            ccache_version=subprocess.check_output(
+                ["ccache", "--version"], text=True, timeout=5
+            ).splitlines()[0],
+            cumetal_toolchain=os.environ["CUMETAL_TOOLCHAIN_ID"],
+            cumetal_commit=os.environ["CUMETAL_COMMIT"],
+        )
     elif PROFILE == "probe":
         event = (
             os.environ["GITHUB_EVENT_NAME"]
@@ -161,6 +187,13 @@ def identity(producer_event: str | None = None) -> dict[str, str]:
 
 
 def check_platform() -> None:
+    if PROFILE == "cumetal":
+        if (os.environ.get("RUNNER_OS"), os.environ.get("RUNNER_ARCH")) != (
+            "macOS",
+            "ARM64",
+        ) or os.environ.get("GITHUB_REPOSITORY") != CANONICAL_REPOSITORY:
+            raise ValueError("CuMetal snapshots require canonical macOS/ARM64 CI")
+        return
     if (
         os.environ.get("ImageOS") != "ubuntu24"
         or os.environ.get("RUNNER_ARCH") != "X64"
@@ -179,9 +212,9 @@ def positive(value: object) -> bool:
 
 def trusted_run(run: dict[str, Any], repository: str) -> bool:
     return (
-        (PROFILE != "probe" or repository == CANONICAL_REPOSITORY)
+        (PROFILE not in SCHEDULED_PROFILES or repository == CANONICAL_REPOSITORY)
         and run.get("path") == WORKFLOW
-        and run.get("event") in (PROBE_EVENTS if PROFILE == "probe" else {"push"})
+        and run.get("event") in producer_events()
         and run.get("head_branch") == "master"
         and run.get("status") == "completed"
         and run.get("conclusion") == "success"
@@ -229,7 +262,7 @@ def api(endpoint: str, **fields: str) -> dict[str, Any]:
 def find_snapshot() -> tuple[dict[str, Any], dict[str, Any]] | None:
     repository = os.environ["GITHUB_REPOSITORY"]
     runs = []
-    for event in sorted(PROBE_EVENTS) if PROFILE == "probe" else ["push"]:
+    for event in sorted(producer_events()):
         try:
             response = api(
                 f"/repos/{repository}/actions/workflows/{Path(WORKFLOW).name}/runs",
@@ -403,23 +436,22 @@ def bounded_wheel_files(
 def package() -> None:
     check_platform()
     if (
-        os.environ.get("GITHUB_EVENT_NAME")
-        not in (PROBE_EVENTS if PROFILE == "probe" else {"push"})
+        os.environ.get("GITHUB_EVENT_NAME") not in producer_events()
         or os.environ.get("GITHUB_REF") != "refs/heads/master"
     ):
-        events = "scheduled/manual" if PROFILE == "probe" else "push"
+        events = "/".join(sorted(producer_events()))
         raise ValueError(f"only master {events} jobs may package {LABEL} snapshots")
-    if PROFILE == "probe" and (
+    if PROFILE in SCHEDULED_PROFILES and (
         SHA.fullmatch(os.environ.get("GITHUB_SHA", "")) is None
         or any(
             re.fullmatch(r"[1-9][0-9]*", os.environ.get(key, "")) is None
             for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")
         )
     ):
-        raise ValueError("invalid probe snapshot source/run identity")
+        raise ValueError(f"invalid {LABEL} snapshot source/run identity")
     source = cache_root()
-    if PROFILE == "probe" and source.is_symlink():
-        raise ValueError("probe snapshot source must not be a symlink")
+    if PROFILE in SCHEDULED_PROFILES and source.is_symlink():
+        raise ValueError(f"{LABEL} snapshot source must not be a symlink")
     if PROFILE == "wheel":
         receipt = source.with_name("ccache-wheel-toolchain.json")
         expected = wheel_toolchain() | {
@@ -610,7 +642,9 @@ def main() -> None:
             "record_wheel_toolchain",
         ),
     )
-    parser.add_argument("--profile", choices=("cpu", "wheel", "probe"), default="cpu")
+    parser.add_argument(
+        "--profile", choices=("cpu", "wheel", "probe", "cumetal"), default="cpu"
+    )
     parser.add_argument("--shard", choices=sorted(PROBE_SHARDS))
     args = parser.parse_args()
     if (args.profile == "probe") != (args.shard is not None):

@@ -105,7 +105,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: ccache-linux-cpu-v4-ubuntu24-x86_64-${{ hashFiles('.github/workflows/ci.yml', '.github/actions/install-native-cli-deps/**', 'uv.lock', 'cmake/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'CMakeLists.txt', 'include/**', 'src/**', 'tests/native/**', 'tools/**', 'pyproject.toml', 'manifests/xtbloom-d3.json', 'data/parameters/d3_production.bin', 'python/generativeqc_compiler/common/d3_data.py') }}
+          key: ccache-linux-cpu-v4-ubuntu24-x86_64-${{ hashFiles('.github/workflows/ci.yml', '.github/scripts/ci_build_python_native.sh', '.github/actions/install-native-cli-deps/**', 'uv.lock', 'cmake/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'CMakeLists.txt', 'include/**', 'src/**', 'tests/native/**', 'tools/**', 'pyproject.toml', 'manifests/xtbloom-d3.json', 'data/parameters/d3_production.bin', 'python/generativeqc_compiler/common/d3_data.py') }}
           restore-keys: |
             ccache-linux-cpu-v4-ubuntu24-x86_64-
       - name: Restore trusted CPU snapshot after primary miss
@@ -154,40 +154,13 @@ jobs:
               -DCMAKE_SHARED_LINKER_FLAGS="$link_flags"
             cmake --build build --parallel
           done
-      - name: Prepare Python native cache seed
-        run: |
-          uv pip install --python .venv/bin/python \
-            numpy scipy scikit-build-core scipy-openblas32
-          xtb_linalg="$(
-            .venv/bin/python - <<'PY_INNER'
-          from pathlib import Path
-          import scipy
-
-          site = Path(scipy.__file__).resolve().parent.parent
-          matches = sorted((site / "scipy.libs").glob("libscipy_openblas*.so"))
-          if len(matches) != 1:
-              raise SystemExit(f"expected one SciPy OpenBLAS runtime, found {matches}")
-          print(matches[0])
-          PY_INNER
-          )"
-          echo "GENERATIVEQC_XTB_CPU_LINALG_LIBRARY=${xtb_linalg}" >> "$GITHUB_ENV"
       - name: Build Python native cache seed
         id: python_seed
         run: |
-          # Match the Python shard's CMake binary directory, not a seed-only
-          # absolute/generated path. The last plain/Clang build has different
-          # flags, so discard its build tree without clearing the shared ccache.
+          # Keep the exact package/configuration used by the shared Python job.
+          # Discard the preceding Clang build tree, never the compiler cache.
           rm -rf build
-          cmake -S . -B build -G Ninja \
-            -DGENERATIVEQC_ENABLE_CUDA=OFF \
-            -DGENERATIVEQC_BUILD_TESTS=OFF \
-            -DGENERATIVEQC_PYTHON_WHEEL=ON \
-            -DGENERATIVEQC_BUNDLE_XTB_OPENBLAS=OFF \
-            -DGENERATIVEQC_XTB_CPU_LINALG_LIBRARY="$GENERATIVEQC_XTB_CPU_LINALG_LIBRARY" \
-            -DPython3_EXECUTABLE="$PWD/.venv/bin/python" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DGENERATIVEQC_COMPILER_CACHE=ccache
-          cmake --build build --parallel
+          bash .github/scripts/ci_build_python_native.sh "$RUNNER_TEMP/python-native-seed"
           ccache --show-stats
       - name: Summarize compiler cache
         if: always()
@@ -276,6 +249,7 @@ jobs:
           printf 'scope=%s\n' "$scope" >> "$GITHUB_OUTPUT"
           printf 'README-only CI scope: %s\n' "$scope"
       - name: Audit generated CUDA ABI call coverage
+        if: matrix.compiler == 'gcc'
         run: python3 tools/generate_nvidia_host_api.py --check-usage
       - name: Install ccache 4.14
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
@@ -288,7 +262,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: ccache-linux-cpu-v4-ubuntu24-x86_64-${{ hashFiles('.github/workflows/ci.yml', '.github/actions/install-native-cli-deps/**', 'uv.lock', 'cmake/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'CMakeLists.txt', 'include/**', 'src/**', 'tests/native/**', 'tools/**', 'pyproject.toml', 'manifests/xtbloom-d3.json', 'data/parameters/d3_production.bin', 'python/generativeqc_compiler/common/d3_data.py') }}
+          key: ccache-linux-cpu-v4-ubuntu24-x86_64-${{ hashFiles('.github/workflows/ci.yml', '.github/scripts/ci_build_python_native.sh', '.github/actions/install-native-cli-deps/**', 'uv.lock', 'cmake/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'CMakeLists.txt', 'include/**', 'src/**', 'tests/native/**', 'tools/**', 'pyproject.toml', 'manifests/xtbloom-d3.json', 'data/parameters/d3_production.bin', 'python/generativeqc_compiler/common/d3_data.py') }}
           restore-keys: |
             ccache-linux-cpu-v4-ubuntu24-x86_64-
       - name: Restore trusted CPU snapshot after primary miss
@@ -1327,43 +1301,25 @@ jobs:
             build/direct-jk-aot-cache/*/nvcc.log
           retention-days: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 90 || 14 }}
 
-  python:
+  python-native:
     permissions:
       contents: read
       actions: read
-    name: python (${{ matrix.shard }})
+    name: Build shared Python CPU test package
     needs: merge_queue_liveness
     if: needs.merge_queue_liveness.outputs.active != 'false' && github.event_name != 'push'
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [core-a, core-b, core-c, uccsd-forces, runtime-heavy, posthf, compiler-heavy, ecp-forces]
     runs-on: ubuntu-24.04
-    # Full nightly/manual qualification includes expensive Hessian and Au replay.
-    # Keep routine PR/merge-group feedback capped separately; do not truncate that tier.
-    # The broad core suite is split deterministically by test file so routine
-    # feedback does not leave one ~18-minute serial critical-path shard.
-    # Every shard may need the same cold native build when optional caches miss.
-    # Run 43757181745 spent 22m04s building core-c's library, leaving only
-    # 16m58s of its existing 30-minute test allowance before the 40-minute cap.
-    # Reuse core-b's finite 60-minute routine ceiling for every shard, leaving
-    # at least 25 minutes for setup/cleanup without extending any test deadline.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 100 || 60 }}
+    timeout-minutes: 45
+    outputs:
+      scope: ${{ steps.prose_scope.outcome == 'success' && steps.prose_scope.outputs.scope || 'full' }}
+      artifact-id: ${{ steps.package.outputs.artifact-id }}
     env:
       CCACHE_MAXSIZE: 2G
-      # PySCF and NumPy can each fan out through BLAS/OpenMP. Keep those
-      # libraries single-threaded so pytest-xdist owns the job-level parallelism.
-      OMP_NUM_THREADS: 1
-      OPENBLAS_NUM_THREADS: 1
-      MKL_NUM_THREADS: 1
-      NUMEXPR_NUM_THREADS: 1
-      # This job validates the CPU runtime; CUDA provider packaging/runtime has
-      # dedicated CI. Keep the editable scikit-build reconfigure CPU-only too.
       GENERATIVEQC_ENABLE_CUDA: "OFF"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Offline retention tests recover real artifacts from historical commits.
+          # The same full-range classifier owns PR/merge-group package admission.
           fetch-depth: 0
           persist-credentials: false
       - name: Select README-only CI scope
@@ -1389,8 +1345,106 @@ jobs:
           fi
           printf 'scope=%s\n' "$scope" >> "$GITHUB_OUTPUT"
           printf 'README-only CI scope: %s\n' "$scope"
-      # Capture committed inputs before preparing build/test environments.
-      # Prose-only changes keep their existing cheap classification path.
+      - name: Install uv and Python 3.11
+        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.10.7"
+          python-version: "3.11"
+          enable-cache: true
+          cache-suffix: "python-cpu-build-v1"
+          prune-cache: true
+      - name: Install ccache 4.14
+        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/prepare_ci_tools.py ccache
+      - name: Restore shared Linux CPU ccache (Python native)
+        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        id: python_ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ccache-linux-cpu-v4-ubuntu24-x86_64-${{ hashFiles('.github/workflows/ci.yml', '.github/scripts/ci_build_python_native.sh', '.github/actions/install-native-cli-deps/**', 'uv.lock', 'cmake/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'CMakeLists.txt', 'include/**', 'src/**', 'tests/native/**', 'tools/**', 'pyproject.toml', 'manifests/xtbloom-d3.json', 'data/parameters/d3_production.bin', 'python/generativeqc_compiler/common/d3_data.py') }}
+          restore-keys: |
+            ccache-linux-cpu-v4-ubuntu24-x86_64-
+      - name: Restore trusted CPU snapshot after primary miss
+        if: steps.python_ccache.outcome == 'success' && steps.python_ccache.outputs.cache-matched-key == '' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: ./.github/actions/restore-cpu-ccache
+        with:
+          github-token: ${{ github.token }}
+      - name: Reset ccache statistics
+        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        run: ccache --zero-stats
+      - name: Prepare Python 3.11 environment
+        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/prepare_ci_tools.py python-venv
+      - name: Install native CLI dependencies
+        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        uses: ./.github/actions/install-native-cli-deps
+      - name: Build the CPU native library
+        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        run: bash .github/scripts/ci_build_python_native.sh "$RUNNER_TEMP/python-native"
+      - name: Stage generated inputs used by Python probes
+        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        run: |
+          tar -C build -czf "$RUNNER_TEMP/python-native/generated.tar.gz" \
+            generated/generated_df_exchange_schedule.hpp \
+            generated/libxc_semilocal_cpu generated/stationary_cpu_derivatives
+      - name: Summarize compiler cache
+        if: always() && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        run: python3 tools/report_ci_ccache.py --label "Shared Python CPU native"
+      - name: Upload same-run Python CPU test package
+        id: package
+        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: python-native-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/python-native/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  python:
+    permissions:
+      contents: read
+      actions: read
+    name: python (${{ matrix.shard }})
+    needs: [merge_queue_liveness, python-native]
+    if: needs.merge_queue_liveness.outputs.active != 'false' && github.event_name != 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core-a, core-b, core-c, uccsd-forces, runtime-heavy, posthf, compiler-heavy, ecp-forces]
+    runs-on: ubuntu-24.04
+    # Full nightly/manual qualification includes expensive Hessian and Au replay.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 100 || 60 }}
+    env:
+      # PySCF and NumPy can each fan out through BLAS/OpenMP. Keep those
+      # libraries single-threaded so pytest-xdist owns the job-level parallelism.
+      OMP_NUM_THREADS: 1
+      OPENBLAS_NUM_THREADS: 1
+      MKL_NUM_THREADS: 1
+      NUMEXPR_NUM_THREADS: 1
+      GENERATIVEQC_ENABLE_CUDA: "OFF"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Offline retention tests recover real artifacts from historical commits.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select README-only CI scope
+        id: prose_scope
+        env:
+          PACKAGE_SCOPE: ${{ needs.python-native.outputs.scope }}
+        run: |
+          scope=full
+          if [[ "$PACKAGE_SCOPE" == 'prose' ]]; then scope=prose; fi
+          printf 'scope=%s\n' "$scope" >> "$GITHUB_OUTPUT"
       - name: Fingerprint committed Python probe inputs
         id: python_probe_inputs
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
@@ -1409,25 +1463,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/prepare_ci_tools.py ccache
-      - name: Restore shared Linux CPU ccache (Python native)
-        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        id: python_ccache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ccache
-          key: ccache-linux-cpu-v4-ubuntu24-x86_64-${{ hashFiles('.github/workflows/ci.yml', '.github/actions/install-native-cli-deps/**', 'uv.lock', 'cmake/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'CMakeLists.txt', 'include/**', 'src/**', 'tests/native/**', 'tools/**', 'pyproject.toml', 'manifests/xtbloom-d3.json', 'data/parameters/d3_production.bin', 'python/generativeqc_compiler/common/d3_data.py') }}
-          restore-keys: |
-            ccache-linux-cpu-v4-ubuntu24-x86_64-
-      - name: Restore trusted CPU snapshot after primary miss
-        if: steps.python_ccache.outcome == 'success' && steps.python_ccache.outputs.cache-matched-key == '' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        timeout-minutes: 2
-        continue-on-error: true
-        uses: ./.github/actions/restore-cpu-ccache
-        with:
-          github-token: ${{ github.token }}
-      - name: Reset ccache statistics
-        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        run: ccache --zero-stats
       - name: Prepare Python 3.11 environment
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         env:
@@ -1459,19 +1494,6 @@ jobs:
           # PyTorch wheels or project-declared NVIDIA runtime providers.
           uv pip install --python .venv/bin/python torch \
             --index-url https://download.pytorch.org/whl/cpu
-          xtb_linalg="$(
-            .venv/bin/python - <<'PY_INNER'
-          from pathlib import Path
-          import scipy
-
-          site = Path(scipy.__file__).resolve().parent.parent
-          matches = sorted((site / "scipy.libs").glob("libscipy_openblas*.so"))
-          if len(matches) != 1:
-              raise SystemExit(f"expected one SciPy OpenBLAS runtime, found {matches}")
-          print(matches[0])
-          PY_INNER
-          )"
-          echo "GENERATIVEQC_XTB_CPU_LINALG_LIBRARY=${xtb_linalg}" >> "$GITHUB_ENV"
       # Retained Libxc campaigns are historical evidence, not a per-PR
       # requalification gate. Explicit acceptance remains an offline operation.
       - name: Audit CUDA AOT capabilities and global-default decisions
@@ -1484,37 +1506,26 @@ jobs:
           GENERATIVEQC_REQUIRE_SCCACHE_TEST: "1"
         run: |
           uv pip install --python .venv/bin/python sccache==0.16.0
+          # The ordinary shards already run the fake-launcher and cleanup
+          # tests. Only this integration gate needs the pinned real binary.
           PATH="$PWD/.venv/bin:$PATH" PYTHONPATH="$PWD/python:$PWD" \
             .venv/bin/python -m pytest -q \
-              tests/python/test_compiler_cache.py \
-              tests/python/test_compiler_cache_lifecycle.py \
               tests/python/test_sccache_lifecycle_integration.py
       - name: Install native CLI dependencies
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         uses: ./.github/actions/install-native-cli-deps
-      - name: Build the CPU native library
+      - name: Download same-run Python CPU test package
+        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose') && needs.python-native.outputs.artifact-id != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          # A shard-only rerun reuses the ID from the producer's original attempt.
+          artifact-ids: ${{ needs.python-native.outputs.artifact-id }}
+          path: ${{ runner.temp }}/python-native
+          digest-mismatch: error
+      - name: Install shared Python CPU test package
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         run: |
-          cmake -S . -B build -G Ninja \
-            -DGENERATIVEQC_ENABLE_CUDA=OFF \
-            -DGENERATIVEQC_BUILD_TESTS=OFF \
-            -DGENERATIVEQC_PYTHON_WHEEL=ON \
-            -DGENERATIVEQC_BUNDLE_XTB_OPENBLAS=OFF \
-            -DGENERATIVEQC_XTB_CPU_LINALG_LIBRARY="$GENERATIVEQC_XTB_CPU_LINALG_LIBRARY" \
-            -DPython3_EXECUTABLE="$PWD/.venv/bin/python" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DGENERATIVEQC_COMPILER_CACHE=ccache
-          cmake --build build --parallel
-      # All eight Python shards consume the same master CPU compiler cache;
-      # no test shard races to publish an immutable partial snapshot.
-      - name: Install GenerativeQC editable package
-        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        run: |
-          # Dependencies and build requirements are already present. Reuse the
-          # native tree above so editable installation does not repeat codegen,
-          # compilation, or the large CUDA-provider dependency installation.
-          uv pip install --python .venv/bin/python --editable . \
-            --no-deps --no-build-isolation -Cbuild-dir=build
+          bash .github/scripts/ci_install_python_native.sh "$RUNNER_TEMP/python-native"
       # Core and compiler-heavy reference tests need the external oracle inputs.
       # Builds and installed production paths above remain completely offline.
       - name: Restore pinned GFN1 and D3 reference inputs
@@ -1539,12 +1550,6 @@ jobs:
             .cache/generativeqc-sources/xtbloom-gfn1-parameters
             .cache/generativeqc-sources/xtbloom-gfn1-d3
           key: ${{ steps.gfn1_reference_sources.outputs.cache-primary-key }}
-      - name: Show ccache statistics
-        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        run: ccache --show-stats
-      - name: Summarize compiler cache
-        if: always() && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        run: python3 tools/report_ci_ccache.py --label "Python native ${{ matrix.shard }}"
       # Test-only probe and scientific CPU JIT objects are not produced by the
       # master CMake seed. Every Python shard can compile these test objects.
       # Retain their small ref-scoped overlay; never import it into shared caches.
@@ -1588,7 +1593,12 @@ jobs:
             -c tools/native_fault_record.c -o "$RUNNER_TEMP/native-fault-record.o"
           ccache cc -shared "$RUNNER_TEMP/native-fault-record.o" \
             -o "$RUNNER_TEMP/libnative-fault-record.so"
-          .venv/bin/python -m pytest tests/test_ci_native_diagnostics.py -q
+      - name: Test native diagnostics once
+        if: matrix.shard == 'core-a' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache-python-probes
+          CCACHE_MAXSIZE: 256M
+        run: .venv/bin/python -m pytest tests/test_ci_native_diagnostics.py -q
       - name: Run Python tests with coverage
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         id: python_tests
@@ -1602,8 +1612,10 @@ jobs:
         # all tests and diagnostics, with ten further minutes for job cleanup.
         timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 90 || (((github.event_name == 'merge_group' && matrix.shard == 'core-a') || matrix.shard == 'posthf' || matrix.shard == 'core-b' || matrix.shard == 'core-c' || matrix.shard == 'compiler-heavy' || matrix.shard == 'runtime-heavy') && 35 || 30) }}
         env:
-          GENERATIVEQC_LIBRARY: ${{ github.workspace }}/build/libgenerativeqc.so
           GENERATIVEQC_BUILD_DIR: ${{ github.workspace }}/build
+          # Coverage keeps repository-relative Python paths; the native target
+          # and launchers come exclusively from the same-run installed wheel.
+          PYTHONPATH: ${{ github.workspace }}/python:${{ github.workspace }}
           CCACHE_DIR: ${{ runner.temp }}/ccache-python-probes
           CCACHE_MAXSIZE: 256M
           # Capture per-invocation cache decisions only on the measured core-a
@@ -1705,7 +1717,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: benchmark-debug-${{ github.run_id }}-${{ matrix.shard }}
-          path: .artifacts/
+          path: |
+            .artifacts/
+            !.artifacts/pytest-${{ matrix.shard }}.xml
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 14
@@ -1728,7 +1742,6 @@ jobs:
           name: coverage-report-python-${{ matrix.shard }}
           path: |
             coverage-python-${{ matrix.shard }}.xml
-            .artifacts/pytest-${{ matrix.shard }}.xml
             .artifacts/pbe-point-policy-contract-report.txt
           include-hidden-files: true
           retention-days: 1
@@ -1800,7 +1813,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
-          key: ccache-linux-cpu-v4-ubuntu24-x86_64-${{ hashFiles('.github/workflows/ci.yml', '.github/actions/install-native-cli-deps/**', 'uv.lock', 'cmake/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'CMakeLists.txt', 'include/**', 'src/**', 'tests/native/**', 'tools/**', 'pyproject.toml', 'manifests/xtbloom-d3.json', 'data/parameters/d3_production.bin', 'python/generativeqc_compiler/common/d3_data.py') }}
+          key: ccache-linux-cpu-v4-ubuntu24-x86_64-${{ hashFiles('.github/workflows/ci.yml', '.github/scripts/ci_build_python_native.sh', '.github/actions/install-native-cli-deps/**', 'uv.lock', 'cmake/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'CMakeLists.txt', 'include/**', 'src/**', 'tests/native/**', 'tools/**', 'pyproject.toml', 'manifests/xtbloom-d3.json', 'data/parameters/d3_production.bin', 'python/generativeqc_compiler/common/d3_data.py') }}
           restore-keys: |
             ccache-linux-cpu-v4-ubuntu24-x86_64-
       - name: Restore trusted CPU snapshot after primary miss
@@ -2620,7 +2633,7 @@ jobs:
   pass:
     name: Pass CI checks
     timeout-minutes: 5
-    needs: [merge_queue_liveness, cpu, cuda-compile, cuda-resources, cuda-direct-aot, python, native-cli-artifact, native-cli-qualification]
+    needs: [merge_queue_liveness, cpu, cuda-compile, cuda-resources, cuda-direct-aot, python-native, python, native-cli-artifact, native-cli-qualification]
     runs-on: ubuntu-slim
     if: ${{ !cancelled() && github.event_name != 'push' }}
     steps:

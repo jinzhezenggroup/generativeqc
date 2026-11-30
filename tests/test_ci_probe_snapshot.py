@@ -1,4 +1,4 @@
-"""Exercise trusted master probe snapshots without changing Python shard inputs."""
+"""Exercise trusted master compiler snapshots and their consumer boundaries."""
 
 from __future__ import annotations
 
@@ -740,3 +740,67 @@ def test_cli_package_uses_probe_profile_and_selected_shard(
         (Path(outputs(environment)["path"]) / "manifest.json").read_text()
     )
     assert manifest["shard"] == "ecp-forces" and manifest["event"] == event
+
+
+def test_cumetal_snapshot_roundtrip_binds_the_toolchain(
+    environment: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = load("cumetal")
+    settings = {
+        "RUNNER_OS": "macOS",
+        "RUNNER_ARCH": "ARM64",
+        "CUMETAL_TOOLCHAIN_ID": "macos26-xcode26.3-sdk26.2",
+        "CUMETAL_COMMIT": "f" * 40,
+    }
+    for key, value in settings.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(module, "cache_root", lambda: tmp_path / "generativeqc-ccache")
+    monkeypatch.setattr(
+        module.subprocess,
+        "check_output",
+        lambda *args, **kwargs: "ccache version 4.14\n",
+    )
+    root = seed(module, b"native CuMetal object")
+    (root / "ccache.conf").write_text("compiler = different-toolchain\n")
+    with monkeypatch.context() as context:
+        context.setenv("GITHUB_EVENT_NAME", "pull_request")
+        with pytest.raises(ValueError, match="only master schedule"):
+            module.package()
+    module.package()
+    published = Path(outputs(environment)["path"])
+    shutil.rmtree(root)
+
+    run, artifact = run_and_artifact(module, run_id=123)
+    run.update(head_sha=environment["GITHUB_SHA"], run_attempt=2)
+    artifact.update(name=f"{module.ARTIFACT}-2")
+    artifact["workflow_run"].update(head_sha=run["head_sha"])
+
+    def api(endpoint: str, **fields: str) -> dict[str, Any]:
+        if endpoint.endswith("/runs"):
+            assert endpoint.endswith("/cumetal-cuda.yml/runs")
+            assert fields["event"] == "schedule" and fields["branch"] == "master"
+            return {"workflow_runs": [run | {"event": "pull_request", "id": 122}, run]}
+        assert endpoint.endswith("/runs/123/artifacts")
+        return {"artifacts": [artifact]}
+
+    monkeypatch.setattr(module, "api", api)
+    with monkeypatch.context() as context:
+        context.setenv("CUMETAL_COMMIT", "e" * 40)
+        module.discover()
+    stage_dir = Path(outputs(environment)["stage"])
+    monkeypatch.setenv("CUMETAL_CACHE_STAGE", str(stage_dir))
+    shutil.copytree(published, stage_dir / "download")
+    with pytest.raises(ValueError, match="provenance/toolchain mismatch"):
+        module.verify()
+    assert not root.exists()
+    module.cleanup()
+
+    module.discover()
+    stage_dir = Path(outputs(environment)["stage"])
+    monkeypatch.setenv("CUMETAL_CACHE_STAGE", str(stage_dir))
+    shutil.copytree(published, stage_dir / "download")
+    module.verify()
+    module.activate()
+    module.cleanup()
+    assert (root / DATA_NAME).read_bytes() == b"native CuMetal object"
+    assert not (root / "ccache.conf").exists()

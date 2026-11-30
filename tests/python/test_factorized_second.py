@@ -7,6 +7,7 @@ import shutil
 from contextlib import nullcontext
 from itertools import product
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
@@ -21,6 +22,9 @@ from tools.generativeqc_validation.second_derivatives import (
     _gaussian_squared_norm,
     libcint_eri_hessian,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 ROOT = Path(__file__).resolve().parents[2]
 POSITIONS = np.array(
@@ -38,23 +42,50 @@ DIRECTION = np.array(
 
 
 @pytest.fixture(scope="module")
-def library(tmp_path_factory: pytest.TempPathFactory) -> ctypes.CDLL:
+def library(
+    compiled_probe: Callable[[str, Callable[[Path], Path]], Path],
+) -> ctypes.CDLL:
     """Build once through the verified compiler-cache adapter, without a GPU."""
-    return _library(tmp_path_factory.mktemp("factorized-second"), "full")
+    return _load_factorized(compiled_probe, "full")
 
 
 @pytest.fixture(scope="module")
-def value_library(tmp_path_factory: pytest.TempPathFactory) -> ctypes.CDLL:
+def value_library(
+    compiled_probe: Callable[[str, Callable[[Path], Path]], Path],
+) -> ctypes.CDLL:
     """Exercise the actual scalar-only emitted ABI, not a truncated full jet."""
-    return _library(tmp_path_factory.mktemp("factorized-value"), "value")
+    return _load_factorized(compiled_probe, "value")
 
 
 @pytest.fixture(scope="module")
-def matrix_library(tmp_path_factory: pytest.TempPathFactory) -> ctypes.CDLL:
-    """Compile the exact build-only matrix source through the verified cache."""
+def matrix_library(
+    compiled_probe: Callable[[str, Callable[[Path], Path]], Path],
+) -> ctypes.CDLL:
+    """Load the exact build-only matrix ABI in the calling worker."""
+    loaded = ctypes.CDLL(str(compiled_probe("factorized-matrix", _build_matrix)))
+    loaded.matrix.restype = ctypes.c_bool
+    loaded.matrix.argtypes = (
+        ctypes.POINTER(ctypes.c_uint),
+        ctypes.c_uint,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+    )
+    loaded.matrix_owned.restype = ctypes.c_bool
+    loaded.matrix_owned.argtypes = (
+        ctypes.POINTER(ctypes.c_uint),
+        ctypes.c_uint,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_uint),
+        ctypes.c_uint,
+        ctypes.POINTER(ctypes.c_double),
+    )
+    return loaded
+
+
+def _build_matrix(directory: Path) -> Path:
+    """Compile the actual matrix source through the verified cache."""
     compiler = shutil.which("c++")
     assert compiler is not None, "C++ compiler is required for the matrix ABI gate"
-    directory = tmp_path_factory.mktemp("factorized-matrix")
     source = directory / "matrix.cpp"
     source.write_text(
         emit_factorized_matrix_cpu()
@@ -75,24 +106,7 @@ extern "C" bool matrix_owned(const unsigned* angular, unsigned component,
         source, output, includes=(ROOT / "src",), options=("-ffp-contract=off",)
     )
     assert result.returncode == 0, result.stderr
-    loaded = ctypes.CDLL(str(output))
-    loaded.matrix.restype = ctypes.c_bool
-    loaded.matrix.argtypes = (
-        ctypes.POINTER(ctypes.c_uint),
-        ctypes.c_uint,
-        ctypes.POINTER(ctypes.c_double),
-        ctypes.POINTER(ctypes.c_double),
-    )
-    loaded.matrix_owned.restype = ctypes.c_bool
-    loaded.matrix_owned.argtypes = (
-        ctypes.POINTER(ctypes.c_uint),
-        ctypes.c_uint,
-        ctypes.POINTER(ctypes.c_double),
-        ctypes.POINTER(ctypes.c_uint),
-        ctypes.c_uint,
-        ctypes.POINTER(ctypes.c_double),
-    )
-    return loaded
+    return output
 
 
 OWNER_PATTERNS = tuple(
@@ -526,9 +540,8 @@ def test_matrix_rejects_invalid_primitive_bindings(
     np.testing.assert_array_equal(output, -718.125)
 
 
-def _library(directory: Path, output_mode: str) -> ctypes.CDLL:
+def _build_factorized(directory: Path, output_mode: str) -> Path:
     """Compile the requested canonical operation with verified cache ownership."""
-    pytest.importorskip("pyscf")
     compiler = shutil.which("c++")
     if compiler is None:
         pytest.skip("C++ compiler is unavailable")
@@ -547,6 +560,18 @@ extern "C" bool factorized(unsigned family, unsigned radial, const unsigned* ang
         source, output, includes=(ROOT / "src",), options=("-ffp-contract=off",)
     )
     assert result.returncode == 0, result.stderr
+    return output
+
+
+def _load_factorized(
+    compiled_probe: Callable[[str, Callable[[Path], Path]], Path], output_mode: str
+) -> ctypes.CDLL:
+    """Load a particular emitted operation without sharing mutable oracle state."""
+    pytest.importorskip("pyscf")
+    output = compiled_probe(
+        f"factorized-{output_mode}",
+        lambda directory: _build_factorized(directory, output_mode),
+    )
     loaded = ctypes.CDLL(str(output))
     loaded.factorized.restype = ctypes.c_bool
     loaded.factorized.argtypes = (

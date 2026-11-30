@@ -248,6 +248,7 @@ def test_cumetal_qc_toolchain_matches_ptx_deployment_target() -> None:
         if name in {"Cache CuMetal toolchain", "Restore CuMetal toolchain"}:
             assert "restore-keys:" not in step
         if name.startswith("Run bounded CuMetal QC"):
+            assert "continue-on-error" not in step
             assert "CUMETAL_CACHE_DIR: ${{ env.CUMETAL_QC_JIT_CACHE_DIR }}" in step
             assert "CUMETAL_PTX_BACKEND: cumetal-ir" in step
             assert "CUMETAL_FP64_MODE: fast48" in step

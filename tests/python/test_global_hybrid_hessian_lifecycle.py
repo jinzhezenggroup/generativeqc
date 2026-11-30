@@ -76,7 +76,7 @@ def test_mismatched_geometry_and_same_size_basis_reject_without_poisoning_batch(
 
 
 def test_changed_geometry_replay_and_failed_actions_leave_no_stale_result(
-    calculator: Calculator, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    calculator: Calculator, cpu_hessian_jit_cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Recover on the live state, and reject old owners after actual batch replay."""
     positions = np.asarray([position for _, position in ATOMS])
@@ -92,7 +92,7 @@ def test_changed_geometry_replay_and_failed_actions_leave_no_stale_result(
             composite.CompositeRKSResponse.from_native(batch, basis) as original,
         ):
             initial = composite.composite_rks_hvp(
-                original, DIRECTION, cache=tmp_path, solver_options=SOLVER
+                original, DIRECTION, cache=cpu_hessian_jit_cache, solver_options=SOLVER
             )
             batch.execute([changed_positions], strict=True, properties=("energy",))
             with pytest.raises(ValueError):
@@ -107,7 +107,7 @@ def test_changed_geometry_replay_and_failed_actions_leave_no_stale_result(
                     composite.composite_rks_hvp(
                         current,
                         DIRECTION,
-                        cache=tmp_path,
+                        cache=cpu_hessian_jit_cache,
                         solver_options=GMRESOptions(max_workspace_bytes=1),
                     )
                 with pytest.raises(ValueError, match="output_budget_bytes"):
@@ -133,11 +133,17 @@ def test_changed_geometry_replay_and_failed_actions_leave_no_stale_result(
                     )
                     with pytest.raises(FloatingPointError, match="injected overlap"):
                         composite.composite_rks_hvp(
-                            current, DIRECTION, cache=tmp_path, solver_options=SOLVER
+                            current,
+                            DIRECTION,
+                            cache=cpu_hessian_jit_cache,
+                            solver_options=SOLVER,
                         )
                 current.validate_current()
                 changed = composite.composite_rks_hvp(
-                    current, DIRECTION, cache=tmp_path, solver_options=SOLVER
+                    current,
+                    DIRECTION,
+                    cache=cpu_hessian_jit_cache,
+                    solver_options=SOLVER,
                 )
                 assert np.max(abs(changed.value - initial.value)) > 1e-4
                 assert changed.diagnostics["displaced_scf_evaluations"] == 0
@@ -150,7 +156,7 @@ def test_changed_geometry_replay_and_failed_actions_leave_no_stale_result(
             composite.CompositeRKSResponse.from_native(batch, basis) as restored,
         ):
             replay = composite.composite_rks_hvp(
-                restored, DIRECTION, cache=tmp_path, solver_options=SOLVER
+                restored, DIRECTION, cache=cpu_hessian_jit_cache, solver_options=SOLVER
             )
             np.testing.assert_allclose(replay.value, initial.value, atol=2e-11, rtol=0)
             np.testing.assert_array_equal(initial.direction, DIRECTION)

@@ -7,15 +7,13 @@ import hashlib
 import json
 import lzma
 import math
-import os
-import subprocess
-import sys
 from collections import defaultdict
 from pathlib import Path
 
 import pytest
 
 from benchmarks._native_dft_force_evidence import load
+from benchmarks.native_dft_force_audit import audit
 from benchmarks.native_dft_force_science_audit import (
     replay,
     validate_automatic,
@@ -33,9 +31,10 @@ def scientific_documents() -> tuple[dict, dict[str, dict]]:
     return index, {name: json.loads(documents[name]) for name in index["files"]}
 
 
-@pytest.mark.parametrize(
-    ("cohort", "backend", "status", "comparisons"),
-    (
+def test_every_paired_population_retains_its_actual_gate() -> None:
+    """Authenticate the collection once, then qualify each measured population."""
+    documents = load(BUNDLE)[1]
+    expected = (
         ("cpu", "cpu", "PASS", 240),
         ("cuda", "cuda", "PASS", 408),
         ("cpu-incomplete", "cpu", "INCOMPLETE", 120),
@@ -43,40 +42,17 @@ def scientific_documents() -> tuple[dict, dict[str, dict]]:
         ("cuda-rejected", "cuda", "FAIL", 408),
         ("cuda-head-rejected", "cuda", "FAIL", 408),
         ("cuda-bound-rejected", "cuda", "FAIL", 408),
-    ),
-)
-def test_every_paired_population_retains_its_actual_gate(
-    tmp_path: Path, cohort: str, backend: str, status: str, comparisons: int | None
-) -> None:
-    output = tmp_path / "audit.json"
-    completed = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "benchmarks.native_dft_force_audit",
-            str(BUNDLE),
-            "--backend",
-            backend,
-            "--cohort",
-            cohort,
-            "--output",
-            str(output),
-        ],
-        cwd=ROOT,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=120,
     )
-    assert completed.returncode == (0 if status == "PASS" else 1), completed.stderr
-    result = json.loads(output.read_text())
-    assert result["status"] == status
-    if comparisons is not None:
-        assert len(result["comparisons"]) == comparisons
-    if cohort in {"cuda-rejected", "cuda-head-rejected", "cuda-bound-rejected"}:
-        assert len(result["failures"]) == (1 if cohort == "cuda-rejected" else 2)
-        assert result["failures"][0]["ratio"] > 1.05
+    for cohort, backend, status, comparisons in expected:
+        result = audit(BUNDLE, backend=backend, cohort=cohort, documents=documents)
+        assert result["status"] == status, cohort
+        if comparisons is not None:
+            assert len(result["comparisons"]) == comparisons, cohort
+        if status == "FAIL":
+            assert len(result["failures"]) == (1 if cohort == "cuda-rejected" else 2), (
+                cohort
+            )
+            assert result["failures"][0]["ratio"] > 1.05, cohort
 
 
 def test_accepted_cuda_population_uses_only_its_assigned_cpu() -> None:
