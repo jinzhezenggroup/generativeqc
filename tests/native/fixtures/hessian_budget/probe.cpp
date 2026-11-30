@@ -66,6 +66,40 @@ int main() {
     assert(stub::live_bytes == 0);
     stub::canonical_source_limit = false;
   }
+  {
+    dft::CudaKsWb97mvHessianOptions options;
+    options.max_resident_cpks_bytes = 0;
+    options.max_frozen_exact_bytes = 0;
+    options.max_frozen_core_bytes = 0;
+    std::string detail;
+    const auto prepare_and_measure = [&] {
+      dft::CudaKsWb97mvHessian owner;
+      assert(owner.prepare(batch, 0, token, Mode::dense_only, options, detail) ==
+             GENERATIVEQC_STATUS_SUCCESS);
+      const auto work = owner.work();
+      assert(work.device_bytes == stub::live_bytes);
+      return work;
+    };
+    const auto replay = prepare_and_measure();
+    assert(stub::point_arena_request == 0 && stub::allocations.empty());
+    stub::moving_jacobian = true;
+    const auto retained = prepare_and_measure();
+    const auto larger_arena = stub::point_arena_request;
+    assert(larger_arena > 0 && stub::allocations.empty());
+    assert(retained.grid.workspace_bytes ==
+           replay.grid.workspace_bytes + stub::moving_jacobian_bytes);
+    assert(retained.device_bytes == replay.device_bytes + stub::moving_jacobian_bytes);
+
+    stub::point_arena_request = 0;
+    stub::refuse_point_arena = true;
+    const auto fallback = prepare_and_measure();
+    assert(stub::point_arena_request == larger_arena);
+    assert(fallback.grid.workspace_bytes == replay.grid.workspace_bytes);
+    assert(fallback.device_bytes == replay.device_bytes);
+    assert(stub::live_bytes == 0 && stub::allocations.empty());
+    stub::moving_jacobian = stub::refuse_point_arena = false;
+    stub::point_arena_request = 0;
+  }
   // Both raw providers may fit a tape individually while starving a later
   // mandatory provider. Drive the actual Hessian owner at its streamed bound.
   stub::df = stub::range_df = true;
