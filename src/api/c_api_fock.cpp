@@ -495,7 +495,8 @@ static generativeqc_status create_response_resident(
     auto* direct = source.cuda_direct_source();
     require(direct != nullptr, "resident RHF response direct CUDA source unavailable");
     const auto n = source.one_electron().nbf;
-    require(n > 1 && nocc > 0 && nocc < n && vector_slots >= 8 && vector_slots <= 4096,
+    // Slot IDs have the public uint32 extent; checked arena bytes limit storage.
+    require(n > 1 && nocc > 0 && nocc < n && vector_slots >= 8,
             "resident RHF response dimensions/slot count are invalid");
     require(coefficient_count == n * n && energy_count == n,
             "resident RHF response reference dimensions mismatch");
@@ -626,18 +627,20 @@ extern "C" generativeqc_status generativeqc_rhf_response_resident_create(
 generativeqc_status generativeqc::api::create_cuda_cpks_response(
     generativeqc_fock_plan* plan, const core::System& system, const scf::FockBuildSpec& spec,
     int device, const double* coefficients, std::size_t coefficient_count, const double* energies,
-    std::size_t energy_count, unsigned occupied, unsigned vector_slots,
+    std::size_t energy_count, unsigned occupied, std::size_t vector_slots,
     std::size_t device_budget_bytes, const CudaDensityResponseAction& density_response,
     generativeqc_rhf_response_resident** output) {
   if (output) *output = nullptr;
   if (!plan || !output || !density_response) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (vector_slots > std::numeric_limits<std::uint32_t>::max())
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   const auto status = validate_cuda_cpks_source(plan, system, spec, device);
   if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
   const auto retained = cuda_cpks_response_provider_bytes(plan);
   if (device_budget_bytes <= retained) return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
   return create_response_resident(plan, coefficients, coefficient_count, energies, energy_count,
-                                  occupied, vector_slots, device_budget_bytes - retained, output,
-                                  density_response);
+                                  occupied, static_cast<std::uint32_t>(vector_slots),
+                                  device_budget_bytes - retained, output, density_response);
 }
 
 generativeqc_status generativeqc::api::validate_cuda_cpks_source(const generativeqc_fock_plan* plan,
@@ -1161,8 +1164,7 @@ extern "C" generativeqc_status generativeqc_uhf_response_resident_create(
     auto* direct = source.cuda_direct_source();
     require(direct != nullptr, "resident UHF response direct CUDA source unavailable");
     const auto n = source.one_electron().nbf;
-    require(n > 1 && nocc_alpha > 0 && nocc_alpha < n && nocc_beta < n && vector_slots >= 8 &&
-                vector_slots <= 4096,
+    require(n > 1 && nocc_alpha > 0 && nocc_alpha < n && nocc_beta < n && vector_slots >= 8,
             "resident UHF response dimensions/slot count are invalid");
     const auto matrix = resident_product(n, n);
     require(coefficients_alpha_count == matrix && coefficients_beta_count == matrix &&

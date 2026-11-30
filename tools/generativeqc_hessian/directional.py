@@ -22,6 +22,7 @@ from tools.generativeqc_response import (
     GMRESOptions,
     NativeJKBackend,
     RHFResponseOperator,
+    resident_vector_slots,
 )
 
 from .first_order import checked_direction, generated_directional_first_order
@@ -134,8 +135,7 @@ def directional_rhf_response(
                 raise ValueError(
                     "direct J/K retained storage leaves no resident response budget"
                 )
-            restart = min(operator.dimension, options.restart, options.max_iterations)
-            vector_slots = min(4096, max(8, 3 * restart + 32))
+            vector_slots = resident_vector_slots(operator.dimension, options)
             resident_owner = stack.enter_context(
                 backend.resident_response(
                     problem,

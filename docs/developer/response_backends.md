@@ -189,10 +189,11 @@ update preserves the previous space and generation. Explicit diagnostic
 bound resident projection/update path does not.
 
 `resident_vector_slots(dimension, options, rhs_count=..., strategy=...)` plans
-conservative lease capacity. Counts above 4096 must be rejected by consumers;
-they must not be clamped. A smaller supplied arena reports `vector_slot_limit`
-before uploading RHS or applying the operator. The arena's physical byte budget
-and the solver's logical numeric-buffer bound are separate reservations.
+conservative lease capacity. Pass the count without clamping: the native owner
+checks the `uint32` slot index extent and the complete device arena's byte
+budget. A smaller supplied arena reports `vector_slot_limit` before uploading
+RHS or applying the operator. The arena's physical byte budget and the solver's
+logical numeric-buffer bound are separate reservations.
 
 `MultiRHSResult` exposes aggregate action, orthogonalization and recycling times.
 Blocked per-column records describe one shared solve, so the aggregate counts it

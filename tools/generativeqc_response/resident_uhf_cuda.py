@@ -144,8 +144,8 @@ class CudaResidentUHFResponse:
                 raise ValueError(
                     "resident UHF requires canonical spin rotation ordering"
                 )
-        if type(vector_slots) is not int or not 8 <= vector_slots <= 4096:
-            raise ValueError("resident UHF vector_slots must be in [8,4096]")
+        if type(vector_slots) is not int or not 8 <= vector_slots < 2**32:
+            raise ValueError("resident UHF vector_slots must be a uint32 of at least 8")
         if type(device_budget_bytes) is not int or not 0 < device_budget_bytes < 2**63:
             raise ValueError("resident UHF device budget must be a positive int64")
         backend.validate_reference(problem.reference)
@@ -187,7 +187,9 @@ class CudaResidentUHFResponse:
                 (message or b"resident UHF response creation failed").decode()
             )
         self.vector_slots = vector_slots
-        self._free = list(reversed(range(vector_slots)))
+        # Untouched slots are implicit; only issued indices need host bookkeeping.
+        self._next_slot = 0
+        self._free: list[int] = []
         self._live: set[int] = set()
         self._retained: set[int] = set()
         self._vectors = WeakValueDictionary()
@@ -268,9 +270,13 @@ class CudaResidentUHFResponse:
     def _allocate(self) -> _ResidentVector:
         if self._closed or not self._handle:
             raise RuntimeError("resident UHF response owner is closed")
-        if not self._free:
+        if self._free:
+            slot = self._free.pop()
+        elif self._next_slot < self.vector_slots:
+            slot = self._next_slot
+            self._next_slot += 1
+        else:
             raise MemoryError("resident UHF Krylov vector-slot capacity exhausted")
-        slot = self._free.pop()
         self._live.add(slot)
         vector = _ResidentVector(self, slot)
         self._vectors[slot] = vector
@@ -443,11 +449,7 @@ class CudaResidentUHFResponse:
     def reset(self) -> None:
         if self._live != self._retained:
             raise RuntimeError("resident UHF Krylov reset with live vector leases")
-        self._free = [
-            slot
-            for slot in reversed(range(self.vector_slots))
-            if slot not in self._live
-        ]
+        self._free.sort(reverse=True)
 
     def _retain(self, vector: _ResidentVector) -> None:
         self._validate_vector(vector)
