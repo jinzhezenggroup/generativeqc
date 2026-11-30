@@ -5,7 +5,13 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, GridSpec, KsOptions
+from generativeqc import (
+    Calculator,
+    GridSpec,
+    HostResources,
+    KsOptions,
+    ResourceAllocationError,
+)
 from generativeqc._dft_gradient import StationaryDerivativeContract, StationaryKsState
 from generativeqc._stationary_cpu import complete_rks_gradient_diagnostic
 from generativeqc.basis import (
@@ -235,6 +241,56 @@ def test_cpu_ecp_density_fitting_auto_rejects_other_profiles(method: str) -> Non
         NotImplementedError, match="ECP density-fitting execution is not yet validated"
     ):
         calculator.prepare_batch([atoms])
+
+
+@pytest.mark.parametrize("method,spin", [("lda-rks", 0), ("pbe-uks", 1)])
+@pytest.mark.parametrize("fitting", ["cpu", "auto"])
+def test_cpu_ecp_df_j_shared_host_cap(
+    method: str, spin: int, fitting: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native allocation admission uses the same peak as the fitted ECP quote."""
+    forbid_python_force(monkeypatch)
+    atoms, orbital, _ = fixture(spin=spin, representation="spherical")
+    _, auxiliary = ecp_auxiliary_basis("spherical")
+    calculator = Calculator(
+        method=method,
+        basis=orbital,
+        auxiliary_basis=auxiliary,
+        density_fitting=fitting,
+        initial_guess=None,
+        ks_options=KsOptions(grid=GRID),
+    )
+    fleet = {"charges": [spin], "multiplicities": [spin + 1]}
+    properties = ("energy", "forces")
+    plan = calculator.estimate_resources(
+        [atoms], properties=properties, **fleet
+    ).require_feasible()
+    peak = plan.peak_bytes["host"]
+    retained = plan.resident_bytes["host"]
+    with HostResources(peak - 1) as pool:
+        before = pool.snapshot()
+        with pytest.raises(ResourceAllocationError):
+            calculator.prepare_batch(
+                [atoms], resource_plan=plan, host_resources=pool, **fleet
+            )
+        assert pool.snapshot() == before
+    with calculator.prepare_batch([atoms], **fleet) as unbudgeted:
+        expected = unbudgeted.execute(strict=True, properties=properties).items[0]
+    with HostResources(peak) as pool:
+        with calculator.prepare_batch(
+            [atoms], resource_plan=plan, host_resources=pool, **fleet
+        ) as prepared:
+            receipt = pool.snapshot()
+            assert (
+                receipt.retained_bytes,
+                receipt.workspace_bytes,
+                receipt.owner_count,
+            ) == (retained, peak - retained, 1)
+            actual = prepared.execute(strict=True, properties=properties).items[0]
+            assert pool.snapshot() == receipt
+            np.testing.assert_array_equal(actual.forces, expected.forces)
+            assert actual.energy == expected.energy
+        assert pool.snapshot().owner_count == 0
 
 
 @pytest.mark.parametrize("method", ["lda-rks", "pbe-rks", "lda-uks", "pbe-uks"])
