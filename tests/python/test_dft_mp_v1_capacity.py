@@ -5318,12 +5318,12 @@ def test_resource_semantics_accept_capability_based_targets() -> None:
             "and True",
         ),
         (
-            "<= min(target.shared_memory_per_block, target.tuning_maximum_shared_bytes)",
-            "<= target.shared_memory_per_block",
+            "min(\n            target.shared_memory_per_block, target.tuning_maximum_shared_bytes\n        )",
+            "target.shared_memory_per_block",
         ),
         (
-            "<= min(target.shared_memory_per_block, target.tuning_maximum_shared_bytes)",
-            "<= target.tuning_maximum_shared_bytes",
+            "min(\n            target.shared_memory_per_block, target.tuning_maximum_shared_bytes\n        )",
+            "target.tuning_maximum_shared_bytes",
         ),
     ],
 )

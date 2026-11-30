@@ -27,11 +27,11 @@ performance qualification** for every method, basis, or molecule it accepts.
   visit every point once. The native measured point and pair-visit totals must
   equal the admitted totals before publication.
 - Cooperative Becke retains the full pair table through 32 atoms when it fits.
-  Beyond that, four-row strips use linear shared storage. Admission follows the
-  target and executing device's launch limits and shared memory, not a maximum
-  atom count. The strips need 36,240 bytes per block at 144 atoms, including
-  control state. If the cooperative schedule does not fit, the generic point
-  workers remain available; optional phase storage has its own separate budget.
+  Beyond that, the scheduler chooses the widest strip of one to four rows
+  that fits the target and executing device. A 48 KiB block fits four rows at
+  144 atoms, three at 240, and two at 300. If even one row cannot fit or launch
+  limits are insufficient, generic point workers remain available. Optional
+  phase storage has its own separate budget.
 
 For `P` points and `A` atoms the complete native pair-visit census is
 `(1 + 2*P) * A*(A-1)/2`. Bounded submission does not reduce this total work.

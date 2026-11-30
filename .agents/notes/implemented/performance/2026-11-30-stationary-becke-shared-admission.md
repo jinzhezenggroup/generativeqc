@@ -13,34 +13,35 @@ forced those owners to use generic point workers.
 
 ## Decision
 
-The compiler planner uses the actual four-row footprint plus target launch and
-shared-memory caps. The native executor checks the same footprint against the
-executing device before selecting the cooperative kernel. The retained small
-pair table, four-row kernel, two triangular sweeps, and generic fallback are
-unchanged. This does not reserve opt-in shared memory or remove bounds on
-global phased storage or complete force work. Widening the inline schedule
-does not enable the default analytic phase schedule above its existing
-neighbor-radius table domain; the explicit analytic option is unchanged.
+The compiler planner chooses the widest triangular strip that fits, up to the
+original four rows. The native executor verifies the quote against the
+executing device and can narrow it further. The generated kernel uses the same
+row count for both shared-memory layout and partition sweeps. Four-row layouts
+remain unchanged when they fit; the full pair table for small systems stays
+all-or-nothing. If one row or the launch does not fit, use generic point workers.
 
-At 240 and 300 atoms a four-row block needs 60,816 and 76,176 bytes,
-respectively. Devices with 48 KiB default shared memory still refuse this
-particular schedule at those shapes. Smaller adaptive strips or auto opt-in
-shared memory would need separate launch, occupancy and endpoint evidence.
+At 240 and 300 atoms, 48 KiB default shared memory admits three rows (45,712
+bytes) and two rows (38,224 bytes), respectively. Narrower strips add barriers
+but still visit each unordered pair once per sweep, in the same per-atom order.
+No opt-in shared memory is required. Optional global phase storage and the
+default analytic phase domain remain independently bounded.
 
 ## Validation
 
-The existing compiled device-cap contract covers a 144-atom block at exactly
-36,240 bytes and at one byte short, replacing the historical 128-atom point.
-Existing planner cases likewise exercise 144-atom admission and the 240-atom
-fallback. The native configure-body digest remains in provenance but is not a
-CI admission gate. No default test jobs, compiled cases or GPU work were added.
+The existing compiled device-cap contract checks exact fit, a cap that narrows
+the original strip, and a one-byte-short single-row refusal. Existing planner
+cases exercise the 144-, 240- and 300-atom layouts. The native configure-body
+digest remains in provenance but is not a CI admission gate. No default test
+jobs, compiled cases or GPU work were added.
 
-Offline Slurm job 12738 on RTX 5090 reused the geometry replay harness. The
-144-atom, 67-point PBE0 probe selected cooperative blocks at all tested lane
-budgets and matched the generic AO, moving-grid and partition contributions.
-The 240-atom case retained the generic schedule. Both cases exercised a moved
-geometry, tails, and unchanged pair-state work counts. This validates the
-schedule and refusal, not full energy-and-force throughput.
+Offline Slurm jobs 12738 and 12741 on RTX 5090 reused the geometry replay
+harness. Job 12738 verified the original four-row patch at 144 atoms. On the
+adaptive patch, job 12741 passed the 240- and 300-atom, 67-point PBE0 cases at
+all tested lane budgets. The cooperative AO, moving-grid and partition
+contributions matched generic replay (`atol=2e-10`, `rtol=2e-12`), including
+the moved geometry and tail blocks; the semantic pair-state counts were
+unchanged. This qualifies geometry replay, not full energy-and-force
+throughput.
 
 See the [four-row design](2026-10-02-becke-row-tiled-cooperation.md) for the
 shared layout and the invariant that each sweep visits every unordered pair.

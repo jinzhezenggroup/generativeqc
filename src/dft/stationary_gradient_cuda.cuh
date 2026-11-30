@@ -35,7 +35,7 @@ struct Owner {
   size_t atoms{}, aos{}, primitives{}, points{}, task_capacity{}, spin_blocks{},
       max_page_primitive_work{}, bytes{}, geometry_lanes{}, geometry_threads{},
       geometry_peak_lanes{}, center_geometry_bytes{}, becke_threads_per_point{1},
-      becke_shared_bytes{}, byte_budget{}, phased_bytes{};
+      becke_shared_bytes{}, becke_pair_rows{}, byte_budget{}, phased_bytes{};
   // Fixed molecular topology is independent of moving centers. Versioned
   // grids may have different shell populations on every atom.
   bool adjusted_partition = false;
@@ -310,7 +310,8 @@ __global__ void geometry_cooperative_kernel(
     size_t na, const double* weights, const double* raw, const double* external,
     size_t external_stride, size_t external_offset, size_t geometry_lanes, double* partial,
     double* scratch, const generativeqc_grid_adjoint::CenterPair* center_pairs, int* error,
-    double* phase_seeds, bool bound_point, const double* atomic_radii, size_t phase_ao_capacity);
+    double* phase_seeds, bool bound_point, const double* atomic_radii, size_t phase_ao_capacity,
+    size_t pair_rows);
 __global__ void geometry_reduce(const double* partial, size_t na, size_t geometry_lanes,
                                 double* output, int* error);
 #if !defined(GENERATIVEQC_NATIVE_SHARED_REDUCTION)
@@ -397,7 +398,7 @@ void launch_geometry(Owner& owner, cudaStream_t stream, generativeqc::dft::GridT
              owner.becke_shared_bytes - stationary_becke_control_bytes, stream>>>(
               view, work, ao_atoms, owners, owner_offset, points_per_atom, centers, na, weights,
               raw, external, external_stride, external_offset, geometry_lanes, partial, scratch,
-              center_pairs, error, nullptr, false, radii, 0);
+              center_pairs, error, nullptr, false, radii, 0, owner.becke_pair_rows);
     else
       geometry_kernel<float>
           <<<blocks(geometry_lanes, owner.geometry_threads), owner.geometry_threads, 0, stream>>>(
@@ -468,7 +469,7 @@ void launch_geometry(Owner& owner, cudaStream_t stream, generativeqc::dft::GridT
     geometry_cooperative_kernel<true, double><<<geometry_lanes, ao_threads, ao_shared, stream>>>(
         view, work, ao_atoms, owners, owner_offset, points_per_atom, centers, na, weights, raw,
         external, external_stride, external_offset, geometry_lanes, partial, scratch, center_pairs,
-        error, phased.seeds, false, radii, phase_ao_capacity);
+        error, phased.seeds, false, radii, phase_ao_capacity, owner.becke_pair_rows);
     cuda_check(cudaPeekAtLastError());
   } else if (phase_ao_only || owner.becke_threads_per_point > 1)
     // The template flag denotes a fully prepared phased-Becke seed, not merely
@@ -479,7 +480,7 @@ void launch_geometry(Owner& owner, cudaStream_t stream, generativeqc::dft::GridT
         view, work, ao_atoms, owners, owner_offset, points_per_atom, centers, na, weights, raw,
         external, external_stride, external_offset, geometry_lanes, partial, scratch, center_pairs,
         error, phased.seeds, !external && stationary_restricted_point_selected(restricted_point),
-        radii, phase_ao_capacity);
+        radii, phase_ao_capacity, owner.becke_pair_rows);
   else
     geometry_kernel<double>
         <<<blocks(geometry_lanes, owner.geometry_threads), owner.geometry_threads, 0, stream>>>(
@@ -748,29 +749,39 @@ int stationary_configure_becke(void* pointer, size_t threads, size_t shared_byte
     if (threads == 1 && shared_bytes == 0) {
       p->becke_threads_per_point = 1;
       p->becke_shared_bytes = 0;
+      p->becke_pair_rows = 0;
       return;
     }
-    const size_t rows = std::min(stationary_becke_pair_tile_rows, p->atoms - 1);
-    const size_t state_count = p->atoms <= stationary_becke_retained_max_atoms
-                                   ? p->atoms * (p->atoms - 1) / 2
-                                   : rows * (2 * p->atoms - rows - 1) / 2;
-    const size_t required =
-        stationary_becke_control_bytes + sizeof(generativeqc_grid_adjoint::PointPair) * state_count;
-    if (p->atoms < 2 || threads != stationary_becke_threads || shared_bytes != required)
+    if (p->atoms < 2 || threads != stationary_becke_threads)
+      throw std::invalid_argument("invalid cooperative Becke resource plan");
+    const bool retained = p->atoms <= stationary_becke_retained_max_atoms;
+    const auto footprint = [&](size_t rows) {
+      const auto states =
+          retained ? p->atoms * (p->atoms - 1) / 2 : rows * (2 * p->atoms - rows - 1) / 2;
+      return stationary_becke_control_bytes + sizeof(generativeqc_grid_adjoint::PointPair) * states;
+    };
+    size_t rows = std::min(stationary_becke_pair_tile_rows, p->atoms - 1);
+    while (!retained && rows > 1 && footprint(rows) > shared_bytes) --rows;
+    if (shared_bytes != footprint(rows))
       throw std::invalid_argument("invalid cooperative Becke resource plan");
     p->becke_threads_per_point = 1;
     p->becke_shared_bytes = 0;
+    p->becke_pair_rows = 0;
     cudaDeviceProp property{};
     cuda_check(cudaGetDeviceProperties(&property, p->context.device));
-    // A target catalog may be more permissive than the executing device. Keep
-    // the admitted generic point-worker route if actual shared/launch caps fail.
+    // The target quote bounds the launch. Shrink it on devices with less
+    // shared memory; if even one row cannot fit, keep generic point workers.
     if (threads > size_t(property.maxThreadsPerBlock) ||
         threads > size_t(property.maxThreadsDim[0]) ||
-        p->geometry_lanes > size_t(property.maxGridSize[0]) ||
-        shared_bytes > size_t(property.sharedMemPerBlock))
+        p->geometry_lanes > size_t(property.maxGridSize[0]))
       return;
+    const auto available = size_t(property.sharedMemPerBlock);
+    while (!retained && rows > 1 && footprint(rows) > available) --rows;
+    const auto required = footprint(rows);
+    if (required > available) return;
     p->becke_threads_per_point = threads;
-    p->becke_shared_bytes = shared_bytes;
+    p->becke_shared_bytes = required;
+    p->becke_pair_rows = rows;
   });
 }
 int stationary_configure_phased_becke_v1(void* pointer, size_t bytes, char* error, size_t size) {

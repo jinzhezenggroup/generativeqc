@@ -1426,13 +1426,22 @@ __device__ bool first_derivative(unsigned, const double*, const double*, double*
                 + retained_centers
             )
             assert owner.metrics()["center_geometry_bytes"] == retained_centers
-            required_shared = 16 + 64 * (
-                pairs if atom_count <= 32 else 4 * (2 * atom_count - 5) // 2
-            )
-            selected = cooperative and required_shared <= min(
+            shared_limit = min(
                 compiler.target.shared_memory_per_block,
                 compiler.target.tuning_maximum_shared_bytes,
             )
+            footprints = (
+                (16 + 64 * pairs,)
+                if atom_count <= 32
+                else tuple(
+                    16 + 32 * rows * (2 * atom_count - rows - 1)
+                    for rows in (4, 3, 2, 1)
+                )
+            )
+            required_shared = next(
+                (num for num in footprints if num <= shared_limit), 0
+            )
+            selected = cooperative and required_shared > 0
             assert owner.metrics()["becke_threads_per_point"] == (
                 BECKE_COOPERATIVE_THREADS if selected else 1
             )

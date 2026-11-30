@@ -295,23 +295,30 @@ def plan_stationary_cuda_resources(
     if center_bytes > budget_bytes - allocation:
         center_bytes = 0
     becke_threads, shared_bytes = 1, 0
-    retained_rows = min(BECKE_PAIR_TILE_ROWS, atoms - 1)
-    state_count = (
-        atoms * (atoms - 1) // 2
-        if atoms <= BECKE_RETAINED_MAX_ATOMS
-        else retained_rows * (2 * atoms - retained_rows - 1) // 2
-    )
-    required_shared = (
-        BECKE_COOPERATIVE_CONTROL_BYTES + BECKE_PAIR_STATE_BYTES * state_count
-    )
     if (
         cooperative_becke
         and atoms > 1
         and target.maximum_threads_per_block >= BECKE_COOPERATIVE_THREADS
-        and required_shared
-        <= min(target.shared_memory_per_block, target.tuning_maximum_shared_bytes)
     ):
-        becke_threads, shared_bytes = BECKE_COOPERATIVE_THREADS, required_shared
+        shared_limit = min(
+            target.shared_memory_per_block, target.tuning_maximum_shared_bytes
+        )
+        if atoms <= BECKE_RETAINED_MAX_ATOMS:
+            state_counts = (atoms * (atoms - 1) // 2,)
+        else:
+            state_counts = (
+                rows * (2 * atoms - rows - 1) // 2
+                for rows in range(BECKE_PAIR_TILE_ROWS, 0, -1)
+            )
+        # Narrow the strip before abandoning cooperation; the full small-
+        # system pair table still keeps its one-pass retention contract.
+        for state_count in state_counts:
+            required = (
+                BECKE_COOPERATIVE_CONTROL_BYTES + BECKE_PAIR_STATE_BYTES * state_count
+            )
+            if required <= shared_limit:
+                becke_threads, shared_bytes = BECKE_COOPERATIVE_THREADS, required
+                break
     phase_bytes = 0
     # Qualification-only opt-in. Preserve the lane count, integral reserve and
     # bounded route; never evict a concurrent owner to admit a pair cache.

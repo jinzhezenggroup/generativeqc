@@ -547,7 +547,7 @@ struct Owner {
   Context context;
   generativeqc::runtime::OwnedCudaBuffer<unsigned char> phased_storage;
   size_t atoms{}, points{}, geometry_lanes{}, bytes{}, byte_budget{},
-      becke_threads_per_point = 1, becke_shared_bytes{}, phased_bytes{}, launches{},
+      becke_threads_per_point = 1, becke_shared_bytes{}, becke_pair_rows{4}, phased_bytes{}, launches{},
       synchronizations{};
   bool failed{}, topology_ready{}, becke_normalize_supported{}, becke_normalize_cooperative{},
       becke_binary_scaled_requested{};
