@@ -128,9 +128,8 @@ class Owner {
             !host_limit ? runtime::automatic_host_cache_bytes() : 0);
         const auto host_tile = scf::cuda_execution::direct_jk_resident_bucket_policy(
             nullptr, std::getenv("GENERATIVEQC_RHF_RESPONSE_HOST_TILE_BYTES"), 256ULL << 20);
-        require(host.valid && host_tile.valid &&
-                    (!host.ceiling || (host_tile.ceiling && host_tile.ceiling <= (512ULL << 20) &&
-                                       host_tile.ceiling % sizeof(double) == 0)),
+        const bool usable_host_tile = host_tile.ceiling && host_tile.ceiling % sizeof(double) == 0;
+        require(host.valid && host_tile.valid && (!host.ceiling || usable_host_tile),
                 "invalid RHF response host ERI capacity, bucket mask or tile size");
         const bool use_host = host.ceiling && host.mask && options.relax_orbitals &&
                               options.orbital_screening_tolerance == 0.0;
