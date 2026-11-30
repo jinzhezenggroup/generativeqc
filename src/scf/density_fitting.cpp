@@ -1108,17 +1108,16 @@ DensityFittingTilePlan plan_quoted_streamed_density_fitting_tiles(
 
 /** Automatic factors are optional: retain dense residency when it fits, and
  * reserve streamed factors only when the compiler predicts less raw work. */
-DensityFittingTilePlan plan_density_fitting_tiles(std::size_t batch, std::size_t nbf,
-                                                  std::size_t naux, std::size_t occupied,
-                                                  std::size_t budget, std::size_t fixed,
-                                                  bool generated_source,
-                                                  std::size_t automatic_rhf_rank) {
+static DensityFittingTilePlan plan_dense_density_fitting_tiles(
+    std::size_t batch, std::size_t nbf, std::size_t naux, std::size_t occupied, std::size_t budget,
+    std::size_t fixed, bool generated_source, std::size_t automatic_rhf_rank,
+    std::optional<std::size_t> metric_workspace = std::nullopt) {
   const bool automatic = df_occupied_exchange_auto_requested() &&
                          df_occupied_exchange_requested(nbf, naux, batch, automatic_rhf_rank);
   if (automatic) {
     try {
       auto plan = plan_density_fitting_tiles_impl(batch, nbf, naux, occupied, budget, fixed,
-                                                  generated_source, true);
+                                                  generated_source, true, true, metric_workspace);
       const auto ao_pair_count = nbf * nbf;
       // A retained B tensor with a bounded Q panel cannot consume the
       // automatic occupied owner. Keep the ordinary dense/source plan in that
@@ -1129,8 +1128,9 @@ DensityFittingTilePlan plan_density_fitting_tiles(std::size_t batch, std::size_t
         return plan;
       }
       if (generated_source && !plan.stores_full_three_center) {
-        const auto dense = plan_density_fitting_tiles_impl(batch, nbf, naux, occupied, budget,
-                                                           fixed, generated_source, false);
+        const auto dense =
+            plan_density_fitting_tiles_impl(batch, nbf, naux, occupied, budget, fixed,
+                                            generated_source, false, true, metric_workspace);
         // Optional factor storage must not turn a retained dense tensor into
         // regeneration or increase the fallback's source passes when a mixed
         // seed cannot be factored exactly.
@@ -1153,7 +1153,27 @@ DensityFittingTilePlan plan_density_fitting_tiles(std::size_t batch, std::size_t
     }
   }
   return plan_density_fitting_tiles_impl(batch, nbf, naux, occupied, budget, fixed,
-                                         generated_source, df_occupied_exchange_requested());
+                                         generated_source, df_occupied_exchange_requested(), true,
+                                         metric_workspace);
+}
+
+DensityFittingTilePlan plan_density_fitting_tiles(std::size_t batch, std::size_t nbf,
+                                                  std::size_t naux, std::size_t occupied,
+                                                  std::size_t budget, std::size_t fixed,
+                                                  bool generated_source,
+                                                  std::size_t automatic_rhf_rank) {
+  return plan_dense_density_fitting_tiles(batch, nbf, naux, occupied, budget, fixed,
+                                          generated_source, automatic_rhf_rank);
+}
+
+DensityFittingTilePlan plan_quoted_rhf_density_fitting_tiles(std::size_t nbf, std::size_t naux,
+                                                             std::size_t occupied,
+                                                             std::size_t budget, std::size_t fixed,
+                                                             std::size_t automatic_rhf_rank,
+                                                             std::size_t metric_workspace) {
+  if (!budget) throw DensityFittingBudgetError();
+  return plan_dense_density_fitting_tiles(1, nbf, naux, occupied, budget, fixed, true,
+                                          automatic_rhf_rank, metric_workspace);
 }
 
 static DensityFittingTilePlan plan_packed_density_fitting_tiles_impl(

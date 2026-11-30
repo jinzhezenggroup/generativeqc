@@ -309,6 +309,14 @@ class DensityFittingBudgetError : public std::invalid_argument {
     std::size_t nbf, std::size_t naux, std::size_t memory_budget_bytes,
     std::size_t fixed_device_bytes, std::size_t metric_workspace_bytes);
 
+/** Live retry for a generated singleton RHF source. Keep ordinary dense
+ * resident/streamed selection and occupied-factor work checks. The runtime
+ * must recheck the metric quote against the actual setup operands. */
+[[nodiscard]] DensityFittingTilePlan plan_quoted_rhf_density_fitting_tiles(
+    std::size_t nbf, std::size_t naux, std::size_t occupied, std::size_t memory_budget_bytes,
+    std::size_t fixed_device_bytes, std::size_t automatic_rhf_rank,
+    std::size_t metric_workspace_bytes);
+
 /** Explicit packed resident plan with bounded dense fallback panels.
  * Retaining raw A is the default; the single-factor experiment regenerates
  * source slices for force response instead of retaining a second full tensor.
