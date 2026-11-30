@@ -9,9 +9,9 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-try:
-    from benchmarks._retention import raw_output_path
-except ModuleNotFoundError:
+if __package__:
+    from ._retention import raw_output_path
+else:
     from _retention import raw_output_path
 
 SWEEP_SCHEMA = "generativeqc.cpu-linalg-sweep.v1"
