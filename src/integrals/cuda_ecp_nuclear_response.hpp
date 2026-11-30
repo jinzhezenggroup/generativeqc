@@ -16,7 +16,10 @@ struct CudaEcpNuclearShape {
 };
 
 struct CudaEcpNuclearOptions {
-  std::size_t max_workspace_bytes{512ULL << 20}, max_terms{10000};
+  std::size_t max_workspace_bytes{512ULL << 20};
+  // Optional caller cap; admission separately checks signed kernel indexing
+  // and charges every term scan for every center and radial layer.
+  std::size_t max_terms{SIZE_MAX};
   std::uint64_t max_ao_evaluations{268'435'456}, max_affine_terms{1ULL << 34},
       max_reduction_terms{1ULL << 34};
   double symmetry_absolute_tolerance{1e-12}, symmetry_relative_tolerance{1e-10};

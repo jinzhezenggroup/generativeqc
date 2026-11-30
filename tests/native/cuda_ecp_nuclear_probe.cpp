@@ -68,7 +68,7 @@ struct Owner {
   }
 };
 void host_only() {
-  const CudaEcpNuclearShape shape{2, 2, 2, 3};
+  const CudaEcpNuclearShape shape{2, 2, 2, 10'001};
   const std::array<unsigned, 1> centers{0};
   std::size_t bytes{};
   CudaEcpNuclearOptions baseline;
@@ -84,7 +84,7 @@ void host_only() {
   for (unsigned gate = 0; gate < 5; ++gate) {
     CudaEcpNuclearOptions options;
     if (gate == 0) options.max_workspace_bytes = mandatory - 1;
-    if (gate == 1) options.max_terms = 1;
+    if (gate == 1) options.max_terms = shape.terms - 1;
     if (gate == 2) options.max_ao_evaluations = 1;
     if (gate == 3) options.max_affine_terms = 1;
     if (gate == 4) options.max_reduction_terms = 1;
@@ -95,6 +95,10 @@ void host_only() {
   malformed.nao = SIZE_MAX;
   require(cuda_ecp_nuclear_workspace(malformed, centers, {}, bytes) != cudaSuccess,
           "overflow admitted");
+  malformed = shape;
+  malformed.terms = static_cast<std::size_t>(INT32_MAX) + 1;
+  require(cuda_ecp_nuclear_workspace(malformed, centers, {}, bytes) != cudaSuccess,
+          "term count exceeds the signed kernel index");
   require(
       cuda_ecp_nuclear_workspace(shape, std::array<unsigned, 2>{0, 0}, {}, bytes) != cudaSuccess,
       "duplicate center admitted");
