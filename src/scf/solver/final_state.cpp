@@ -294,10 +294,10 @@ FinalStateSelection select_final_state(
           step == 0 && frame == candidate && !force_rebuild && !limits.require_canonicality;
       const Matrix* host_root =
           frame && limits.require_canonicality && !operations ? &density_metric() : nullptr;
-      const bool valid = frame && validate_final_state(current, overlap, hcore, nuclear_energy,
-                                                       density, physical, *frame, validation_limits,
-                                                       diagnostic, result.detail, operations,
-                                                       host_root);
+      const bool valid =
+          frame &&
+          validate_final_state(current, overlap, hcore, nuclear_energy, density, physical, *frame,
+                               validation_limits, diagnostic, result.detail, operations, host_root);
       // Only the explicitly stationary route can omit the physical projector.
       // The projector-checked route waives a redundant column-wise eigenframe
       // check, while still proving the same returned occupied density below.

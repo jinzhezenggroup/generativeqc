@@ -5199,7 +5199,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
       input.transposed_operators = true;
     }
     const ResidentFinalValidationWorkspace workspace{
-        {tmp1, tmp2, residual, effective, final_validation_root}, final_validation_partial,
+        {tmp1, tmp2, residual, effective, final_validation_root},
+        final_validation_partial,
         resident_final_validation_partial_count(n)};
     ResidentFinalValidationTransfers transfers;
     const auto record = [&] {

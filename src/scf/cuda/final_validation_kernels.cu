@@ -182,16 +182,15 @@ void launch_validation_eigen(cudaStream_t s, ValidationInputs in, const double* 
   eigen_kernel<<<validation_block_count(in.n), threads, 0, s>>>(in, fc, sc, gram, canonical, p);
 }
 void launch_validation_density(cudaStream_t s, ValidationInputs in, const double* rec,
-                               const double* ds, const double* dsd,
-                               const double* orthonormal_delta, bool use_ao_maximum,
-                               ValidationPartial* p) {
+                               const double* ds, const double* dsd, const double* orthonormal_delta,
+                               bool use_ao_maximum, ValidationPartial* p) {
   density_kernel<<<validation_block_count(in.n), threads, 0, s>>>(
       in, rec, ds, dsd, orthonormal_delta, use_ao_maximum, p);
 }
 void launch_validation_density_difference(cudaStream_t s, ValidationInputs in,
                                           const double* reconstructed, double* delta) {
   density_difference_kernel<<<validation_block_count(in.n), threads, 0, s>>>(in, reconstructed,
-                                                                              delta);
+                                                                             delta);
 }
 void launch_validation_commutator(cudaStream_t s, std::size_t n, const double* fds,
                                   const double* sdf, ValidationPartial* p) {

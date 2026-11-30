@@ -42,8 +42,7 @@ struct ResidentFinalValidationTransfers {
 bool resident_final_state_products(MatrixLibraryResources resources,
                                    std::span<const cuda_df::ValidationInputs> spins,
                                    ResidentFinalValidationWorkspace workspace,
-                                   const double* orthogonalizer, bool canonical,
-                                   double nuclear, solver::FinalStateDiagnostic& diagnostic,
-                                   std::string& detail,
+                                   const double* orthogonalizer, bool canonical, double nuclear,
+                                   solver::FinalStateDiagnostic& diagnostic, std::string& detail,
                                    ResidentFinalValidationTransfers* transfers = nullptr);
 }  // namespace generativeqc::scf::cuda_execution

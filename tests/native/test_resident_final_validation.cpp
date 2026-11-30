@@ -54,8 +54,8 @@ void analytic_frames(cudaStream_t stream, MatrixLibraryResources library, std::s
     metric[orbital * (dimension + 1)] = overlap;
     core[orbital * (dimension + 1)] = 1;
     fock[orbital * (dimension + 1)] = overlap * energies[orbital];
-    coefficients[orbital * (dimension + 1)] =
-        orthogonalizer[orbital * (dimension + 1)] = 1 / std::sqrt(overlap);
+    coefficients[orbital * (dimension + 1)] = orthogonalizer[orbital * (dimension + 1)] =
+        1 / std::sqrt(overlap);
   }
   // Closed-form rotation in a nonidentity metric catches transposed C and
   // column/row-major confusion without either production or oracle eigensolves.
@@ -252,8 +252,10 @@ void canonical_density_lowdin_metric(MatrixLibraryResources library) {
   const auto partial_count = resident_final_validation_partial_count(2);
   runtime::OwnedCudaBuffer<cuda_df::ValidationPartial> partial(0, partial_count, stream);
   const solver::FinalStateIdentity identity{
-      {1, 1, 1, 1}, 1,
-      resolve_fock_build(make_hf_fock_spec(FockSpin::Restricted), FockBackend::Cpu), {1}};
+      {1, 1, 1, 1},
+      1,
+      resolve_fock_build(make_hf_fock_spec(FockSpin::Restricted), FockBackend::Cpu),
+      {1}};
   solver::FinalStateLimits limits;
   limits.require_canonicality = true;
   solver::FinalStateDiagnostic diagnostic;
@@ -278,8 +280,8 @@ void canonical_density_lowdin_metric(MatrixLibraryResources library) {
   channel.info = info.get();
   channel.physical_fock = true;
   for (const auto [overlap, ao_error, expected] :
-       {std::tuple{1e-8, 1.2e-8, true}, std::tuple{4., .75e-8, false},
-        std::tuple{1., .75e-8, true}, std::tuple{1., 1.2e-8, false}}) {
+       {std::tuple{1e-8, 1.2e-8, true}, std::tuple{4., .75e-8, false}, std::tuple{1., .75e-8, true},
+        std::tuple{1., 1.2e-8, false}}) {
     const double root = std::sqrt(overlap);
     const double sine = ao_error * root / 2;
     const double cosine = std::sqrt(1 - sine * sine);
@@ -290,13 +292,13 @@ void canonical_density_lowdin_metric(MatrixLibraryResources library) {
                                       {1, 0, 0, 1 / root}}};
     check(cudaMemcpy(input.get(), host.data(), sizeof(host), cudaMemcpyHostToDevice));
     require(resident_final_state_products(library, {&channel, 1}, workspace, channel.c, true, 0,
-                                           diagnostic, detail),
+                                          diagnostic, detail),
             "resident Löwdin products failed");
     require(std::abs(diagnostic.maximum_density_error - root * host[2][1]) < 1e-15,
             "resident Löwdin maximum differs from the analytic result");
-    require(solver::accept_final_state_products(identity, 2, limits, diagnostic, detail) ==
-                expected,
-            "resident Löwdin gate returned the wrong verdict");
+    require(
+        solver::accept_final_state_products(identity, 2, limits, diagnostic, detail) == expected,
+        "resident Löwdin gate returned the wrong verdict");
   }
 }
 }  // namespace

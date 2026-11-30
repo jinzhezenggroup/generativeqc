@@ -254,9 +254,10 @@ ValidationPartial download(CudaDensityFittingJkPlan& plan, Workspace& w, unsigne
 }
 bool products(CudaDensityFittingJkPlan& plan, const solver::FinalStateIdentity& current,
               const Matrix& overlap, const Matrix* orthogonalizer, const Matrix& hcore,
-              double nuclear, const std::vector<Matrix>& density, const solver::PhysicalFockFrame& fock,
-              const solver::FinalFrameCandidate& frame, const solver::FinalStateLimits& limits,
-              solver::FinalStateDiagnostic& diagnostic, std::string& detail) {
+              double nuclear, const std::vector<Matrix>& density,
+              const solver::PhysicalFockFrame& fock, const solver::FinalFrameCandidate& frame,
+              const solver::FinalStateLimits& limits, solver::FinalStateDiagnostic& diagnostic,
+              std::string& detail) {
   // Detached candidates are untrusted inputs: bad dimensions reject reuse and
   // permit the shared CPU/CUDA correction policy. Broken retained owners throw
   // from inputs(); malformed frames returned by a new solve fail its provider
@@ -363,8 +364,8 @@ bool products(CudaDensityFittingJkPlan& plan, const solver::FinalStateIdentity& 
   }
   outer.pending = false;
   if (density.size() == 1) {
-    w.resident = Workspace::Resident{current, &overlap, &hcore, &density[0],
-                                     limits.require_canonicality};
+    w.resident =
+        Workspace::Resident{current, &overlap, &hcore, &density[0], limits.require_canonicality};
     w.weight_resident = w.resident;
   }
   return true;
@@ -648,10 +649,10 @@ solver::FinalStateOperations cuda_density_fitting_final_state_operations(
   operations.materialize_fock = [plan](const auto& fock) {
     return cuda_df::materialize(*plan, fock);
   };
-  operations.products = [plan, orthogonalizer](
-                            const auto& id, const auto& s, const auto& h, double nuclear,
-                            const auto& d, const auto& f, const auto& c, const auto& limits,
-                            auto& diagnostic, auto& detail) {
+  operations.products = [plan, orthogonalizer](const auto& id, const auto& s, const auto& h,
+                                               double nuclear, const auto& d, const auto& f,
+                                               const auto& c, const auto& limits, auto& diagnostic,
+                                               auto& detail) {
     return cuda_df::products(*plan, id, s, orthogonalizer, h, nuclear, d, f, c, limits, diagnostic,
                              detail);
   };

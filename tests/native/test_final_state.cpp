@@ -347,7 +347,8 @@ void canonical_density_lowdin_metric(
     require(std::abs(diagnostic.maximum_density_error - root * a.d[0][1]) < 1e-15,
             "wrong Löwdin reconstruction error");
     require(diagnostic.density_rms < 1e-8 && diagnostic.maximum_commutator < 1e-8 &&
-                diagnostic.maximum_trace_error < 1e-8 && diagnostic.maximum_idempotency_error < 1e-8,
+                diagnostic.maximum_trace_error < 1e-8 &&
+                diagnostic.maximum_idempotency_error < 1e-8,
             "Löwdin fixture did not isolate the canonical reconstruction maximum");
     const auto force = select(a.c);
     require(bool(force.state) == expected, "Löwdin projector gate returned the wrong verdict");
@@ -355,9 +356,10 @@ void canonical_density_lowdin_metric(
       require(std::abs(force.state->diagnostic.maximum_fixed_point_density_error -
                        root * a.d[0][1]) < 1e-15,
               "wrong Löwdin fixed-point error");
-    const FinalFrameCandidate retained{
-        a.id, a.c.fock_density_generation, true,
-        {{energies, {cosine, -sine, sine / root, cosine / root}}}};
+    const FinalFrameCandidate retained{a.id,
+                                       a.c.fock_density_generation,
+                                       true,
+                                       {{energies, {cosine, -sine, sine / root, cosine / root}}}};
     const bool retained_valid = validate(retained);
     require_case(retained_valid, "retained frame validation failed: " + detail);
     const auto probed = select(retained);
@@ -763,9 +765,8 @@ int main() {
     identity_and_physical_origin();
     explicit_stationarity_budget();
 #ifdef GENERATIVEQC_TEST_DEVICE_FINAL_STATE
-    canonical_density_lowdin_metric([raw](const Matrix& x) {
-      return cuda_density_fitting_final_state_operations(raw, &x);
-    });
+    canonical_density_lowdin_metric(
+        [raw](const Matrix& x) { return cuda_density_fitting_final_state_operations(raw, &x); });
 #else
     canonical_density_lowdin_metric();
 #endif

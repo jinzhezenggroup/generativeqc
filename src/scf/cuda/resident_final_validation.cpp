@@ -55,9 +55,8 @@ bool intersects(const void* first, std::size_t first_bytes, const void* second,
 bool resident_final_state_products(MatrixLibraryResources resources,
                                    std::span<const cuda_df::ValidationInputs> spins,
                                    ResidentFinalValidationWorkspace workspace,
-                                   const double* orthogonalizer, bool canonical,
-                                   double nuclear, solver::FinalStateDiagnostic& diagnostic,
-                                   std::string& detail,
+                                   const double* orthogonalizer, bool canonical, double nuclear,
+                                   solver::FinalStateDiagnostic& diagnostic, std::string& detail,
                                    ResidentFinalValidationTransfers* transfers) {
   diagnostic = {};
   detail.clear();
