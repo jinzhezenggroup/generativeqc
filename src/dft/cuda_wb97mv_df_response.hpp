@@ -26,7 +26,9 @@ struct CudaWb97mvDfOptions {
   bool coulomb{true};
   /** Differentiate a separated fixed-rank branch rather than a full inverse. */
   bool spectral_metric{};
-  /** Permit independent Fock and weight publication from full-rank Coulomb. */
+  /** Permit independent Fock and weight publication from full-rank Coulomb.
+   * If only the partitions fit the per-action budgets, the combined action is
+   * unavailable. The reference map and arena must still fit as usual. */
   bool split_coulomb_action{};
 };
 
