@@ -24,6 +24,22 @@ if typing.TYPE_CHECKING:
 _TILE = 16
 
 
+def _authenticated_inputs(
+    programs: Mapping[str, Program], selected: Mapping[str, tuple[str, ...]] | None
+) -> Mapping[str, tuple[str, ...]]:
+    """Validate caller-owned finite checks before using them for work or emission."""
+    if selected is None:
+        return {}
+    for key, names in selected.items():
+        if key not in programs or set(names) - {
+            node.attrs["name"] for node in programs[key].nodes if node.op == "input"
+        }:
+            raise ValueError(
+                "authenticated affine input references an unknown map or input"
+            )
+    return selected
+
+
 def _matrix_axes(node: Node) -> tuple[tuple[int, ...], ...] | None:
     """Flatten a two-panel contraction into batch, row, column and inner axes."""
     if node.op != "einsum":
@@ -65,13 +81,15 @@ def emit_affine_work(
     namespace: str,
     extents: Mapping[str, str],
     tiled_matrix_products: bool = False,
+    authenticated_inputs: Mapping[str, tuple[str, ...]] | None = None,
 ) -> str:
     """Count scheduled scalar term visits, including AD primal validation.
 
     This companion to the materializing affine schedule is resource admission,
     not a FLOP or endpoint-performance estimate. Reductions count their input
     domain; einsums count the union of label domains. Repeated operands sharing
-    an index do not introduce an extra contraction loop.
+    an index do not introduce an extra contraction loop. An authenticated
+    input omits only the corresponding launch-time finite scan.
     """
     if not programs or any(
         not re.fullmatch(r"[A-Za-z_]\w*", value)
@@ -80,6 +98,7 @@ def emit_affine_work(
         raise ValueError(
             "affine work requires nonempty identifier-named programs/extents"
         )
+    authenticated_inputs = _authenticated_inputs(programs, authenticated_inputs)
     text = [
         f"namespace {namespace} {{",
         "inline bool add_work(std::size_t& total, std::initializer_list<std::size_t> factors) {",
@@ -99,6 +118,10 @@ def emit_affine_work(
             f"inline bool work_{name}(Extents shape, std::size_t& terms{tiled_arg}) {{ terms = 0;{reset_tiled}"
         )
         for node in program.nodes:
+            if node.op == "input" and node.attrs["name"] in authenticated_inputs.get(
+                name, ()
+            ):
+                continue
             if node.op == "einsum":
                 spaces = {}
                 for source, labels in zip(
@@ -156,6 +179,7 @@ def emit_affine_cuda(
     inplace_add: bool = False,
     first_outputs: Mapping[str, tuple[str, ...]] | None = None,
     symmetric_outputs: Mapping[str, tuple[str, ...]] | None = None,
+    authenticated_inputs: Mapping[str, tuple[str, ...]] | None = None,
 ) -> str:
     """Emit checked borrowed-arena launchers, binding spaces by identity/name.
 
@@ -163,6 +187,8 @@ def emit_affine_cuda(
     broadcast are admitted. Slices, selections, nonuniform witness literals and
     other operations fail at generation time. Empty contractions sum to zero.
     All device arithmetic and finite checks run on the caller's CUDA stream.
+    The caller may authenticate a finite input as immutable before submission;
+    only its redundant input scan is omitted, never an intermediate check.
     Optional single-consumer elementwise fusion preserves each intermediate
     finite check and arithmetic order. Optional scalar reductions use a fixed
     128-lane FP64 tree: this deliberately changes summation order, never dtype,
@@ -192,6 +218,7 @@ def emit_affine_cuda(
     if first_outputs.keys() - programs.keys():
         raise ValueError("affine evaluation order references an unknown program")
     symmetric_outputs = symmetric_outputs or {}
+    authenticated_inputs = _authenticated_inputs(programs, authenticated_inputs)
     if symmetric_outputs.keys() - programs.keys():
         raise ValueError("affine symmetric publication references an unknown program")
     if not programs or any(
@@ -828,6 +855,8 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
             )
         text.append("  cudaError_t error = cudaSuccess;")
         for node in inputs:
+            if node.attrs["name"] in authenticated_inputs.get(name, ()):
+                continue
             index = positions[node]
             text.append(
                 f"  if (sizes[{index}]) finite_input<<<blocks(sizes[{index}]), 128, 0, stream>>>"
