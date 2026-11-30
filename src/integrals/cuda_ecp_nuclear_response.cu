@@ -125,7 +125,11 @@ cudaError_t layout_for_channels(const CudaEcpNuclearShape& shape, std::span<cons
   }
   plan.work.projection_terms_per_action = projection_terms;
   plan.work.reduction_terms_bound = reduction_terms;
-  if (plan.work.ao_evaluations_per_action > options.max_ao_evaluations ||
+  // Every radial layer scans the whole input term list, including terms on
+  // other centers. Division avoids overflow and includes any confirmation grid
+  // in the same per-action cap without lowering the separate reduction budget.
+  if (shape.terms > options.max_potential_term_visits / plan.work.radial_layers_per_action ||
+      plan.work.ao_evaluations_per_action > options.max_ao_evaluations ||
       reduction_terms > options.max_reduction_terms || !multiply(max_points, shape.nao, ao_lanes) ||
       !multiply(plan.matrix, 4, plan.candidates) || !multiply(plan.vector, 4, extra))
     return cudaErrorInvalidValue;

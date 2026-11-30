@@ -16,13 +16,19 @@ struct CudaEcpNuclearShape {
 };
 
 struct CudaEcpNuclearOptions {
-  std::size_t max_workspace_bytes{512ULL << 20}, max_terms{10000};
+  std::size_t max_workspace_bytes{512ULL << 20};
+  // Optional caller cap; admission separately checks signed kernel indexing
+  // and charges every term scan for every center and radial layer.
+  std::size_t max_terms{SIZE_MAX};
   std::uint64_t max_ao_evaluations{268'435'456}, max_affine_terms{1ULL << 34},
       max_reduction_terms{1ULL << 34};
   double symmetry_absolute_tolerance{1e-12}, symmetry_relative_tolerance{1e-10};
   // The stationary adapter reserves the spin-sum work only on contractions.
   std::uint64_t max_contraction_affine_terms{UINT64_MAX};
   bool allow_validation{true};
+  /** Serial potential term visits per action, including any confirmation.
+   * 9.6M visits/action was qualified on a two-AO RTX 5090 fixture in #3357. */
+  std::uint64_t max_potential_term_visits{9'600'000};
 };
 
 /** Actual immutable normalized AoBasis and residual Gaussian ECP terms.

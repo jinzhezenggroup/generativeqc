@@ -68,7 +68,7 @@ struct Owner {
   }
 };
 void host_only() {
-  const CudaEcpNuclearShape shape{2, 2, 2, 3};
+  const CudaEcpNuclearShape shape{2, 2, 2, 10'001};
   const std::array<unsigned, 1> centers{0};
   std::size_t bytes{};
   CudaEcpNuclearOptions baseline;
@@ -84,7 +84,7 @@ void host_only() {
   for (unsigned gate = 0; gate < 5; ++gate) {
     CudaEcpNuclearOptions options;
     if (gate == 0) options.max_workspace_bytes = mandatory - 1;
-    if (gate == 1) options.max_terms = 1;
+    if (gate == 1) options.max_terms = shape.terms - 1;
     if (gate == 2) options.max_ao_evaluations = 1;
     if (gate == 3) options.max_affine_terms = 1;
     if (gate == 4) options.max_reduction_terms = 1;
@@ -95,6 +95,43 @@ void host_only() {
   malformed.nao = SIZE_MAX;
   require(cuda_ecp_nuclear_workspace(malformed, centers, {}, bytes) != cudaSuccess,
           "overflow admitted");
+  // Isolate the signed index check from the work budgets.
+  CudaEcpNuclearOptions index_limit;
+  index_limit.max_reduction_terms = UINT64_MAX;
+  index_limit.max_potential_term_visits = UINT64_MAX;
+  malformed = shape;
+  malformed.terms = INT32_MAX;
+  check(cuda_ecp_nuclear_workspace(malformed, centers, index_limit, bytes));
+  ++malformed.terms;
+  require(
+      cuda_ecp_nuclear_workspace(malformed, centers, index_limit, bytes) != cudaSuccess && !bytes,
+      "term count exceeds the signed kernel index");
+  auto at_scan_limit = shape;
+  at_scan_limit.terms = 25'000;  // 384 baseline layers × 25,000 terms
+  check(cuda_ecp_nuclear_workspace(at_scan_limit, centers, {}, bytes));
+  require(bytes == mandatory, "baseline at the scan limit reserved confirmation");
+  ++at_scan_limit.terms;
+  require(cuda_ecp_nuclear_workspace(at_scan_limit, centers, {}, bytes) == cudaErrorInvalidValue &&
+              !bytes,
+          "above-limit serial term work admitted");
+  CudaEcpNuclearOptions raised_scan_limit;
+  raised_scan_limit.max_potential_term_visits = 25'001 * 384;
+  check(cuda_ecp_nuclear_workspace(at_scan_limit, centers, raised_scan_limit, bytes));
+  auto confirmation_limit = shape;
+  confirmation_limit.terms = 13'636;  // floor(9,600,000 / (384 + 320))
+  check(cuda_ecp_nuclear_workspace(confirmation_limit, centers, {}, bytes));
+  require(bytes > mandatory, "confirmation within the scan limit was not reserved");
+  ++confirmation_limit.terms;
+  check(cuda_ecp_nuclear_workspace(confirmation_limit, centers, {}, bytes));
+  require(bytes == mandatory, "confirmation exceeded the scan limit");
+  auto two_owners = shape;
+  two_owners.terms = 12'500;
+  const std::array<unsigned, 2> two_centers{0, 1};
+  check(cuda_ecp_nuclear_workspace(two_owners, two_centers, {}, bytes));
+  ++two_owners.terms;
+  require(cuda_ecp_nuclear_workspace(two_owners, two_centers, {}, bytes) == cudaErrorInvalidValue &&
+              !bytes,
+          "term scans were not charged at every center");
   require(
       cuda_ecp_nuclear_workspace(shape, std::array<unsigned, 2>{0, 0}, {}, bytes) != cudaSuccess,
       "duplicate center admitted");
