@@ -1,14 +1,14 @@
 #pragma once
 
 #ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <memory>
 #include <new>
 #include <span>
-
-#include <emscripten.h>
 
 namespace generativeqc::integrals::web_eri_scratch {
 
@@ -17,8 +17,8 @@ namespace generativeqc::integrals::web_eri_scratch {
 EM_JS(int, transfer, (int operation, double* data, unsigned bytes, unsigned offset), {
   var scratch = Module['eriScratch'];
   if (!scratch) return 0;
-  if (operation < 2) return scratch.lease(operation === 0);
-  return scratch.transfer(operation === 2, HEAPU8.subarray(data, data + bytes), offset);
+  if (operation < 2) return scratch.lease(operation == = 0);
+  return scratch.transfer(operation == = 2, HEAPU8.subarray(data, data + bytes), offset);
 });
 
 /** Job-local FP64 prefix of the shell stream's RAM-cache misses. Read and
@@ -30,7 +30,9 @@ class Blocks {
   static constexpr std::size_t buffer_bytes = 1U << 20;
   static constexpr std::size_t file_bytes = 512U << 20;
 
-  ~Blocks() { if (leased_) transfer(1, nullptr, 0, 0); }
+  ~Blocks() {
+    if (leased_) transfer(1, nullptr, 0, 0);
+  }
   Blocks() = default;
   Blocks(const Blocks&) = delete;
   Blocks& operator=(const Blocks&) = delete;
@@ -60,7 +62,9 @@ class Blocks {
     return {first, count};
   }
 
-  void finish_write() noexcept { if (buffer_ && !failed_) flush(); }
+  void finish_write() noexcept {
+    if (buffer_ && !failed_) flush();
+  }
 
   void rewind_read() noexcept { begin_ = end_ = loaded_ = 0; }
 

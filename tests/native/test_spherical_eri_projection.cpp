@@ -186,7 +186,8 @@ void exercise_shell_direct() {
       const auto strategy = resolve_fock_build(spec, FockBackend::Cpu);
       const auto secondary = spin == FockSpin::Unrestricted ? std::span<const double>(beta)
                                                             : std::span<const double>();
-      const auto reference = build_exact_direct_jk(strategy, dense.nbf, dense.eri, alpha, secondary);
+      const auto reference =
+          build_exact_direct_jk(strategy, dense.nbf, dense.eri, alpha, secondary);
       for (const auto* source : {&uncached, &cached}) {
         const auto actual = build_shell_direct_jk(strategy, *source, alpha, secondary);
         compare(actual.coulomb, reference.coulomb);

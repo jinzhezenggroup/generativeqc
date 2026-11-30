@@ -327,8 +327,8 @@ std::size_t unrestricted_capacity(std::size_t nbf, std::size_t alpha, std::size_
       posthf::checked_add(reference_capacity, posthf::checked_mul(sizeof(double), retained));
   const auto diis_extent = posthf::checked_add(options.diis_size, 1);
   capacity = posthf::checked_add(
-      capacity, posthf::checked_mul(sizeof(double),
-                                    graph::checked_product({diis_extent, diis_extent})));
+      capacity,
+      posthf::checked_mul(sizeof(double), graph::checked_product({diis_extent, diis_extent})));
   if (capacity > options.max_bytes)
     throw std::length_error("complete native UCCSD endpoint exceeds numeric memory budget");
   auto work =

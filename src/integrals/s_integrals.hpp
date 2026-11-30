@@ -107,8 +107,7 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
  * maximum_bytes caps retained FP64 orbit values; the shared shell producer's
  * bounded local projection workspace is separate.
  */
-PackedSphericalEri build_packed_coulomb_eri(const core::System& system,
-                                           std::size_t maximum_bytes);
+PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::size_t maximum_bytes);
 
 /** Immutable full-range Coulomb geometry with FP64 shell Schwarz bounds.
  * The visitor receives one value per real AO symmetry orbit. An optional,

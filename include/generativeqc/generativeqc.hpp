@@ -546,7 +546,8 @@ class HostResources {
 
 /** @native-contract generativeqc::KsDiagnostics
  * @behavior Own the last physical KS summary and iteration history copied by Calculation.
- * @outputs summary carries aggregate diagnostics; iterations contains physical SCF rows in report order.
+ * @outputs summary carries aggregate diagnostics; iterations contains physical SCF rows in report
+ * order.
  * @lifetime Values remain valid independently of the Calculation and its Context.
  * @units Energies are in Hartree; density and residual conventions follow the native records.
  */
@@ -699,7 +700,8 @@ class Calculation {
     KsDiagnostics result;
     result.summary.struct_size = sizeof(result.summary);
     result.summary.abi_version = GENERATIVEQC_ABI_VERSION;
-    const auto status = generativeqc_calculation_get_ks_diagnostic(handle_, &result.summary, nullptr, 0);
+    const auto status =
+        generativeqc_calculation_get_ks_diagnostic(handle_, &result.summary, nullptr, 0);
     if (status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED) return std::nullopt;
     check(status);
     result.iterations.resize(result.summary.history_count);

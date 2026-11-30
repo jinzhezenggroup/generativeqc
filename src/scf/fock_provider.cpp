@@ -55,9 +55,10 @@ void CpuFockProviderView::validate(const ResolvedFockBuild& strategy) const {
   if (exact_) {
     if (packed_eri_ || shell_eri_) {
       const auto basis = packed_eri_ ? packed_eri_->basis() : shell_eri_->basis();
-      require(!(packed_eri_ && shell_eri_) && exact_->eri.empty() && basis == nbf() && !range_eri_ &&
-                  !strategy.spec.derivative_order &&
-                  (!strategy.spec.exchange.present || strategy.spec.exchange.op == FockOperator::FullRange),
+      require(!(packed_eri_ && shell_eri_) && exact_->eri.empty() && basis == nbf() &&
+                  !range_eri_ && !strategy.spec.derivative_order &&
+                  (!strategy.spec.exchange.present ||
+                   strategy.spec.exchange.op == FockOperator::FullRange),
               "structured Fock provider requires a single exact full-range values-only source");
       if (packed_eri_) finite(packed_eri_->values());
       return;

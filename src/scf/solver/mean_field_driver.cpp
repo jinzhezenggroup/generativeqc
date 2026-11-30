@@ -1,5 +1,4 @@
 #include "scf/solver/mean_field_driver.hpp"
-#include "scf/solver/orbital_preview.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -18,6 +17,7 @@
 #include "scf/reference/mean_field.hpp"
 #include "scf/solver/diis.hpp"
 #include "scf/solver/final_state.hpp"
+#include "scf/solver/orbital_preview.hpp"
 #include "scf/solver/proposal_control.hpp"
 #include "solver/self_consistent.hpp"
 

@@ -957,10 +957,9 @@ void for_each_f_value_eri_shell_quartet(const core::System& system, const std::v
   const auto offsets = cartesian_shell_offsets(system);
   std::vector<ValueEriComponent> components;
   for_each_eri_shell_quartet(system, [&](const std::array<std::size_t, 4>& indices) {
-    const auto maximum = std::max({system.shells[indices[0]].angular_momentum,
-                                   system.shells[indices[1]].angular_momentum,
-                                   system.shells[indices[2]].angular_momentum,
-                                   system.shells[indices[3]].angular_momentum});
+    const auto maximum = std::max(
+        {system.shells[indices[0]].angular_momentum, system.shells[indices[1]].angular_momentum,
+         system.shells[indices[2]].angular_momentum, system.shells[indices[3]].angular_momentum});
     if (maximum != 3) return;
     build_f_value_eri_shell_quartet(system, aos, offsets, indices, components);
     consume(indices, std::span<const ValueEriComponent>(components), components.size());
@@ -2165,8 +2164,7 @@ IntegralData transform_integrals(const IntegralData& cartesian, const core::Syst
   return transformed;
 }
 
-PackedSphericalEri build_packed_coulomb_eri(const core::System& system,
-                                           std::size_t maximum_bytes) {
+PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::size_t maximum_bytes) {
   const bool spherical_output = system.basis_representation == GENERATIVEQC_BASIS_SPHERICAL;
   if ((!spherical_output && system.basis_representation != GENERATIVEQC_BASIS_CARTESIAN) ||
       std::any_of(system.shells.begin(), system.shells.end(),
@@ -2257,7 +2255,7 @@ struct CoulombShellStream::Impl {
         }
         const auto low_count = public_offsets[low + 1] - public_offsets[low];
         const auto primitive_pairs = checked_product(system.shells[high].primitives.size(),
-                                                      system.shells[low].primitives.size());
+                                                     system.shells[low].primitives.size());
         pairs.push_back({high, low, high == low ? triangle(high_count) : high_count * low_count,
                          primitive_pairs, static_cast<std::size_t>(std::bit_width(primitive_pairs)),
                          std::sqrt(norm_squared)});
@@ -2390,8 +2388,10 @@ struct CoulombShellStream::Impl {
     auto cursors = cache_offsets;
 #ifdef __EMSCRIPTEN__
     std::uint64_t spilled_quartets = 0;
-    if (cache_ready) disk.rewind_read();
-    else disk.restart_write();
+    if (cache_ready)
+      disk.rewind_read();
+    else
+      disk.restart_write();
 #endif
     for (std::size_t row = 0; row < pairs.size(); ++row) {
       const auto& bra = pairs[row];
@@ -2447,7 +2447,8 @@ struct CoulombShellStream::Impl {
           evaluate(shells, scratch, [&](const auto& ao, double eri) {
             if (retained) {
               const auto bits = std::bit_cast<std::uint64_t>(eri);
-              if (bits == sparse_tag) throw std::runtime_error("nonfinite shell direct Coulomb integral");
+              if (bits == sparse_tag)
+                throw std::runtime_error("nonfinite shell direct Coulomb integral");
               cache[cursor++] = bits;
             }
 #ifdef __EMSCRIPTEN__
@@ -2496,7 +2497,8 @@ CoulombShellStream::CoulombShellStream(const core::System& system, double cutoff
 CoulombShellStream::~CoulombShellStream() = default;
 std::size_t CoulombShellStream::basis() const noexcept { return impl_->basis(); }
 std::size_t CoulombShellStream::capacity_bytes() const noexcept {
-  auto bytes = impl_->cache_capacity * sizeof(double) + impl_->pairs.capacity() * sizeof(Impl::Pair);
+  auto bytes =
+      impl_->cache_capacity * sizeof(double) + impl_->pairs.capacity() * sizeof(Impl::Pair);
 #ifdef __EMSCRIPTEN__
   bytes += impl_->disk.resident_bytes();
 #endif

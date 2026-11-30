@@ -547,14 +547,13 @@ bool gga_projected_features(const double* phi, const std::array<const double*, 3
     features[0] += phi[mu] * projected[mu];
     phi_norm_squared += phi[mu] * phi[mu];
   }
-  const double roundoff = 64.0 * std::numeric_limits<double>::epsilon() * n * density_norm *
-                          phi_norm_squared;
+  const double roundoff =
+      64.0 * std::numeric_limits<double>::epsilon() * n * density_norm * phi_norm_squared;
   if (!std::isfinite(roundoff) || !std::isfinite(features[0]) ||
       features[0] <= std::max(1e-100, roundoff))
     return false;
   for (unsigned axis = 0; axis < 3; ++axis) {
-    for (std::size_t mu = 0; mu < n; ++mu)
-      features[axis + 1] += jets[axis][mu] * projected[mu];
+    for (std::size_t mu = 0; mu < n; ++mu) features[axis + 1] += jets[axis][mu] * projected[mu];
     features[axis + 1] *= 2.0;
   }
   return true;
@@ -564,8 +563,8 @@ bool gga_projected_features(const double* phi, const std::array<const double*, 3
  * three gradient terms. Grid weights, including negative ones, apply once.
  */
 void write_gga_weighted_jet(double* row, const double* phi,
-                            const std::array<const double*, 3>& jets, std::size_t n,
-                            double weight, double rho, const double* gradient) {
+                            const std::array<const double*, 3>& jets, std::size_t n, double weight,
+                            double rho, const double* gradient) {
   const double w_rho = 0.5 * weight * rho;
   const double gx = weight * gradient[0], gy = weight * gradient[1], gz = weight * gradient[2];
   for (std::size_t mu = 0; mu < n; ++mu)
@@ -660,8 +659,7 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
           record.owned_numeric_bytes, runtime::vector_capacities(ao, panel, result.potential));
     basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n, ao.data(),
                    ao.size());
-    if (projection_norm)
-      gemm('N', count, n, n, ao.data(), density.data(), panel.data(), 0.0);
+    if (projection_norm) gemm('N', count, n, n, ao.data(), density.data(), panel.data(), 0.0);
     for (std::size_t point = 0; point < count; ++point) {
       const double* phi = ao.data() + point * n;
       std::array<const double*, 3> jets{};
@@ -1155,8 +1153,8 @@ XcIntegral integrate_pbe_rks_impl(const AoBasis& basis, const MolecularGrid& gri
       }
       return result;
     };
-    auto result = integrate_semilocal_rks(basis, grid, density, tile_points, source, 7U, evaluate,
-                                         "PBE");
+    auto result =
+        integrate_semilocal_rks(basis, grid, density, tile_points, source, 7U, evaluate, "PBE");
     result.density_diagnostic.ingredient_mask = 3U;
     return result;
   }

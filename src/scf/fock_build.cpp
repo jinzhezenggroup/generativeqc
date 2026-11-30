@@ -578,12 +578,13 @@ DirectJkMatrices build_packed_spherical_jk(const ResolvedFockBuild& strategy,
 }
 
 DirectJkMatrices build_shell_direct_jk(const ResolvedFockBuild& strategy,
-                                      const integrals::CoulombShellStream& source,
-                                      std::span<const double> density,
-                                      std::span<const double> beta) {
+                                       const integrals::CoulombShellStream& source,
+                                       std::span<const double> density,
+                                       std::span<const double> beta) {
   require_cpu_exact_consumer(strategy);
   const auto& spec = strategy.spec;
-  require(!spec.derivative_order && (!spec.exchange.present || spec.exchange.op == FockOperator::FullRange),
+  require(!spec.derivative_order &&
+              (!spec.exchange.present || spec.exchange.op == FockOperator::FullRange),
           "shell direct J/K requires value-only full-range ERIs");
   const auto basis = source.basis();
   const auto count = matrix_size(basis);

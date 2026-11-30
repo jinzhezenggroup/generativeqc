@@ -347,7 +347,8 @@ struct PreparedFockPlan::Impl {
           constexpr std::size_t packed_budget = 320U << 20;
           bool fits_packed = false;
           try {
-            fits_packed = integrals::PackedSphericalEri::required_bytes(molecule::ao_count(system)) <= packed_budget;
+            fits_packed = integrals::PackedSphericalEri::required_bytes(
+                              molecule::ao_count(system)) <= packed_budget;
           } catch (const std::overflow_error&) {
             // The direct source never needs a molecular four-index extent.
           }
@@ -357,7 +358,8 @@ struct PreparedFockPlan::Impl {
             constexpr std::size_t direct_cache = 224U << 20;
             constexpr double schwarz_cutoff = 1e-12;
             shell_eri.emplace(system, schwarz_cutoff, direct_cache);
-            runtime::df_progress::number("shell_direct_reserved_bytes", shell_eri->capacity_bytes());
+            runtime::df_progress::number("shell_direct_reserved_bytes",
+                                         shell_eri->capacity_bytes());
           }
         }
       }
@@ -374,7 +376,8 @@ struct PreparedFockPlan::Impl {
         runtime::df_progress::number("packed_eri_streamed_reduction",
                                      contraction == PackedEriContraction::Streamed ? 1 : 0);
       }
-      auto ints = integrals::build_integrals(system, derivatives, full_exact && !packed_eri && !shell_eri);
+      auto ints =
+          integrals::build_integrals(system, derivatives, full_exact && !packed_eri && !shell_eri);
       if (range_exact) {
         range_operator = strategy.spec.exchange.op;
         range_omega = strategy.spec.exchange.omega;
@@ -832,8 +835,9 @@ std::size_t PreparedFockPlan::cpu_observation_capacity() const noexcept {
                                  data.nuclear_repulsion_derivative, impl_->range_eri),
       impl_->overlap_cache.numeric_capacity_bytes());
   const auto orbital = runtime::add_capacity(orbital_without_packed,
-      impl_->packed_eri ? impl_->packed_eri->capacity_bytes() :
-      impl_->shell_eri ? impl_->shell_eri->capacity_bytes() : 0);
+                                             impl_->packed_eri ? impl_->packed_eri->capacity_bytes()
+                                             : impl_->shell_eri ? impl_->shell_eri->capacity_bytes()
+                                                                : 0);
   return fitted ? runtime::add_capacity(
                       orbital,
                       runtime::vector_capacities(
