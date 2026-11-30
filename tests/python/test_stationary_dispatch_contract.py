@@ -216,6 +216,7 @@ struct Owner {
   int64_t* point_atoms{};
   bool phased_storage{}, becke_primitive{}, becke_normalize_cooperative{}, profile{}, scaled{};
   bool becke_analytic{};
+  size_t becke_analytic_adjustment_bytes{};
   int becke_primitive_mode{}, becke_threads_per_point=32, geometry_threads=128;
   size_t becke_shared_bytes=256, launches{}, restricted_point_batches{}, restricted_point_count{};
   size_t general_point_batches{}, general_point_count{}, becke_primitive_batches{};
@@ -305,6 +306,7 @@ int main() {
   for(bool analytic:{false,true}) {
     Owner owner; owner.phased_storage=phased; owner.becke_threads_per_point=threads; owner.scaled=scaled;
     owner.becke_analytic=analytic;
+    owner.becke_analytic_adjustment_bytes=threads>1 ? atoms*sizeof(double) : 0;
     owner.adjusted_partition=adjusted; owner.atomic_radii=radii;
     expected_radii=adjusted?radii:nullptr;
     restricted_capable=capable; stationary_fp32_point_capable=capable;
@@ -329,8 +331,8 @@ int main() {
     const bool forward=!mixed && phased && analytic;
     assert(normalizations==int(!mixed && phased && !analytic));
     assert(analytic_phases==4*int(forward));
-    // Radii beyond one block's neighbor table take the per-pair adjustment.
-    assert(analytic_fallback==(forward && adjusted && atoms>4));
+    // A refused shared table keeps the per-pair radial adjustment.
+    assert(analytic_fallback==(forward && adjusted && threads==1));
     assert(owner.analytic_batches==size_t(forward) && owner.analytic_points==7*size_t(forward));
     assert(owner.phased_batches==size_t(!mixed && phased));
     assert(owner.launches==(mixed?0U:(analytic?5U:7U)*phased+precomputed));
