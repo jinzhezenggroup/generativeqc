@@ -98,7 +98,8 @@ struct Owner {
     return ordered / (retains_becke_pair_state(fp32_geometry) ? 2 : 1);
   }
   bool binary_scaled_becke_active() const {
-    static_assert(generativeqc_grid_scaled::maximum_scaled_atoms == 128);
+    static_assert(generativeqc_grid_scaled::maximum_scaled_atoms ==
+                  generativeqc::dft::binary_scaled_becke_atom_limit);
     // Binary scaling lowers the pair route's products; analytic lanes keep
     // their own scaled products and never read it.
     return !adjusted_partition && !analytic_becke_active() && becke_binary_scaled_requested &&

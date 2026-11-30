@@ -437,8 +437,8 @@ int main() {
       owner.adjusted_partition=adjusted;owner.becke_binary_scaled_requested=requested;
       owner.becke_binary_scaled_automatic=automatic;owner.becke_analytic=analytic;
       // Analytic lanes replace the pair route that binary scaling lowers.
-      const bool expected=atoms>0 && atoms<=128 && phase && center && !primitive &&
-                          !adjusted && requested && (!automatic || atoms>=96) && !analytic;
+      const bool expected=atoms>0 && phase && center && !primitive && !adjusted && requested &&
+                          (!automatic || (atoms>=96 && atoms<=128)) && !analytic;
       if(owner.binary_scaled_becke_active()!=expected) return 32;
       if(owner.analytic_becke_active()!=(phase && analytic && !primitive)) return 38;
       if(owner.analytic_becke_active(true)) return 39;

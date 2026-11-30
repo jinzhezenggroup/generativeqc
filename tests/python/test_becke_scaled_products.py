@@ -885,7 +885,7 @@ def test_dead_pair_pullback_does_not_hide_invalid_panels(
     assert status == -2 and calls == 0
 
 
-@pytest.mark.parametrize("atoms", [1, 2, 5, 32, 33, 48, 96, 128])
+@pytest.mark.parametrize("atoms", [1, 2, 5, 32, 33, 48, 96, 129])
 @pytest.mark.parametrize("cached", [False, True])
 def test_scaled_phases_keep_geometry_and_pair_work(
     helper: ct.CDLL, atoms: int, cached: bool
@@ -1136,7 +1136,7 @@ def test_scaled_products_reject_without_publication(helper: ct.CDLL, case: str) 
     elif case == "seed":
         seed = np.nan
     elif case == "atoms":
-        factors = np.full((129, 2), 0.5)
+        factors = np.empty((0, 2))
     status, weights, derivatives = product_probe(helper, factors, owner, seed)
     assert status == -2
     np.testing.assert_array_equal(weights, 12345.0)

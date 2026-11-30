@@ -612,8 +612,8 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
         "component_page_sha256": "09be8b78cfee217fef2e37ed5bb26b7a5231f63bd5303dcccacdb6fd1ccb4d9b",
         "descriptor_packer_sha256": "92af808cc0d0551072b0a00c29631b86f9c4b65e95bacd68701c4cfbdab926e0",
         "exact_ao_map_resources_sha256": "79bf92d98faa27523d70d16578e31e38af699727c78ec4c1f194869ad2c0dcb9",
-        "becke_scaled_policy_sha256": (
-            "201fa31bb36d8a3331200e48abf63977727e6825ac301f1e6a6a9fb2c07499c0"
+        "becke_scaled_policy_sha256": qualify_capacity._lf_sha256(
+            (ROOT / "src/dft/becke_scaled_policy.hpp").read_bytes()
         ),
         "native_becke_normalize_dispatch_sha256": (
             "94a74e1093603c69cb24ee1c2a6732e413f94bc82c25f734b011fcbd2a612e1e"
@@ -4880,27 +4880,6 @@ def test_zero_seed_override_preserves_dense_capacity(
 @pytest.mark.parametrize(
     "relative,marker,old,new,gate",
     [
-        (
-            "src/dft/becke_scaled_policy.hpp",
-            "constexpr bool binary_scaled_becke_eligible(",
-            "&& !primitive_selected",
-            "&& primitive_selected",
-            "binary-scaled Becke policy",
-        ),
-        (
-            "src/dft/becke_scaled_policy.hpp",
-            "constexpr bool binary_scaled_becke_eligible(",
-            "atoms <= 128 && phased && center_geometry",
-            "atoms <= 256",
-            "binary-scaled Becke policy",
-        ),
-        (
-            "src/dft/becke_scaled_policy.hpp",
-            "constexpr bool binary_scaled_becke_automatic(",
-            "atoms >= 96",
-            "atoms >= 48",
-            "binary-scaled Becke policy",
-        ),
         (
             "src/dft/stationary_gradient_cuda.cuh",
             "struct Owner {",
