@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #include "generated_integral_ad.cuh"
@@ -179,13 +180,22 @@ class CudaExplicitIntegrals final : public ExplicitIntegralBackend {
 
 std::unique_ptr<ExplicitIntegralBackend> make_cuda_explicit_integrals(
     int device, std::size_t n, const std::vector<double>& eri, std::size_t budget) {
-  if (device < 0 || !n || n > 256 || eri.size() != n * n * n * n)
+  constexpr auto max_extent = std::numeric_limits<std::size_t>::max();
+  if (device < 0 || !n || n > std::numeric_limits<int>::max() || n > max_extent / n)
+    throw std::invalid_argument("invalid explicit CUDA integral shape/device");
+  const auto matrix_size = n * n;
+  if (matrix_size > max_extent / matrix_size || eri.size() != matrix_size * matrix_size)
     throw std::invalid_argument("invalid explicit CUDA integral shape/device");
   // Bound all explicit arrays and the shared solver's workspace allowance before
   // acquiring device memory. Opaque CUDA/cuSOLVER bookkeeping is excluded.
-  const auto required = (n * n * n * n + 9 * n * n + n) * sizeof(double) + 5 +
-                        2 * ordinary_eigensolver_workspace_allowance(n);
-  if (required > budget) throw std::invalid_argument("explicit CUDA integrals exceed max_bytes");
+  const auto workspace = ordinary_eigensolver_workspace_allowance(n);
+  constexpr auto status_bytes = sizeof(int) + sizeof(std::uint8_t);
+  if (budget < status_bytes || workspace > (budget - status_bytes) / 2)
+    throw std::invalid_argument("explicit CUDA integrals exceed max_bytes");
+  const auto elements = (budget - status_bytes - 2 * workspace) / sizeof(double);
+  if (eri.size() > elements || n > elements - eri.size() ||
+      matrix_size > (elements - eri.size() - n) / 9)
+    throw std::invalid_argument("explicit CUDA integrals exceed max_bytes");
   return std::make_unique<CudaExplicitIntegrals>(device, n, eri, budget);
 }
 }  // namespace generativeqc::scf

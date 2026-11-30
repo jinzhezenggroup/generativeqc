@@ -44,8 +44,8 @@ struct Storage {
   }
 };
 
-std::vector<double> read(std::size_t count) {
-  if (count > (1ULL << 22)) throw std::runtime_error("probe input exceeds finite limit");
+std::vector<double> read(std::size_t count, std::size_t limit = 1ULL << 22) {
+  if (count > limit) throw std::runtime_error("probe input exceeds finite limit");
   std::vector<double> values(count);
   for (auto& value : values) {
     std::string token;
@@ -155,6 +155,27 @@ void contract() {
   auto unindexable_wide = wide;
   unindexable_wide.points = static_cast<std::size_t>(std::numeric_limits<int>::max()) + 1;
   reject(unindexable_wide, wide_options);
+  const response::CudaWb97mvGridShape wide_shape{4, 512, 260, 4109, 1};
+  auto wide_settings = options;
+  wide_settings.functional_code = response::semilocal_family_code(response::SemilocalFamily::Pbe);
+  wide_settings.wide_cartesian_grid = true;
+  for (const bool nuclear : {false, true}) {
+    wide_settings.nuclear_response = nuclear;
+    wide_settings.max_nuclear_adjoint_bytes = 128ULL << 20;
+    std::size_t needed{};
+    check(response::cuda_wb97mv_grid_workspace(wide_shape, wide_settings, needed));
+    auto tight = wide_settings;
+    tight.max_workspace_bytes = needed;
+    check(response::cuda_wb97mv_grid_workspace(wide_shape, tight, needed));
+    tight.max_workspace_bytes = needed - 1;
+    reject(wide_shape, tight);
+    tight = wide_settings;
+    tight.max_nuclear_affine_terms = 1;
+    reject(wide_shape, tight);
+    auto too_wide = wide_shape;
+    too_wide.nao = static_cast<std::size_t>(std::numeric_limits<int>::max()) + 1;
+    reject(too_wide, wide_settings);
+  }
   response::CudaWb97mvGridResponse grid;
   const double* potential = reinterpret_cast<const double*>(8);
   if (grid.reference_potential(potential) != cudaErrorInvalidResourceHandle || potential)
@@ -178,7 +199,8 @@ void evaluate(std::string mode) {
   std::cin >> shape.atoms >> shape.primitives >> shape.nao >> shape.points >> shape.spins;
   // Fixed-grid boundary fixtures do not serialize large moving AO panels.
   const auto point_limit = wide_cartesian && mode.starts_with("fixed-") ? (1U << 17) : 8192U;
-  if (!std::cin || shape.nao > 256 || shape.points > point_limit || shape.spins > 2 ||
+  const auto ao_limit = wide_cartesian ? 260 : 256;
+  if (!std::cin || shape.nao > ao_limit || shape.points > point_limit || shape.spins > 2 ||
       shape.atoms > 128 || shape.primitives > 4096)
     throw std::runtime_error("probe shape exceeds finite limits");
   response::CudaWb97mvGridOptions options;
@@ -236,7 +258,7 @@ void evaluate(std::string mode) {
   }
   if (wide_cartesian) {
     options.wide_cartesian_grid = true;
-    options.max_nuclear_adjoint_bytes = 64ULL << 20;
+    options.max_nuclear_adjoint_bytes = (shape.nao > 256 ? 128ULL : 64ULL) << 20;
     if (!nuclear) options.max_workspace_bytes = 2ULL << 30;
   }
   std::size_t bytes{};
@@ -318,10 +340,11 @@ void evaluate(std::string mode) {
       require(grid.work().workspace_bytes == bytes + panel * sizeof(double),
               "wide product cache was not admitted");
     }
-    const auto input_right_ao = read(panel);
+    const auto panel_limit = wide_cartesian && shape.nao > 256 ? 4 * ao_limit * 8192 : 1ULL << 22;
+    const auto input_right_ao = read(panel, panel_limit);
     auto* right_ao = storage.upload(input_right_ao);
-    auto* left_ao = storage.upload(read(panel));
-    auto* mixed_ao = storage.upload(read(panel));
+    auto* left_ao = storage.upload(read(panel, panel_limit));
+    auto* mixed_ao = storage.upload(read(panel, panel_limit));
     auto* right_weights = storage.upload(read(shape.points));
     auto* left_weights = storage.upload(read(shape.points));
     auto* mixed_weights = storage.upload(read(shape.points));

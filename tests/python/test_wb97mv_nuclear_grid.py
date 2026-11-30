@@ -708,6 +708,32 @@ def test_wide_grid_response_above_old_point_bound() -> None:
         )
 
 
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+    reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the 260-AO CUDA replay",
+)
+def test_wide_nuclear_grid_above_old_ao_bound() -> None:
+    """Match admitted wide reference and moving-grid response to Libxc."""
+    if not os.environ.get("GENERATIVEQC_CUDA_WB97MV_GRID_PROBE"):
+        pytest.skip("requires optional native CUDA WB97M-V grid probe")
+    points = 4109
+    fixture = _data(1, points=points, orbital_replicas=65)
+    for field in ("weights", "weight_left", "weight_right", "weight_mixed"):
+        fixture[field] /= points
+    family, scales = "pbe", (1.0, 1.0)
+    result = _native_action(fixture, tile=0, mode="nuclear-pbe-wide", scales=scales)
+    energy, potential = _scaled_libxc_grid(fixture, fixture["density"], family, scales)
+    np.testing.assert_allclose(result["energy"], energy, atol=2e-11, rtol=2e-9)
+    np.testing.assert_allclose(
+        result["potential"], potential.ravel(), atol=2e-11, rtol=2e-9
+    )
+    step = 0.001
+    positive = _scaled_libxc_grid(*_displaced(fixture, 0, step), family, scales)[1]
+    negative = _scaled_libxc_grid(*_displaced(fixture, 0, -step), family, scales)[1]
+    expected = ((positive - negative) / (2 * step)).ravel()
+    np.testing.assert_allclose(result["response"], expected, atol=2e-8, rtol=2e-6)
+
+
 @pytest.mark.parametrize("spins", (1, 2))
 @pytest.mark.parametrize(
     ("family", "scales"),
