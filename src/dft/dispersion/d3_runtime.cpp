@@ -29,6 +29,8 @@ D3ResourceUsage d3_resource_usage(generativeqc_backend backend, std::uint64_t sy
       !systems || systems > maximum_count || !atoms || atoms > maximum_count || !maximum_atoms ||
       maximum_atoms > kD3ReplayAtomLimit || atoms < maximum_atoms + systems - 1 ||
       atoms > systems * maximum_atoms || !d3_workspace_extent(atoms, 3) ||
+      (backend == GENERATIVEQC_BACKEND_CUDA &&
+       systems > std::numeric_limits<std::int32_t>::max()) ||
       systems >= std::numeric_limits<std::size_t>::max() / sizeof(std::uint32_t))
     throw std::invalid_argument("invalid D3 resource shape");
   // uint32 fleet extents bound the uint64 byte totals; check the actual

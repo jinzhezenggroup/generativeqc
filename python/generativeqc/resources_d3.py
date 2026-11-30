@@ -311,6 +311,8 @@ def d3_resource_request(
         )
     elif len(counts) > 2**32 - 1 or total_atoms > 2**32 - 1:
         unsupported = "production D3(BJ) ragged offsets require uint32 atom counts"
+    elif not _native_ks and backend == "cuda" and len(counts) > 2**31 - 1:
+        unsupported = "production D3(BJ) CUDA batches require a signed 32-bit grid X"
     elif require_native_layout and not native_layout_available:
         unsupported = (
             f"selected CPU library lacks the D3 layout query {_D3_LAYOUT_SYMBOL}"

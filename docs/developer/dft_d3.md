@@ -282,6 +282,8 @@ Admission is based on the owner byte budget and checked allocation extents.
 Ragged atom offsets are `uint32_t`, and each system's three Cartesian values per
 atom must fit the `uint32_t` replay count. Standalone CPU scratch is sized to
 the largest system; CUDA scratch is sliced from the total-atom workspace.
+The standalone CUDA fleet launches one block per system in the signed 32-bit
+grid X domain; KS's per-system owners each launch one block independently.
 Skipped, failed and energy-only gradient slots are zeroed before publication
 with successful peers. Removing the old fixed atom cap does not reduce the
 quadratic pair or optional three-body traversal work.
