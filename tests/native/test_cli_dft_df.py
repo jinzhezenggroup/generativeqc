@@ -309,8 +309,11 @@ class NativeDftDfCliTests(unittest.TestCase):
                 self.assertTrue(data[name]["cpu"])
                 self.assertTrue(data[name]["cuda"])
                 self.assertFalse(data[name]["reason"])
-        self.assertFalse(data["m06-2x-rks"]["cpu"])
-        self.assertTrue(data["m06-2x-rks"]["cuda"])
+        for name in ("m06-2x-rks", "m06-2x-uks", "mn15-rks", "mn15-uks"):
+            with self.subTest(method=name):
+                self.assertTrue(data[name]["cpu"])
+                self.assertTrue(data[name]["cuda"])
+                self.assertFalse(data[name]["reason"])
         self.assertTrue(data["wb97m-v-rks"]["cpu"])
         self.assertTrue(data["wb97m-v-rks"]["cuda"])
         for name in ("pbe-d3(bj)-rks", "pbe0-d3(0)-uks", "b3lyp-d4(bj-eeq-atm)-rks"):
@@ -384,11 +387,23 @@ class NativeDftDfCliTests(unittest.TestCase):
                 self.assertEqual(len(data["method_ir_identity"]), 64)
                 self.assertNotIn("forces_hartree_per_bohr", data)
 
+    def test_generated_minnesota_methods_run_on_cpu(self) -> None:
+        for method, charge in (("m06-2x-rks", 0), ("mn15-uks", 1)):
+            with self.subTest(method=method):
+                result = self.call_named(
+                    method, "--charge", str(charge), "--multiplicity", str(charge + 1)
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                data = json.loads(result.stdout)
+                self.assertEqual(data["method"], method)
+                self.assertEqual(data["backend"], "cpu_reference")
+                self.assertTrue(math.isfinite(data["energy_hartree"]))
+
     def test_generated_methods_reject_unsupported_graphs_and_forces(self) -> None:
         for method, flags, reason in (
             ("rhf", ("--grid-radial-points", "64"), "require a generated"),
             ("b3lyp-rks", ("--grid-polar-points", "0"), "must be positive"),
-            ("m06-2x-rks", (), "no qualified native lowerer"),
+            ("b3lyp3-rks", (), "automatic bulk components cannot mix"),
             ("invented-ks-rks", (), "unknown native or compiler"),
         ):
             with self.subTest(method=method, flags=flags):

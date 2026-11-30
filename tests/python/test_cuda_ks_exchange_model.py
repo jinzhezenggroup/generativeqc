@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 import pytest
 from test_ks_point_batch_resources import (
     _configure_stationary_domains,
+    _generate_host_split_hybrid_programs,
     _generate_stationary_nlc_parameters,
 )
 
@@ -32,6 +33,8 @@ PREFIX = r"""
 #include <vector>
 #include "dft/global_hybrid_fock.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
+#include "generated_m06_2x_stationary_host.hpp"
+#include "generated_mn15_stationary_host.hpp"
 using generativeqc::dft::kCudaR2scanVariational;
 using generativeqc::dft::kCudaR2scanVariationalDomain;
 using generativeqc::dft::r2scan_rvv10_model_matches;
@@ -42,6 +45,7 @@ using generativeqc::dft::semilocal_family_metadata_from_code;
 using generativeqc::dft::semilocal_family_domain_version;
 using generativeqc::dft::semilocal_family_has_cuda_ks;
 namespace generated {
+using namespace generativeqc::dft::generated;
 struct SemilocalPointProgram { std::uint32_t domain_version{1}; };
 struct AutomaticLibxcEntry {
  const SemilocalPointProgram* program{};
@@ -191,6 +195,7 @@ def model_probe(
     end = source.index("bool finite_components(", start)
     directory = tmp_path_factory.mktemp("ks-exchange-model")
     _configure_stationary_domains(directory)
+    _generate_host_split_hybrid_programs(directory)
     _generate_stationary_nlc_parameters(directory)
     unit, executable = directory / "probe.cpp", directory / "probe"
     unit.write_text(PREFIX + source[start:end] + DRIVER)
