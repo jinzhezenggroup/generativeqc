@@ -1913,10 +1913,10 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     if (dense && options.grid.replay_nuclear_maps &&
         owner->remaining > owner->induced.work().device_bytes - induced_bytes) {
       const auto spare = owner->remaining - (owner->induced.work().device_bytes - induced_bytes);
-      const auto point_lease = options.max_resident_cpks_bytes >= (64ULL << 20) ? 32ULL : 16ULL;
-      check(
-          owner->induced.retain_fixed_grid_points(std::min<std::size_t>(point_lease << 20, spare)),
-          "stationary Hessian optional fixed XC residency");
+      // The response owner checks the complete point Jacobian against its own
+      // grid and device limits. The CPKS matrix lease does not size this cache.
+      check(owner->induced.retain_fixed_grid_points(spare),
+            "stationary Hessian optional fixed XC residency");
     }
     if (owner->operator_matrix &&
         owner->options.cpks.resident_precision == response::CudaCpksResidentPrecision::fp64) {
