@@ -58,8 +58,13 @@ GEOMETRY_SHIFT = np.array(
 def compile_method(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Callable[..., xc.CompiledExpressionMethod]:
-    executable = which("c++")
+    host_compiler = os.environ.get("CXX") or "c++"
+    executable = which(host_compiler)
     if executable is None:
+        if os.environ.get("GENERATIVEQC_TEST_USER_XC_NVCC"):
+            pytest.fail(
+                f"CUDA user-XC qualification needs host compiler {host_compiler!r}"
+            )
         pytest.skip("requires a runtime C++ compiler")
     compiler = CppCompilerAdapter(executable)
     cache = tmp_path_factory.mktemp("compiled-user-xc")
@@ -264,11 +269,17 @@ def test_native_user_xc_stationary_molecular_energy_and_forces(
                     # Independently diagonalize the physical Fock in the AO metric.
                     from scipy.linalg import eigh
 
-                    for index, block in enumerate(fock):
+                    counts = (
+                        molecule.nelec[:1] if spin == "unpolarized" else molecule.nelec
+                    )
+                    np.testing.assert_array_equal(
+                        np.count_nonzero(state.occupations, axis=1), counts
+                    )
+                    for index, (block, count) in enumerate(
+                        zip(fock, counts, strict=True)
+                    ):
                         _, coefficients = eigh(block, overlap)
-                        occupied = coefficients[
-                            :, : int(np.count_nonzero(state.occupations[index]))
-                        ]
+                        occupied = coefficients[:, :count]
                         density = occupied @ occupied.T
                         if spin == "unpolarized":
                             density *= 2
@@ -527,6 +538,7 @@ def test_user_xc_cuda_native_energy_and_forces(
     energy_and_forces = ("energy", "forces")
     positions = np.array([(0.1, -0.2, 0.0), *position])
     atoms = list(zip(elements, positions, strict=True))
+    empty_spin = elements == ("H", "H") and charge == 1 and multiplicity == 2
     cuda = Calculator(
         method=model, basis="sto-3g", device="cuda", density_tolerance=1e-8
     )
@@ -572,11 +584,8 @@ def test_user_xc_cuda_native_energy_and_forces(
                     reference = cpu_batch.execute(
                         properties=energy_and_forces, strict=True
                     ).items[0]
-                    empty_spin = (
-                        spin == "polarized"
-                        and reference.ks_diagnostic.occupations[1] == 0
-                    )
                     if empty_spin:
+                        assert reference.ks_diagnostic.occupations[1] == 0
                         cpu_fock = _physical_fock(
                             cpu_batch, cpu, geometry_atoms, charge, multiplicity
                         )
@@ -623,6 +632,7 @@ def test_user_xc_cuda_native_energy_and_forces(
             if empty_spin:
                 # A zero density makes total energy blind to a wrong empty-spin
                 # potential. Verify that block at the initial and moved geometry.
+                assert gpu.ks_diagnostic.occupations[1] == 0
                 cuda_fock = _physical_fock(
                     batch, cuda, geometry_atoms, charge, multiplicity
                 )
