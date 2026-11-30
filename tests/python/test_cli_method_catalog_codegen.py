@@ -117,19 +117,6 @@ class NativeMethodirProjectionTests(unittest.TestCase):
                 self.assertFalse(table[name].cpu)
                 self.assertTrue(table[name].cuda)
 
-        for name in (
-            "b3lyp3-rks",
-            "b3lyp3-uks",
-            "mb3lyp-rc04-rks",
-            "mb3lyp-rc04-uks",
-        ):
-            with self.subTest(nonserializable=name):
-                row = table[name]
-                self.assertFalse(row.cpu)
-                self.assertFalse(row.cuda)
-                self.assertEqual(row.identity, "")
-                self.assertIn("automatic bulk components cannot mix", row.reason)
-
         nonlocal_row = table["wb97m-v-rks"]
         self.assertTrue(nonlocal_row.cpu)
         self.assertTrue(nonlocal_row.cuda)
@@ -149,6 +136,35 @@ class NativeMethodirProjectionTests(unittest.TestCase):
         self.assertTrue(table["r2scan-3c-rks"].cpu)
         self.assertTrue(table["r2scan-3c-rks"].bound_basis)
         self.assertEqual("", table["r2scan-3c-rks"].reason)
+
+    def test_slater_exchange_compositions_keep_their_own_correlation(self) -> None:
+        from generativeqc_compiler.method.spec import resolve_method
+
+        table = {row.name: row for row in rows()}
+        for suffix, spin in (("rks", "unpolarized"), ("uks", "polarized")):
+            for method, correlation, coefficient in (
+                ("b3lyp3", "LDA_C_VWN_3", 0.19),
+                ("b3lyp5", "LDA_C_VWN", 0.19),
+                ("mb3lyp-rc04", "LDA_C_RC04", 0.5383),
+            ):
+                with self.subTest(method=method, spin=spin):
+                    row = table[f"{method}-{suffix}"]
+                    self.assertTrue(row.cpu)
+                    self.assertEqual(
+                        row.identity, resolve_method(method.upper(), spin=spin).identity
+                    )
+                    self.assertEqual(
+                        dict(row.components),
+                        {
+                            "LDA_X": 0.08,
+                            "GGA_X_B88": 0.72,
+                            "GGA_C_LYP": 0.81,
+                            correlation: coefficient,
+                        },
+                    )
+                    self.assertEqual(row.exchange, ((1, 0.2, 0.0),))
+            for method in ("b3lyp-mcm1", "b3p86-nwchem"):
+                self.assertFalse(table[f"{method}-{suffix}"].cpu)
 
     def test_render_is_deterministic_and_complete(self) -> None:
         catalog = rows()
