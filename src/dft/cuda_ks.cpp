@@ -171,6 +171,7 @@ std::size_t sum(std::size_t a, std::size_t b) {
 /** Numeric arena view shared by allocation and metadata-only planning. */
 struct KsStateStorage {
   scf::cuda_df::ValidationPartial* final_validation_partial{};
+  double* final_validation_root{};
   double *hcore{}, *overlap{}, *x{}, *j{}, *exchange{}, *range_exchange{}, *density{}, *proposal{},
       *warm{}, *warm_orbitals{}, *fock{}, *residual{}, *tmp1{}, *tmp2{}, *effective{},
       *masked_matrix_output{}, *fock_history{}, *residual_history{}, *gram{}, *raw_gram{},
@@ -270,9 +271,10 @@ struct KsStateStorage {
     reserve(final_enabled, 1);
     reserve(control, 1);
     reserve(scalar_records, kCudaKsChunkCapacity);
-    // Reuse four existing iteration matrices after final-frame selection. Only
-    // bounded scalar reductions need additional, publicly charged storage.
+    // Reuse four iteration matrices; reserve one root shared across spins
+    // and bounded scalar reductions for the final proof.
     // Tiny owners use their existing native products, not a new BLAS allowance.
+    reserve(final_validation_root, matrix);
     reserve(final_validation_partial, resident_final_validation_partial_count(n));
     return bytes;
   }
@@ -679,9 +681,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_HOST_TILE_BYTES"
                                          : "GENERATIVEQC_KS_HOST_TILE_BYTES"),
         256ULL << 20);
-    if (!host.valid || !host_tile.valid ||
-        (host.ceiling && (!host_tile.ceiling || host_tile.ceiling > (512ULL << 20) ||
-                          host_tile.ceiling % sizeof(double))))
+    const bool usable_host_tile = host_tile.ceiling && host_tile.ceiling % sizeof(double) == 0;
+    if (!host.valid || !host_tile.valid || (host.ceiling && !usable_host_tile))
       throw std::invalid_argument("invalid KS host ERI cache capacity, bucket mask or tile size");
     // Local temporary spill is independently bounded and only considered for
     // repeated strict sources. A RAM-file/network directory has zero capacity.
@@ -703,8 +704,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         std::getenv(has_range_correction ? "GENERATIVEQC_KS_RANGE_DISK_BUCKET_MASK"
                                          : "GENERATIVEQC_KS_DISK_BUCKET_MASK"),
         disk_limit, automatic_disk);
-    if (!disk.valid || (disk.ceiling && (!host_tile.ceiling || host_tile.ceiling > (512ULL << 20) ||
-                                         host_tile.ceiling % sizeof(double))))
+    if (!disk.valid || (disk.ceiling && !usable_host_tile))
       throw std::invalid_argument("invalid KS temporary ERI disk capacity, mask or tile size");
     const auto generic_fock =
         maximum_angular == 3 && scf::cuda_direct_jk_value_census_available(
@@ -4663,7 +4663,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
                      [](const auto& atom) { return atom.ecp_core != 0; });
     // On a soft orbital manifold the extrapolated density can move much more
     // than the actual unshifted canonical density. Audit the latter directly:
-    // its AO-maximum density bound is stricter than the proposal RMS gate.
+    // its Löwdin-metric maximum is a separate gate from the AO proposal RMS.
     if (!orbital_policy && canonical_final_probe && has_energy_history && full_energy_history &&
         output.energy_change < options.energy_tolerance &&
         physical.residual < physical_stationarity_tolerance() &&
@@ -5141,7 +5141,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       rejection.precision(17);
       rejection << detail << "; commutator_ao_max=" << products.maximum_commutator
                 << ", density_rms=" << products.density_rms
-                << ", canonical_density_ao_max=" << products.maximum_density_error << " (limit="
+                << ", canonical_density_lowdin_max=" << products.maximum_density_error << " (limit="
                 << (limits.stationarity_tolerance
                         ? std::min(*limits.stationarity_tolerance, limits.density_tolerance)
                         : 1e-8)
@@ -5196,9 +5196,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
       input.physical_fock = true;
       input.transposed_operators = true;
     }
-    const ResidentFinalValidationWorkspace workspace{{tmp1, tmp2, residual, effective},
-                                                     final_validation_partial,
-                                                     resident_final_validation_partial_count(n)};
+    const ResidentFinalValidationWorkspace workspace{
+        {tmp1, tmp2, residual, effective, final_validation_root},
+        final_validation_partial,
+        resident_final_validation_partial_count(n)};
     ResidentFinalValidationTransfers transfers;
     const auto record = [&] {
       movement.scalar_d2h_bytes += transfers.device_to_host_bytes;
@@ -5210,7 +5211,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     };
     try {
       const bool valid = resident_final_state_products(
-          matrix_products.view(), std::span(inputs.data(), spins), workspace, canonical, nuclear,
+          matrix_products.view(), std::span(inputs.data(), spins), workspace, x, canonical, nuclear,
           diagnostic, detail, &transfers);
       record();
       return valid;

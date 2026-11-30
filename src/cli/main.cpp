@@ -1116,7 +1116,9 @@ int run(RunOptions options) {
       if (resources)
         throw UsageError("named KS native preparation does not support --owned-device-bytes");
       const bool cpu_df_budget =
-          host_admission && options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
+          host_admission &&
+          (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
+           options.density_fitting == GENERATIVEQC_DENSITY_FITTING_AUTO);
       return generativeqc::prepare_named_ks(
           context, system, method, std::string(row->name), options.grid,
           options.nonlocal_memory_bytes, options.dispersion_memory_bytes, row->identity.data(),
