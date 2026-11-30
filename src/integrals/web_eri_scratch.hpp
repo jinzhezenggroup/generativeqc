@@ -17,8 +17,8 @@ namespace generativeqc::integrals::web_eri_scratch {
 EM_JS(int, transfer, (int operation, double* data, unsigned bytes, unsigned offset), {
   var scratch = Module['eriScratch'];
   if (!scratch) return 0;
-  if (operation < 2) return scratch.lease(operation == = 0);
-  return scratch.transfer(operation == = 2, HEAPU8.subarray(data, data + bytes), offset);
+  if (operation < 2) return scratch.lease(Object.is(operation, 0));
+  return scratch.transfer(Object.is(operation, 2), HEAPU8.subarray(data, data + bytes), offset);
 });
 
 /** Job-local FP64 prefix of the shell stream's RAM-cache misses. Read and
