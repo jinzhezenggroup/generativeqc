@@ -301,8 +301,10 @@ struct CudaEriDerivativeBatch::Impl {
       tile_capacity = 0;
       return;
     }
-    record_capacity = std::min<std::size_t>(16384, (available - tile_capacity * tile_bytes) /
-                                                       (2 * sizeof(scf::CudaWeightedEriPrimitive)));
+    // Fund both the host records and the consumer's upload buffer from the
+    // already reserved stage budget. The consumer can page its own upload.
+    record_capacity =
+        (available - tile_capacity * tile_bytes) / (2 * sizeof(scf::CudaWeightedEriPrimitive));
     if (!record_capacity) {
       tile_capacity = 0;
       return;
