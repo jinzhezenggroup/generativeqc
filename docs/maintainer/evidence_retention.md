@@ -280,7 +280,9 @@ files, preserving the original array bytes and numeric identity checks.
 The same retention checker also enforces the optional
 `benchmark_results_max_bytes` policy field across **all** indexed files under
 `benchmarks/results/`, including manifests and summaries. Its current budget is
-106,805,175 bytes. The
+108,840,966 bytes. The
+[rMD17 DFT label-production pilot](../../benchmarks/results/rmd17-pilot-20261129/README.md)
+adds 2,035,791 bytes to the prior 106,805,175-byte limit. The
 [sGDML CCSD(T) label-production pilot](../../benchmarks/results/sgdml-ccsdt-pilot-20261128/README.md)
 adds 1,863,718 bytes to the prior 104,941,457-byte limit. The
 [CCSD(T) equilibrium-geometry addendum](../../benchmarks/results/ccsdt-rese-addendum-20261126/README.md)

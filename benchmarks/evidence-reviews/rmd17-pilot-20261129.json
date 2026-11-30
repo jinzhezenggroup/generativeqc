@@ -1,0 +1,41 @@
+{
+  "schema": "generativeqc.legacy-large-evidence-family.v1",
+  "family": "rmd17-pilot-20261129",
+  "owner": "rMD17 PBE/def2-SVP label-production pilot",
+  "reason": "The verified sampling manifest identifies fixed-seed cohorts by sample ID and coordinate hash. The compact stream bundles retain full-precision computed energies and forces, timings, convergence and QC outcomes needed to replay the analysis and preserve the failed aspirin record.",
+  "review_document": "benchmarks/results/rmd17-pilot-20261129/README.md",
+  "files": [
+    {
+      "bytes": 213124,
+      "classification": "required-compact-accepted-evidence",
+      "family": "rmd17-pilot-20261129",
+      "path": "benchmarks/results/rmd17-pilot-20261129/manifest-v1.json.xz",
+      "role": "deterministic-sample-manifest",
+      "sha256": "78c5b8cac4aac59ed5dc010d741e1fd74ab02f4157d84e2a895490d031a0bb93"
+    },
+    {
+      "bytes": 241060,
+      "classification": "required-compact-accepted-evidence",
+      "family": "rmd17-pilot-20261129",
+      "path": "benchmarks/results/rmd17-pilot-20261129/measure-v1-g4pdefault/streams.json.xz",
+      "role": "per-structure-energy-force-timing-records-and-summaries",
+      "sha256": "b4785da878a6d1d5df6aeaa94a609aa51c1007d4bf81a7d1476fb9d105834a0c"
+    },
+    {
+      "bytes": 415992,
+      "classification": "required-compact-accepted-evidence",
+      "family": "rmd17-pilot-20261129",
+      "path": "benchmarks/results/rmd17-pilot-20261129/measure-v1-main/streams.json.xz",
+      "role": "per-structure-energy-force-timing-records-and-summaries",
+      "sha256": "aa61b0b860a4ec62c97db067187a94fe2ea80240d2e54506fb8f2f76dedbb04a"
+    },
+    {
+      "bytes": 452032,
+      "classification": "required-compact-accepted-evidence",
+      "family": "rmd17-pilot-20261129",
+      "path": "benchmarks/results/rmd17-pilot-20261129/v2/measure-v2/streams.json.xz",
+      "role": "per-structure-energy-force-timing-records-and-summaries",
+      "sha256": "9ab23b008e21c40b54c58ea986e154c6a327f5e707d16f7ef9afa0a34d3c4fde"
+    }
+  ]
+}
