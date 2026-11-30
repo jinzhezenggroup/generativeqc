@@ -50,7 +50,7 @@ def test_public_complete_grid_is_finite_not_a_diagnostic_total_work_cap(
     )
 
 
-@pytest.mark.parametrize("atoms", [1, 2, 32, 96, 128])
+@pytest.mark.parametrize("atoms", [1, 2, 32, 96, 129])
 @pytest.mark.parametrize("points", [1, 255, 256, 257, 16384, 16385, 32771])
 def test_chunk_tail_preserves_point_order_and_original_tile_boundaries(
     atoms: int, points: int
@@ -83,7 +83,7 @@ def test_chunk_tail_preserves_point_order_and_original_tile_boundaries(
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"atoms": 129},
+        {"atoms": 1 << 63},
         {"grid_points": 0},
         {"grid_points": (1 << 40) + 1},
         {"tile_points": 4097},
@@ -128,9 +128,9 @@ def test_per_window_work_cap_cannot_be_disabled_with_whole_grid_guards() -> None
         ((33, 128, 4096), True),
         ((32, 129, 4096), True),
         ((32, 128, 4097), True),
-        ((128, 1024, 16384), True),
-        ((96, 1856, 16384), True),
-        ((128, 2048, 16384), True),
+        ((129, 1024, 16384), True),
+        ((96, 2049, 16384), True),
+        ((128, 2048, 16385), True),
     ],
 )
 def test_native_owner_required_only_beyond_legacy_diagnostic_shape(
@@ -144,11 +144,9 @@ def test_native_owner_required_only_beyond_legacy_diagnostic_shape(
     )
 
 
-@pytest.mark.parametrize(
-    "shape", [(129, 2048, 16384), (128, 2049, 16384), (128, 2048, 16385)]
-)
-def test_native_owner_caps_remain_fail_closed(shape: tuple[int, int, int]) -> None:
-    with pytest.raises(ValueError, match="resource caps"):
+@pytest.mark.parametrize("shape", [(1 << 63, 1, 1), (1, 1 << 63, 1), (1, 1, 1 << 63)])
+def test_native_owner_indices_remain_fail_closed(shape: tuple[int, int, int]) -> None:
+    with pytest.raises(ValueError, match="index range"):
         stationary_cuda_requires_native_integrals(
             atoms=shape[0], aos=shape[1], primitives=shape[2]
         )
