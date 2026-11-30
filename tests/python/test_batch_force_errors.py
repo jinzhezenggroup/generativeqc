@@ -81,6 +81,7 @@ def test_generated_force_error_retains_cause_and_neighbor_results(
         assert failed.converged
         assert type(error).__name__ in failed.status_message
         assert str(error) in failed.status_message
+        assert failed.status_detail is None
         for index in (0, 2):
             np.testing.assert_array_equal(result.items[index].forces, index + 1.0)
             assert str(error) not in result.items[index].status_message
@@ -89,7 +90,7 @@ def test_generated_force_error_retains_cause_and_neighbor_results(
         with pytest.raises(RuntimeError) as caught:
             batch.execute(strict=True, properties=("energy", "forces"))
         assert visited == [0, 1, 2]
-        assert f"1: {failed.status_message}" in str(caught.value)
+        assert str(caught.value) == f"batched item failures: 1: {failed.status_message}"
 
         # An explicit energy-only replay neither invokes the failed consumer nor
         # inherits its status; a repaired force replay also clears the old cause.

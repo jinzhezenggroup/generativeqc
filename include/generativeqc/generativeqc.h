@@ -4323,6 +4323,24 @@ GENERATIVEQC_API void generativeqc_batch_destroy(generativeqc_batch* batch);
  */
 GENERATIVEQC_API uint32_t generativeqc_batch_get_system_count(const generativeqc_batch* batch);
 
+/** @native-contract generativeqc_batch_get_item_failure_detail_v1
+ * @behavior Read a failed item's native detail from the latest completed batch replay.
+ * @inputs A live batch, zero-based original input index, caller-owned byte buffer and capacity,
+ * and a nonnull required_size. Use NULL and zero capacity to query the size without copying.
+ * @outputs Writes the required byte count including the NUL terminator when detail is available.
+ * SUCCESS copies the full string when a buffer is supplied.
+ * @errors NOT_IMPLEMENTED means no detail is available and sets required_size to zero.
+ * INVALID_ARGUMENT means invalid pointers, index, or capacity. A short buffer stays unchanged
+ * and required_size reports the needed capacity.
+ * @lifetime Every replay invalidates the previous detail, including a replay rejected during
+ * validation. Copied text belongs to the caller and survives replay and destruction.
+ * @execution Synchronous; serialize queries, both calls of a size-query/copy pair, and all
+ * other operations involving the same batch or context.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_batch_get_item_failure_detail_v1(
+    const generativeqc_batch* batch, uint32_t index, char* detail, size_t detail_capacity,
+    size_t* required_size);
+
 /**
  * Copy the most recent final-density shell-class profile.
  *
