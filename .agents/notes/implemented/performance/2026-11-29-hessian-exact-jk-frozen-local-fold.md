@@ -1,6 +1,7 @@
 # Dense exact nuclear J/K local folding and active-owner segments
 
-Implemented in the C2 patch on 2026-11-29. H100 qualification is pending.
+Status: implemented
+Date: 2026-11-29
 
 ## Problem
 
@@ -58,23 +59,51 @@ trace reports frozen field values, local partials, active segments and separate
 fold launches. Profile the projection and separate fold kernels individually,
 then compare complete untraced SCF + Hessian wall time and peak memory.
 
-## H100 test follow-up
+## H100 evidence
 
-The first H100 run at `ae9e64708` used a factorized s/p/d full-range inventory.
-The two multisite C2 probes reported `cudaErrorInvalidResourceHandle`. The
-probe intentionally revoked the lease on the final authentication of one
-sweep, then restored the mock callback's counter and submitted the bad-density
-sweep through the same prepared response. Authentication clears the response's
-ready flag on revocation. A new preparation is required to use that response
-again. The probe now tests the sticky density audit with a live lease, restores
-valid density response weights, and checks late revocation and rejection of
-subsequent submissions. The production lease and stream checks still apply.
+All runs used one H100 80GB with B3LYP/6-31G* spherical, Direct FP64, Treutler
+level 3 and the explicit wide lease. The 16 molecules have 8–15 atoms and 72–96
+AOs. Master refuses them, so the endpoint measurements stack this change on the
+wide-lease admission (#3362) and the large-grid Becke routing change, at master
+`bf0b29d30`. Each arm ran in paired fresh processes.
 
-All 44 shared failures in the baseline and candidate logs are explained by
-missing registered radial tiles. Forty require long-range four-center ERIs and
-four require short-range four-center ERIs. The new C2 cases require only the
-already present full-range ERI closure through d. Rerun them on H100 to qualify
-the corrected probe sequence.
+| | Without this change | With this change |
+| --- | ---: | ---: |
+| Warm endpoint range (s) | 47.0–137.3 | 32.5–95.0 |
+| 946, 8 atoms (s) | 47.0 | 32.5 |
+| 24151, 15 atoms (s) | 115.7 | 80.2 |
+
+- Endpoint time dropped by 27–33% per molecule. The audit estimated savings of
+  7–11 s for 946 and 18–28 s for 24151. The measured savings were about 14 s and
+  35 s.
+- Raw Hessians differ by at most `2.3e-13 Eh/bohr^2`. `exact_primitive_components`,
+  induced Fock actions and grid mixed contractions are identical, as required.
+- The rebased change reproduces the pre-#3303 build (`1af953ff6` stacked)
+  to at most `2.8e-13 Eh/bohr^2` on all 16 molecules, with identical work and
+  timing within 1%. An earlier two-repetition run on that build gave
+  46.9–137.7 s against 32.6–95.3 s.
+- On base alone, the 6-atom 6-31G* water dimer is admitted. Without the lease,
+  this change takes the generic reducer: the raw matrices are identical and the
+  times unchanged. With the lease, the new reducer is used: raw differences are
+  about `1e-14`, and the warm time is unchanged at 9.6–9.7 s because exact
+  derivative work is a small part of that endpoint.
+
+Tests on `bf0b29d30`, with a factorized s/p/d full-range Hessian AOT inventory and
+`GENERATIVEQC_LARGE_CAPACITY_TESTS=1`:
+
+- `test_native_wb97mv_nuclear_jk.py`, the host segment test and
+  `test_hessian_aot_cuda.py` give 72 passed, 52 failed and 4 skipped. Unmodified
+  master gives 68 passed, 52 failed and 4 skipped, and its 52 failures are
+  exactly the same tests. They need long- or short-range four-center ERI tiles
+  or higher angular entries that this inventory lacks.
+- The four new C2 cases and the #3303 indexed cases with shell centers 0, 255,
+  256 and 511 pass.
+
+The first H100 run found a probe lifecycle bug, not a production bug. The probe
+revoked the lease on the final authentication of one sweep, then reused the
+prepared response for the next sweep. Authentication correctly clears the ready
+flag on revocation. The probe now tests the sticky density audit with a live
+lease, then checks late revocation and the rejection of further submissions.
 
 ## Rejected alternatives
 
