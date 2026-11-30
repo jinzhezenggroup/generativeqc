@@ -500,10 +500,10 @@ used by Python, the SDK and CLI fits only J; the residual ECP operator and
 its derivative remain in the orbital one-electron Hamiltonian. The force
 includes both orbital and auxiliary-center motion and the metric derivative.
 This route uses ordinary streamed fitted derivatives and checks the added
-ECP setup workspace before constructing those providers. Explicit CPU DF
-host-capacity promises still exclude ECP systems. Neither other fitted
-functionals, fitted exchange, corrections nor higher derivatives inherit this
-admission.
+ECP setup workspace before constructing those providers. A qualified CPU DF-J
+host-capacity plan includes the ECP setup scratch and retains the one-electron
+derivative panels for force replay. Neither other fitted functionals, fitted
+exchange, corrections nor higher derivatives inherit this admission.
 
 See the [CPU LDA DF-J ECP decision](../../.agents/notes/implemented/numerics/2026-11-29-cpu-lda-df-j-ecp.md)
 for the provider proof and independent endpoint gates.

@@ -2689,9 +2689,11 @@ values retain the same pointwise AD and summation order.
 
 With resident AO jets and enough workspace for cached Cartesian weight rows,
 the batched column covers eligible grids of up to 32 atoms and 65,535 points.
-The tiled column covers 33–96 atoms and also takes grids of 2–32 atoms above
+The tiled column covers eligible grids above 32 atoms up to the block
+thread and shared-memory limits. It also takes grids of 2–32 atoms above
 65,535 points. For at most 36 atoms it uses shared memory and launches successive
 tiles of up to 65,535 points. Larger atom counts use bounded global scratch.
+Tiled grids are limited to `INT_MAX` points.
 The tiled column queues scaled repairs across the entire grid within the
 configured pair-work budget. If the column cannot be admitted, the Hessian can
 use per-action geometry.

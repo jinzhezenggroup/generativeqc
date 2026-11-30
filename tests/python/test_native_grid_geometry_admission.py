@@ -26,7 +26,8 @@ def _translation_unit(source: str) -> str:
         "namespace generativeqc_grid_geometry_ad { "
         "struct Jet { double value, left, right, mixed; }; }",
     )
-    start = source.index("cudaError_t cuda_grid_geometry_workspace(")
+    # Keep the production extent query alongside the workspace it guards.
+    start = source.index("bool cuda_grid_tiled_cartesian_atom_extent(")
     workspace = source[
         start : source.index(
             "cudaError_t CudaGridGeometryResponse::authenticate(", start
@@ -41,6 +42,9 @@ def _translation_unit(source: str) -> str:
         + r"""
 int main() {
   using namespace generativeqc::dft;
+  assert(!cuda_grid_tiled_cartesian_atom_extent(0));
+  assert(cuda_grid_tiled_cartesian_atom_extent(97));
+  assert(!cuda_grid_tiled_cartesian_atom_extent(SIZE_MAX));
   CudaGridGeometryOptions options;
   CudaGridGeometryShape shape{2, 4, 2, 8, 0, 4};
   options.max_ao_primitive_terms = 20 * shape.points * shape.ao_primitive_terms;

@@ -169,6 +169,7 @@ def rhf_hvp_many(
     relaxation_budget_bytes: int = 64 << 20,
     assembly_backend: str = "host",
     assembly_budget_bytes: int = 8 << 20,
+    assembly_max_nuclear_pairs: int | None = None,
     _device_output_consumers: object = None,
     _publish_host: bool = True,
 ) -> RHFHVPBlockResult:
@@ -184,6 +185,8 @@ def rhf_hvp_many(
     block. It includes retained first/prepared matrices, published response and
     HVP arrays plus the solve_many peak workspace. Compiler/runtime metadata,
     native call stacks and CUDA context memory remain explicit exclusions.
+    CUDA assembly bounds nuclear pair visits per direction by
+    ``assembly_max_nuclear_pairs`` (16,777,216 when omitted).
     """
     if not isinstance(state, NativeRHFState):
         raise TypeError("RHF HVP block requires NativeRHFState")
@@ -299,6 +302,7 @@ def rhf_hvp_many(
                 natoms=state.nat,
                 device_id=device_id,
                 budget_bytes=assembly_budget_bytes,
+                max_nuclear_pairs=assembly_max_nuclear_pairs,
             )
             owner.reset_nuclear(state.coords, state.Z, vector)
             assembly_owners.append(owner)
