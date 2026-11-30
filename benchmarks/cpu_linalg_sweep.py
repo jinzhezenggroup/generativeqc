@@ -11,6 +11,9 @@ from typing import Any
 
 if __package__:
     from ._retention import raw_output_path
+elif __spec__ is not None:
+    # A file-location loader does not put this script's directory on sys.path.
+    from benchmarks._retention import raw_output_path
 else:
     from _retention import raw_output_path
 
