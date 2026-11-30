@@ -135,7 +135,10 @@ void contract() {
   settings.functional_code = response::generated::kM062XFunctionalCode;
   reject(shape, settings);
   settings.correlation_scale = 1;
-  check(response::cuda_wb97mv_grid_workspace(shape, settings, semilocal_bytes));
+  if constexpr (response::kCudaM062XVariational)
+    check(response::cuda_wb97mv_grid_workspace(shape, settings, semilocal_bytes));
+  else
+    reject(shape, settings);
   // Plan a wide moving grid beyond the old point count, without reserving a GPU.
   const response::CudaWb97mvGridShape wide{3, 97, 97, 102727, 1};
   response::CudaWb97mvGridOptions wide_options;
