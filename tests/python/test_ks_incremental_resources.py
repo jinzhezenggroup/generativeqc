@@ -31,7 +31,11 @@ def ordinary_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _inventory_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """Keep composition native on CPU while stubbing CUDA allocator leaves."""
+    """Keep composition native while stubbing CUDA-only allocator leaves.
+
+    The CPU-only ABI intentionally rejects the CUDA Direct host-Fock query, so
+    its shape-derived capacity is supplied alongside the CUDA allocator stubs.
+    """
     composition = _native.load_library(device="cpu").generativeqc_resource_compose_v1
     library = SimpleNamespace(
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
@@ -63,6 +67,7 @@ def _inventory_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             "matrix_provider": 8,
         },
     )
+    monkeypatch.setattr(resources_ks, "_native_direct_host_fock", lambda *_args: 8)
     return library
 
 

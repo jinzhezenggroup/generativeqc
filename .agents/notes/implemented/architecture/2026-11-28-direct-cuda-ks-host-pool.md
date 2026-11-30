@@ -3,6 +3,9 @@
 Status: implemented
 Date: 2026-11-28
 
+The force-capable extension is recorded in
+[`2026-11-29-direct-cuda-force-shared-host-lease.md`](2026-11-29-direct-cuda-force-shared-host-lease.md).
+
 An explicit `HostResources` pool and an energy-only device plan let the prepared
 Direct FP64 LDA/PBE batch enforce the host limit before copying native topology
 or creating its device providers. The owner sizes every orbital system using
