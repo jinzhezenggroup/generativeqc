@@ -316,9 +316,8 @@ class HfPreparedBatch final : public PreparedBatch,
               (flags & GENERATIVEQC_BATCH_ENABLE_INACTIVE_EIGENSOLVER_PROFILING) != 0,
               execution.device_id(), std::move(auxiliary_template),
               options.resolved_fock_build->schedule == scf::FockSchedule::CudaDfResident),
-        counted_cuda_df_rhf_(capabilities.method == GENERATIVEQC_METHOD_RHF &&
-                             options.resolved_fock_build->schedule ==
-                                 scf::FockSchedule::CudaDfResident) {}
+        counted_cuda_df_(options.resolved_fock_build->schedule ==
+                         scf::FockSchedule::CudaDfResident) {}
 
   [[nodiscard]] std::size_t size() const noexcept override { return plan_.size(); }
 
@@ -336,7 +335,7 @@ class HfPreparedBatch final : public PreparedBatch,
         result.target_fock_work->finish_attempt(
             item.status == GENERATIVEQC_STATUS_SUCCESS
                 ? scf::completed_hf_fock_work(item.scf, item.warm_start_fallback,
-                                              counted_cuda_df_rhf_)
+                                              counted_cuda_df_)
                 : std::nullopt);
       }
       result.calculation = adapt_result(std::move(item.scf), item.executed_backend);
@@ -410,7 +409,7 @@ class HfPreparedBatch final : public PreparedBatch,
 
  private:
   scf::FleetPlan plan_;
-  bool counted_cuda_df_rhf_{};
+  bool counted_cuda_df_{};
 };
 
 }  // namespace
