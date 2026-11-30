@@ -59,7 +59,6 @@ def test_full_host_cache_complete_endpoints(
 
     monkeypatch.setenv("GENERATIVEQC_CUDA_KS_CHUNK", "1")
     monkeypatch.setenv("GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK", "0")
-    monkeypatch.setenv("GENERATIVEQC_KS_HOST_TILE_BYTES", "4096")
     observations = {}
     receipts = {}
     for tier in (
@@ -75,6 +74,12 @@ def test_full_host_cache_complete_endpoints(
     ):
         trace = tmp_path / f"{tier}.jsonl"
         monkeypatch.setenv("GENERATIVEQC_DF_PROGRESS_TRACE", str(trace))
+        # A large ceiling is not a large allocation: these existing RAM/disk
+        # cases stage only water's eligible values inside their budgets.
+        monkeypatch.setenv(
+            "GENERATIVEQC_KS_HOST_TILE_BYTES",
+            str(1 << 30) if tier in {"host", "disk"} else "4096",
+        )
         monkeypatch.setenv(
             "GENERATIVEQC_KS_DISK_MAX_BYTES", str(2 << 30) if tier == "disk" else "0"
         )
@@ -93,7 +98,7 @@ def test_full_host_cache_complete_endpoints(
         )
         monkeypatch.setenv(
             "GENERATIVEQC_KS_HOST_MAX_BYTES",
-            str(2 << 30) if tier == "host" else "1" if tier == "refused" else "0",
+            str(1 << 20) if tier == "host" else "1" if tier == "refused" else "0",
         )
         if tier in {"default", "full", "fit"}:
             monkeypatch.delenv("GENERATIVEQC_KS_HOST_MAX_BYTES")
