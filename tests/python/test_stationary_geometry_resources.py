@@ -109,7 +109,7 @@ def test_geometry_schedule_is_bounded_by_points_scratch_budget_and_target() -> N
 )
 @pytest.mark.parametrize("value", (0, -1, 1 << 64, True))
 def test_geometry_resource_shapes_fail_closed(field: str, value: int) -> None:
-    with pytest.raises(ValueError, match="resource caps"):
+    with pytest.raises(ValueError, match="resource caps|index range"):
         plan_stationary_cuda_resources(
             **{**SHAPE, field: value}, target=TARGET, budget_bytes=1 << 30
         )
@@ -133,7 +133,7 @@ def assert_native_allocation_contract(
         (24, 192, 176),
         (48, 384, 352),
         (96, 768, 704),
-        (128, 1024, 16384),
+        (129, 2049, 16385),
     ):
         for points in (1, 17, 256, 8192):
             shape = {

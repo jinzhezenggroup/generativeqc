@@ -506,7 +506,7 @@ def _ecp_admission(prepared: bool, host_budget: int) -> tuple[typing.Any, dict]:
         StationaryMeanField(SCF_POINT_MODEL, hamiltonian="scalar-semilocal-ecp"),
     )
     basis = SimpleNamespace(
-        natom=2,
+        natom=9,
         nao=12,
         nprimitive=12,
         numeric_bytes=1776,
@@ -515,13 +515,13 @@ def _ecp_admission(prepared: bool, host_budget: int) -> tuple[typing.Any, dict]:
     state = SimpleNamespace(
         grid=SimpleNamespace(points=np.empty((4096, 3))),
         _source=SimpleNamespace(
-            ecp_cores=(2, 0), ecp_terms=(object(),), values=np.empty(8)
+            ecp_cores=(2,) + (0,) * 8, ecp_terms=(object(),) * 129, values=np.empty(8)
         ),
     )
     scope = vars(runtime) | {
         "state": state,
         "basis": basis,
-        "na": 2,
+        "na": 9,
         "n": 12,
         "plan": plan,
         "target": cuda_target_info("sm_120"),

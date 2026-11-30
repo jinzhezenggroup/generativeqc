@@ -102,6 +102,10 @@ an aggregate host shortage still rejects the plan. Older libraries missing
 capacity queries. This does not change the CLI's default core start or
 fitted/CUDA planning.
 
+Hückel uses the checked per-system estimate as its default local cap. An
+explicit smaller cap skips an oversized seed and removes its reservation;
+a whole-endpoint budget still needs to cover every admitted seed.
+
 With an already-loaded library exposing `generativeqc_resource_compose_v1`,
 runtime `plan_resources(..., library=library)`, calculator estimation and
 budgeted preparation use the shared C++ resource composition engine. The native

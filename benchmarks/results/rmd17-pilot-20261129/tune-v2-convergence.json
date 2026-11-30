@@ -1,0 +1,41 @@
+{
+ "gqc": {
+  "n": 100,
+  "converged": 100,
+  "iterations_max": 33,
+  "iterations_min": 15,
+  "residual_a_max": 8.633287120207574e-11,
+  "residual_b_max": 8.633287120207574e-11,
+  "residual_c_max": 7.487699725116052e-11,
+  "force_dev_vs_ref_max": 2.0632451303015387e-09,
+  "force_dev_vs_ref_n": 20
+ },
+ "g4p-tight": {
+  "n": 100,
+  "converged": 100,
+  "iterations_max": 47,
+  "iterations_min": 14,
+  "residual_a_max": 2.8579661970340453e-09,
+  "residual_b_max": 9.97381797022131e-09,
+  "residual_c_max": 2.6995841420265033e-09,
+  "force_dev_vs_ref_max": 2.3939570326092507e-09,
+  "force_dev_vs_ref_n": 20
+ },
+ "g4p-default": {
+  "n": 100,
+  "converged": 100,
+  "iterations_max": 16,
+  "iterations_min": 10,
+  "residual_a_max": 7.56954666919496e-06,
+  "residual_b_max": 3.159756857347604e-05,
+  "residual_c_max": 6.405924297682214e-06,
+  "force_dev_vs_ref_max": 3.4065402285676782e-06,
+  "force_dev_vs_ref_n": 20
+ },
+ "g4p-ref": {
+  "n": 20,
+  "converged": 3,
+  "commutator_max": 2.1655347515192602e-09,
+  "orbital_gradient_norm_max": 7.144880871188878e-09
+ }
+}
