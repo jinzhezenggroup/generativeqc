@@ -775,13 +775,13 @@ def test_hessian_resource_plan_counts_scf_and_result_lifetimes() -> None:
         "charge": 0,
         "multiplicity": 1,
         "dense": True,
-        "options": _options(64 << 20, 128 << 20, 64 << 20, 2**24, None),
+        "options": _options(3 << 30, 4 << 30, 64 << 20, 2**24, None),
     }
     atoms = (Atom(1, (0, 0, 0)), Atom(1, (0, 0, 1.4)))
     budget = ResourceBudget(
-        device_bytes=8192,
-        per_device_bytes=((1, 4096),),
-        device_reserve_bytes=4096,
+        device_bytes=29 << 30,
+        per_device_bytes=((1, 26 << 30),),
+        device_reserve_bytes=1 << 30,
         host_bytes=2048,
         host_reserve_bytes=192,
         pinned_host_bytes=256,
@@ -789,8 +789,8 @@ def test_hessian_resource_plan_counts_scf_and_result_lifetimes() -> None:
     plan, response, capacity = plan_cuda_hessian(
         calculator, atoms, budget=budget, **kwargs
     )
-    assert capacity == 2048
-    assert plan.peak_bytes["device:1"] == plan.peak_bytes["device"] == 4096
+    assert capacity == (26 << 30) - 2048
+    assert plan.peak_bytes["device:1"] == plan.peak_bytes["device"] == 26 << 30
     assert plan.peak_bytes["host"] == 1024 + 256 + 2 * 6**2 * 8 == 1856
     assert response.identity.observables == ("hessian",)
     for insufficient in (
