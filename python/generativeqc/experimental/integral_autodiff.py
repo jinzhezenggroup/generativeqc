@@ -164,8 +164,9 @@ class IntegralHF:
             - 1
         )
         if (
-            not 1 <= len(self.numbers) <= 256
+            not self.numbers
             or electrons <= 0
+            or electrons + spin >= 2**31
             or spin > electrons
             or (electrons - spin) % 2
             or (method == "rhf" and spin != 0)
@@ -262,10 +263,8 @@ class IntegralHF:
         object.__setattr__(
             self, "nao", sum(len(cartesian_components(l)) for _, l, _ in topology)
         )
-        if (electrons + spin) // 2 > self.nao or self.nao > 256:
-            raise ValueError(
-                "integral AD occupation/AO count is outside the admitted domain"
-            )
+        if (electrons + spin) // 2 > self.nao:
+            raise ValueError("integral AD basis has too few AOs for the occupations")
         object.__setattr__(
             self,
             "exponents",
@@ -288,6 +287,9 @@ class IntegralHF:
         )
         object.__setattr__(self, "nprimitive", self.exponents.size)
         n, p, a = self.nao, self.nprimitive, len(self.numbers)
+        # Generated native topology and these parameter offsets use signed int.
+        if max(n, 3 * a + 2 * p, 7 * p) >= 2**31:
+            raise ValueError("integral AD topology exceeds native index range")
         object.__setattr__(
             self,
             "numeric_peak_bytes",

@@ -129,7 +129,8 @@ def method_capabilities(method: str) -> MethodCapabilities:
     canonical = method.lower()
     from .ks import parse_automatic_libxc_selector
 
-    automatic = parse_automatic_libxc_selector(method)
+    library = _native.load_library()
+    automatic = parse_automatic_libxc_selector(method, native_library=library)
     if automatic is not None:
         from generativeqc_compiler.method import resolve_bulk_ks
 
@@ -143,7 +144,6 @@ def method_capabilities(method: str) -> MethodCapabilities:
             supported_properties=frozenset({"energy"}),
         )
     method_id = _METHODS.get(canonical)
-    library = _native.load_library()
     if method_id is None:
         from ._named_ks import registry_carrier
         from .ks import _named_catalog_selector
@@ -362,10 +362,19 @@ class Calculator:
 
         discovered_method_name = None
         if isinstance(method, str):
-            from .ks import parse_automatic_libxc_selector
+            from .ks import (
+                _automatic_libxc_prefix,
+                parse_automatic_libxc_selector,
+            )
 
             canonical_method = method.lower()
-            automatic = parse_automatic_libxc_selector(method)
+            if _automatic_libxc_prefix(method) is not None:
+                selected_library = _native.load_library(
+                    device=device, device_id=int(device_id)
+                )
+            automatic = parse_automatic_libxc_selector(
+                method, native_library=selected_library
+            )
             if automatic is not None:
                 # Native selectors do not consume the bulk-XC resolver or its
                 # compiler evidence; load that path only for an automatic KS request.
@@ -420,9 +429,10 @@ class Calculator:
                                 ks_options.functional, expected
                             )
 
-                    selected_library = _native.load_library(
-                        device=device, device_id=int(device_id)
-                    )
+                    if selected_library is None:
+                        selected_library = _native.load_library(
+                            device=device, device_id=int(device_id)
+                        )
                     named_model = resolve_named_model(
                         selected_library,
                         canonical_method,
@@ -859,24 +869,26 @@ class Calculator:
                 else self._method_name
             )
             named_policy = None
-            # The v1 execution-policy query is CPU-only, even for identities
-            # also present in the CUDA catalog.
-            if (
-                device == "cpu"
-                and discovered_native_graph is not None
-                and (
-                    requested_ks_options is None
-                    or (
-                        isinstance(requested_ks_options, KsOptions)
-                        and requested_ks_options.composition is None
-                        and requested_ks_options.functional is None
-                        and requested_ks_options._method_ir is None
-                    )
+            if discovered_native_graph is not None and (
+                requested_ks_options is None
+                or (
+                    isinstance(requested_ks_options, KsOptions)
+                    and requested_ks_options.composition is None
+                    and requested_ks_options.functional is None
+                    and requested_ks_options._method_ir is None
                 )
             ):
-                from ._named_ks import select_execution_policy
+                from ._named_ks import (
+                    select_cuda_execution_policy,
+                    select_execution_policy,
+                )
 
-                named_policy = select_execution_policy(
+                select_policy = (
+                    select_execution_policy
+                    if device == "cpu"
+                    else select_cuda_execution_policy
+                )
+                named_policy = select_policy(
                     selected_library,
                     canonical_method,
                     discovered_native_graph.identity,
@@ -2198,12 +2210,30 @@ class Calculator:
         """Allow creating an ECP system for a native fitted KS admission check."""
         # A CPU ECP system describes only the orbital Hamiltonian. Let the
         # prepared owner authenticate the actual method, auxiliary and bounds.
+        # Composite methods can share a semilocal native carrier, so check the
+        # canonical method name as well as its carrier id before admitting Auto.
+        cpu_auto_semilocal_ecp = (
+            self._device_name == "cpu"
+            and self._capabilities.family == "density_functional"
+            and self._density_fitting_mode == _native.DENSITY_FITTING_AUTO
+            and self._precision_mode == _native.PRECISION_FP64
+            and self._auxiliary_basis is not None
+            and self._method_name in ("lda-rks", "lda-uks", "pbe-rks", "pbe-uks")
+            and self._method
+            in (
+                _native.METHOD_LDA_RKS,
+                _native.METHOD_LDA_UKS,
+                _native.METHOD_PBE_RKS,
+                _native.METHOD_PBE_UKS,
+            )
+        )
         return (
             (
                 self._device_name == "cpu"
                 and self._capabilities.family == "density_functional"
                 and self._density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
             )
+            or cpu_auto_semilocal_ecp
             or self._composite_rks_second_order
             or (
                 self._cuda_rks_second_order

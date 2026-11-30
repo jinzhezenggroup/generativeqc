@@ -12,7 +12,6 @@
 #include "api/named_ks_inputs.hpp"
 #include "core/types.hpp"
 #include "dft/dispersion/d4_resources.hpp"
-#include "dft/dispersion/d4_types.hpp"
 #include "methods/dft_method_preparation.hpp"
 #include "methods/method.hpp"
 #include "molecule/basis.hpp"
@@ -103,7 +102,8 @@ class CpuKsDirectHostAdmission {
                                             0};
     fleet_.append(shape, 1, execution_);
     if (correction_cap_) {
-      if (system.atoms.empty() || system.atoms.size() > dft::dispersion::kD4MaximumAtoms)
+      if (system.atoms.empty() || !dft::dispersion::d4_runtime_atom_count_indexable(
+                                      GENERATIVEQC_BACKEND_CPU_REFERENCE, system.atoms.size()))
         throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                                    "Direct CPU D4 lease exceeds the per-item atom domain");
       correction_atoms_.push_back(static_cast<std::uint32_t>(system.atoms.size()));

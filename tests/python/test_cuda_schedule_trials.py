@@ -695,7 +695,7 @@ def test_policy_caps_preserve_unrequested_reservation_and_composite(
 ) -> None:
     from types import SimpleNamespace
 
-    call = "ordinary_cuda_force_limits(basis.natom, density_fitted=density_fitted, hamiltonian=source.hamiltonian)"
+    call = "ordinary_cuda_force_limits(basis.natom, density_fitted=density_fitted, hamiltonian=source.hamiltonian, library=self._library)"
     source = sources[BATCH_PATH].replace("512 << 20, 256 << 20", call)
     sources[BATCH_PATH] = source
     trial = CudaScheduleTrial(device_budget_mib=device, host_budget_mib=host)
@@ -706,19 +706,24 @@ def test_policy_caps_preserve_unrequested_reservation_and_composite(
         "basis": SimpleNamespace(natom=96),
         "density_fitted": fitted,
         "source": SimpleNamespace(hamiltonian="all-electron"),
-        "ordinary_cuda_force_limits": lambda atoms, density_fitted, hamiltonian: (
-            (1 << 30, 512 << 20) if density_fitted else (512 << 20, 256 << 20)
+        "ordinary_cuda_force_limits": (
+            lambda atoms, density_fitted, hamiltonian, library: (
+                (1 << 30, 512 << 20) if density_fitted else (512 << 20, 256 << 20)
+            )
         ),
     }
     exec(changed.get(BATCH_PATH, source), namespace)  # noqa: S102 - controlled fixture
     owner = namespace["PreparedBatch"]()
+    owner._library = object()
     assert owner._public_dft_cuda_force(1, None)[0] == (
         "budget-auto",
         None,
         1 << 30,
         2 << 30,
     )
-    default = namespace["ordinary_cuda_force_limits"](96, fitted, "all-electron")
+    default = namespace["ordinary_cuda_force_limits"](
+        96, fitted, "all-electron", owner._library
+    )
     assert owner._public_dft_cuda_force(0, None)[0] == (
         "fixed",
         256,
@@ -739,7 +744,7 @@ def test_policy_caps_preserve_unrequested_reservation_and_composite(
 def test_policy_budget_call_drift_is_rejected(
     sources: dict[str, str], old: str, new: str
 ) -> None:
-    call = "ordinary_cuda_force_limits(basis.natom, density_fitted=density_fitted, hamiltonian=source.hamiltonian)"
+    call = "ordinary_cuda_force_limits(basis.natom, density_fitted=density_fitted, hamiltonian=source.hamiltonian, library=self._library)"
     sources[BATCH_PATH] = sources[BATCH_PATH].replace(
         "512 << 20, 256 << 20", call.replace(old, new)
     )

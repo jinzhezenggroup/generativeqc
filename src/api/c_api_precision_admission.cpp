@@ -16,6 +16,58 @@ extern "C" GENERATIVEQC_API int32_t generativeqc_internal_precision_seed_lease_b
              : 0;
 }
 
+extern "C" generativeqc_status generativeqc_precision_candidate_action_query_v1(
+    const generativeqc_precision_candidate_action_context_v1* context,
+    generativeqc_precision_candidate_action_v1* output) {
+  if (!context || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(context) || !generativeqc::api::valid_descriptor(output))
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  const auto copied = *context;
+  if (copied.retry_policy > GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK ||
+      copied.candidate_status > GENERATIVEQC_STATUS_RESOURCE_LIMIT)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  generativeqc_precision_candidate_action_v1 result{
+      sizeof(result), GENERATIVEQC_ABI_VERSION, 1,
+      generativeqc::runtime::precision_candidate_action(copied)};
+  *output = result;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+extern "C" generativeqc_status generativeqc_precision_audit_seed_action_query_v1(
+    const generativeqc_precision_audit_seed_action_context_v1* context,
+    generativeqc_precision_audit_seed_action_v1* output) {
+  if (!context || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(context) || !generativeqc::api::valid_descriptor(output))
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  const auto copied = *context;
+  if (copied.role > GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_FALLBACK_VERIFICATION ||
+      copied.seed_present > 1 || copied.identity_matches > 1 ||
+      (!copied.seed_present && copied.identity_matches))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  generativeqc_precision_audit_seed_action_v1 result{
+      sizeof(result), GENERATIVEQC_ABI_VERSION, 1,
+      generativeqc::runtime::precision_audit_seed_action(copied)};
+  *output = result;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+extern "C" generativeqc_status generativeqc_precision_audit_seed_capture_query_v1(
+    const generativeqc_precision_audit_seed_capture_context_v1* context,
+    generativeqc_precision_audit_seed_capture_v1* output) {
+  if (!context || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(context) || !generativeqc::api::valid_descriptor(output))
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  const auto copied = *context;
+  if (copied.role > GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_FALLBACK_VERIFICATION ||
+      copied.audit_succeeded > 1 || copied.warm_start_updates > 1)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  generativeqc_precision_audit_seed_capture_v1 result{
+      sizeof(result), GENERATIVEQC_ABI_VERSION, 1,
+      generativeqc::runtime::precision_audit_seed_capture(copied)};
+  *output = result;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
 extern "C" generativeqc_status generativeqc_precision_execution_run_v1(
     const generativeqc_precision_execution_context_v1* context,
     generativeqc_precision_execution_callback_v1 callback, void* state,

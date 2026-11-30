@@ -29,7 +29,9 @@ def assert_dispatch_contract(
     # still reach the recording consumer, including scratch and seed pointers.
     body = re.sub(r"<<<.*?>>>", "", body, flags=re.DOTALL)
     source = directory / "dispatch.cpp"
-    source.write_text(DISPATCH_PREFIX + body + DISPATCH_DRIVER)
+    constants = header[header.index("constexpr size_t phase_worker_threads") :]
+    constants = constants[: constants.index("void launch_geometry(")]
+    source.write_text(DISPATCH_PREFIX + constants + body + DISPATCH_DRIVER)
     binary = native_cxx.build_executable(
         [source], directory / "dispatch", compile_args=["-std=c++20", "-O2"]
     )
@@ -235,6 +237,7 @@ PhasedBeckeInput phased_input(Owner& owner,size_t) {
 }
 int sticky{}, producer_error{}, consumers{}, producers{}, normalizations{}, analytic_phases{};
 bool selected_float{}, selected_cooperative{}, selected_precomputed{}, selected_bound{};
+size_t selected_phase_capacity{};
 double* expected_scratch{};
 const double* expected_radii{};
 int cudaPeekAtLastError() { return sticky; }
@@ -257,8 +260,9 @@ template<bool Precomputed,class Arithmetic,class... Args> void geometry_cooperat
   ++consumers; selected_float=std::is_same_v<Arithmetic,float>; selected_cooperative=true;
   selected_precomputed=Precomputed;
   if constexpr(!Precomputed && std::is_same_v<Arithmetic,double>)
-    selected_bound=std::get<sizeof...(Args)-2>(std::tuple(args...));
-  assert(std::get<sizeof...(Args)-1>(std::tuple(args...))==expected_radii);
+    selected_bound=std::get<sizeof...(Args)-3>(std::tuple(args...));
+  assert(std::get<sizeof...(Args)-2>(std::tuple(args...))==expected_radii);
+  selected_phase_capacity=std::get<sizeof...(Args)-1>(std::tuple(args...));
   assert(std::get<15>(std::tuple(args...))==expected_scratch);
 }
 template<bool Bound,class... Args> void geometry_point_kernel(Args... args) {
@@ -306,7 +310,8 @@ int main() {
     restricted_capable=capable; stationary_fp32_point_capable=capable;
     sticky=producer_error=consumers=producers=normalizations=analytic_phases=0;
     selected_float=selected_cooperative=selected_precomputed=selected_bound=analytic_fallback=false;
-    const bool reject=mixed ? (seeded || !capable) : (phased && (!lanes_match || !pairs || threads==1));
+    selected_phase_capacity=0;
+    const bool reject=mixed ? (seeded || !capable) : (phased && (!lanes_match || !pairs));
     bool failed=false;
     try {
       launch_geometry(owner,nullptr,view,nullptr,nullptr,nullptr,0,0,nullptr,atoms,nullptr,nullptr,
@@ -316,7 +321,9 @@ int main() {
     assert(failed==reject);
     if(reject) { assert(consumers==0 && producers==0); continue; }
     const bool precomputed=!mixed && phased && atoms>=4;
-    assert(consumers==1 && selected_float==mixed && selected_cooperative==(threads>1));
+    const bool phase_ao_only=!mixed && phased && threads==1;
+    assert(consumers==1 && selected_float==mixed && selected_cooperative==(threads>1 || phase_ao_only));
+    assert(selected_phase_capacity==(phase_ao_only?phase_worker_threads:0));
     assert(selected_precomputed==precomputed && producers==int(precomputed));
     // The analytic route replaces the six pair/atom/normalize phases after distance.
     const bool forward=!mixed && phased && analytic;

@@ -71,6 +71,18 @@ class _ExecutionPolicyResult(ct.Structure):
     ]
 
 
+class _ExecutionPolicyResultV2(ct.Structure):
+    _fields_ = [
+        ("struct_size", ct.c_uint32),
+        ("abi_version", ct.c_uint32),
+        ("backend", ct.c_int32),
+        ("xc_level", ct.c_int32),
+        ("vv10_level", ct.c_int32),
+        ("scf_domain", ct.c_char_p),
+        ("has_nonlocal_correlation", ct.c_uint32),
+    ]
+
+
 @dataclass(frozen=True)
 class NamedModel:
     """Backend-bound role with the separately authenticated public graph view."""
@@ -81,8 +93,19 @@ class NamedModel:
 
 
 @dataclass(frozen=True)
+class _NamedCatalogBinding:
+    """Validated identity fields published by the selected native catalog."""
+
+    identifier: str
+    identity: str
+    spin: str
+    correction_role: CorrectionRole | None
+    facade_carrier: str | None
+
+
+@dataclass(frozen=True)
 class NamedExecutionPolicy:
-    """Detached controls and metadata of an authenticated named CPU program."""
+    """Detached controls and metadata of an authenticated backend-bound program."""
 
     xc_level: int
     vv10_level: int
@@ -93,7 +116,7 @@ class NamedExecutionPolicy:
 def select_execution_policy(
     library: Any, selector: str, identity: str, options: Any
 ) -> NamedExecutionPolicy | None:
-    """Read the native defaults for a previously authenticated named CPU model.
+    """Read the native defaults for an authenticated named CPU model.
 
     An older library with no query retains the existing resolver. A present
     query cannot silently refuse a confirmed binding or change explicit grids.
@@ -152,6 +175,71 @@ def select_execution_policy(
     )
 
 
+def select_cuda_execution_policy(
+    library: Any, selector: str, identity: str, options: Any
+) -> NamedExecutionPolicy | None:
+    """Read authenticated CUDA catalog defaults without changing v1's CPU scope.
+
+    Older libraries retain the prior Python resolver. Once v2 is present, a
+    refusal is an error rather than a reason to retry another policy source.
+    """
+    query = getattr(library, "generativeqc_ks_catalog_execution_policy_v2", None)
+    if query is None:
+        return None
+    name, digest = selector.encode("utf-8"), identity.encode("ascii")
+    grid = None if options is None else options.grid
+    output = _ExecutionPolicyResultV2(
+        ct.sizeof(_ExecutionPolicyResultV2), _native.ABI_VERSION, -1, -2, -2
+    )
+    query.argtypes = [
+        ct.c_char_p,
+        ct.c_size_t,
+        ct.c_char_p,
+        ct.c_size_t,
+        ct.c_int32,
+        ct.c_uint32,
+        ct.c_uint32,
+        ct.c_uint32,
+        ct.POINTER(_ExecutionPolicyResultV2),
+    ]
+    query.restype = ct.c_int
+    _native.check(
+        library,
+        query(
+            name,
+            len(name),
+            digest,
+            len(digest),
+            _native.BACKEND_CUDA,
+            options is not None and options.grid_accuracy == "tight",
+            0 if grid is None else grid.version,
+            grid.level if grid is not None and grid.version == 4 else 0,
+            ct.byref(output),
+        ),
+    )
+    if (
+        output.struct_size != ct.sizeof(_ExecutionPolicyResultV2)
+        or output.abi_version != _native.ABI_VERSION
+        or output.backend != _native.BACKEND_CUDA
+        or (
+            output.xc_level != -1 if grid is not None else not 0 <= output.xc_level <= 9
+        )
+        or not -1 <= output.vv10_level <= 9
+        or (grid is not None and grid.version != 4 and output.vv10_level != -1)
+        or output.has_nonlocal_correlation not in (0, 1)
+        or (output.vv10_level >= 0 and not output.has_nonlocal_correlation)
+        or not output.scf_domain
+        or not output.scf_domain.isascii()
+    ):
+        raise RuntimeError("invalid native KS execution policy receipt")
+    return NamedExecutionPolicy(
+        output.xc_level,
+        output.vv10_level,
+        output.scf_domain.decode("ascii"),
+        bool(output.has_nonlocal_correlation),
+    )
+
+
 def registry_carrier(library: Any, selector: str) -> int | None:
     """Query a named KS carrier without constructing a MethodIR."""
     name = selector.encode("utf-8")
@@ -174,12 +262,9 @@ def registry_carrier(library: Any, selector: str) -> int | None:
     return carrier.value
 
 
-def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel | None:
-    """Use native name/role selection and authenticate the public graph view.
-
-    Compatibility libraries report no role. A current library's miss is
-    explicit; its failures or malformed receipts never retry the old protocol.
-    """
+def _lookup_named_catalog_binding(
+    library: Any, selector: str, backend: int
+) -> _NamedCatalogBinding | None:
     query = getattr(library, "generativeqc_ks_catalog_lookup_v2", None)
     binding_type = _CatalogBindingV2
     if query is None:
@@ -215,6 +300,11 @@ def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel
         or binding.spin not in (1, 2)
     ):
         raise RuntimeError("incomplete native KS catalog binding")
+    try:
+        identifier = binding.identifier.decode("utf-8")
+        identity = binding.identity.decode("ascii")
+    except UnicodeDecodeError as error:
+        raise RuntimeError("invalid native KS catalog identity encoding") from error
     if role is not None:
         try:
             role = CorrectionRole(role)
@@ -229,16 +319,60 @@ def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel
             raise RuntimeError("native KS facade carrier disagrees with spin")
     if (role is CorrectionRole.INTRINSIC) != (facade_carrier == "pbe-d4-rks"):
         raise RuntimeError("native KS catalog correction role disagrees with carrier")
+    return _NamedCatalogBinding(
+        identifier,
+        identity,
+        "unpolarized" if binding.spin == 1 else "polarized",
+        role,
+        facade_carrier,
+    )
+
+
+def native_named_model_identity(
+    library: Any, selector: str, backend: int
+) -> str | None:
+    """Return one selected catalog identity without constructing compiler IR.
+
+    A missing lookup ABI retains compatibility for older libraries. Once the
+    selected library advertises either lookup ABI, a catalog miss or malformed
+    result is authoritative and cannot fall back to Python method discovery.
+    """
+    has_lookup = any(
+        getattr(library, name, None) is not None
+        for name in (
+            "generativeqc_ks_catalog_lookup_v2",
+            "generativeqc_ks_catalog_lookup_v1",
+        )
+    )
+    if not has_lookup:
+        return None
+    binding = _lookup_named_catalog_binding(library, selector, backend)
+    if binding is None:
+        raise NotImplementedError(
+            f"selected native KS catalog does not contain {selector!r}"
+        )
+    return binding.identity
+
+
+def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel | None:
+    """Use native name/role selection and authenticate the public graph view.
+
+    Compatibility libraries report no role. A current library's miss is
+    explicit; its failures or malformed receipts never retry the old protocol.
+    """
+    binding = _lookup_named_catalog_binding(library, selector, backend)
+    if binding is None:
+        return None
 
     from generativeqc_compiler.method import resolve_method
 
     graph = resolve_method(
-        binding.identifier.decode("utf-8"),
-        spin="unpolarized" if binding.spin == 1 else "polarized",
+        binding.identifier,
+        spin=binding.spin,
     )
-    if graph.identity.encode("ascii") != binding.identity:
+    if graph.identity != binding.identity:
         raise RuntimeError("native KS catalog identity disagrees with Python metadata")
-    return NamedModel(graph, role, facade_carrier)
+    return NamedModel(graph, binding.correction_role, binding.facade_carrier)
 
 
 def select_named_program(library: Any, graph: Any, backend: int) -> bytes | None:
@@ -474,7 +608,7 @@ def prepare_named_batch(
             raise ValueError("incompatible named Direct CPU KS host admission controls")
         prepare = getattr(
             library,
-            "generativeqc_internal_ks_batch_prepare_named_ks_with_host_resources_v1",
+            "generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1",
             None,
         )
         if prepare is None:

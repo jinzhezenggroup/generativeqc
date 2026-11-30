@@ -7,6 +7,9 @@
 
 namespace generativeqc::dft::dispersion {
 
+/** Shared admission for a complete production correction, before allocating. */
+bool d4_runtime_atom_count_indexable(generativeqc_backend backend, std::uint64_t atoms);
+
 /// Capacity metadata for the production D4 owner without generated kernel dependencies.
 struct D4ResourceUsage {
   std::uint64_t plan_host_bytes{};

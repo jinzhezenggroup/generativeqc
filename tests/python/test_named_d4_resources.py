@@ -198,7 +198,7 @@ def test_replay_rejects_changed_scientific_inputs(
             batch.execute(properties=("energy",), strict=True)
 
 
-@pytest.mark.parametrize("counts", [(1,), (2, 3, 7), (256, 1)])
+@pytest.mark.parametrize("counts", [(1,), (2, 3, 7), (258, 1)])
 def test_query_matches_independent_prepared_cpu_owners(
     library: Any, counts: tuple[int, ...]
 ) -> None:
@@ -221,7 +221,7 @@ def test_query_matches_independent_prepared_cpu_owners(
     assert actual["minimum_maximum_bytes"] == len(counts) * max(totals)
 
 
-@pytest.mark.parametrize("counts", [(1,), (2, 3, 7), (256, 1), (1,) * 4100])
+@pytest.mark.parametrize("counts", [(1,), (2, 3, 7), (258, 1), (1,) * 4100])
 def test_cuda_shape_query_requires_no_device(
     library: Any, counts: tuple[int, ...]
 ) -> None:
@@ -241,7 +241,7 @@ def test_cuda_shape_query_requires_no_device(
     )
 
 
-@pytest.mark.parametrize("backend,counts", [(2, [1]), (0, [0]), (1, [257])])
+@pytest.mark.parametrize("backend,counts", [(2, [1]), (0, [0]), (1, [2**32 - 1])])
 def test_invalid_public_query_is_transactional(
     library: Any, backend: int, counts: list[int]
 ) -> None:

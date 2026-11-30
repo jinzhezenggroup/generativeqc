@@ -54,12 +54,15 @@ _CPU_AO_GRID_CACHE_CAP = 64 << 20
 _CUDA_FITTED_METHODS = frozenset(
     {"pbe-rks", "pbe-uks", "pbe0-rks", "pbe0-uks", "b3lyp-rks", "b3lyp-uks"}
 )
-_CUDA_FITTED_ENERGY_METHODS = _CUDA_FITTED_METHODS | {
-    "lda-rks",
-    "lda-uks",
-    "r2scan-rks",
-    "r2scan-uks",
-}
+_CUDA_FITTED_NATIVE_FORCE_METHODS = frozenset(
+    {
+        "lda-rks",
+        "lda-uks",
+        "r2scan-rks",
+        "r2scan-uks",
+    }
+)
+_CUDA_FITTED_ENERGY_METHODS = _CUDA_FITTED_METHODS | _CUDA_FITTED_NATIVE_FORCE_METHODS
 _CUDA_STATIONARY_INVENTORY_KEYS = (
     "grid_numeric",
     "provider_allowance",
@@ -1040,7 +1043,7 @@ def _cuda_stationary_descriptor(
     fitted: tuple[int, float] | None = None,
 ) -> typing.Any:
     """Serialize the resolved model; native admission owns scientific predicates."""
-    from . import _generated_methods, _native
+    from . import _native
     from .ks import native_dft_carrier_for_ir, native_ks_options
 
     descriptor_type = (
@@ -1051,9 +1054,9 @@ def _cuda_stationary_descriptor(
     descriptor = descriptor_type(
         struct_size=ctypes.sizeof(descriptor_type),
         abi_version=_native.ABI_VERSION,
-        method=_generated_methods.METHOD_NAME_TO_ID[
-            native_dft_carrier_for_ir(model.method_ir)
-        ],
+        method=_stationary_method_id(
+            native_dft_carrier_for_ir(model.method_ir), library
+        ),
         max_iterations=max_iterations,
         diis_history=diis_history,
         energy_tolerance=energy_tolerance,
@@ -1080,6 +1083,37 @@ def _cuda_stationary_descriptor(
             application_precision_budget.force_rms or 0.0
         )
     return descriptor
+
+
+def _stationary_method_id(method_name: str, library: typing.Any) -> int:
+    """Resolve descriptor identity from the selected native method registry.
+
+    Library-free descriptor construction and older libraries without the
+    registry symbol retain the packaged ABI mapping. Once a selected library
+    advertises the registry, rejection or identity disagreement is final.
+    """
+    from . import _generated_methods, _native
+
+    if library is not None:
+        query = getattr(library, "generativeqc_method_from_name", None)
+        if query is not None:
+            query.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int32)]
+            query.restype = ctypes.c_int
+            resolved = ctypes.c_int32()
+            status = query(method_name.encode("ascii"), ctypes.byref(resolved))
+            if status == _native.STATUS_INVALID_ARGUMENT:
+                raise RuntimeError(
+                    "selected native method registry rejected a canonical KS carrier"
+                )
+            _native.check(library, status)
+            expected = _generated_methods.METHOD_NAME_TO_ID.get(method_name)
+            if expected is None or resolved.value != expected:
+                raise RuntimeError(
+                    "selected native method registry disagrees with packaged method identity"
+                )
+            return resolved.value
+
+    return _generated_methods.METHOD_NAME_TO_ID[method_name]
 
 
 def native_cuda_stationary_model_available(
@@ -1420,6 +1454,7 @@ def ks_resource_request(
             "CUDA KS resource planning does not yet cover self-consistent nonlocal correlation"
         )
     fitted_exchange = None
+    requires_native_fitted_force = False
     cpu_df_name = None
     if cpu_fitted:
         from ._named_ks import select_cpu_df_energy_program
@@ -1431,10 +1466,13 @@ def ks_resource_request(
                 "CPU DF KS host resource plans require linked FP64 LDA/PBE energy or forces"
             )
     elif _fitted is not None:
+        requires_native_fitted_force = (
+            include_forces and method in _CUDA_FITTED_NATIVE_FORCE_METHODS
+        )
         # Named corrections lower to an ingredient carrier (e.g. pbe-rks
         # for B3LYP-D4). Match the resolved electronic graph for energy.
         canonical_fitted = (
-            method in _CUDA_FITTED_METHODS
+            method in _CUDA_FITTED_ENERGY_METHODS
             and model.method_ir.identity == resolve_ks_method(method)[0].identity
             if include_forces
             else any(
@@ -1521,7 +1559,11 @@ def ks_resource_request(
             density_tolerance=density_tolerance,
             screening_tolerance=screening_tolerance,
         )
-    selected = _snapshot_basis(basis, basis_representation)
+    from ._basis_builtin import resolve_record_if_selected
+
+    selected = resolve_record_if_selected(library, basis, basis_representation)
+    if selected is None:
+        selected = _snapshot_basis(basis, basis_representation)
     if _fitted is not None:
         auxiliary_basis, fitted_budget, metric_threshold = _fitted
         checked_bytes(fitted_budget, "DF native memory budget")
@@ -1747,21 +1789,31 @@ def ks_resource_request(
     # maximum caps, including a mixed fleet's all-electron and ECP members.
     # A bounded automatic package may omit its force artifacts. Charge their
     # retained owners only when native model discovery finds a complete graph.
-    force_caps = tuple(
-        (0, 0)
-        if not cuda_force_inventory
-        or (automatic_cuda and not automatic_cuda_force_model)
-        else ordinary_cuda_force_limits(
-            item["atoms"],
-            density_fitted=_fitted is not None,
-            hamiltonian="scalar-semilocal-ecp"
-            if item["orbital"].get("ecp_terms")
-            else "all-electron",
-        )
-        for item in items
-    )
-    force_device_cap = max(cap[0] for cap in force_caps)
-    force_host_cap = max(cap[1] for cap in force_caps)
+    force_device_cap = force_host_cap = 0
+    force_policy_error = None
+    if (
+        cuda_force_inventory
+        and not incremental_requested
+        and (not automatic_cuda or automatic_cuda_force_model)
+    ):
+        from . import _native
+
+        try:
+            if library is None:
+                library = _native.load_library(device="cpu")
+            for item in items:
+                device, host = ordinary_cuda_force_limits(
+                    item["atoms"],
+                    density_fitted=_fitted is not None,
+                    hamiltonian="scalar-semilocal-ecp"
+                    if item["orbital"].get("ecp_terms")
+                    else "all-electron",
+                    library=library,
+                )
+                force_device_cap = max(force_device_cap, device)
+                force_host_cap = max(force_host_cap, host)
+        except (NotImplementedError, RuntimeError, OSError) as error:
+            force_policy_error = str(error)
     if has_ecp:
         controls["ecp_host_inventory"] = _ecp_inventory_owner(library)
     if _application_precision_budget is not None:
@@ -1849,6 +1901,10 @@ def ks_resource_request(
     if backend == "cuda":
         exclusions += (
             "CUDA driver/context/modules, compiler-managed stacks and pool/page retention",
+        )
+    if force_policy_error is not None:
+        return ResourceRequest(
+            name, identity, (), exclusions, unsupported_reason=force_policy_error
         )
     if incremental_requested:
         # Inventory v1 has no incremental-mode input. Its ordinary device
@@ -2183,6 +2239,10 @@ def ks_resource_request(
             if native_nonlocal_forces and not native_stationary:
                 raise NotImplementedError(
                     "budgeted CUDA nonlocal forces require a native stationary inventory"
+                )
+            if requires_native_fitted_force and not native_stationary:
+                raise NotImplementedError(
+                    "budgeted fitted CUDA LDA and r2SCAN forces require a native stationary inventory"
                 )
             if automatic_cuda and include_forces and not native_stationary:
                 raise NotImplementedError(

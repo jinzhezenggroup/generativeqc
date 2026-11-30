@@ -142,7 +142,7 @@ def test_scaled_policy_is_an_authenticated_checkout_and_wheel_input() -> None:
     assert (root / asset).is_file()
 
 
-def test_scaled_resource_bound_does_not_extend_the_stationary_atom_domain() -> None:
+def test_stationary_admission_does_not_extend_the_scaled_becke_domain() -> None:
     from generativeqc_compiler.common.cuda_target import cuda_target_info
     from generativeqc_compiler.method.stationary_resources import (
         plan_stationary_cuda_resources,
@@ -161,5 +161,5 @@ def test_scaled_resource_bound_does_not_extend_the_stationary_atom_domain() -> N
         "phased_becke": True,
     }
     assert plan_stationary_cuda_resources(**shape).phased_becke_bytes > 0
-    with pytest.raises(ValueError, match="atoms exceeds resource caps"):
-        plan_stationary_cuda_resources(**{**shape, "atoms": 129})
+    fallback = plan_stationary_cuda_resources(**{**shape, "atoms": 129})
+    assert fallback.phased_becke_bytes == 0 and fallback.becke_threads_per_point == 1

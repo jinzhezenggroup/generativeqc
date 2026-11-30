@@ -12,14 +12,27 @@ from typing import Any
 import pytest
 from generativeqc import _native
 from generativeqc._precision_execution import (
+    CandidateAction,
+    CandidateRetryPolicy,
     PrecisionEvent,
     PrecisionOutcome,
     _Callback,
     _Context,
     _Receipt,
+    decide_candidate_action,
+    require_candidate_action,
     run_precision_schedule,
 )
-from generativeqc._precision_seed_lease import precision_seed_lease_bytes_fit
+from generativeqc._precision_seed_lease import (
+    AuditSeedAction,
+    AuditSeedCapture,
+    AuditSeedRole,
+    decide_precision_audit_seed_action,
+    decide_precision_audit_seed_capture,
+    precision_seed_lease_bytes_fit,
+    require_precision_audit_seed_action,
+    require_precision_audit_seed_capture,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -89,6 +102,194 @@ def test_seed_lease_policy_rejects_invalid_byte_counts(
 ) -> None:
     with pytest.raises(ValueError, match="nonnegative uint64"):
         precision_seed_lease_bytes_fit(library, value, 0, 1)
+
+
+@pytest.mark.parametrize(
+    ("role", "seed_present", "identity_matches", "expected"),
+    (
+        (AuditSeedRole.AUDIT, False, False, AuditSeedAction.COLD),
+        (AuditSeedRole.AUDIT, True, True, AuditSeedAction.RESTORE),
+        (AuditSeedRole.AUDIT, True, False, AuditSeedAction.DROP_STALE),
+        (
+            AuditSeedRole.FALLBACK_VERIFICATION,
+            False,
+            False,
+            AuditSeedAction.COLD,
+        ),
+        (
+            AuditSeedRole.FALLBACK_VERIFICATION,
+            True,
+            True,
+            AuditSeedAction.KEEP_COLD,
+        ),
+        (
+            AuditSeedRole.FALLBACK_VERIFICATION,
+            True,
+            False,
+            AuditSeedAction.DROP_STALE,
+        ),
+    ),
+)
+def test_native_audit_seed_action_preserves_role_and_identity_policy(
+    library: Any,
+    role: AuditSeedRole,
+    seed_present: bool,
+    identity_matches: bool,
+    expected: AuditSeedAction,
+) -> None:
+    assert (
+        decide_precision_audit_seed_action(
+            library,
+            role,
+            seed_present=seed_present,
+            identity_matches=identity_matches,
+        )
+        == expected
+    )
+
+
+def test_audit_seed_action_requires_native_symbol() -> None:
+    with pytest.raises(NotImplementedError, match="required precision audit-seed"):
+        require_precision_audit_seed_action(SimpleNamespace())
+
+
+def test_audit_seed_action_rejects_inconsistent_identity_facts(library: Any) -> None:
+    with pytest.raises(ValueError, match="cannot match when no seed"):
+        decide_precision_audit_seed_action(
+            library,
+            AuditSeedRole.AUDIT,
+            seed_present=False,
+            identity_matches=True,
+        )
+
+
+@pytest.mark.parametrize(
+    ("role", "succeeded", "updates", "expected"),
+    (
+        (AuditSeedRole.AUDIT, True, True, AuditSeedCapture.RETAIN),
+        (AuditSeedRole.AUDIT, True, False, AuditSeedCapture.SKIP),
+        (AuditSeedRole.AUDIT, False, True, AuditSeedCapture.SKIP),
+        (AuditSeedRole.AUDIT, False, False, AuditSeedCapture.SKIP),
+        (AuditSeedRole.FALLBACK_VERIFICATION, True, True, AuditSeedCapture.SKIP),
+        (AuditSeedRole.FALLBACK_VERIFICATION, True, False, AuditSeedCapture.SKIP),
+        (AuditSeedRole.FALLBACK_VERIFICATION, False, True, AuditSeedCapture.SKIP),
+        (AuditSeedRole.FALLBACK_VERIFICATION, False, False, AuditSeedCapture.SKIP),
+    ),
+)
+def test_native_audit_seed_capture_requires_regular_success_and_updates(
+    library: Any,
+    role: AuditSeedRole,
+    succeeded: bool,
+    updates: bool,
+    expected: AuditSeedCapture,
+) -> None:
+    assert (
+        decide_precision_audit_seed_capture(
+            library,
+            role,
+            audit_succeeded=succeeded,
+            warm_start_updates=updates,
+        )
+        == expected
+    )
+
+
+def test_audit_seed_capture_requires_native_symbol() -> None:
+    with pytest.raises(
+        NotImplementedError, match="required precision audit-seed capture"
+    ):
+        require_precision_audit_seed_capture(SimpleNamespace())
+
+
+def test_audit_seed_capture_rejects_non_boolean_facts(library: Any) -> None:
+    with pytest.raises(TypeError, match="must be bools"):
+        decide_precision_audit_seed_capture(
+            library,
+            AuditSeedRole.AUDIT,
+            audit_succeeded=1,
+            warm_start_updates=True,
+        )
+
+
+def test_audit_seed_capture_rejects_inconsistent_native_receipt(
+    library: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from generativeqc._precision_seed_lease import _AuditSeedCaptureReceipt
+
+    query = library.generativeqc_precision_audit_seed_capture_query_v1
+
+    def inconsistent(context: Any, output: Any) -> int:
+        status = query(context, output)
+        receipt = ctypes.cast(output, ctypes.POINTER(_AuditSeedCaptureReceipt)).contents
+        receipt.decision = AuditSeedCapture.SKIP
+        return status
+
+    monkeypatch.setattr(
+        library, "generativeqc_precision_audit_seed_capture_query_v1", inconsistent
+    )
+    with pytest.raises(RuntimeError, match="inconsistent receipt"):
+        decide_precision_audit_seed_capture(
+            library,
+            AuditSeedRole.AUDIT,
+            audit_succeeded=True,
+            warm_start_updates=True,
+        )
+
+
+@pytest.mark.parametrize(
+    ("policy", "status", "expected"),
+    (
+        (
+            CandidateRetryPolicy.DISABLED,
+            _native.STATUS_SUCCESS,
+            CandidateAction.VALIDATE,
+        ),
+        (
+            CandidateRetryPolicy.DISABLED,
+            _native.STATUS_NUMERICAL_FAILURE,
+            CandidateAction.PRESERVE_FAILURE,
+        ),
+        (
+            CandidateRetryPolicy.BUDGET_FOCK,
+            _native.STATUS_NUMERICAL_FAILURE,
+            CandidateAction.RETRY_FP64,
+        ),
+        (
+            CandidateRetryPolicy.BUDGET_FOCK,
+            _native.STATUS_OUT_OF_MEMORY,
+            CandidateAction.PRESERVE_FAILURE,
+        ),
+        (
+            CandidateRetryPolicy.BUDGET_FOCK,
+            _native.STATUS_INVALID_ARGUMENT,
+            CandidateAction.PRESERVE_FAILURE,
+        ),
+        (
+            CandidateRetryPolicy.BUDGET_FOCK,
+            _native.STATUS_NOT_CONVERGED,
+            CandidateAction.PRESERVE_FAILURE,
+        ),
+    ),
+)
+def test_native_candidate_action_is_typed_and_fail_closed(
+    library: Any,
+    policy: CandidateRetryPolicy,
+    status: int,
+    expected: CandidateAction,
+) -> None:
+    assert decide_candidate_action(library, status, policy) == expected
+
+
+def test_candidate_action_requires_the_selected_native_symbol() -> None:
+    with pytest.raises(
+        NotImplementedError, match="required precision candidate-action"
+    ):
+        require_candidate_action(SimpleNamespace())
+
+
+def test_candidate_action_rejects_unknown_native_status(library: Any) -> None:
+    with pytest.raises(RuntimeError, match="error 1"):
+        decide_candidate_action(library, 11, CandidateRetryPolicy.BUDGET_FOCK)
 
 
 @pytest.mark.parametrize("retry", (False, True))

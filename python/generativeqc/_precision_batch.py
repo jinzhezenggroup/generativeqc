@@ -14,10 +14,23 @@ from . import _native
 from ._api_types import Atom
 from ._observable_comparison import require_observable_comparison
 from ._precision_candidate import require_candidate_classification
-from ._precision_execution import require_precision_schedule
+from ._precision_execution import (
+    CandidateAction,
+    CandidateRetryPolicy,
+    decide_candidate_action,
+    require_candidate_action,
+    require_precision_schedule,
+)
 from ._precision_seed_lease import (
     UINT64_MAX,
+    AuditSeedAction,
+    AuditSeedCapture,
+    AuditSeedRole,
+    decide_precision_audit_seed_action,
+    decide_precision_audit_seed_capture,
     precision_seed_lease_bytes_fit,
+    require_precision_audit_seed_action,
+    require_precision_audit_seed_capture,
     require_precision_seed_lease_policy,
 )
 from ._warm_seed_native import require_seed_protocol
@@ -142,7 +155,10 @@ class PreparedPrecisionBatch:
             )
         self._options = dict(options)
         require_precision_schedule(self._calculator._library)
+        require_candidate_action(self._calculator._library)
         require_precision_seed_lease_policy(self._calculator._library)
+        require_precision_audit_seed_action(self._calculator._library)
+        require_precision_audit_seed_capture(self._calculator._library)
         require_observable_comparison(self._calculator._library)
         require_candidate_classification(self._calculator._library)
         require_seed_protocol(self._calculator._library)
@@ -342,6 +358,7 @@ class PreparedPrecisionBatch:
                                 "precision audit cannot change the scientific model"
                             )
                         require_seed_protocol(calculator._library)
+                        require_precision_audit_seed_capture(calculator._library)
                         with calculator.prepare_batch(
                             [atoms],
                             charges=[self._charges[index]],
@@ -350,13 +367,28 @@ class PreparedPrecisionBatch:
                         ) as owner:
                             require_seed_protocol(owner._library)
                             lease = self._audit_seeds[index]
-                            reusable = role == "fp64_audit"
-                            if lease is not None and (
-                                lease.signature != calculator._model_signature()
-                                or lease.systems != (atoms,)
-                            ):
+                            audit_role = (
+                                AuditSeedRole.AUDIT
+                                if role == "fp64_audit"
+                                else AuditSeedRole.FALLBACK_VERIFICATION
+                            )
+                            identity_matches = lease is not None and (
+                                lease.signature == calculator._model_signature()
+                                and lease.systems == (atoms,)
+                            )
+                            seed_action = decide_precision_audit_seed_action(
+                                calculator._library,
+                                audit_role,
+                                seed_present=lease is not None,
+                                identity_matches=identity_matches,
+                            )
+                            if seed_action == AuditSeedAction.DROP_STALE:
                                 self._audit_seeds[index] = lease = None
-                            if reusable and lease is not None:
+                            if seed_action == AuditSeedAction.RESTORE:
+                                if lease is None:
+                                    raise RuntimeError(
+                                        "native audit-seed action requested a missing lease"
+                                    )
                                 lease.restore(owner, updates=self._updates)
                             else:
                                 owner.set_warm_start_updates(self._updates)
@@ -382,7 +414,13 @@ class PreparedPrecisionBatch:
                                 atom_count=len(atoms),
                                 backend=backend,
                             )
-                            if reusable and self._updates:
+                            capture_action = decide_precision_audit_seed_capture(
+                                calculator._library,
+                                audit_role,
+                                audit_succeeded=observed.succeeded,
+                                warm_start_updates=self._updates,
+                            )
+                            if capture_action == AuditSeedCapture.RETAIN:
                                 # Drop the old copy before staging a replacement.
                                 # Retention is optional: a small seed/host budget
                                 # keeps the complete cold audit instead of failing
@@ -493,7 +531,10 @@ class PreparedPrecisionBatch:
         with self._facade._lock:
             self._ensure_open()
             require_precision_schedule(self._calculator._library)
+            require_candidate_action(self._calculator._library)
             require_precision_seed_lease_policy(self._calculator._library)
+            require_precision_audit_seed_action(self._calculator._library)
+            require_precision_audit_seed_capture(self._calculator._library)
             require_observable_comparison(self._calculator._library)
             require_candidate_classification(self._calculator._library)
             require_seed_protocol(self._calculator._library)
@@ -595,14 +636,14 @@ class PreparedPrecisionBatch:
 
             items = []
             for original in candidate.items:
-                # Retry only numerical failures of the budget-Fock proposal.
-                # Invalid input and exhausted resources must keep their native
-                # failure semantics instead of allocating another owner.
-                retry = (
-                    self._facade._budget_fock
-                    and original.status == _native.STATUS_NUMERICAL_FAILURE
+                action = decide_candidate_action(
+                    self._calculator._library,
+                    original.status,
+                    CandidateRetryPolicy.BUDGET_FOCK
+                    if self._facade._budget_fock
+                    else CandidateRetryPolicy.DISABLED,
                 )
-                if not original.succeeded and not retry:
+                if action == CandidateAction.PRESERVE_FAILURE:
                     items.append(original)
                     continue
                 items.append(

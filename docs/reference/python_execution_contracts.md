@@ -109,7 +109,10 @@ For named KS selectors represented by the native program catalog, registry
 discovery obtains the public carrier without rebuilding a compiler graph.
 Corrected programs can have a different registry carrier from their preparation
 carrier. A catalog miss retains explicit discovery for other selectors; a
-missing or failed query is not a miss. Automatic Libxc remains separate.
+missing or failed query is not a miss. Built-in aliases in the `libxc:`
+namespace are first claimed by the selected native registry; a catalog miss
+retains automatic Libxc compiler discovery and its energy-only capability
+boundary.
 For CPU and CUDA KS selectors present in the shared native catalog, the
 selected library resolves the default graph for that backend, including public
 LDA, D4 and composite aliases. Python attaches a detached `MethodIR` view and
@@ -123,16 +126,20 @@ basis-bound r2SCAN-3c remain distinct. A missing catalog entry retains the
 explicit compiler/compatibility route, but a selected catalog error does not
 retry it.
 
-For a default CPU named graph, the installed catalog also resolves implicit
+For a default named graph, the installed catalog resolves implicit
 standard/tight XC quadrature and the default independent VV10 level when the
-primary Treutler level changes. Explicit primary and nonlocal prescriptions
-take precedence; explicit legacy tensor grids retain their shared default.
-The same exact binding provides the SCF tail/spin domain and reports whether
-the nonlocal memory allowance applies. A conflicting explicit domain is still
-rejected. This metadata is not a new method or resource-capability grant.
-This is Python facade policy, not a change to the SDK's shared-by-omission
-grid or to derivative admission. Older native libraries without the optional
-projection retain the compiler grid policy.
+primary Treutler level changes. CPU uses the CPU-only v1 policy query; CUDA
+uses the additive backend-bound v2 query without widening v1. Explicit primary
+and nonlocal prescriptions take precedence; explicit legacy tensor grids
+retain their shared default. The exact binding supplies the catalog's SCF
+tail/spin input domain and reports whether the nonlocal memory allowance
+applies. A conflicting explicit domain is still rejected. Runtime CUDA domain
+specializations remain selected by native execution under their own gates;
+the facade receipt does not perform that admission. These queries do not grant
+new methods, endpoints, or resource capability. This is Python facade policy,
+not a change to the SDK's shared-by-omission grid or to derivative admission.
+Older native libraries without the optional backend-bound projection retain
+the compiler grid policy.
 Neither record bypasses per-system or convergence checks. `second_order_capabilities`
 is distinct from first-order properties. Public `hessian`/HVP admission is the
 method-, basis- and backend-specific domain listed in [Supported methods](../user/hessians.md#supported-methods).
@@ -245,6 +252,10 @@ Preparation requires contextual `supports_batch`. Property selection uses the
 calculator's contextual support and rechecks scientific/derivative resource
 admission when needed; changing requested outputs does not change topology or
 scientific identity. Repeated force calls may rebuild response caches.
+For KS forces, the native prepared owner decides admission per item. An
+admitted item stays native even when a neighbor uses a qualified compatibility
+consumer. A missing native capability query or missing selective execution for
+a mixed batch raises before replay; it does not reroute the whole batch.
 A caller-supplied resource plan must match the prepared systems/model/budget.
 Shell-class and inactive-eigensolver profiling are opt-in CUDA diagnostics;
 requesting an unenabled profile raises. Their collection can copy data and
