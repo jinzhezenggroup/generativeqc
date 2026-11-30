@@ -165,14 +165,23 @@ std::vector<double> build_exchange(const DensityFittingThreeCenter& three_center
   std::vector<double> exchange(nbf * nbf, 0.0);
   std::vector<double> transformed_density(nbf * nbf, 0.0);
 
-  // B is stored AO-pair-major, so one B_Q matrix is strided. A prepared
-  // provider retains the Q-major copy once; direct/oracle callers can still
-  // create a bounded temporary without changing the public tensor contract.
+  // B is stored AO-pair-major, so one B_Q matrix is strided. The scalar path
+  // stages one contiguous B_Q at a time rather than duplicating the tensor.
   constexpr std::size_t kDenseExchangeMinimum = 16;
   const bool use_dense_provider = nbf >= kDenseExchangeMinimum && tensor::cpu_openblas_built();
+  std::vector<double> scalar_packed_auxiliary;
   std::vector<double> scalar_transpose;
   std::vector<double> auxiliary_exchange_row;
-  if (!use_dense_provider && !three_center.auxiliary_major_values.empty()) {
+  if (!use_dense_provider && three_center.auxiliary_major_values.empty() &&
+      nbf >= kDenseExchangeMinimum) {
+    try {
+      scalar_packed_auxiliary.resize(nbf * nbf);
+    } catch (const std::bad_alloc&) {
+      // Optional packing refusal retains the original strided contraction.
+    }
+  }
+  if (!use_dense_provider &&
+      (!three_center.auxiliary_major_values.empty() || !scalar_packed_auxiliary.empty())) {
     // One AO matrix and one row enable both products' contiguous output lanes.
     // Optional scratch refusal retains the cached dot-product schedule below.
     try {
@@ -212,9 +221,14 @@ std::vector<double> build_exchange(const DensityFittingThreeCenter& three_center
       continue;
     }
 
-    if (!three_center.auxiliary_major_values.empty()) {
-      const double* auxiliary_matrix =
-          three_center.auxiliary_major_values.data() + auxiliary * nbf * nbf;
+    if (!three_center.auxiliary_major_values.empty() || !scalar_packed_auxiliary.empty()) {
+      const double* auxiliary_matrix = scalar_packed_auxiliary.data();
+      if (scalar_packed_auxiliary.empty()) {
+        auxiliary_matrix = three_center.auxiliary_major_values.data() + auxiliary * nbf * nbf;
+      } else {
+        for (std::size_t pair = 0; pair < scalar_packed_auxiliary.size(); ++pair)
+          scalar_packed_auxiliary[pair] = three_center.values[pair * naux + auxiliary];
+      }
       if (!scalar_transpose.empty())
         for (std::size_t row = 0; row < nbf; ++row)
           for (std::size_t column = 0; column < nbf; ++column)
@@ -668,18 +682,8 @@ DensityFittingThreeCenter orthonormalize_density_fitting_three_center(
   }
 
   constexpr std::size_t kPersistentDenseExchangeMinimum = 16;
-  constexpr std::size_t kScalarExchangeCacheMaximumBytes = 16U << 20;
-  const bool external_provider = tensor::cpu_openblas_built();
-  if (nbf >= kPersistentDenseExchangeMinimum &&
-      (external_provider || tensor_elements <= kScalarExchangeCacheMaximumBytes / sizeof(double))) {
-    // The scalar schedule borrows the same immutable layout as BLAS. Keep its
-    // optional retained copy bounded; absent capacity retains the strided path.
-    try {
-      result.auxiliary_major_values.resize(tensor_elements);
-    } catch (const std::bad_alloc&) {
-      if (external_provider) throw;
-      return result;
-    }
+  if (nbf >= kPersistentDenseExchangeMinimum && tensor::cpu_openblas_built()) {
+    result.auxiliary_major_values.resize(tensor_elements);
     for (std::size_t mu = 0; mu < nbf; ++mu)
       for (std::size_t nu = 0; nu < nbf; ++nu)
         for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary)

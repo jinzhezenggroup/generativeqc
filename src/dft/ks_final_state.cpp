@@ -328,7 +328,8 @@ bool validate_ks_final_state(const KsFinalStateIdentity& current,
                              const scf::solver::FinalStateLimits& limits,
                              bool compute_weighted_density, VerifiedKsFinalState& output,
                              std::string& detail,
-                             const scf::solver::FinalStateOperations* operations) {
+                             const scf::solver::FinalStateOperations* operations,
+                             const scf::reference::Matrix* overlap_root) {
   output = {};
   detail.clear();
   if (physical.identity != current) {
@@ -375,9 +376,9 @@ bool validate_ks_final_state(const KsFinalStateIdentity& current,
                                             candidate.fock_density_generation,
                                             candidate.physical_origin, candidate.spins};
   scf::solver::FinalStateDiagnostic determinant;
-  if (!scf::solver::validate_final_state(current.determinant, overlap, hcore,
-                                         physical.components.nuclear, physical.density, fock,
-                                         orbitals, limits, determinant, detail, operations))
+  if (!scf::solver::validate_final_state(
+          current.determinant, overlap, hcore, physical.components.nuclear, physical.density, fock,
+          orbitals, limits, determinant, detail, operations, overlap_root))
     return false;
   determinant.energy = component_energy;
   determinant.energy_change = 0;

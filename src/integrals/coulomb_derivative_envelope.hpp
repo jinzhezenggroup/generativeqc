@@ -21,6 +21,7 @@ namespace generativeqc::integrals {
 struct CoulombDerivativeEnvelope {
   using Polynomial = std::array<double, 4>;
   using Orders = std::array<double, 3>;
+  using FirstOrders = std::array<double, 2>;
   static_assert(std::numeric_limits<double>::is_iec559 &&
                 std::numeric_limits<double>::digits == 53 &&
                 std::numeric_limits<double>::max_exponent == 1024);
@@ -44,8 +45,25 @@ struct CoulombDerivativeEnvelope {
   static std::optional<Orders> pair(const core::Shell& first, const core::Shell& second,
                                     const std::array<double, 3>& center_a,
                                     const std::array<double, 3>& center_b) noexcept {
-    if (first.angular_momentum > 1 || second.angular_momentum > 1 || first.primitives.empty() ||
-        second.primitives.empty())
+    return pair_bounds<2>(first, second, center_a, center_b);
+  }
+
+  /** All-component value and first-tangent bounds for normalized Cartesian s/p/d.
+   * The tangent covers both centers, including when an atom owns both slots. */
+  static std::optional<FirstOrders> first_order_pair(
+      const core::Shell& first, const core::Shell& second, const std::array<double, 3>& center_a,
+      const std::array<double, 3>& center_b) noexcept {
+    return pair_bounds<1>(first, second, center_a, center_b);
+  }
+
+ private:
+  template <unsigned MaximumOrder>
+  static std::optional<std::array<double, MaximumOrder + 1>> pair_bounds(
+      const core::Shell& first, const core::Shell& second, const std::array<double, 3>& center_a,
+      const std::array<double, 3>& center_b) noexcept {
+    constexpr unsigned maximum_angular = MaximumOrder == 1 ? 2 : 1;
+    if (first.angular_momentum > maximum_angular || second.angular_momentum > maximum_angular ||
+        first.primitives.empty() || second.primitives.empty())
       return std::nullopt;
     double distance_squared_lower{}, distance_squared_upper{};
     for (unsigned axis = 0; axis < 3; ++axis) {
@@ -57,7 +75,7 @@ struct CoulombDerivativeEnvelope {
       distance_squared_upper = upper(distance_squared_upper + upper(hi * hi));
     }
     const auto distance = upper(std::sqrt(distance_squared_upper));
-    Orders bounds{};
+    std::array<double, MaximumOrder + 1> bounds{};
     for (const auto& primitive_a : first.primitives)
       for (const auto& primitive_b : second.primitives) {
         const auto alpha = primitive_a.exponent, beta = primitive_b.exponent;
@@ -72,8 +90,9 @@ struct CoulombDerivativeEnvelope {
         const auto decay = exp_negative_upper(
             lower(lower(lower(alpha * beta) / upper(total)) * distance_squared_lower));
         const auto scale = upper(upper(ca * cb) * decay);
-        const auto left = orbital_polynomials(first.angular_momentum, alpha, shift_a);
-        const auto right = orbital_polynomials(second.angular_momentum, beta, shift_b);
+        const auto left = orbital_polynomials<MaximumOrder>(first.angular_momentum, alpha, shift_a);
+        const auto right =
+            orbital_polynomials<MaximumOrder>(second.angular_momentum, beta, shift_b);
         const auto denominator =
             lower(lower(total_lower * total_lower) * lower(std::sqrt(lower(2 * total_lower))));
         constexpr double twice_pi_power_upper = 34.986836656;
@@ -81,11 +100,11 @@ struct CoulombDerivativeEnvelope {
         // Max squared Coulomb norms of Cartesian monomials of each degree,
         // relative to the constant monomial at exponent one. Integrating the
         // Coulomb Gaussian representation leaves a uniform u in [0,1], with
-        // diagonal variance (2-u^2)/4 and covariance u^2/4. For degrees <=4,
-        // the largest integrated Wick moment has all powers along one axis.
-        constexpr std::array squared_ratios{1.0, 1.0 / 12, 49.0 / 240, 243.0 / 2240,
-                                            11449.0 / 26880};
-        std::array<double, 5> moments;
+        // diagonal variance (2-u^2)/4 and covariance u^2/4. Through degree 5,
+        // the maximum over Cartesian partitions has all powers on one axis.
+        constexpr std::array squared_ratios{1.0,          1.0 / 12,        49.0 / 240,
+                                            243.0 / 2240, 11449.0 / 26880, 114005.0 / 236544};
+        std::array<double, 2 * maximum_angular + MaximumOrder + 1> moments;
         double exponent_power = 1;
         for (unsigned degree = 0; degree < moments.size(); ++degree) {
           // Use the triangle inequality on signed monomials, not a radial
@@ -111,12 +130,15 @@ struct CoulombDerivativeEnvelope {
           bounds[order] = upper(bounds[order] + upper(scale * sum));
         }
       }
-    const unsigned components =
-        (2 * first.angular_momentum + 1) * (2 * second.angular_momentum + 1);
+    const auto components_of = [](unsigned angular) { return (angular + 1) * (angular + 2) / 2; };
+    // Cartesian component normalization never exceeds one. Include every AO.
+    const auto components =
+        components_of(first.angular_momentum) * components_of(second.angular_momentum);
     for (double& bound : bounds) bound = upper(bound * components);
     return bounds;
   }
 
+ public:
   struct RightAtomBounds {
     double left, right, both;
 
@@ -153,24 +175,30 @@ struct CoulombDerivativeEnvelope {
     return upper(1 / sum);
   }
 
-  static std::array<Polynomial, 3> orbital_polynomials(unsigned angular, double exponent,
-                                                       double shift) noexcept {
+  template <unsigned MaximumOrder>
+  static std::array<Polynomial, MaximumOrder + 1> orbital_polynomials(unsigned angular,
+                                                                      double exponent,
+                                                                      double shift) noexcept {
     std::array<Polynomial, 4> powers{{{1}}};
     for (unsigned order = 1; order < powers.size(); ++order)
       for (unsigned degree = 0; degree <= order; ++degree) {
         const auto constant = upper(powers[order - 1][degree] * shift);
         powers[order][degree] = degree ? upper(constant + powers[order - 1][degree - 1]) : constant;
       }
-    std::array<Polynomial, 3> coefficients{};
+    std::array<Polynomial, MaximumOrder + 1> coefficients{};
     coefficients[0] = powers[angular];
     const auto twice = upper(2 * exponent), square = upper(twice * twice);
     const auto lower_order = upper((2 + 4 * angular) * exponent);
-    for (unsigned degree = 0; degree <= angular + 2; ++degree) {
+    for (unsigned degree = 0; degree <= angular + MaximumOrder; ++degree) {
       coefficients[1][degree] = upper(twice * powers[angular + 1][degree]);
-      coefficients[2][degree] = upper(upper(square * powers[angular + 2][degree]) +
-                                      upper(lower_order * powers[angular][degree]));
+      if constexpr (MaximumOrder == 2)
+        coefficients[2][degree] = upper(upper(square * powers[angular + 2][degree]) +
+                                        upper(lower_order * powers[angular][degree]));
     }
-    if (angular) coefficients[1][0] = upper(coefficients[1][0] + 1);
+    if (angular)
+      for (unsigned degree = 0; degree < angular; ++degree)
+        coefficients[1][degree] =
+            upper(coefficients[1][degree] + upper(angular * powers[angular - 1][degree]));
     return coefficients;
   }
 };

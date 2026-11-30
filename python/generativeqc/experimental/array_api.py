@@ -1136,7 +1136,11 @@ class CompiledFunction:
                     )
             with (
                 _MolecularCapture(
-                    self._backend, self._options["device"], set(specs)
+                    self._backend,
+                    self._options["device"],
+                    set(specs),
+                    max_nodes=self._options["max_nodes"],
+                    max_bytes=self._options["max_bytes"],
                 ) as capture,
                 _symbolic_backend._capture_backend(self._backend),
             ):
@@ -1148,20 +1152,21 @@ class CompiledFunction:
                         "generic_array_semantics": 1,
                     },
                 )
-            if capture.sources:
+            sources = tuple(capture.sources.values())
+            if sources:
                 program = Program(
                     program.outputs,
                     program.nodes,
                     provenance={
                         **dict(program.provenance),
                         "molecular_sources": tuple(
-                            source.payload() for source in capture.sources
+                            source.payload() for source in sources
                         ),
                         "molecular_ad": "native-analytic-first-order-jet",
                     },
                 )
                 with self._execution.lock:
-                    self._execution.molecular.register(capture.sources)
+                    self._execution.molecular.register(sources)
             self._programs[key] = program
         return program, feeds
 

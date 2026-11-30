@@ -283,11 +283,8 @@ class KsOptions:
             raise ValueError("KS grid_accuracy must be 'standard' or 'tight'")
         if self.tile_points is not None:
             checked_int(self.tile_points, "KS XC tile points")
-        if self.force_tile_points is not None and (
-            type(self.force_tile_points) is not int
-            or not 1 <= self.force_tile_points <= 4096
-        ):
-            raise ValueError("force_tile_points must be None or an integer in [1,4096]")
+        if self.force_tile_points is not None:
+            checked_int(self.force_tile_points, "force_tile_points")
         if self.xc_schedule not in ("device_fused", "host_unfused"):
             raise ValueError("KS XC schedule must be 'device_fused' or 'host_unfused'")
         if self.scf_domain not in _NATIVE_SCF_DOMAINS:

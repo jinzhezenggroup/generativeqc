@@ -60,9 +60,9 @@ preparation through the named KS descriptor. Checkpoint/export or other
 operations outside the energy/force plan have no capacity guarantee from it.
 
 Prepared batches can also share a host lease for all-electron, strict-FP64,
-Direct CPU LDA/PBE RKS and UKS or PBE0 RKS energy plans, including plans that
-explicitly request native analytic forces. Pass the matching `ResourcePlan` and a
-`HostResources` pool to `Calculator.prepare_batch`; quote force capacity with
+Direct CPU LDA, PBE, PBE0, and B3LYP RKS/UKS energy plans, including plans
+that explicitly request native analytic forces. Pass the matching `ResourcePlan`
+and a `HostResources` pool to `Calculator.prepare_batch`; quote force capacity with
 `properties=("energy", "forces")`, and use `ks_export=True` for force replay.
 An energy-only lease cannot be promoted to forces. Native preparation
 recomputes retained and workspace capacity from the actual systems, checks the
@@ -78,11 +78,15 @@ capability is unavailable, preparation fails rather than using a fallback.
 
 The Python batch interface also accepts a shared `HostResources` pool for
 all-electron Direct FP64 CUDA LDA/PBE RKS and UKS with through-d shells,
-device-fused XC and `initial_guess=None`. Use an explicit
-`properties=("energy",)` resource plan and pass it to `prepare_batch` with
-the pool. The native owner checks host capacity before copying batch topology
-or creating device providers. A pooled batch defaults to energy-only replay;
-the lease does not admit forces, Hessians, fitted Fock, or corrections.
+device-fused XC and `initial_guess=None`. Use an explicit resource plan for
+`properties=("energy",)` or `properties=("energy", "forces")` and pass it to
+`prepare_batch` with the pool. Force plans require native analytic-force
+support for every prepared system; an energy-only plan cannot be upgraded to
+forces. Force-capable leases charge the native Direct Fock host envelope, the
+native stationary AO-map host capacity, and the aggregate force-output extent.
+The native owner checks host capacity before copying batch topology or creating
+device providers. Hessians, fitted Fock, corrections, response, and compatibility
+Python force evaluation are outside this lease.
 
 Budgeted all-electron FP64 CUDA ωB97M-V forces require a native stationary
 capacity receipt for every item. Direct and CUDA density-fitted full-range
@@ -304,19 +308,25 @@ requiring at least 512 AOs, 524288 grid points and 1 GiB free device memory:
 density-fitted owners use 512 SCF points and Direct owners 1024. Other nonlocal
 owners, including low-rate FP64 devices, retain 256.
 
-`force_tile_points` independently bounds CUDA stationary-force batches (1..4096
-points). When omitted, an explicit SCF tile is inherited. With automatic SCF,
+`force_tile_points` independently bounds CUDA stationary-force batches. An
+explicit bound is a positive signed 32-bit point count, subject to the force
+owner's working-storage and work limits. When omitted, an explicit SCF tile is
+inherited. With automatic SCF,
 ordinary CUDA semilocal XC also defaults to 1024 force points, so a bare call
 uses the same two-consumer schedule as an explicit 1024-point SCF tile.
 Nonlocal large strict-FP64, gradient-dependent RKS owners, both Direct and
 density-fitted, independently use 1024 force points on compute capability 8 or newer.
 This requires the same AO/grid
-size and free-memory thresholds, all-electron basis shells through d, 48–128
+size and free-memory thresholds, all-electron basis shells through d, at least 48
 atoms, native stationary admission and no resource promise. Other owners use
 256. An automatic force owner that exceeds an allowance or cannot allocate
 storage drains its controller and retries once at 256 with the same final-state
 token. Explicit bounds never silently shrink. CPU execution uses the SCF tile.
 Neither control changes quadrature, precision or screening thresholds.
+The native stationary force executor may retain phased Becke pair panels when
+the chosen tile fits its device budget and CUDA launch limits. This does not
+require the small-system cooperative kernel to be available. If the panels do
+not fit, the same force uses the bounded geometry path.
 
 An explicit force tile can still differ from the SCF tile:
 
@@ -331,7 +341,10 @@ options = KsOptions(
 Larger tiles reduce submission/map counts but can include more local AO
 summands. They are not universally faster, and map reservation bytes are not
 complete endpoint peak memory. The complete force arena and nonlocal sub-budget
-still apply; a request below the required memory fails admission. A tile bound
+still apply; a request below the required memory fails admission. When the
+composite CUDA force owner uses separate grids, the semilocal grid is admitted
+by the combined capacity plan, while the dense pair-work bound applies only
+to the grid used for VV10/rVV10. A tile bound
 may be clamped to the available grid point count. Explicit SCF tiles are preserved. Generated CUDA fallback owners also
 honor an explicit force tile; without one they retain their existing force
 planner. C and C++ callers set `generativeqc_ks_options.force_tile_points` or
@@ -345,6 +358,11 @@ See [complete tile qualification](../maintainer/pbe0_xc_tile_qualification.md)
 for paired E+F validation and the limits of the retained configuration evidence.
 
 ## Prepared identity and ABI
+
+When an all-electron Direct CPU calculation uses the compatibility force
+consumer, its checked numeric inventory must fit the 256 MiB additional host
+budget before state export. Orbital angular support and the primitive and grid
+work budgets still apply; passing the host quote alone does not admit execution.
 
 ### CUDA Direct integral forces
 
@@ -426,8 +444,8 @@ for their evidence and limits.
 
 When both incremental selectors are **unset**, normal CUDA Standard FP64
 full-range Direct global hybrids automatically select bounded incremental
-J/K proposals for an eligible cold or moved solve. The hybrid domain covers
-64–768 public AOs, 2–96 atoms,
+J/K proposals for an eligible cold or moved solve. The hybrid domain starts at
+64 public AOs and 2 atoms and requires an
 all-electron restricted through-d basis, the canonical default grid and
 qualified energy `1e-9`, density `1e-5` and screening `1e-12` controls.
 The real Direct producer and complete physical/canonical final-state proof
@@ -436,10 +454,14 @@ materializes its own last converged resident density before rebuilding for
 the new coordinates. The first Fock builds a full-density anchor at the new
 geometry, and the solve establishes a fresh physical energy history.
 Restricted pure-Coulomb PBE and r2SCAN owners (including r2SCAN-3c) also admit
-this cold policy at 512–1536 public AOs and 48–128 atoms under the same
+this cold policy from 512 public AOs and 48 atoms under the same
 all-electron, through-d, default-grid, FP64 and resource guards. They use the
 existing bounded proposal controller and retain the full-density energy pair
-and canonical closure. The hybrid size domain is unchanged.
+and canonical closure. There is no fixed upper atom or AO cutoff for either
+operator. Automatic mode uses incremental storage only when it fits in at most
+one sixteenth of the observed free device memory remaining after the known
+ordinary SCF and XC arenas. If it does not fit, or its arena allocation fails,
+the solve retains ordinary full-density builds.
 Native initial guesses, including the default Hückel guess, remain cold solves;
 supplying their density internally does not make them imported warm states.
 
@@ -459,6 +481,12 @@ DF retains its fitted J/K provider. Neither automatically selects this Direct
 incremental controller. Explicit incremental `1/on` still rejects these
 incompatible precision/provider combinations rather than overriding their
 scientific contract.
+
+When the final-state proof requires canonical orbitals, it checks the largest
+element of the reconstructed density difference in the symmetric Löwdin metric.
+The AO density RMS and physical commutator still have their own limits. See
+[the final-state contract](../developer/df_final_state.md) for the tolerance
+and overlap policy.
 
 
 The benchmark-only `GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK=1` (or `on`)

@@ -196,16 +196,19 @@ validated even for a constant expression: `sigma_ab` may be signed but must
 satisfy the gradient Gram bound, up to a binary64 rounding tolerance. Built-in
 XC's separate interior-v1 validation is unchanged.
 
-The adapter bounds batches to 65,536 points, derivative graphs to 8,192 nodes,
-derivative exact coefficients to 512 bits and generated source to 262,144 bytes.
-For the largest layout (seven features), order two holds up to 21.5 MiB of
-FP64 input snapshot and output scratch plus 18 MiB of immutable published output.
-These bounds exclude compiler-process memory and Python/graph metadata. Empty
-batches return the correctly shaped empty result. Nonfinite/negative input,
-wrong dtype/shape, excessive budgets or nonfinite output fail explicitly. No
-caller output buffer is accepted: failed native scratch is discarded and a
-previous result remains unchanged. Successful outputs have detached, read-only
-byte storage. There is no interpreter or reference fallback.
+The Python runtime tiles larger requests into calls of at most 65,536 points,
+the compiled ABI limit. For the largest layout (seven features) at order two,
+per-tile input snapshot and output scratch contain at most 21.5 MiB of FP64 data.
+The result assembly and immutable publication each require storage proportional
+to the full output (up to 288 bytes per point each); this is not a streaming
+output API. Separate compiler bounds still limit
+derivative graphs to 8,192 nodes, derivative exact coefficients to 512 bits and
+generated source to 262,144 bytes. Empty batches return the correctly shaped empty
+result. Nonfinite or nonphysical input, wrong dtype or shape, resource failures and
+nonfinite output fail explicitly. No caller output buffer is accepted: failure in
+any tile discards the entire pending result and leaves earlier returned results
+unchanged. Successful outputs have detached, read-only byte storage. There is no
+interpreter or reference fallback.
 
 Successful compilation establishes a compiled point/batch artifact, and successful
 calls establish only those finite pointwise outputs. Independent polynomial

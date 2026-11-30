@@ -268,10 +268,20 @@ def run(
             if (element := elements.get(atom.atomic_number)) is not None
         )
         if uses_ecp:
-            from generativeqc_compiler.method import resolve_method
-
             family = _saddle_ecp_family(basis, atoms)
-            qualified_method = resolve_method("B3LYP-D3(BJ)", spin="unpolarized")
+            from ._named_ks import native_named_model_identity
+
+            qualified_method_identity = native_named_model_identity(
+                calculator._library,
+                "b3lyp-d3(bj)-rks",
+                _native.BACKEND_CPU_REFERENCE,
+            )
+            if qualified_method_identity is None:
+                from generativeqc_compiler.method import resolve_method
+
+                qualified_method_identity = resolve_method(
+                    "B3LYP-D3(BJ)", spin="unpolarized"
+                ).identity
             cs46 = family == 55 and damping is not None
             # Larger I28 trial steps failed occupied continuity even from a cold SCF.
             i28 = (
@@ -283,7 +293,7 @@ def run(
             )
             if (
                 calculator._representation_name != "spherical"
-                or calculator.method_ir.identity != qualified_method.identity
+                or calculator.method_ir.identity != qualified_method_identity
                 or calculator._d3_second_order_spec is None
                 or calculator.initial_guess is not None
                 or not warm
@@ -680,6 +690,7 @@ def run(
                 mass_units="dalton",
                 symmetrize=True,
                 raw_symmetry_tolerance=controls.raw_symmetry_tolerance,
+                maximum_coordinates=result.coordinates.size,
             )
             if analyzed.rigid_mode_count != result.receipt["rigid_modes"]:
                 raise ValueError(

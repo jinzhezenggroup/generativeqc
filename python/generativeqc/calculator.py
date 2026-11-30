@@ -3272,8 +3272,8 @@ class Calculator:
             return self.method_ir
         return self._dispersion_method_ir
 
-    def _direct_cpu_pbe0_energy_plan(self, options: typing.Any) -> bool:
-        """Let an explicit request quote energy alone for ordinary native PBE0 RKS.
+    def _direct_cpu_hybrid_energy_plan(self, options: typing.Any) -> bool:
+        """Let an explicit request quote energy alone for native PBE0/B3LYP.
 
         Initial guesses add their own resource estimates without changing the
         requested output. Shared host leases still validate seed eligibility
@@ -3283,7 +3283,7 @@ class Calculator:
 
         return (
             self._device_name == "cpu"
-            and self._method_name == "pbe0-rks"
+            and self._method_name in ("pbe0-rks", "pbe0-uks", "b3lyp-rks", "b3lyp-uks")
             and self._density_fitting_mode == _native.DENSITY_FITTING_NONE
             and self._precision_mode == _native.PRECISION_FP64
             and self._auxiliary_basis is None
@@ -3298,7 +3298,14 @@ class Calculator:
             and select_named_program(
                 self._library, options.method_ir, _native.BACKEND_CPU_REFERENCE
             )
-            in (b"libxc:pbe0", b"pbe0-rks")
+            in (
+                b"libxc:pbe0",
+                b"libxc-uks:pbe0",
+                b"pbe0-rks",
+                b"pbe0-uks",
+                b"b3lyp-rks",
+                b"b3lyp-uks",
+            )
         )
 
     def _base_resource_request(
@@ -3393,7 +3400,7 @@ class Calculator:
                 or (
                     properties is not None
                     and requested == {"energy"}
-                    and self._direct_cpu_pbe0_energy_plan(options)
+                    and self._direct_cpu_hybrid_energy_plan(options)
                 )
                 or cpu_fitted
                 or (
@@ -3685,7 +3692,7 @@ class Calculator:
 
         Optional direct all-electron CPU semilocal forces reserve their workspace
         only when explicitly requested in ``properties``. Ordinary native Direct
-        CPU PBE0 RKS and qualified named CUDA corrections and hybrids can plan
+        CPU PBE0/B3LYP and qualified named CUDA corrections and hybrids can plan
         explicit energy separately; those energy-only batches cannot replay forces.
         """
         from generativeqc_compiler.common.resources import ResourceBudget

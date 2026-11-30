@@ -661,7 +661,7 @@ dft::GridSpec ks_grid_options(const generativeqc_method_descriptor& descriptor,
     throw std::invalid_argument("invalid KS XC tile points");
   options.automatic_xc_tile_points = input.tile_points == 0;
   options.xc_tile_points = input.tile_points ? input.tile_points : 256;
-  if (input.force_tile_points > 4096)
+  if (input.force_tile_points > static_cast<std::uint64_t>(INT_MAX))
     throw std::invalid_argument("invalid KS stationary force tile points");
   options.xc_force_tile_points = input.force_tile_points;
   switch (input.xc_execution_schedule) {

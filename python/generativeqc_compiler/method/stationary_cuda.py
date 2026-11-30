@@ -652,7 +652,8 @@ __global__ void geometry_cooperative_kernel(generativeqc::dft::GridTaskView view
                                 size_t external_stride, size_t external_offset,
                                 size_t geometry_lanes, double* partial, double* scratch,
                                 const generativeqc_grid_adjoint::CenterPair* center_pairs, int* error,
-                                double* phase_seeds, bool bound_point, const double* atomic_radii) {
+                                double* phase_seeds, bool bound_point, const double* atomic_radii,
+                                size_t phase_ao_capacity) {
   // Lanes remain point workers. A whole block cooperates on one worker's panel.
   const size_t lane = blockIdx.x;
   if (lane >= geometry_lanes) return;
@@ -677,8 +678,11 @@ __global__ void geometry_cooperative_kernel(generativeqc::dft::GridTaskView view
   // storage is still dead until the final collective barrier below.
   const size_t pair_bytes = pair_capacity * sizeof(PairState);
   const size_t point_bytes = point_words * sizeof(double);
-  const size_t ao_capacity = pair_bytes > point_bytes
+  // A phased launch without inline Becke reserves only an XC value and AO
+  // panel. Its CUDA launch supplies the capacity of that smaller arena.
+  const size_t inline_ao_capacity = pair_bytes > point_bytes
       ? (pair_bytes - point_bytes) / (3 * sizeof(Arithmetic)) : 0;
+  const size_t ao_capacity = phase_ao_capacity ? phase_ao_capacity : inline_ao_capacity;
   const bool cooperative_ao = ao_capacity != 0;
   auto* point_value = reinterpret_cast<StationaryPointValue*>(geometry_pair_storage);
   auto* ao_gradient = reinterpret_cast<Arithmetic*>(geometry_pair_storage + point_words);

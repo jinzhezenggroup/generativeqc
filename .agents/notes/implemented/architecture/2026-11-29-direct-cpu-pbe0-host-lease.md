@@ -30,3 +30,5 @@ SCF, and analytic gradients on water, and forbids Python force substitution.
 ## References
 
 #2227; #3225; `docs/user/ks_options.md`.
+See the [standard hybrid extension](2026-11-29-direct-cpu-global-hybrid-host-leases.md)
+for the additional identities qualified after this decision.
