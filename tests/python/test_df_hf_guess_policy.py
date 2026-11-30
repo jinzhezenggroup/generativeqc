@@ -77,7 +77,7 @@ ScfResult run_rhf_density_fitting_cuda(
   assert(!options.density_fitting_host_retry);
   assert(!options.compute_forces && !options.export_physical_reference);
   selected_guess_budget = options.reference_memory_budget_bytes;
-  assert(selected_guess_budget >= minimum_resident_budget && selected_guess_budget <= (4ULL << 30));
+  assert(selected_guess_budget >= minimum_resident_budget);
   assert(options.density_fitting_memory_budget_bytes == options.reference_memory_budget_bytes);
   if (behavior == 2) throw std::bad_alloc();
   ScfResult result;
@@ -193,15 +193,16 @@ int main() {
   guess = prepare();
   assert(guess.outcome == DFHFGuessOutcome::BudgetSkipped && calls == admitted_calls);
   assert(guess.value_budget_bytes <= descriptor.correlation_memory_budget_bytes);
-  descriptor.correlation_memory_budget_bytes = 3ULL << 30;
-  guess = prepare(true, 2ULL << 30);
-  assert(guess.outcome == DFHFGuessOutcome::BudgetSkipped && calls == admitted_calls);
-  assert(guess.value_budget_bytes <= (1ULL << 30));
-  descriptor.correlation_memory_budget_bytes = 64ULL << 30;
+  descriptor.correlation_memory_budget_bytes = 8ULL << 30;
   minimum_resident_budget = 5ULL << 30;
-  guess = prepare();
-  assert(guess.outcome == DFHFGuessOutcome::BudgetSkipped && calls == admitted_calls);
-  assert(guess.value_budget_bytes == (4ULL << 30));
+  constexpr std::size_t retained = 3ULL << 30;
+  guess = prepare(true, retained);
+  assert(guess.outcome == DFHFGuessOutcome::Used && calls == admitted_calls + 1);
+  assert(guess.value_budget_bytes == minimum_resident_budget);
+  assert(selected_guess_budget == guess.value_budget_bytes);
+  guess = prepare(true, retained + 1);
+  assert(guess.outcome == DFHFGuessOutcome::BudgetSkipped && calls == admitted_calls + 1);
+  assert(guess.value_budget_bytes == minimum_resident_budget - 1);
 }
 """
     )

@@ -43,7 +43,7 @@ primitive/shell metadata and JK auxiliary metadata under that allowance. The nat
 source-backed dense/packed tile planner must first select full retained
 three-center storage under the same metadata and lazy-DIIS reservations as
 native SCF. On preparation or resident-plan refusal, allocation-free previews
-double the allowance up to the smaller of 4 GiB and the remaining caller budget.
+double the allowance up to the remaining caller budget.
 An already-admitted small case keeps its original allowance. This never increases
 the caller's budget or performs extra preliminary SCF attempts. A proposal still
 requiring streaming at the cap is skipped before factor generation: bounded

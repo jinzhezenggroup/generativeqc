@@ -76,12 +76,12 @@ DFHFGuess prepare_df_hf_guess(const core::System& system, const core::System& co
   if (requested > static_cast<std::uint64_t>(INT64_MAX) ||
       requested > std::numeric_limits<std::size_t>::max())
     throw std::invalid_argument("RCCSD budget exceeds numeric capacity");
-  const auto budget = requested ? static_cast<std::size_t>(requested) : 256ULL << 20;
+  const std::size_t budget = requested ? static_cast<std::size_t>(requested) : 256ULL << 20;
   const auto outside =
       posthf::checked_add(retained_bytes, posthf::source_capacity(correlation_auxiliary));
   guess.outcome = DFHFGuessOutcome::BudgetSkipped;
   if (outside >= budget || budget - outside < (256ULL << 20)) return guess;
-  const auto maximum_guess_budget = std::min<std::size_t>(budget - outside, 4ULL << 30);
+  const auto maximum_guess_budget = budget - outside;
   guess.value_budget_bytes = std::min<std::size_t>(maximum_guess_budget, 512ULL << 20);
   std::size_t orbital_primitives{};
   for (const auto& shell : system.shells)
@@ -123,11 +123,11 @@ DFHFGuess prepare_df_hf_guess(const core::System& system, const core::System& co
   // Preserve the small-guess allowance when it already retains the factors.
   // Larger references may spend more of the caller's available phase budget,
   // but preview only: never generate streamed factors hoping to save Focks.
-  // Doubling terminates at the explicit 4-GiB/caller cap before any GPU work.
+  // Grow only the preview, stopping at the caller's remaining phase budget.
   while (!resident_guess_fits()) {
     if (guess.value_budget_bytes == maximum_guess_budget) return guess;
-    guess.value_budget_bytes =
-        std::min(maximum_guess_budget, posthf::checked_mul(guess.value_budget_bytes, 2));
+    guess.value_budget_bytes +=
+        std::min(guess.value_budget_bytes, maximum_guess_budget - guess.value_budget_bytes);
   }
 
   const auto started = std::chrono::steady_clock::now();
