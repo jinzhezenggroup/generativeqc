@@ -7,7 +7,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 
-from generativeqc_compiler.xc.host_range_point import DOMAIN, emit_point, points
+from generativeqc_compiler.method.host_range_point import points
+from generativeqc_compiler.xc.host_range_point import DOMAIN, emit_point
 
 
 def main() -> None:
@@ -21,7 +22,7 @@ def main() -> None:
         plan = item.plan
         spec = plan.semilocal.functional
         key = f"{item.code:x}"
-        programs.append(emit_point(item))
+        programs.append(emit_point(spec, item.code))
         terms = ", ".join(
             f'{{"{name}", {float(value).hex()}}}' for name, value in spec.components
         )

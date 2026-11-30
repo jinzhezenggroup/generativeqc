@@ -26,6 +26,11 @@ void validate_preliminary_options(const PreliminaryOptions& options);
 /** Conservative numeric payload bound, not process RSS or allocator overhead. */
 std::size_t preliminary_numeric_capacity(const core::System& system,
                                          const PreliminaryOptions& options);
+/** A zero Hückel cap reserves the checked per-item bound, not unbounded memory. */
+inline std::size_t preliminary_numeric_limit(const PreliminaryOptions& policy,
+                                             std::size_t required) noexcept {
+  return policy.maximum_numeric_bytes ? policy.maximum_numeric_bytes : required;
+}
 /** Shape-only MINAO capacity query reusing the production numeric bound and
  * native occupied-ANO records; does not allocate a target basis/SCF. */
 std::size_t preliminary_minao_numeric_capacity(std::size_t target_aos,

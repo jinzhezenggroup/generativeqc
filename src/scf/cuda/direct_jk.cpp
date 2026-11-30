@@ -2664,11 +2664,13 @@ generativeqc_status prepare_cuda_direct_jk_response_pairs(
       plan->resident_bucket_mask != (1U << 28) - 1 || !plan->resident_bucket_offsets.empty() ||
       plan->canonical_transform || plan->diagnostic.batch_size != 1 ||
       plan->canonical_batch.nbf != plan->batch.nbf || plan->screening_tolerance != 0.0 ||
-      plan->diagnostic.nbf < 32 || (include_exchange && plan->diagnostic.nbf > 96))
+      plan->diagnostic.nbf < 32)
     return GENERATIVEQC_STATUS_SUCCESS;
   return direct_jk_guard(plan, detail, [&] {
     const auto nao = plan->diagnostic.nbf;
     const auto pairs = direct_jk_product(nao, direct_jk_sum(nao, 1)) / 2;
+    // Exchange row construction uses one grid.y entry per output pair.
+    if (include_exchange && pairs > cuda_execution::exchange_pair_grid_y_limit) return;
     const auto stride = direct_jk_sum(pairs, 31) / 32 * 32;
     // This also bounds the odd exchange path for a fully asymmetric density.
     const auto work = direct_jk_product(direct_jk_product(pairs, pairs), include_exchange ? 3 : 1);

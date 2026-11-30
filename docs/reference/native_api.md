@@ -74,6 +74,11 @@ per-group convergence and memory budgets are preserved. See the exact
 {ref}`CBS execution contract <native-c-generativeqc-cbs-execute-v1>`
 and the {ref}`CBS workflow guide <python-cbs-ownership>`.
 
+On CPU, fitted execution is limited to unrestricted correlation-fitted
+UHF/UMP2/UCCSD(T) groups with a conventional UHF reference. Restricted fitted
+CCSD(T), fitted HF references, and external host resource budgets remain
+unadmitted; CUDA fitted contracts are unchanged.
+
 For bundled Gaussian bases, `generativeqc_system_create_bundled` accepts an
 atom-only full-size system descriptor, a bundled name and an optional expected
 catalog checksum. `generativeqc_bundled_basis_catalog_sha256` identifies the

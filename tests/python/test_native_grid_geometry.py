@@ -673,6 +673,11 @@ def test_native_borrowed_center_pairs_preserve_mixed_geometry(tmp_path: Path) ->
         "37_atoms_fold",
         "65_atoms",
         "96_atoms",
+        *(
+            ("97_atoms", "97_atoms_fold")
+            if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1"
+            else ()
+        ),
     ),
 )
 def test_native_batched_cartesian_partition(tmp_path: Path, case: str) -> None:
@@ -705,7 +710,7 @@ def test_native_batched_cartesian_partition(tmp_path: Path, case: str) -> None:
     topology = "cartesian"
     if wide:
         topology = "tiled-cartesian"
-        if case == "37_atoms_fold":
+        if case.endswith("_fold"):
             topology += "-fold"
             fixture["atomic"][::3] *= -1
             # A slight separation makes the quotient regular without removing
@@ -732,7 +737,7 @@ def test_native_batched_cartesian_partition(tmp_path: Path, case: str) -> None:
             fixture["left"] = np.eye(3 * atoms)[3 * repair_atom].reshape(atoms, 3)
             fixture["right"] = np.eye(3 * atoms)[3 * repair_atom + 1].reshape(atoms, 3)
             topology += "-repair"
-        if atoms == 96:
+        if case in ("96_atoms", "97_atoms"):
             topology += "-extended"
     fixture["weights"] = _partition(fixture)
     (_, _, weights), work = _native(fixture, tmp_path, topology=topology)

@@ -98,6 +98,11 @@ def planning_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         return _native.STATUS_SUCCESS
 
     return SimpleNamespace(
+        generativeqc_resource_ks_cuda_force_limits_v1=(
+            _native.load_library(
+                device="cpu"
+            ).generativeqc_resource_ks_cuda_force_limits_v1
+        ),
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_ks_options_version=lambda: 1,
         generativeqc_resource_ks_cuda_v1=state,
@@ -594,10 +599,17 @@ def test_stationary_reservations_remain_inside_native_ledger_limit(
         ledger.close()
 
 
-def test_unbuilt_descriptor_capacity_preserves_output_and_validates_abi() -> None:
-    """Exercise the compiled host ABI, not the metadata doubles above."""
-    calculator = Calculator(method="pbe-rks")
+def test_descriptor_capacity_matches_build_and_validates_abi() -> None:
+    """Check the same supported shape with either linked or unbuilt PBE AOT."""
+    grid = GridSpec(24, 12, 24)
+    calculator = Calculator(method="pbe-rks", ks_options=KsOptions(grid=grid))
     library = calculator._library
+    model_available = library.generativeqc_ks_stationary_cuda_model_available_v1
+    model_available.argtypes = [
+        ctypes.POINTER(_native.MethodDescriptor),
+        ctypes.POINTER(ctypes.c_int),
+    ]
+    model_available.restype = ctypes.c_int
     query = library.generativeqc_resource_ks_stationary_cuda_v1
     query.argtypes = [
         ctypes.POINTER(_native.MethodDescriptor),
@@ -609,24 +621,39 @@ def test_unbuilt_descriptor_capacity_preserves_output_and_validates_abi() -> Non
     query.restype = ctypes.c_int
     descriptor = calculator._method_descriptor(systems=[H2])
     shape = (ctypes.c_uint64 * 7)(2, 2, 6, 2 * 24 * 12 * 24, 0, 0, 0)
-    output = (ctypes.c_uint64 * 9)(*[991] * 9)
-    assert (
-        query(ctypes.byref(descriptor), shape, 7, output, 9)
-        == _native.STATUS_NOT_IMPLEMENTED
+    sentinel = [991] * 9
+    output = (ctypes.c_uint64 * 9)(*sentinel)
+    linked = ctypes.c_int(-1)
+    assert model_available(ctypes.byref(descriptor), ctypes.byref(linked)) == (
+        _native.STATUS_SUCCESS
     )
-    assert list(output) == [991] * 9
+    assert linked.value in (0, 1)
+    status = query(ctypes.byref(descriptor), shape, 7, output, 9)
+    if linked.value:
+        assert status == _native.STATUS_SUCCESS
+        grid_bytes, provider, minimum, cached, total, retained, *launch = output
+        assert 0 < minimum <= cached
+        assert 0 < total == grid_bytes + provider + minimum
+        assert retained == grid_bytes + provider + cached
+        assert all(launch)
+    else:
+        assert status == _native.STATUS_NOT_IMPLEMENTED
+        assert list(output) == sentinel
+
+    output[:] = sentinel
     descriptor.abi_version += 1
     assert (
         query(ctypes.byref(descriptor), shape, 7, output, 9)
         == _native.STATUS_ABI_MISMATCH
     )
+    assert list(output) == sentinel
     descriptor.abi_version -= 1
     shape[0] = 0
     assert (
         query(ctypes.byref(descriptor), shape, 7, output, 9)
         == _native.STATUS_INVALID_ARGUMENT
     )
-    assert list(output) == [991] * 9
+    assert list(output) == sentinel
 
 
 def test_cpu_prepared_capacity_is_unqualified_and_transactional() -> None:

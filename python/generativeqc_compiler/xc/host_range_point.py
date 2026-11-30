@@ -1,78 +1,24 @@
-"""Host variational points for compiler-owned B88/ITYH range compositions."""
+"""Lower host B88/ITYH variational points from their semilocal functional."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from functools import cache
+from typing import TYPE_CHECKING
 
 from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
-from generativeqc_compiler.method.ks_execution import (
-    KsExecutionPlan,
-    compile_ks_execution_plan,
-)
-from generativeqc_compiler.method.spec import resolve_method
 
 from .expression_dispatch import build_energy_expression
 from .stationary_continuation import smooth_activation, smooth_floor
 
+if TYPE_CHECKING:
+    from .spec import FunctionalSpec
+
 DOMAIN = "libxc-7.0/ityh-host-variational-v1"
 DOMAIN_VERSION = 0x49545901
-_METHODS = (
-    "CAM-B3LYP",
-    "CAM-QTP-00",
-    "CAM-QTP-01",
-    "CAM-QTP-02",
-    "CAMH-B3LYP",
-    "LC-QTP",
-    "MCAM-B3LYP",
-    "RCAM-B3LYP",
-    "TUNED-CAM-B3LYP",
-)
 
 
-@dataclass(frozen=True)
-class RangePoint:
-    """An immutable executable electronic graph and its exact Fock recipe."""
-
-    plan: KsExecutionPlan
-    code: int
-
-
-@cache
-def points() -> tuple[RangePoint, ...]:
-    """Resolve aliases and dispersion independently of the electronic recipe."""
-    return tuple(
-        RangePoint(
-            compile_ks_execution_plan(resolve_method(method, spin="polarized")), code
-        )
-        for code, method in enumerate(_METHODS, start=0x40000)
-    )
-
-
-def matches(point: RangePoint, plan: KsExecutionPlan) -> bool:
-    """Match a complete range graph; never select a point by display name."""
-    canonical = point.plan
-    a, b = plan.semilocal.functional, canonical.semilocal.functional
-    return (
-        a.components == b.components
-        and a.range_omega == b.range_omega
-        and tuple((t.operator, t.coefficient, t.omega) for t in plan.exchange)
-        == tuple((t.operator, t.coefficient, t.omega) for t in canonical.exchange)
-        and plan.nonlocal_correlation is None
-    )
-
-
-def find_point(plan: KsExecutionPlan) -> RangePoint | None:
-    """Share exact recipe matching between the native catalog and Python SDK."""
-    if not plan.semilocal.functional.range_omega or plan.post_scf:
-        return None
-    return next((point for point in points() if matches(point, plan)), None)
-
-
-def emit_point(point: RangePoint) -> str:
+def emit_point(spec: FunctionalSpec, code: int) -> str:
     """Differentiate the continued energy in original Cartesian spin coordinates."""
-    spec = point.plan.semilocal.functional
     graph, raw_energy, variables = build_energy_expression(spec)
     names = ("ra", "rb", "ax", "ay", "az", "bx", "by", "bz")
     ra, rb, ax, ay, az, bx, by, bz = physical = tuple(
@@ -121,12 +67,12 @@ def emit_point(point: RangePoint) -> str:
     energy_ref, va, vb, gax, gay, gaz, gbx, gby, gbz = map(emitter.reference, roots)
     body = "\n".join(emitter.lines)
     digest = canonical_hash({"point": body, "method": spec.identity, "domain": DOMAIN})
-    symbol = f"host_ityh_{point.code:x}"
+    symbol = f"host_ityh_{code:x}"
     return f"""inline SemilocalPointValue {symbol}(const double rho[2],
     const double (&grad)[2][3], const double[2]) {{
 {body}
   return {{{energy_ref}, {{{va}, {vb}}}, {{{{{gax}, {gay}, {gaz}}}, {{{gbx}, {gby}, {gbz}}}}}, {{}}}};
 }}
-inline constexpr SemilocalPointProgram kPoint_{point.code:x}{{
+inline constexpr SemilocalPointProgram kPoint_{code:x}{{
     "{spec.identifier}", "{digest}", 7U, {DOMAIN_VERSION}U, {symbol}}};
 """
