@@ -28,6 +28,13 @@ The queue spans the whole column and caps repairs at the smaller of the grid
 extent and the repair pair budget divided by the cost of one point. A queue
 overflow invalidates the private result through the existing status path.
 
+The original 65,535-point batched limit described above predates #3363. Now
+that batched rows can launch the full eligible grid along grid X, 65,535 is
+only the tiled selection threshold and shared tile extent. Prefer an admitted
+tiled column to keep repairs bounded across point ranges; retain the batched
+route whenever the optional tiled workspace does not fit and the shape is
+eligible. Selecting either route does not change the accepted partition values.
+
 ## Evidence
 
 The supplied Nsight Systems profile on one H100 used B3LYP/6-31G*, Direct FP64

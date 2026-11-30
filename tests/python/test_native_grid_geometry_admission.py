@@ -78,7 +78,6 @@ int main() {
   ++large_grid.points;
   Layout tiled;
   assert(layout(large_grid, defaults, tiled));
-  assert(!batched_cartesian(large_grid, defaults));
   assert(tiled.wide_shared && tiled.wide_tile > 0 && tiled.wide_tile < large_grid.points);
   assert(tiled.resident_points == large_grid.points);
   std::size_t bytes{};
@@ -89,7 +88,8 @@ int main() {
   constrained.max_workspace_bytes = bytes - 1;
   Layout fallback;
   assert(layout(large_grid, constrained, fallback));
-  assert(!fallback.wide_tile && fallback.bytes <= constrained.max_workspace_bytes);
+  assert(!fallback.wide_tile && batched_cartesian(large_grid, constrained));
+  assert(fallback.bytes <= constrained.max_workspace_bytes);
 }
 """
     )

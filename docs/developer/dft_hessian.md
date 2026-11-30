@@ -2187,6 +2187,27 @@ CLI work receipts expose `exact_integral_source_builds`,
 primitive-component evaluations. Residency is not a multi-RHS solver or a
 guarantee of endpoint speedup.
 
+For a streamed dense frozen table, the exact J/K owner can build sparse lists
+of active Fock and HVP owners for each projection interval and right atom. It
+uploads each window's lists once and reuses them for its three Cartesian axes.
+Projection emits only the frozen fields. Small groups can fold them in shared
+memory. Larger windows use the existing arena projection slot for the field
+planes and one FP64 partial per incidence. Fock incidences sum in lexicographic
+rest-AO order. HVP incidences sum in quartet-then-center-slot order, combining
+repeated slots for the same atom. This covers spherical d as well as larger
+Cartesian or spherical groups with complete linked integral coverage.
+
+Each nonempty segment has one output-owning warp. The compacted entries retain
+group and incidence order and use a fixed FP64 warp tree. Segment owners are
+32-bit output indices and partial references are 32-bit run-relative offsets.
+A window with a common anchor subtracts the same segment increment from the
+omitted translation column.
+Compaction can change roundoff relative to generic reduction. Checked offsets,
+the batch and workspace allowances, and `max_frozen_owner_bytes` bound the
+device lists and simultaneous host staging. If list construction is refused,
+the window uses the generic reducer with the same integral source and projection
+intervals. The frozen table is private until the enclosing transaction succeeds.
+
 `src/dft/cuda_ks_wb97mv_nuclear_jk.hpp` binds actual accepted D and normalized
 basis/topology from live KS grid/Fock owners. It shares complete WB97M-V model
 admission with the induced-Fock provider. **DF owners admit only the exact LR
@@ -2687,13 +2708,13 @@ The complete per-tile distance/product/exponent scratch is included in checked
 workspace admission. Explicit smaller `CudaGridGeometryOptions::point_tile`
 values retain the same pointwise AD and summation order.
 
-With resident AO jets and enough workspace for cached Cartesian weight rows,
-the batched column covers eligible grids of up to 32 atoms and 65,535 points.
-The tiled column covers eligible grids above 32 atoms up to the block
-thread and shared-memory limits. It also takes grids of 2–32 atoms above
-65,535 points. For at most 36 atoms it uses shared memory and launches successive
-tiles of up to 65,535 points. Larger atom counts use bounded global scratch.
-Tiled grids are limited to `INT_MAX` points.
+With resident AO jets, the batched column can launch eligible grids of up to
+32 atoms and `INT_MAX` points along grid X. The tiled column is preferred
+for eligible grids above 32 atoms or 65,535 points when its optional workspace
+fits. For up to 36 atoms it launches successive shared-memory tiles of up to
+65,535 points; larger atom counts use bounded global scratch. If the tiled
+workspace does not fit, an eligible grid can still use batched rows. The tiled
+column is also limited to `INT_MAX` points.
 The tiled column queues scaled repairs across the entire grid within the
 configured pair-work budget. If the column cannot be admitted, the Hessian uses
 per-action geometry. If an admitted column exhausts its repair queue, the dense
