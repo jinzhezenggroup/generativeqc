@@ -564,6 +564,8 @@ cudaError_t CudaWb97mvDfResponse::prepare(const CudaWb97mvDfShape& shape,
     }
     if (error == cudaSuccess)
       error = state->audit(reference.density, Check::density, shape.nao, shape.spins);
+    // Full-rank RKS Coulomb action maps rely on this finite/symmetry audit of
+    // the immutable three-center source. Directions still have their own audit.
     if (error == cudaSuccess)
       error = state->audit(reference.three_center, Check::three_center, shape.nao, 1, shape.naux);
     if (error == cudaSuccess) error = gate(status, reference.stream, detail);
