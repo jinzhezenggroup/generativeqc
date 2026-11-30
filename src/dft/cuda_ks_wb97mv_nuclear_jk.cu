@@ -206,8 +206,20 @@ cudaError_t CudaKsWb97mvNuclearJk::enqueue_private_frozen_dense(double* directio
   if (!impl_) return cudaErrorInvalidResourceHandle;
   const auto lease = impl_->grid.reference();
   if (!lease.density) return cudaErrorInvalidResourceHandle;
-  return impl_->response.enqueue_private_frozen_dense(direction, lease.density, zero_delta_density,
-                                                      table, transaction_status, stream);
+  const auto before = impl_->response.work();
+  const auto error = impl_->response.enqueue_private_frozen_dense(
+      direction, lease.density, zero_delta_density, table, transaction_status, stream);
+  const auto& after = impl_->response.work();
+  namespace trace = runtime::cuda_trace;
+  trace::trace_counter("exact_frozen_field_values",
+                       after.frozen_field_values - before.frozen_field_values);
+  trace::trace_counter("exact_frozen_local_values",
+                       after.frozen_local_values - before.frozen_local_values);
+  trace::trace_counter("exact_frozen_owner_segments",
+                       after.frozen_owner_segments - before.frozen_owner_segments);
+  trace::trace_counter("exact_frozen_separate_fold_launches",
+                       after.frozen_local_fold_launches - before.frozen_local_fold_launches);
+  return error;
 }
 const CudaWb97mvJkWork& CudaKsWb97mvNuclearJk::work() const noexcept {
   static const CudaWb97mvJkWork empty;
