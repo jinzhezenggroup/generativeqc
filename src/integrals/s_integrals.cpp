@@ -2509,68 +2509,101 @@ bool evaluate_packaged_eri_derivative(const PackagedEriBinding& binding,
 /** Restore compiler-canonicalized slots before channel weighting. A unit
  * external weight evaluates the primitive once for every independent J/K
  * channel; coefficients and public-AO normalization stay in the shared loop. */
-std::array<double, 12> packaged_eri_derivative(
+std::array<double, 12> packaged_f_eri_derivative(
     const std::array<const core::Primitive*, 4>& primitives,
     const std::array<const molecule::CartesianExpansionTerm*, 4>& terms,
     const std::array<Vec3, 4>& centers) {
-  if (std::any_of(terms.begin(), terms.end(), [](const auto* term) {
-        return term->component[0] + term->component[1] + term->component[2] == 3;
-      })) {
 #if GENERATIVEQC_LINKED_HOST_ERI_FIRST
-    // The complete host Hessian core already links this compiler-owned leaf.
-    // It provides all Cartesian slots in one pass, excluding external weights.
-    std::array<unsigned, 4> angular{};
-    std::array<double, 16> record{};
-    unsigned component = 0;
-    for (std::size_t slot = 0; slot < terms.size(); ++slot) {
-      const auto& powers = terms[slot]->component;
-      const auto degree = powers[0] + powers[1] + powers[2];
-      angular[slot] = degree;
-      // CCA orders descending x, then ascending z for a fixed x.
-      const auto transverse = degree - powers[0];
-      const auto local = transverse * (transverse + 1) / 2 + powers[2];
-      component = component * static_cast<unsigned>(molecule::cartesian_count(degree)) + local;
-      record[slot] = primitives[slot]->exponent;
-      for (std::size_t axis = 0; axis < 3; ++axis)
-        record[4 + 3 * slot + axis] = centers[slot][axis].value;
-    }
-    std::array<double, 13> first{};
-    if (!full_range_primitive_first_cpu(angular.data(), component, record.data(), first.data()))
-      throw std::runtime_error("factorized full-range f-shell ERI derivative failed");
-    std::array<double, 12> values{};
-    std::copy_n(first.begin() + 1, values.size(), values.begin());
-    return values;
-#else
-    std::array<double, 4> exponents{};
-    std::array<double, 12> positions{}, values{};
-    std::array<unsigned, 12> powers{};
-    for (std::size_t slot = 0; slot < terms.size(); ++slot) {
-      exponents[slot] = primitives[slot]->exponent;
-      for (std::size_t axis = 0; axis < 3; ++axis) {
-        positions[3 * slot + axis] = centers[slot][axis].value;
-        powers[3 * slot + axis] = terms[slot]->component[axis];
-      }
-    }
-    if (generativeqc_full_range_primitive_derivative_cpu(exponents.data(), positions.data(),
-                                                         powers.data(), values.data()) != 0)
-      throw std::runtime_error("generated full-range f-shell ERI derivative failed");
-    return values;
-#endif
-  }
-  std::array<molecule::CartesianComponent, 4> components{};
-  for (std::size_t slot = 0; slot < 4; ++slot) components[slot] = terms[slot]->component;
-  const auto* binding = packaged_eri_binding(components);
-  if (!binding) throw std::invalid_argument("packaged CPU ERI component is unsupported");
-  std::array<double, 17> record{};
-  record[16] = 1.0;
-  for (std::size_t slot = 0; slot < 4; ++slot) {
+  // The complete host Hessian core already links this compiler-owned leaf.
+  // It provides all Cartesian slots in one pass, excluding external weights.
+  std::array<unsigned, 4> angular{};
+  std::array<double, 16> record{};
+  unsigned component = 0;
+  for (std::size_t slot = 0; slot < terms.size(); ++slot) {
+    const auto& powers = terms[slot]->component;
+    const auto degree = powers[0] + powers[1] + powers[2];
+    angular[slot] = degree;
+    // CCA orders descending x, then ascending z for a fixed x.
+    const auto transverse = degree - powers[0];
+    const auto local = transverse * (transverse + 1) / 2 + powers[2];
+    component = component * static_cast<unsigned>(molecule::cartesian_count(degree)) + local;
     record[slot] = primitives[slot]->exponent;
     for (std::size_t axis = 0; axis < 3; ++axis)
       record[4 + 3 * slot + axis] = centers[slot][axis].value;
   }
+  std::array<double, 13> first{};
+  if (!full_range_primitive_first_cpu(angular.data(), component, record.data(), first.data()))
+    throw std::runtime_error("factorized full-range f-shell ERI derivative failed");
+  std::array<double, 12> values{};
+  std::copy_n(first.begin() + 1, values.size(), values.begin());
+  return values;
+#else
+  std::array<double, 4> exponents{};
+  std::array<double, 12> positions{}, values{};
+  std::array<unsigned, 12> powers{};
+  for (std::size_t slot = 0; slot < terms.size(); ++slot) {
+    exponents[slot] = primitives[slot]->exponent;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      positions[3 * slot + axis] = centers[slot][axis].value;
+      powers[3 * slot + axis] = terms[slot]->component[axis];
+    }
+  }
+  if (generativeqc_full_range_primitive_derivative_cpu(exponents.data(), positions.data(),
+                                                       powers.data(), values.data()) != 0)
+    throw std::runtime_error("generated full-range f-shell ERI derivative failed");
+  return values;
+#endif
+}
+
+/** Contract s/p/d primitive records in bounded pages. Resolve the shell/axis
+ * permutation once per Cartesian component tuple, not once per primitive.
+ * Radial coefficients are shared by all J/K channels; their separate AO
+ * cotangents are applied by the caller after the primitive contraction. */
+std::array<double, 12> packaged_spd_eri_derivative(
+    const std::array<const core::Shell*, 4>& shells,
+    const std::array<const molecule::CartesianExpansionTerm*, 4>& terms,
+    const std::array<Vec3, 4>& centers, std::uint64_t& evaluations) {
+  std::array<molecule::CartesianComponent, 4> components{};
+  for (std::size_t slot = 0; slot < 4; ++slot) components[slot] = terms[slot]->component;
+  const auto* binding = packaged_eri_binding(components);
+  if (!binding) throw std::invalid_argument("packaged CPU ERI component is unsupported");
+  std::array<double, 17> canonical{};
+  for (std::size_t slot = 0; slot < 4; ++slot) {
+    const auto original = static_cast<std::size_t>((*binding)[2 + slot]);
+    for (std::size_t axis = 0; axis < 3; ++axis)
+      canonical[4 + 3 * slot + axis] = centers[original][(*binding)[6 + axis]].value;
+  }
+  constexpr std::size_t record_width = 17, page_records = 16;
+  std::array<double, record_width * page_records> page;
   std::array<double, 12> derivative{};
-  if (!evaluate_packaged_eri_derivative(*binding, record, derivative))
-    throw std::runtime_error("packaged CPU ERI derivative failed");
+  std::size_t count = 0;
+  const auto flush = [&] {
+    std::array<double, 12> values{};
+    if (generated_stationary_dispatch::evaluators[(*binding)[0]]((*binding)[1], page.data(), count,
+                                                                 values.data()) != 0)
+      throw std::runtime_error("packaged CPU ERI derivative failed");
+    if (count > std::numeric_limits<std::uint64_t>::max() - evaluations)
+      throw std::overflow_error("weighted ERI primitive count overflow");
+    evaluations += count;
+    count = 0;
+    for (std::size_t slot = 0; slot < 4; ++slot)
+      for (std::size_t axis = 0; axis < 3; ++axis)
+        derivative[3 * (*binding)[2 + slot] + (*binding)[6 + axis]] += values[3 * slot + axis];
+  };
+  for (const auto& first : shells[0]->primitives)
+    for (const auto& second : shells[1]->primitives)
+      for (const auto& third : shells[2]->primitives)
+        for (const auto& fourth : shells[3]->primitives) {
+          const std::array exponents{first.exponent, second.exponent, third.exponent,
+                                     fourth.exponent};
+          for (std::size_t slot = 0; slot < 4; ++slot)
+            canonical[slot] = exponents[(*binding)[2 + slot]];
+          canonical[16] =
+              first.coefficient * second.coefficient * third.coefficient * fourth.coefficient;
+          std::copy(canonical.begin(), canonical.end(), page.begin() + record_width * count);
+          if (++count == page_records) flush();
+        }
+  if (count) flush();
   return derivative;
 }
 
@@ -2683,15 +2716,27 @@ std::vector<std::array<double, 12>> contract_weighted_eri_shell_derivatives(
                 for (const auto& el : ao_l) {
                   const std::array<const molecule::CartesianExpansionTerm*, 4> terms{&ei, &ej, &ek,
                                                                                      &el};
-                  const std::uint64_t recurrence_passes =
-                      packaged && std::any_of(terms.begin(), terms.end(),
-                                              [](const auto* term) {
-                                                return term->component[0] + term->component[1] +
-                                                           term->component[2] ==
-                                                       3;
-                                              })
-                          ? packaged_f_passes
-                          : 1;
+                  const bool packaged_f =
+                      packaged && std::any_of(terms.begin(), terms.end(), [](const auto* term) {
+                        return term->component[0] + term->component[1] + term->component[2] == 3;
+                      });
+                  const auto component_weight = [&](std::size_t channel) {
+                    double weight = weights[channel][weight_index];
+                    for (const auto* term : terms)
+                      weight *= term->coefficient *
+                                molecule::cartesian_component_normalization(term->component);
+                    return weight;
+                  };
+                  if (packaged && !packaged_f) {
+                    const auto derivative =
+                        packaged_spd_eri_derivative(shells, terms, centers, evaluations);
+                    for (std::size_t channel = 0; channel < weights.size(); ++channel)
+                      if (weights[channel][weight_index] != 0.0)
+                        accumulate_packaged_eri_derivative(contracted[channel],
+                                                           component_weight(channel), derivative);
+                    continue;
+                  }
+                  const std::uint64_t recurrence_passes = packaged_f ? packaged_f_passes : 1;
                   for (const auto& pi : shells[0]->primitives)
                     for (const auto& pj : shells[1]->primitives)
                       for (const auto& pk : shells[2]->primitives)
@@ -2704,7 +2749,7 @@ std::vector<std::array<double, 12>> contract_weighted_eri_shell_derivatives(
                           std::array<double, coordinates> packaged_derivative{};
                           if (packaged)
                             packaged_derivative =
-                                packaged_eri_derivative({&pi, &pj, &pk, &pl}, terms, centers);
+                                packaged_f_eri_derivative({&pi, &pj, &pk, &pl}, terms, centers);
                           else
                             derivative = primitive_eri_cartesian(
                                 pi.exponent, centers[0], ei.component, pj.exponent, centers[1],
@@ -2712,14 +2757,9 @@ std::vector<std::array<double, 12>> contract_weighted_eri_shell_derivatives(
                                 centers[3], el.component);
                           for (std::size_t channel = 0; channel < weights.size(); ++channel) {
                             if (weights[channel][weight_index] == 0.0) continue;
-                            double component_weight = weights[channel][weight_index];
-                            for (const auto* term : terms)
-                              component_weight *=
-                                  term->coefficient *
-                                  molecule::cartesian_component_normalization(term->component);
-                            const double primitive_weight = component_weight * pi.coefficient *
-                                                            pj.coefficient * pk.coefficient *
-                                                            pl.coefficient;
+                            const double primitive_weight = component_weight(channel) *
+                                                            pi.coefficient * pj.coefficient *
+                                                            pk.coefficient * pl.coefficient;
                             if (packaged)
                               accumulate_packaged_eri_derivative(
                                   contracted[channel], primitive_weight, packaged_derivative);

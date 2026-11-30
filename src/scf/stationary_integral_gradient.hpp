@@ -35,7 +35,12 @@ struct CpuStationaryIntegralGradient {
   std::vector<double> sources;
   std::size_t numeric_capacity{};
   std::uint64_t shell_quartets{}, primitive_evaluations{};
+  std::uint64_t screened_quartets{};
+  double omitted_coulomb_bound{}, omitted_exchange_bound{};
 };
+
+/** Exhaustive is the reference for validating the bounded Direct shortcut. */
+enum class CpuStationaryForceScreening { Conservative, Exhaustive };
 
 /** Consume prepared full-range Fock exchange weights, never a named method selector.
  * The prepared calculation independently verifies physical/capability admission. */
@@ -55,7 +60,8 @@ struct CpuStationaryIntegralGradient {
 CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     const PreparedFockPlan& target, std::span<const double> density,
     std::span<const double> weighted_density, std::size_t maximum_numeric_bytes,
-    std::span<const double> beta_density = {}, std::span<const double> beta_weighted_density = {});
+    std::span<const double> beta_density = {}, std::span<const double> beta_weighted_density = {},
+    CpuStationaryForceScreening screening = CpuStationaryForceScreening::Conservative);
 
 /** Add the operator-matched LR correction to the exchange source of a full-range
  * baseline. Uses the compiler's shared CPU/CUDA Cartesian recurrence, with
