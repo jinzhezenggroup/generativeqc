@@ -8,7 +8,7 @@ import typing
 import pytest
 from generativeqc import Calculator, _native, method_capabilities
 from generativeqc import _generated_methods as manifest
-from generativeqc._method_native import capabilities
+from generativeqc._method_native import capabilities, resolve_canonical_id
 
 
 @pytest.fixture
@@ -91,6 +91,94 @@ def test_aliases_query_existing_native_carrier(
     assert ("forces" in actual.supported_properties) == bool(
         expected.supported_properties & _native.PROPERTY_FORCES
     )
+
+
+@pytest.mark.parametrize(
+    ("canonical_name", "method_id"),
+    tuple((name, method_id) for method_id, name in manifest.METHOD_ID_TO_NAME.items()),
+)
+def test_canonical_method_resolution_uses_selected_native_name_registry(
+    library: typing.Any, canonical_name: str, method_id: int
+) -> None:
+    assert resolve_canonical_id(library, canonical_name.upper()) == method_id
+    assert resolve_canonical_id(library, "ccsd(t)") is None
+
+
+def test_canonical_method_registry_rejection_is_not_a_python_fallback(
+    library: typing.Any,
+) -> None:
+    class RejectingLibrary:
+        generativeqc_method_from_name = Function(
+            lambda _name, _output: _native.STATUS_INVALID_ARGUMENT
+        )
+
+    with pytest.raises(RuntimeError, match="rejected a packaged canonical method"):
+        resolve_canonical_id(RejectingLibrary(), "rhf")
+
+    assert resolve_canonical_id(RejectingLibrary(), "ccsd(t)") is None
+
+
+def test_canonical_method_registry_identity_mismatch_fails_closed() -> None:
+    def wrong_id(_name: bytes, output: typing.Any) -> int:
+        ctypes.cast(
+            output, ctypes.POINTER(ctypes.c_int32)
+        ).contents.value = _native.METHOD_UHF
+        return _native.STATUS_SUCCESS
+
+    class MismatchedLibrary:
+        generativeqc_method_from_name = Function(wrong_id)
+
+    with pytest.raises(RuntimeError, match="disagrees with packaged method identity"):
+        resolve_canonical_id(MismatchedLibrary(), "rhf")
+
+
+def test_missing_method_name_symbol_retains_legacy_id_fallback() -> None:
+    class NumericOnlyLibrary:
+        generativeqc_method_from_name = None
+
+    assert resolve_canonical_id(NumericOnlyLibrary(), "rhf") is None
+
+
+def test_calculator_constructs_canonical_method_without_python_name_lookup(
+    library: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+
+    calculator_module = importlib.import_module("generativeqc.calculator")
+
+    class ForbiddenMethodMap:
+        def get(self, *_args: typing.Any, **_kwargs: typing.Any) -> typing.Any:
+            pytest.fail("canonical Calculator method used the Python name map")
+
+    def forbidden_compiler_resolution(
+        *_args: typing.Any, **_kwargs: typing.Any
+    ) -> typing.Any:
+        pytest.fail("canonical Calculator method entered compiler resolution")
+
+    monkeypatch.setattr(calculator_module, "_METHODS", ForbiddenMethodMap())
+    monkeypatch.setattr(_native, "load_library", lambda **_kwargs: library)
+    monkeypatch.setattr(
+        "generativeqc_compiler.method.resolve_method", forbidden_compiler_resolution
+    )
+    calculator = Calculator(method="rhf", basis="sto-3g", device="cpu")
+    assert calculator._method == _native.METHOD_RHF
+
+
+def test_calculator_uses_native_dft_id_before_python_name_lookup(
+    library: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+
+    calculator_module = importlib.import_module("generativeqc.calculator")
+
+    class ForbiddenMethodMap:
+        def get(self, *_args: typing.Any, **_kwargs: typing.Any) -> typing.Any:
+            pytest.fail("canonical Calculator method used the Python name map")
+
+    monkeypatch.setattr(calculator_module, "_METHODS", ForbiddenMethodMap())
+    monkeypatch.setattr(_native, "load_library", lambda **_kwargs: library)
+    calculator = Calculator(method="pbe-rks", basis="sto-3g", device="cpu")
+    assert calculator._method == _native.METHOD_PBE_RKS
 
 
 @pytest.mark.parametrize("consumer", ("query", "calculator"))

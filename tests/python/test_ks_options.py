@@ -314,25 +314,35 @@ def test_unsupported_compositions_and_policy_fail_before_native_load(
     def forbidden(*args: typing.Any, **kwargs: typing.Any) -> None:
         pytest.fail("unsupported KS model reached native loading")
 
-    monkeypatch.setattr(_native, "load_library", forbidden)
     pbe = functional("PBE", spin="unpolarized")
-    for spec in (
-        functional("LDA_XC_PW", spin="unpolarized"),
-        replace(pbe, spin="polarized"),
-        replace(pbe, exact_exchange=Fraction(1, 4)),
-        replace(
-            pbe, components=(("GGA_X_PBE", Fraction(1, 2)), ("GGA_C_PBE", Fraction(1)))
-        ),
-    ):
+    with monkeypatch.context() as no_native_load:
+        no_native_load.setattr(_native, "load_library", forbidden)
+        for spec in (
+            functional("LDA_XC_PW", spin="unpolarized"),
+            replace(pbe, spin="polarized"),
+            replace(pbe, exact_exchange=Fraction(1, 4)),
+            replace(
+                pbe,
+                components=(
+                    ("GGA_X_PBE", Fraction(1, 2)),
+                    ("GGA_C_PBE", Fraction(1)),
+                ),
+            ),
+        ):
+            with pytest.raises(NotImplementedError, match="composition/spin"):
+                Calculator(method="pbe-rks", ks_options=KsOptions(functional=spec))
         with pytest.raises(NotImplementedError, match="composition/spin"):
-            Calculator(method="pbe-rks", ks_options=KsOptions(functional=spec))
-    with pytest.raises(NotImplementedError, match="composition/spin"):
-        Calculator(
-            method="pbe-rks",
-            ks_options=KsOptions(composition=resolve_method("PBE", spin="polarized")),
-        )
+            Calculator(
+                method="pbe-rks",
+                ks_options=KsOptions(
+                    composition=resolve_method("PBE", spin="polarized")
+                ),
+            )
     with pytest.raises(NotImplementedError, match="domain"):
         KsOptions(scf_domain="unversioned-clipping")
+
+
+def test_hf_method_rejects_ks_options() -> None:
     with pytest.raises(ValueError, match="RKS/UKS"):
         Calculator(method="rhf", ks_options=KsOptions())
 
