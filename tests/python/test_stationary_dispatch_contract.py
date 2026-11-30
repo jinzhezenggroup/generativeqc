@@ -217,7 +217,8 @@ struct Owner {
   bool phased_storage{}, becke_primitive{}, becke_normalize_cooperative{}, profile{}, scaled{};
   bool becke_analytic{};
   int becke_primitive_mode{}, becke_threads_per_point=32, geometry_threads=128;
-  size_t becke_shared_bytes=256, launches{}, restricted_point_batches{}, restricted_point_count{};
+  size_t becke_shared_bytes=256, becke_pair_rows=3, launches{}, restricted_point_batches{},
+         restricted_point_count{};
   size_t general_point_batches{}, general_point_count{}, becke_primitive_batches{};
   size_t becke_primitive_reverse_pair_visits{}, phased_batches{}, phased_points{};
   size_t becke_binary_scaled_batches{}, becke_binary_scaled_points{}, synchronizations{}, becke_profile_batches{};
@@ -260,9 +261,10 @@ template<bool Precomputed,class Arithmetic,class... Args> void geometry_cooperat
   ++consumers; selected_float=std::is_same_v<Arithmetic,float>; selected_cooperative=true;
   selected_precomputed=Precomputed;
   if constexpr(!Precomputed && std::is_same_v<Arithmetic,double>)
-    selected_bound=std::get<sizeof...(Args)-3>(std::tuple(args...));
-  assert(std::get<sizeof...(Args)-2>(std::tuple(args...))==expected_radii);
-  selected_phase_capacity=std::get<sizeof...(Args)-1>(std::tuple(args...));
+    selected_bound=std::get<sizeof...(Args)-4>(std::tuple(args...));
+  assert(std::get<sizeof...(Args)-3>(std::tuple(args...))==expected_radii);
+  selected_phase_capacity=std::get<sizeof...(Args)-2>(std::tuple(args...));
+  assert(std::get<sizeof...(Args)-1>(std::tuple(args...))==3);
   assert(std::get<15>(std::tuple(args...))==expected_scratch);
 }
 template<bool Bound,class... Args> void geometry_point_kernel(Args... args) {
