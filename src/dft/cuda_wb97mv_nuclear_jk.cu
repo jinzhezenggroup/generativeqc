@@ -1011,7 +1011,8 @@ void admit_frozen_multi_right(Schedule& schedule, const CudaWb97mvJkOptions& opt
   const auto limit = spare - host;
   std::size_t largest{};
   for (auto& window : schedule.windows) {
-    if (window.frozen_atoms.empty() || window.translation_anchor == SIZE_MAX || window.tiles.empty())
+    if (window.frozen_atoms.empty() || window.translation_anchor == SIZE_MAX ||
+        window.tiles.empty())
       continue;
     const auto launch = window.tiles.front().program->integral_mixed;
     if (!launch || std::any_of(window.tiles.begin(), window.tiles.end(), [&](const Tile& tile) {
@@ -2691,7 +2692,8 @@ cudaError_t run_batched(const Schedule& selected, CudaWb97mvJkShape shape, char*
       if (error != cudaSuccess) break;
       ++work.integral_launches;
       work.component_evaluations += components;
-      if (prepared) work.prepared_geometry_components += components;
+      if (prepared)
+        work.prepared_geometry_components += components;
       else
         work.primitive_geometry_evaluations += components;
       work.reduction_terms += radial_terms;
