@@ -837,6 +837,8 @@ coefficients and failed target occupation tests reject the entire proposal
 with `ProjectionRejected` or validation errors; missing orbitals are not
 invented. Raw overlap requires both calculators to use the same native library
 and admitted CPU overlap shells. Exceeding `maximum_bytes` raises `MemoryError`.
+The two standalone transport helpers separately enforce `maximum_host_bytes`
+for dense numeric workspace, also raising `MemoryError` if it is insufficient.
 Native failures propagate without returning a partial overlap matrix.
 Progressive callers may catch a rejected proposal and use their explicitly
 documented cold start; the algebra helper itself does not run that fallback.
