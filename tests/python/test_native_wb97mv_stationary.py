@@ -142,7 +142,7 @@ def _native(
     "mode",
     ("coulomb-pairs", "hybrid-pairs", "coulomb-pairs-wide")
     + (
-        ("hybrid-pairs-wide",)
+        ("hybrid-pairs-wide", "coulomb-pairs-windowed")
         if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1"
         else ()
     ),
@@ -166,7 +166,15 @@ def test_resident_response_pairs_against_libcint(mode: str) -> None:
     wide, hybrid = mode.endswith("-wide"), mode.startswith("hybrid")
     molecule = gto.M(
         atom=[
-            ("H", (site * 1.1, 0.2 * (site % 3), -0.3 * (site % 2)))
+            (
+                "H",
+                (
+                    (92.0 if mode == "coulomb-pairs-windowed" and site == 7 else site)
+                    * 1.1,
+                    0.2 * (site % 3),
+                    -0.3 * (site % 2),
+                ),
+            )
             for site in range(26 if wide else 8)
         ],
         basis={"H": [[0, [0.75, 1.0]], [1, [0.45, 1.0]]]},

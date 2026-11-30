@@ -433,6 +433,7 @@ CUDA_ALLOWED["cuda_direct_provider_host"] = (
     "scf/aot_shell_registry.hpp",
     "scf/cuda/direct_jk_kernels.hpp",
     "scf/cuda/direct_response_pair_kernels.hpp",
+    "scf/cuda/direct_response_row_capacity.hpp",
     "scf/cuda/direct_md_j.hpp",
     "scf/cuda/packed_basis.",
     "scf/cuda/checked_layout.",

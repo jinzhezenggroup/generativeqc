@@ -146,11 +146,14 @@ PREFIX = r"""
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include "runtime/df_progress_trace.hpp"
+#include "scf/cuda/direct_response_row_capacity.hpp"
 #include "scf/cuda/direct_source_layout.hpp"
 #include "scf/cuda/reference_eri_policy.hpp"
 using generativeqc::scf::cuda_execution::CanonicalDirectSourceSink;
+using generativeqc::scf::direct_response_zero_bound;
 using cudaStream_t = void*;
 enum cudaError_t { cudaSuccess, cudaErrorMemoryAllocation, cudaErrorLaunchFailure };
 enum generativeqc_status {
@@ -170,7 +173,6 @@ std::size_t cuda_direct_jk_compensation_elements(const CudaDirectJkPlan*, unsign
 // Match the shared API defaults used by exact full-range retry consumers.
 generativeqc_status prepare_cuda_direct_jk_resident_values(
     CudaDirectJkPlan*, std::size_t, std::string&, std::span<const double> = {});
-constexpr double cuda_direct_response_zero_bound = 0x1p-70;
 generativeqc_status prepare_cuda_direct_jk_mixed_resident_values(
     CudaDirectJkPlan*, std::size_t, std::string&,
     FockOperator = FockOperator::FullRange, double = 0.0,
@@ -226,16 +228,6 @@ size_t vector_bytes(const std::vector<Value>& values) {
 template <class Value>
 size_t vector_capacities(const std::vector<Value>& values) {
   return vector_bytes(values);
-}
-bool checked_multiply(size_t a, size_t b, size_t& o) {
-  if (b && a > SIZE_MAX / b) return false;
-  o = a * b;
-  return true;
-}
-bool checked_add(size_t a, size_t b, size_t& o) {
-  if (a > SIZE_MAX - b) return false;
-  o = a + b;
-  return true;
 }
 cudaError_t resource_cuda_malloc(void** o, size_t n) {
   if (state.allocation != cudaSuccess) return state.allocation;

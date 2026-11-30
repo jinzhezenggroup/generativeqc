@@ -326,7 +326,13 @@ inline generativeqc_status prepare_cuda_direct_jk_resident_values(CudaDirectJkPl
   return prepare_cuda_direct_jk_range_resident_values(plan, allowance, (1U << 28) - 1,
                                                       FockOperator::FullRange, 0, detail);
 }
-inline constexpr double cuda_direct_response_zero_bound = 0x1p-70;
+inline generativeqc_status prepare_cuda_direct_jk_windowed_response_rows(CudaDirectJkPlan*,
+                                                                         std::size_t, std::size_t,
+                                                                         std::span<const double>,
+                                                                         std::size_t&, std::size_t&,
+                                                                         std::string&) {
+  std::abort();  // The scalar queue fixture has no wide pair source.
+}
 inline generativeqc_status prepare_cuda_direct_jk_response_pairs(
     CudaDirectJkPlan* plan, bool exchange, std::size_t allowance, std::size_t max_products,
     std::size_t& bytes, std::size_t& products, std::string&) {
