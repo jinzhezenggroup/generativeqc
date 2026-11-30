@@ -296,7 +296,9 @@ struct CudaEriDerivativeBatch::Impl {
     const auto available = budget - fixed_bytes;
     constexpr auto tile_bytes =
         sizeof(std::array<std::size_t, 4>) + 2 * sizeof(scf::CudaWeightedEriResult);
-    tile_capacity = std::min<std::size_t>(256, available / 8 / tile_bytes);
+    // Keep one eighth for output tiles so shallow quartets can share a flush
+    // without starving the primitive upload for heavily contracted shells.
+    tile_capacity = available / 8 / tile_bytes;
     if (tile_capacity < 2) {
       tile_capacity = 0;
       return;
