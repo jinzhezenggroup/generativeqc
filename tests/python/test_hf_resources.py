@@ -270,6 +270,7 @@ def test_cuda_hf_inventory_marshals_exact_shell_topology_to_v2() -> None:
     native = _native.load_library(device="cpu")
     library = SimpleNamespace(
         generativeqc_resource_compose_v1=native.generativeqc_resource_compose_v1,
+        generativeqc_resource_hf_cuda_fleet_v1=native.generativeqc_resource_hf_cuda_fleet_v1,
         generativeqc_resource_small_hf_cuda_v2=query,
     )
     plan = estimate_hf_resources([H2], backend="cuda", library=library)

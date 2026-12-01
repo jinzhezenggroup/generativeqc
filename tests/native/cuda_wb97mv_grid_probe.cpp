@@ -137,7 +137,29 @@ void contract() {
   settings.functional_code = response::generated::kM062XFunctionalCode;
   reject(shape, settings);
   settings.correlation_scale = 1;
-  check(response::cuda_wb97mv_grid_workspace(shape, settings, semilocal_bytes));
+  if constexpr (response::kCudaM062XVariational)
+    check(response::cuda_wb97mv_grid_workspace(shape, settings, semilocal_bytes));
+  else
+    reject(shape, settings);
+  // Plan a wide moving grid beyond the old point count, without reserving a GPU.
+  const response::CudaWb97mvGridShape wide{3, 97, 97, 102727, 1};
+  response::CudaWb97mvGridOptions wide_options;
+  wide_options.functional_code = response::semilocal_family_code(response::SemilocalFamily::Pbe);
+  wide_options.nuclear_response = wide_options.wide_cartesian_grid = true;
+  wide_options.max_workspace_bytes = 4ULL << 30;
+  wide_options.max_nuclear_adjoint_bytes = 2ULL << 30;
+  wide_options.max_nuclear_affine_terms = 1ULL << 37;
+  std::size_t wide_bytes{};
+  check(response::cuda_wb97mv_grid_workspace(wide, wide_options, wide_bytes));
+  auto limited_wide = wide_options;
+  limited_wide.max_nuclear_affine_terms = 1;
+  reject(wide, limited_wide);
+  limited_wide = wide_options;
+  limited_wide.max_workspace_bytes = 1;
+  reject(wide, limited_wide);
+  auto unindexable_wide = wide;
+  unindexable_wide.points = static_cast<std::size_t>(std::numeric_limits<int>::max()) + 1;
+  reject(unindexable_wide, wide_options);
   const response::CudaWb97mvGridShape wide_shape{4, 512, 260, 4109, 1};
   auto wide_settings = options;
   wide_settings.functional_code = response::semilocal_family_code(response::SemilocalFamily::Pbe);
@@ -180,9 +202,10 @@ void evaluate(std::string mode) {
   if (cache_points) mode.resize(mode.size() - (tight_points ? 13 : 7));
   response::CudaWb97mvGridShape shape;
   std::cin >> shape.atoms >> shape.primitives >> shape.nao >> shape.points >> shape.spins;
-  // Leave room to exercise the final partial tile beyond 4096 points.
+  // Fixed-grid boundary fixtures do not serialize large moving AO panels.
+  const auto point_limit = wide_cartesian && mode.starts_with("fixed-") ? (1U << 17) : 8192U;
   const auto ao_limit = wide_cartesian ? 260 : 256;
-  if (!std::cin || shape.nao > ao_limit || shape.points > 8192 || shape.spins > 2 ||
+  if (!std::cin || shape.nao > ao_limit || shape.points > point_limit || shape.spins > 2 ||
       shape.atoms > 128 || shape.primitives > 4096)
     throw std::runtime_error("probe shape exceeds finite limits");
   response::CudaWb97mvGridOptions options;
@@ -241,6 +264,7 @@ void evaluate(std::string mode) {
   if (wide_cartesian) {
     options.wide_cartesian_grid = true;
     options.max_nuclear_adjoint_bytes = (shape.nao > 256 ? 128ULL : 64ULL) << 20;
+    if (!nuclear) options.max_workspace_bytes = 2ULL << 30;
   }
   std::size_t bytes{};
   check(response::cuda_wb97mv_grid_workspace(shape, options, bytes));

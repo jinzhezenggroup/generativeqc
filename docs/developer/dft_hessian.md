@@ -1845,9 +1845,13 @@ is used to recompute the compiler-generated stationarity residual, which must
 pass the original unpreconditioned tolerance before D/W publication. A cached
 matvec residual alone cannot qualify a solution. The cache borrows the exact
 live frame/provider/device/stream and must be reset before replacing them.
-`max_resident_cpks_bytes` defaults to 128 KiB and remains subordinate to the
-existing response and aggregate budgets. Zero, insufficient capacity or an
-optional allocation failure retains ordinary physical GMRES. For the strict
+The unit-column cache remains subordinate to its response and aggregate budgets.
+When the FP64 complete projection passes its separate grid and integral work
+checks, the matrix can use the remaining aggregate device lease. If the
+complete builder cannot retain scratch, its matrix lease is released instead
+of building one unit rotation at a time. Setting `max_resident_cpks_bytes` to
+zero, insufficient capacity or an optional allocation failure retains ordinary
+physical GMRES. For the strict
 FP64 Direct Cartesian LDA/PBE RKS domain, the default dense solve reuses one
 stream-bound graph with or without the cached operator. The per-column true
 residual and physical CPKS audits feed an aggregate device receipt; the host
@@ -2425,7 +2429,22 @@ frozen HVP columns under the aggregate byte budget and any explicit native
 smaller cache target. A larger wide-grid cache uses spare capacity unless the
 screened dense-only source requires it, in which case the columns are reserved
 before that source is admitted.
-The compiler-AD integral source is traversed once per nuclear coordinate.
+For anchored windows with a complete factorized full-range s/p/d ERI closure,
+the dense frozen sweep can evaluate one mixed jet per canonical primitive
+component. It shares the geometry, Boys moments and Hermite factors across the
+incident right atom-axes, contracts the fields in the original FP64 radial
+chunk order, and retains only the current window's contracted jets. The same
+AO projection and local fold read the selected right lane for each column.
+Each projected increment also contributes its negative to the window's
+omitted right-atom column.
+
+The mixed layout reuses the invalidated directional jet slot and charges the
+remaining jets and descriptors to the exact arena and batch caps before use.
+Windows outside those caps, higher angular classes and non-full-range operators
+use the per-column schedule. Omission-certified sources retain their certified
+schedule. A mixed-layout allocation refusal can replan before binding the
+arena. A producer failure after writes rejects the private table transaction.
+
 Because exact J/K energy is quadratic in the signed spin densities, its solved
 density contribution is the contraction `F_R(D) : dD`. This retains only
 `3N * spin * AO^2 + (3N)^2` FP64 values, not four-index derivative jets. Standalone
@@ -2440,6 +2459,14 @@ providers have been considered; ordinary grids retain their smaller defaults.
 An explicit native `max_frozen_core_bytes` limits either layout. Zero,
 insufficient capacity and allocation refusal keep the directional
 one-electron replay.
+
+In CLI receipts, `exact_primitive_components` counts primitive/component
+visits, including one visit for all emitted lanes in a mixed primitive.
+`exact_primitive_geometry_evaluations` counts geometry/Boys binds in the
+ordinary ERI schedules, with separate accounting for prepared-geometry fills.
+`exact_frozen_mixed_right_lanes` counts emitted 12-field primitive JVP vectors.
+The mixed-window and source counts and extra arena bytes are available in CLI
+receipts and in the dense operation's CUDA component trace.
 
 The exact nuclear source admits a bounded canonical-source tiled schedule when
 the complete ordered schedule exceeds its group, work or arena bound, or when
@@ -2720,11 +2747,25 @@ bindings and insufficient workspace retain the ordered streaming schedule.
 All optional storage remains inside the existing integral and aggregate budgets;
 batching does not relax component, group, projection or reduction work limits.
 
-Moving Becke geometry uses a 1024-point tile cap to expose independent points
-across several CTAs rather than repeatedly running a partially occupied CTA.
+Per-action moving Becke geometry uses a 1024-point tile cap to expose independent
+points across several CTAs.
 The complete per-tile distance/product/exponent scratch is included in checked
 workspace admission. Explicit smaller `CudaGridGeometryOptions::point_tile`
 values retain the same pointwise AD and summation order.
+
+With resident AO jets, the batched column can launch eligible grids of up to
+32 atoms and `INT_MAX` points along grid X. The tiled column is preferred
+for eligible grids above 32 atoms or 65,535 points when its optional workspace
+fits. For up to 36 atoms it launches successive shared-memory tiles of up to
+65,535 points; larger atom counts use bounded global scratch. If the tiled
+workspace does not fit, an eligible grid can still use batched rows. The tiled
+column is also limited to `INT_MAX` points.
+The tiled column queues scaled repairs across the entire grid within the
+configured pair-work budget. If the column cannot be admitted, the Hessian uses
+per-action geometry. If an admitted column exhausts its repair queue, the dense
+Hessian drains and discards the private attempt, then retries once without the
+cached column. Other failures do not retry, and no intermediate matrix is
+published.
 
 Native VV10 response uses a 256-point pair-tile cap (clamped to the grid extent
 for storage). Smaller explicit `CudaWb97mvGridOptions::pair_tile_points` values

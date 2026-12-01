@@ -1,4 +1,4 @@
-"""Select qualified host B88/ITYH points by complete KS method recipe."""
+"""Select qualified host range and VV10 points by exact KS method recipe."""
 
 from __future__ import annotations
 
@@ -18,7 +18,13 @@ _METHODS = (
     "MCAM-B3LYP",
     "RCAM-B3LYP",
     "TUNED-CAM-B3LYP",
+    "WB97",
+    "WB97X",
+    "WB97X-V",
+    "B97M-V",
+    "GAS22",
 )
+_DIRECT_METHODS = frozenset(("WB97", "WB97X", "WB97X-V", "B97M-V", "GAS22"))
 
 
 @dataclass(frozen=True)
@@ -27,6 +33,11 @@ class RangePoint:
 
     plan: KsExecutionPlan
     code: int
+
+    @property
+    def uses_direct_libxc(self) -> bool:
+        """Select the qualified one-component Libxc lowering for this recipe."""
+        return self.plan.method.identifier in _DIRECT_METHODS
 
 
 @cache
@@ -49,12 +60,15 @@ def matches(point: RangePoint, plan: KsExecutionPlan) -> bool:
         and a.range_omega == b.range_omega
         and tuple((t.operator, t.coefficient, t.omega) for t in plan.exchange)
         == tuple((t.operator, t.coefficient, t.omega) for t in canonical.exchange)
-        and plan.nonlocal_correlation is None
+        and plan.nonlocal_correlation == canonical.nonlocal_correlation
     )
 
 
 def find_point(plan: KsExecutionPlan) -> RangePoint | None:
     """Share exact recipe matching between the native catalog and Python SDK."""
-    if not plan.semilocal.functional.range_omega or plan.post_scf:
+    if (
+        not (plan.semilocal.functional.range_omega or plan.nonlocal_correlation)
+        or plan.post_scf
+    ):
         return None
     return next((point for point in points() if matches(point, plan)), None)

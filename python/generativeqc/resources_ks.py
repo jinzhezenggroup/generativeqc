@@ -52,6 +52,7 @@ from .resources_hf import (
 from .resources_planning import plan_resources
 
 _CPU_AO_GRID_CACHE_CAP = 64 << 20
+_HOST_GGA_PANEL_CAP = 8 << 20
 _CPU_AO_CACHE_DECISION = "cpu_ao_cache_bytes"
 
 
@@ -506,17 +507,22 @@ def _item_host_inventory(
     matrix_work = byte_product(8, spins, n2, 128 + 2 * (diis_history + 1))
     matrix_work += byte_product(16, diis_history + 1, diis_history + 1)
     host_unfused = backend == "cuda" and model.xc_schedule == "host_unfused"
-    xc_tile = (
-        byte_product(
-            8,
-            min(points, model.tile_points or 256),
-            n,
-            4 if requires_first_ao_derivatives else 1,
-        )
-        + byte_product(8, spins, n2)
-        if backend == "cpu" or host_unfused
-        else 0
-    )
+    tile_points = min(points, model.tile_points or 256)
+    xc_tile = 0
+    if backend == "cpu" or host_unfused:
+        xc_tile = byte_product(
+            8, tile_points, n, 4 if requires_first_ao_derivatives else 1
+        ) + byte_product(8, spins, n2)
+        # Like the native host quote, reserve the optional panel throughout
+        # this tile even if the selected XC program ultimately uses scalar work.
+        if (
+            requires_first_ao_derivatives
+            and n >= 32
+            and tile_points >= 16
+            and spins in (1, 2)
+            and tile_points <= _HOST_GGA_PANEL_CAP // 8 // spins // n
+        ):
+            xc_tile += byte_product(8, spins, tile_points, n)
     # run_rks owns this optional cache only for the current serialized solve.
     # Reserve its full eligible footprint even when an experimental XC route
     # declines it; never charge all batch caches as persistent/coexisting state.
@@ -1187,9 +1193,24 @@ def _native_cuda_stationary_inventory(
     Missing/unsupported bindings retain the incumbent fleet route. An invalid
     descriptor or capacity is not a fallback: surface the native failure.
     """
-    from . import _native
+    from . import _generated_methods, _native
 
-    ragged_query = (
+    orbital = item["orbital"]
+    # The legacy metadata APIs cannot distinguish spherical from Cartesian f.
+    # Do not downgrade a layout-specific request to a shape-only quote.
+    layout_bound_pbe = (
+        orbital["maximum_angular"] == 3
+        and descriptor.method == _generated_methods.METHOD_NAME_TO_ID["pbe-rks"]
+        and descriptor.density_fitting_mode == _native.DENSITY_FITTING_NONE
+    )
+    layout_query = (
+        getattr(library, "generativeqc_resource_ks_stationary_cuda_v3", None)
+        if layout_bound_pbe
+        else None
+    )
+    if layout_bound_pbe and layout_query is None:
+        return None
+    ragged_query = layout_query or (
         getattr(library, "generativeqc_resource_ks_stationary_cuda_v2", None)
         if "nonlocal_grid_points" in item
         else None
@@ -1199,7 +1220,6 @@ def _native_cuda_stationary_inventory(
     )
     if query is None:
         return None
-    orbital = item["orbital"]
     dimensions = (
         item["atoms"],
         orbital["nbf"],
@@ -1225,6 +1245,14 @@ def _native_cuda_stationary_inventory(
     if ragged_query:
         numbers = item["electrons"]["atomic_numbers"]
         topology_args = ((ctypes.c_uint32 * len(numbers))(*numbers), len(numbers))
+    if layout_query:
+        topology_types.append(ctypes.c_int32)
+        topology_args += (
+            {
+                "cartesian": _native.BASIS_CARTESIAN,
+                "spherical": _native.BASIS_SPHERICAL,
+            }[orbital["representation"]],
+        )
     query.argtypes = [
         ctypes.POINTER(_native.MethodDescriptor),
         ctypes.POINTER(ctypes.c_uint64),

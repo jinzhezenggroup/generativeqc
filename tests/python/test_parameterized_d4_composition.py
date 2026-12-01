@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, GridSpec, KsOptions, evaluate_d4_correction
+from generativeqc import Calculator, GridSpec, KsOptions, Result, evaluate_d4_correction
 from generativeqc.ks import public_dft_selectors
 from generativeqc_compiler.method import (
     D4Spec,
@@ -105,4 +105,60 @@ def test_parameterized_d4_public_energy_is_exact_once(
     assert combined.dispersion.energy == pytest.approx(correction.energy, abs=2.0e-13)
     assert combined.energy == pytest.approx(
         electronic.energy + correction.energy, abs=2.0e-11
+    )
+
+
+@pytest.mark.parametrize("base", ("x3lyp", "x3lypg"))
+@pytest.mark.parametrize(("spin", "charge"), (("rks", 0), ("uks", 1)))
+def test_parameterized_d4_automatic_global_hybrid_force(
+    base: str, spin: str, charge: int
+) -> None:
+    """Check that detaching D4 changes neither the SCF graph nor its force owner."""
+    positions = np.array([[0.0, 0.0, -0.75], [0.0, 0.0, 0.75]])
+    numbers = np.array([1, 1], dtype=np.int32)
+    grid = GridSpec.treutler(3)
+
+    def run(
+        selector: str, coordinates: np.ndarray, properties: tuple[str, ...]
+    ) -> Result:
+        atoms = [
+            (int(number), tuple(xyz))
+            for number, xyz in zip(numbers, coordinates, strict=True)
+        ]
+        return Calculator(
+            method=selector,
+            basis="sto-3g",
+            device="cpu",
+            ks_options=KsOptions(grid=grid),
+        ).singlepoint(
+            atoms, charge=charge, multiplicity=charge + 1, properties=properties
+        )
+
+    parameter_name = f"{base.upper()}-D4(BJ-EEQ-ATM)"
+    selector = f"{base}-d4-{spin}"
+    electronic = run(f"{base}-{spin}", positions, ("energy", "forces"))
+    combined = run(selector, positions, ("energy", "forces"))
+    correction = evaluate_d4_correction(
+        parameter_name, numbers, positions, total_charge=charge, device="cpu"
+    )
+
+    assert combined.dispersion is not None
+    assert combined.dispersion.energy == pytest.approx(correction.energy, abs=2.0e-13)
+    assert combined.energy - electronic.energy == pytest.approx(
+        correction.energy, abs=2.0e-11
+    )
+    assert correction.gradient is not None
+    assert combined.forces is not None and electronic.forces is not None
+    np.testing.assert_allclose(
+        combined.forces - electronic.forces, -correction.gradient, atol=2.0e-11, rtol=0
+    )
+
+    # Independent derivative of the reconverged total energy; not an execution fallback.
+    step = 2.0e-4
+    displacement = np.zeros_like(positions)
+    displacement[1, 2] = step
+    forward = run(selector, positions + displacement, ("energy",)).energy
+    backward = run(selector, positions - displacement, ("energy",)).energy
+    assert combined.forces[1, 2] == pytest.approx(
+        -(forward - backward) / (2 * step), abs=3.0e-5, rel=0
     )

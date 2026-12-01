@@ -4,6 +4,7 @@
 #include <exception>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 
 #include "api/error.hpp"
@@ -14,9 +15,11 @@
 #include "dft/dispersion/d3_runtime.hpp"
 #include "dft/dispersion/d4_runtime.hpp"
 #include "dft/grid.hpp"
+#include "dft/host_force_resources.hpp"
 #include "dft/scf_diagnostic.hpp"
 #include "generated_ecp_ao.cuh"
 #include "integrals/s_integrals.hpp"
+#include "methods/batch_capabilities.hpp"
 #include "methods/dft_method.hpp"
 #include "methods/dft_method_preparation.hpp"
 #include "methods/method.hpp"
@@ -30,6 +33,7 @@
 #include "scf/cuda_batch.hpp"
 #include "scf/density_fitting.hpp"
 #include "scf/df_fock_capacity.hpp"
+#include "scf/fleet.hpp"
 #include "scf/hf_cuda_resources.hpp"
 #include "scf/hf_df_resources.hpp"
 #include "scf/hf_host_resources.hpp"
@@ -349,7 +353,8 @@ generativeqc_status generativeqc_ks_stationary_cuda_model_available_v1(
 static generativeqc_status resource_ks_stationary_cuda(
     const generativeqc_method_descriptor* descriptor, const std::uint64_t* shape,
     std::size_t shape_count, std::uint64_t* values, std::size_t count,
-    std::span<const std::uint32_t> elements) {
+    std::span<const std::uint32_t> elements,
+    std::optional<generativeqc::core::BasisRepresentation> representation = std::nullopt) {
   if (!descriptor || !shape || shape_count != 7 || !values || count != 9)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (!generativeqc::api::valid_descriptor(descriptor) ||
@@ -360,8 +365,8 @@ static generativeqc_status resource_ks_stationary_cuda(
     generativeqc::dft::CudaStationaryCapacity capacity;
     std::string detail;
     const auto status = generativeqc::methods::detail::dft_cuda_stationary_capacity(
-        *descriptor, std::span<const std::uint64_t>(shape, shape_count), capacity, detail,
-        elements);
+        *descriptor, std::span<const std::uint64_t>(shape, shape_count), capacity, detail, elements,
+        representation);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     const auto snapshot = generativeqc::dft::cuda_stationary_capacity_values(capacity);
     std::copy(snapshot.begin(), snapshot.end(), values);
@@ -386,6 +391,19 @@ GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_stationary_cuda_v2
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   return resource_ks_stationary_cuda(descriptor, shape, shape_count, values, count,
                                      {elements, element_count});
+}
+
+/** A topology receipt for layout-bound profiles, still without CUDA or SCF. */
+GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_stationary_cuda_v3(
+    const generativeqc_method_descriptor* descriptor, const std::uint64_t* shape,
+    std::size_t shape_count, const std::uint32_t* elements, std::size_t element_count,
+    std::int32_t representation, std::uint64_t* values, std::size_t count) {
+  if (!shape || shape_count != 7 || !elements || !element_count || element_count != shape[0] ||
+      (representation != GENERATIVEQC_BASIS_CARTESIAN &&
+       representation != GENERATIVEQC_BASIS_SPHERICAL))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  return resource_ks_stationary_cuda(descriptor, shape, shape_count, values, count,
+                                     {elements, element_count}, representation);
 }
 
 /** Snapshot retained owners and reserve journal slots before a replay begins.
@@ -528,6 +546,21 @@ GENERATIVEQC_API int generativeqc_resource_ks_cpu_compat_force_inventory_v1(
                              size_mul(range_sources * labels * labels * labels * labels, staging));
     }
 
+    std::size_t nonlocal_bytes = 0;
+    if (nonlocal_correlation) {
+      // The existing per-point allowance covers traversal arrays and the pair
+      // plan. Also reserve the AO jet tile, its scratch, and the Becke workspace.
+      const auto ao_tile = size_mul(10, size_mul(aos, std::min(tile_points, grid_points)));
+      const auto becke = size_add(generativeqc::dft::partition_derivative_elements(atoms), 1);
+      // Four native XYZ blocks, plus two copies of three published XYZ blocks
+      // and the two-word caller receipt (see cpu_nonlocal_compat_gradient).
+      const auto components = size_add(size_mul(30, atoms), 2);
+      const auto geometry = size_add(size_add(size_mul(4, aos), becke), components);
+      nonlocal_bytes = size_mul(
+          sizeof(double),
+          size_add(size_add(size_mul(40, grid_points), square), size_add(ao_tile, geometry)));
+    }
+
     // Snapshot/export copies and previous XC tile stay live across phases.
     const std::array<std::uint64_t, 9> blocks{
         size_add(size_mul(64, snapshot),
@@ -541,9 +574,7 @@ GENERATIVEQC_API int generativeqc_resource_ks_cpu_compat_force_inventory_v1(
         32U << 20,
         ecp,
         size_mul(192, size_mul(atoms, size_add(square, integral_terms))),
-        nonlocal_correlation
-            ? size_mul(8, size_add(size_add(size_mul(40, grid_points), square), size_mul(3, atoms)))
-            : 0};
+        nonlocal_bytes};
     constexpr auto maximum_bytes =
         static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
     if (std::ranges::any_of(blocks, [](auto bytes) { return bytes > maximum_bytes; })) return 6;
@@ -1626,6 +1657,35 @@ int generativeqc_resource_hf_cuda_fleet_v1(const std::uint64_t* shapes, std::siz
     return 0;
   } catch (...) {
     return -1;
+  }
+}
+
+/** Quote a cold Direct CUDA HF fleet at its prepared topology. This can query
+ * the live solver; never run it inside a leased execution, mutate the owner,
+ * or publish a partial inventory. Opaque allowances are reported separately. */
+GENERATIVEQC_API generativeqc_status generativeqc_resource_hf_cuda_prepared_quote_v1(
+    const generativeqc_batch* batch, unsigned forces, std::uint64_t* output, std::size_t count) {
+  if (!batch || !batch->context || !batch->plan || forces > 1 || !output || count != 7)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  try {
+    using namespace generativeqc;
+    std::lock_guard lock(batch->context->mutex);
+    const auto& lifecycle = batch->plan->execution_lifecycle();
+    if (lifecycle.running() || lifecycle.closed() || runtime::active_device_resource_ledger)
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    const auto* owner = dynamic_cast<const methods::BatchHfProjection*>(batch->plan.get());
+    if (!owner) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    scf::CudaDirectHfCapacity quote;
+    const auto status = owner->projection_fleet().quote_cuda_direct_resources(
+        forces != 0, std::nullopt, std::nullopt, quote);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    const std::array result{quote.resident_host, quote.resident_device, quote.resident_allowance,
+                            quote.retry_host,    quote.retry_device,    quote.host_peak,
+                            quote.device_peak};
+    std::copy(result.begin(), result.end(), output);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(nullptr);
   }
 }
 

@@ -48,6 +48,23 @@ macro(generativeqc_register_host_generated_sources target)
     COMMENT "Generating compiler-owned Direct-HF resident-PSSS schedule")
 
   generativeqc_register_named_ks_catalog(${target})
+  foreach(_method IN ITEMS M06-2X MN15)
+    string(TOLOWER "${_method}" _stem)
+    string(REPLACE "-" "_" _stem "${_stem}")
+    set(_host_point "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_${_stem}_stationary_host.hpp")
+    generativeqc_register_generated_sources(
+      TARGET ${target}
+      ADD_TO_TARGET
+      GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_xc_split_hybrid_stationary.py"
+      OUTPUTS "${_host_point}"
+      DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/split_hybrid_stationary.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/_generated_split_hybrids.py"
+      ARGS --method "${_method}" --output "${_host_point}" --value-only --host)
+  endforeach()
+  # The continued minority-spin coordinate must match the device point's FP64 rounding.
+  set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/methods/dft_method_preparation.cpp"
+    APPEND PROPERTY COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>")
   set(_host_range_points "${CMAKE_CURRENT_BINARY_DIR}/generated/host_range_points.cpp")
   generativeqc_register_generated_sources(
     TARGET ${target}
@@ -1072,13 +1089,13 @@ macro(generativeqc_register_cuda_generated_sources target)
       --policy-output "${GENERATIVEQC_DF_POLICY_HEADER}")
 
   # Orbital s/p/d/f and auxiliary through-g share generated shell reuse. Keep
-  # stable per-class output paths; profile edits must not reshuffle units.
+  # stable canonical A >= B output paths; logical dispatch remains ordered.
   set(GENERATIVEQC_DF_SHELL_UNIT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/df_shells")
   set(GENERATIVEQC_DF_SHELL_SOURCES)
   set(GENERATIVEQC_DF_SHELL_UNIT_OUTPUTS
       "${GENERATIVEQC_DF_SHELL_UNIT_DIRECTORY}/generated_df_shell_dispatch.hpp")
   foreach(_a RANGE 0 3)
-    foreach(_b RANGE 0 3)
+    foreach(_b RANGE 0 ${_a})
       foreach(_c RANGE 0 4)
         set(_class "${_a}${_b}${_c}")
         list(APPEND GENERATIVEQC_DF_SHELL_SOURCES

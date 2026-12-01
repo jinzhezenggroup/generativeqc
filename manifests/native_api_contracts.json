@@ -4233,6 +4233,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_r2scan3c_basis_record_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/method_catalog.h",
+      "signature_sha256": "da63cf54131c74fb57036fba71fe0524f603c4c598dcde234242a22eb70bf069",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_system_create_named_ks_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",

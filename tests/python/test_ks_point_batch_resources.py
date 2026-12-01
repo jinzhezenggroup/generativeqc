@@ -60,6 +60,25 @@ def _generate_stationary_nlc_parameters(folder: Path) -> None:
     )
 
 
+def _generate_host_split_hybrid_programs(folder: Path) -> None:
+    """Use the same host split-hybrid identities as the final-state validator."""
+    for method, stem in (("M06-2X", "m06_2x"), ("MN15", "mn15")):
+        subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools/generate_xc_split_hybrid_stationary.py"),
+                "--method",
+                method,
+                "--output",
+                str(folder / f"generated_{stem}_stationary_host.hpp"),
+                "--value-only",
+                "--host",
+            ],
+            check=True,
+            timeout=60,
+        )
+
+
 H2 = [(1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7))]
 CONTROLS = ("GENERATIVEQC_CUDA_XC_BATCH_TILES", "GENERATIVEQC_CUDA_XC_BATCH_BYTES")
 
@@ -174,7 +193,10 @@ void direct_jk_require(bool yes,const char* message) {
 }
 std::size_t direct_jk_product(std::size_t a,std::size_t b) { return runtime::size_mul(a,b); }
 """
+    source += _definition(direct, "struct CanonicalCartesianStorage") + ";\n"
     for signature in (
+        "std::size_t direct_jk_sum(",
+        "CanonicalCartesianStorage canonical_cartesian_storage(",
         "bool direct_coulomb_optional_authorized(",
         "std::size_t cuda_direct_jk_device_bytes(",
         "std::size_t cuda_direct_coulomb_device_bytes(",

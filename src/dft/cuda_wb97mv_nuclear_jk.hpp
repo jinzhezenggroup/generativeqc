@@ -53,6 +53,8 @@ struct CudaWb97mvJkOptions {
   /** Joint device-list and host-staging bound for the dense frozen sweep.
    * Zero or insufficient spare exact arena capacity uses generic reduction. */
   std::size_t max_frozen_owner_bytes{64ULL << 20};
+  /** Optional window-local full-range s/p/d mixed jets and source descriptors. */
+  std::size_t max_frozen_multi_right_bytes{};
   std::size_t max_groups{100'000};
   /** Bounded canonical-source replay when the ordered schedule or its requested
    * resident jet cache does not fit. Source/work bounds still apply across all
@@ -62,7 +64,8 @@ struct CudaWb97mvJkOptions {
   std::size_t max_source_groups{100'000};
   /** On the directional action path, the resident host group limit may
    * select a one-window replay instead of refusing unscreened sources.
-   * Every source is still counted against the aggregate work limits. */
+   * Every source is still counted against the aggregate work limits.
+   * Window replay requires a non-capturing execution stream. */
   bool replay_unscreened_sources{};
   /** Certified dense-only replay bounds individually visited sources per pass.
    * Skipped sources are visited only as bitmap words, separately bounded by
@@ -133,6 +136,13 @@ struct CudaWb97mvJkWork {
   std::uint64_t indexed_component_blocks{};
   std::uint64_t frozen_field_values{}, frozen_local_values{}, frozen_owner_segments{},
       frozen_local_fold_launches{};
+  // Ordinary ERI geometry/Boys binds, including actual prepared-record fills.
+  // The separate certified contracted-Coulomb algorithm has its own work model.
+  std::uint64_t primitive_geometry_evaluations{};
+  // Per-primitive 12-field JVP lanes emitted by the multi-right producer.
+  std::uint64_t frozen_mixed_right_lanes{}, frozen_multi_right_windows{},
+      frozen_multi_right_sources{};
+  std::size_t frozen_multi_right_bytes{};
 };
 
 /** The source census is the only admission failure a certified omission can retry. */
@@ -180,6 +190,7 @@ class CudaWb97mvNuclearJk {
                       const integrals::CoulombDerivativeOmissions* omissions = nullptr,
                       CudaWb97mvJkAdmissionFailure* failure = nullptr) noexcept;
     std::size_t bytes() const noexcept;
+    std::size_t frozen_multi_right_bytes() const noexcept;
 
    private:
     friend class CudaWb97mvNuclearJk;

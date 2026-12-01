@@ -1,4 +1,4 @@
-"""Lower host B88/ITYH variational points from their semilocal functional."""
+"""Lower host variational points from a selected semilocal functional."""
 
 from __future__ import annotations
 
@@ -8,20 +8,44 @@ from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
 
 from .expression_dispatch import build_energy_expression
+from .libxc_bulk import build_named_direct_program
 from .stationary_continuation import smooth_activation, smooth_floor
 
 if TYPE_CHECKING:
     from .spec import FunctionalSpec
 
-DOMAIN = "libxc-7.0/ityh-host-variational-v1"
+DOMAIN = "libxc-7.0/range-host-variational-v1"
 DOMAIN_VERSION = 0x49545901
 
 
-def emit_point(spec: FunctionalSpec, code: int) -> str:
+def emit_point(spec: FunctionalSpec, code: int, *, direct_libxc: bool) -> str:
     """Differentiate the continued energy in original Cartesian spin coordinates."""
-    graph, raw_energy, variables = build_energy_expression(spec)
-    names = ("ra", "rb", "ax", "ay", "az", "bx", "by", "bz")
-    ra, rb, ax, ay, az, bx, by, bz = physical = tuple(
+    if direct_libxc:
+        ((component, weight),) = spec.components
+        if weight != 1:
+            raise ValueError("direct Libxc point requires one unit-weight component")
+        program = build_named_direct_program(component)
+        projected = tuple(
+            name for name in program.features if not name.startswith("lapl_")
+        )
+        laplacians = tuple(
+            var
+            for name, var in zip(program.features, program.variables, strict=True)
+            if name.startswith("lapl_")
+        )
+        if projected != spec.features[: len(projected)] or any(
+            var.identifier in program.graph.topological_order((program.energy,))
+            for var in laplacians
+        ):
+            raise ValueError("direct Libxc point has incompatible feature coordinates")
+        graph, raw_energy = program.graph, program.energy
+        variables = tuple(graph.variable(name) for name in spec.features)
+        source_identity = program.identity
+    else:
+        graph, raw_energy, variables = build_energy_expression(spec)
+        source_identity = spec.identity
+    names = ("ra", "rb", "ax", "ay", "az", "bx", "by", "bz", "ta", "tb")
+    ra, rb, ax, ay, az, bx, by, bz, tau_a, tau_b = physical = tuple(
         graph.variable(f"host_{name}") for name in names
     )
     total = ra + rb
@@ -42,8 +66,8 @@ def emit_point(spec: FunctionalSpec, code: int) -> str:
         smooth_floor(sa, grad_limit),
         cross,
         smooth_floor(sb, grad_limit),
-        graph.constant(0),
-        graph.constant(0),
+        tau_a,
+        tau_b,
     )
     (energy,) = graph.replace_subexpressions(
         (raw_energy,), dict(zip(variables, transport, strict=True))
@@ -58,21 +82,29 @@ def emit_point(spec: FunctionalSpec, code: int) -> str:
                 "rho[0]",
                 "rho[1]",
                 *(f"grad[{spin}][{axis}]" for spin in range(2) for axis in range(3)),
+                "tau[0]",
+                "tau[1]",
             ),
             strict=True,
         )
     )
     emitter = ScalarCEmitter(graph, bindings, coalesce_branches=True)
     emitter.emit(roots)
-    energy_ref, va, vb, gax, gay, gaz, gbx, gby, gbz = map(emitter.reference, roots)
+    energy_ref, va, vb, gax, gay, gaz, gbx, gby, gbz, vta, vtb = map(
+        emitter.reference, roots
+    )
     body = "\n".join(emitter.lines)
-    digest = canonical_hash({"point": body, "method": spec.identity, "domain": DOMAIN})
-    symbol = f"host_ityh_{code:x}"
+    digest = canonical_hash(
+        {"point": body, "source": source_identity, "domain": DOMAIN}
+    )
+    symbol = f"host_range_{code:x}"
+    ingredient_mask = 15 if "tau" in spec.ingredients else 7
+    tau_arg = "tau" if ingredient_mask == 15 else ""
     return f"""inline SemilocalPointValue {symbol}(const double rho[2],
-    const double (&grad)[2][3], const double[2]) {{
+    const double (&grad)[2][3], const double {tau_arg}[2]) {{
 {body}
-  return {{{energy_ref}, {{{va}, {vb}}}, {{{{{gax}, {gay}, {gaz}}}, {{{gbx}, {gby}, {gbz}}}}}, {{}}}};
+  return {{{energy_ref}, {{{va}, {vb}}}, {{{{{gax}, {gay}, {gaz}}}, {{{gbx}, {gby}, {gbz}}}}}, {{0.5 * {vta}, 0.5 * {vtb}}}}};
 }}
 inline constexpr SemilocalPointProgram kPoint_{code:x}{{
-    "{spec.identifier}", "{digest}", 7U, {DOMAIN_VERSION}U, {symbol}}};
+    "{spec.identifier}", "{digest}", {ingredient_mask}U, {DOMAIN_VERSION}U, {symbol}}};
 """

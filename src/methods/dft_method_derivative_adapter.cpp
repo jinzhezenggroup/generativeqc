@@ -64,6 +64,30 @@ generativeqc_status dft_cuda_integral_gradient(PreparedBatch& batch, std::size_t
   return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
 }
 
+generativeqc_status dft_cpu_semilocal_compat_gradient_cached(
+    PreparedBatch& batch, std::size_t index, const dft::CudaKsFinalStateToken& expected,
+    const std::vector<scf::reference::Matrix>& density, std::size_t tile_points,
+    std::vector<double>& output, std::size_t maximum_bytes, std::uint64_t& numeric_bytes,
+    std::string& detail) {
+  if (auto* ks = dynamic_cast<KsBatchOwnerPort*>(&batch))
+    return ks->cpu_semilocal_compat_gradient(index, expected, density, tile_points, output,
+                                             maximum_bytes, numeric_bytes, detail);
+  detail = "CPU semilocal compatibility gradients require a native KS batch";
+  return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+}
+
+generativeqc_status dft_cpu_nonlocal_compat_gradient_cached(
+    PreparedBatch& batch, std::size_t index, const dft::CudaKsFinalStateToken& expected,
+    const std::vector<scf::reference::Matrix>& density, std::size_t tile_points,
+    std::vector<double>& output, std::size_t maximum_bytes, std::array<std::uint64_t, 2>& work,
+    std::string& detail) {
+  if (auto* ks = dynamic_cast<KsBatchOwnerPort*>(&batch))
+    return ks->cpu_nonlocal_compat_gradient(index, expected, density, tile_points, output,
+                                            maximum_bytes, work, detail);
+  detail = "CPU nonlocal compatibility gradients require a native KS batch";
+  return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+}
+
 generativeqc_status dft_density_fitted_integral_gradient_cached(
     PreparedBatch& batch, std::size_t index, const dft::CudaKsFinalStateToken& expected,
     const std::vector<scf::reference::Matrix>& density,

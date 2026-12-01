@@ -49,7 +49,7 @@ struct CudaKsWb97mvHessianOptions {
   // The mandatory planner bounds bytes and mathematical work before expanding
   // attraction centers. An additional fixed descriptor count is unnecessary.
   integrals::CudaOneElectronOptions one_electron{.max_jobs = SIZE_MAX};
-  CudaWb97mvJkOptions exact{};
+  CudaWb97mvJkOptions exact{.max_frozen_multi_right_bytes = 256ULL << 20};
   CudaWb97mvDfOptions fitted{};
   integrals::CudaDfNuclearOptions raw_df{.max_groups = SIZE_MAX};
   integrals::CudaEcpNuclearOptions ecp{};
@@ -61,13 +61,18 @@ inline bool has_wide_dense_cuda_hessian_lease(const CudaKsWb97mvHessianOptions& 
   return options.max_resident_cpks_bytes >= cuda_hessian_wide_resident_cpks_bytes;
 }
 
+inline bool has_explicit_wide_cuda_hessian_capacity(
+    const CudaKsWb97mvHessianOptions& options) noexcept {
+  return options.max_device_bytes >= (8ULL << 30) &&
+         options.grid.max_workspace_bytes >= (4ULL << 30) &&
+         options.exact.max_workspace_bytes >= (3ULL << 30);
+}
+
 /** Resolve the finite wide dense work profile for callers that explicitly
  * reserve larger grid, integral and aggregate device arenas. The backend still
  * charges each actual allocation and retains its own numerical/work gates. */
 inline void configure_wide_dense_cuda_hessian(CudaKsWb97mvHessianOptions& options) noexcept {
-  if (options.max_device_bytes < (8ULL << 30) || options.grid.max_workspace_bytes < (4ULL << 30) ||
-      options.exact.max_workspace_bytes < (3ULL << 30))
-    return;
+  if (!has_explicit_wide_cuda_hessian_capacity(options)) return;
   options.geometry.max_partition_pairs = 1ULL << 29;
   options.induced.max_device_bytes = 4ULL << 30;
   options.induced.max_direct_eri_evaluations = 1ULL << 27;
@@ -197,6 +202,9 @@ class CudaKsWb97mvHessian {
   CudaKsWb97mvHessianWork work() const noexcept;
 
  private:
+  cudaError_t hessian_attempt(double* output, cudaStream_t stream,
+                              CudaKsWb97mvHessianResult& result, bool allow_cartesian_column,
+                              bool& repair_exhausted) noexcept;
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

@@ -142,6 +142,19 @@ class BatchResult:
             raise RuntimeError("batched item failures: " + "; ".join(failures))
 
 
+@dataclass(frozen=True)
+class _ProgressiveNativeHandleTransfer:
+    """Prepared-batch handles offered for synchronous native ownership."""
+
+    batch: int
+    context: int
+    owner: typing.Any = field(repr=False, compare=False)
+
+    def commit(self) -> None:
+        """Mark the offered handles borrowed by Python and owned by native code."""
+        self.owner._progressive_native_handles_owned = True
+
+
 class PreparedBatch:
     """Persistent topology-aware native fleet plan.
 
@@ -265,7 +278,7 @@ class PreparedBatch:
             if not (
                 ks_export
                 and calculator._native_cpu_second_order
-                and _hessian_request is None
+                and (_hessian_request is None or resource_plan is not None)
                 and _cold_rks_fock is None
                 and not shell_class_profiling
                 and not inactive_eigensolver_profiling
@@ -355,10 +368,11 @@ class PreparedBatch:
             )
             if ks_request is not None:
                 self._planned_properties = ks_request.identity.observables
+        # Native D4 joins the existing CPU hybrid energy-only replay contract.
         self._cpu_hybrid_energy_plan = (
             (resource_plan is not None or calculator._resource_budget is not None)
             and frozenset(self._planned_properties or ()) == {"energy"}
-            and calculator._direct_cpu_hybrid_energy_plan(self._effective_ks_options)
+            and calculator._direct_cpu_sealed_energy_plan(self._effective_ks_options)
         )
         prepared_properties = (
             calculator._resource_properties(self._planned_properties)
@@ -530,7 +544,7 @@ class PreparedBatch:
                 resource_native_name is None
                 or self._cpu_df_plan
                 or any(
-                    component not in requests
+                    component not in requests and component != _hessian_request
                     for component in self.resource_plan.requests
                 )
             ):
@@ -564,6 +578,12 @@ class PreparedBatch:
             if self.resource_plan is not None
             else frozenset()
         )
+        direct_host_correction = False
+        if host_resources is not None and dispersion_request is not None:
+            from .resources_d4 import cpu_native_only_request
+
+            direct_host_correction = cpu_native_only_request(dispersion_request)
+
         self._cpu_direct_host_force_plan = "forces" in direct_host_observables
         self._cpu_direct_host_plan = (
             host_resources is not None
@@ -578,7 +598,7 @@ class PreparedBatch:
             and host_hessian_budget is None
             and _hessian_request is None
             and _cold_rks_fock is None
-            and dispersion_request is None
+            and (dispersion_request is None or direct_host_correction)
             and resource_native_name is not None
             and (
                 not self._cpu_direct_host_force_plan
@@ -635,6 +655,7 @@ class PreparedBatch:
         )
         self._context = ctypes.c_void_p()
         self._batch = ctypes.c_void_p()
+        self._progressive_native_handles_owned = False
         auxiliary_handle = ctypes.c_void_p()
         self._shell_class_profiling = shell_class_profiling
         self._inactive_eigensolver_profiling = inactive_eigensolver_profiling
@@ -941,7 +962,10 @@ class PreparedBatch:
                     raise NotImplementedError(
                         "native dense force plans require native derivatives for every prepared item"
                     )
-            if native_name is not None and calculator._dispersion_method_ir is not None:
+            if native_name is not None and (
+                calculator._dispersion_method_ir is not None
+                or (dispersion_request is not None and calculator._device_name == "cpu")
+            ):
                 from ._named_ks import NativeKsDispersion
 
                 self._native_dispersion = NativeKsDispersion(self, native_graph)
@@ -1470,12 +1494,18 @@ class PreparedBatch:
             multiplicity=self._multiplicities[index],
         ) as basis:
             grid = calculator._ks_options.grid
+            atomic_numbers = tuple(atom.atomic_number for atom in atoms)
+            grid_points = grid.point_count(atomic_numbers)
+            if calculator._ks_options.has_separate_nonlocal_grid:
+                nonlocal_grid = calculator._ks_options.nonlocal_grid
+                assert nonlocal_grid is not None
+                grid_points += nonlocal_grid.point_count(atomic_numbers)
             cores, terms = (), ()
             if ecp_force:
                 cores, terms = resolve_ecp(calculator._basis, atoms)
             inventory = cpu_force_inventory(
                 basis,
-                grid_points=grid.point_count(a.atomic_number for a in atoms),
+                grid_points=grid_points,
                 ecp_terms=len(terms),
                 native_fitted_integrals=density_fitted_all_electron,
                 integral_terms=(
@@ -1507,7 +1537,11 @@ class PreparedBatch:
                 raise ValueError("CPU force additional-host byte budget exceeded")
             # Reject before exporting the live SCF/grid snapshot. The consumer
             # repeats admission using the actual exported shape and provider.
-            state = StationaryKsState.from_native(self, basis, index=index)
+            # Prepared XC leaves use the live native grid; only a declined
+            # leaf needs to materialize the bounded compatibility view.
+            state = StationaryKsState.from_native(
+                self, basis, index=index, defer_cpu_grid_wire=True
+            )
             try:
                 if state._source.backend != "cpu":
                     raise NotImplementedError(
@@ -1821,7 +1855,7 @@ class PreparedBatch:
             )
         if compute_forces and self._cpu_hybrid_energy_plan:
             raise NotImplementedError(
-                "Direct CPU hybrid energy-only resource plans cannot replay forces"
+                "Direct CPU native energy-only resource plans cannot replay forces"
             )
         if compute_forces and self._host_hessian_workspace_bytes is not None:
             raise NotImplementedError(
@@ -2629,13 +2663,86 @@ class PreparedBatch:
                 self._stationary_cuda_execution.close()
             self._stationary_cuda_execution = None
         if self._batch.value:
-            self._library.generativeqc_batch_destroy(self._batch)
+            if not self._progressive_native_handles_owned:
+                self._library.generativeqc_batch_destroy(self._batch)
             self._batch = ctypes.c_void_p()
         if self._context.value:
-            self._library.generativeqc_context_destroy(self._context)
+            if not self._progressive_native_handles_owned:
+                self._library.generativeqc_context_destroy(self._context)
             self._context = ctypes.c_void_p()
+        self._progressive_native_handles_owned = False
         if self._resource_ledger is not None:
             self._resource_ledger.close()
+
+    def _progressive_native_handle_transfer(
+        self, *, scheduler_library: typing.Any
+    ) -> _ProgressiveNativeHandleTransfer | None:
+        """Offer only isolated, ordinary one-item CPU RHF/UHF handles.
+
+        The progressive native controller borrows these handles only during its
+        synchronous callback schedule and destroys batch before context. Plans
+        with resource leases, auxiliary providers, or Python-owned sidecars keep
+        the existing Python close path. The scheduler and prepared owner must
+        also resolve to the same native image and source identity because the
+        scheduler's destroy functions consume both transferred handles.
+        """
+        self._ensure_open()
+        if self._progressive_native_handles_owned:
+            raise RuntimeError("progressive native handles were already transferred")
+        try:
+            same_native_image = os.path.samefile(
+                self._library._name, scheduler_library._name
+            )
+            same_source_identity = (
+                self._library.generativeqc_get_source_identity()
+                == scheduler_library.generativeqc_get_source_identity()
+            )
+        except (AttributeError, OSError, TypeError, ValueError):
+            same_native_image = False
+            same_source_identity = False
+        calculator = self._calculator
+        eligible = (
+            same_native_image
+            and same_source_identity
+            and len(self._systems) == 1
+            and calculator._device_name == "cpu"
+            and calculator._method in (_native.METHOD_RHF, _native.METHOD_UHF)
+            and calculator._density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and calculator._auxiliary_basis is None
+            and calculator._initial_guess is None
+            and calculator._resource_budget is None
+            and calculator._dispersion_method_ir is None
+            and self.resource_plan is None
+            and self._resource_ledger is None
+            and self._resource_prepare is None
+            and self.resource_diagnostics is None
+            and self._host_hessian_workspace_bytes is None
+            and self._hessian_request is None
+            and not self._shell_class_profiling
+            and not self._inactive_eigensolver_profiling
+            and self._ks_export
+            and not self._output_aware_cpu_forces
+            and not self._cpu_hybrid_energy_plan
+            and self._dispersion_batch is None
+            and self._native_dispersion is None
+            and self._stationary_cuda_execution is None
+            and self._snapshot_grid_cache is None
+            and self._fixed_ks_resource_replay is None
+            and not self._packed_force_plan
+            and not self._dense_force_plan
+            and not self._cpu_df_plan
+            and not self._cpu_df_force_plan
+            and not self._cpu_direct_host_plan
+            and not self._cpu_direct_host_force_plan
+            and not self._cuda_ks_host_plan
+            and self._batch.value
+            and self._context.value
+        )
+        if not eligible:
+            return None
+        return _ProgressiveNativeHandleTransfer(
+            self._batch.value, self._context.value, self
+        )
 
     def __enter__(self) -> Self:
         """Require an open batch and return it for context-managed use."""
