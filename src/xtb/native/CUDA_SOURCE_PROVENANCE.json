@@ -22,13 +22,13 @@
     "src/backends/cuda/gfn2_external_point_charges.cu": "Consume compiler-generated softened shell/point energy VJP force weight and Cartesian projection; retain stable softened distance, topology, zero-displacement handling, accumulation, and error/publication ownership. Bind unchanged FP64 accumulation calls to the shared runtime atomic primitive; preserve native/CAS arithmetic and existing reduction order.",
     "src/backends/cuda/gfn2_density.cu": "Consume compiler-owned bounded matrix tiling; preserve complete ordered orbital sums, finite-range checks, trace reductions, ragged spin packing and atomic per-system publication. Reuse the compiler tile width for disjoint final matrix copies after all per-system errors settle; scalar/channel diagnostics have one publishing tile. Consume the shared TensorIR weighted-Gram emitted fragment unchanged in default builds. An opt-in diagnostic build consumes a method-local instrumented sibling that counts actual checked-pair visits and records bounded per-CTA cycles without changing scientific arithmetic.",
     "src/backends/cuda/gfn2_occupations.cu": "Consume compiler-owned exact restricted-spin task sharing after full native admission; copy identical occupation and diagnostic outputs while preserving independent open-shell/unrestricted solves and all binary64 root, reduction, degeneracy and publication policies.",
-    "src/backends/cuda/gfn2_scc_setup_eigensolver.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy. Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
+    "src/backends/cuda/gfn2_scc_setup_eigensolver.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy. Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header. Use the configured inverse-iteration launch capacity consistently for workspace admission and large-bucket capture decisions.",
     "src/backends/cuda/gfn2_scc_setup_inputs.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy. Supply the maximum atom count as an ATM launch bound, not a batch-wide eligibility gate.",
     "src/backends/cuda/gfn2_scc_setup_topology.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy.",
     "src/runtime/gfn2_cuda_topology_staging.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy.",
-    "src/backends/cuda/gfn2_eigensolver.cu": "Consume the shared method-neutral symmetric-eigen provider and prepared workspace service; declare exact-capacity/mode domains while shared setup owns transactional maxima and checked Jacobi units; retain padded-capacity Jacobi binding, method arena validation, tridiagonal path, host execution order and every CUDA kernel byte. Consume shared phased generalized-eigen reduction and recovery through backend-only lower-triangular tensor lowering; bind actual solve count independently of physical system count and borrowed pointer-table capacity, preserving host call order, separate compacted recovery, provider selection and every device body. Keep the private CUDA ABI isolated from official provider headers through the shared opaque-handle, raw-32-bit-status generalized phase boundary.",
+    "src/backends/cuda/gfn2_eigensolver.cu": "Consume the shared method-neutral symmetric-eigen provider and prepared workspace service; declare exact-capacity/mode domains while shared setup owns transactional maxima and checked Jacobi units; retain padded-capacity Jacobi binding, method arena validation, tridiagonal path, host execution order and every CUDA kernel byte. Consume shared phased generalized-eigen reduction and recovery through backend-only lower-triangular tensor lowering; bind actual solve count independently of physical system count and borrowed pointer-table capacity, preserving host call order, separate compacted recovery, provider selection and every device body. Keep the private CUDA ABI isolated from official provider headers through the shared opaque-handle, raw-32-bit-status generalized phase boundary. Query configured inverse-iteration pivot capacity during setup and use it in dispatch without a capture-time query.",
     "src/backends/cuda/gfn2_scc_mixer.cu": "Consume candidate-selected shared ordered-history TensorIR scalar algebra and chronological-overlay, full Gram/RHS, strided Cholesky and seeded-correction schedules. Retain native packing, norms, weight/convergence policy, activity guards, launch/barrier order, error wrappers, scratch and persistent publication, and existing compiler FMA policy. Add default-off CTA stage-cycle and actual history-visit receipts without changing the ordered arithmetic.",
-    "src/backends/cuda/gfn2_eigensolver.cuh": "Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
+    "src/backends/cuda/gfn2_eigensolver.cuh": "Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header. Carry the setup-owned inverse-iteration pivot capacity in the borrowed workspace and share provider admission with setup.",
     "src/backends/cuda/gfn2_scc_iteration.cuh": "Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
     "src/backends/cuda/gfn2_scc_setup_eigensolver.cuh": "Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
     "src/runtime/backend.hpp": "Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior."
@@ -139,12 +139,12 @@
     "src/backends/cuda/gfn2_eigensolver.cu": {
       "adapted": true,
       "upstream_sha256": "c4bef7285e6afd0b880a060da005799aa65371135d14e5ad846d4e172b357c54",
-      "vendored_sha256": "2c9e7134b1f4097eff69fdad29b5b86110521a77f0bbe5b3e4f61bf063e50ab3"
+      "vendored_sha256": "3c846adc7a56a7fa5f73479488f64c2f1ba03c132d067d92af929446fdda7e87"
     },
     "src/backends/cuda/gfn2_eigensolver.cuh": {
       "adapted": true,
       "upstream_sha256": "c6e338e098cbdc9d8623be85c1f27648e03e40bfa51949065d95dd0db1910bbf",
-      "vendored_sha256": "3e41bcda4068739a1809a785ac2e7b8abf00f655bd13082aaacbf433bdec3651"
+      "vendored_sha256": "44eec65e46cde8d323d88062dc1047a093bd52b1a4b604c16b3f7f9f860da842"
     },
     "src/backends/cuda/gfn2_electric_field.cu": {
       "adapted": true,
@@ -534,7 +534,7 @@
     "src/backends/cuda/gfn2_scc_setup_eigensolver.cu": {
       "adapted": true,
       "upstream_sha256": "b53efa1527059556065800aa9c455a3ab361a3e0f639b24a201f9edae81e7f07",
-      "vendored_sha256": "b8f4e533b6633cf58cef7fe7dc00d2c329dff69575a707cb7d587dd78d4c2697"
+      "vendored_sha256": "11fba51129130dcd50b7cd42771e3675933f68b94c2c83e9f00dd9e0ea6e05f5"
     },
     "src/backends/cuda/gfn2_scc_setup_eigensolver.cuh": {
       "adapted": true,
