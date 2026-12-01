@@ -1,0 +1,897 @@
+{
+ "schema": "t1x-dft-pilot-protocol-analysis/1",
+ "units": {
+  "energy": "Eh",
+  "force": "Eh/Bohr",
+  "label_hartree_ev": 27.211386024367243,
+  "label_bohr_angstrom": 0.5291772105638411,
+  "source": "ase.units 3.22.1, CODATA 2014 constants and formulas"
+ },
+ "reference_variant": "sph-direct-l3",
+ "counts": {
+  "sph-direct-l3": {
+   "returned": 95
+  },
+  "cart-direct-l3": {
+   "returned": 95
+  },
+  "sph-dfjk-l3": {
+   "returned": 95
+  }
+ },
+ "label_dtypes": [
+  [
+   "float64",
+   "float64",
+   "float64"
+  ]
+ ],
+ "against_labels": {
+  "sph-direct-l3": {
+   "pooled": {
+    "streams": 12,
+    "structures": 95,
+    "offset_min": -0.00032126101210191597,
+    "offset_max": -0.0001819521581651884,
+    "energy_centered_max_abs": 0.0001047230917592401,
+    "energy_centered_rms": 3.244735027373969e-05,
+    "energy_centered_rms_worst_stream": 6.290640497990616e-05,
+    "force_max_abs": 0.0003976552222952391,
+    "force_rms": 7.927313041950515e-05,
+    "force_rms_worst_stream": 0.00011073882700859146
+   },
+   "per_stream": {
+    "C2H2N4/rxn0834": {
+     "offset": -0.0001819521581651884,
+     "energy_centered": {
+      "max_abs": 0.0001047230917592401,
+      "rms": 6.290640497990616e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.00030569827385214986,
+      "rms": 0.00011073882700859146,
+      "n": 192
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 88,
+     "grid_points_first": 103680
+    },
+    "C2H3N3O/rxn4177": {
+     "offset": -0.00032126101210191597,
+     "energy_centered": {
+      "max_abs": 4.060579853363118e-05,
+      "rms": 2.872884694893069e-05,
+      "n": 7
+     },
+     "force": {
+      "max_abs": 0.00021991782592291342,
+      "rms": 7.620615088461434e-05,
+      "n": 189
+     },
+     "structures": 7,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 90,
+     "grid_points_first": 113664
+    },
+    "C3H4N2O2/rxn6523": {
+     "offset": -0.0002903184532527803,
+     "energy_centered": {
+      "max_abs": 7.625883439743575e-05,
+      "rms": 4.857787988693387e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.00032178530927426396,
+      "rms": 8.629068963599294e-05,
+      "n": 264
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 106,
+     "grid_points_first": 137728
+    },
+    "C3H6O2/rxn0045": {
+     "offset": -0.0002525196158345011,
+     "energy_centered": {
+      "max_abs": 6.0698061155051164e-05,
+      "rms": 2.902201794855419e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.00036438391392303385,
+      "rms": 8.322882255284777e-05,
+      "n": 264
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 82,
+     "grid_points_first": 129536
+    },
+    "C4H6O2/rxn4050": {
+     "offset": -0.00020731814138486016,
+     "energy_centered": {
+      "max_abs": 2.043702513532253e-05,
+      "rms": 9.59782887089433e-06,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0002933413754504094,
+      "rms": 8.517668362048597e-05,
+      "n": 288
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 96,
+     "grid_points_first": 143616
+    },
+    "C4H6N2O/rxn9681": {
+     "offset": -0.0002913095508887409,
+     "energy_centered": {
+      "max_abs": 2.7205330397350735e-05,
+      "rms": 1.3799817218813064e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.00028588573874721525,
+      "rms": 7.88612262769098e-05,
+      "n": 312
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 110,
+     "grid_points_first": 157440
+    },
+    "C5H8O/rxn2470": {
+     "offset": -0.00023040576197530527,
+     "energy_centered": {
+      "max_abs": 6.492631624865908e-05,
+      "rms": 3.974321981810574e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.00023772210448053853,
+      "rms": 7.59292536102569e-05,
+      "n": 336
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 100,
+     "grid_points_first": 163328
+    },
+    "C4H9NO/rxn0782": {
+     "offset": -0.0002917857335162921,
+     "energy_centered": {
+      "max_abs": 4.0093821944253705e-05,
+      "rms": 2.3705333239015295e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0003976552222952391,
+      "rms": 7.948400546726325e-05,
+      "n": 360
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 102,
+     "grid_points_first": 172800
+    },
+    "C5H10O2/rxn5719": {
+     "offset": -0.0003175654340665801,
+     "energy_centered": {
+      "max_abs": 3.653547806692359e-05,
+      "rms": 2.648563572262716e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0002609099744036667,
+      "rms": 8.012133798682549e-05,
+      "n": 408
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 118,
+     "grid_points_first": 196864
+    },
+    "C5H9NO/rxn6282": {
+     "offset": -0.00024992740754470333,
+     "energy_centered": {
+      "max_abs": 5.2593232787501165e-05,
+      "rms": 2.5445032100738044e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.00031336726619742505,
+      "rms": 6.832002785748678e-05,
+      "n": 384
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 116,
+     "grid_points_first": 186880
+    },
+    "C6H12O/rxn5941": {
+     "offset": -0.00024859925721898435,
+     "energy_centered": {
+      "max_abs": 4.278703087834401e-05,
+      "rms": 2.7497540922596118e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0002740411953094295,
+      "rms": 7.612356343470773e-05,
+      "n": 456
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 122,
+     "grid_points_first": 216576
+    },
+    "C5H11NO/rxn6130": {
+     "offset": -0.0002980189976895531,
+     "energy_centered": {
+      "max_abs": 1.9267127136401996e-05,
+      "rms": 9.581632501728354e-06,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0002762031889807167,
+      "rms": 6.583476187126159e-05,
+      "n": 432
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 120,
+     "grid_points_first": 206592
+    }
+   }
+  },
+  "cart-direct-l3": {
+   "pooled": {
+    "streams": 12,
+    "structures": 95,
+    "offset_min": 0.002994140928798572,
+    "offset_max": 0.0058253063096032065,
+    "energy_centered_max_abs": 0.0009247161869581078,
+    "energy_centered_rms": 0.0002259789370845984,
+    "energy_centered_rms_worst_stream": 0.0005214517009205831,
+    "force_max_abs": 0.0017193501837649843,
+    "force_rms": 0.00017764578425274617,
+    "force_rms_worst_stream": 0.00030631430211660725
+   },
+   "per_stream": {
+    "C2H2N4/rxn0834": {
+     "offset": 0.0058253063096032065,
+     "energy_centered": {
+      "max_abs": 0.0009247161869581078,
+      "rms": 0.0005214517009205831,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0008006814081163095,
+      "rms": 0.00030631430211660725,
+      "n": 192
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 94,
+     "grid_points_first": 103680
+    },
+    "C2H3N3O/rxn4177": {
+     "offset": 0.004799113907016103,
+     "energy_centered": {
+      "max_abs": 0.00013645270913847148,
+      "rms": 0.00010114026435806038,
+      "n": 7
+     },
+     "force": {
+      "max_abs": 0.0008833227717735948,
+      "rms": 0.0002916465832866649,
+      "n": 189
+     },
+     "structures": 7,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 96,
+     "grid_points_first": 113664
+    },
+    "C3H4N2O2/rxn6523": {
+     "offset": 0.005374780364562071,
+     "energy_centered": {
+      "max_abs": 0.0005529458707798085,
+      "rms": 0.00033205126326286706,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0017193501837649843,
+      "rms": 0.00029465880302454177,
+      "n": 264
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 113,
+     "grid_points_first": 137728
+    },
+    "C3H6O2/rxn0045": {
+     "offset": 0.0034361883686315764,
+     "energy_centered": {
+      "max_abs": 0.0002765904171369016,
+      "rms": 0.0001922268674278563,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0009826144200671574,
+      "rms": 0.00020452026431076002,
+      "n": 264
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 87,
+     "grid_points_first": 129536
+    },
+    "C4H6O2/rxn4050": {
+     "offset": 0.004000492307973502,
+     "energy_centered": {
+      "max_abs": 0.00024142810985239294,
+      "rms": 0.00018503121614037312,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0007631805509695361,
+      "rms": 0.0001678109027428517,
+      "n": 288
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 102,
+     "grid_points_first": 143616
+    },
+    "C4H6N2O/rxn9681": {
+     "offset": 0.003974174861397728,
+     "energy_centered": {
+      "max_abs": 8.322269674465588e-05,
+      "rms": 4.320440603159582e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0005399983909642488,
+      "rms": 0.00014145011962021399,
+      "n": 312
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 117,
+     "grid_points_first": 157440
+    },
+    "C5H8O/rxn2470": {
+     "offset": 0.002994140928798572,
+     "energy_centered": {
+      "max_abs": 0.00019226089373347577,
+      "rms": 7.795149682242119e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0006456107510758424,
+      "rms": 9.73521668087809e-05,
+      "n": 336
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 106,
+     "grid_points_first": 163328
+    },
+    "C4H9NO/rxn0782": {
+     "offset": 0.0035113079898323463,
+     "energy_centered": {
+      "max_abs": 0.0004131984054325244,
+      "rms": 0.00016397178928730284,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0007104999169970695,
+      "rms": 0.00011811764651760288,
+      "n": 360
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 108,
+     "grid_points_first": 172800
+    },
+    "C5H10O2/rxn5719": {
+     "offset": 0.0038336810099579566,
+     "energy_centered": {
+      "max_abs": 0.00031434594166768193,
+      "rms": 0.00020857633820040738,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.000580477132100217,
+      "rms": 0.00014607246732113857,
+      "n": 408
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 125,
+     "grid_points_first": 196864
+    },
+    "C5H9NO/rxn6282": {
+     "offset": 0.003746061241479026,
+     "energy_centered": {
+      "max_abs": 5.151406850956164e-05,
+      "rms": 2.9902816660328303e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.000739430758113582,
+      "rms": 0.00017357916541944421,
+      "n": 384
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 123,
+     "grid_points_first": 186880
+    },
+    "C6H12O/rxn5941": {
+     "offset": 0.003392711130089765,
+     "energy_centered": {
+      "max_abs": 0.00017037777146811095,
+      "rms": 0.00010902268179376655,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0005747804938785641,
+      "rms": 0.00010913957163670024,
+      "n": 456
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 129,
+     "grid_points_first": 216576
+    },
+    "C5H11NO/rxn6130": {
+     "offset": 0.003949064900588439,
+     "energy_centered": {
+      "max_abs": 0.0004033429137493272,
+      "rms": 0.0002302001566214155,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0006893474471994481,
+      "rms": 0.00012057837336885749,
+      "n": 432
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 127,
+     "grid_points_first": 206592
+    }
+   }
+  },
+  "sph-dfjk-l3": {
+   "pooled": {
+    "streams": 12,
+    "structures": 95,
+    "offset_min": -0.0002683481525634436,
+    "offset_max": -0.00011822599111610543,
+    "energy_centered_max_abs": 0.00010329283699661573,
+    "energy_centered_rms": 2.9124657705049705e-05,
+    "energy_centered_rms_worst_stream": 5.610584058835418e-05,
+    "force_max_abs": 0.00040209862896207105,
+    "force_rms": 7.525719093341299e-05,
+    "force_rms_worst_stream": 0.0001071444339323413
+   },
+   "per_stream": {
+    "C2H2N4/rxn0834": {
+     "offset": -0.0001429591886505932,
+     "energy_centered": {
+      "max_abs": 0.00010329283699661573,
+      "rms": 5.610584058835418e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.00030558359980411475,
+      "rms": 0.0001071444339323413,
+      "n": 192
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 88,
+     "grid_points_first": 103680
+    },
+    "C2H3N3O/rxn4177": {
+     "offset": -0.0002683481525634436,
+     "energy_centered": {
+      "max_abs": 3.379544781572416e-05,
+      "rms": 2.417576622367117e-05,
+      "n": 7
+     },
+     "force": {
+      "max_abs": 0.00022216154216238293,
+      "rms": 7.352318983569886e-05,
+      "n": 189
+     },
+     "structures": 7,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 90,
+     "grid_points_first": 113664
+    },
+    "C3H4N2O2/rxn6523": {
+     "offset": -0.00021882284325158707,
+     "energy_centered": {
+      "max_abs": 7.482462801533529e-05,
+      "rms": 4.7563638463950015e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.00031367617692731886,
+      "rms": 8.511846952691887e-05,
+      "n": 264
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 106,
+     "grid_points_first": 137728
+    },
+    "C3H6O2/rxn0045": {
+     "offset": -0.00016438793018380693,
+     "energy_centered": {
+      "max_abs": 5.908903101214946e-05,
+      "rms": 2.9278921245081193e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0003714316094062427,
+      "rms": 7.862644662653072e-05,
+      "n": 264
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 82,
+     "grid_points_first": 129536
+    },
+    "C4H6O2/rxn4050": {
+     "offset": -0.00012818948874127045,
+     "energy_centered": {
+      "max_abs": 1.2371987459403044e-05,
+      "rms": 6.045582580517118e-06,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.00029549767843191355,
+      "rms": 8.172992403446082e-05,
+      "n": 288
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 96,
+     "grid_points_first": 143616
+    },
+    "C4H6N2O/rxn9681": {
+     "offset": -0.0002092772869843884,
+     "energy_centered": {
+      "max_abs": 2.739526266282155e-05,
+      "rms": 1.329916287306465e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0002735732640336547,
+      "rms": 7.496056454800734e-05,
+      "n": 312
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 110,
+     "grid_points_first": 157440
+    },
+    "C5H8O/rxn2470": {
+     "offset": -0.00013236281501605163,
+     "energy_centered": {
+      "max_abs": 5.4368256094505796e-05,
+      "rms": 3.286437192531805e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.00023542973912344577,
+      "rms": 7.120152832287351e-05,
+      "n": 336
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 100,
+     "grid_points_first": 163328
+    },
+    "C4H9NO/rxn0782": {
+     "offset": -0.0001927873043214845,
+     "energy_centered": {
+      "max_abs": 3.5658054990506116e-05,
+      "rms": 2.4048826109606504e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.00040209862896207105,
+      "rms": 7.413780187647196e-05,
+      "n": 360
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 102,
+     "grid_points_first": 172800
+    },
+    "C5H10O2/rxn5719": {
+     "offset": -0.0001840959894607863,
+     "energy_centered": {
+      "max_abs": 2.370633476544981e-05,
+      "rms": 1.5296002597525914e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.00026405703215868354,
+      "rms": 7.55413186432367e-05,
+      "n": 408
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 118,
+     "grid_points_first": 196864
+    },
+    "C5H9NO/rxn6282": {
+     "offset": -0.00014374047274401391,
+     "energy_centered": {
+      "max_abs": 4.481797204647364e-05,
+      "rms": 2.193534580393069e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0002813696079579563,
+      "rms": 6.448824272746901e-05,
+      "n": 384
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 116,
+     "grid_points_first": 186880
+    },
+    "C6H12O/rxn5941": {
+     "offset": -0.00011822599111610543,
+     "energy_centered": {
+      "max_abs": 3.785130928690705e-05,
+      "rms": 2.515230136411849e-05,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.0002750862846604889,
+      "rms": 7.17029423109667e-05,
+      "n": 456
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 122,
+     "grid_points_first": 216576
+    },
+    "C5H11NO/rxn6130": {
+     "offset": -0.0001742138328424403,
+     "energy_centered": {
+      "max_abs": 1.5951545726977656e-05,
+      "rms": 8.630926693618584e-06,
+      "n": 8
+     },
+     "force": {
+      "max_abs": 0.00025012758892974904,
+      "rms": 6.093329580500155e-05,
+      "n": 432
+     },
+     "structures": 8,
+     "roles": [
+      "path",
+      "product",
+      "reactant",
+      "transition_state"
+     ],
+     "nao": 120,
+     "grid_points_first": 206592
+    }
+   }
+  }
+ },
+ "against_reference": {
+  "cart-direct-l3": {
+   "streams": 12,
+   "structures": 95,
+   "offset_min": 0.0032245466907738773,
+   "offset_max": 0.006007258467768395,
+   "energy_centered_max_abs": 0.0008199930951988676,
+   "energy_centered_rms": 0.00021490774322542063,
+   "energy_centered_rms_worst_stream": 0.00045890851849332114,
+   "force_max_abs": 0.0014510394910052238,
+   "force_rms": 0.00015825892641428317,
+   "force_rms_worst_stream": 0.0002699745925823161
+  },
+  "sph-dfjk-l3": {
+   "streams": 12,
+   "structures": 95,
+   "offset_min": 3.899296951459519e-05,
+   "offset_max": 0.0001334694446057938,
+   "energy_centered_max_abs": 1.948620801783818e-05,
+   "energy_centered_rms": 6.432960758928438e-06,
+   "energy_centered_rms_worst_stream": 1.254043162004599e-05,
+   "force_max_abs": 5.480587364470324e-05,
+   "force_rms": 1.257453419835771e-05,
+   "force_rms_worst_stream": 1.5148747865278396e-05
+  }
+ }
+}

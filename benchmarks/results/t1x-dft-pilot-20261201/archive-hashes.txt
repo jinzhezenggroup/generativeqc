@@ -1,0 +1,4 @@
+Transition1x.h5 (figshare 10.6084/m9.figshare.19614657.v4, file id 36035789)
+bytes  6623929000
+md5    faab0413cf6b042b6d50e6272dea9a8c  (figshare supplied_md5 and computed_md5; recomputed locally and on qz)
+sha256 6a20f8a3f49c50d462270d10d4c44ca102e788072e2096a91d70b5a0f598b629

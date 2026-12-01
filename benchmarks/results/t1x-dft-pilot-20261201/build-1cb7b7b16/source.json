@@ -1,0 +1,15 @@
+{
+  "revision": "1cb7b7b1637bbf0fefb2f3a617ce9112468c1135",
+  "tree": "4ff47934f1d0eaf5f954d703770f97a6cfa69e32",
+  "source_archive_sha256": "faf11b143e795ca06f621e4e28755c17a25cc61dee1c08bf0be68847d47b1cd5",
+  "native_source_identity": "5a59b6a2ed49a53b3bce1207ac98698c30b1bb6d3a730681ffe51abc8243b4e9",
+  "task_files": {
+    "build_task.py": "82e669f095324fc91d1957572bfc1613e5c0690dfd247f0a473160e9655cfdfb",
+    "stage_remote.py": "cfc3051690540b19445989e273b2a62bd3736bcd9f18b182e1fa86af250c0d8f"
+  },
+  "authorization": "User 2026-12-01 (via claude-fix-paper): dft-t1x session owns the Transition1x DFT pilot; standing 2026-11-29 grant for persistent qz GPU notebooks and pilot Jobs",
+  "protocol": {
+    "build": "origin/master 1cb7b7b16 (2026-12-01T14:08:00Z), #3181 flags, stationary AOT b3lyp_rks;wb97mv_rks",
+    "use": "Transition1x pilot: protocol factor experiment and B3LYP/6-31G(d) quick test"
+  }
+}
