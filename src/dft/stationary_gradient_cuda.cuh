@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <limits>
+#include <numeric>
 #include <vector>
 
 #include "../tensor/cuda_runtime.cuh"
@@ -22,6 +23,14 @@
 namespace generativeqc_stationary_cuda {
 using namespace generativeqc_tensor;
 constexpr size_t record_stride = 26, task_stride = 9;
+struct OrderedAoTaskInput {
+  const int64_t *ao_ranges{}, *component_counts{}, *component_labels{};
+  const double* component_coefficients{};
+  const int64_t *kinds{}, *attraction_kinds{};
+  const double* ionic_charges{};
+  size_t component_width{}, component_stride{};
+};
+
 struct Owner {
   Context context;
 #if defined(GENERATIVEQC_NATIVE_STAGED_POINT)
@@ -1220,6 +1229,154 @@ int stationary_tasks(void* pointer, const int64_t* tasks, const double* charges,
     profile_elapsed(*p, p->primitive_reduction_ms, p->stage2, p->stage3);
   });
 }
+
+/** Own the ordered AO fallback schedule without changing the generated task
+ * kernels. Reuse the caller's descriptor staging and sort only one bounded
+ * submission at a time. The compiler still determines kind IDs and Cartesian
+ * coefficients; this code only resolves their transport order. */
+int stationary_ordered_ao_tasks_v1(void* pointer, int64_t source, unsigned rank,
+                                   const generativeqc_stationary_cuda::OrderedAoTaskInput* input,
+                                   int64_t* scratch, double* scratch_charges, size_t capacity,
+                                   uint64_t* receipt, size_t receipt_count, char* error,
+                                   size_t size) {
+  using namespace generativeqc_stationary_cuda;
+  auto* owner = static_cast<Owner*>(pointer);
+  int status = 0;
+  const int admission = guarded(owner, error, size, [&] {
+    if (!owner || !input || !scratch || !scratch_charges || !receipt || receipt_count != 4 ||
+        !capacity || capacity > owner->task_capacity || capacity > SIZE_MAX / task_stride ||
+        !stationary_integral_source(source) || (rank != 2 && rank != 4) || !owner->aos ||
+        !input->ao_ranges || !input->kinds || !input->component_labels || !input->component_width ||
+        (input->component_stride != 1 && input->component_stride != 3) ||
+        ((input->component_counts != nullptr) != (input->component_stride == 3)) ||
+        ((input->component_coefficients != nullptr) != (input->component_stride == 3)) ||
+        ((input->attraction_kinds != nullptr) != (input->ionic_charges != nullptr)) ||
+        (input->attraction_kinds && rank != 2))
+      throw std::invalid_argument("invalid ordered stationary AO task binding");
+    check(*owner);
+    size_t logical_size = 1, kind_size = 1, largest_contraction = 0;
+    for (unsigned axis = 0; axis < rank; ++axis) {
+      if (logical_size > SIZE_MAX / owner->aos || kind_size > SIZE_MAX / input->component_width)
+        throw std::invalid_argument("ordered stationary AO task extent overflow");
+      logical_size *= owner->aos;
+      kind_size *= input->component_width;
+    }
+    for (size_t ao = 0; ao < owner->aos; ++ao) {
+      const auto primitives = input->ao_ranges[2 * ao + 1];
+      const auto terms = input->component_counts ? input->component_counts[ao] : 1;
+      if (primitives <= 0 || uint64_t(primitives) > owner->primitives || terms <= 0 ||
+          uint64_t(terms) > input->component_stride)
+        throw std::invalid_argument("invalid ordered stationary AO topology");
+      largest_contraction = std::max(largest_contraction, size_t(primitives));
+      for (size_t term = 0; term < size_t(terms); ++term) {
+        const auto index = ao * input->component_stride + term;
+        const auto label = input->component_labels[index];
+        if (label < 0 || size_t(label) >= input->component_width ||
+            (input->component_coefficients && !std::isfinite(input->component_coefficients[index])))
+          throw std::invalid_argument("invalid ordered stationary AO component");
+      }
+    }
+    if (input->ionic_charges)
+      for (size_t atom = 0; atom < owner->atoms; ++atom)
+        if (!std::isfinite(input->ionic_charges[atom]))
+          throw std::invalid_argument("invalid ordered stationary ionic charge");
+    size_t maximum_descriptor = 1;
+    for (unsigned axis = 0; axis < rank; ++axis) {
+      if (maximum_descriptor > owner->max_page_primitive_work / largest_contraction)
+        throw std::invalid_argument(
+            "stationary CUDA descriptor exceeds primitive page work budget");
+      maximum_descriptor *= largest_contraction;
+    }
+
+    // A permutation plus a sorted 10-word page replaces Python's charged
+    // sort staging. Do not use stable_sort's implementation-dependent buffer.
+    std::vector<size_t> order(capacity);
+    std::vector<int64_t> sorted(capacity * task_stride);
+    std::vector<double> sorted_charges(capacity);
+    size_t used = 0, pending = 0, logical_pages = 0, submitted = 0, peak = 0, descriptors = 0;
+    const auto flush = [&] {
+      if (!used) return true;
+      std::iota(order.begin(), order.begin() + used, size_t{0});
+      std::sort(order.begin(), order.begin() + used, [&](size_t left, size_t right) {
+        const auto lhs = scratch[left * task_stride], rhs = scratch[right * task_stride];
+        return lhs != rhs ? lhs < rhs : left < right;
+      });
+      for (size_t index = 0; index < used; ++index) {
+        std::copy_n(scratch + order[index] * task_stride, task_stride,
+                    sorted.data() + index * task_stride);
+        sorted_charges[index] = scratch_charges[order[index]];
+      }
+      status = stationary_tasks(pointer, sorted.data(), sorted_charges.data(), used, error, size);
+      if (status) return false;
+      ++submitted;
+      peak = std::max(peak, pending);
+      used = pending = 0;
+      return true;
+    };
+    const auto emit = [&](size_t begin, size_t end, const int64_t* kinds, int64_t nucleus,
+                          double charge) {
+      for (auto logical = begin; logical < end; ++logical) {
+        size_t aos[4]{}, terms[4]{}, fanout = 1, primitive_work = 1, ordinal = logical;
+        for (unsigned axis = rank; axis-- > 0;) {
+          const auto ao = aos[axis] = ordinal % owner->aos;
+          ordinal /= owner->aos;
+          terms[axis] = input->component_counts ? input->component_counts[ao] : 1;
+          fanout *= terms[axis];
+          primitive_work *= size_t(input->ao_ranges[2 * ao + 1]);
+        }
+        for (size_t component = 0; component < fanout; ++component) {
+          size_t selected[4]{}, remaining = component;
+          for (unsigned axis = rank; axis-- > 0;) {
+            selected[axis] = aos[axis] * input->component_stride + remaining % terms[axis];
+            remaining /= terms[axis];
+          }
+          size_t key = 0;
+          double coefficient = 1.0;
+          for (unsigned axis = 0; axis < rank; ++axis) {
+            key = key * input->component_width + size_t(input->component_labels[selected[axis]]);
+            if (input->component_coefficients)
+              coefficient *= input->component_coefficients[selected[axis]];
+          }
+          const auto kind = kinds[key];
+          if (kind < 0)
+            throw std::invalid_argument("ordered stationary task uses an unavailable kind");
+          if ((used == capacity || pending > owner->max_page_primitive_work - primitive_work) &&
+              !flush())
+            return false;
+          auto* task = scratch + used * task_stride;
+          task[0] = kind;
+          task[1] = source;
+          task[2] = rank;
+          task[3] = nucleus;
+          for (unsigned axis = 0; axis < 4; ++axis)
+            task[4 + axis] = axis < rank ? int64_t(aos[axis]) : -1;
+          task[8] = int64_t(primitive_work);
+          scratch_charges[used++] = charge * coefficient;
+          pending += primitive_work;
+          ++descriptors;
+        }
+      }
+      return true;
+    };
+    for (size_t begin = 0; begin < logical_size;) {
+      const auto end = begin + std::min(capacity, logical_size - begin);
+      if (!emit(begin, end, input->kinds, -1, 1.0)) return;
+      if (input->attraction_kinds)
+        for (size_t atom = 0; atom < owner->atoms; ++atom)
+          if (!emit(begin, end, input->attraction_kinds, int64_t(atom), input->ionic_charges[atom]))
+            return;
+      ++logical_pages;
+      begin = end;
+    }
+    if (!flush()) return;
+    receipt[0] = logical_pages;
+    receipt[1] = submitted;
+    receipt[2] = peak;
+    receipt[3] = descriptors;
+  });
+  return admission ? admission : status;
+}
+
 int stationary_nuclear(void* pointer, unsigned kind, int64_t a, int64_t b, double za, double zb,
                        char* error, size_t size) {
   using namespace generativeqc_stationary_cuda;
