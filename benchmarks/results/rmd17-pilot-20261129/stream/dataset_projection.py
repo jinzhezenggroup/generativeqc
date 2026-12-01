@@ -79,15 +79,17 @@ def main(root: str, output: str) -> None:
         seconds = steady[mol, arm]
         end_to_end = summary["end_to_end_seconds"]
         overhead = end_to_end - math.fsum(seconds)
+        measured = len(records)
         passed = sum(1 for r in records if r["passed"])
         if drop is not None:
             dropped = next(r for r in records[1:] if r["id"] == drop)
             seconds = [r["seconds"] for r in records[1:] if r["id"] != drop]
             end_to_end -= dropped["seconds"]
+            measured -= 1
             passed -= int(dropped["passed"])
         mean = statistics.fmean(seconds)
         return {
-            "population": sizes[mol], "measured": len(records), "qc_passed": passed,
+            "population": sizes[mol], "measured": measured, "qc_passed": passed,
             "steady_structures": len(seconds), "steady_mean_seconds": mean,
             "steady_cv": sample_sd(seconds) / mean, "process_overhead_seconds": overhead,
             "labels_per_gpu_hour_end_to_end_n50": passed * 3600.0 / end_to_end,

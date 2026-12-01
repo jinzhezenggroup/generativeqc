@@ -406,7 +406,7 @@
   "rmd17:54144": {
    "aspirin_gqc": {
     "population": 100000,
-    "measured": 50,
+    "measured": 49,
     "qc_passed": 49,
     "steady_structures": 48,
     "steady_mean_seconds": 2.9681699241676447,
