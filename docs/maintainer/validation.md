@@ -85,7 +85,37 @@ success or the source-first runtime smoke cannot establish that result. See the
 [compatibility decision](../../.agents/notes/implemented/compatibility/2026-10-06-cumetal-qc-quarantine.md)
 for the shared-owner evidence and restoration criteria.
 
+The CuMetal native build restores its normal compiler cache first. On a miss it
+may restore a bounded compiler-object snapshot from a successful scheduled
+`master` run of the same workflow. The runner and pinned CuMetal toolchain must
+match. A missing, expired, or invalid snapshot leaves the normal cold build in
+place. Neither cache replaces the native link nor any runtime validation.
+
 ## Existing tests and oracle independence
+
+### Linux Python CI package
+
+For full-scope Python CI, `python-native` builds one CPU-only test wheel and
+stages the DF schedule header, Libxc CPU sources, and stationary CPU derivative
+sources used by native probes. The eight Python shards install that exact
+same-run artifact by ID with digest verification. They run Python from the
+matching checkout for repository-relative coverage and load the native library
+from its installed location beside the LP64 shim. The SciPy OpenBLAS provider
+comes from each shard's pinned Python environment, not the build runner.
+
+The producer is part of `Pass CI checks`; a missing, corrupt, or unusable
+package fails full-scope CI. If the package has expired after seven days, rerun
+the whole workflow to rebuild it instead of rerunning the failed shards alone.
+README-only classification skips package construction and shard tests only
+when the selector verifies the scope. Each shard keeps its native-probe compiler
+cache and its own `pytest-timing-*` report, separate from coverage and debug
+uploads.
+
+The required Python shards run the dependency-free documentation helper tests.
+The Documentation workflow runs the Sphinx integration tests, the public and
+native contract checkers, and the warnings-as-errors site build.
+
+### Scientific reference gates
 
 The initial fixed-density XC contract is documented in [XC integration](../developer/xc_integration.md).
 `test_xc_integration.py` checks saved identical-grid PySCF/Libxc energy and AO

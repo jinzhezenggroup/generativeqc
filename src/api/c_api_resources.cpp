@@ -53,7 +53,7 @@ namespace generativeqc::api {
 
 void CpuKsHostAdmission::append_direct_d3(const core::System& system) {
   using namespace dft::dispersion;
-  if (system.atoms.size() > kD3MaximumAtomsPerSystem ||
+  if (system.atoms.size() > kD3ReplayAtomLimit ||
       std::ranges::any_of(system.atoms, [](const auto& atom) {
         return atom.atomic_number < 1 || atom.atomic_number > 86;
       }))
@@ -1660,10 +1660,11 @@ int generativeqc_resource_ks_cpu_host_v1(const std::uint64_t* shape, std::size_t
  * Two scalar passes validate the full request before publishing with O(1)
  * native scratch; malformed later items or aggregate overflow preserve output.
  */
-static int ks_cpu_fleet(const std::uint64_t* shapes, std::size_t shape_count,
-                        std::uint64_t workspace_floor, std::uint64_t packed_cap,
-                        std::uint64_t* values, std::size_t value_count, bool forces = false,
-                        bool fitted = false) {
+static int ks_cpu_fleet(
+    const std::uint64_t* shapes, std::size_t shape_count, std::uint64_t workspace_floor,
+    std::uint64_t packed_cap, std::uint64_t* values, std::size_t value_count, bool forces = false,
+    bool fitted = false,
+    std::uint64_t ao_cache_bytes = generativeqc::scf::defaults::legacy_cpu_rks_ao_cache_bytes) {
   const std::size_t item_width = fitted ? 22 : 17;
   if (!shapes || !shape_count || shape_count % item_width || !values) return -1;
   const auto item_count = shape_count / item_width;
@@ -1702,7 +1703,7 @@ static int ks_cpu_fleet(const std::uint64_t* shapes, std::size_t shape_count,
     bool insufficient = false;
     for (std::size_t index = 0; index < item_count; ++index) {
       const auto item = item_at(index);
-      fleet.append(item, 1, execution);
+      fleet.append(item, 1, execution, ao_cache_bytes);
       if (packed_cap) {
         const auto value_bytes = scf::cpu_ks_packed_value_bytes(item.orbital_aos);
         if (value_bytes > remaining)
@@ -1714,7 +1715,7 @@ static int ks_cpu_fleet(const std::uint64_t* shapes, std::size_t shape_count,
     if (insufficient) return 1;
     const auto aggregate = fleet.inventory();
     for (std::size_t index = 0; index < item_count; ++index) {
-      const auto item = scf::ks_host_resources(item_at(index), execution);
+      const auto item = scf::ks_host_resources(item_at(index), execution, ao_cache_bytes);
       std::copy(item.begin(), item.end(), values + 15 + 16 * index);
     }
     std::copy(aggregate.begin(), aggregate.end(), values);
@@ -1722,6 +1723,24 @@ static int ks_cpu_fleet(const std::uint64_t* shapes, std::size_t shape_count,
   } catch (...) {
     return -1;
   }
+}
+
+/** Quote an explicit CPU AO cache allowance without changing the v1 wire
+ * shapes. Packed/DF and force capability gates match the individual v1 calls. */
+GENERATIVEQC_API int generativeqc_resource_ks_cpu_fleet_v2(
+    const std::uint64_t* shapes, std::size_t shape_count, std::uint64_t workspace_floor,
+    std::uint64_t packed_cap, std::uint32_t native_forces, std::uint32_t fitted,
+    std::uint64_t ao_cache_bytes, std::uint64_t* values, std::size_t value_count) {
+  if (native_forces > 1 || fitted > 1 || (fitted && packed_cap) ||
+      packed_cap > std::numeric_limits<std::size_t>::max() ||
+      ao_cache_bytes > std::numeric_limits<std::size_t>::max())
+    return -1;
+  if (fitted && generativeqc::scf::cpu_materialized_df_derivatives_requested()) return 2;
+  if (native_forces && !fitted &&
+      !generativeqc::integrals::has_packaged_cpu_eri_shell_derivatives())
+    return 2;
+  return ks_cpu_fleet(shapes, shape_count, workspace_floor, packed_cap, values, value_count,
+                      native_forces != 0, fitted != 0, ao_cache_bytes);
 }
 
 int generativeqc_resource_ks_cpu_fleet_v1(const std::uint64_t* shapes, std::size_t shape_count,

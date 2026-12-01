@@ -397,6 +397,17 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
     plan.replay = true;
   else
     elements = retained_elements;
+  if (options.nuclear_response && plan.adjoint_bytes && shape.spins == 1 && !nonlocal &&
+      shape.atoms > cuda_grid_cartesian_atoms && cartesian_tiles &&
+      code == semilocal_family_code(SemilocalFamily::R2scan)) {
+    // Keep the lightweight geometry mask ahead of the optional XC Jacobian.
+    const auto before = elements;
+    if (!reserve(shape.points, plan.becke_activity) ||
+        elements > options.max_workspace_bytes / sizeof(double)) {
+      elements = before;
+      plan.becke_activity = 0;
+    }
+  }
   if (options.max_point_linearization_bytes && shape.spins == 1 && shape.points >= 4096 &&
       !nonlocal && options.component == CudaWb97mvGridComponent::combined &&
       (code == semilocal_family_code(SemilocalFamily::Lda) ||
@@ -414,17 +425,6 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
       plan.point_linearization_axes = axes;
     else
       elements = before;
-  }
-  if (options.nuclear_response && plan.adjoint_bytes && shape.spins == 1 && !nonlocal &&
-      shape.atoms > cuda_grid_cartesian_atoms && cartesian_tiles &&
-      code == semilocal_family_code(SemilocalFamily::R2scan)) {
-    // Never evict a required jet or adjoint to admit this optional lattice mask.
-    const auto before = elements;
-    if (!reserve(shape.points, plan.becke_activity) ||
-        elements > options.max_workspace_bytes / sizeof(double)) {
-      elements = before;
-      plan.becke_activity = 0;
-    }
   }
   plan.bytes = elements * sizeof(double);
   return plan.bytes <= options.max_workspace_bytes;

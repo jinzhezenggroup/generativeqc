@@ -1397,7 +1397,6 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
         (dense || wide_action_grid_domain)) {
       // The required adjoints are charged to the original shared grid arena.
       // They replace the over-work affine fallback, not other consumers' budgets.
-      // A private HVP can use the same panels without retaining dense columns.
       if (shape.nao <= 96) {
         if (dense) {
           configure_factored_dense_cuda_hessian(owner->options);
@@ -1416,13 +1415,11 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
         grid_admission = cuda_wb97mv_grid_workspace(shape, owner->options.grid, owner->grid_bytes);
     }
     check(grid_admission, "stationary Hessian XC/VV10 workspace admission");
-    // Exact-source admission depends on the action's domain, not on whether
-    // the admitted grid needed factored adjoints. Dense admission is unchanged.
+    // The work bound for exact sources does not depend on whether the grid
+    // needed a retry with factored adjoints.
     wide_factored_exact = (wide_factored_exact || wide_action_grid_domain) && !owner->has_df &&
                           !owner->fock.correction;
     if (wide_action && owner->options.grid.max_nuclear_adjoint_bytes) {
-      // The matrix-free fallback can spend the same finite moving-grid work
-      // allowance without opting into any dense storage or SCF reuse policy.
       owner->options.geometry.max_partition_pairs =
           std::max<std::uint64_t>(owner->options.geometry.max_partition_pairs, 1ULL << 29);
     }
@@ -1562,16 +1559,14 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     }
     if ((owner->options.grid.wide_cartesian_grid || (wide_action && wide_factored_exact)) &&
         !owner->has_df && !owner->fock.correction) {
-      // The response owner admits against the unscreened Cartesian quartic,
-      // then audits each action. This finite bound admits up to 256 Cartesian
-      // AOs for one direct operator, even when the wide action's first grid fit.
+      // The response owner admits against the unscreened Cartesian quartic
+      // or, for deferred pure Coulomb, against the resident pair products.
       induced_options.max_direct_eri_evaluations = 1ULL << 32;
       if (mode == CudaKsWb97mvHessianMode::dense_only && shape.spins == 1 &&
           !owner->fock.primary->strategy().spec.exchange.present &&
           induced_options.max_resident_integral_bytes) {
-        // Keep both the canonical exact values and their contiguous pair
-        // rows when the enclosing lease has slack. The 224-AO layout needs
-        // about 7 GiB; a 1 GiB cap instead repeats unscreened ERIs in CPKS.
+        // Budget the contiguous pair rows and their producer's temporary
+        // storage. A 1 GiB cap instead repeats unscreened ERIs in CPKS.
         // Actual admission still occurs after mandatory allocations.
         induced_options.max_resident_integral_bytes = 12ULL << 30;
         induced_options.max_device_bytes = 16ULL << 30;
@@ -1648,6 +1643,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     }
     // Reserve every mandatory consumer before optional integral residency.
     auto exact_options = options.exact;
+    exact_options.replay_unscreened_sources = mode == CudaKsWb97mvHessianMode::action_only;
     if (owner->options.grid.wide_cartesian_grid && !owner->has_df && !owner->fock.correction) {
       // Bound both the envelope census and the retained canonical windows.
       // This admits the wider topology without relaxing the omission ledger.
@@ -1672,7 +1668,6 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     const bool defer_frozen_exact = wide_exact && frozen_bytes > early_wide_exact_bytes;
     const bool allow_frozen_exact = frozen_bytes != 0 && frozen_bytes <= exact_cache_limit;
     exact_options.prefer_fresh_direction_batches = allow_frozen_exact && !defer_frozen_exact;
-    exact_options.replay_unscreened_sources = wide_action && wide_factored_exact;
     const auto retain_frozen_exact = [&] {
       if (!allow_frozen_exact || owner->frozen_exact || frozen_bytes > owner->remaining) return;
       const auto allocation = runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes);
@@ -1734,7 +1729,6 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     if (dense && options.grid.replay_nuclear_maps) {
       owner->options.grid.max_nuclear_adjoint_bytes =
           std::max<std::size_t>(owner->options.grid.max_nuclear_adjoint_bytes, 64ULL << 20);
-      owner->options.grid.max_point_linearization_bytes = 16ULL << 20;
     }
     // All arena slots are 256-byte aligned. Do not let an optional payload
     // consume the alignment bytes needed by its enclosing reservation.
@@ -1767,7 +1761,37 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     require(owner->one_electron.work().device_bytes >= core_bytes,
             "one-electron preparation differs from its mandatory reservation");
     owner->charge(owner->one_electron.work().device_bytes - core_bytes);
-    check(runtime::resource_cuda_malloc(&owner->arena, owner->bytes));
+    const auto allocate_arena = [&] {
+      if (dense && options.grid.replay_nuclear_maps) {
+        auto point_options = owner->options.grid;
+        // The moving cache is optional. Keep the already planned replay and
+        // one-electron batch, and quote only against the aligned capacity left.
+        const auto available_grid = owner->bytes - owner->grid_offset + owner->remaining;
+        point_options.max_workspace_bytes =
+            std::min(point_options.max_workspace_bytes, available_grid / 256 * 256);
+        point_options.max_point_linearization_bytes = point_options.max_workspace_bytes;
+        std::size_t point_grid_bytes{};
+        if (cuda_wb97mv_grid_workspace(shape, point_options, point_grid_bytes) == cudaSuccess &&
+            point_grid_bytes > owner->grid_bytes) {
+          Layout point_layout{owner->grid_offset};
+          point_layout.reserve(point_grid_bytes, 1);
+          bool host_oom{};
+          const auto allocation =
+              runtime::resource_cuda_malloc(&owner->arena, point_layout.bytes, &host_oom);
+          if (allocation == cudaSuccess) {
+            owner->charge(point_layout.bytes - owner->bytes);
+            owner->bytes = point_layout.bytes;
+            owner->grid_bytes = point_grid_bytes;
+            owner->options.grid = point_options;
+            return cudaSuccess;
+          }
+          if (allocation != cudaErrorMemoryAllocation || host_oom) return allocation;
+          (void)cudaGetLastError();
+        }
+      }
+      return runtime::resource_cuda_malloc(&owner->arena, owner->bytes);
+    };
+    check(allocate_arena());
     std::vector<double> charges;
     for (const auto& atom : owner->fock.primary->system().atoms)
       charges.push_back(atom.ionic_charge());

@@ -43,12 +43,13 @@ std::pair<std::size_t, std::size_t> angular_shape(const GridSpec& spec, std::siz
   const std::size_t divisor = 5 * rank < 2 * count || 7 * rank > 12 * count
                                   ? 4
                                   : (3 * rank < 2 * count || 4 * rank > 6 * count ? 2 : 1);
-  return {(spec.angular_polar + divisor - 1) / divisor,
-          std::max(std::size_t{3}, (spec.angular_azimuth + divisor - 1) / divisor)};
+  return {1 + (spec.angular_polar - 1) / divisor,
+          std::max(std::size_t{3}, 1 + (spec.angular_azimuth - 1) / divisor)};
 }
 
 std::pair<std::vector<double>, std::vector<double>> gauss_legendre(std::size_t count) {
-  if (!count || count > 512) throw std::invalid_argument("unsupported Gauss-Legendre order");
+  if (!count || count > maximum_legendre_order)
+    throw std::invalid_argument("unsupported Gauss-Legendre order");
   std::vector<double> nodes(count), weights(count);
   const std::size_t half = (count + 1) / 2;
   for (std::size_t i = 0; i < half; ++i) {
@@ -152,13 +153,12 @@ void validate_grid_spec(const GridSpec& spec) {
     return;
   }
   if ((spec.version != 1 && spec.version != 2 && spec.version != 3) || !spec.radial_points ||
-      spec.radial_points > 512 || !spec.angular_polar || spec.angular_polar > 256 ||
-      spec.angular_azimuth < 3 || spec.angular_azimuth > 1024 || !spec.partition_iterations ||
-      spec.partition_iterations > 5 || !std::isfinite(spec.coincident_tolerance) ||
-      spec.coincident_tolerance < 0.0)
+      spec.radial_points > maximum_legendre_order || !spec.angular_polar ||
+      spec.angular_polar > maximum_legendre_order || spec.angular_azimuth < 3 ||
+      spec.angular_azimuth > std::numeric_limits<std::uint32_t>::max() ||
+      !spec.partition_iterations || spec.partition_iterations > 5 ||
+      !std::isfinite(spec.coincident_tolerance) || spec.coincident_tolerance < 0.0)
     throw std::invalid_argument("unsupported DFT grid prescription/version");
-  if (spec.version == 3 && (spec.angular_polar > 128 || spec.angular_azimuth > 512))
-    throw std::invalid_argument("radial-v1 angular rule exceeds bounded table capacity");
   for (double radius : spec.element_radii)
     if (!std::isfinite(radius) || radius < 0.0)
       throw std::invalid_argument("invalid DFT element radius");

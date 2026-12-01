@@ -7,6 +7,7 @@
 #include <iterator>
 #include <limits>
 #include <new>
+#include <utility>
 #include <vector>
 
 #include "dft/contracted_coulomb.hpp"
@@ -1235,7 +1236,7 @@ bool admit_contracted(const CudaWb97mvJkShape& shape, std::span<const Shell> she
       !std::isfinite(options.symmetry_absolute_tolerance) ||
       options.symmetry_relative_tolerance < 0 ||
       !std::isfinite(options.symmetry_relative_tolerance) || pairs > UINT32_MAX ||
-      panels > UINT32_MAX || shape.atoms > (8ULL << 20) / std::max(pairs, shape.atoms))
+      panels > UINT32_MAX || shape.atoms > UINT32_MAX / std::max(pairs, shape.atoms))
     return false;
   std::size_t ao{}, primitive{};
   for (const auto& shell : shells) {
@@ -1341,10 +1342,16 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
   if (!multiply(sources, kernels, sources) || omitted >= sources) return cudaErrorInvalidValue;
   const auto retained = sources - omitted;
   const bool replay = retained > options.max_source_groups;
-  if (replay && (omitted ? retained > options.max_frozen_replay_candidates
-                         : !options.replay_unscreened_sources ||
-                               retained > options.max_primitive_component_evaluations)) {
+  const bool directional_replay =
+      options.replay_unscreened_sources && !options.prefer_fresh_direction_batches;
+  if (replay && (omitted ? retained > options.max_frozen_replay_candidates : !directional_replay)) {
     result.admission_failure = CudaWb97mvJkAdmissionFailure::canonical_source_limit;
+    return cudaErrorInvalidValue;
+  }
+  // Even an all-s single-primitive source evaluates one component per group.
+  // Fail before enumerating a surface that already exceeds the work budget.
+  if (!omitted && retained > options.max_primitive_component_evaluations) {
+    result.refusal = "aggregate canonical primitive work bound";
     return cudaErrorInvalidValue;
   }
   std::vector<std::uint64_t> source_words;
@@ -1567,8 +1574,12 @@ cudaError_t schedule(const CudaWb97mvJkShape& shape, std::span<const Shell> shel
     return canonical_schedule(shape, shells, options, ordered_panels, result);
   }
   try {
+    auto optional_tiling = options;
+    // Replanning is an admission fallback, not an optimization for an
+    // already admissible ordered action.
+    optional_tiling.replay_unscreened_sources = false;
     Schedule tiled;
-    if (canonical_schedule(shape, shells, options, ordered_panels, tiled) == cudaSuccess &&
+    if (canonical_schedule(shape, shells, optional_tiling, ordered_panels, tiled) == cudaSuccess &&
         (tiled.plan.components < result.plan.components ||
          (unbatched_fresh && tiled.plan.components == result.plan.components)))
       result = std::move(tiled);
@@ -2587,20 +2598,45 @@ cudaError_t run_batched(const Schedule& selected, CudaWb97mvJkShape shape, char*
   }
   return error;
 }
-/** Stable CSR of output owners. Clear only keys reached in this window; the
- * atom-by-pair domain can be much larger than a window's active owners. */
+/** Stable CSR of output owners. Large key domains need only the indices
+ * emitted for the current window, not a cursor for every possible owner. */
 struct ContractedOwners {
   std::vector<unsigned> keys, offsets, incidence, cursors;
+  std::vector<std::pair<unsigned, unsigned>> active;
 
-  explicit ContractedOwners(std::size_t domain, std::size_t capacity) : cursors(domain) {
+  explicit ContractedOwners(std::size_t domain, std::size_t capacity) {
     keys.reserve(capacity);
     offsets.reserve(capacity + 1);
     incidence.reserve(capacity);
+    // Keep the existing dense cursor memory envelope and O(window) walk where
+    // it used to fit. Beyond it, storage is bounded by the admitted window.
+    constexpr std::size_t dense_cursor_bytes = 32ULL << 20;
+    if (domain <= dense_cursor_bytes / sizeof(unsigned))
+      cursors.resize(domain);
+    else
+      active.reserve(capacity);
   }
   template <class Visit>
   void build(Visit&& visit) {
     keys.clear();
     offsets.clear();
+    if (cursors.empty()) {
+      active.clear();
+      visit([&](unsigned key, unsigned record) { active.emplace_back(key, record); });
+      // Visits emit monotonically increasing record indices per key. Sorting
+      // by (owner, record) preserves each owner's original addition order.
+      std::sort(active.begin(), active.end());
+      incidence.clear();
+      for (const auto& [key, record] : active) {
+        if (keys.empty() || keys.back() != key) {
+          keys.push_back(key);
+          offsets.push_back(static_cast<unsigned>(incidence.size()));
+        }
+        incidence.push_back(record);
+      }
+      offsets.push_back(static_cast<unsigned>(incidence.size()));
+      return;
+    }
     visit([&](unsigned key, unsigned) {
       if (!cursors[key]++) keys.push_back(key);
     });
@@ -3318,6 +3354,7 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
   if (state.work.omitted_frozen_source_groups) return cudaErrorNotSupported;
   const bool replay = state.schedule.replay_windows != 0;
   if (replay) {
+    // Window replay drains each upload before releasing its host descriptors.
     cudaStreamCaptureStatus capture{};
     if ((error = cudaStreamIsCapturing(stream, &capture)) != cudaSuccess) return error;
     if (capture != cudaStreamCaptureStatusNone) return cudaErrorNotSupported;
@@ -3414,8 +3451,9 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
     auto* projected = reinterpret_cast<double*>(base + plan.projected);
     const auto* groups = reinterpret_cast<DeviceGroup*>(base + plan.groups);
     const auto* tiles = reinterpret_cast<DeviceTile*>(base + plan.tiles);
-    if ((replay || !state.schedule.windows.empty()) &&
-        !state.schedule.plan.retained_window_source_bytes && error == cudaSuccess)
+    const bool upload_window = replay || (!state.schedule.windows.empty() &&
+                                          !state.schedule.plan.retained_window_source_bytes);
+    if (upload_window && error == cudaSuccess)
       error = upload_schedule(selected, shape, reference.basis, state.workspace, status, stream);
     if (plan.batch_bytes && error == cudaSuccess) {
       const auto atom = frozen ? static_cast<long long>(frozen_column / 3) : -1LL;
@@ -3474,23 +3512,21 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
   if (replay && error == cudaSuccess) {
     CudaWb97mvJkOptions tile_options;
     if (!canonical_window_options(shape, state.options, plan.panels, tile_options))
-      error = cudaErrorInvalidValue;
+      return drain(cudaErrorInvalidValue, stream);
     try {
       std::size_t visited{};
       const char* refusal{};
-      if (error == cudaSuccess)
-        error = visit_canonical_windows(
-            shape, state.replay_shells, tile_options, state.schedule.replay_source_words, refusal,
-            [&](Schedule&& window) {
-              if (++visited > state.schedule.replay_windows || window.plan.bytes > plan.candidates)
-                return cudaErrorInvalidValue;
-              bind_window_tail(window, plan);
-              stage_schedule(window, state.workspace, reference.basis);
-              run_schedule(window);
-              // Complete uploads before dropping the window metadata. The
-              // enclosing transaction publishes only after all windows pass.
-              return drain(error, stream);
-            });
+      error = visit_canonical_windows(
+          shape, state.replay_shells, tile_options, {}, refusal, [&](Schedule&& window) {
+            if (++visited > state.schedule.replay_windows || window.plan.bytes > plan.candidates)
+              return cudaErrorInvalidValue;
+            bind_window_tail(window, plan);
+            stage_schedule(window, state.workspace, reference.basis);
+            run_schedule(window);
+            // Uploads borrow the current window's host descriptors. Drain
+            // before discarding them, also on errors, with no public writes.
+            return drain(error, stream);
+          });
       if (error == cudaSuccess && visited != state.schedule.replay_windows)
         error = cudaErrorInvalidValue;
     } catch (const std::bad_alloc&) {
@@ -3498,13 +3534,14 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
     } catch (...) {
       error = cudaErrorUnknown;
     }
-  } else if (!replay && state.schedule.windows.empty())
+  } else if (!replay && state.schedule.windows.empty()) {
     run_schedule(state.schedule);
-  else if (!replay)
+  } else if (!replay) {
     for (const auto& window : state.schedule.windows) {
       if (error != cudaSuccess) break;
       run_schedule(window);
     }
+  }
   for (unsigned panel = 0; panel < 2 && error == cudaSuccess; ++panel) {
     symmetric<<<blocks(plan.panels), 128, 0, stream>>>(
         candidate + 1 + panel * plan.panels, shape.nao, shape.spins,

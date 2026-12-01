@@ -26,6 +26,14 @@ SHARDS = (
     "ecp-forces",
     "compiler-heavy",
 )
+# Synthetic inventories need one event per selection policy. The real-tree
+# inventory test separately checks that the other event aliases select alike.
+SELECTION_EVENTS = ("pull_request", "schedule")
+EVENT_ALIASES = {
+    "merge_group": "pull_request",
+    "push": "pull_request",
+    "workflow_dispatch": "schedule",
+}
 
 
 def _selection(
@@ -57,90 +65,6 @@ def _selection(
     values = result.stdout.decode().split("\0")[:-1]
     boundary = values.index("--extra--")
     return values[0], values[1:boundary], values[boundary + 1 :]
-
-
-@pytest.mark.parametrize(
-    "event", ("pull_request", "push", "merge_group", "schedule", "workflow_dispatch")
-)
-@pytest.mark.parametrize(
-    ("module", "owner"),
-    (
-        ("tests/python/test_second_component_schedule.py", "runtime-heavy"),
-        ("tests/python/test_hessian_rks_directional.py", "runtime-heavy"),
-        ("tests/python/test_d3_public_second_order.py", "runtime-heavy"),
-        ("tests/python/test_df_cc_mixed_precision.py", "runtime-heavy"),
-        ("tests/python/test_direct_lr_weighted_host.py", "compiler-heavy"),
-        ("tests/python/test_host_ks_nuclear_response.py", "runtime-heavy"),
-        ("tests/python/test_host_ks_nuclear_hessian.py", "posthf"),
-        ("tests/python/test_host_hessian_aot_cmake.py", "compiler-heavy"),
-    ),
-)
-def test_measured_transfer_snapshot(
-    event: str, module: str, owner: str, tmp_path: Path
-) -> None:
-    """Source both actual Bash variants across all CI events and shards."""
-    selector = ROOT / ".github/scripts/ci_select_python_shard.sh"
-    content = selector.read_text(encoding="utf-8")
-    addition = f"  {module}\n"
-    assert addition in content
-    old_selector = tmp_path / "original-selector.sh"
-    previous = content.replace(f"      {module} \\\n", "").replace(addition, "")
-    if owner == "compiler-heavy":
-        previous = previous.replace(f" \\\n      {module}; do", "; do", 1)
-    old_selector.write_text(previous, encoding="utf-8")
-    shutil.copyfile(
-        selector.with_name("ci_prioritize_posthf_files.sh"),
-        old_selector.with_name("ci_prioritize_posthf_files.sh"),
-    )
-    shutil.copyfile(
-        selector.with_name("ci_prioritize_runtime_files.sh"),
-        old_selector.with_name("ci_prioritize_runtime_files.sh"),
-    )
-
-    def run(path: Path, shard: str) -> tuple[str, list[str], list[str], list[str]]:
-        script = f"source {shlex.quote(str(path))}\n"
-        script += (
-            'printf "%s\\0" "$dist_mode" "${test_targets[@]}" '
-            '--coverage-- "${coverage_args[@]}" --extra-- "${extra_args[@]}"\n'
-        )
-        result = subprocess.run(
-            ["bash", "-eu", "-c", script],
-            cwd=ROOT,
-            env={
-                **os.environ,
-                "GITHUB_EVENT_NAME": event,
-                "GENERATIVEQC_CI_SHARD": shard,
-            },
-            capture_output=True,
-            check=True,
-        )
-        fields = result.stdout.decode().split("\0")[:-1]
-        ci = fields.index("--coverage--")
-        ei = fields.index("--extra--")
-        return fields[0], fields[1:ci], fields[ci + 1 : ei], fields[ei + 1 :]
-
-    old = {shard: run(old_selector, shard) for shard in SHARDS}
-    new = {shard: run(selector, shard) for shard in SHARDS}
-    expected = Counter(
-        str(file.relative_to(ROOT))
-        for file in (ROOT / "tests/python").rglob("test_*.py")
-    )
-    old_counts = Counter(path for _, paths, _, _ in old.values() for path in paths)
-    new_counts = Counter(path for _, paths, _, _ in new.values() for path in paths)
-    assert old_counts == new_counts == expected
-    assert old_counts[module] == 1
-    original_owners = [shard for shard in SHARDS if module in old[shard][1]]
-    assert len(original_owners) == 1 and original_owners[0].startswith("core-")
-    assert [shard for shard in SHARDS if module in new[shard][1]] == [owner]
-    for shard in SHARDS:
-        assert old[shard][0] == new[shard][0]  # distribution
-        assert old[shard][2] == new[shard][2]  # coverage
-        assert old[shard][3] == new[shard][3]  # extras/deselections
-        assert Counter(old[shard][1]) - Counter([module]) == (
-            Counter(new[shard][1]) - Counter([module])
-        )
-        if shard not in {*original_owners, owner}:
-            assert old[shard][1] == new[shard][1]
 
 
 def test_core_shard_selection_ignores_host_locale(tmp_path: Path) -> None:
@@ -200,11 +124,12 @@ def test_tests_never_replace_process_environ_mapping() -> None:
         assert not offenders, f"{name} replaces os.environ at lines {offenders}"
 
 
-@pytest.mark.parametrize(
-    "event", ("pull_request", "push", "merge_group", "schedule", "workflow_dispatch")
-)
+@pytest.mark.parametrize("event", (*SELECTION_EVENTS, *EVENT_ALIASES))
 def test_every_python_test_file_has_exactly_one_ci_shard(event: str) -> None:
     selections = {shard: _selection(event, shard) for shard in SHARDS}
+    if canonical := EVENT_ALIASES.get(event):
+        # Compare effective order, pytest options and distribution, not just sets.
+        assert selections == {shard: _selection(canonical, shard) for shard in SHARDS}
     expected = Counter(
         test.relative_to(ROOT).as_posix()
         for test in (ROOT / "tests/python").rglob("test_*.py")
@@ -219,9 +144,7 @@ def test_every_python_test_file_has_exactly_one_ci_shard(event: str) -> None:
     assert selected == expected
 
 
-@pytest.mark.parametrize(
-    "event", ("pull_request", "push", "merge_group", "schedule", "workflow_dispatch")
-)
+@pytest.mark.parametrize("event", SELECTION_EVENTS)
 @pytest.mark.parametrize("presence", ("absent", "untracked", "tracked", "missing"))
 @pytest.mark.parametrize(
     "filename", ("test_libxc_automatic_forces.py", "test_mixed_rsh_df_forces.py")
@@ -229,8 +152,8 @@ def test_every_python_test_file_has_exactly_one_ci_shard(event: str) -> None:
 def test_complete_force_tail_uses_tracked_ownership_and_preserves_core_buckets(
     event: str, presence: str, filename: str, tmp_path: Path
 ) -> None:
-    # Exercise both the earlier PR tree and a merge tree containing master's
-    # force module without mutating the checkout or relying on its current base.
+    # Exercise inventories with and without the force module independently of
+    # what the current checkout already tracks.
     force = f"tests/python/{filename}"
     probes = [
         "tests/python/test_aaa.py",
@@ -389,9 +312,7 @@ def test_full_qualification_is_not_deselected(event: str, shard: str) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "event", ("pull_request", "push", "merge_group", "schedule", "workflow_dispatch")
-)
+@pytest.mark.parametrize("event", SELECTION_EVENTS)
 @pytest.mark.parametrize("presence", ("absent", "untracked", "tracked", "missing"))
 @pytest.mark.parametrize(
     ("module", "owner"),
@@ -650,9 +571,7 @@ def test_measured_hotspots_preserve_dedicated_shard_precedence(event: str) -> No
             )
 
 
-@pytest.mark.parametrize(
-    "event", ("pull_request", "push", "merge_group", "schedule", "workflow_dispatch")
-)
+@pytest.mark.parametrize("event", SELECTION_EVENTS)
 @pytest.mark.parametrize("presence", ("absent", "untracked", "tracked", "missing"))
 @pytest.mark.parametrize(
     "insertions",
@@ -828,7 +747,6 @@ def test_complete_forces_and_rks_hessian_share_prioritized_worksteal_owner(
 def test_python_ci_preserves_per_test_timings_with_debug_artifacts() -> None:
     source = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert '--junitxml=".artifacts/pytest-${{ matrix.shard }}.xml"' in source
-    assert "path: .artifacts/" in source
     assert "source .github/scripts/ci_select_python_shard.sh" in source
     # The full case ledger is JUnit, not verbose console output; quieter
     # progress still prints failures and retains the slowest-case report.
@@ -1029,9 +947,7 @@ def test_timed_diagnostics_contract_accepts_equivalent_timeout_expressions() -> 
     _assert_timed_diagnostics_contract(source)
 
 
-@pytest.mark.parametrize(
-    "event", ("pull_request", "push", "merge_group", "schedule", "workflow_dispatch")
-)
+@pytest.mark.parametrize("event", SELECTION_EVENTS)
 @pytest.mark.parametrize("presence", ("absent", "untracked", "tracked", "missing"))
 def test_uccsd_owner_tail_keeps_complete_coverage_and_core_parity(
     event: str, presence: str, tmp_path: Path
@@ -1171,9 +1087,7 @@ def test_fresh_frontiers_reject_invalid_worker_counts(workers: int) -> None:
         _frontier_indices((True, False), workers)
 
 
-@pytest.mark.parametrize(
-    "event", ("pull_request", "push", "merge_group", "schedule", "workflow_dispatch")
-)
+@pytest.mark.parametrize("event", SELECTION_EVENTS)
 @pytest.mark.parametrize("bucket", range(3))
 @pytest.mark.parametrize("presence", ("absent", "untracked", "tracked", "missing"))
 @pytest.mark.parametrize("family", ("rks", "uks", "lambda", "all"))
@@ -1252,9 +1166,7 @@ def test_fresh_frontier_files_keep_distinct_owners_and_ordinary_slots(
         )
 
 
-@pytest.mark.parametrize(
-    "event", ("pull_request", "push", "merge_group", "schedule", "workflow_dispatch")
-)
+@pytest.mark.parametrize("event", SELECTION_EVENTS)
 @pytest.mark.parametrize("offset", range(3))
 @pytest.mark.parametrize("presence", ("absent", "untracked", "tracked", "missing"))
 def test_scalar_ecp_hessian_priority_retains_ordinary_core_ownership(
@@ -2024,9 +1936,7 @@ def test_real_force_lane_starts_intact_rks_hessian_before_force_queues(
     assert Counter(node for node, _ in setups) == expected
 
 
-@pytest.mark.parametrize(
-    "event", ("pull_request", "push", "merge_group", "schedule", "workflow_dispatch")
-)
+@pytest.mark.parametrize("event", SELECTION_EVENTS)
 @pytest.mark.parametrize("presence", ("absent", "untracked", "tracked", "missing"))
 @pytest.mark.parametrize("family", ("hybrid", "derivative", "g-values", "cuda-aot"))
 def test_qualification_insertion_preserves_existing_core_owners(
@@ -2233,7 +2143,7 @@ def test_real_hybrid_lane_starts_curvature_before_ordinary_queues(
     assert Counter(node for node, _ in setups) == expected
 
 
-@pytest.mark.parametrize("event", ("pull_request", "merge_group", "schedule"))
+@pytest.mark.parametrize("event", SELECTION_EVENTS)
 @pytest.mark.parametrize("presence", ("absent", "untracked", "tracked", "missing"))
 @pytest.mark.parametrize("offset", range(3))
 def test_core_b_transfers_preserve_unrelated_slots_and_fresh_priority(

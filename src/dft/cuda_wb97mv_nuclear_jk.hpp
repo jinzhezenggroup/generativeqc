@@ -60,6 +60,11 @@ struct CudaWb97mvJkOptions {
    * Zero disables this fallback; it never enlarges the caller's arena. */
   std::size_t source_tile{1024};
   std::size_t max_source_groups{100'000};
+  /** On the directional action path, the resident host group limit may
+   * select a one-window replay instead of refusing unscreened sources.
+   * Every source is still counted against the aggregate work limits.
+   * Window replay requires a non-capturing execution stream. */
+  bool replay_unscreened_sources{};
   /** Certified dense-only replay bounds individually visited sources per pass.
    * Skipped sources are visited only as bitmap words, separately bounded by
    * ceil(limit/32) even when very few bits are set. Zero disables replay.
@@ -82,10 +87,6 @@ struct CudaWb97mvJkOptions {
   /** Permit the contracted s/p sweep only for a certified dense-only source.
    * The caller first checks the device's opt-in shared memory capacity. */
   bool contract_frozen_coulomb{};
-  /** Rebuild unscreened canonical windows from shell topology instead of
-   * retaining all their metadata. Aggregate primitive, projection, reduction
-   * and arena checks still apply. Requires a non-capturing execution stream. */
-  bool replay_unscreened_sources{};
   /** Physical fraction of same-spin exchange for full_hybrid; zero otherwise. */
   double full_exchange_fraction{};
   /** Bind both radial sources from the accepted KS state. Unbound leaf probes

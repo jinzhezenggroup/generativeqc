@@ -134,7 +134,12 @@ def test_public_cpu_fleets_require_native_sizing_after_library_selection(
         systems, library=library, **options
     ).require_feasible()
     phase = estimate_ks_resources(
-        systems, library=LibraryView("generativeqc_resource_ks_cpu_fleet_v1"), **options
+        systems,
+        library=LibraryView(
+            "generativeqc_resource_ks_cpu_fleet_v1",
+            "generativeqc_resource_ks_cpu_fleet_v2",
+        ),
+        **options,
     )
     with pytest.raises(NotImplementedError, match="CPU KS fleet inventory"):
         phase.require_feasible()
@@ -166,15 +171,16 @@ def test_public_cpu_fleets_require_native_sizing_after_library_selection(
         ).status
         == "feasible"
     )
-    assert (
-        estimate_ks_resources(
-            systems,
-            library=library,
-            budget=ResourceBudget(host_bytes=peak - 1),
-            **options,
-        ).status
-        == "infeasible"
+    short = estimate_ks_resources(
+        systems,
+        library=library,
+        budget=ResourceBudget(host_bytes=peak - 1),
+        **options,
     )
+    if len(native.requests[0].candidates) > 1:
+        assert dict(short.require_feasible().selections)["ks"] == "cpu-ks-streamed-ao"
+    else:
+        assert short.status == "infeasible"
 
 
 def test_discovered_fleet_rejection_never_retries_older_paths(
