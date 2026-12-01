@@ -21,7 +21,8 @@ class NativeMethodirProjectionTests(unittest.TestCase):
             bare = table[f"cam-b3lyp-{suffix}"]
             corrected = table[f"cam-b3lyp-d4(bj-eeq-atm)-{suffix}"]
             self.assertTrue(corrected.cpu)
-            self.assertFalse(corrected.cuda)
+            self.assertTrue(bare.cuda)
+            self.assertEqual(corrected.cuda, bare.cuda)
             self.assertEqual(corrected.domain, bare.domain)
             self.assertEqual(corrected.components, bare.components)
             self.assertEqual(corrected.exchange, bare.exchange)
@@ -229,7 +230,7 @@ class NativeMethodirProjectionTests(unittest.TestCase):
         self.assertEqual(generated, render(catalog))
         self.assertIn('{"pbe0-rks", "PBE0"', generated)
         self.assertIn('{"b3lyp-uks", "B3LYP"', generated)
-        self.assertIn("no qualified native semilocal lowerer", generated)
+        self.assertTrue(all(row.cpu or row.cuda or row.reason for row in catalog))
         self.assertIn("constexpr const Method* find_method", generated)
 
 

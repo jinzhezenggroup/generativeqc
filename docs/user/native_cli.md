@@ -292,7 +292,7 @@ the compiler's structural admission and explicit blacklist at build time.
 shared native KS lowerer, without importing Python at runtime. CUDA execution
 requires a build containing the selected automatic XC provider; analytic CUDA
 forces additionally require its native stationary profile. Missing providers
-fail explicitly. See the [automatic CUDA contract](../developer/xc_native_cuda.md#experimental-automatic-aot-plumbing)
+fail explicitly. See the [automatic CUDA contract](../developer/xc_native_cuda.md#automatic-libxc-aot)
 for build selection, precision, spin and force-shape bounds. Mixed automatic
 component graphs remain unavailable rather than changing the method.
 The generated catalog retains each worker's numerical domain: density-only LDA

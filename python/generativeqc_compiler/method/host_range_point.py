@@ -44,7 +44,10 @@ class RangePoint:
     @property
     def uses_direct_libxc(self) -> bool:
         """Select direct Libxc lowering for a unit-weight XC registration."""
-        components = self.plan.semilocal.functional.components
+        semilocal = self.plan.semilocal
+        if not isinstance(semilocal, SemilocalXCPrimitive):
+            return False
+        components = semilocal.functional.components
         return len(components) == 1 and components[0][1] == 1
 
 
@@ -59,7 +62,10 @@ def points() -> tuple[RangePoint, ...]:
             # Split direct-stem recipes such as WB97M-V keep their specialized owner.
             continue
         plan = compile_ks_execution_plan(resolve_method(name, spin="polarized"))
-        if not (plan.semilocal.functional.range_omega or plan.nonlocal_correlation):
+        semilocal = plan.semilocal
+        if not isinstance(semilocal, SemilocalXCPrimitive) or not (
+            semilocal.functional.range_omega or plan.nonlocal_correlation
+        ):
             continue
         if (
             plan.post_scf
@@ -77,7 +83,10 @@ def points() -> tuple[RangePoint, ...]:
             )
         ):
             continue
-        code = _LEGACY_CODES.get(name, 0x50000 | int(record["libxc_id"]))
+        registration_id = record["libxc_id"]
+        if not isinstance(registration_id, int):
+            raise TypeError(f"Libxc registration ID for {name} must be an integer")
+        code = _LEGACY_CODES.get(name, 0x50000 | registration_id)
         entries.append(RangePoint(plan, code))
     return tuple(sorted(entries, key=lambda item: item.code))
 
