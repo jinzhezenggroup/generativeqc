@@ -84,10 +84,13 @@ def test_mixed_df_admission_uses_semantics_not_method_name(spin: str) -> None:
     assert cuda_mixed_density_fitted_force_eligible(renamed)
     assert mixed_density_fitted_force_eligible(renamed, backend="cpu")
     assert not mixed_density_fitted_force_eligible(renamed, backend="unsupported")
-    for identifier in ("PBE", "PBE0", "CAM-B3LYP", "R2SCAN"):
+    for identifier in ("PBE", "PBE0", "CAM-B3LYP", "R2SCAN", "WB97X-V"):
         assert not cuda_mixed_density_fitted_force_eligible(
             resolve_method(identifier, spin=spin)
         )
+    assert not mixed_density_fitted_force_eligible(
+        resolve_method("WB97X-V", spin=spin), backend="cpu"
+    )
     assert not cuda_mixed_density_fitted_force_eligible(None)
 
 

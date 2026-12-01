@@ -643,6 +643,8 @@ def mixed_density_fitted_force_eligible(method_ir: MethodIR, *, backend: str) ->
     does not choose the radial approximation. The compiler's external source
     inventory and generated native family record must both agree. Basis,
     Hamiltonian, precision and backend checks remain with the public owner.
+    Exact range-point recipes have a separate force owner; their point records
+    do not carry the curated family's mixed-fitted capabilities.
     A zero LR correction cannot publish distinct SR/LR rows and stays rejected.
     """
     from generativeqc_compiler.method.stationary_gradient import (
@@ -663,7 +665,7 @@ def mixed_density_fitted_force_eligible(method_ir: MethodIR, *, backend: str) ->
         )
     except (TypeError, ValueError, NotImplementedError):
         return False
-    if parameters is None:
+    if parameters is None or record["scf_domain"] == HOST_RANGE_DOMAIN:
         return False
     short, long, omega = parameters
     if execution.nonlocal_correlation is None:
