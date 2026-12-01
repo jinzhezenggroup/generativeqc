@@ -1325,11 +1325,11 @@ static generativeqc_status cuda_integral_gradient_snapshot(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, int combined,
     double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* work,
     std::size_t work_count, bool separate_ecp) {
-    if (!batch || !snapshot || !values || !work || work_count != 9 || !maximum_bytes)
-      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-    if (combined != 0 && combined != 1) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-    if (separate_ecp && (snapshot->all_electron || snapshot->token.identity.model.range_correction))
-      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  if (!batch || !snapshot || !values || !work || work_count != 9 || !maximum_bytes)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (combined != 0 && combined != 1) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (separate_ecp && (snapshot->all_electron || snapshot->token.identity.model.range_correction))
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   if (combined && snapshot->token.identity.model.range_correction)
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);

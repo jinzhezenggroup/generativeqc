@@ -2382,8 +2382,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       integral_response_cache_.clear();
       if (retry_without_cache)
         return cuda_integral_gradient(expected, output, maximum_bytes, work, detail, cached_density,
-                                      cached_weighted_density, combined_two_electron,
-                                      separate_ecp);
+                                      cached_weighted_density, combined_two_electron, separate_ecp);
       return status;
     }
     work[2] = std::max<std::uint64_t>(work[2], one.device_bytes);
