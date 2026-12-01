@@ -52,6 +52,7 @@ from .resources_hf import (
 from .resources_planning import plan_resources
 
 _CPU_AO_GRID_CACHE_CAP = 64 << 20
+_HOST_GGA_PANEL_CAP = 8 << 20
 _CPU_AO_CACHE_DECISION = "cpu_ao_cache_bytes"
 
 
@@ -506,17 +507,22 @@ def _item_host_inventory(
     matrix_work = byte_product(8, spins, n2, 128 + 2 * (diis_history + 1))
     matrix_work += byte_product(16, diis_history + 1, diis_history + 1)
     host_unfused = backend == "cuda" and model.xc_schedule == "host_unfused"
-    xc_tile = (
-        byte_product(
-            8,
-            min(points, model.tile_points or 256),
-            n,
-            4 if requires_first_ao_derivatives else 1,
-        )
-        + byte_product(8, spins, n2)
-        if backend == "cpu" or host_unfused
-        else 0
-    )
+    tile_points = min(points, model.tile_points or 256)
+    xc_tile = 0
+    if backend == "cpu" or host_unfused:
+        xc_tile = byte_product(
+            8, tile_points, n, 4 if requires_first_ao_derivatives else 1
+        ) + byte_product(8, spins, n2)
+        # Like the native host quote, reserve the optional panel throughout
+        # this tile even if the selected XC program ultimately uses scalar work.
+        if (
+            requires_first_ao_derivatives
+            and n >= 32
+            and tile_points >= 16
+            and spins in (1, 2)
+            and tile_points <= _HOST_GGA_PANEL_CAP // 8 // spins // n
+        ):
+            xc_tile += byte_product(8, spins, tile_points, n)
     # run_rks owns this optional cache only for the current serialized solve.
     # Reserve its full eligible footprint even when an experimental XC route
     # declines it; never charge all batch caches as persistent/coexisting state.
