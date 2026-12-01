@@ -1930,9 +1930,10 @@ class PreparedBatch:
         Generated force failures retain the original exception type and detail
         in the failed item's ``status_message``, including in strict mode.
         DFT force routing uses each native prepared item's capability.
-        Qualified items keep native force execution even when a neighbor
-        needs the compatibility consumer. An incomplete native routing ABI
-        fails before replay rather than downgrading the fleet.
+        On CPU, one item's force refusal does not revoke a prepared neighbor's
+        native admission. On CUDA, qualified items keep native force execution
+        even when a neighbor needs the compatibility consumer. An incomplete
+        native routing ABI fails before replay rather than downgrading the fleet.
 
         Coordinates use Bohr. This call is synchronous and must not race another
         operation on this plan. ``strict=False`` preserves input-ordered item
@@ -2070,11 +2071,16 @@ class PreparedBatch:
                 "automatic CUDA forces require a packaged native stationary "
                 "profile and an admitted all-electron s/p FP64 context for every item"
             )
-        # Method-level metadata can be conservative (for example, an ECP
-        # combination). Only the immutable prepared owner may add force support;
-        # a method-level property alone cannot extend the native force domain.
+        # A force-only metadata mismatch may be resolved by the prepared owner.
+        # CPU reports refusals per item; CUDA still requires fleet-wide admission
+        # to override conservative metadata without a compatibility fallback.
+        prepared_force_support = (
+            any(native_dft_forces)
+            if self._calculator._device_name == "cpu"
+            else all(native_dft_forces)
+        )
         if unsupported and not (
-            unsupported == {"forces"} and public_dft_forces and all(native_dft_forces)
+            unsupported == {"forces"} and public_dft_forces and prepared_force_support
         ):
             raise ValueError(
                 self._calculator._unsupported_properties_message(unsupported)
