@@ -1928,7 +1928,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       std::size_t maximum_bytes, std::array<std::uint64_t, 9>& work, std::string& detail,
       const std::vector<scf::reference::Matrix>* cached_density,
       const std::vector<scf::reference::Matrix>* cached_weighted_density,
-      std::span<const double> cpu_lr_correction = {}) {
+      std::span<const double> cpu_lr_correction = {}, CpuMixedRangeWork* cpu_range = nullptr) {
     if (has_energy_only_df_capacity_promise()) {
       output.clear();
       work = {};
@@ -1981,6 +1981,14 @@ class KsPreparedState final : public KsSingleOwnerPort {
         expected.identity.model.spins == (p.spin == scf::FockSpin::Restricted ? 1U : 2U);
     if (!matched) {
       detail = "mixed RSH-DF primary/LR correction have incompatible resolved Fock identities";
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
+    if (cpu_range && (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
+                      execution_plan_.density_fitted_range_exchange ||
+                      c.exchange.approximation != scf::FockApproximation::Exact ||
+                      !scf::native_range_force_available ||
+                      !scf::cpu_stationary_direct_force_work_admitted(system_, true, 0, 1))) {
+      detail = "native CPU mixed RSH-DF source requires a packaged exact LR correction";
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     }
     const auto nc = 3 * system_.atoms.size();
@@ -2054,9 +2062,24 @@ class KsPreparedState final : public KsSingleOwnerPort {
       return GENERATIVEQC_STATUS_SUCCESS;
     }
     if (backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE) {
-      // CPU executes the compiler-owned ordered LR contraction in bounded
-      // tiles. Only its compact weighted result crosses this private bridge;
-      // provider identity and DF/SR/LR recomposition are shared with CUDA.
+      scf::CpuStationaryMixedLrGradient native_lr;
+      if (cpu_range) {
+        dft::CudaKsFinalStateToken current;
+        const auto status = final_state_token(current, detail);
+        if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+        if (current != expected || !cpu_lr_correction.empty() ||
+            cached_density->size() != expected.identity.model.spins) {
+          detail = "native CPU mixed RSH-DF density snapshot is stale or inconsistent";
+          return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+        }
+        const auto beta = cached_density->size() == 2
+                              ? std::span<const double>(cached_density->at(1))
+                              : std::span<const double>();
+        native_lr = scf::cpu_stationary_mixed_lr_correction(
+            basis_, cached_density->front(), beta, expected.identity.model.spins,
+            c.exchange.coefficient, c.exchange.omega, cpu_range->maximum_bytes);
+        cpu_lr_correction = native_lr.sources;
+      }
       if (cpu_lr_correction.size() != nc) {
         detail = "mixed RSH-DF CPU source requires one compact LR correction";
         return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
@@ -2078,6 +2101,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
         detail = "mixed RSH-DF CPU source token changed during response";
         return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
       }
+      if (cpu_range)
+        cpu_range->usage = {native_lr.numeric_capacity, native_lr.canonical_ao_quartets,
+                            native_lr.primitive_records, native_lr.recurrence_evaluations};
       detail.clear();
       return GENERATIVEQC_STATUS_SUCCESS;
     }
@@ -4053,11 +4079,12 @@ class KsPreparedBatch final : public PreparedBatch,
       const std::vector<scf::reference::Matrix>& density,
       const std::vector<scf::reference::Matrix>& weighted_density,
       std::span<const double> lr_correction, std::vector<double>& output, std::size_t maximum_bytes,
-      std::array<std::uint64_t, 9>& work, std::string& detail) override {
+      std::array<std::uint64_t, 9>& work, std::string& detail,
+      CpuMixedRangeWork* cpu_range) override {
     if (index < items_.size() && items_[index].plan)
-      return items_[index].plan->mixed_rsh_df_integral_gradient(expected, output, maximum_bytes,
-                                                                work, detail, &density,
-                                                                &weighted_density, lr_correction);
+      return items_[index].plan->mixed_rsh_df_integral_gradient(
+          expected, output, maximum_bytes, work, detail, &density, &weighted_density, lr_correction,
+          cpu_range);
     output.clear();
     detail = "KS batch item has no prepared final-state owner";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;

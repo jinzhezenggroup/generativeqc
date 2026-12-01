@@ -17,6 +17,7 @@
 #include "dft/host_force_resources.hpp"
 #include "dft/scf_diagnostic.hpp"
 #include "generated_ecp_ao.cuh"
+#include "integrals/ecp.hpp"
 #include "integrals/s_integrals.hpp"
 #include "methods/dft_method.hpp"
 #include "methods/dft_method_preparation.hpp"
@@ -512,6 +513,12 @@ GENERATIVEQC_API int generativeqc_resource_ks_cpu_compat_force_inventory_v1(
       const auto checked_grid =
           size_add(size_add(panels, radial_layer), size_add(size_mul(384, grid_metadata), 4096));
       ecp = std::max(ecp, static_cast<std::uint64_t>(checked_grid));
+      ecp = std::max(
+          ecp, static_cast<std::uint64_t>(
+                   generativeqc::integrals::checked_ecp_cpu_grid_derivative_capacity(aos, atoms)));
+      // In the compact source the UKS density sum and the publication candidate
+      // can coexist with the full provider lifetime.
+      ecp = size_add(ecp, size_mul(sizeof(double), size_add(square, size_mul(12, atoms))));
     }
 
     // The generic provider is operator-frozen. Direct s/p AOT plans can
