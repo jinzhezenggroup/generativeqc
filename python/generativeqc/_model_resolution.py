@@ -21,14 +21,23 @@ from .basis import BasisProvenance, BasisSet, BasisShell, ElementBasis, load_bas
 from .elements import checked_integer
 from .profiles import canonical_hash
 
-_BUNDLED_BASIS_SOURCE = "generativeqc/data/basis_pack.json; Basis Set Exchange"
+_BUNDLED_BASIS_SOURCE = "data/basis_pack.json; Basis Set Exchange"
+
+
+def _basis_pack_resource() -> resources.abc.Traversable:
+    """Find the canonical pack in a wheel or a source checkout."""
+
+    bundled = resources.files("generativeqc").joinpath("data/basis_pack.json")
+    if bundled.is_file():
+        return bundled
+    return Path(__file__).resolve().parents[2] / "data/basis_pack.json"
 
 
 @lru_cache(maxsize=1)
 def _basis_pack() -> dict[str, object]:
     """Load the generated, data-only Basis Set Exchange subset once."""
 
-    path = resources.files("generativeqc").joinpath("data/basis_pack.json")
+    path = _basis_pack_resource()
     with path.open("r", encoding="utf-8") as handle:
         pack = json.load(handle)
     if pack.get("schema_version") != 1:
@@ -36,10 +45,17 @@ def _basis_pack() -> dict[str, object]:
     return pack
 
 
+def _basis_selector(name: str) -> str:
+    """Apply the same canonicalization and generated aliases as the native SDK."""
+
+    normalized = name.lower().replace("_", "-")
+    return _basis_pack().get("aliases", {}).get(normalized, normalized)
+
+
 def _named_basis_shells(name: str, atoms: typing.Sequence[Atom]) -> tuple[Shell, ...]:
     """Expand a bundled basis into immutable shell records for ``atoms``."""
 
-    canonical_name = name.lower().replace("_", "-")
+    canonical_name = _basis_selector(name)
     bases = _basis_pack()["bases"]
     assert isinstance(bases, dict)
     try:
@@ -80,7 +96,7 @@ def _named_basis_shells(name: str, atoms: typing.Sequence[Atom]) -> tuple[Shell,
 def _named_basis_record(name: typing.Any, representation: typing.Any) -> typing.Any:
     """Wrap bundled decimal tables in the immutable public basis record."""
 
-    canonical = name.lower().replace("_", "-")
+    canonical = _basis_selector(name)
     pack = _basis_pack()
     if canonical not in pack["bases"]:
         raise NotImplementedError(f"bundled basis {name!r} is unavailable")

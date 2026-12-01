@@ -2,7 +2,7 @@
 
 ## Bundled Gaussian basis catalog
 
-The data in `python/generativeqc/data/basis_pack.json`, also compiled into the
+The data in `data/basis_pack.json`, also compiled into the
 native library and command-line executable, is derived from MolSSI Basis Set
 Exchange.
 The source pack records its upstream version and contains the H-Ar subset of

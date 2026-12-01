@@ -15,6 +15,7 @@ not a prerequisite for using the library.
 - [Native C/C++ API](native_api.md) — ABI versioning, ownership, error handling and wrapper lifetimes.
 - [Native symbol contracts](native_symbols.md) — source-owned C functions and C++ types and operations.
 - [Public method table](../public_methods.md) — generated canonical method identities and declared capabilities.
+- [Bundled Gaussian basis catalog](basis_catalog.md) — generated selectors, element coverage and angular momenta.
 - [Capability sources](capabilities.md)
 - [Native Libxc qualification](libxc_qualification.md) — generated evidence counts and exact measured scope.
 - [Units](units.md)
@@ -34,6 +35,7 @@ python_execution_contracts
 native_api
 native_symbols
 ../public_methods
+basis_catalog
 capabilities
 libxc_qualification
 units

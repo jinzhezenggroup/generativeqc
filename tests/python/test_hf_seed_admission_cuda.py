@@ -2,13 +2,13 @@
 
 import json
 import os
-from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 from generativeqc import Calculator, _native
+from generativeqc._model_resolution import _basis_pack
 from test_dft_batch import restore_snapshots, warm_snapshot
 
 pytestmark = pytest.mark.skipif(
@@ -41,10 +41,7 @@ def test_idle_gpu_admission_preserves_ensemble_gates_and_atomicity(
     basis = "def2-svp"
     # Use the exact bundled exponents/contractions with independent PySCF
     # integrals, so the unchanged 1e-7 charge gate checks the actual model.
-    pack = json.loads(
-        files("generativeqc").joinpath("data/basis_pack.json").read_text()
-    )
-    elements = pack["bases"][basis]["elements"]
+    elements = _basis_pack()["bases"][basis]["elements"]
     oracle_basis = {
         symbol: [
             [

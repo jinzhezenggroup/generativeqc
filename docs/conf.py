@@ -9,6 +9,7 @@ for path in (ROOT, ROOT / "python"):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
+from tools.render_basis_catalog_doc import render_basis_catalog_source
 from tools.render_public_methods_doc import render_public_methods_source
 from tools.render_python_api_doc import render_python_api_source
 from tools.sphinx_repository_links import setup_repository_links
@@ -67,6 +68,7 @@ autodoc_mock_imports = ["torch"]
 
 
 def _render_generated_sources(app: typing.Any, docname: str, source: list[str]) -> None:
+    render_basis_catalog_source(app, docname, source)
     render_public_methods_source(app, docname, source)
     render_python_api_source(app, docname, source)
 
