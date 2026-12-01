@@ -141,17 +141,25 @@ std::optional<SemilocalAdmission> admit_host_split_hybrid(const generativeqc_ks_
 }
 
 const dft::generated::HostRangePoint* admit_host_range(const generativeqc_ks_options& input) {
-  if (input.has_nonlocal_correlation || input.semilocal_range_omega <= 0) return nullptr;
+  if (!input.has_nonlocal_correlation && input.semilocal_range_omega <= 0) return nullptr;
   for (const auto& entry : dft::generated::host_range_points()) {
     if (input.semilocal_range_omega != entry.omega ||
         input.semilocal_component_count != entry.components.size() ||
-        input.exchange_term_count != (entry.sr == 0 ? 1U : 2U))
+        input.exchange_term_count != (entry.sr != 0   ? 2U
+                                      : entry.lr != 0 ? 1U
+                                                      : 0U) ||
+        input.has_nonlocal_correlation != unsigned(entry.nonlocal.has_value()))
+      continue;
+    if (entry.nonlocal &&
+        (input.nonlocal_variant != GENERATIVEQC_NONLOCAL_VV10 ||
+         input.nonlocal_b != entry.nonlocal->b || input.nonlocal_c != entry.nonlocal->c ||
+         input.nonlocal_coefficient != entry.nonlocal->coefficient))
       continue;
     if (!std::ranges::all_of(entry.components, [&](const auto& term) {
           return semilocal_component(input, term.component_id) == term.coefficient;
         }))
       continue;
-    bool short_range = entry.sr == 0, long_range = false;
+    bool short_range = entry.sr == 0, long_range = entry.lr == 0;
     for (unsigned index = 0; index < input.exchange_term_count; ++index) {
       const auto& term = input.exchange_terms[index];
       if (term.omega != entry.omega) break;
@@ -382,7 +390,8 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
     execution_plan.automatic_restricted_program = semilocal.automatic_restricted_program;
     if (execution_plan.automatic_program) {
       if ((backend != GENERATIVEQC_BACKEND_CPU_REFERENCE && backend != GENERATIVEQC_BACKEND_CUDA) ||
-          ks_input->has_nonlocal_correlation != 0)
+          (ks_input->has_nonlocal_correlation != 0 &&
+           !dft::generated::host_range_point(execution_plan.functional)))
         throw MethodError(
             GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
             "automatic Libxc KS requires CPU/CUDA semilocal or global-hybrid execution");
@@ -576,6 +585,7 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "CUDA scaled/global-hybrid KS composition is not qualified");
   if (execution_plan.nonlocal_correlation && !semilocal_metadata.native_nonlocal_correlation &&
+      !dft::generated::host_range_point(execution_plan.functional) &&
       !(r2scan_rvv10 && cuda_nonlocal))
     throw MethodError(
         GENERATIVEQC_STATUS_NOT_IMPLEMENTED,

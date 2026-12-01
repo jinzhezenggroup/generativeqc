@@ -2429,7 +2429,22 @@ frozen HVP columns under the aggregate byte budget and any explicit native
 smaller cache target. A larger wide-grid cache uses spare capacity unless the
 screened dense-only source requires it, in which case the columns are reserved
 before that source is admitted.
-The compiler-AD integral source is traversed once per nuclear coordinate.
+For anchored windows with a complete factorized full-range s/p/d ERI closure,
+the dense frozen sweep can evaluate one mixed jet per canonical primitive
+component. It shares the geometry, Boys moments and Hermite factors across the
+incident right atom-axes, contracts the fields in the original FP64 radial
+chunk order, and retains only the current window's contracted jets. The same
+AO projection and local fold read the selected right lane for each column.
+Each projected increment also contributes its negative to the window's
+omitted right-atom column.
+
+The mixed layout reuses the invalidated directional jet slot and charges the
+remaining jets and descriptors to the exact arena and batch caps before use.
+Windows outside those caps, higher angular classes and non-full-range operators
+use the per-column schedule. Omission-certified sources retain their certified
+schedule. A mixed-layout allocation refusal can replan before binding the
+arena. A producer failure after writes rejects the private table transaction.
+
 Because exact J/K energy is quadratic in the signed spin densities, its solved
 density contribution is the contraction `F_R(D) : dD`. This retains only
 `3N * spin * AO^2 + (3N)^2` FP64 values, not four-index derivative jets. Standalone
@@ -2444,6 +2459,14 @@ providers have been considered; ordinary grids retain their smaller defaults.
 An explicit native `max_frozen_core_bytes` limits either layout. Zero,
 insufficient capacity and allocation refusal keep the directional
 one-electron replay.
+
+In CLI receipts, `exact_primitive_components` counts primitive/component
+visits, including one visit for all emitted lanes in a mixed primitive.
+`exact_primitive_geometry_evaluations` counts geometry/Boys binds in the
+ordinary ERI schedules, with separate accounting for prepared-geometry fills.
+`exact_frozen_mixed_right_lanes` counts emitted 12-field primitive JVP vectors.
+The mixed-window and source counts and extra arena bytes are available in CLI
+receipts and in the dense operation's CUDA component trace.
 
 The exact nuclear source admits a bounded canonical-source tiled schedule when
 the complete ordered schedule exceeds its group, work or arena bound, or when

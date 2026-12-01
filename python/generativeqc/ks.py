@@ -1021,7 +1021,7 @@ def _native_semilocal_record(method_ir: typing.Any) -> typing.Mapping[str, typin
             "coefficient_policy": "exact",
             "scf_domain": HOST_RANGE_DOMAIN,
             "cpu_stationary_force_profiles": (),
-            "molecular_nonlocal_domain": False,
+            "molecular_nonlocal_domain": plan.nonlocal_correlation is not None,
             "stationary_ecp_gradient": False,
             "stationary_second_order": False,
         }

@@ -55,16 +55,20 @@ bool valid_model(const KsFinalStateIdentity& identity) {
   const auto* host_range = generated::host_range_point(model.functional);
   if (host_range) {
     const auto divisor = model.spins == 1 ? 2.0 : 1.0;
-    if (fock.backend != scf::FockBackend::Cpu || !model.range_correction ||
-        model.nonlocal_correlation || model.nonlocal_grid ||
+    if (fock.backend != scf::FockBackend::Cpu ||
+        model.range_correction.has_value() != (host_range->lr != 0) ||
+        model.nonlocal_correlation != host_range->nonlocal ||
+        (host_range->nonlocal &&
+         model.nonlocal_density_domain != nlc::Vv10DensityDomain::MolecularV1) ||
         model.scf_domain_version != host_range->program->domain_version ||
         model.semilocal_exchange_scale != 1 || model.semilocal_correlation_scale != 1 ||
         fock.spec.exchange.present != (host_range->sr != 0) ||
         (fock.spec.exchange.present &&
          fock.spec.exchange.coefficient != -host_range->sr / divisor) ||
-        model.range_correction->spec.exchange.omega != host_range->omega ||
-        model.range_correction->spec.exchange.coefficient !=
-            -(host_range->lr - host_range->sr) / divisor)
+        (model.range_correction &&
+         (model.range_correction->spec.exchange.omega != host_range->omega ||
+          model.range_correction->spec.exchange.coefficient !=
+              -(host_range->lr - host_range->sr) / divisor)))
       return false;
   }
 #if GENERATIVEQC_HAS_CUDA
