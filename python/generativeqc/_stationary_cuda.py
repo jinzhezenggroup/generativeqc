@@ -3735,9 +3735,9 @@ def _complete_rks_cuda_gradient_diagnostic(
     )
     if peak > max_device_bytes:
         raise ValueError("stationary additional-device budget exceeded")
-    charges = np.asarray([a.atomic_number for a in basis.atoms]) - np.asarray(
-        state._source.ecp_cores
-    )
+    charges = np.asarray(
+        [atom.atomic_number for atom in basis.atoms], dtype=np.float64
+    ) - np.asarray(state._source.ecp_cores)
     with ExitStack() as stack:
         if prepared is None:
             with timeline.phase("owner_construction"):
@@ -3998,10 +3998,9 @@ def _complete_rks_cuda_gradient_diagnostic(
                 }
             )
             sources.flush()
-        for atom in range(na):
-            for other in range(atom):
-                sources.nuclear(atom, other, charges)
-        sources.flush()
+        # Admission already charges every unordered pair. Keep that count and
+        # summation order while native code owns the entire nuclear source.
+        sources.nuclear_all(charges)
         grid = state.grid
         grid_points = len(grid.points)
         resident_grid_provider = getattr(state._source, "cuda_resident_grid", None)
