@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <memory>
+#include <span>
 
 #include "dft/grid.hpp"
 #include "dft/nonlocal_correlation/vv10_runtime.hpp"
@@ -18,7 +21,32 @@ struct SemilocalPointProgram;
 struct RestrictedSemilocalPointProgram;
 }  // namespace generativeqc::dft
 
+namespace generativeqc::methods {
+class PreparedBatch;
+}
+
 namespace generativeqc::methods::detail {
+
+/** Explicit FP64 controls returned with a native independent auditor owner. */
+struct KsAuditControls {
+  std::uint32_t role{};
+  double energy_tolerance{};
+  double density_tolerance{};
+  double screening_tolerance{};
+};
+
+/** A detached, provider-free recipe shared by candidate replay and auditors. */
+struct KsBatchReplay {
+  std::function<std::unique_ptr<PreparedBatch>()> prepare;
+  std::function<std::unique_ptr<PreparedBatch>(std::size_t, std::uint32_t, std::span<const double>,
+                                               KsAuditControls&)>
+      prepare_auditor;
+  explicit operator bool() const noexcept { return static_cast<bool>(prepare); }
+};
+std::size_t ks_batch_replay_bytes(const PreparedBatch& batch) noexcept;
+KsBatchReplay stage_ks_batch_replay(const PreparedBatch& batch);
+/** Query only the narrow, frozen native FP64 audit lane. */
+bool ks_batch_audit_eligible(const PreparedBatch& batch, std::size_t index) noexcept;
 
 // Internal KS admission result, not a public method/ABI descriptor. Only
 // preparation may construct it; prepared owners consume a frozen copy.
@@ -31,6 +59,7 @@ struct NativeKsExecutionPlan {
   dft::nlc::Vv10Parameters nonlocal_parameters{};
   std::uint64_t nonlocal_maximum_bytes{};
   bool range_exchange{};
+  bool cosx_v1{};
   /** Frozen per batch item before its first energy: Direct LR versus matched RI-K. */
   bool density_fitted_range_exchange{};
   /** Physical coefficient from the compiler-resolved full-range contribution. */

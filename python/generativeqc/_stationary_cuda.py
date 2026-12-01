@@ -3735,9 +3735,9 @@ def _complete_rks_cuda_gradient_diagnostic(
     )
     if peak > max_device_bytes:
         raise ValueError("stationary additional-device budget exceeded")
-    charges = np.asarray([a.atomic_number for a in basis.atoms]) - np.asarray(
-        state._source.ecp_cores
-    )
+    charges = np.asarray(
+        [atom.atomic_number for atom in basis.atoms], dtype=np.float64
+    ) - np.asarray(state._source.ecp_cores)
     with ExitStack() as stack:
         if prepared is None:
             with timeline.phase("owner_construction"):
@@ -3889,31 +3889,31 @@ def _complete_rks_cuda_gradient_diagnostic(
                 "prepared native integral derivatives are unavailable within the admitted "
                 "budget; enlarged stationary CUDA domains cannot use AO-task fallback"
             )
-        resident_grid_density = None
-        if native_complete_integrals:
-            resident_provider = getattr(state._source, "cuda_resident_density", None)
-            if callable(resident_provider):
-                resident_grid_density = resident_provider()
+        # The grid needs only the accepted D, regardless of whether the
+        # integral provider still needs separately staged host D and W.
+        resident_provider = getattr(state._source, "cuda_resident_density", None)
+        resident_grid_density = (
+            resident_provider() if callable(resident_provider) else None
+        )
         with timeline.phase("owner_state_reset"):
             if native_complete_integrals:
                 sources.reset_geometry(spec.coincident_tolerance)
-                if resident_grid_density is None:
-                    ao.set_density(density)
-                else:
-                    ao.set_density_device(
-                        device_id=resident_grid_density.device,
-                        alpha=resident_grid_density.alpha,
-                        beta=resident_grid_density.beta,
-                        matrix_elements=resident_grid_density.matrix_elements,
-                        spins=resident_grid_density.spins,
-                        source_stream=resident_grid_density.source_stream,
-                    )
-                    state._source.check_current()
             else:
                 sources.reset(
                     spec.coincident_tolerance, state.density, state.weighted_density
                 )
+            if resident_grid_density is None:
                 ao.set_density(density)
+            else:
+                ao.set_density_device(
+                    device_id=resident_grid_density.device,
+                    alpha=resident_grid_density.alpha,
+                    beta=resident_grid_density.beta,
+                    matrix_elements=resident_grid_density.matrix_elements,
+                    spins=resident_grid_density.spins,
+                    source_stream=resident_grid_density.source_stream,
+                )
+                state._source.check_current()
         shell_full_range = None
         shell_provider = getattr(state._source, "cuda_full_range_derivatives", None)
         if not native_complete_integrals and not ecp and callable(shell_provider):
@@ -3998,10 +3998,9 @@ def _complete_rks_cuda_gradient_diagnostic(
                 }
             )
             sources.flush()
-        for atom in range(na):
-            for other in range(atom):
-                sources.nuclear(atom, other, charges)
-        sources.flush()
+        # Admission already charges every unordered pair. Keep that count and
+        # summation order while native code owns the entire nuclear source.
+        sources.nuclear_all(charges)
         grid = state.grid
         grid_points = len(grid.points)
         resident_grid_provider = getattr(state._source, "cuda_resident_grid", None)

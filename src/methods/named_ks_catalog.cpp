@@ -29,6 +29,18 @@ const Method* cpu_df_energy_program(std::string_view identity) noexcept {
   return nullptr;
 }
 
+const Method* cpu_r2scan3c_host_program(std::string_view identity) noexcept {
+  if (identity.empty()) return nullptr;
+  for (const auto selector : {"r2scan-3c-rks", "r2scan-3c-uks"}) {
+    const auto* entry = find_method(selector);
+    if (entry && entry->cpu && entry->identity == identity && entry->bound_basis &&
+        entry->dispersion.kind == 3 && entry->dispersion.composite_profile == 1 &&
+        !entry->exchange_count && !entry->nonlocal.variant)
+      return entry;
+  }
+  return nullptr;
+}
+
 std::span<const generativeqc_ks_semilocal_component> components(const Method& method) noexcept {
   return std::span(generated::kComponents).subspan(method.component_offset, method.component_count);
 }

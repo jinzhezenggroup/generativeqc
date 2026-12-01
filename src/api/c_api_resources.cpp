@@ -10,9 +10,11 @@
 #include "api/error.hpp"
 #include "api/handles.hpp"
 #include "api/host_resources.hpp"
+#include "api/ks_correction_resources.h"
 #include "api/ks_cpu_df_host_budget.hpp"
 #include "dft/cuda_stationary_capacity.hpp"
 #include "dft/dispersion/d3_runtime.hpp"
+#include "dft/dispersion/d4_resources.hpp"
 #include "dft/dispersion/d4_runtime.hpp"
 #include "dft/grid.hpp"
 #include "dft/host_force_resources.hpp"
@@ -118,6 +120,29 @@ generativeqc_status generativeqc_ks_d4_resource_query_v1(
     candidate.worker_blocks = r.worker_blocks;
     candidate.workspace_slots = r.workspace_slots;
     *output = candidate;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(nullptr);
+  }
+}
+
+generativeqc_status generativeqc_resource_ks_r2scan3c_v1(generativeqc_backend backend,
+                                                         const std::uint32_t* atom_counts,
+                                                         std::uint32_t system_count,
+                                                         std::uint64_t* output, std::size_t count) {
+  if (!atom_counts || !system_count || !output || count != 8)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+#if !GENERATIVEQC_HAS_CUDA
+  if (backend == GENERATIVEQC_BACKEND_CUDA) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
+  try {
+    const auto layout = generativeqc::dft::dispersion::ks_r2scan3c_resource_usage(
+        backend, std::span(atom_counts, system_count));
+    const std::array<std::uint64_t, 8> result{
+        layout.d4.plan_host_bytes, layout.d4.execution_host_bytes, layout.d4.device_bytes,
+        layout.d4.table_bytes,     layout.d4.workspace_bytes,      layout.gcp_host_bytes,
+        layout.gcp_device_bytes,   layout.minimum_maximum_bytes};
+    std::ranges::copy(result, output);
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
     return generativeqc::api::map_exception(nullptr);
