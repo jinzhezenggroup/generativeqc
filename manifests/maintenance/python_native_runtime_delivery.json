@@ -271,17 +271,18 @@
         {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/_model_resolution.py", "python_role": "scientific-runtime", "scope": "Built-in alias/composition/basis identity preflight still runs in Python; construction is not compiler-import-free."},
         {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/ks.py", "python_role": "compiler-ad", "scope": "MethodIR resolution and explicit custom/unrepresented graph lowering retain the compiler; same-name custom graphs must not impersonate native catalog identity."},
         {"caller": "python/generativeqc/_basis_builtin.py", "callee": "src/api/c_api_basis_builtin.cpp", "python_role": "wrapper", "scope": "Positive shared bundled-basis selection uses validated native expansion; a selected native refusal cannot retry a Python constructor."},
+        {"caller": "python/generativeqc/r2scan3c.py", "callee": "src/methods/named_ks_catalog.cpp", "python_role": "wrapper", "scope": "The connected r2SCAN-3c Calculator reads its exact fixed-basis record from the selected native catalog; explicit offline use retains the pinned snapshot."},
         {"caller": "python/generativeqc/ks.py", "callee": "src/methods/named_ks_catalog.cpp", "python_role": "wrapper", "scope": "Matching catalog scientific wire components borrow the selected library's compiled catalog while caller execution controls remain unchanged."}
       ],
       "state": "partial-cutover",
       "slices": ["R5", "R6"],
       "python_roles": ["wrapper", "compiler-ad", "scientific-runtime"],
       "delivered_scope": ["Generated native method/basis catalogs, shared template expansion/ECP mapping and matching native KS scientific wire programs serve admitted Python/SDK/CLI contexts. Selected native refusal never retries an older constructor or compiler lowering; same-name custom graphs are not mistaken for catalog identity."],
-      "retired_python_runtime": ["Bundled native basis construction and matching catalog scientific component/exchange lowering in their admitted contexts."],
+      "retired_python_runtime": ["Bundled native basis construction and matching catalog scientific component/exchange lowering in their admitted contexts.", "The connected r2SCAN-3c Calculator no longer reads packaged JSON to resolve its default fixed basis."],
       "remaining_python_runtime": ["Calculator construction retains compiler/model alias/composition preflight, metadata/provenance adapters and explicit custom/unrepresented MethodIR lowering; complete built-in construction is not compiler-import-free."],
       "remaining_acceptance": ["Finish native built-in model/alias/basis resolution and full installed SDK/CLI/Python identity; preserve explicit custom compiler work, validated custom-system descriptors and fail-closed native refusal."],
-      "source_anchors": ["python/generativeqc/calculator.py", "python/generativeqc/_model_resolution.py", "python/generativeqc/ks.py", "python/generativeqc/_basis_builtin.py", "src/api/c_api_basis_builtin.cpp", "src/methods/named_ks_catalog.cpp", "src/molecule/basis_catalog.cpp", "src/molecule/basis_template.cpp", "src/cli/native_basis.cpp"],
-      "tests": ["tests/python/test_native_ks_catalog.py", "tests/python/test_native_basis_catalog.py", "tests/python/test_native_basis_builtin.py", "tests/python/test_selected_native_method_capabilities.py", "tests/native/test_basis_catalog_sdk.cpp"]
+      "source_anchors": ["python/generativeqc/calculator.py", "python/generativeqc/_model_resolution.py", "python/generativeqc/ks.py", "python/generativeqc/_basis_builtin.py", "python/generativeqc/r2scan3c.py", "include/generativeqc/method_catalog.h", "src/api/c_api_basis_builtin.cpp", "src/methods/named_ks_catalog.cpp", "src/molecule/basis_catalog.cpp", "src/molecule/basis_template.cpp", "src/cli/native_basis.cpp"],
+      "tests": ["tests/python/test_native_ks_catalog.py", "tests/python/test_native_basis_catalog.py", "tests/python/test_native_basis_builtin.py", "tests/python/test_selected_native_method_capabilities.py", "tests/python/test_r2scan3c_public_api.py", "tests/native/test_basis_catalog_sdk.cpp"]
     },
     {
       "id": "native-cli-resource-profile",
