@@ -3353,6 +3353,12 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
   // an arbitrary signed action, or a directional fallback column.
   if (state.work.omitted_frozen_source_groups) return cudaErrorNotSupported;
   const bool replay = state.schedule.replay_windows != 0;
+  if (replay) {
+    // Window replay drains each upload before releasing its host descriptors.
+    cudaStreamCaptureStatus capture{};
+    if ((error = cudaStreamIsCapturing(stream, &capture)) != cudaSuccess) return error;
+    if (capture != cudaStreamCaptureStatusNone) return cudaErrorNotSupported;
+  }
   const auto& plan = state.schedule.plan;
   const auto& shape = state.shape;
   const auto& reference = state.reference;
