@@ -685,7 +685,11 @@ class Calculator:
                         )
                     from .r2scan3c import load_r2scan3c_basis
 
-                    basis = load_r2scan3c_basis()
+                    if selected_library is None:
+                        selected_library = _native.load_library(
+                            device=device, device_id=int(device_id)
+                        )
+                    basis = load_r2scan3c_basis(library=selected_library)
                 else:
                     basis = "sto-3g"
             fixed_method_basis = (
@@ -3275,35 +3279,51 @@ class Calculator:
 
     def _resource_dispersion_graph(self) -> typing.Any:
         """Use the identical catalog program for budgeted intrinsic CUDA PBE-D4."""
-        if self._cuda_intrinsic_pbe_d4:
+        if self._cuda_intrinsic_pbe_d4 or (
+            self._device_name == "cpu" and self._method == _native.METHOD_PBE_D4_RKS
+        ):
             # The intrinsic C ABI has a fixed D4 allowance. The named ABI
             # transports the caller's correction cap and global device ledger.
             return self.method_ir
         return self._dispersion_method_ir
 
-    def _direct_cpu_hybrid_energy_plan(self, options: typing.Any) -> bool:
-        """Let an explicit request quote energy alone for native PBE0/B3LYP.
-
-        Initial guesses add their own resource estimates without changing the
-        requested output. Shared host leases still validate seed eligibility
-        separately in native preparation.
-        """
-        from ._named_ks import select_named_program
-
+    def _ordinary_cpu_direct_context(self) -> bool:
+        """Match the base graph for Direct quotes independently of seed policy."""
         return (
             self._device_name == "cpu"
-            and self._method_name in ("pbe0-rks", "pbe0-uks", "b3lyp-rks", "b3lyp-uks")
             and self._density_fitting_mode == _native.DENSITY_FITTING_NONE
             and self._precision_mode == _native.PRECISION_FP64
             and self._auxiliary_basis is None
             and not self._cpu_packed_eri_maximum_bytes
-            and self._resource_dispersion_graph() is None
             and (
                 not isinstance(self._basis, BasisSet)
                 or not any(
                     element.ecp_core_electrons for element in self._basis.elements
                 )
             )
+        )
+
+    def _direct_cpu_native_d4(self) -> bool:
+        """Match the complete correction graph and its seed-free admission scope."""
+        from ._named_ks import direct_cpu_d4_program
+
+        return (
+            self._ordinary_cpu_direct_context()
+            and self._initial_guess is None
+            and direct_cpu_d4_program(self._library, self._resource_dispersion_graph())
+            is not None
+        )
+
+    def _direct_cpu_sealed_energy_plan(self, options: typing.Any) -> bool:
+        """Honor separate energy quotes for qualified native hybrid/D4 models."""
+        from ._named_ks import select_named_program
+
+        if self._direct_cpu_native_d4():
+            return True
+        return (
+            self._ordinary_cpu_direct_context()
+            and self._method_name in ("pbe0-rks", "pbe0-uks", "b3lyp-rks", "b3lyp-uks")
+            and self._resource_dispersion_graph() is None
             and select_named_program(
                 self._library, options.method_ir, _native.BACKEND_CPU_REFERENCE
             )
@@ -3316,6 +3336,67 @@ class Calculator:
                 b"b3lyp-uks",
             )
         )
+
+    def _quote_cuda_direct_hf_fleet(
+        self, systems: typing.Any, charges: typing.Any, multiplicities: typing.Any
+    ) -> tuple[int, ...]:
+        """Quote the same cold native HF topology without retaining a second fleet."""
+        library = self._library
+        query = library.generativeqc_resource_hf_cuda_prepared_quote_v1
+        query.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint,
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.c_size_t,
+        ]
+        query.restype = ctypes.c_int
+        count = len(systems)
+        charges = (0,) * count if charges is None else charges
+        multiplicities = (1,) * count if multiplicities is None else multiplicities
+        context = ctypes.c_void_p()
+        batch = ctypes.c_void_p()
+        handles = []
+        try:
+            _native.check(
+                library,
+                library.generativeqc_context_create(
+                    ctypes.byref(self._context_descriptor()), ctypes.byref(context)
+                ),
+            )
+            for atoms, charge, multiplicity in zip(
+                systems, charges, multiplicities, strict=True
+            ):
+                handles.append(
+                    self._create_native_system(context, atoms, charge, multiplicity)
+                )
+            handle_array = (ctypes.c_void_p * count)(
+                *(handle.value for handle in handles)
+            )
+            method = self._method_descriptor(systems=systems)
+            _native.check(
+                library,
+                library.generativeqc_batch_prepare(
+                    context,
+                    handle_array,
+                    count,
+                    ctypes.cast(
+                        ctypes.byref(method), ctypes.POINTER(_native.MethodDescriptor)
+                    ),
+                    _native.BATCH_ENABLE_WARM_STARTS,
+                    ctypes.byref(batch),
+                ),
+                context=context,
+            )
+            output = (ctypes.c_uint64 * 7)()
+            _native.check(library, query(batch, 1, output, len(output)))
+            return tuple(output)
+        finally:
+            if batch.value:
+                library.generativeqc_batch_destroy(batch)
+            for handle in handles:
+                library.generativeqc_system_destroy(handle)
+            if context.value:
+                library.generativeqc_context_destroy(context)
 
     def _base_resource_request(
         self,
@@ -3359,8 +3440,10 @@ class Calculator:
             requested = self._resource_properties(properties)
             options = self._ks_options if ks_options is None else ks_options
             method = self._method_name
-            if self._cuda_intrinsic_pbe_d4:
-                if "forces" in requested:
+            if self._cuda_intrinsic_pbe_d4 or (
+                self._device_name == "cpu" and self._method == _native.METHOD_PBE_D4_RKS
+            ):
+                if self._cuda_intrinsic_pbe_d4 and "forces" in requested:
                     raise NotImplementedError(
                         "budgeted CUDA pbe-d4-rks supports energy and second derivatives, not forces"
                     )
@@ -3409,7 +3492,7 @@ class Calculator:
                 or (
                     properties is not None
                     and requested == {"energy"}
-                    and self._direct_cpu_hybrid_energy_plan(options)
+                    and self._direct_cpu_sealed_energy_plan(options)
                 )
                 or cpu_fitted
                 or (
@@ -3519,6 +3602,17 @@ class Calculator:
             density_fitting_memory_budget_bytes=self._density_fitting_memory_budget_bytes,
             device_id=self._device_id,
             library=self._library,
+            _prepared_cuda_quote=(
+                lambda: self._quote_cuda_direct_hf_fleet(
+                    systems, charges, multiplicities
+                )
+            )
+            if self._device_name == "cuda"
+            and self._density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and hasattr(
+                self._library, "generativeqc_resource_hf_cuda_prepared_quote_v1"
+            )
+            else None,
         )
         if request.identity.backend == "cpu":
             query = getattr(
@@ -3589,12 +3683,21 @@ class Calculator:
                     "global D4 ResourcePlan requires native KS correction capacity and qualified electronic ownership"
                 )
             from .resources_d4 import d4_resource_request
+            from .resources_ks import native_dense_force_request
 
             request = d4_resource_request
+            correction_controls = {
+                "_cpu_native_only": self._direct_cpu_native_d4()
+                and (
+                    electronic_request.identity.observables == ("energy",)
+                    or native_dense_force_request(electronic_request)
+                )
+            }
         else:
             from .resources_d3 import d3_resource_request
 
             request = d3_resource_request
+            correction_controls = {}
         return request(
             tuple(tuple(atom.atomic_number for atom in system) for system in systems),
             method=graph,
@@ -3603,6 +3706,7 @@ class Calculator:
             maximum_bytes=self._dispersion_memory_budget_bytes,
             library=self._library,
             _native_ks=native_ks,
+            **correction_controls,
         )
 
     def _effective_ks_selection(
@@ -4750,6 +4854,7 @@ class Calculator:
             and (
                 self._dispersion_method_ir is None
                 or compute_forces
+                or self._direct_cpu_native_d4()
                 or self._density_fitting_mode
                 in (
                     _native.DENSITY_FITTING_CPU_REFERENCE,

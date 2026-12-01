@@ -96,6 +96,11 @@ bool valid_profile_parameters(const D4Parameters& p, D4EEQProfile profile) {
 
 }  // namespace
 
+bool d4_runtime_atom_count_indexable(generativeqc_backend backend, std::uint64_t atoms) {
+  return d4_eeq_count_indexable(atoms) &&
+         (backend != GENERATIVEQC_BACKEND_CUDA || d4_cuda_member_indexable(atoms));
+}
+
 D4ResourceUsage d4_resource_usage(generativeqc_backend backend, std::uint64_t systems,
                                   std::uint64_t atoms, std::uint64_t maximum_atoms,
                                   std::uint64_t maximum_bytes) {

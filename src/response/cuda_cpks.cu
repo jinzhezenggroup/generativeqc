@@ -464,7 +464,7 @@ __global__ void finish_dense(const CudaGmresDeviceReceipt* solver, const SolveAu
                                                               : CudaCpksStatus::numerical_failure;
     }
   }
-  if (!accepted) *column_status |= 1;
+  if (!accepted) *column_status |= cuda_cpks_dense_column_rejected;
 }
 
 struct DrainOnFailure {

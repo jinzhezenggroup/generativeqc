@@ -525,11 +525,16 @@ __global__ void check_matrix(const double* density, std::size_t nao, unsigned sp
   }
 }
 
+template <bool nuclear_rhs = false>
 __global__ void publish_private_response(const double* candidate, double* output, std::size_t count,
                                          const int* status) {
+  const auto flags = *status;
+  // The RHS finite check must not report our own synthetic NaN as a second
+  // fault. The private column still carries the sticky repair rejection.
+  const double rejected = nuclear_rhs && cuda_grid_use_repair_placeholder(flags) ? 0.0 : nan("");
   for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < count;
        index += static_cast<std::size_t>(gridDim.x) * blockDim.x)
-    output[index] = *status ? nan("") : candidate[index];
+    output[index] = flags ? rejected : candidate[index];
 }
 
 __global__ void finish_private_mixed(const double* candidate, double* output, const int* status,
@@ -538,7 +543,9 @@ __global__ void finish_private_mixed(const double* candidate, double* output, co
     atomicOr(transaction_status, 1);
     *output = nan("");
   } else {
-    *output = *transaction_status ? nan("") : *candidate;
+    // The enclosing HVP audit still rejects this row via the sticky status.
+    // Do not turn a valid local value into a second synthetic numerical fault.
+    *output = atomicAdd(transaction_status, 0) ? 0.0 : *candidate;
   }
 }
 
@@ -1349,7 +1356,10 @@ __global__ void finish_cartesian_column(const double* partials, double* output, 
   __shared__ int failed;
   if (!threadIdx.x) failed = atomicAdd(transaction, 0);
   __syncthreads();
-  if (failed) return;
+  if (failed) {
+    if (!threadIdx.x) output[blockIdx.x] = 0.0;
+    return;
+  }
   partials += blockIdx.x * adjoint_blocks;
   double value{};
   for (unsigned index = threadIdx.x; index < adjoint_blocks; index += blockDim.x)
@@ -2772,7 +2782,7 @@ cudaError_t CudaWb97mvGridResponse::prepare_nuclear_direction_impl(
     record_private_nuclear_status<<<1, 1, 0, stream>>>(status, transaction_status);
     if ((error = cudaGetLastError()) != cudaSuccess) return error;
     if (potential) {
-      publish_private_response<<<maps::blocks(plan.matrices), 128, 0, stream>>>(
+      publish_private_response<true><<<maps::blocks(plan.matrices), 128, 0, stream>>>(
           arena + plan.candidate, potential, plan.matrices, transaction_status);
       error = cudaGetLastError();
     }
@@ -3156,7 +3166,7 @@ cudaError_t CudaWb97mvGridResponse::apply_impl(const double* direction, double* 
   if (private_panel) {
     // Keep the status on device. The enclosing Fock transaction audits the
     // assembled result, so stale or partially computed grid data cannot pass.
-    publish_private_response<<<maps::blocks(plan.matrices), 128, 0, stream>>>(
+    publish_private_response<><<<maps::blocks(plan.matrices), 128, 0, stream>>>(
         arena + plan.candidate, output, plan.matrices, status);
     return cudaGetLastError();
   }

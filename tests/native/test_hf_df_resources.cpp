@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "scf/density_fitting.hpp"
 #include "scf/hf_df_resources.hpp"
 
 extern "C" int generativeqc_resource_hf_df_cuda_fleet_v1(const std::uint64_t*, std::size_t,
@@ -74,7 +75,7 @@ void check_composition() {
   }
 }
 
-void check_budgeted_large_rhf() {
+void check_budgeted_large_df() {
   const Item water99{99, 792, 825, 396, 660, 792, 825, 396, 660, 165, 165, 1, 1};
   for (const auto storage : {Storage::Automatic, Storage::Dense, Storage::SymmetricLower}) {
     const Bytes budget = storage == Storage::SymmetricLower ? Bytes{16} << 30 : Bytes{2} << 30;
@@ -99,11 +100,36 @@ void check_budgeted_large_rhf() {
     }
     return false;
   };
-  require(refused(water99, 0), "unbudgeted large DF was silently admitted");
+  require(refused(water99, 0), "unbudgeted large RHF was silently admitted");
+  auto uhf = water99;
+  uhf.spins = 2;
+  require(refused(uhf, 0), "unbudgeted large UHF was silently admitted");
+
+  // A positive budget admits the UHF shape, but must still cover a contraction tile.
+  constexpr Bytes insufficient_budget = Bytes{512} << 20;
+  bool budget_rejected = false;
+  try {
+    static_cast<void>(cuda_df_fleet_resources(std::span(&uhf, 1), 8, insufficient_budget,
+                                              Storage::Automatic, false));
+  } catch (const generativeqc::scf::DensityFittingBudgetError&) {
+    budget_rejected = true;
+  }
+  require(budget_rejected, "large UHF was admitted without enough memory for a tile");
+
+  constexpr Bytes budget = Bytes{2} << 30;
+  const auto fleet =
+      cuda_df_fleet_resources(std::span(&uhf, 1), 8, budget, Storage::Automatic, false);
+  require(
+      fleet.size() == 1 && fleet.front().sub_budget == budget && fleet.front().buckets.size() == 1,
+      "large UHF must preserve the explicit source budget");
+  const auto& bucket = fleet.front().buckets.front();
+  require(bucket.values[9] == 0 && bucket.values[25] == 0 && bucket.energy_tiles[15] == 0 &&
+              bucket.force_tiles[15] == 0,
+          "large UHF must not acquire RHF authorization or an automatic occupied rank");
+  require(bucket.energy_tiles[4] <= budget && bucket.force_tiles[4] <= budget / 2,
+          "large UHF energy and force tiles exceed their separate budgets");
+
   auto unsupported = water99;
-  unsupported.spins = 2;
-  require(refused(unsupported, 512u << 20), "large UHF was silently admitted");
-  unsupported = water99;
   unsupported.cartesian_nbf = std::numeric_limits<std::int32_t>::max();
   require(refused(unsupported, 2ULL << 30), "combined Cartesian index overflow was admitted");
   unsupported = water99;
@@ -205,7 +231,7 @@ void check_additional_wire_boundaries() {
 
 int main() {
   check_composition();
-  check_budgeted_large_rhf();
+  check_budgeted_large_df();
   check_wire();
   check_additional_wire_boundaries();
 }
