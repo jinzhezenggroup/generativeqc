@@ -47,6 +47,50 @@ _AUDIT_ACTION = ct.CFUNCTYPE(
     ct.c_char_p,
     ct.POINTER(_AuditSeedActionReceipt),
 )
+_RESTORE_CANDIDATE_CONSUME = ct.CFUNCTYPE(
+    ct.c_int, ct.c_void_p, ct.c_void_p, ct.c_char_p, ct.c_uint32
+)
+_Transport = _native.KsTransportDiagnosticDescriptor
+_SUSPEND = ct.CFUNCTYPE(
+    ct.c_int,
+    ct.c_void_p,
+    ct.POINTER(ct.c_void_p),
+    ct.c_char_p,
+    ct.c_uint64,
+    ct.POINTER(_Receipt),
+    ct.POINTER(_Transport),
+    ct.c_uint32,
+)
+_REPLAY_BYTES = ct.CFUNCTYPE(ct.c_uint64, ct.c_void_p)
+_SUSPEND_REPLAY = ct.CFUNCTYPE(
+    ct.c_int,
+    ct.c_void_p,
+    ct.POINTER(ct.c_void_p),
+    ct.c_char_p,
+    ct.c_uint64,
+    ct.c_uint64,
+    ct.POINTER(_Receipt),
+    ct.POINTER(_Transport),
+    ct.c_uint32,
+)
+_RESUME = ct.CFUNCTYPE(
+    ct.c_int,
+    ct.c_void_p,
+    ct.c_void_p,
+    ct.c_char_p,
+    ct.c_uint32,
+    ct.c_uint32,
+    ct.POINTER(ct.c_void_p),
+)
+_AUDIT_SUSPEND = ct.CFUNCTYPE(
+    ct.c_int,
+    ct.c_void_p,
+    ct.c_uint32,
+    ct.POINTER(ct.c_void_p),
+    ct.c_char_p,
+    ct.c_uint64,
+    ct.POINTER(_Receipt),
+)
 
 
 def _functions(library: Any) -> tuple:
@@ -88,6 +132,27 @@ class PairedSeedSnapshots:
                 "precision seed history belongs to a different native library"
             )
         _functions(library)
+
+    def restore_candidate_and_consume(
+        self, batch: Any, identity: bytes, *, expected_present: bool
+    ) -> None:
+        """Restore candidate slot 0 and retire it atomically on native success."""
+        if not self._handle:
+            raise RuntimeError("native precision seed history is closed")
+        self.require(batch._library)
+        restore = bind(
+            batch._library,
+            f"{_PREFIX}restore_candidate_consume_v1",
+            _RESTORE_CANDIDATE_CONSUME,
+        )
+        if restore is None:
+            raise RuntimeError(
+                "selected native library lacks atomic candidate seed restore-and-consume"
+            )
+        status = restore(self._handle, batch._batch, identity, int(expected_present))
+        if status == _native.STATUS_OUT_OF_MEMORY:
+            raise MemoryError("candidate seed restore exceeds native resource capacity")
+        _native.check(self._library, status, context=batch._context)
 
     def _call(
         self,
@@ -131,6 +196,11 @@ class PairedSeedSnapshots:
         _native.check(
             self._library, status, context=None if batch is None else batch._context
         )
+        self._check_receipt(receipt)
+        return receipt
+
+    @staticmethod
+    def _check_receipt(receipt: _Receipt) -> None:
         if (
             receipt.struct_size != ct.sizeof(_Receipt)
             or receipt.abi_version != _native.ABI_VERSION
@@ -142,7 +212,6 @@ class PairedSeedSnapshots:
             or (not receipt.present and receipt.numeric_bytes)
         ):
             raise RuntimeError("invalid native precision seed history receipt")
-        return receipt
 
     def query(self, slot: int, identity: bytes | None = None) -> _Receipt:
         return self._call(0, slot, identity)
@@ -151,6 +220,146 @@ class PairedSeedSnapshots:
         self, slot: int, batch: Any, identity: bytes, envelope: int
     ) -> _Receipt:
         return self._call(1, slot, identity, batch, envelope)
+
+    def require_suspend(self, library: Any) -> Any:
+        """Require the suspension protocol without touching a batch handle."""
+        self.require(library)
+        suspend = bind(library, f"{_PREFIX}suspend_v1", _SUSPEND)
+        if suspend is None:
+            raise RuntimeError(
+                "selected native library lacks precision candidate suspension"
+            )
+        return suspend
+
+    def replay_bytes(self, batch: Any) -> int:
+        """Price only replay paths that the selected runtime can fully consume."""
+        self.require(batch._library)
+        functions = (
+            ("replay_bytes", _REPLAY_BYTES),
+            ("suspend_replay", _SUSPEND_REPLAY),
+            ("resume", _RESUME),
+        )
+        quote, suspend, resume = (
+            bind(batch._library, f"{_PREFIX}{name}_v1", prototype)
+            for name, prototype in functions
+        )
+        return 0 if None in (quote, suspend, resume) else quote(batch._batch)
+
+    def resume(
+        self, batch: Any, identity: bytes, *, present: bool, updates: bool
+    ) -> None:
+        """Rebuild and restore in one native transaction on the dormant shell."""
+        self.require(batch._library)
+        resume = bind(batch._library, f"{_PREFIX}resume_v1", _RESUME)
+        if resume is None:
+            raise RuntimeError(
+                "selected native library lacks precision candidate replay"
+            )
+        status = resume(
+            self._handle,
+            batch._context,
+            identity,
+            int(present),
+            int(updates),
+            ct.byref(batch._batch),
+        )
+        if status == _native.STATUS_OUT_OF_MEMORY:
+            raise MemoryError(
+                "precision candidate replay exceeds native resource capacity"
+            )
+        _native.check(self._library, status, context=batch._context)
+        if not batch._batch.value:
+            raise RuntimeError("native precision candidate replay returned no owner")
+
+    def suspend(
+        self, batch: Any, identity: bytes, envelope: int, *, replay_bytes: int = 0
+    ) -> Any:
+        """Replace candidate history and consume its native batch as one transaction."""
+        if not self._handle:
+            raise RuntimeError("native precision seed history is closed")
+        suspend = self.require_suspend(batch._library)
+        extra = ()
+        if replay_bytes:
+            suspend = bind(
+                batch._library, f"{_PREFIX}suspend_replay_v1", _SUSPEND_REPLAY
+            )
+            if suspend is None:
+                raise RuntimeError(
+                    "selected native library lacks precision replay suspension"
+                )
+            extra = (replay_bytes,)
+        count = batch.system_count
+        receipt = _Receipt(ct.sizeof(_Receipt), _native.ABI_VERSION)
+        transport = (_Transport * count)()
+        for record in transport:
+            record.struct_size = ct.sizeof(_Transport)
+            record.abi_version = _native.ABI_VERSION
+        status = suspend(
+            self._handle,
+            ct.byref(batch._batch),
+            identity,
+            envelope,
+            *extra,
+            ct.byref(receipt),
+            transport,
+            count,
+        )
+        if status == _native.STATUS_OUT_OF_MEMORY:
+            raise MemoryError(
+                "precision seed history exceeds maximum_seed_bytes or native capacity"
+            )
+        _native.check(self._library, status, context=batch._context)
+        self._check_receipt(receipt)
+        if batch._batch.value or not receipt.identity_matches:
+            raise RuntimeError(
+                "native precision suspension did not consume the candidate"
+            )
+        return transport
+
+    def require_audit_suspend(self, library: Any) -> Any:
+        """Require the current native consume ABI for eligible auditor batches."""
+        self.require(library)
+        suspend = bind(
+            library,
+            f"{_PREFIX}suspend_audit_v1",
+            _AUDIT_SUSPEND,
+        )
+        if suspend is None:
+            raise RuntimeError(
+                "selected native library lacks precision auditor suspension"
+            )
+        return suspend
+
+    def suspend_audit(
+        self, slot: int, batch: Any, identity: bytes, envelope: int
+    ) -> _Receipt:
+        """Replace one auditor slot and consume its exclusive native batch atomically."""
+        if type(slot) is not int or slot <= 0:
+            raise ValueError("precision auditor history requires a nonzero slot")
+        if not self._handle:
+            raise RuntimeError("native precision seed history is closed")
+        self.require(batch._library)
+        suspend = self.require_audit_suspend(batch._library)
+        receipt = _Receipt(ct.sizeof(_Receipt), _native.ABI_VERSION)
+        status = suspend(
+            self._handle,
+            slot,
+            ct.byref(batch._batch),
+            identity,
+            envelope,
+            ct.byref(receipt),
+        )
+        if status == _native.STATUS_OUT_OF_MEMORY:
+            raise MemoryError(
+                "precision seed history exceeds maximum_seed_bytes or native capacity"
+            )
+        _native.check(self._library, status, context=batch._context)
+        self._check_receipt(receipt)
+        if batch._batch.value or not receipt.identity_matches:
+            raise RuntimeError(
+                "native precision auditor suspension did not consume its batch"
+            )
+        return receipt
 
     def restore(self, slot: int, batch: Any, identity: bytes) -> None:
         self._call(2, slot, identity, batch)

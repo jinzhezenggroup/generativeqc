@@ -30,6 +30,15 @@ class PrecisionPairedSeedLease {
   };
 
   static_assert(std::is_nothrow_move_constructible_v<Entry>);
+  static_assert(std::is_nothrow_move_assignable_v<Entry>);
+
+  struct CaptureStage {
+    Entry replacement;
+    std::uint64_t candidate_bound{};
+  };
+
+  static_assert(std::is_nothrow_move_constructible_v<CaptureStage>);
+  static_assert(std::is_nothrow_move_assignable_v<CaptureStage>);
 
   [[nodiscard]] bool valid(std::uint32_t slot) const noexcept { return slot < slots_.size(); }
   [[nodiscard]] const Entry* entry(std::uint32_t slot) const noexcept {
@@ -39,6 +48,17 @@ class PrecisionPairedSeedLease {
 
   generativeqc_status capture(std::uint32_t slot, const generativeqc_batch* batch,
                               std::string_view identity, std::uint64_t admitted_envelope) {
+    CaptureStage staged;
+    const auto status = stage_capture(slot, batch, identity, admitted_envelope, staged);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    commit_capture(slot, std::move(staged));
+    return GENERATIVEQC_STATUS_SUCCESS;
+  }
+
+  /** Build a replacement snapshot without publishing it into the live history. */
+  generativeqc_status stage_capture(std::uint32_t slot, const generativeqc_batch* batch,
+                                    std::string_view identity, std::uint64_t admitted_envelope,
+                                    CaptureStage& output) const {
     if (!valid(slot) || !batch || identity.empty() || (slot != 0 && !slots_.front()))
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
 
@@ -57,28 +77,33 @@ class PrecisionPairedSeedLease {
         capacity.total_bytes > maximum_bytes_ - retained_ - candidate_reserve)
       return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
 
-    Entry replacement;
-    replacement.identity = identity;
+    CaptureStage replacement;
+    replacement.replacement.identity = identity;
     generativeqc_warm_seed_snapshot_info_v1 info{
         sizeof(info), GENERATIVEQC_ABI_VERSION, 0, 0, 0, 0};
     generativeqc_warm_seed_snapshot* captured = nullptr;
     status =
         generativeqc_batch_capture_warm_seeds_v1(batch, capacity.total_bytes, &info, &captured);
-    replacement.snapshot.reset(captured);
+    replacement.replacement.snapshot.reset(captured);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     if (!captured || info.numeric_bytes > capacity.total_bytes ||
         info.largest_density_bytes > info.numeric_bytes)
       return GENERATIVEQC_STATUS_INTERNAL_ERROR;
 
-    // Publish only after successful export. The replaced slot was counted in
-    // the capacity check, so all live snapshots coexist within the hard cap.
-    replacement.numeric_bytes = info.numeric_bytes;
-    replacement.largest_density_bytes = info.largest_density_bytes;
-    drop(slot);
-    slots_[slot].emplace(std::move(replacement));
-    retained_ += info.numeric_bytes;
-    if (slot == 0) candidate_bound_ = capacity.total_bytes;
+    replacement.replacement.numeric_bytes = info.numeric_bytes;
+    replacement.replacement.largest_density_bytes = info.largest_density_bytes;
+    replacement.candidate_bound = slot == 0 ? capacity.total_bytes : candidate_bound_;
+    output = std::move(replacement);
     return GENERATIVEQC_STATUS_SUCCESS;
+  }
+
+  /** Publish a previously staged replacement after all other fallible work. */
+  void commit_capture(std::uint32_t slot, CaptureStage&& staged) noexcept {
+    const auto numeric_bytes = staged.replacement.numeric_bytes;
+    drop(slot);
+    slots_[slot].emplace(std::move(staged.replacement));
+    retained_ += numeric_bytes;
+    if (slot == 0) candidate_bound_ = staged.candidate_bound;
   }
 
   generativeqc_status restore(std::uint32_t slot, generativeqc_batch* batch,
@@ -87,6 +112,18 @@ class PrecisionPairedSeedLease {
     if (!batch || !current || current->identity != identity)
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     return generativeqc_batch_restore_warm_seeds_v1(batch, current->snapshot.get());
+  }
+
+  /** Retire the candidate slot only after an identity-matched restore succeeds. */
+  generativeqc_status restore_candidate_and_consume(generativeqc_batch* batch,
+                                                    std::string_view identity,
+                                                    bool expected_present) {
+    const auto* current = entry(0);
+    if ((current != nullptr) != expected_present) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    if (!current) return GENERATIVEQC_STATUS_SUCCESS;
+    const auto status = restore(0, batch, identity);
+    if (status == GENERATIVEQC_STATUS_SUCCESS) drop(0);
+    return status;
   }
 
   [[nodiscard]] generativeqc_precision_audit_seed_action_v1 audit_action(

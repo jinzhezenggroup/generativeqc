@@ -400,6 +400,34 @@ def fleet(backend: Any, monkeypatch: Any, policy_library: Any) -> Any:
             return _native.STATUS_SUCCESS
 
         @staticmethod
+        def generativeqc_internal_precision_seed_history_restore_candidate_consume_v1(
+            handle: Any, owner: Any, identity: bytes, expected_present: int
+        ) -> int:
+            _, entries = histories[handle.value]
+            current = entries[0]
+            if bool(current) != bool(expected_present):
+                return _native.STATUS_INVALID_ARGUMENT
+            if current is None:
+                return _native.STATUS_SUCCESS
+            if current[0] != identity:
+                return _native.STATUS_INVALID_ARGUMENT
+            status = owner._library.generativeqc_batch_restore_warm_seeds_v1(
+                owner, current[1]
+            )
+            if status == _native.STATUS_SUCCESS:
+                Library.generativeqc_warm_seed_snapshot_destroy(current[1])
+                entries[0] = None
+            return status
+
+        @staticmethod
+        def generativeqc_internal_precision_seed_history_suspend_audit_v1(
+            *_args: Any,
+        ) -> int:
+            raise AssertionError(
+                "the mock fleet cannot transfer native batch ownership"
+            )
+
+        @staticmethod
         def generativeqc_internal_precision_seed_history_destroy_v1(
             handle: Any,
         ) -> None:
@@ -505,7 +533,14 @@ def fleet(backend: Any, monkeypatch: Any, policy_library: Any) -> Any:
         calculator._library._handle = id(library)
         for symbol in SEED_PROTOCOL:
             setattr(calculator._library, symbol, getattr(library, symbol))
-        for action in ("create", "apply", "destroy", "audit_action"):
+        for action in (
+            "create",
+            "apply",
+            "destroy",
+            "audit_action",
+            "suspend_audit",
+            "restore_candidate_consume",
+        ):
             symbol = f"generativeqc_internal_precision_seed_history_{action}_v1"
             setattr(calculator._library, symbol, getattr(library, symbol))
         calculator._library.generativeqc_precision_candidate_action_query_v1 = (
