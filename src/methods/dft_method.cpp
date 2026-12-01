@@ -774,14 +774,20 @@ class KsPreparedState final : public KsSingleOwnerPort {
         if (unconstrained && !execution_plan_.nonlocal_correlation) {
           options_.xc_tile_points = dft::automatic_ks_scf_tile(0, fitted_rks_fp64, true, basis_.nao,
                                                                grid_.point_count(), false, 0, 0);
-          // Match the qualified explicit tile in both consumers, not just SCF.
-          // Automatic allocation failures retain the bounded 256-point retries.
+          // Set the ordinary force tile before refining the SCF schedule.
           if (automatic_force) {
             options_.xc_force_tile_points = options_.xc_tile_points;
             automatic_force_tile_enlarged_ = options_.xc_force_tile_points > 256;
           }
-        } else if ((fitted_rks_fp64 || (automatic_force && fused_rks_fp64)) && unconstrained &&
-                   basis_.nao >= 512 && grid_.point_count() >= (1U << 19)) {
+        }
+        const bool compact_gga =
+            fitted_rks_fp64 && !metadata.requires_tau && !execution_plan_.nonlocal_correlation &&
+            !execution_plan_.range_exchange && execution_plan_.full_range_exchange == 0.0 &&
+            dft::compact_gga_grid(basis_.nao, grid_.point_count());
+        const bool large_nonlocal = execution_plan_.nonlocal_correlation &&
+                                    (fitted_rks_fp64 || (automatic_force && fused_rks_fp64)) &&
+                                    basis_.nao >= 512 && grid_.point_count() >= (1U << 19);
+        if (unconstrained && (compact_gga || large_nonlocal)) {
           runtime::CudaTargetInfo target;
           char device_name[256]{};
           auto status = runtime::cuda_device_facts(device, target, device_name);
@@ -796,25 +802,24 @@ class KsPreparedState final : public KsSingleOwnerPort {
             status = cudaMemGetInfo(&available, &total);
             if (status != cudaSuccess)
               throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(status));
-            std::size_t maximum_angular{};
-            for (const auto& shell : system_.shells)
-              maximum_angular = std::max(maximum_angular, std::size_t{shell.angular_momentum});
-            const bool all_electron =
-                system_.ecp_terms.empty() &&
-                std::none_of(system_.atoms.begin(), system_.atoms.end(),
-                             [](const auto& atom) { return atom.ecp_core != 0; });
-            // Nonlocal SCF panels admit strict fused RKS owners with or without
-            // fitting; fitted panels keep their 512-point policy. Force batching
-            // admits the same owner independently of fitting.
-            options_.xc_tile_points = dft::automatic_ks_scf_tile(
-                0, fused_rks_fp64, available >= (1ULL << 30), basis_.nao, grid_.point_count(),
-                execution_plan_.nonlocal_correlation, target.compute_capability_major,
-                target.fp32_fp64_ratio, fitted_rks_fp64);
-            if (automatic_force && admitted_cuda_stationary_binding() &&
+            const bool headroom = available >= (1ULL << 30);
+            if (headroom || large_nonlocal)
+              options_.xc_tile_points = dft::automatic_ks_scf_tile(
+                  0, fused_rks_fp64, headroom, basis_.nao, grid_.point_count(), large_nonlocal,
+                  target.compute_capability_major, target.fp32_fp64_ratio, fitted_rks_fp64,
+                  compact_gga);
+            if (large_nonlocal && automatic_force && admitted_cuda_stationary_binding() &&
                 !application_gradient_qualification()) {
+              std::size_t maximum_angular{};
+              for (const auto& shell : system_.shells)
+                maximum_angular = std::max(maximum_angular, std::size_t{shell.angular_momentum});
+              const bool all_electron =
+                  system_.ecp_terms.empty() &&
+                  std::none_of(system_.atoms.begin(), system_.atoms.end(),
+                               [](const auto& atom) { return atom.ecp_core != 0; });
               options_.xc_force_tile_points = dft::automatic_ks_force_tile(
-                  fused_rks_fp64, available >= (1ULL << 30), all_electron, maximum_angular,
-                  basis_.natom, basis_.nao, grid_.point_count(), target.compute_capability_major);
+                  fused_rks_fp64, headroom, all_electron, maximum_angular, basis_.natom, basis_.nao,
+                  grid_.point_count(), target.compute_capability_major);
               automatic_force_tile_enlarged_ = options_.xc_force_tile_points > 256;
             }
           }

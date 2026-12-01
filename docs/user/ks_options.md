@@ -304,6 +304,11 @@ the [complete endpoint and accuracy qualification](../maintainer/performance_eng
 native preparation. Ordinary CUDA semilocal XC, including direct/global-hybrid
 and unrestricted calculations, uses **1024 points** without a local profile,
 minimum system size or GPU FP64-throughput restriction. CPU retains 256.
+For device-fused strict-FP64 restricted pure GGA with density fitting,
+an unconstrained CUDA calculation uses 2048 SCF points when the grid has
+at least 524288 points, the basis has at most 256 AOs, and a full-rate FP64
+matrix device has at least 1 GiB free. This doubles the points per SCF
+launch while keeping each four-component AO panel within 16 MiB.
 Numeric capacity promises, active resource ledgers and reference-memory budgets
 also retain 256. An automatically enlarged owner that cannot allocate storage
 retries preparation once at 256; other failures propagate. A positive integer
@@ -319,8 +324,8 @@ owners, including low-rate FP64 devices, retain 256.
 explicit bound is a positive signed 32-bit point count, subject to the force
 owner's working-storage and work limits. When omitted, an explicit SCF tile is
 inherited. With automatic SCF,
-ordinary CUDA semilocal XC also defaults to 1024 force points, so a bare call
-uses the same two-consumer schedule as an explicit 1024-point SCF tile.
+ordinary CUDA semilocal XC defaults to 1024 force points, including the
+compact fitted GGA schedule with 2048 SCF points.
 Nonlocal large strict-FP64, gradient-dependent RKS owners, both Direct and
 density-fitted, independently use 1024 force points on compute capability 8 or newer.
 This requires the same AO/grid
