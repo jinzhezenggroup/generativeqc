@@ -1381,7 +1381,12 @@ def _standalone_named_ks_options(
         return None
     policy = select_policy(library, selector, named.graph.identity, options)
     return resolve_ks_options(
-        method, options, _named_graph=named.graph, _named_policy=policy
+        method,
+        options,
+        _named_graph=named.graph,
+        _named_policy=policy,
+        # The quote keys capacity by graph semantics, not snapshot declaration.
+        _preserve_named_declaration=False,
     )
 
 

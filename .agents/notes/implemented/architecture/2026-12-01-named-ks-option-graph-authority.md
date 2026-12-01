@@ -5,11 +5,12 @@ Date: 2026-12-01
 
 ## Decision
 
-After the selected library authenticates a named KS graph, construct its default
-functional projection from that graph. In particular, a registered `libxc-rks:PBE0`
-alias is a named method, not a new request for dynamic Libxc lowering. Any explicit
-execution options are applied without reclassifying that alias. Re-resolving its
-default through the offline catalog gave it a second, unnecessary authority.
+After the selected library authenticates a built-in Libxc alias's KS graph,
+construct its default functional projection from that graph. A registered
+`libxc-rks:PBE0` alias is a named method, not a new request for dynamic Libxc
+lowering. Apply explicit execution options without reclassifying that alias.
+Stable selectors still bind their published functional declarations against the
+authenticated graph so stationary and response consumers see the same identity.
 
 ## Invariants
 

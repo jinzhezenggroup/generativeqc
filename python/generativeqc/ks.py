@@ -1267,6 +1267,7 @@ def resolve_ks_options(
     *,
     _named_graph: MethodIR | None = None,
     _named_policy: "NamedExecutionPolicy | None" = None,
+    _preserve_named_declaration: bool = True,
 ) -> typing.Any:
     """Validate a MethodIR-resolved model before resource/native allocation."""
     if _named_graph is None:
@@ -1284,9 +1285,11 @@ def resolve_ks_options(
         if electronic_projection is not None:
             native_named_ir = electronic_projection
     if _named_graph is not None:
-        # The native receipt already authenticates the scientific graph. Keep
-        # the existing lowerer gates but project the functional from that graph.
-        if named_pbe_d4:
+        if _preserve_named_declaration and _automatic_libxc_prefix(method) is None:
+            # Stable declarations preserve their published functional identity.
+            # The native receipt still supplies and validates the scientific graph.
+            expected = _named_functional(named_ir, named_ir.identifier)
+        elif named_pbe_d4:
             expected = _native_pbe_d4_semilocal(named_ir)
         else:
             expected = _native_semilocal(native_named_ir)
