@@ -140,6 +140,7 @@ def _decode_fixture(
         ),
         _density_fitting_requested=False,
         _handle=None,
+        _wire_ranged=False,
         check_current=lambda: None,
         fock_provider_proof=lambda: ("exact", None, 0.0),
     )

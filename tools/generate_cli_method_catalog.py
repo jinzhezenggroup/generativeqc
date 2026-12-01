@@ -38,6 +38,7 @@ from generativeqc_compiler.method.ks_execution import (
     KsExecutionPlan,
     compile_ks_execution_plan,
 )
+from generativeqc_compiler.method.named_ks_graph import encode_named_ks_graph
 from generativeqc_compiler.method.native_carriers import (
     electronic_carrier,
     is_pbe_d4_composition,
@@ -78,6 +79,8 @@ class Row:
     dispersion: tuple[float | int, ...] = (0,) + (0.0,) * 16
     bound_basis: bool = False
     registry_carrier: str | None = None
+    graph: str = ""
+    manifest_identity: str = ""
 
 
 def _match_curated(plan: Any) -> Any:
@@ -347,6 +350,8 @@ def _row(identifier: str, spin: str) -> Row:
         dispersion=dispersion,
         bound_basis=bound_basis,
         registry_carrier=registry_carrier,
+        graph=encode_named_ks_graph(method) if cpu or cuda else "",
+        manifest_identity=method.manifest_identity if cpu or cuda else "",
     )
 
 
@@ -404,6 +409,10 @@ def rows() -> tuple[Row, ...]:
                 # must not fall back to Python lowering when a package omits it.
                 cuda=cuda,
                 reason=reason,
+                graph=encode_named_ks_graph(resolution.method) if cpu or cuda else "",
+                manifest_identity=(
+                    resolution.method.manifest_identity if cpu or cuda else ""
+                ),
             )
     return tuple(result[name] for name in sorted(result))
 
@@ -450,13 +459,16 @@ def _bound_basis_cpp() -> list[str]:
         package.__path__ = [str(ROOT / "python" / "generativeqc")]
         package.__package__ = package_name
         sys.modules[package_name] = package
-    load_basis = importlib.import_module(f"{package_name}.basis").load_basis
+    basis_module = importlib.import_module(f"{package_name}.basis")
 
     binding = resolve_method("R2SCAN-3c").basis
+    source_path = ROOT / "python/generativeqc/data/r2scan3c/def2-mtzvpp-h-ar.json"
+    source_bytes = source_path.read_bytes()
     basis = validate_basis_snapshot(
         binding,
-        load_basis(ROOT / "python/generativeqc/data/r2scan3c/def2-mtzvpp-h-ar.json"),
+        basis_module._basis_from_json(source_bytes),
     )
+    canonical_record = source_bytes.decode("utf-8")
     elements, shells, exponents, coefficients = [], [], [], []
     for element in basis.elements:
         start = len(shells)
@@ -479,6 +491,7 @@ def _bound_basis_cpp() -> list[str]:
     lines = [
         f"inline constexpr char kBoundBasisName[] = {_q(binding.name)};",
         f"inline constexpr char kBoundBasisIdentity[] = {_q(binding.basis_identity)};",
+        f"inline constexpr char kBoundBasisCanonicalJson[] = {_q(canonical_record)};",
     ]
     for name, kind, records in (
         ("Elements", "generativeqc_basis_element_template_v1", elements),
@@ -590,6 +603,13 @@ def render(items: tuple[Row, ...]) -> str:
             "}};",
             f"inline constexpr std::array<Method, {len(items)}> kMethods{{{{",
             *rows_cpp,
+            "}};",
+            "struct GraphRecord { std::string_view data, manifest_identity; };",
+            "inline constexpr std::array<GraphRecord, kMethods.size()> kGraphs{{",
+            *(
+                f"    {{{_q(row.graph)}, {_q(row.manifest_identity)}}},"
+                for row in items
+            ),
             "}};",
             "inline constexpr const Method* find_method(std::string_view name) noexcept {",
             *(

@@ -8,8 +8,16 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from generativeqc import _cpu_force_resources, _dft_gradient, _stationary_cpu, ecp
+from generativeqc import (
+    GridSpec,
+    KsOptions,
+    _cpu_force_resources,
+    _dft_gradient,
+    _stationary_cpu,
+    ecp,
+)
 from generativeqc.batch import PreparedBatch
+from generativeqc.ks import resolve_ks_options
 from generativeqc_compiler import dft
 
 if TYPE_CHECKING:
@@ -58,12 +66,7 @@ def test_cpu_force_checks_current_item_ecp_inventory(
         _device_name="cpu",
         _density_fitting_mode=0,
         _representation_name="cartesian",
-        _ks_options=SimpleNamespace(
-            grid=SimpleNamespace(
-                point_count=lambda atomic_numbers: len(tuple(atomic_numbers))
-            ),
-            execution_plan=SimpleNamespace(exchange=(), nonlocal_correlation=None),
-        ),
+        _ks_options=resolve_ks_options("pbe-rks", KsOptions(grid=GridSpec(12, 4, 8))),
     )
     batch = SimpleNamespace(
         _calculator=calculator,

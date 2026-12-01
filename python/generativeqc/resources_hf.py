@@ -635,6 +635,58 @@ def _native_cuda_fleet_inventory(
     return inventories, resident, retry, host
 
 
+def _prepared_direct_cuda_candidate(
+    inventory: typing.Sequence[int], device_id: int, first_phase: int, last_phase: int
+) -> ResourceCandidate:
+    """Present the checked native fleet quote, including one serialized attempt."""
+    host, arena, allowance, attempt_host, attempt_device, peak_host, peak_device = (
+        checked_bytes(value, "Direct CUDA HF prepared capacity") for value in inventory
+    )
+    if (
+        peak_host != host + attempt_host
+        or peak_device != arena + allowance + attempt_device
+    ):
+        raise RuntimeError("native CUDA HF prepared quote returned inconsistent peaks")
+    device = f"device:{device_id}"
+    return ResourceCandidate(
+        "cuda-prepared-direct",
+        "streamed",
+        (
+            ResourceEstimate(
+                "retained Direct HF numeric arenas",
+                arena,
+                device,
+                first_phase,
+                last_phase,
+                kind="persistent",
+            ),
+            ResourceEstimate(
+                "retained CUDA provider allowance",
+                allowance,
+                device,
+                first_phase,
+                last_phase,
+                kind="persistent",
+            ),
+            ResourceEstimate(
+                "one serialized Direct HF setup or retry",
+                attempt_device,
+                device,
+                first_phase,
+                last_phase,
+            ),
+            ResourceEstimate(
+                "Direct HF host state and scratch",
+                peak_host,
+                "pageable",
+                first_phase,
+                last_phase,
+            ),
+        ),
+        decisions=(("batch_execution", "prepared native fleet; serialized retries"),),
+    )
+
+
 def hf_resource_request(
     systems: typing.Any,
     *,
@@ -659,6 +711,7 @@ def hf_resource_request(
     last_phase: typing.Any = 0,
     device_id: typing.Any = 0,
     library: typing.Any = None,
+    _prepared_cuda_quote: typing.Callable[[], typing.Sequence[int]] | None = None,
 ) -> typing.Any:
     """Resolve real basis/spin inputs into one serialized-fleet provider request.
 
@@ -885,6 +938,21 @@ def hf_resource_request(
                     + (
                         "opaque CUDA library retention above the reported allowance is untracked",
                     ),
+                )
+            if _prepared_cuda_quote is not None and any(
+                item["orbital"]["nbf"] > 16 for item in items
+            ):
+                candidate = _prepared_direct_cuda_candidate(
+                    _prepared_cuda_quote(), device_id, first_phase, last_phase
+                )
+                schedule = json.loads(identity.schedule)
+                schedule["cuda_hf_fleet_composition"] = "native-prepared-direct"
+                return ResourceRequest(
+                    name,
+                    replace(identity, schedule=json.dumps(schedule, sort_keys=True)),
+                    (candidate,),
+                    cuda_exclusions
+                    + ("opaque CUDA provider retention beyond the reported allowance",),
                 )
             # DF owns its AO eigensolver and response inventory. Requiring the
             # Direct-HF quartet/small-eigensolver owner first incorrectly rejects
