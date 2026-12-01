@@ -13,7 +13,11 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from generativeqc import KsOptions, resources_ks
 from generativeqc_compiler.xc.automatic_semilocal import automatic_functional_code
-from test_ks_point_batch_resources import _configure_stationary_domains, _definition
+from test_ks_point_batch_resources import (
+    _configure_stationary_domains,
+    _definition,
+    _generate_host_split_hybrid_programs,
+)
 
 from tools.generate_xc_split_hybrid_registry import emit_registry
 
@@ -113,6 +117,7 @@ def final_model_admission(
     )
     folder = tmp_path_factory.mktemp("automatic-ks-final-model")
     _configure_stationary_domains(folder)
+    _generate_host_split_hybrid_programs(folder)
     subprocess.run(
         [
             sys.executable,
@@ -144,6 +149,8 @@ def final_model_admission(
 #include "dft/semilocal_family.hpp"
 #include "dft/split_hybrid_cuda_selection.hpp"
 #include "dft/xc.hpp"
+#include "generated_m06_2x_stationary_host.hpp"
+#include "generated_mn15_stationary_host.hpp"
 #include "r2scan_cuda_domain.hpp"
 #include "scf/mean_field.hpp"
 namespace generativeqc::dft {

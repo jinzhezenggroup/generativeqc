@@ -9,6 +9,8 @@
 #include "dft/host_range_program.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
 #include "dft/semilocal_family.hpp"
+#include "generated_m06_2x_stationary_host.hpp"
+#include "generated_mn15_stationary_host.hpp"
 #include "libxc_semilocal_cpu/generated_libxc_semilocal_registry.hpp"
 #include "r2scan_cuda_domain.hpp"
 #include "scf/mean_field.hpp"
@@ -31,6 +33,24 @@ bool finite(const auto& values) {
 bool valid_model(const KsFinalStateIdentity& identity) {
   const auto& model = identity.model;
   const auto& fock = identity.determinant.model;
+  const auto host_split_fraction = [&] {
+    using namespace generated;
+    if (fock.backend != scf::FockBackend::Cpu) return 0.0;
+    if (model.functional == m06_2x_stationary_code &&
+        model.scf_domain_version == m06_2x_stationary_program.domain_version)
+      return m06_2x_stationary_exchange;
+    if (model.functional == mn15_stationary_code &&
+        model.scf_domain_version == mn15_stationary_program.domain_version)
+      return mn15_stationary_exchange;
+    return 0.0;
+  }();
+  const bool host_split = host_split_fraction != 0.0;
+  if (host_split &&
+      (model.range_correction || model.nonlocal_correlation || model.nonlocal_grid ||
+       !fock.spec.exchange.present || fock.spec.exchange.omega != 0.0 ||
+       fock.spec.exchange.coefficient != -host_split_fraction / (model.spins == 1 ? 2.0 : 1.0) ||
+       model.semilocal_exchange_scale != 1.0 || model.semilocal_correlation_scale != 1.0))
+    return false;
   const auto* host_range = generated::host_range_point(model.functional);
   if (host_range) {
     const auto divisor = model.spins == 1 ? 2.0 : 1.0;
@@ -47,7 +67,7 @@ bool valid_model(const KsFinalStateIdentity& identity) {
       return false;
   }
 #if GENERATIVEQC_HAS_CUDA
-  const bool split_hybrid = generated::split_hybrid_registered(model.functional);
+  const bool split_hybrid = host_split || generated::split_hybrid_registered(model.functional);
   const auto variational_domain = cuda_split_hybrid_variational_domain(model.functional);
   const bool variational =
       variational_domain && model.scf_domain_version == variational_domain &&
@@ -55,10 +75,11 @@ bool valid_model(const KsFinalStateIdentity& identity) {
       cuda_split_hybrid_variational_model(model.functional, fock, model.spins, model.grid,
                                           model.semilocal_exchange_scale,
                                           model.semilocal_correlation_scale);
-  const auto split_domain = variational ? variational_domain : 4U;
+  const auto split_domain =
+      host_split ? model.scf_domain_version : (variational ? variational_domain : 4U);
 #else
-  const bool split_hybrid = false;
-  constexpr std::uint32_t split_domain = 4U;
+  const bool split_hybrid = host_split;
+  const auto split_domain = host_split ? model.scf_domain_version : 4U;
 #endif
   const auto automatic_entry = generated::automatic_libxc_entry(model.functional);
   const bool automatic_libxc = static_cast<bool>(automatic_entry);
@@ -163,8 +184,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
           ? kCudaR2scanVariationalDomain
           : semilocal_family_domain_version(family);
   if (model.version != 1 || model.scf_domain_version != expected_domain_version ||
-      (split_hybrid && fock.backend != scf::FockBackend::Cuda) || !model.tile_points ||
-      !model.owner || (model.spins != 1 && model.spins != 2) ||
+      (split_hybrid && !host_split && fock.backend != scf::FockBackend::Cuda) ||
+      !model.tile_points || !model.owner || (model.spins != 1 && model.spins != 2) ||
       !((fock.backend == scf::FockBackend::Cpu && model.device == -1) ||
         (fock.backend == scf::FockBackend::Cuda && model.device >= 0)) ||
       identity.determinant.occupied.size() != model.spins ||
@@ -195,13 +216,13 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                    model.nonlocal_density_domain != nlc::Vv10DensityDomain::MolecularV1 ||
                    model.grid.partition_iterations != 3 ||
                    (model.nonlocal_grid && model.nonlocal_grid->partition_iterations != 3))) ||
-      (!canonical_global_hybrid && !wb97mv && !host_range &&
+      (!canonical_global_hybrid && !host_split && !wb97mv && !host_range &&
        (!scalable_semilocal || (fock.backend == scf::FockBackend::Cuda &&
                                 !cuda_scaled_global_hybrid && !cuda_range_exchange)) &&
        (model.semilocal_exchange_scale != 1 || model.semilocal_correlation_scale != 1 ||
         (fock.spec.exchange.present && !cuda_primary_exchange && !cuda_range_exchange) ||
         (model.range_correction && !cuda_range_exchange))) ||
-      (canonical_global_hybrid &&
+      (canonical_global_hybrid && !host_split &&
        (model.semilocal_exchange_scale != hybrid.semilocal_exchange_scale ||
         model.semilocal_correlation_scale != hybrid.semilocal_correlation_scale ||
         (!cpu_composed_global_hybrid &&
