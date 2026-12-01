@@ -134,6 +134,9 @@ class StationaryKsState:
 
     Direct construction is useful for numerical diagnostics and negative tests.
     It does not authorize a stationary derivative, even with consistent arrays.
+    Each spin lists occupied orbitals first. For a root-followed integer state,
+    orbital energies are ascending within each block, not necessarily across
+    the occupied/virtual boundary.
     """
 
     identity: StationaryKsIdentity

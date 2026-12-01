@@ -5,6 +5,7 @@
 
 #include "dft/cuda_ks_kernels.hpp"
 #include "dft/energy_change.hpp"
+#include "scf/solver/occupation_policy.hpp"
 
 namespace generativeqc::dft::cuda_ks_detail {
 namespace {
@@ -100,6 +101,73 @@ __global__ void stabilize_uks_kernel(std::size_t matrix, const double* overlap,
   for (std::size_t i = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; i < 2 * matrix;
        i += std::size_t(blockDim.x) * gridDim.x)
     proposal_fock[i] += 0.1 * (overlap[i % matrix] - occupied_projector[i]);
+}
+
+__global__ void uks_frontier_gap_kernel(std::size_t dimension, std::size_t alpha, std::size_t beta,
+                                        const double* energies, const std::uint8_t* enabled,
+                                        Scalars* output) {
+  if (!*enabled) return;
+  const double alpha_gap =
+      alpha && alpha < dimension ? energies[alpha] - energies[alpha - 1] : CUDART_INF;
+  const double beta_gap = beta && beta < dimension
+                              ? energies[dimension + beta] - energies[dimension + beta - 1]
+                              : CUDART_INF;
+  output->frontier_gap = fmin(alpha_gap, beta_gap);
+}
+
+__global__ void occupation_scores(std::size_t dimension, const double* metric,
+                                  const double* projected, const std::uint8_t* enabled,
+                                  double* scores) {
+  if (!*enabled) return;
+  const std::size_t orbital = blockIdx.x;
+  __shared__ double partial[64];
+  double fit = 0.0;
+  for (std::size_t row = threadIdx.x; row < dimension; row += blockDim.x) {
+    const auto entry = orbital * dimension + row;
+    fit += metric[entry] * projected[entry];
+  }
+  partial[threadIdx.x] = fit;
+  for (unsigned span = blockDim.x / 2; span; span /= 2) {
+    __syncthreads();
+    if (threadIdx.x < span) partial[threadIdx.x] += partial[threadIdx.x + span];
+  }
+  if (threadIdx.x == 0) scores[orbital] = partial[0];
+}
+
+__global__ void select_occupation(std::size_t dimension, int alpha, int beta, const double* scores,
+                                  const std::uint8_t* enabled, double* selected) {
+  if (!*enabled) return;
+  const auto entry = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (entry >= 2 * dimension) return;
+  const auto orbital = entry % dimension;
+  const auto offset = entry - orbital;
+  const auto occupied = static_cast<std::size_t>(offset == 0 ? alpha : beta);
+  std::size_t rank = 0;
+  for (std::size_t other = 0; other < dimension && rank < occupied; ++other)
+    rank +=
+        scf::solver::better_occupation_fit(scores[offset + other], other, scores[entry], orbital);
+  selected[entry] = rank < occupied;
+}
+
+__global__ void order_occupation(std::size_t dimension, int alpha, int beta, const double* selected,
+                                 const double* coefficients, const double* energies,
+                                 const std::uint8_t* enabled, double* ordered_coefficients,
+                                 double* ordered_energies) {
+  if (!*enabled) return;
+  const auto entry = std::size_t(blockIdx.x);
+  const auto orbital = entry % dimension;
+  const auto offset = entry - orbital;
+  __shared__ std::size_t destination;
+  if (threadIdx.x == 0) {
+    const bool occupied = selected[entry] != 0.0;
+    destination = offset + (occupied ? 0 : (offset == 0 ? alpha : beta));
+    for (std::size_t other = 0; other < orbital; ++other)
+      destination += (selected[offset + other] != 0.0) == occupied;
+    if (energies) ordered_energies[destination] = energies[entry];
+  }
+  __syncthreads();
+  for (std::size_t row = threadIdx.x; row < dimension; row += blockDim.x)
+    ordered_coefficients[destination * dimension + row] = coefficients[entry * dimension + row];
 }
 
 __device__ void accumulate_diagnostic_trace(double value, double& sum, double& correction) {
@@ -372,6 +440,27 @@ void diagnostics(cudaStream_t stream, std::size_t n, unsigned spins, const doubl
       exchange_coefficient, range_exchange, range_exchange_coefficient, xc_totals, xc_error,
       jk_error, range_jk_error, nonlocal_domain_error, nonlocal_pair_error, solver_info, enabled,
       output, retain_orbital_gradient);
+}
+
+void uks_frontier_gap(cudaStream_t stream, std::size_t dimension, int alpha, int beta,
+                      const double* energies, const std::uint8_t* enabled, Scalars* output) {
+  uks_frontier_gap_kernel<<<1, 1, 0, stream>>>(dimension, alpha, beta, energies, enabled, output);
+}
+
+void follow_uks_root(cudaStream_t stream, std::size_t dimension, int alpha, int beta,
+                     const double* metric_coefficients, const double* projected_coefficients,
+                     const double* coefficients, const double* energies,
+                     const std::uint8_t* enabled, double* scores, double* selected,
+                     double* ordered_coefficients, double* ordered_energies) {
+  constexpr unsigned threads = 64;
+  const auto orbitals = static_cast<unsigned>(2 * dimension);
+  occupation_scores<<<orbitals, threads, 0, stream>>>(dimension, metric_coefficients,
+                                                      projected_coefficients, enabled, scores);
+  select_occupation<<<(orbitals + threads - 1) / threads, threads, 0, stream>>>(
+      dimension, alpha, beta, scores, enabled, selected);
+  order_occupation<<<orbitals, threads, 0, stream>>>(dimension, alpha, beta, selected, coefficients,
+                                                     energies, enabled, ordered_coefficients,
+                                                     ordered_energies);
 }
 
 void advance(cudaStream_t stream, std::size_t n, unsigned spins, double nuclear_repulsion,
