@@ -190,6 +190,108 @@ def test_native_and_explicit_data_agree_across_complete_ragged_lifecycles(
                 )
 
 
+@pytest.mark.parametrize(
+    "selector,representation",
+    (("STO_3G", "cartesian"), ("def2-svp", "spherical")),
+)
+def test_linked_basis_facade_never_reads_portable_pack(
+    selector: str, representation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Named production selection and replay use the linked record, not JSON."""
+    expected_record = _model_resolution.snapshot_basis(selector, representation)
+    atoms = [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]
+    custom = replace(
+        expected_record,
+        provenance=replace(expected_record.provenance, source="explicit test data"),
+    )
+    control = Calculator(basis=custom, device="cpu", initial_guess=None)
+    expected = control.singlepoint(atoms)
+
+    def forbidden_pack(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("linked named Calculator read portable basis data")
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", forbidden_pack)
+    monkeypatch.setattr(_model_resolution, "_basis_pack", forbidden_pack)
+    calculator = Calculator(
+        basis=selector,
+        basis_representation=representation,
+        device="cpu",
+        initial_guess=None,
+    )
+    assert calculator._basis.identity == expected_record.identity
+    replay = [[(0, 0, -0.75), (0, 0, 0.75)]]
+    with (
+        calculator.prepare_batch([atoms]) as named,
+        control.prepare_batch([atoms]) as explicit,
+    ):
+        for coordinates in (None, None, replay, replay):
+            actual = named.execute(coordinates, strict=True).items[0]
+            reference = explicit.execute(coordinates, strict=True).items[0]
+            assert actual.energy == pytest.approx(reference.energy, abs=1e-12)
+            np.testing.assert_allclose(
+                actual.forces, reference.forces, atol=1e-12, rtol=0
+            )
+    assert calculator.singlepoint(atoms).energy == pytest.approx(
+        expected.energy, abs=1e-12
+    )
+
+
+@pytest.mark.parametrize(
+    "status,error,message",
+    (
+        (_native.STATUS_NOT_IMPLEMENTED, NotImplementedError, "GENERATIVEQC error 3"),
+        (_native.STATUS_ABI_MISMATCH, RuntimeError, "GENERATIVEQC error 2"),
+        (_native.STATUS_SUCCESS, RuntimeError, "malformed record receipt"),
+    ),
+)
+def test_advertised_record_query_failure_does_not_retry_portable_metadata(
+    status: int,
+    error: type[Exception],
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected = _model_resolution.snapshot_basis("sto-3g")
+    library = _native.load_library(device="cpu")
+
+    class FailingRecordQuery:
+        def __call__(self, request: Any, record: Any) -> int:
+            # A success status without a published receipt is also a refusal.
+            return status
+
+    class RecordFailureLibrary:
+        generativeqc_builtin_basis_record_query_v1 = FailingRecordQuery()
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(library, name)
+
+    def forbidden_pack(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("record query refusal retried portable metadata")
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", forbidden_pack)
+    with pytest.raises(error, match=message):
+        _basis_builtin.resolve_record(RecordFailureLibrary(), "sto-3g", "cartesian")
+    with pytest.raises(error, match=message):
+        _basis_builtin.is_catalog_record(expected, library=RecordFailureLibrary())
+
+
+def test_catalog_without_record_query_retains_checked_portable_metadata() -> None:
+    library = _native.load_library(device="cpu")
+
+    class CatalogWithoutRecordQuery:
+        def __getattr__(self, name: str) -> Any:
+            if name == "generativeqc_builtin_basis_record_query_v1":
+                raise AttributeError(name)
+            return getattr(library, name)
+
+    record = _basis_builtin.resolve_record(
+        CatalogWithoutRecordQuery(), "STO_3G", "spherical"
+    )
+    assert (
+        record.identity
+        == _model_resolution.snapshot_basis("sto-3g", "spherical").identity
+    )
+
+
 def test_native_catalog_rejection_never_retries_portable_expansion() -> None:
     calculator = Calculator(basis="sto-3g", device="cpu")
     library = calculator._library

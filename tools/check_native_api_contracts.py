@@ -33,6 +33,7 @@ HEADERS = (
     "include/generativeqc/saddle.h",
     "include/generativeqc/cbs_execution.h",
     "include/generativeqc/method_catalog.h",
+    "include/generativeqc/builtin_basis_record.h",
 )
 MANIFEST = "manifests/native_api_contracts.json"
 REFERENCE = "docs/reference/native_symbols.md"
