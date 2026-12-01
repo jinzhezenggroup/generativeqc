@@ -99,6 +99,8 @@ def main(labels_path: str, records_path: str, output: str, reference: str = "sph
     by = defaultdict(lambda: defaultdict(dict))  # variant -> stream -> id -> row
     counts = defaultdict(lambda: defaultdict(int))
     for line in "\n".join(Path(p).read_text() for p in records_path.split(",")).splitlines():
+        if not line.strip():
+            continue
         row = json.loads(line)
         counts[row["variant"]][row["status"] if row["status"] != "returned" or row["converged"] else "not_converged"] += 1
         if row["status"] == "returned" and row["converged"]:

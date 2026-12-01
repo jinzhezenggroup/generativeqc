@@ -34,6 +34,35 @@ quality-controlled energy-and-force labels does each produce per H100 hour?
   `n = 10 + 8k` configurations (106 to 6,794, median 562): the first saved
   NEB iteration holds ten images and each later one the eight interior images.
 
+## Label reproduction on the tune block
+
+GPU4PySCF 1.9.0, ωB97X (Libxc 464), `conv_tol = 1e-10`, 95 tune structures
+(reactant, product, transition state and five sampled configurations of each
+of the 12 tune reactions), all converged. Differences are label minus
+computed (`protocol/protocol_g4p.py`, `protocol/protocol_analyze.py`,
+`protocol/records-v1/`).
+
+| Variant | Energy offset per reaction (Eh) | Offset-removed energy, RMS / max (Eh) | Forces, RMS / max (Eh/Bohr) |
+| --- | --- | --- | --- |
+| Spherical d, exact J/K, level 3 | −3.2e-4 to −1.8e-4 | 3.2e-5 / 1.05e-4 | 7.9e-5 / 4.0e-4 |
+| Spherical d, fitted J/K (def2-universal-JKFIT), level 3 | −2.7e-4 to −1.2e-4 | 2.9e-5 / 1.03e-4 | 7.5e-5 / 4.0e-4 |
+| Cartesian d, exact J/K, level 3 | +3.0e-3 to +5.8e-3 | 2.3e-4 / 9.3e-4 | 1.8e-4 / 1.7e-3 |
+| Spherical d, exact J/K, level 5 | −3.2e-4 to −1.9e-4 | 3.6e-5 / 9.1e-5 | 8.9e-5 / 6.5e-4 |
+
+- The labels were computed with spherical d functions.
+- Exact and fitted J/K are equally close to the labels and differ from each
+  other by 6.4e-6 Eh (offset-removed RMS) and 1.3e-5 Eh/Bohr (RMS). Deviation
+  from the labels cannot choose between the two arms.
+- PySCF's built-in 6-31G* gives the same results as the BSE snapshot to
+  1.6e-8 Eh (offset-removed) and 1.5e-7 Eh/Bohr.
+- Fitted J with exact K (`density_fit(only_dfj=True)`) raised
+  `AttributeError: 'Mole' object has no attribute 'shape'` on all 95
+  structures in GPU4PySCF 1.9.0 and gives no evidence.
+- The remaining deviation, about 3e-5 Eh and 8e-5 Eh/Bohr RMS, is 19 and 6.5
+  times the rMD17 values. The label protocol (RIJCOSX and ORCA's default
+  grids) is not reproduced by either engine, so the paper states the
+  deviation instead of "at the dataset's published level".
+
 ## Streams and sample (`prep/sample.py`, manifest schema 3)
 
 - One stream is one reaction: a fixed atom list, configurations in the order
@@ -82,7 +111,19 @@ before the measure block:
 - Grid level, by two criteria that do not involve speed: the deviation from
   the published labels at levels 3 and 5, and rotational invariance (the net
   torque about the centroid). Both engines use the same level, and the gates
-  are set for that level.
+  are set for that level. Evidence so far, GPU4PySCF 1.9.0 ωB97X with exact
+  J/K at `conv_tol = 1e-10` on 95 tune structures
+  (`protocol/records-v1/g4p-all-analysis.json`):
+
+  | | Level 3 | Level 5 |
+  | --- | --- | --- |
+  | Offset-removed energy deviation from labels, RMS / max (Eh) | 3.2e-5 / 1.05e-4 | 3.6e-5 / 9.1e-5 |
+  | Force deviation from labels, RMS / max (Eh/Bohr) | 7.9e-5 / 4.0e-4 | 8.9e-5 / 6.5e-4 |
+  | Net torque, median / 99th percentile / max (Eh) | 3.1e-4 / 8.8e-4 / 9.5e-4 | 2.0e-5 / 1.1e-4 / 1.7e-4 |
+
+  The two levels differ from each other by 4.1e-5 Eh/Bohr RMS and 5.5e-4
+  maximum in the forces. Level 5 is not closer to the labels; it is closer
+  to rotational invariance. The choice is still open.
 - Stopping thresholds, with a residual alignment check as in the rMD17 v2
   supplement (final AO commutator and orbital-gradient norms of both engines
   on the tune block). The two defaults are nominally the same rule:
