@@ -211,12 +211,11 @@ generativeqc_status consume_prepared_cuda_direct_rsh_energy_derivatives_device(
     detail = "prepared CUDA Fock owner did not retain Direct first-derivative capability";
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   }
-  const bool valid_primary = primary.backend == FockBackend::Cuda && p.derivative_order == 0 &&
-                             p.coulomb.present &&
-                             p.coulomb.approximation == FockApproximation::Exact &&
-                             p.coulomb.op == FockOperator::FullRange &&
-                             (!p.exchange.present ||
-                              (p.exchange.approximation == FockApproximation::Exact &&
+  const bool valid_primary =
+      primary.backend == FockBackend::Cuda && p.derivative_order == 0 && p.coulomb.present &&
+      p.coulomb.approximation == FockApproximation::Exact &&
+      p.coulomb.op == FockOperator::FullRange &&
+      (!p.exchange.present || (p.exchange.approximation == FockApproximation::Exact &&
                                p.exchange.op == FockOperator::FullRange));
   const bool valid_correction =
       long_range_correction.backend == FockBackend::Cuda && c.derivative_order == 0 &&
@@ -258,9 +257,8 @@ generativeqc_status consume_prepared_cuda_direct_rsh_energy_derivatives_device(
   // recomposition has no finite ratio, retain the complete fused source.
   const auto short_weight = p.exchange.present ? p.exchange.coefficient : 0.0;
   return consume_cuda_direct_shell_rsh_energy_derivatives_device(
-      source, p.spin, p.coulomb.coefficient, short_weight,
-      short_weight + c.exchange.coefficient, c.exchange.omega, density, beta,
-      matrix_elements, consumer, detail);
+      source, p.spin, p.coulomb.coefficient, short_weight, short_weight + c.exchange.coefficient,
+      c.exchange.omega, density, beta, matrix_elements, consumer, detail);
 }
 
 generativeqc_status consume_prepared_cuda_direct_long_range_derivatives_device(

@@ -480,9 +480,8 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
       options.resolved_fock_build->backend != scf::FockBackend::Cuda)
     return {};
   if (composite &&
-      ((!catalog_recipe &&
-        ((!execution_plan.range_exchange && !revised_nonlocal) ||
-         !execution_plan.nonlocal_correlation)) ||
+      ((!catalog_recipe && ((!execution_plan.range_exchange && !revised_nonlocal) ||
+                            !execution_plan.nonlocal_correlation)) ||
        options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused ||
        (options.nonlocal_grid_spec && options.nonlocal_grid_spec->partition_iterations != 3)))

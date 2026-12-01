@@ -783,8 +783,8 @@ generativeqc_status generativeqc_resource_ks_cuda_nonlocal_v2(
     std::size_t nao, std::size_t atoms, std::size_t primitives, std::size_t points,
     std::size_t diis_history, std::size_t spins, std::size_t tile_points,
     std::size_t nonlocal_points, std::size_t separate_grid, std::size_t functional,
-    std::size_t exchange, std::size_t range_correction,
-    std::uint64_t nonlocal_limit, std::uint64_t* output, std::size_t count) {
+    std::size_t exchange, std::size_t range_correction, std::uint64_t nonlocal_limit,
+    std::uint64_t* output, std::size_t count) {
   if (!output || count != 4 || diis_history > 64 || (spins != 1 && spins != 2) || !tile_points ||
       tile_points > std::numeric_limits<std::uint32_t>::max() || !nonlocal_points ||
       nonlocal_points > std::numeric_limits<std::uint32_t>::max() / 3u || separate_grid > 1 ||
@@ -797,12 +797,12 @@ generativeqc_status generativeqc_resource_ks_cuda_nonlocal_v2(
     const auto vv10 = dft::nlc::Vv10Plan::resource_usage(GENERATIVEQC_BACKEND_CUDA, nonlocal_points,
                                                          tile_points, nonlocal_limit);
     if (vv10.workspace_bytes > nonlocal_limit) return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
-    const auto state = runtime::size_add(
-        dft::cuda_ks_rebuild_state_bytes(nao, spins, diis_history, exchange != 0,
-                                        range_correction != 0),
-        vv10.device_workspace_bytes);
+    const auto state =
+        runtime::size_add(dft::cuda_ks_rebuild_state_bytes(nao, spins, diis_history, exchange != 0,
+                                                           range_correction != 0),
+                          vv10.device_workspace_bytes);
     const auto xc = ks_cuda_xc_and_grid_bytes(nao, atoms, primitives, points, spins,
-                                             static_cast<std::uint32_t>(functional), tile_points);
+                                              static_cast<std::uint32_t>(functional), tile_points);
     const auto separate_xc =
         separate_grid ? ks_cuda_xc_and_grid_bytes(
                             nao, atoms, primitives, nonlocal_points, spins,
