@@ -94,7 +94,7 @@ class StationaryOwner final : public PlainBatch, public KsBatchOwnerPort {
   generativeqc_status cuda_integral_gradient_additional_device_bytes(std::size_t, const Token&,
       std::size_t&, std::string&) override { std::abort(); }
   generativeqc_status cuda_integral_gradient(std::size_t, const Token&, std::vector<double>&,
-      std::size_t, Work&, std::string&, const Matrices*, const Matrices*, bool) override {
+      std::size_t, Work&, std::string&, const Matrices*, const Matrices*, bool, bool) override {
     std::abort();
   }
   generativeqc_status cpu_semilocal_compat_gradient(std::size_t, const Token&,
