@@ -109,7 +109,8 @@ struct generativeqc_calculation {
 
 struct generativeqc_batch {
   generativeqc_context* context{};
-  bool cuda_ks_host_energy_only{};
+  bool cuda_ks_host_budgeted{};
+  bool cuda_ks_host_force_admitted{};
   generativeqc_property_flags cpu_direct_host_properties{};
   generativeqc_property_flags cpu_df_host_properties{};
   generativeqc_property_flags cpu_hessian_host_properties{};
@@ -122,6 +123,7 @@ struct generativeqc_batch {
   generativeqc_batch_flags flags{};
   std::vector<std::uint32_t> atom_counts;
   std::vector<std::uint64_t> last_fock_builds;
+  std::vector<std::string> item_failure_details;
   /** Input-ordered completed-run records; invalid/throwing items stay unavailable. */
   std::vector<std::optional<generativeqc::scf::PrecisionProvenance>> precision;
   std::vector<std::optional<generativeqc::scf::IncrementalDirectJkDiagnostic>>

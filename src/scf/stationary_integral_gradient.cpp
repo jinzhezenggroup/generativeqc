@@ -9,6 +9,7 @@
 #include "dft/ao_grid.hpp"
 #include "generated_native_range_force.hpp"
 #include "generated_stationary_integral_weights.hpp"
+#include "integrals/coulomb_derivative_envelope.hpp"
 #include "integrals/ecp.hpp"
 #include "integrals/eri_symmetry.hpp"
 #include "integrals/s_integrals.hpp"
@@ -19,6 +20,55 @@
 #include "scf/fock_prepared.hpp"
 
 namespace generativeqc::scf {
+namespace {
+using ForceEnvelope = integrals::CoulombDerivativeEnvelope;
+
+std::size_t canonical_pair_index(std::size_t first, std::size_t second) noexcept {
+  if (first < second) std::swap(first, second);
+  return first * (first + 1) / 2 + second;
+}
+
+/** The optional table fits in the workspace released by the one-electron
+ * sources. Invalid or out-of-domain shells are never screened. */
+std::vector<ForceEnvelope::FirstOrders> force_pair_bounds(const core::System& system,
+                                                          std::size_t available_bytes) {
+  constexpr std::size_t maximum_shells = 720;
+  const auto count = system.shells.size();
+  if (system.basis_representation != core::kCartesianBasis || !count || count > maximum_shells)
+    return {};
+  const auto pairs = canonical_pair_index(count, 0);
+  if (pairs > available_bytes / sizeof(ForceEnvelope::FirstOrders)) return {};
+  try {
+    constexpr double infinity = std::numeric_limits<double>::infinity();
+    std::vector<ForceEnvelope::FirstOrders> bounds(pairs, {infinity, infinity});
+    if (runtime::vector_bytes(bounds) > available_bytes) return {};
+    for (std::size_t first = 0; first < count; ++first)
+      for (std::size_t second = 0; second <= first; ++second) {
+        const auto& left = system.shells[first];
+        const auto& right = system.shells[second];
+        if (left.primitives.size() > 16 || right.primitives.size() > 16) continue;
+        if (const auto pair =
+                ForceEnvelope::first_order_pair(left, right, system.atoms[left.atom_index].position,
+                                                system.atoms[right.atom_index].position))
+          bounds[canonical_pair_index(first, second)] = *pair;
+      }
+    return bounds;
+  } catch (const std::bad_alloc&) {
+    return {};
+  }
+}
+
+double omitted_force_bound(double previous, double integral_bound,
+                           std::span<const double> weights) {
+  double maximum = 0;
+  for (const auto weight : weights) {
+    if (!std::isfinite(weight)) return std::numeric_limits<double>::infinity();
+    maximum = std::max(maximum, std::abs(weight));
+  }
+  return ForceEnvelope::upper(previous + ForceEnvelope::upper(integral_bound * maximum));
+}
+}  // namespace
+
 bool cpu_stationary_direct_force_work_admitted(const core::System& system, bool hybrid,
                                                std::size_t grid_points,
                                                std::size_t tile_points) noexcept {
@@ -79,7 +129,8 @@ std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System&
 CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     const PreparedFockPlan& target, std::span<const double> density,
     std::span<const double> weighted_density, std::size_t maximum_numeric_bytes,
-    std::span<const double> beta_density, std::span<const double> beta_weighted_density) {
+    std::span<const double> beta_density, std::span<const double> beta_weighted_density,
+    CpuStationaryForceScreening screening) {
   const auto& strategy = target.strategy();
   const bool hybrid = strategy.spec.exchange.present;
   const auto exact = [](const FockTermSpec& term) {
@@ -144,42 +195,51 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     source_density = flattened_density;
     source_weighted_density = flattened_weighted_density;
   }
-  std::vector<double> hcore_weights(matrix), pulay_weights(matrix);
-  for (std::size_t left = 0; left < nbf; ++left)
-    for (std::size_t right = 0; right < nbf; ++right) {
-      const std::int64_t indices[]{static_cast<std::int64_t>(left),
-                                   static_cast<std::int64_t>(right)};
-      const auto slot = left * nbf + right;
-      hcore_weights[slot] =
-          unrestricted ? generated::pbe_uks::one_electron(
-                             source_density.data(), source_weighted_density.data(), nbf, indices)
-                       : generated::pbe::one_electron(source_density.data(),
-                                                      source_weighted_density.data(), nbf, indices);
-      pulay_weights[slot] =
-          unrestricted ? generated::pbe_uks::overlap_pulay(
-                             source_density.data(), source_weighted_density.data(), nbf, indices)
-                       : generated::pbe::overlap_pulay(
-                             source_density.data(), source_weighted_density.data(), nbf, indices);
-    }
-  const std::vector<double> zeros(matrix, 0.0);
-  const auto hcore = [&] {
-    runtime::host_trace::Region phase("cpu_stationary_hcore", nbf);
-    return integrals::contract_weighted_one_electron_derivative(system, zeros, hcore_weights,
-                                                                false);
-  }();
-  const auto pulay = [&] {
-    runtime::host_trace::Region phase("cpu_stationary_pulay", nbf);
-    return integrals::contract_weighted_one_electron_derivative(system, pulay_weights, zeros,
-                                                                false);
-  }();
-  std::copy(hcore.begin(), hcore.end(), result.sources.begin());
-  std::copy(pulay.begin(), pulay.end(), result.sources.begin() + ncoord);
+  {
+    std::vector<double> hcore_weights(matrix), pulay_weights(matrix);
+    for (std::size_t left = 0; left < nbf; ++left)
+      for (std::size_t right = 0; right < nbf; ++right) {
+        const std::int64_t indices[]{static_cast<std::int64_t>(left),
+                                     static_cast<std::int64_t>(right)};
+        const auto slot = left * nbf + right;
+        hcore_weights[slot] =
+            unrestricted ? generated::pbe_uks::one_electron(
+                               source_density.data(), source_weighted_density.data(), nbf, indices)
+                         : generated::pbe::one_electron(
+                               source_density.data(), source_weighted_density.data(), nbf, indices);
+        pulay_weights[slot] =
+            unrestricted ? generated::pbe_uks::overlap_pulay(
+                               source_density.data(), source_weighted_density.data(), nbf, indices)
+                         : generated::pbe::overlap_pulay(
+                               source_density.data(), source_weighted_density.data(), nbf, indices);
+      }
+    const std::vector<double> zeros(matrix, 0.0);
+    const auto hcore = [&] {
+      runtime::host_trace::Region phase("cpu_stationary_hcore", nbf);
+      return integrals::contract_weighted_one_electron_derivative(system, zeros, hcore_weights,
+                                                                  false);
+    }();
+    const auto pulay = [&] {
+      runtime::host_trace::Region phase("cpu_stationary_pulay", nbf);
+      return integrals::contract_weighted_one_electron_derivative(system, pulay_weights, zeros,
+                                                                  false);
+    }();
+    std::copy(hcore.begin(), hcore.end(), result.sources.begin());
+    std::copy(pulay.begin(), pulay.end(), result.sources.begin() + ncoord);
+  }
   std::vector<double> coulomb_weights, exchange_weights;
   coulomb_weights.reserve(largest_quartet);
   if (hybrid) exchange_weights.reserve(largest_quartet);
-  const auto retained_capacity = runtime::vector_capacities(
-      offsets, result.sources, hcore_weights, pulay_weights, zeros, hcore, pulay, coulomb_weights,
-      exchange_weights, flattened_density, flattened_weighted_density);
+  auto retained_capacity =
+      runtime::vector_capacities(offsets, result.sources, coulomb_weights, exchange_weights,
+                                 flattened_density, flattened_weighted_density);
+  const auto with_output =
+      runtime::size_add(retained_capacity, (hybrid ? 24 : 12) * sizeof(double));
+  const auto bounds =
+      screening == CpuStationaryForceScreening::Conservative && with_output < capacity
+          ? force_pair_bounds(system, capacity - with_output)
+          : std::vector<ForceEnvelope::FirstOrders>{};
+  retained_capacity = runtime::size_add(retained_capacity, runtime::vector_bytes(bounds));
   result.numeric_capacity = std::max(
       result.numeric_capacity,
       runtime::size_add(retained_capacity, runtime::size_mul(hybrid ? 24 : 12, sizeof(double))));
@@ -245,6 +305,30 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
             if (hybrid) exchange_weights.push_back(exchange);
           }
     const std::array<std::span<const double>, 2> channels{coulomb_weights, exchange_weights};
+    if (!bounds.empty()) {
+      const auto& ab = bounds[canonical_pair_index(first, second)];
+      const auto& cd = bounds[canonical_pair_index(third, fourth)];
+      // Coulomb Cauchy–Schwarz applied to both terms of the product rule.
+      // Bounds sum component norms; weights already fold the full shell orbit.
+      const auto derivative_bound = ForceEnvelope::upper(ForceEnvelope::upper(ab[1] * cd[0]) +
+                                                         ForceEnvelope::upper(ab[0] * cd[1]));
+      // Independent unsigned ledgers bound the omitted J and K contribution
+      // at every atom-axis (even repeated centers); never screen on cancellation.
+      constexpr double budget_per_source = 5e-10;  // Eh/Bohr, not a quartet cutoff
+      if (std::isfinite(derivative_bound)) {
+        const auto omitted_j =
+            omitted_force_bound(result.omitted_coulomb_bound, derivative_bound, channels[0]);
+        const auto omitted_k = hybrid ? omitted_force_bound(result.omitted_exchange_bound,
+                                                            derivative_bound, channels[1])
+                                      : 0.0;
+        if (omitted_j <= budget_per_source && omitted_k <= budget_per_source) {
+          result.omitted_coulomb_bound = omitted_j;
+          result.omitted_exchange_bound = omitted_k;
+          ++result.screened_quartets;
+          return;
+        }
+      }
+    }
     std::uint64_t evaluations = 0;
     const auto derivatives = integrals::contract_weighted_eri_shell_derivatives(
         system, shells, std::span(channels).first(hybrid ? 2 : 1), &evaluations,
@@ -276,6 +360,7 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
                    [](double value) { return std::isfinite(value); }))
     throw std::runtime_error("stationary Direct integral sources are nonfinite");
   runtime::df_progress::number("eri_shell_submissions", result.shell_quartets);
+  runtime::df_progress::number("eri_shell_screened", result.screened_quartets);
   runtime::df_progress::number("eri_primitive_evaluations", result.primitive_evaluations);
   runtime::df_progress::label("eri_primitive_backend", "packaged_cpu_aot");
   runtime::df_progress::number("owned_numeric_capacity_bytes", result.numeric_capacity);
@@ -291,7 +376,7 @@ std::vector<double> cpu_stationary_range_correction(const PreparedFockPlan& targ
   const dft::AoBasis basis(target.system());
   const auto n = basis.nao, matrix = n * n, nc = 3 * basis.natom;
   const bool uks = primary.spec.spin == FockSpin::Unrestricted;
-  if (!native_range_force_available || term.omega != native_range_force_omega ||
+  if (!native_range_force_available || !std::isfinite(term.omega) || term.omega <= 0.0 ||
       correction.backend != FockBackend::Cpu || correction.spec.coulomb.present ||
       correction.spec.spin != primary.spec.spin || !term.present ||
       term.op != FockOperator::LongRange || term.approximation != FockApproximation::Exact ||
@@ -316,7 +401,7 @@ std::vector<double> cpu_stationary_range_correction(const PreparedFockPlan& targ
     std::uint64_t visits[2]{};
     if (generativeqc_native_range_force_cpu(basis.packed.data(), basis.natom, basis.nprimitive, n,
                                             indices.data(), weights.data(), weights.size(), false,
-                                            partial.data(), visits))
+                                            partial.data(), visits, term.omega))
       throw std::runtime_error("native CPU range derivative failed");
     for (std::size_t c = 0; c < nc; ++c) result[c] += partial[c];
     indices.clear();

@@ -37,6 +37,9 @@ struct GridWeightDirectionWork {
   std::size_t point_visits{}, pair_visits{};
 };
 
+/** Shared Gauss-Legendre construction and prescription-validation bound. */
+inline constexpr std::size_t maximum_legendre_order = 512;
+
 /** Pure prescription validation, shared by preparation and materialization. */
 void validate_grid_spec(const GridSpec& spec);
 

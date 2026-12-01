@@ -232,6 +232,9 @@ def cuda_layout_library(library: typing.Any) -> typing.Any:
     return SimpleNamespace(
         generativeqc_resource_compose_v1=library.generativeqc_resource_compose_v1,
         generativeqc_resource_ecp_workspace_v1=library.generativeqc_resource_ecp_workspace_v1,
+        generativeqc_resource_ks_cuda_force_limits_v1=(
+            library.generativeqc_resource_ks_cuda_force_limits_v1
+        ),
         generativeqc_resource_small_hf_cuda_v2=layout,
         generativeqc_resource_ks_cuda_v2=layout,
         generativeqc_resource_quadrature_cuda_v1=scalar_layout,
@@ -322,7 +325,9 @@ def test_incomplete_cpu_ks_runtime_is_refused_before_preparation(
 
     class IncompleteRuntime:
         def __getattr__(self, name: str) -> typing.Any:
-            if name == missing:
+            if name == missing or (
+                not missing_ecp and name == "generativeqc_resource_ks_cpu_fleet_v2"
+            ):
                 raise AttributeError(name)
             if name.startswith(
                 (
@@ -472,6 +477,7 @@ def test_public_plans_route_ecp_independently_of_enclosing_inventory(
     if host_owner != "current":
         hidden.add("generativeqc_resource_hf_cpu_fleet_v1")
         hidden.add("generativeqc_resource_ks_cpu_fleet_v1")
+        hidden.add("generativeqc_resource_ks_cpu_fleet_v2")
     if host_owner == "portable":
         hidden.update(
             (

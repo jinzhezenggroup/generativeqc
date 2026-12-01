@@ -1,10 +1,10 @@
 # Large-domain stationary CUDA qualification
 
 The generic public CUDA DFT force path admits a finite complete grid through the
-shared stationary compiler/resource plan. Native resource ceilings remain 128
-atoms, 1024 AOs, and 16384 primitive records. These ceilings describe allocation
-and scheduling capacity, **not a numerical or performance qualification** for
-every method, basis, or molecule inside them.
+shared stationary compiler/resource plan. Atom, AO, and primitive counts are
+bounded by the topology indices, the admitted workspace, and complete work,
+not by fixed molecular dimensions. Admission is **not a numerical or
+performance qualification** for every method, basis, or molecule it accepts.
 
 ## Admission and ownership
 
@@ -26,12 +26,12 @@ every method, basis, or molecule inside them.
   final-state identity checks, equations and precision are unchanged. Tail tiles
   visit every point once. The native measured point and pair-visit totals must
   equal the admitted totals before publication.
-- Cooperative Becke remains opt-in. The retained full-pair schedule covers 2–32
-  atoms; a four-row tiled schedule covers 33–128 atoms without quadratic shared
-  storage. The tiled schedule charges 23,952 bytes per block at 96 atoms and
-  32,144 at 128, including control state. Actual-device resource rejection keeps
-  the admitted generic path. The production default is unchanged, and the new
-  tiled schedule remains pending real-GPU correctness and performance qualification.
+- Cooperative Becke retains the full pair table through 32 atoms when it fits.
+  Beyond that, the scheduler chooses the widest strip of one to four rows
+  that fits the target and executing device. A 48 KiB block fits four rows at
+  144 atoms, three at 240, and two at 300. If even one row cannot fit or launch
+  limits are insufficient, generic point workers remain available. Optional
+  phase storage has its own separate budget.
 
 For `P` points and `A` atoms the complete native pair-visit census is
 `(1 + 2*P) * A*(A-1)/2`. Bounded submission does not reduce this total work.

@@ -17,6 +17,7 @@ import typing
 from dataclasses import asdict, replace
 
 from generativeqc_compiler.common.resources import (
+    MAX_BYTES,
     ResourceBudget,
     ResourceCandidate,
     ResourceEstimate,
@@ -51,15 +52,33 @@ from .resources_hf import (
 from .resources_planning import plan_resources
 
 _CPU_AO_GRID_CACHE_CAP = 64 << 20
+_CPU_AO_CACHE_DECISION = "cpu_ao_cache_bytes"
+
+
+def selected_cpu_ao_cache_bytes(plan: typing.Any) -> int | None:
+    """Read the selected workspace allowance without re-quoting on replay."""
+    selected = dict(plan.selections)
+    for request in plan.requests:
+        for candidate in request.candidates:
+            if candidate.name == selected.get(request.name):
+                value = dict(candidate.decisions).get(_CPU_AO_CACHE_DECISION)
+                if value is not None:
+                    return checked_bytes(int(value), "CPU AO cache allowance")
+    return None
+
+
 _CUDA_FITTED_METHODS = frozenset(
     {"pbe-rks", "pbe-uks", "pbe0-rks", "pbe0-uks", "b3lyp-rks", "b3lyp-uks"}
 )
-_CUDA_FITTED_ENERGY_METHODS = _CUDA_FITTED_METHODS | {
-    "lda-rks",
-    "lda-uks",
-    "r2scan-rks",
-    "r2scan-uks",
-}
+_CUDA_FITTED_NATIVE_FORCE_METHODS = frozenset(
+    {
+        "lda-rks",
+        "lda-uks",
+        "r2scan-rks",
+        "r2scan-uks",
+    }
+)
+_CUDA_FITTED_ENERGY_METHODS = _CUDA_FITTED_METHODS | _CUDA_FITTED_NATIVE_FORCE_METHODS
 _CUDA_STATIONARY_INVENTORY_KEYS = (
     "grid_numeric",
     "provider_allowance",
@@ -218,6 +237,7 @@ def _native_host_fleet_inventory(
     dense_forces: bool = False,
     cpu_fitted: bool = False,
     cpu_fitted_forces: bool = False,
+    ao_cache_bytes: int | None = None,
     **options: typing.Any,
 ) -> tuple[list[dict[str, int]], dict[str, int], int] | None:
     """Query all retained owners and serialized workspace before publication.
@@ -231,7 +251,9 @@ def _native_host_fleet_inventory(
     if backend not in ("cpu", "cuda"):
         raise ValueError("KS host inventory requires cpu or cuda backend")
     cuda = backend == "cuda"
-    if cpu_fitted:
+    if ao_cache_bytes is not None:
+        symbol = "generativeqc_resource_ks_cpu_fleet_v2"
+    elif cpu_fitted:
         symbol = (
             _CPU_DF_FORCE_FLEET_SYMBOL if cpu_fitted_forces else _CPU_DF_FLEET_SYMBOL
         )
@@ -300,10 +322,26 @@ def _native_host_fleet_inventory(
     controls = (
         () if dense_forces else (allowance, floor) if cuda else (packed_cap or floor,)
     )
+    control_types = [ctypes.c_uint64] * len(controls)
+    if ao_cache_bytes is not None:
+        controls = (
+            floor,
+            packed_cap,
+            int(dense_forces or packed_forces or cpu_fitted_forces),
+            int(cpu_fitted),
+            ao_cache_bytes,
+        )
+        control_types = [
+            ctypes.c_uint64,
+            ctypes.c_uint64,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_uint64,
+        ]
     query.argtypes = [
         ctypes.POINTER(ctypes.c_uint64),
         ctypes.c_size_t,
-        *([ctypes.c_uint64] * len(controls)),
+        *control_types,
         ctypes.POINTER(ctypes.c_uint64),
         ctypes.c_size_t,
     ]
@@ -1040,7 +1078,7 @@ def _cuda_stationary_descriptor(
     fitted: tuple[int, float] | None = None,
 ) -> typing.Any:
     """Serialize the resolved model; native admission owns scientific predicates."""
-    from . import _generated_methods, _native
+    from . import _native
     from .ks import native_dft_carrier_for_ir, native_ks_options
 
     descriptor_type = (
@@ -1051,9 +1089,9 @@ def _cuda_stationary_descriptor(
     descriptor = descriptor_type(
         struct_size=ctypes.sizeof(descriptor_type),
         abi_version=_native.ABI_VERSION,
-        method=_generated_methods.METHOD_NAME_TO_ID[
-            native_dft_carrier_for_ir(model.method_ir)
-        ],
+        method=_stationary_method_id(
+            native_dft_carrier_for_ir(model.method_ir), library
+        ),
         max_iterations=max_iterations,
         diis_history=diis_history,
         energy_tolerance=energy_tolerance,
@@ -1080,6 +1118,37 @@ def _cuda_stationary_descriptor(
             application_precision_budget.force_rms or 0.0
         )
     return descriptor
+
+
+def _stationary_method_id(method_name: str, library: typing.Any) -> int:
+    """Resolve descriptor identity from the selected native method registry.
+
+    Library-free descriptor construction and older libraries without the
+    registry symbol retain the packaged ABI mapping. Once a selected library
+    advertises the registry, rejection or identity disagreement is final.
+    """
+    from . import _generated_methods, _native
+
+    if library is not None:
+        query = getattr(library, "generativeqc_method_from_name", None)
+        if query is not None:
+            query.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int32)]
+            query.restype = ctypes.c_int
+            resolved = ctypes.c_int32()
+            status = query(method_name.encode("ascii"), ctypes.byref(resolved))
+            if status == _native.STATUS_INVALID_ARGUMENT:
+                raise RuntimeError(
+                    "selected native method registry rejected a canonical KS carrier"
+                )
+            _native.check(library, status)
+            expected = _generated_methods.METHOD_NAME_TO_ID.get(method_name)
+            if expected is None or resolved.value != expected:
+                raise RuntimeError(
+                    "selected native method registry disagrees with packaged method identity"
+                )
+            return resolved.value
+
+    return _generated_methods.METHOD_NAME_TO_ID[method_name]
 
 
 def native_cuda_stationary_model_available(
@@ -1420,6 +1489,7 @@ def ks_resource_request(
             "CUDA KS resource planning does not yet cover self-consistent nonlocal correlation"
         )
     fitted_exchange = None
+    requires_native_fitted_force = False
     cpu_df_name = None
     if cpu_fitted:
         from ._named_ks import select_cpu_df_energy_program
@@ -1431,10 +1501,13 @@ def ks_resource_request(
                 "CPU DF KS host resource plans require linked FP64 LDA/PBE energy or forces"
             )
     elif _fitted is not None:
+        requires_native_fitted_force = (
+            include_forces and method in _CUDA_FITTED_NATIVE_FORCE_METHODS
+        )
         # Named corrections lower to an ingredient carrier (e.g. pbe-rks
         # for B3LYP-D4). Match the resolved electronic graph for energy.
         canonical_fitted = (
-            method in _CUDA_FITTED_METHODS
+            method in _CUDA_FITTED_ENERGY_METHODS
             and model.method_ir.identity == resolve_ks_method(method)[0].identity
             if include_forces
             else any(
@@ -1521,7 +1594,11 @@ def ks_resource_request(
             density_tolerance=density_tolerance,
             screening_tolerance=screening_tolerance,
         )
-    selected = _snapshot_basis(basis, basis_representation)
+    from ._basis_builtin import resolve_record_if_selected
+
+    selected = resolve_record_if_selected(library, basis, basis_representation)
+    if selected is None:
+        selected = _snapshot_basis(basis, basis_representation)
     if _fitted is not None:
         auxiliary_basis, fitted_budget, metric_threshold = _fitted
         checked_bytes(fitted_budget, "DF native memory budget")
@@ -1623,9 +1700,11 @@ def ks_resource_request(
                 raise NotImplementedError(
                     "a fitted KS auxiliary basis must not carry ECPs"
                 )
-            if cpu_fitted and orbital.get("ecp_terms"):
-                raise NotImplementedError("CPU DF KS host resource plans exclude ECPs")
-            if include_forces and orbital.get("ecp_terms"):
+            if cpu_fitted and orbital.get("ecp_terms") and auxiliary_basis is None:
+                raise NotImplementedError(
+                    "CPU DF KS ECP plans require an explicit auxiliary"
+                )
+            if not cpu_fitted and include_forces and orbital.get("ecp_terms"):
                 raise NotImplementedError(
                     "fitted KS ECP resource planning does not cover forces"
                 )
@@ -1747,27 +1826,46 @@ def ks_resource_request(
     # maximum caps, including a mixed fleet's all-electron and ECP members.
     # A bounded automatic package may omit its force artifacts. Charge their
     # retained owners only when native model discovery finds a complete graph.
-    force_caps = tuple(
-        (0, 0)
-        if not cuda_force_inventory
-        or (automatic_cuda and not automatic_cuda_force_model)
-        else ordinary_cuda_force_limits(
-            item["atoms"],
-            density_fitted=_fitted is not None,
-            hamiltonian="scalar-semilocal-ecp"
-            if item["orbital"].get("ecp_terms")
-            else "all-electron",
-        )
-        for item in items
-    )
-    force_device_cap = max(cap[0] for cap in force_caps)
-    force_host_cap = max(cap[1] for cap in force_caps)
+    force_device_cap = force_host_cap = 0
+    force_policy_error = None
+    if (
+        cuda_force_inventory
+        and not incremental_requested
+        and (not automatic_cuda or automatic_cuda_force_model)
+    ):
+        from . import _native
+
+        try:
+            if library is None:
+                library = _native.load_library(device="cpu")
+            for item in items:
+                device, host = ordinary_cuda_force_limits(
+                    item["atoms"],
+                    density_fitted=_fitted is not None,
+                    hamiltonian="scalar-semilocal-ecp"
+                    if item["orbital"].get("ecp_terms")
+                    else "all-electron",
+                    library=library,
+                )
+                force_device_cap = max(force_device_cap, device)
+                force_host_cap = max(force_host_cap, host)
+        except (NotImplementedError, RuntimeError, OSError) as error:
+            force_policy_error = str(error)
     if has_ecp:
         controls["ecp_host_inventory"] = _ecp_inventory_owner(library)
     if _application_precision_budget is not None:
         controls["application_precision_budget"] = asdict(_application_precision_budget)
     if backend == "cpu":
-        controls["ao_grid_cache_cap"] = _CPU_AO_GRID_CACHE_CAP
+        variable_ao_cache = (
+            requires_first_ao_derivatives
+            and any(item["spins"] == 1 for item in items)
+            and getattr(library, "generativeqc_resource_ks_cpu_fleet_v2", None)
+            is not None
+        )
+        if variable_ao_cache:
+            controls["ao_grid_cache_policy"] = "serial-workspace-v2"
+        else:
+            controls["ao_grid_cache_cap"] = _CPU_AO_GRID_CACHE_CAP
         cpu_inventory = (
             "portable-metadata-v1"
             if library is None
@@ -1850,6 +1948,10 @@ def ks_resource_request(
         exclusions += (
             "CUDA driver/context/modules, compiler-managed stacks and pool/page retention",
         )
+    if force_policy_error is not None:
+        return ResourceRequest(
+            name, identity, (), exclusions, unsupported_reason=force_policy_error
+        )
     if incremental_requested:
         # Inventory v1 has no incremental-mode input. Its ordinary device
         # layout and strict host-history bound omit the anchor/delta buffers
@@ -1881,6 +1983,57 @@ def ks_resource_request(
     try:
         dense_forces = False
         native_inventory = None
+        streamed_inventory = None
+        ao_cache_bytes = None
+        variable_ao_cache = backend == "cpu" and variable_ao_cache
+
+        def quote_host(*, dense: bool) -> typing.Any:
+            nonlocal streamed_inventory, ao_cache_bytes
+            arguments = {
+                "backend": backend,
+                "workspace_floor": CPU_FORCE_HOST_CAP
+                if cpu_forces and not packed_forces and not dense
+                else 0,
+                "retained_allowance": (SNAPSHOT_GRID_CACHE_BYTES + force_host_cap)
+                if backend == "cuda"
+                else 0,
+                "packed_cap": packed_cap,
+                "packed_forces": packed_forces,
+                "dense_forces": dense,
+                "cpu_fitted": cpu_fitted,
+                "cpu_fitted_forces": cpu_fitted_forces,
+                "diis_history": diis_history,
+                "max_iterations": history_iterations,
+                "requires_first_ao_derivatives": requires_first_ao_derivatives,
+                "model": model,
+            }
+            if not variable_ao_cache:
+                return _native_host_fleet_inventory(library, items, **arguments)
+            streamed_inventory = _native_host_fleet_inventory(
+                library, items, ao_cache_bytes=0, **arguments
+            )
+            if streamed_inventory is None:
+                return None
+            _, retained, workspace = streamed_inventory
+            # The serialized cache must fit alongside the complete mandatory
+            # workspace, even for a mathematical shape near the ABI limit.
+            max_cache = MAX_BYTES - sum(retained.values()) - workspace
+            ao_cache_bytes = max(
+                (
+                    extent
+                    for item in items
+                    if item["spins"] == 1
+                    for extent in (32 * item["grid_points"] * item["orbital"]["nbf"],)
+                    if extent <= max_cache
+                ),
+                default=0,
+            )
+            if not ao_cache_bytes:
+                return streamed_inventory
+            return _native_host_fleet_inventory(
+                library, items, ao_cache_bytes=ao_cache_bytes, **arguments
+            )
+
         if (
             backend == "cpu"
             and cpu_forces
@@ -1899,16 +2052,7 @@ def ks_resource_request(
             if select_named_program(
                 library, model.method_ir, _native.BACKEND_CPU_REFERENCE
             ):
-                native_inventory = _native_host_fleet_inventory(
-                    library,
-                    items,
-                    backend=backend,
-                    dense_forces=True,
-                    diis_history=diis_history,
-                    max_iterations=history_iterations,
-                    requires_first_ao_derivatives=requires_first_ao_derivatives,
-                    model=model,
-                )
+                native_inventory = quote_host(dense=True)
                 dense_forces = native_inventory is not None
         if dense_forces:
             controls.update(
@@ -1917,25 +2061,7 @@ def ks_resource_request(
             )
             identity = replace(identity, schedule=json.dumps(controls, sort_keys=True))
         else:
-            native_inventory = _native_host_fleet_inventory(
-                library,
-                items,
-                backend=backend,
-                workspace_floor=CPU_FORCE_HOST_CAP
-                if cpu_forces and not packed_forces
-                else 0,
-                retained_allowance=(SNAPSHOT_GRID_CACHE_BYTES + force_host_cap)
-                if backend == "cuda"
-                else 0,
-                packed_cap=packed_cap,
-                packed_forces=packed_forces,
-                cpu_fitted=cpu_fitted,
-                cpu_fitted_forces=cpu_fitted_forces,
-                diis_history=diis_history,
-                max_iterations=history_iterations,
-                requires_first_ao_derivatives=requires_first_ao_derivatives,
-                model=model,
-            )
+            native_inventory = quote_host(dense=False)
     except _PackedEriCapacityExceeded as error:
         return ResourceRequest(
             name, identity, (), exclusions, infeasible_reason=str(error)
@@ -2075,9 +2201,8 @@ def ks_resource_request(
                 )
             )
             fock = None
-            direct_semilocal_energy = (
-                _cuda_energy_only
-                and not include_forces
+            direct_semilocal_host_fock = (
+                (include_forces or _cuda_energy_only)
                 and _fitted is None
                 and method in ("lda-rks", "lda-uks", "pbe-rks", "pbe-uks")
                 and precision == "fp64"
@@ -2135,9 +2260,10 @@ def ks_resource_request(
                         kind="persistent",
                     )
                 )
-            elif direct_semilocal_energy:
+            elif direct_semilocal_host_fock:
                 # Use the same native pageable envelope as the prepared owner.
-                # Leave the established semilocal device inventory unchanged.
+                # Force requests retain the same Direct source and its already
+                # qualified first-order provider capacity.
                 estimates.append(
                     ResourceEstimate(
                         "all KS Direct Fock host envelopes",
@@ -2183,6 +2309,10 @@ def ks_resource_request(
             if native_nonlocal_forces and not native_stationary:
                 raise NotImplementedError(
                     "budgeted CUDA nonlocal forces require a native stationary inventory"
+                )
+            if requires_native_fitted_force and not native_stationary:
+                raise NotImplementedError(
+                    "budgeted fitted CUDA LDA and r2SCAN forces require a native stationary inventory"
                 )
             if automatic_cuda and include_forces and not native_stationary:
                 raise NotImplementedError(
@@ -2343,6 +2473,11 @@ def ks_resource_request(
             ("cpu_worker_limit", "1"),
             ("item_host_inventory", json.dumps(host, sort_keys=True)),
             ("item_device_inventory", json.dumps(device, sort_keys=True)),
+            *(
+                ((_CPU_AO_CACHE_DECISION, str(ao_cache_bytes)),)
+                if ao_cache_bytes is not None
+                else ()
+            ),
             *cuda_composition_decisions,
             (
                 "xc_ao_selection",
@@ -2367,6 +2502,30 @@ def ks_resource_request(
         ),
     )
     if not native_stationary:
+        if streamed_inventory is not None and streamed_inventory[2] < host_phase_peak:
+            host_streamed, _, streamed_peak = streamed_inventory
+            streamed = replace(
+                candidate,
+                name="cpu-ks-streamed-ao",
+                mode="streamed",
+                relative_cost=1,
+                estimates=(
+                    *candidate.estimates[:-1],
+                    replace(candidate.estimates[-1], bytes=streamed_peak),
+                ),
+                decisions=tuple(
+                    (
+                        key,
+                        "0"
+                        if key == _CPU_AO_CACHE_DECISION
+                        else json.dumps(host_streamed, sort_keys=True)
+                        if key == "item_host_inventory"
+                        else value,
+                    )
+                    for key, value in candidate.decisions
+                ),
+            )
+            return ResourceRequest(name, identity, (candidate, streamed), exclusions)
         return ResourceRequest(name, identity, (candidate,), exclusions)
     candidates = []
     for mode, cost in (("cached", 0), ("minimum", 1)):

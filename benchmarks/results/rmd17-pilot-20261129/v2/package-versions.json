@@ -1,0 +1,17 @@
+{
+  "gqc": {
+    "pyscf": "2.14.0",
+    "scipy-openblas32": "0.3.34.0.0",
+    "gpu4pyscf-cuda12x": "1.8.1",
+    "numpy": "2.2.6",
+    "cupy-cuda12x": "13.6.0"
+  },
+  "gpu4pyscf": {
+    "gpu4pyscf-cuda12x": "1.8.1",
+    "dftd4": "4.2.0",
+    "cupy-cuda12x": "13.6.0",
+    "pyscf": "2.14.0",
+    "scipy-openblas32": "0.3.34.0.0",
+    "numpy": "2.2.6"
+  }
+}

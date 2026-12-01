@@ -895,6 +895,35 @@ class Batch {
                                                    &name, flags, &batch.handle_));
     return batch;
   }
+
+  /** @native-contract generativeqc::Batch::prepare_named_ks_with_direct_host_resources
+   * @behavior Own a named Direct CPU KS batch under a shared host lease.
+   * @inputs Live CPU context, named systems, solver controls, host pool, a local byte cap
+   * no greater than INT64_MAX and ENERGY or ENERGY | FORCES. Force budgets require KS export.
+   * @outputs Returns the owning batch. An energy-only owner cannot replay forces.
+   * @lifetime Copies inputs and shares the ledger; destroying resources does not close the batch.
+   * The context must outlive the returned Batch.
+   * @errors Throws Error on invalid input, unqualified program or insufficient capacity;
+   * no alternate retry is attempted.
+   * @execution Synchronous preparation; replay serializes with other users of the pool's scratch.
+   * @units Coordinate lengths in Bohr, energies in Hartree, forces in Hartree/Bohr and caps in
+   * bytes.
+   */
+  static Batch prepare_named_ks_with_direct_host_resources(
+      Context& context, std::span<const System* const> systems,
+      const generativeqc_method_descriptor& method, const generativeqc_named_ks_descriptor& name,
+      const HostResources& resources, std::uint64_t maximum_bytes,
+      generativeqc_property_flags properties,
+      generativeqc_batch_flags flags = GENERATIVEQC_BATCH_ENABLE_WARM_STARTS) {
+    Batch batch;
+    batch.atom_counts_.resize(systems.size());
+    const auto handles = batch.batch_system_handles(systems);
+    check(generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1(
+        context.get(), handles.data(), static_cast<std::uint32_t>(handles.size()), &method, &name,
+        flags, resources.get(), maximum_bytes, properties, &batch.handle_));
+    return batch;
+  }
+
   /** @native-contract generativeqc::Batch::~Batch
    * @behavior Destroy the owned native batch and release resources.
    * @lifetime Owns one native batch; associated Context must outlive execution and destruction.

@@ -12,17 +12,20 @@
 #include <vector>
 
 #include "geometry/rigid_subspace.hpp"
+#include "runtime/bounded_workspace.hpp"
 #include "solver/cpu/symmetric_eigen.hpp"
 
 namespace generativeqc::geometry::saddle {
 
-/** Modeled corrector panels and attempt history, excluding callback and caller storage.
- * Callers must first validate the v1 bounds of 300 coordinates and 100 attempts.
- */
-inline constexpr std::size_t corrector_numeric_bytes(std::size_t coordinates,
-                                                     std::size_t attempts) noexcept {
-  return sizeof(double) *
-         (16 * coordinates * coordinates + (attempts + 64) * coordinates + 16 * attempts);
+/** Modeled corrector panels and attempt history, excluding callback and caller
+ * storage. Throw on overflow so callers can refuse before touching array data. */
+inline std::size_t corrector_numeric_bytes(std::size_t coordinates, std::size_t attempts) {
+  using runtime::size_add;
+  using runtime::size_mul;
+  const auto square = size_mul(coordinates, coordinates);
+  const auto panels = size_mul(16, square);
+  const auto vectors = size_mul(size_add(attempts, 64), coordinates);
+  return size_mul(sizeof(double), size_add(size_add(panels, vectors), size_mul(16, attempts)));
 }
 
 /** Internal local saddle corrector, not molecular task admission.
@@ -38,7 +41,7 @@ struct Evaluation {
 };
 
 struct Options {
-  std::size_t max_attempts{100}, max_coordinates{300};
+  std::size_t max_attempts{100}, max_coordinates{std::numeric_limits<std::size_t>::max()};
   bool project_rigid_motions{false};
   double energy_change{1e-6};
   double gradient_rms{3e-4}, gradient_max{4.5e-4};

@@ -132,6 +132,26 @@ void host_admission() {
   wide.radial_s = false;
   require(cuda_grid_geometry_workspace(wide, wide_options, bytes) == cudaErrorInvalidValue,
           "expanded layout unexpectedly passed the wide AO ceilings");
+  const CudaGridGeometryShape sparse_wide{97, 194, 97, 97, 1};
+  auto scalar_options = CudaGridGeometryOptions{};
+  scalar_options.cache_cartesian_weights = false;
+  std::size_t scalar_bytes{};
+  check(cuda_grid_geometry_workspace(sparse_wide, scalar_options, scalar_bytes));
+  auto tiled_options = CudaGridGeometryOptions{};
+  check(cuda_grid_geometry_workspace(sparse_wide, tiled_options, bytes));
+  require(bytes > scalar_bytes, "sparse geometry above 96 atoms did not reserve a Cartesian tile");
+  tiled_options.max_workspace_bytes = scalar_bytes;
+  check(cuda_grid_geometry_workspace(sparse_wide, tiled_options, bytes));
+  require(bytes == scalar_bytes, "Cartesian tile did not fall back within the scalar budget");
+  const CudaWb97mvGridShape wide_grid{97, 194, 97, 4109};
+  CudaWb97mvGridOptions grid_options;
+  grid_options.functional_code = semilocal_family_code(SemilocalFamily::Pbe);
+  grid_options.nuclear_response = grid_options.wide_cartesian_grid = true;
+  grid_options.max_nuclear_adjoint_bytes = 64ULL << 20;
+  check(cuda_wb97mv_grid_workspace(wide_grid, grid_options, bytes));
+  grid_options.max_nuclear_adjoint_bytes = 0;
+  require(cuda_wb97mv_grid_workspace(wide_grid, grid_options, bytes) == cudaErrorInvalidValue,
+          "wide grid admitted without its required XC adjoint");
   std::cout << "{\"host_admission_without_cuda_initialization\":true}\n";
 }
 
@@ -417,10 +437,9 @@ void run(const char* fixture, const char* output, bool reject, std::size_t point
             left_seed != static_cast<std::size_t>(right_column) &&
             !(sliced_column && (left_seed == 0 || left_seed == left.size() / 2)))
           continue;
-        if (tiled_cartesian && (shape.radial_s || shape.atoms == cuda_grid_tiled_cartesian_atoms) &&
-            left_atom != 0 && left_atom + 1 != shape.atoms && left_atom % 32 > 1 &&
-            left_atom % 32 != 31 && left_seed != static_cast<std::size_t>(left_column) &&
-            left_seed != right_seed)
+        if (tiled_cartesian && (shape.radial_s || shape.atoms >= 96) && left_atom != 0 &&
+            left_atom + 1 != shape.atoms && left_atom % 32 > 1 && left_atom % 32 != 31 &&
+            left_seed != static_cast<std::size_t>(left_column) && left_seed != right_seed)
           continue;
         write_unit(cartesian_left, left_seed);
         check(cudaMemsetAsync(cartesian_status, 0, sizeof(int), storage.stream));

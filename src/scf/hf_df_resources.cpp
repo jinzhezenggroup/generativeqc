@@ -6,6 +6,7 @@
 #include <map>
 #include <stdexcept>
 
+#include "scf/cuda_df_index_limits.hpp"
 #include "scf/density_fitting.hpp"
 
 namespace generativeqc::scf {
@@ -100,6 +101,8 @@ Row make_row(std::span<const CudaDfResourceItem> items, unsigned history, bool p
           "CUDA DF bucket has incompatible Cartesian/auxiliary/atom dimensions or spin");
     const auto repetitions = item.repetitions;
     row.batch = sum({row.batch, repetitions});
+    if (row.batch > cuda_df_max_batch)
+      throw CudaDfResourceUnsupported("CUDA DF bucket batch exceeds CUDA grid capacity");
     atoms = sum({atoms, product({repetitions, item.atoms})});
     const auto combined_shells = sum({item.shells, item.auxiliary_shells, 1});
     shells = sum({shells, product({repetitions, combined_shells})});
@@ -284,23 +287,22 @@ std::vector<CudaDfResourceCandidate> cuda_df_fleet_resources(
                              item.naux, item.cartesian_naux, item.auxiliary_shells,
                              item.auxiliary_primitives, item.nalpha, item.nbeta, item.repetitions})
       static_cast<void>(sum({value}));
-    // The larger envelope is restricted to explicitly budgeted RHF sources.
-    // It uses the existing bounded ordinary AO/metric provider workspaces,
-    // generated integral/response tiles and detached singleton retry. Do not
-    // silently admit the unbudgeted resident or large UHF routes as well.
-    const bool small = item.nbf <= 16 && item.naux <= 128;
-    const bool budgeted_rhf =
-        requested_budget && item.spins == 1 && item.nbf <= 768 && item.naux <= 768;
-    if (!small && !budgeted_rhf)
-      throw CudaDfResourceUnsupported(
-          "CUDA DF inventory requires <=16 orbital/128 auxiliary AOs, or explicitly "
-          "budgeted RHF with <=768 orbital/768 auxiliary AOs");
     if (!item.atoms || !item.nbf || !item.naux || item.cartesian_nbf < item.nbf ||
         item.cartesian_naux < item.naux || !item.shells || !item.primitives ||
         !item.auxiliary_shells || !item.auxiliary_primitives || !item.repetitions ||
         (item.spins != 1 && item.spins != 2) || item.nalpha > item.nbf || item.nbeta > item.nbf ||
         (item.spins == 1 && item.nalpha != item.nbeta))
       throw std::invalid_argument("invalid CUDA DF topology or spin population");
+    // Generated DF source indices span both Cartesian bases. Dimensions
+    // within that domain must still fit the setup, energy and force budgets.
+    constexpr auto max_index = static_cast<Bytes>(std::numeric_limits<std::int32_t>::max());
+    if (item.cartesian_naux > max_index || item.cartesian_nbf > max_index - item.cartesian_naux ||
+        !cuda_df_ao_matrix_indexable(item.nbf))
+      throw CudaDfResourceUnsupported("CUDA DF dimensions exceed CUDA int32 indexing");
+    const bool small = item.nbf <= 16 && item.naux <= 128;
+    if (!small && !(requested_budget && item.spins == 1))
+      throw CudaDfResourceUnsupported(
+          "CUDA DF inventory requires <=16 orbital/128 auxiliary AOs, or explicitly budgeted RHF");
     groups[{item.nbf, item.nalpha, item.nbeta, item.primitives}].push_back(item);
   }
   std::vector<Row> rows;

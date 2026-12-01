@@ -9,9 +9,12 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-try:
+if __package__:
+    from ._retention import raw_output_path
+elif __spec__ is not None:
+    # A file-location loader does not put this script's directory on sys.path.
     from benchmarks._retention import raw_output_path
-except ModuleNotFoundError:
+else:
     from _retention import raw_output_path
 
 SWEEP_SCHEMA = "generativeqc.cpu-linalg-sweep.v1"
