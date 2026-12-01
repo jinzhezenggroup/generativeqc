@@ -115,6 +115,43 @@ def test_fitted_rks_energy_fleet_host_lease(method: str, functional: str) -> Non
             == 0
         )
 
+    aggregate = 2 * quoted.retained_bytes + quoted.workspace_bytes
+    with HostResources(aggregate - 1) as pool:
+        empty = pool.snapshot()
+        with calculator.prepare_batch(systems, resource_plan=plan, host_resources=pool):
+            first = pool.snapshot()
+            assert first.owner_count == 1
+            with pytest.raises(MemoryError, match="shared host capacity exceeded"):
+                calculator.prepare_batch(
+                    systems, resource_plan=plan, host_resources=pool
+                )
+            assert pool.snapshot() == first
+        assert pool.snapshot() == empty
+        with calculator.prepare_batch(systems, resource_plan=plan, host_resources=pool):
+            assert pool.snapshot() == first
+        assert pool.snapshot() == empty
+
+    with HostResources(aggregate) as pool:
+        empty = pool.snapshot()
+        with calculator.prepare_batch(
+            systems, resource_plan=plan, host_resources=pool
+        ) as survivor:
+            first = pool.snapshot()
+            assert first.owner_count == 1
+            with calculator.prepare_batch(
+                systems, resource_plan=plan, host_resources=pool
+            ):
+                both = pool.snapshot()
+                assert both.owner_count == 2
+                assert both.retained_bytes == 2 * quoted.retained_bytes
+                assert both.workspace_bytes == quoted.workspace_bytes
+            assert pool.snapshot() == first
+            item = survivor.execute(strict=True, properties=properties).items[0]
+            assert item.converged and item.executed_backend == "cuda"
+            assert item.energy == pytest.approx(cold_reference[0], abs=1e-8)
+            assert pool.snapshot() == first
+        assert pool.snapshot() == empty
+
 
 @pytest.mark.parametrize(
     ("method", "functional"), [("lda-rks", "LDA_X,LDA_C_PW"), ("pbe-rks", "PBE")]
