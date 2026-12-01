@@ -163,6 +163,7 @@ void run(const char* fixture, const char* output, bool reject, std::size_t point
           "missing probe fixture header");
   CudaGridGeometryShape shape{header[0], header[1], header[2], header[3], header[5]};
   const bool tiled_cartesian = topology.find("tiled-cartesian") != std::string::npos;
+  const bool large_grid_column = topology == "tiled-cartesian-large-grid";
   const bool quadrature_column = topology.starts_with("tiled-cartesian-quadrature");
   const bool sliced_column = topology == "tiled-cartesian-quadrature-sliced";
   CudaGridGeometryOptions options;
@@ -433,7 +434,8 @@ void run(const char* fixture, const char* output, bool reject, std::size_t point
         // wide fused XC fixture. Cross each warp boundary and retain the
         // selected mixed row, diagonal, and first/last center's three axes.
         const auto left_atom = left_seed / 3;
-        if (quadrature_column && left_seed != static_cast<std::size_t>(left_column) &&
+        if ((quadrature_column || large_grid_column) &&
+            left_seed != static_cast<std::size_t>(left_column) &&
             left_seed != static_cast<std::size_t>(right_column) &&
             !(sliced_column && (left_seed == 0 || left_seed == left.size() / 2)))
           continue;
@@ -718,7 +720,8 @@ int main(int argc, char** argv) {
                                       topology == "understated" || topology == "radial-reject");
     // The fixtures exercise full tiles followed by a short tail.
     auto tile = CudaGridGeometryOptions{}.point_tile;
-    if (mode.starts_with("tiled-cartesian") && !mode.starts_with("tiled-cartesian-quadrature"))
+    if (mode.starts_with("tiled-cartesian") && !mode.starts_with("tiled-cartesian-quadrature") &&
+        mode != "tiled-cartesian-large-grid")
       tile = 7;
     else if (replay)
       tile = 64;

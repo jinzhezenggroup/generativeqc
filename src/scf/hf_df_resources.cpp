@@ -299,10 +299,14 @@ std::vector<CudaDfResourceCandidate> cuda_df_fleet_resources(
     if (item.cartesian_naux > max_index || item.cartesian_nbf > max_index - item.cartesian_naux ||
         !cuda_df_ao_matrix_indexable(item.nbf))
       throw CudaDfResourceUnsupported("CUDA DF dimensions exceed CUDA int32 indexing");
+    // Explicit budgets select the generated-source planner for either spin mode.
+    // Its fixed SCF, DIIS and snapshot allowances already cover two spin channels;
+    // the RHF-only automatic occupied-factor rank remains disabled for UHF.
     const bool small = item.nbf <= 16 && item.naux <= 128;
-    if (!small && !(requested_budget && item.spins == 1))
+    if (!small && !requested_budget)
       throw CudaDfResourceUnsupported(
-          "CUDA DF inventory requires <=16 orbital/128 auxiliary AOs, or explicitly budgeted RHF");
+          "CUDA DF inventory requires <=16 orbital/128 auxiliary AOs, or explicitly budgeted RHF "
+          "or UHF");
     groups[{item.nbf, item.nalpha, item.nbeta, item.primitives}].push_back(item);
   }
   std::vector<Row> rows;

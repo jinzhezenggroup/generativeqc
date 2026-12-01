@@ -17,7 +17,9 @@
 #include "dft/host_range_program.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
 #include "dft/xc.hpp"
+#include "generated_m06_2x_stationary_host.hpp"
 #include "generated_method_parameters.hpp"
+#include "generated_mn15_stationary_host.hpp"
 #include "libxc_semilocal_cpu/generated_libxc_semilocal_registry.hpp"
 #include "methods/method.hpp"
 #include "methods/scf_common_options.hpp"
@@ -115,6 +117,28 @@ std::optional<SemilocalAdmission> admit_curated_semilocal(const generativeqc_ks_
   return std::nullopt;
 }
 
+/** Bind a native CPU point only for the complete compiler-generated hybrid recipe. */
+std::optional<SemilocalAdmission> admit_host_split_hybrid(const generativeqc_ks_options& input) {
+  if (input.semilocal_component_count != 2 || input.semilocal_range_omega != 0 ||
+      input.has_nonlocal_correlation || input.exchange_term_count != 1)
+    return std::nullopt;
+  const auto& exchange = input.exchange_terms[0];
+  if (exchange.operator_kind != GENERATIVEQC_KS_EXCHANGE_FULL_RANGE || exchange.omega != 0)
+    return std::nullopt;
+  const auto match = [&](const std::string_view(&components)[2], double fraction) {
+    return exchange.coefficient == fraction && semilocal_component(input, components[0]) == 1.0 &&
+           semilocal_component(input, components[1]) == 1.0;
+  };
+  using namespace dft::generated;
+  if (match(m06_2x_stationary_components, m06_2x_stationary_exchange))
+    return SemilocalAdmission{dft::SemilocalFamily::R2scan, 1,     1,
+                              m06_2x_stationary_code,       false, &m06_2x_stationary_program};
+  if (match(mn15_stationary_components, mn15_stationary_exchange))
+    return SemilocalAdmission{dft::SemilocalFamily::R2scan, 1,     1,
+                              mn15_stationary_code,         false, &mn15_stationary_program};
+  return std::nullopt;
+}
+
 const dft::generated::HostRangePoint* admit_host_range(const generativeqc_ks_options& input) {
   if (input.has_nonlocal_correlation || input.semilocal_range_omega <= 0) return nullptr;
   for (const auto& entry : dft::generated::host_range_points()) {
@@ -154,6 +178,9 @@ SemilocalAdmission admit_semilocal(const generativeqc_ks_options& input,
       return {dft::SemilocalFamily::Pbe, 1, 1, entry->code, false, entry->program};
 
   if (auto curated = admit_curated_semilocal(input)) return *curated;
+
+  if (backend == GENERATIVEQC_BACKEND_CPU_REFERENCE)
+    if (const auto split = admit_host_split_hybrid(input)) return *split;
 
   if (input.semilocal_component_count == 1 && input.semilocal_range_omega == 0.0 &&
       input.exchange_term_count == 0 && !input.has_nonlocal_correlation) {
@@ -203,6 +230,9 @@ SemilocalAdmission admit_semilocal(const generativeqc_ks_options& input,
 }
 
 std::string_view expected_scf_domain(const NativeKsExecutionPlan& plan) noexcept {
+  if (ks_scf_domain_version(plan) == dft::kCudaM062XVariationalDomain ||
+      ks_scf_domain_version(plan) == dft::kCudaMN15VariationalDomain)
+    return "libxc-7.0/split-global-hybrid-v1";
   if (dft::generated::host_range_point(plan.functional)) return dft::generated::kHostRangeDomain;
   if (plan.automatic_program)
     return ks_scf_domain_version(plan) == 5U ? dft::generated::kAutomaticDensityLibxcScfDomain

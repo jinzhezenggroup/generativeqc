@@ -95,6 +95,14 @@ def _factorized_requests(inventory: Inventory) -> tuple[IntegralRequest, ...]:
     )
 
 
+def _supports_multi_right(request: IntegralRequest) -> bool:
+    return (
+        request.family == "eri"
+        and request.radial == "full_range"
+        and max(request.angular) <= 2
+    )
+
+
 def compilation_units(inventory: Inventory) -> tuple[str, ...]:
     """Group only host metadata; compile the reusable CUDA algebra once."""
     requests = _factorized_requests(inventory)
@@ -102,6 +110,11 @@ def compilation_units(inventory: Inventory) -> tuple[str, ...]:
     return (
         *(name + ".cu" for name in inventory.names if name not in names),
         *(("factorized_integrals.cu",) if requests else ()),
+        *(
+            ("factorized_multi_right.cu",)
+            if any(map(_supports_multi_right, requests))
+            else ()
+        ),
         *(
             f"integral_metadata_{index:04d}.cpp"
             for index in range((len(requests) + 255) // 256)
@@ -119,6 +132,12 @@ def emit_compilation_unit(inventory: Inventory, unit: str) -> str:
         )
 
         return emit_factorized_resident()
+    if unit == "factorized_multi_right.cu":
+        from generativeqc_compiler.integral.factorized_multi_right import (
+            emit_factorized_multi_right_resident,
+        )
+
+        return emit_factorized_multi_right_resident()
     if unit.startswith("integral_metadata_"):
         index = int(unit.removeprefix("integral_metadata_").removesuffix(".cpp"))
         return "\n".join(
@@ -154,6 +173,11 @@ def _emit_factorized_program(request: IntegralRequest) -> str:
         if runtime
         else "nullptr"
     )
+    mixed_callback = (
+        "&launch_factorized_multi_right"
+        if _supports_multi_right(request)
+        else "nullptr"
+    )
     return f'''
 #include "dft/hessian_aot.hpp"
 #include "dft/factorized_hessian_integral.hpp"
@@ -168,7 +192,8 @@ const Program& program_{request.name}() noexcept {{
     &factorized_integral_callback<{family},{radial},{padded},{components}>,
     {{"{request.family}",angular,"{request.radial}",{request.payload()["omega"]:.17g}}},
     &factorized_integral_batch_callback<{family},{radial},{padded},{components}>,
-    {range_callback}
+    {range_callback},
+    {mixed_callback}
   }};
   return program;
 }}

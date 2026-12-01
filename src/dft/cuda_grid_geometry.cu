@@ -36,6 +36,7 @@ constexpr std::size_t unpacked_cartesian_atoms = 30;
 constexpr std::size_t narrow_cartesian_atoms = 8;
 // Both product planes and all radial jets fit in 48 KiB for this extent.
 constexpr std::size_t shared_wide_cartesian_atoms = 36;
+constexpr std::size_t cartesian_point_tile_limit = 65535;
 // Leave room for the static scalars below under the default 48 KiB block
 // limit. This requires no per-device opt-in or change of CUDA kernel state.
 constexpr std::size_t cartesian_shared_bytes = 40 * 1024;
@@ -57,14 +58,17 @@ struct CartesianPair {
 };
 static_assert(sizeof(CartesianPair) == 13 * sizeof(double));
 bool batched_cartesian(const CudaGridGeometryShape& shape, const CudaGridGeometryOptions& options) {
-  // The warp sweep dispatches one block per point along grid.x, not grid.y.
+  // Keep the grid.x warp route available when the optional tiled plan does not fit.
   return options.cache_cartesian_weights && shape.atoms > 1 &&
          shape.atoms <= cuda_grid_cartesian_atoms && shape.points <= INT_MAX &&
          9 * shape.atoms + 1 <= 12 * shape.nao &&
          13 * (shape.atoms - 1) <= 8 * std::min(shape.points, options.point_tile);
 }
 bool tiled_cartesian(const CudaGridGeometryShape& shape, const CudaGridGeometryOptions& options) {
-  return options.cache_cartesian_weights && shape.atoms > cuda_grid_cartesian_atoms &&
+  // For large grids, prefer the tiled column when its bounded workspace fits,
+  // even when a single warp covers all atoms. Batched point launches remain valid.
+  return options.cache_cartesian_weights && shape.atoms > 1 &&
+         (shape.atoms > cuda_grid_cartesian_atoms || shape.points > cartesian_point_tile_limit) &&
          cuda_grid_tiled_cartesian_atom_extent(shape.atoms) && shape.points <= INT_MAX &&
          6 * shape.atoms <= 8 * shape.nao;
 }
@@ -176,7 +180,7 @@ bool layout(const CudaGridGeometryShape& shape, const CudaGridGeometryOptions& o
         candidate.bytes <= options.max_workspace_bytes) {
       if (shape.atoms <= shared_wide_cartesian_atoms) {
         candidate.wide_shared = true;
-        candidate.wide_tile = std::min(shape.points, std::size_t{65535});
+        candidate.wide_tile = std::min(shape.points, cartesian_point_tile_limit);
         plan = candidate;
         return true;
       }
@@ -677,17 +681,21 @@ __global__ void cartesian_partition_rows(
   constexpr auto shared_slots = wide && !block_local ? 1 : shared_atoms * shared_atoms;
   constexpr auto slope_slots = packed_pairs ? 1 : shared_slots;
   constexpr auto product_slots = wide ? shared_atoms : 1;
+  constexpr auto static_exponent_slots = 1;
   static_assert(!wide || (compact && packed_pairs));
   static_assert(!block_local || wide);
+  // The shared switch plane is later reused for three rows per atom, so
+  // it must not be sized from the smaller active matrix (e.g. two atoms).
+  static_assert(!block_local || shared_slots >= 3 * shared_atoms);
   static_assert((2 * shared_slots + slope_slots + product_slots) * sizeof(RightDual) +
-                    3 * shared_atoms * sizeof(ad::Jet) <=
+                    3 * shared_atoms * sizeof(ad::Jet) + static_exponent_slots * sizeof(int) <=
                 48 * 1024);
   const auto slots = wide ? atoms : shared_atoms;
   __shared__ ad::Jet static_norm[shared_atoms][3];
   __shared__ RightDual shared_prefix[shared_slots], shared_switches[shared_slots];
   __shared__ RightDual slopes[slope_slots];
   __shared__ RightDual static_products[product_slots];
-  __shared__ int static_exponents[1];
+  __shared__ int static_exponents[static_exponent_slots];
   auto* norm = static_norm;
   auto* atom_products = static_products;
   auto* exponents = static_exponents;

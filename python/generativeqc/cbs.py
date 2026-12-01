@@ -19,12 +19,7 @@ import numpy as np
 
 from . import _native
 from ._api_types import Atom, Result
-from ._cbs_plan import (
-    NativeCbsComposer,
-    native_cbs_execute,
-    native_cbs_plan,
-    native_cbs_schedule,
-)
+from ._cbs_plan import native_cbs_execute, native_cbs_plan, native_cbs_schedule
 from ._model_resolution import snapshot_basis
 from ._precision_work import (
     decode_gradient_precision,
@@ -208,23 +203,6 @@ class CBSResult:
     endpoint_seconds: float
     execution_groups: tuple[dict[str, typing.Any], ...]
     convergence: dict[str, typing.Any] = field(default_factory=dict)
-
-
-def _uses_native_cbs_execution(
-    workflow: CCSDTCBSCalculator,
-    options: Mapping[str, typing.Any],
-    schedule: tuple[typing.Any, ...],
-) -> bool:
-    """Select the native transaction only when it can honor the resource contract."""
-    if options.get("resource_budget") is not None:
-        return False
-    if workflow.device == "cuda" and workflow._auxiliary_bases:
-        return True
-    return (
-        workflow.hf_reference == "exact"
-        and not workflow._auxiliary_bases
-        and all(group.density_fitting == "none" for group in schedule)
-    )
 
 
 def _cbs_preconvergence_options(
@@ -803,6 +781,11 @@ class CCSDTCBSCalculator:
             raise ValueError(
                 f"unsupported CBS calculator options: {', '.join(sorted(unknown))}"
             )
+        if options.pop("resource_budget", None) is not None:
+            raise NotImplementedError(
+                "CBS native execution does not accept an external ResourceBudget; "
+                "use correlation_memory_budget_bytes for per-group correlation storage"
+            )
         requested_options = options
         options = {
             "max_iterations": 200,
@@ -831,7 +814,8 @@ class CCSDTCBSCalculator:
             self.hf_exponent,
             hf_extrapolation,
         )
-        self._compose = NativeCbsComposer(policy_library, self._plan)
+        if getattr(policy_library, "generativeqc_cbs_compose_v1", None) is None:
+            raise RuntimeError("native library lacks the CBS native composition owner")
         self.mp2_weights = self._plan.mp2_weights
         self.hf_weights = self._plan.hf_weights
 
@@ -983,10 +967,6 @@ class CCSDTCBSCalculator:
                         **{name: options[name] for name in limits if name in options},
                     },
                 }
-            expected_backend = "cuda" if self.device == "cuda" else "cpu_reference"
-            native_properties = (
-                ("energy", "forces") if forces_requested else ("energy",)
-            )
             low, high = self.mp2_bases
             hamiltonians = []
             for record in (low.basis, high.basis, self.correction_basis):
@@ -1018,200 +998,21 @@ class CCSDTCBSCalculator:
 
             basis_slots = (low.basis, high.basis, self.correction_basis)
             schedule = self._schedules[int(unrestricted)]
-            if self.device == "cpu" and self._auxiliary_bases:
-                if not unrestricted:
-                    raise NotImplementedError(
-                        "CPU fitted CBS currently supports only unrestricted UHF/UMP2/UCCSD(T)"
-                    )
-                if options.get("resource_budget") is not None:
-                    raise NotImplementedError(
-                        "CPU fitted CBS native execution does not accept an external ResourceBudget"
-                    )
-                return _execute_native_cbs(
-                    self,
-                    geometry,
-                    charge=charge,
-                    multiplicity=multiplicity,
-                    forces_requested=forces_requested,
-                    options=options,
-                    convergence=convergence,
-                    schedule=schedule,
-                    basis_slots=basis_slots,
-                    started=started,
+            if self.device == "cpu" and self._auxiliary_bases and not unrestricted:
+                raise NotImplementedError(
+                    "CPU fitted CBS currently supports only unrestricted UHF/UMP2/UCCSD(T)"
                 )
-            if _uses_native_cbs_execution(self, options, schedule):
-                return _execute_native_cbs(
-                    self,
-                    geometry,
-                    charge=charge,
-                    multiplicity=multiplicity,
-                    forces_requested=forces_requested,
-                    options=options,
-                    convergence=convergence,
-                    schedule=schedule,
-                    basis_slots=basis_slots,
-                    started=started,
-                )
-            completed_roles: dict[int, Result] = {}
-            components = []
-            execution_groups = []
-            fitted_correction = None
-            for group in schedule:
-                basis = basis_slots[group.basis_slot]
-                identity = basis.identity
-                component_started = time.perf_counter()
-                primary = group.components[0].method
-                requested_methods = tuple(item.method for item in group.components)
-                requested = set(requested_methods)
-                companions = requested_methods[1:]
-                calculator = Calculator(
-                    method=primary,
-                    basis=basis,
-                    device=self.device,
-                    device_id=self.device_id,
-                    precision="fp64",
-                    **_cbs_preconvergence_options(self, primary),
-                    **(
-                        {
-                            "density_fitting": group.density_fitting,
-                            "auxiliary_basis": self._auxiliary_bases[identity],
-                        }
-                        if group.density_fitting != "none"
-                        else {}
-                    ),
-                    **options,
-                )
-                if primary == "df-ccsd(t)":
-                    fitted_correction = calculator
-                try:
-                    results = calculator.singlepoint_components(
-                        geometry,
-                        companions=companions,
-                        charge=charge,
-                        multiplicity=multiplicity,
-                        properties=native_properties,
-                    )
-                    if set(results) != requested:
-                        raise RuntimeError(
-                            "CBS native group returned incomplete components"
-                        )
-                    for component in group.components:
-                        result = results[component.method]
-                        for role_index in component.roles:
-                            role = _COMPONENT_ROLES[role_index]
-                            if (
-                                not result.converged
-                                or result.executed_backend != expected_backend
-                            ):
-                                raise RuntimeError(
-                                    f"CBS {role} did not complete on {self.device}"
-                                )
-                            if not math.isfinite(result.energy):
-                                raise RuntimeError(
-                                    f"CBS {role} returned a nonfinite energy"
-                                )
-                            if forces_requested and (
-                                result.forces is None
-                                or result.forces.shape != (len(geometry), 3)
-                                or not np.all(np.isfinite(result.forces))
-                            ):
-                                raise RuntimeError(
-                                    f"CBS {role} returned invalid analytic forces"
-                                )
-                finally:
-                    calculator.clear_cache()
-                elapsed = time.perf_counter() - component_started
-                execution_groups.append(
-                    {
-                        "basis_identity": identity,
-                        "primary": primary,
-                        "methods": tuple(sorted(requested)),
-                        "elapsed_seconds": elapsed,
-                    }
-                )
-                for item in group.components:
-                    result = results[item.method]
-                    for role_index in item.roles:
-                        completed_roles[role_index] = result
-                    components.append(
-                        CBSComponent(
-                            tuple(_COMPONENT_ROLES[index] for index in item.roles),
-                            item.method,
-                            identity,
-                            item.coefficient,
-                            result,
-                            elapsed,
-                        )
-                    )
-
-            if set(completed_roles) != set(range(len(_COMPONENT_ROLES))):
-                raise RuntimeError("CBS native schedule omitted an observable role")
-            ordered = tuple(completed_roles[role] for role in range(6))
-            components = tuple(components)
-            energies, force_blocks = self._compose(
-                tuple(result.energy for result in ordered),
-                tuple(result.forces for result in ordered)
-                if forces_requested
-                else None,
-            )
-            energy, hf_energy, mp2_energy, delta_energy = energies
-            hf_forces = mp2_forces = delta_forces = forces = None
-            if force_blocks is not None:
-                forces, hf_forces, mp2_forces, delta_forces = force_blocks
-            return CBSResult(
-                energy,
-                forces,
-                hf_energy,
-                mp2_energy,
-                delta_energy,
-                hf_forces,
-                mp2_forces,
-                delta_forces,
-                self.hf_weights,
-                self.mp2_weights,
-                components,
-                True,
-                expected_backend,
-                {
-                    "mp2": [
-                        {
-                            "identity": item.basis.identity,
-                            "name": item.basis.name,
-                            "cardinal": item.cardinal,
-                        }
-                        for item in self.mp2_bases
-                    ],
-                    "correction": {
-                        "identity": self.correction_basis.identity,
-                        "name": self.correction_basis.name,
-                    },
-                    "representation": low.basis.representation,
-                    "hf_extrapolation": self.hf_extrapolation,
-                    "hf_exponent": self.hf_exponent,
-                    "correlation_exponent": self.correlation_exponent,
-                    "frozen_core": 0,
-                    "ecp_core_electrons": tuple(
-                        low.basis.by_element[atom.atomic_number].ecp_core_electrons
-                        for atom in geometry
-                    ),
-                    "density_fitting": bool(self._auxiliary_bases),
-                    "hf_reference": self.hf_reference,
-                    "spin_reference": "uhf" if unrestricted else "rhf",
-                    "charge": charge,
-                    "multiplicity": multiplicity,
-                    "auxiliary_basis_identities": {
-                        identity: basis.identity
-                        for identity, basis in self._auxiliary_bases.items()
-                    },
-                },
-                time.perf_counter() - started,
-                tuple(execution_groups),
-                _cbs_convergence_receipt(
-                    convergence,
-                    components,
-                    fitted_correction=fitted_correction,
-                    forces_requested=forces_requested,
-                ),
+            return _execute_native_cbs(
+                self,
+                geometry,
+                charge=charge,
+                multiplicity=multiplicity,
+                forces_requested=forces_requested,
+                options=options,
+                convergence=convergence,
+                schedule=schedule,
+                basis_slots=basis_slots,
+                started=started,
             )
 
 

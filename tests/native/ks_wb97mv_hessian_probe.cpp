@@ -378,6 +378,7 @@ void run(bool unrestricted, const std::string& mode, bool full) {
   const bool fitted_xc_warmup = mode.find("-fitted-xc-warmup") != std::string::npos;
   const bool split_treutler = mode.find("-split-grid-treutler") != std::string::npos;
   const bool split_budget = mode.find("-split-grid-budget") != std::string::npos;
+  const bool cartesian_repair_retry = mode == "direct-pbe-cartesian-repair-retry";
   const bool truncated_range = mode.find("-rank-lr") != std::string::npos;
   const bool truncated_primary = mode.find("-rank-primary") != std::string::npos;
   const bool truncated_both = mode.find("-rank-both") != std::string::npos;
@@ -395,6 +396,8 @@ void run(bool unrestricted, const std::string& mode, bool full) {
   const bool mn15 = mode.find("-mn15") != std::string::npos;
   const bool split_hybrid = m062x || mn15;
   const bool semilocal_grid = lda || pbe || b3lyp || split_hybrid || (r2scan && !revised);
+  require(!cartesian_repair_retry || (full && !unrestricted),
+          "Cartesian repair retry needs the complete RKS Hessian");
   const auto family = lda      ? dft::SemilocalFamily::Lda
                       : pbe    ? dft::SemilocalFamily::Pbe
                       : b3lyp  ? dft::SemilocalFamily::B3lyp
@@ -536,6 +539,14 @@ void run(bool unrestricted, const std::string& mode, bool full) {
   ks.radial_points = pbe_d4 ? 16 : compact_fixture || benchmark_h2 || benchmark_water ? 8 : 12;
   ks.angular_polar = pbe_d4 ? 8 : 4;
   ks.angular_azimuth = pbe_d4 ? 16 : 8;
+  if (cartesian_repair_retry) {
+    // Use angular points to cross the batched column's point limit without
+    // making the far radial distances dominate the partition audit. The outer
+    // rational shell still has measures above the tiled fast-path range.
+    ks.radial_points = 80;
+    ks.angular_polar = 16;
+    ks.angular_azimuth = 26;
+  }
   if (split_treutler) {
     ks.grid_version = 4;
     ks.radial_points = 1;  // v4 radial field selects the pruned level.
@@ -924,6 +935,50 @@ void run(bool unrestricted, const std::string& mode, bool full) {
   if (mode.find("streamed") != std::string::npos) options.exact.max_resident_integral_bytes = 0;
   options.cpks.gmres.absolute_tolerance = 2e-12;
   options.cpks.gmres.relative_tolerance = 2e-11;
+  if (cartesian_repair_retry) {
+    options.max_resident_cpks_bytes = 0;
+    options.geometry.max_cartesian_repair_pairs = 0;
+    const auto complete_matrix = [&](bool cached_columns) {
+      auto policy = options;
+      policy.geometry.cache_cartesian_weights = cached_columns;
+      dft::CudaKsWb97mvHessian owner;
+      const auto prepared = owner.prepare(*batch, 0, token, preparation, policy, detail);
+      require(prepared == GENERATIVEQC_STATUS_SUCCESS, detail);
+      const auto count = coordinates * coordinates;
+      const std::vector<double> untouched(count, std::numeric_limits<double>::quiet_NaN());
+      check(cudaMemcpyAsync(matrix, untouched.data(), count * sizeof(double),
+                            cudaMemcpyHostToDevice, lease.stream));
+      dft::CudaKsWb97mvHessianResult result;
+      const auto status = owner.hessian(matrix, lease.stream, result);
+      require(status == cudaSuccess && result.converged(),
+              std::string(cudaGetErrorString(status)) + ": " +
+                  (result.failure_check ? result.failure_check : "dense Hessian"));
+      const auto work = owner.work();
+      require(result.completed_directions == coordinates &&
+                  work.completed_directions == coordinates && work.published_hessians == 1,
+              "dense Hessian did not publish exactly one complete matrix");
+      if (cached_columns) {
+        require(work.geometry.tiled_cartesian_sweeps && work.attempted_directions > coordinates,
+                "fixture did not exhaust the tiled column and retry");
+      } else {
+        require(!work.geometry.tiled_cartesian_sweeps,
+                "scaled reference unexpectedly used tiled columns");
+      }
+      return download(matrix, count);
+    };
+    const auto retried = complete_matrix(true);
+    const auto scaled = complete_matrix(false);
+    double maximum_difference = 0;
+    for (std::size_t index = 0; index < retried.size(); ++index) {
+      require(std::isfinite(retried[index]) && std::isfinite(scaled[index]),
+              "dense Hessian left nonfinite output");
+      maximum_difference = std::max(maximum_difference, std::abs(retried[index] - scaled[index]));
+    }
+    require(maximum_difference <= 2e-8, "retried Hessian differs from scaled geometry baseline");
+    std::cout << "{\"cartesian_repair_retry\":true,\"completed_directions\":" << coordinates
+              << ",\"maximum_difference\":" << maximum_difference << "}\n";
+    return;
+  }
   auto insufficient = options;
   insufficient.max_device_bytes = 1;
   const auto capacity_status =

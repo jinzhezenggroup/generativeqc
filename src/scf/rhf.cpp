@@ -27,6 +27,7 @@
 #include "runtime/resource_usage.hpp"
 #include "scf/convergence_limits.hpp"
 #include "scf/cuda/df_spin_domain.hpp"
+#include "scf/cuda/df_uhf_jk_receipt.hpp"
 #include "scf/cuda/rhf_policy.hpp"
 #include "scf/cuda_density_fitting.hpp"
 #include "scf/cuda_density_fitting_eigen.hpp"
@@ -1061,6 +1062,7 @@ EigenResult device_df_eigen(const Matrix& matrix, const Matrix* overlap,
         alpha[k] += coulomb[k] - alpha_exchange[k];
         beta[k] += coulomb[k] - beta_exchange[k];
       }
+      ++result.fock_builds;
       return solver::PhysicalFockFrame{current, true, {std::move(alpha), std::move(beta)}};
     };
     auto state = select_cuda_df_final_state(data, orthogonalizer, {alpha_density, beta_density},
@@ -2389,6 +2391,10 @@ ScfResult run_uhf_density_fitting_cuda_impl(const core::System& system,
     runtime::df_progress::number("compact_dispatch_status", device_status);
     // A resource rejection must not trigger an undisclosed host SCF retry.
     if (device_status == GENERATIVEQC_STATUS_OUT_OF_MEMORY) throw std::bad_alloc();
+    if (device_status == GENERATIVEQC_STATUS_SUCCESS && device_records.size() == 1)
+      result.fock_builds += device_records.front().fock_builds;
+    else
+      result.preliminary_guess.work_counters_complete = false;
     if (device_status == GENERATIVEQC_STATUS_SUCCESS && device_records.size() == 1 &&
         device_records.front().converged) {
       alpha_density = std::move(device_final_alpha);
@@ -2420,6 +2426,7 @@ ScfResult run_uhf_density_fitting_cuda_impl(const core::System& system,
     if (status != GENERATIVEQC_STATUS_SUCCESS) {
       throw std::runtime_error(detail.empty() ? "CUDA density-fitting UHF J/K failed" : detail);
     }
+    ++result.fock_builds;
     Matrix alpha_fock = data.one_electron.hcore;
     Matrix beta_fock = data.one_electron.hcore;
     for (std::size_t element = 0; element < alpha_fock.size(); ++element) {
@@ -3400,8 +3407,19 @@ std::vector<RhfBucketItem> run_uhf_density_fitting_cuda_bucket_impl(
       return outputs;
     }
     runtime::df_progress::number("compact_dispatch_status", device_status);
+    const bool have_device_records =
+        device_status == GENERATIVEQC_STATUS_SUCCESS && device_records.size() == data.size();
+    // A completed compact attempt consumed this work even if one item exhausted
+    // its iterations and the host restarts the entire bucket.
+    for (std::size_t slot = 0; slot < data.size(); ++slot) {
+      auto& result = outputs[source_indices[slot]].scf;
+      if (have_device_records)
+        result.fock_builds += device_records[slot].fock_builds;
+      else
+        result.preliminary_guess.work_counters_complete = false;
+    }
     const bool device_converged =
-        device_status == GENERATIVEQC_STATUS_SUCCESS && device_records.size() == data.size() &&
+        have_device_records &&
         std::all_of(device_records.begin(), device_records.end(),
                     [](const CudaDensityFittingDeviceScfItem& item) { return item.converged; });
     if (device_converged) {
@@ -3459,16 +3477,8 @@ std::vector<RhfBucketItem> run_uhf_density_fitting_cuda_bucket_impl(
     std::string detail;
     const generativeqc_status jk_status = execute_cuda_density_fitting_uhf_jk(
         plan, batch_alpha, batch_beta, coulomb, alpha_exchange, beta_exchange, detail);
-    if (jk_status != GENERATIVEQC_STATUS_SUCCESS) {
-      for (std::size_t slot = 0; slot < source_indices.size(); ++slot) {
-        if (active[slot]) {
-          outputs[source_indices[slot]].status = jk_status;
-          outputs[source_indices[slot]].detail = detail;
-        }
-        active[slot] = false;
-      }
-      break;
-    }
+    record_uhf_bucket_jk_receipt(outputs, source_indices, active, jk_status, detail);
+    if (jk_status != GENERATIVEQC_STATUS_SUCCESS) break;
     for (std::size_t slot = 0; slot < data.size(); ++slot) {
       if (!active[slot]) continue;
       const std::size_t source = source_indices[slot];
