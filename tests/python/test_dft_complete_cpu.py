@@ -647,6 +647,18 @@ def test_complete_r2scan_cpu_gradient_independent_analytic(
         )
 
 
+def _assert_direct_integral_work(work: typing.Any, execution: str, nao: int) -> None:
+    """Distinguish ordered reference traversal from the prepared owner's receipt."""
+    if execution == "reference":
+        assert work["ordered_quartets"] == nao**4
+    else:
+        assert work["stationary_integral_derivative_route"] == "prepared-direct-cpu"
+        assert work["ordered_quartets"] == 0
+        receipt = work["native_integral_resources"]
+        assert receipt["direct_integral_shell_quartets"] > 0
+        assert receipt["direct_integral_primitive_evaluations"] > 0
+
+
 @pytest.mark.parametrize("execution", ["reference", "native"])
 @pytest.mark.parametrize("method", ["lda-rks", "pbe-rks"])
 def test_complete_asymmetric_water_independent_analytic(
@@ -687,7 +699,7 @@ def test_complete_asymmetric_water_independent_analytic(
                 )
             ),
         )
-        assert result.work["ordered_quartets"] == basis.nao**4
+        _assert_direct_integral_work(result.work, execution, basis.nao)
         assert result.work["grid_directional_points"] == (
             9 * len(state.grid.points) if execution == "reference" else 0
         )
@@ -768,7 +780,7 @@ def test_complete_open_shell_uks_independent_analytic(
         assert energy == pytest.approx(reference_energy, abs=2e-9)
         np.testing.assert_allclose(result.gradient, reference, atol=1e-7, rtol=0)
         np.testing.assert_allclose(result.gradient.sum(axis=0), 0, atol=3e-10, rtol=0)
-        assert result.work["ordered_quartets"] == basis.nao**4
+        _assert_direct_integral_work(result.work, execution, basis.nao)
         assert all(np.isfinite(value).all() for value in result.components.values())
 
         # A replay creates a new native identity and must revoke the old UKS lease.
@@ -1189,6 +1201,7 @@ def test_cpu_diagnostic_bounds_and_late_provider_failure(
 ) -> None:
     from pathlib import Path
 
+    from generativeqc import _native
     from generativeqc import _stationary_cpu as module
     from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 
@@ -1212,28 +1225,48 @@ def test_cpu_diagnostic_bounds_and_late_provider_failure(
             complete_rks_gradient_diagnostic(
                 state, basis, cache=tmp_path, execution=execution, compiler=object()
             )
-        calls = 0
-        with monkeypatch.context() as patch:
-            if execution == "native":
-                from generativeqc import _stationary_cpu_streaming as streaming
+        if execution == "native":
+            source = state._source
+            library = source._library
+            symbol = "generativeqc_ks_snapshot_cpu_direct_integral_gradient_v1"
+            evaluate = getattr(library, symbol)
+            capacity = source.cpu_direct_integral_source_capacity()
+            assert capacity is not None and capacity > 1
 
-                original_integral = streaming.CompiledComponentExecutor.integral
+            def refuse_budget(*args: typing.Any) -> int:
+                """Keep admission valid but give the actual provider one byte too little."""
+                _, _, output, size, budget, receipt, words, bounds, nbound = args
+                assert budget == capacity
+                output_view = np.ctypeslib.as_array(output, shape=(size,))
+                bounds_view = np.ctypeslib.as_array(bounds, shape=(nbound,))
+                output_view.fill(31.0)
+                receipt[:] = [41] * words
+                bounds_view.fill(51.0)
+                evaluate.argtypes = refuse_budget.argtypes
+                evaluate.restype = refuse_budget.restype
+                status = evaluate(*args[:4], budget - 1, *args[5:])
+                assert status == _native.STATUS_OUT_OF_MEMORY
+                np.testing.assert_array_equal(output_view, 31.0)
+                assert list(receipt) == [41] * words
+                np.testing.assert_array_equal(bounds_view, 51.0)
+                return status
 
-                def fail_late_integral(
-                    self: typing.Any, *args: typing.Any, **kwargs: typing.Any
-                ) -> typing.Any:
-                    nonlocal calls
-                    calls += 1
-                    if calls == 3:
-                        raise ArithmeticError("injected late primitive failure")
-                    return original_integral(self, *args, **kwargs)
-
-                patch.setattr(
-                    streaming.CompiledComponentExecutor,
-                    "integral",
-                    fail_late_integral,
-                )
-            else:
+            with monkeypatch.context() as patch:
+                patch.setattr(library, symbol, refuse_budget)
+                with pytest.raises(
+                    RuntimeError,
+                    match=f"GENERATIVEQC error {_native.STATUS_OUT_OF_MEMORY}:",
+                ):
+                    complete_rks_gradient_diagnostic(
+                        state,
+                        basis,
+                        cache=tmp_path,
+                        execution=execution,
+                        compiler=compiler,
+                    )
+        else:
+            calls = 0
+            with monkeypatch.context() as patch:
                 original_run = module._PrimitiveExecutor._run
 
                 def fail_late_run(
@@ -1246,11 +1279,15 @@ def test_cpu_diagnostic_bounds_and_late_provider_failure(
                     return original_run(self, kind, count)
 
                 patch.setattr(module._PrimitiveExecutor, "_run", fail_late_run)
-            with pytest.raises(ArithmeticError, match="late primitive"):
-                complete_rks_gradient_diagnostic(
-                    state, basis, cache=tmp_path, execution=execution, compiler=compiler
-                )
-        assert calls == 3
+                with pytest.raises(ArithmeticError, match="late primitive"):
+                    complete_rks_gradient_diagnostic(
+                        state,
+                        basis,
+                        cache=tmp_path,
+                        execution=execution,
+                        compiler=compiler,
+                    )
+            assert calls == 3
         assert StationaryDerivativeContract(state.identity).validate(state) is state
         good = complete_rks_gradient_diagnostic(
             state, basis, cache=tmp_path, execution=execution, compiler=compiler
@@ -1258,6 +1295,26 @@ def test_cpu_diagnostic_bounds_and_late_provider_failure(
         assert np.isfinite(good.gradient).all()
         with pytest.raises(ValueError):
             good.gradient.flags.writeable = True
+        if execution == "native":
+            _assert_direct_integral_work(good.work, execution, basis.nao)
+
+            def replay_after_integral(*args: typing.Any) -> int:
+                """Revoke the token after successful native evaluation, before publication."""
+                status = evaluate(*args)
+                assert status == _native.STATUS_SUCCESS
+                batch.execute(strict=True, properties=("energy",))
+                return status
+
+            with monkeypatch.context() as patch:
+                patch.setattr(library, symbol, replay_after_integral)
+                with pytest.raises(ValueError, match="stale"):
+                    complete_rks_gradient_diagnostic(
+                        state,
+                        basis,
+                        cache=tmp_path,
+                        execution=execution,
+                        compiler=compiler,
+                    )
     with (
         NativeAO(ATOMS, basis="def2-svp") as d_basis,
         pytest.raises(NotImplementedError, match="s/p"),
