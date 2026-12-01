@@ -102,7 +102,8 @@ CudaXcFastPathCapabilities cuda_xc_fast_path_capabilities(std::uint32_t function
 CudaXcLayout cuda_xc_layout(const AoBasis& basis, const MolecularGrid& grid,
                             std::uint32_t functional, bool unrestricted, std::size_t tile_points,
                             CudaXcAoPrecision ao_precision, double exchange_scale,
-                            double correlation_scale, bool borrow_resident_grid) {
+                            double correlation_scale, bool borrow_resident_grid,
+                            const CudaXcPointProgram* user_program) {
   // Equal dimensions alone cannot bind a grid to its current geometry/basis.
   const AoBasis grid_basis(grid.system());
   if (basis.nao != grid_basis.nao || basis.natom != grid_basis.natom ||
@@ -112,15 +113,23 @@ CudaXcLayout cuda_xc_layout(const AoBasis& basis, const MolecularGrid& grid,
     throw std::invalid_argument("CUDA XC requested a resident grid from a host-only owner");
   return cuda_xc_layout_shape(basis.natom, basis.nprimitive, basis.nao, grid.point_count(),
                               functional, unrestricted, tile_points, false, ao_precision,
-                              exchange_scale, correlation_scale, borrow_resident_grid);
+                              exchange_scale, correlation_scale, borrow_resident_grid,
+                              user_program);
 }
 
 CudaXcLayout cuda_xc_layout_shape(std::size_t atoms, std::size_t primitives, std::size_t nao,
                                   std::size_t points, std::uint32_t functional, bool unrestricted,
                                   std::size_t tile_points, bool response,
                                   CudaXcAoPrecision ao_precision, double exchange_scale,
-                                  double correlation_scale, bool borrow_resident_grid) {
-  const auto program = cuda_xc_program_traits(functional);
+                                  double correlation_scale, bool borrow_resident_grid,
+                                  const CudaXcPointProgram* user_program) {
+  const auto program =
+      user_program
+          ? CudaXcProgramTraits{user_program->functional_code == functional && user_program->launch,
+                                user_program->ingredient_mask != 1,
+                                user_program->ingredient_mask == 15,
+                                {}}
+          : cuda_xc_program_traits(functional);
   if (!atoms || !primitives || !nao || !points || !tile_points || tile_points > INT_MAX ||
       atoms > INT_MAX || primitives > INT_MAX || nao > INT_MAX || !program.supported)
     throw std::invalid_argument("invalid CUDA XC resource shape");
@@ -165,6 +174,7 @@ CudaXcLayout cuda_xc_layout_shape(std::size_t atoms, std::size_t primitives, std
                    response,
                    ao_precision};
   out.borrowed_grid = borrow_resident_grid;
+  out.user_program = user_program;
   out.fast_paths = program.fast_paths;
   std::size_t elements = out.packed_elements;
   if (!out.borrowed_grid)
@@ -187,6 +197,7 @@ CudaXcLayout cuda_xc_layout_shape(std::size_t atoms, std::size_t primitives, std
 }
 
 CudaXcExecutionCapabilities cuda_xc_execution_capabilities(const CudaXcLayout& layout) {
+  if (layout.user_program) return {};
   const auto program =
       cuda_xc_detail::resolve_point_capabilities(layout.functional, layout.response);
   const bool physical =
@@ -276,8 +287,12 @@ CudaXcPlan::CudaXcPlan(CudaXcLayout layout, const std::vector<double>& packed_ba
     : layout_(cuda_xc_layout_shape(layout.natom, layout.nprimitive, layout.nao, layout.npoint,
                                    layout.functional, layout.spins == 2, layout.tile_points,
                                    layout.response, layout.ao_precision, layout.exchange_scale,
-                                   layout.correlation_scale, layout.borrowed_grid)),
-      point_binding_(cuda_xc_detail::resolve_point_binding(layout_.functional, layout_.response)),
+                                   layout.correlation_scale, layout.borrowed_grid,
+                                   layout.user_program)),
+      point_binding_(
+          layout_.user_program
+              ? CudaXcPointBinding{layout_.user_program->launch, nullptr, layout_.user_program}
+              : cuda_xc_detail::resolve_point_binding(layout_.functional, layout_.response)),
       arena_(arena),
       arena_bytes_(arena_bytes),
       stream_(stream) {

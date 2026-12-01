@@ -26,6 +26,7 @@ from .spec import (
     RangeSeparatedExchangePrimitive,
     SemilocalXCPrimitive,
     UnsupportedMethod,
+    UserExpressionXCPrimitive,
 )
 
 KS_EXECUTION_PLAN_VERSION = "ks-execution-plan-v1"
@@ -54,7 +55,7 @@ class KsExecutionPlan:
     """Backend-neutral self-consistent KS projection of one MethodIR graph."""
 
     method: MethodIR
-    semilocal: SemilocalXCPrimitive
+    semilocal: SemilocalXCPrimitive | UserExpressionXCPrimitive
     exchange: tuple[KsExchangeContribution, ...]
     nonlocal_correlation: NonlocalCorrelationPrimitive | None
     post_scf: tuple[DispersionCorrectionPrimitive | GeometricCounterpoisePrimitive, ...]
@@ -62,7 +63,11 @@ class KsExecutionPlan:
 
     @property
     def required_lowerers(self) -> tuple[str, ...]:
-        lowerers = ["semilocal-xc"]
+        lowerers = [
+            "user-expression-xc"
+            if isinstance(self.semilocal, UserExpressionXCPrimitive)
+            else "semilocal-xc"
+        ]
         lowerers.extend(f"{term.operator}-exchange" for term in self.exchange)
         if self.nonlocal_correlation is not None:
             lowerers.append("nonlocal-correlation")
@@ -133,7 +138,9 @@ def compile_ks_execution_plan(method: MethodIR) -> KsExecutionPlan:
         raise TypeError("KS execution planning requires a resolved MethodIR")
 
     semilocal = tuple(
-        p for p in method.primitives if isinstance(p, SemilocalXCPrimitive)
+        p
+        for p in method.primitives
+        if isinstance(p, (SemilocalXCPrimitive, UserExpressionXCPrimitive))
     )
     if len(semilocal) != 1:
         raise UnsupportedMethod(
@@ -185,8 +192,14 @@ def compile_ks_execution_plan(method: MethodIR) -> KsExecutionPlan:
         raise UnsupportedMethod(
             "range-separated KS exchange terms require one shared omega"
         )
-    functional_omega = semilocal[0].functional.range_omega
-    if range_omegas and functional_omega and functional_omega not in range_omegas:
+    if (
+        range_omegas
+        and isinstance(semilocal[0], SemilocalXCPrimitive)
+        and (
+            (functional_omega := semilocal[0].functional.range_omega)
+            and functional_omega not in range_omegas
+        )
+    ):
         raise UnsupportedMethod(
             "semilocal attenuation and exact range exchange disagree on omega"
         )

@@ -29,6 +29,7 @@ class CudaStructuredProductBinding;
 namespace generativeqc::dft {
 
 struct CudaXcLayout;
+struct CudaXcPointProgram;
 
 /** Shared default point-panel allowance. This is an upper bound on optional
  * storage, not an allocation or a molecular capability claim. */
@@ -264,7 +265,8 @@ class CudaKsPlan {
              nlc::Vv10Plan* nonlocal_correlation = nullptr,
              nlc::Vv10DensityDomain nonlocal_domain = nlc::Vv10DensityDomain::StrictPositive,
              CudaXcPreparationBudget xc_budget = {},
-             const scf::PreparedFockPlan* range_provider = nullptr);
+             const scf::PreparedFockPlan* range_provider = nullptr,
+             const CudaXcPointProgram* user_program = nullptr);
   CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis, const MolecularGrid& grid,
              const scf::ScfOptions& options, SemilocalFamily functional,
              std::size_t tile_points = 256,

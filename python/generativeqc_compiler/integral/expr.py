@@ -734,6 +734,8 @@ class Graph:
         self,
         roots: Sequence[Expr],
         variable_domains: Mapping[str, ScalarDomain],
+        *,
+        require_proof: bool = False,
     ) -> tuple[DomainViolation, ...]:
         """Return reachable scalar-domain requirements not proven by inputs.
 
@@ -741,7 +743,8 @@ class Graph:
         from an intermediate whose range is not yet proven (``UNKNOWN``).
         Known endpoint hazards block optimization; an unproven derived range is
         left to the functional/source qualification contract rather than
-        pretending lightweight sign propagation is a theorem prover.
+        pretending lightweight sign propagation is a theorem prover. Admission
+        of untrusted formulas can opt to reject unproven derived ranges too.
         """
 
         normalized_roots = tuple(roots)
@@ -769,7 +772,7 @@ class Graph:
 
         def require(identifier: int, operand: int, requirement: str) -> None:
             operand_domain = visit(operand)
-            if operand_domain == ScalarDomain.UNKNOWN:
+            if operand_domain == ScalarDomain.UNKNOWN and not require_proof:
                 return
             if not satisfies(operand_domain, requirement):
                 key = (identifier, requirement, operand)

@@ -37,6 +37,8 @@ struct KsModelIdentity {
   nlc::Vv10DensityDomain nonlocal_density_domain{nlc::Vv10DensityDomain::StrictPositive};
   /** Distinct full quadrature prescription, never just a total point count. */
   std::optional<GridSpec> nonlocal_grid{};
+  /** Canonical expression identity when the point program is user-compiled. */
+  std::string user_expression_identity{};
   bool operator==(const KsModelIdentity&) const = default;
 };
 
