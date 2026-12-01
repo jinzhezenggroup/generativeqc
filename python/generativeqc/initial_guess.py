@@ -846,6 +846,10 @@ def with_initial_guess_resources(
         "initial_guess": policy.to_payload(),
     }
     identity = replace(request.identity, schedule=json.dumps(schedule, sort_keys=True))
+    if schedule.get("cuda_hf_fleet_composition") == "native-prepared-direct":
+        # The prepared native owner already charges the selected cold guess
+        # against the same stage as its other serialized scratch.
+        return replace(request, identity=identity)
     # A missing target inventory stays unsupported; do not query its
     # preliminary owner's policy or replace the target's diagnostic.
     if not request.candidates:

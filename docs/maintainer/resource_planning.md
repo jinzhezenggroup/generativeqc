@@ -558,7 +558,7 @@ remain available when the extra headroom does not fit or the protocol is absent.
 | --- | --- | --- |
 | CPU direct RHF/UHF | All fleet topology, warm densities and outputs | Largest serialized item: forward-mode Jet/recurrence arrays, Cartesian/public integral coexistence, SCF/DIIS/eigensolver matrices and forces |
 | CPU density fitting | Fleet state as above | Also includes the current implementation's four-center ERIs/derivatives, raw metric/three-center derivatives, transformed factors and analytic metric response |
-| Small CUDA direct RHF/UHF | Sum of every retained bucket arena | Exact production arena layout, plus a single-item arena for existing cold numerical recovery alongside warm caches; conservative host topology/staging bound |
+| CUDA direct RHF/UHF | Sum of the retained bucket arenas and declared provider allowances | Peak serialized setup or cold numerical retry, including ECP and seed staging; conservative host topology/staging bound |
 | Small CUDA density fitting | Sum of all bucket J/K caches and solver workspace allowances | Maximum serialized setup/force workspace, source metadata uploads and a cold numerical recovery reservation; native tile planner supplies actual tile dimensions |
 | CPU LDA/PBE RKS/UKS | All grids, packed bases, conventional integral providers, warm densities and diagnostic histories | Serialized value-only integral preparation and SCF/XC/DIIS workspace |
 | CUDA LDA/PBE RKS/UKS | Sum of every native stream's exact state/XC/direct-J arenas, host grids/bases and histories | Serialized host/one-electron setup; the replaced item's old owner retires before the new owner allocates |
@@ -572,10 +572,15 @@ their persistent states and workspaces are all included in the same plan.
 Geometry updates preserve resource topology identity when dimensions remain
 compatible; scientific warm-state and integral-cache invalidation still apply.
 
-HF CUDA direct inventory v1 supports at most 16 public AOs and DIIS history 64.
-CUDA DF additionally limits auxiliary AOs to 128. Larger shapes, missing native
-inventory queries and optional profiling/graph-eigensolver overrides report
-unsupported. Explicit auxiliary templates must be compatible across a fleet,
+The shape-only HF CUDA Direct inventory covers up to 16 public AOs and DIIS
+history 64. For larger Direct RHF/UHF fleets, `Calculator.estimate_resources`
+and `generativeqc resources` quote the prepared native bucket layout, including
+the live eigensolver workspace. This path needs a CUDA device; the standalone
+shape-only `estimate_hf_resources` remains device-free. The quote performs no
+SCF or force calculation and is not a guarantee of free device memory. Opaque
+provider retention beyond the declared allowance is excluded. Optional
+profiling or graph-eigensolver overrides are not covered. CUDA DF has its own
+tile and provider limits. Explicit auxiliary templates must be compatible across a fleet,
 matching the existing native batch contract. Response and correlated providers
 can implement `ResourceRequest`; these methods do not yet have execution
 adapters in this inventory.
