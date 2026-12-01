@@ -53,6 +53,9 @@ from generativeqc_compiler.tensor import (
 from generativeqc_compiler.tensor.program import PRIMITIVE_VERSION
 from generativeqc_compiler.tensor.program import VERSION as SCHEMA_VERSION
 
+if typing.TYPE_CHECKING:
+    from typing_extensions import Self
+
 API_VERSION = 1
 
 
@@ -64,12 +67,13 @@ class CompiledTensorProgram:
     provenance is returned as a detached mapping for reproducibility.
     """
 
-    __slots__ = ("_logical_hash", "_native")
+    __slots__ = ("_logical_hash", "_native", "_target")
 
-    def __init__(self, program: Program, native: typing.Any) -> None:
+    def __init__(self, program: Program, native: typing.Any, target: str) -> None:
         """Bind the native owner and immutable mathematical program identity."""
         self._native = native
         self._logical_hash = program.logical_hash
+        self._target = target
 
     @property
     def logical_hash(self) -> str:
@@ -79,7 +83,7 @@ class CompiledTensorProgram:
     @property
     def target(self) -> str:
         """Return the execution target bound to this native owner."""
-        return "cpu"
+        return self._target
 
     @property
     def mode(self) -> str:
@@ -113,9 +117,21 @@ class CompiledTensorProgram:
         """Execute through the compiled program's checked native ABI."""
         return self._native.execute(feeds)
 
+    def close(self) -> None:
+        """Release CUDA staging, buffers and stream; CPU has no resident state."""
+        if self.target == "cuda":
+            self._native.close()
+
+    def __enter__(self) -> Self:
+        """Use the compiled handle in a deterministic resource lifetime."""
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
     def inspect(self) -> dict[str, typing.Any]:
         """Return replay/provenance data without exposing compiler internals."""
-        return {
+        report = {
             "extension_api_version": API_VERSION,
             "kind": "compiled-tensor",
             "target": self.target,
@@ -125,6 +141,12 @@ class CompiledTensorProgram:
             "resources": self.resources,
             "artifact": self.artifact,
         }
+        if self.target == "cuda":
+            source = report["artifact"]["metadata"]["identity"]
+            report["generated_source_hash"] = source["generated"]
+            report["cuda_arch"] = self._native.cuda_arch
+            report["device"] = self._native.device
+        return report
 
 
 def inspect(program: Program) -> dict:
@@ -144,6 +166,7 @@ def compile_capabilities(
     *,
     target: str = "cpu",
     mode: str = "jit",
+    cuda_arch: str | None = None,
     max_bytes: int = 8 * 1024 * 1024,
     max_work: int = 100_000_000,
     max_nodes: int = 4096,
@@ -181,25 +204,27 @@ def compile_capabilities(
             "public TensorIR compilation currently supports mode='jit' only"
         )
         return report
-    if target != "cpu":
-        report["reason"] = "public TensorIR JIT currently supports target='cpu' only"
+    if target not in ("cpu", "cuda"):
+        report["reason"] = "public TensorIR JIT supports target='cpu' or 'cuda'"
         return report
-
-    # This is an explicit compiler query, but it remains toolchain-free: emit_cpu
-    # performs semantic/resource lowering only and never creates an adapter,
-    # probes an executable, starts a subprocess, or creates a cache artifact.
-    # Use the production entry symbol so the reported identity is exactly the
-    # identity NativeTensorProgram binds for the same compile request.
-    from generativeqc_compiler.tensor.cpu import describe_cpu_compilation
+    options = {"max_bytes": max_bytes, "max_work": max_work, "max_nodes": max_nodes}
 
     try:
-        _, _, resources, identity = describe_cpu_compilation(
-            program,
-            max_bytes=max_bytes,
-            max_work=max_work,
-            max_nodes=max_nodes,
-            symbol="tensor_cpu",
-        )
+        if target == "cuda":
+            from ._tensor_cuda import describe_public_cuda_source, plan_public_cuda
+
+            plan, resources = plan_public_cuda(program, cuda_arch, **options)
+            identity = plan.identity
+            report["cuda_arch"] = cuda_arch
+            report["generated_source_hash"] = describe_public_cuda_source(plan)
+        else:
+            if cuda_arch is not None:
+                raise ValueError("cuda_arch applies only to target='cuda'")
+            from generativeqc_compiler.tensor.cpu import describe_cpu_compilation
+
+            _, _, resources, identity = describe_cpu_compilation(
+                program, symbol="tensor_cpu", **options
+            )
     except (TypeError, ValueError) as error:
         report["reason"] = str(error)
         return report
@@ -215,6 +240,8 @@ def compile(
     *,
     target: str = "cpu",
     mode: str = "jit",
+    cuda_arch: str | None = None,
+    device: int | None = None,
     compiler: str | os.PathLike[str] | None = None,
     cache: str | os.PathLike[str] | None = None,
     compile_timeout: float = 300.0,
@@ -226,8 +253,8 @@ def compile(
 
     This call is intentionally separate from :func:`execute` and from all
     built-in method execution. Compiler/toolchain modules are imported only
-    after the caller requests ``mode="jit"`` for a supported target. The first
-    public slice is CPU-only and fails closed for every other target/mode.
+    after admission. CUDA requires an explicit ``cuda_arch="sm_120"`` and
+    binds a visible device ordinal (default zero) for subsequent execution.
     """
     if not isinstance(program, Program):
         raise TypeError("tensor compilation requires Program")
@@ -235,8 +262,8 @@ def compile(
         raise ValueError(
             "public TensorIR compilation currently supports mode='jit' only"
         )
-    if target != "cpu":
-        raise ValueError("public TensorIR JIT currently supports target='cpu' only")
+    if target not in ("cpu", "cuda"):
+        raise ValueError("public TensorIR JIT supports target='cpu' or 'cuda'")
     if isinstance(compile_timeout, bool) or not isinstance(
         compile_timeout, numbers.Real
     ):
@@ -248,6 +275,39 @@ def compile(
         raise TypeError("compiler must be a filesystem path or executable name")
     if cache is not None and not isinstance(cache, (str, os.PathLike)):
         raise TypeError("cache must be a filesystem path")
+
+    if target == "cuda":
+        from ._tensor_cuda import build_public_cuda, plan_public_cuda
+
+        ordinal = 0 if device is None else device
+        if type(ordinal) is not int or not 0 <= ordinal < 2**31:
+            raise ValueError("device must be a nonnegative visible CUDA ordinal")
+        plan, resources = plan_public_cuda(
+            program,
+            cuda_arch,
+            max_bytes=max_bytes,
+            max_work=max_work,
+            max_nodes=max_nodes,
+        )
+        configured = os.environ.get("GENERATIVEQC_TENSOR_CACHE")
+        cache_path = (
+            Path(cache)
+            if cache is not None
+            else Path(configured) / "extensions-cuda"
+            if configured
+            else Path.home() / ".cache" / "generativeqc" / "tensor-cuda" / "extensions"
+        )
+        native = build_public_cuda(
+            plan,
+            resources,
+            compiler=None if compiler is None else Path(compiler),
+            cache=cache_path,
+            compile_timeout=timeout,
+            device=ordinal,
+        )
+        return CompiledTensorProgram(program, native, target)
+    if cuda_arch is not None or device is not None:
+        raise ValueError("cuda_arch and device apply only to target='cuda'")
 
     # Import lowering only on an explicit request. The native owner invokes the
     # compiler factory after its semantic/resource checks, so unsupported IR
@@ -273,7 +333,7 @@ def compile(
         max_work=max_work,
         max_nodes=max_nodes,
     )
-    return CompiledTensorProgram(program, native)
+    return CompiledTensorProgram(program, native, target)
 
 
 __all__ = [
