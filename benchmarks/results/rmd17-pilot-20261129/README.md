@@ -200,7 +200,83 @@ for GPU4PySCF. Over 500 common QC-passed structures, the maximum absolute
 differences were about 2.76e-10 Eh and 8.34e-6 Eh/Bohr. GenerativeQC delivered
 1.26× (paracetamol) to 2.82× (ethanol) GPU4PySCF's end-to-end throughput on
 eight molecules. GPU4PySCF led by 6% and 8% on aspirin and azobenzene,
-respectively. [v2 analysis](v2/measure-v2-analysis.json).
+respectively. [v2 analysis](v2/measure-v2-analysis.json). These end-to-end
+rates divide 50 structures by one process's wall time, including its cold
+start. The [dataset-scale projection](#dataset-scale-projection) gives the
+steady ratios and the whole-dataset rate.
+
+## Dataset-scale projection
+
+This section was added on 2026-12-01, after publication, and was not
+pre-registered. [dataset_projection.py](stream/dataset_projection.py) reads
+only the published manifest and stream bundles and writes
+[dataset-projection.json](v2/dataset-projection.json).
+
+The measure block is a sample stratified by molecule. Within each molecule,
+`sample.py` draws 50 IDs uniformly without replacement from every unique
+configuration. Each stratum holds 100,000 configurations, except azobenzene
+with 99,988, so the equal allocation is also proportional and the pooled
+sample is self-weighting. A whole-dataset rate divides total labels by total
+time. Averaging per-molecule figures overweights the small molecules: the
+arithmetic mean of the steady rates gives a ratio of 1.57×, and the mean of
+the per-molecule ratios gives 1.41×.
+
+For one process per molecule on one H100, the projected time for a molecule
+is its configuration count times the mean steady time of structures 2–50,
+plus that process's measured overhead. The overhead is the end-to-end time
+minus the steady times. It covers imports, construction, the cold first
+structure and the gaps between structures: 17.9–25.0 s for GPU4PySCF and
+3.0–7.7 s for GenerativeQC. At 100,000 structures it is below 0.02% of each
+molecule's projected time. Both arms passed 500/500, so the projection counts
+every structure as a label. With zero observed failures, the one-sided 95%
+upper bound on the failure rate is 0.60% per arm and 5.8% per molecule.
+
+| Arm | Projected GPU·h for 999,988 structures | Labels per GPU·h |
+| --- | ---: | ---: |
+| GenerativeQC | 445.9 | 2243 |
+| GPU4PySCF default | 506.3 | 1975 |
+
+GenerativeQC's projected throughput is 1.14× GPU4PySCF's (95% CI
+1.08–1.17, stratified paired bootstrap, 10,000 resamples). Aspirin and
+azobenzene account for 42% of the projected GenerativeQC time.
+
+Each ratio below is GenerativeQC throughput over GPU4PySCF throughput on the
+same 50 IDs. The confidence intervals use a paired bootstrap over structures
+2–50.
+
+| Molecule | End-to-end, 50 structures | Steady (95% CI) |
+| --- | ---: | ---: |
+| ethanol | 2.82 | 2.48 (2.45–2.52) |
+| malonaldehyde | 2.36 | 1.96 (1.94–1.99) |
+| benzene | 1.96 | 1.54 (1.50–1.59) |
+| uracil | 1.85 | 1.61 (1.59–1.63) |
+| toluene | 1.66 | 1.41 (1.39–1.42) |
+| naphthalene | 1.29 | 1.12 (1.08–1.17) |
+| salicylic | 1.33 | 1.18 (1.16–1.19) |
+| paracetamol | 1.26 | 1.12 (1.10–1.13) |
+| aspirin | 0.94 | 0.83 (0.66–0.97) |
+| azobenzene | 0.92 | 0.82 (0.79–0.85) |
+
+GPU4PySCF has the larger cold start, so every 50-structure end-to-end ratio
+exceeds the steady ratio. In steady state GenerativeQC leads on the same eight
+molecules, by 1.12× to 2.48×. GPU4PySCF's steady throughput is 1.20×
+GenerativeQC's on aspirin and 1.22× on azobenzene.
+
+In the v2 GenerativeQC aspirin stream, `rmd17:54144` took 22.89 s with 19 SCF
+iterations, against a stream median of 2.97 s. The same ID took 3.86 s and 30
+iterations in the v1 GenerativeQC stream. It is the only one of the 2,450
+steady records in the three measure runs above twice its stream median, and
+its cause was not identified. All rates above include it. Without it,
+aspirin's GenerativeQC rates become 1213 labels per GPU·h steady and 1180
+end to end, above GPU4PySCF's 1109 end to end, and the dataset ratio becomes
+1.17×. The 6% aspirin end-to-end lead reported for GPU4PySCF in v2 rests on
+this record.
+
+The projection assumes the sampled per-structure times hold over a
+100,000-structure process. Each measured process ran 51 structures, including
+the repeat, and the processes ran one at a time. Per-molecule rates carry over to
+other mixtures of these molecules after reweighting by their counts. The
+1.14× ratio applies to the rMD17 mix.
 
 ## Deviations from the published labels
 
@@ -295,12 +371,16 @@ done
 python -I stream/measure_table.py "$scratch/measure-v1-main-analysis.json" \
   "$scratch/measure-v1-g4pdefault-analysis.json"
 python -I stream/measure_table.py "$scratch/measure-v2-analysis.json"
+python -I stream/dataset_projection.py . "$scratch/dataset-projection.json"
+cmp "$scratch/dataset-projection.json" v2/dataset-projection.json
 ```
 
 For replay with only the published files, pass `-` instead of
 `labels.json` to `stream_analyze.py`. That computes the results independent of
 the published labels. `tune_convergence.py` and the tables from the retained
-analyses also run from the published files alone.
+analyses also run from the published files alone. `dataset_projection.py`
+uses only the standard library and reads the published files directly. Its
+output was byte-identical on Python 3.9, 3.10, 3.11 and 3.12.
 
 The measurement and build scripts are source-era qz copies. Their paths
 under `/inspire/hdd/global_user/` point to qz task directories, datasets,

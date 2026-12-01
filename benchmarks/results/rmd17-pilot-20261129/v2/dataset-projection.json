@@ -1,0 +1,434 @@
+{
+ "schema": "rmd17-pilot-dataset-projection/1",
+ "rule": "Project the v2 measure block to the whole rMD17 dataset (standard library only).\n\nUsage: python -I stream/dataset_projection.py <pilot_dir> <out.json>\n\nReads the published manifest-v1.json.xz and the measure stream bundles under <pilot_dir>.\nThe measure block is stratified by molecule. Each stratum m has N_m unique configurations\n(the manifest's unique_count) and 50 IDs drawn uniformly without replacement. The projected\ntime for one process per molecule on one H100 is\n\n    T = sum_m (N_m * steady_mean_m + overhead_m),\n\nwhere steady_mean_m is the mean per-structure time of production structures 2-50 and\noverhead_m is the process's end-to-end time minus the summed steady times (imports,\nconstruction, the cold first structure and inter-structure gaps). The dataset rate is\nsum_m N_m / T; per-molecule rates are never averaged. Confidence intervals use a\nstratified paired bootstrap over steady structures with a fixed seed.",
+ "inputs": {
+  "manifest-v1.json.xz": "78c5b8cac4aac59ed5dc010d741e1fd74ab02f4157d84e2a895490d031a0bb93",
+  "v2/measure-v2/streams.json.xz": "9ab23b008e21c40b54c58ea986e154c6a327f5e707d16f7ef9afa0a34d3c4fde"
+ },
+ "seed": 20261201,
+ "bootstrap": 10000,
+ "per_molecule": {
+  "aspirin": {
+   "gqc": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 3.3747128996313833,
+    "steady_cv": 0.8440420729849775,
+    "process_overhead_seconds": 7.03837299416773,
+    "labels_per_gpu_hour_end_to_end_n50": 1044.0877352756102,
+    "labels_per_gpu_hour_steady": 1066.7574122803824,
+    "projected_seconds": 337478.3283361325
+   },
+   "gpu4pyscf": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 2.8019776638901357,
+    "steady_cv": 0.13024122610649805,
+    "process_overhead_seconds": 24.95863898936659,
+    "labels_per_gpu_hour_end_to_end_n50": 1109.3611656385115,
+    "labels_per_gpu_hour_steady": 1284.8068156981406,
+    "projected_seconds": 280222.7250280029
+   },
+   "gqc_over_gpu4pyscf_end_to_end_n50": 0.9411612445210014,
+   "gqc_over_gpu4pyscf_steady": 0.8302862338885756,
+   "gqc_over_gpu4pyscf_steady_ci95": [
+    0.6605403269631096,
+    0.9681268005152022
+   ]
+  },
+  "azobenzene": {
+   "gqc": {
+    "population": 99988,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 3.371167628279868,
+    "steady_cv": 0.05060725598897535,
+    "process_overhead_seconds": 7.67940071830526,
+    "labels_per_gpu_hour_end_to_end_n50": 1041.265258282798,
+    "labels_per_gpu_hour_steady": 1067.8792623067793,
+    "projected_seconds": 337083.98821716575
+   },
+   "gpu4pyscf": {
+    "population": 99988,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 2.7616182710851866,
+    "steady_cv": 0.1071288928726067,
+    "process_overhead_seconds": 24.224943050881848,
+    "labels_per_gpu_hour_end_to_end_n50": 1128.2137285529136,
+    "labels_per_gpu_hour_steady": 1303.5834958411426,
+    "projected_seconds": 276152.9126323165
+   },
+   "gqc_over_gpu4pyscf_end_to_end_n50": 0.9229326252024616,
+   "gqc_over_gpu4pyscf_steady": 0.8191874672498256,
+   "gqc_over_gpu4pyscf_steady_ci95": [
+    0.7936024695635642,
+    0.846521894519217
+   ]
+  },
+  "benzene": {
+   "gqc": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 0.8027123326426182,
+    "steady_cv": 0.03109716196709471,
+    "process_overhead_seconds": 3.2146245664916933,
+    "labels_per_gpu_hour_end_to_end_n50": 4230.562967992339,
+    "labels_per_gpu_hour_steady": 4484.794681238296,
+    "projected_seconds": 80274.44788882832
+   },
+   "gpu4pyscf": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 1.2331457185815564,
+    "steady_cv": 0.10114709942883945,
+    "process_overhead_seconds": 23.02618582546711,
+    "labels_per_gpu_hour_end_to_end_n50": 2156.9718004747883,
+    "labels_per_gpu_hour_steady": 2919.363012621859,
+    "projected_seconds": 123337.59804398111
+   },
+   "gqc_over_gpu4pyscf_end_to_end_n50": 1.961343661081297,
+   "gqc_over_gpu4pyscf_steady": 1.5362237110795391,
+   "gqc_over_gpu4pyscf_steady_ci95": [
+    1.4993268893122946,
+    1.588141926548136
+   ]
+  },
+  "ethanol": {
+   "gqc": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 0.384219022876374,
+    "steady_cv": 0.04215166689237086,
+    "process_overhead_seconds": 4.1210910910740495,
+    "labels_per_gpu_hour_end_to_end_n50": 7843.881240367277,
+    "labels_per_gpu_hour_steady": 9369.655809984019,
+    "projected_seconds": 38426.023378728474
+   },
+   "gpu4pyscf": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 0.95453829734054,
+    "steady_cv": 0.016251475962348105,
+    "process_overhead_seconds": 17.892540478380397,
+    "labels_per_gpu_hour_end_to_end_n50": 2783.580467074628,
+    "labels_per_gpu_hour_steady": 3771.456849903287,
+    "projected_seconds": 95471.72227453238
+   },
+   "gqc_over_gpu4pyscf_end_to_end_n50": 2.817910720795765,
+   "gqc_over_gpu4pyscf_steady": 2.484359806535845,
+   "gqc_over_gpu4pyscf_steady_ci95": [
+    2.453309313652082,
+    2.515203501371166
+   ]
+  },
+  "malonaldehyde": {
+   "gqc": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 0.5725787848338713,
+    "steady_cv": 0.03664218141443991,
+    "process_overhead_seconds": 3.002842552261427,
+    "labels_per_gpu_hour_end_to_end_n50": 5795.383736895618,
+    "labels_per_gpu_hour_steady": 6287.344371385518,
+    "projected_seconds": 57260.88132593939
+   },
+   "gpu4pyscf": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 1.124241202304672,
+    "steady_cv": 0.02159674526147585,
+    "process_overhead_seconds": 18.10109616885893,
+    "labels_per_gpu_hour_end_to_end_n50": 2459.388826830564,
+    "labels_per_gpu_hour_steady": 3202.1598146554957,
+    "projected_seconds": 112442.22132663605
+   },
+   "gqc_over_gpu4pyscf_end_to_end_n50": 2.3564324899223763,
+   "gqc_over_gpu4pyscf_steady": 1.963469887608324,
+   "gqc_over_gpu4pyscf_steady_ci95": [
+    1.9389637352092042,
+    1.9872556061108697
+   ]
+  },
+  "naphthalene": {
+   "gqc": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 1.6632585641975535,
+    "steady_cv": 0.09243280966161277,
+    "process_overhead_seconds": 4.125308430287987,
+    "labels_per_gpu_hour_end_to_end_n50": 2102.190319281607,
+    "labels_per_gpu_hour_steady": 2164.4259512572153,
+    "projected_seconds": 166329.98172818564
+   },
+   "gpu4pyscf": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 1.869773639175965,
+    "steady_cv": 0.09771462737414004,
+    "process_overhead_seconds": 18.692112169461325,
+    "labels_per_gpu_hour_end_to_end_n50": 1631.7499303509103,
+    "labels_per_gpu_hour_steady": 1925.3667527297955,
+    "projected_seconds": 186996.05602976595
+   },
+   "gqc_over_gpu4pyscf_end_to_end_n50": 1.2883042187901474,
+   "gqc_over_gpu4pyscf_steady": 1.1241629410025287,
+   "gqc_over_gpu4pyscf_steady_ci95": [
+    1.080337354737286,
+    1.1703988277070654
+   ]
+  },
+  "paracetamol": {
+   "gqc": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 2.1330867651422336,
+    "steady_cv": 0.029443031109449912,
+    "process_overhead_seconds": 5.885665057925507,
+    "labels_per_gpu_hour_end_to_end_n50": 1630.3326424178745,
+    "labels_per_gpu_hour_steady": 1687.6950618368087,
+    "projected_seconds": 213314.5621792813
+   },
+   "gpu4pyscf": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 2.37911720371482,
+    "steady_cv": 0.02597708874485151,
+    "process_overhead_seconds": 22.29709064285271,
+    "labels_per_gpu_hour_end_to_end_n50": 1296.1404989093169,
+    "labels_per_gpu_hour_steady": 1513.1663099148118,
+    "projected_seconds": 237934.01746212484
+   },
+   "gqc_over_gpu4pyscf_end_to_end_n50": 1.2578363563130504,
+   "gqc_over_gpu4pyscf_steady": 1.115340098955694,
+   "gqc_over_gpu4pyscf_steady_ci95": [
+    1.1047757619711713,
+    1.126090038936054
+   ]
+  },
+  "salicylic": {
+   "gqc": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 1.675801572722516,
+    "steady_cv": 0.039056799438458446,
+    "process_overhead_seconds": 4.52489865059033,
+    "labels_per_gpu_hour_end_to_end_n50": 2077.5820928190933,
+    "labels_per_gpu_hour_steady": 2148.2256960479044,
+    "projected_seconds": 167584.68217090218
+   },
+   "gpu4pyscf": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 1.9701220052155228,
+    "steady_cv": 0.025599869012651155,
+    "process_overhead_seconds": 18.808624462457374,
+    "labels_per_gpu_hour_end_to_end_n50": 1560.5411589135604,
+    "labels_per_gpu_hour_steady": 1827.298000057705,
+    "projected_seconds": 197031.00914601475
+   },
+   "gqc_over_gpu4pyscf_end_to_end_n50": 1.331321561723815,
+   "gqc_over_gpu4pyscf_steady": 1.1756296433203917,
+   "gqc_over_gpu4pyscf_steady_ci95": [
+    1.1615821840346479,
+    1.1901403683309848
+   ]
+  },
+  "toluene": {
+   "gqc": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 1.0402811363634026,
+    "steady_cv": 0.027463208990276385,
+    "process_overhead_seconds": 3.4562234331388026,
+    "labels_per_gpu_hour_end_to_end_n50": 3306.999870050983,
+    "labels_per_gpu_hour_steady": 3460.602979483815,
+    "projected_seconds": 104031.5698597734
+   },
+   "gpu4pyscf": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 1.4631575509924821,
+    "steady_cv": 0.018539274588651507,
+    "process_overhead_seconds": 18.49248166824691,
+    "labels_per_gpu_hour_end_to_end_n50": 1995.8485979514035,
+    "labels_per_gpu_hour_steady": 2460.432232713466,
+    "projected_seconds": 146334.24758091645
+   },
+   "gqc_over_gpu4pyscf_end_to_end_n50": 1.6569392455146064,
+   "gqc_over_gpu4pyscf_steady": 1.4065020501163406,
+   "gqc_over_gpu4pyscf_steady_ci95": [
+    1.3944166617939229,
+    1.4183402312499094
+   ]
+  },
+  "uracil": {
+   "gqc": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 1.0346515076662586,
+    "steady_cv": 0.03405556103313191,
+    "process_overhead_seconds": 3.4856312633492053,
+    "labels_per_gpu_hour_end_to_end_n50": 3322.0411532290564,
+    "labels_per_gpu_hour_steady": 3479.43242079654,
+    "projected_seconds": 103468.6363978892
+   },
+   "gpu4pyscf": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 50,
+    "steady_structures": 49,
+    "steady_mean_seconds": 1.6689214901428442,
+    "steady_cv": 0.026679433206296864,
+    "process_overhead_seconds": 18.536361939972267,
+    "labels_per_gpu_hour_end_to_end_n50": 1794.3743679723416,
+    "labels_per_gpu_hour_steady": 2157.081696929838,
+    "projected_seconds": 166910.6853762244
+   },
+   "gqc_over_gpu4pyscf_end_to_end_n50": 1.8513645828451013,
+   "gqc_over_gpu4pyscf_steady": 1.6130276501575238,
+   "gqc_over_gpu4pyscf_steady_ci95": [
+    1.5920496904920918,
+    1.6340209336152505
+   ]
+  }
+ },
+ "dataset": {
+  "gqc": {
+   "structures": 999988,
+   "projected_gpu_hours": 445.903639300785,
+   "labels_per_gpu_hour": 2242.6100885116493
+  },
+  "gpu4pyscf": {
+   "structures": 999988,
+   "projected_gpu_hours": 506.3425541390321,
+   "labels_per_gpu_hour": 1974.923876782085
+  },
+  "gqc_over_gpu4pyscf": 1.1355425466655094,
+  "gqc_over_gpu4pyscf_ci95": [
+   1.0756438496612262,
+   1.1731941583134677
+  ],
+  "gqc_time_share": {
+   "aspirin": 0.2102337182992467,
+   "azobenzene": 0.20998806225995761,
+   "benzene": 0.05000734638959808,
+   "ethanol": 0.023937672721661817,
+   "malonaldehyde": 0.035670936423075957,
+   "naphthalene": 0.1036160475719007,
+   "paracetamol": 0.13288531383757207,
+   "salicylic": 0.10439766913771953,
+   "toluene": 0.0648069577088348,
+   "uracil": 0.0644562756504328
+  }
+ },
+ "unweighted_comparisons": {
+  "arithmetic_mean_rate_ratio": 1.5746596223753624,
+  "arithmetic_mean_of_steady_ratios": 1.4068189489914589
+ },
+ "qc": {
+  "gqc": {
+   "measured": 500,
+   "qc_passed": 500,
+   "failure_rate_upper95_pooled": 0.005973551516349596,
+   "failure_rate_upper95_per_molecule": 0.058155079116972264
+  },
+  "gpu4pyscf": {
+   "measured": 500,
+   "qc_passed": 500,
+   "failure_rate_upper95_pooled": 0.005973551516349596,
+   "failure_rate_upper95_per_molecule": 0.058155079116972264
+  }
+ },
+ "stall_scan": {
+  "factor_over_stream_median": 2.0,
+  "steady_records": 2450,
+  "records": [
+   {
+    "run": "v2/measure-v2",
+    "stream": "aspirin-gqc",
+    "id": "rmd17:54144",
+    "seconds": 22.888775721890852,
+    "stream_median_seconds": 2.971913106041029,
+    "iterations": 19,
+    "same_stream_id_in_runs": [
+     {
+      "run": "measure-v1-main",
+      "seconds": 3.862287934869528,
+      "iterations": 30
+     },
+     {
+      "run": "v2/measure-v2",
+      "seconds": 22.888775721890852,
+      "iterations": 19
+     }
+    ]
+   }
+  ]
+ },
+ "stall_sensitivity": {
+  "rmd17:54144": {
+   "aspirin_gqc": {
+    "population": 100000,
+    "measured": 50,
+    "qc_passed": 49,
+    "steady_structures": 48,
+    "steady_mean_seconds": 2.9681699241676447,
+    "steady_cv": 0.041418021873645114,
+    "process_overhead_seconds": 7.03837299416773,
+    "labels_per_gpu_hour_end_to_end_n50": 1179.8500129852382,
+    "labels_per_gpu_hour_steady": 1212.8685661450254,
+    "projected_seconds": 296824.03078975866
+   },
+   "dataset": {
+    "gqc": {
+     "structures": 999988,
+     "projected_gpu_hours": 434.6107788712368,
+     "labels_per_gpu_hour": 2300.8817282377363
+    },
+    "gpu4pyscf": {
+     "structures": 999988,
+     "projected_gpu_hours": 506.3425541390321,
+     "labels_per_gpu_hour": 1974.923876782085
+    },
+    "gqc_over_gpu4pyscf": 1.1650483116274652
+   }
+  }
+ }
+}
