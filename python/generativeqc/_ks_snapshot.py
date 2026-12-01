@@ -2062,6 +2062,43 @@ class NativeKsSnapshot:
         observed["workspace_bound_bytes"] += input_bytes
         return immutable(output), observed
 
+    def ecp_derivatives(self) -> typing.Any:
+        """Backend-specific provider bound to this live owner's exact ECP model.
+
+        Materializes two atom/xyz/AO-pair arrays. CPU and CUDA execute shared
+        generated ECP mathematics; CPU power-two specialization is analytic,
+        while other CPU operators and CUDA retain checked two-grid admission.
+        Public wrappers admit and reserve this dense export before execution.
+        """
+        self.check_current()
+        if self.hamiltonian != "scalar-semilocal-ecp":
+            raise NotImplementedError(
+                "ECP derivative snapshot requires a bound ECP state"
+            )
+        evaluate = self._library.generativeqc_ks_snapshot_ecp_derivatives_v1
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        n, natom = self.metadata[1], self.metadata[3]
+        output = np.empty((2, natom, 3, n, n), dtype=np.float64)
+        _native.check(
+            self._library,
+            evaluate(
+                self._batch._batch,
+                self._handle,
+                output.ctypes.data_as(ct.POINTER(ct.c_double)),
+                output.size,
+            ),
+        )
+        self.check_current()
+        if not np.isfinite(output).all():
+            raise ArithmeticError("nonfinite native ECP derivatives")
+        return immutable(output)
+
     def cuda_ecp_gradient_capacity(self) -> tuple[int, int] | None:
         """Quote device scratch and native host staging for the live ECP source."""
         if self.backend != "cuda" or self.hamiltonian != "scalar-semilocal-ecp":
@@ -2120,43 +2157,6 @@ class NativeKsSnapshot:
         if not np.isfinite(output).all():
             raise ArithmeticError("nonfinite native CUDA ECP gradient")
         return output
-
-    def ecp_derivatives(self) -> typing.Any:
-        """Backend-specific provider bound to this live owner's exact ECP model.
-
-        Materializes two atom/xyz/AO-pair arrays. CPU and CUDA execute shared
-        generated ECP mathematics; CPU power-two specialization is analytic,
-        while other CPU operators and CUDA retain checked two-grid admission.
-        Public wrappers admit and reserve this dense export before execution.
-        """
-        self.check_current()
-        if self.hamiltonian != "scalar-semilocal-ecp":
-            raise NotImplementedError(
-                "ECP derivative snapshot requires a bound ECP state"
-            )
-        evaluate = self._library.generativeqc_ks_snapshot_ecp_derivatives_v1
-        evaluate.argtypes = [
-            ct.c_void_p,
-            ct.c_void_p,
-            ct.POINTER(ct.c_double),
-            ct.c_size_t,
-        ]
-        evaluate.restype = ct.c_int
-        n, natom = self.metadata[1], self.metadata[3]
-        output = np.empty((2, natom, 3, n, n), dtype=np.float64)
-        _native.check(
-            self._library,
-            evaluate(
-                self._batch._batch,
-                self._handle,
-                output.ctypes.data_as(ct.POINTER(ct.c_double)),
-                output.size,
-            ),
-        )
-        self.check_current()
-        if not np.isfinite(output).all():
-            raise ArithmeticError("nonfinite native ECP derivatives")
-        return immutable(output)
 
     def require_derivative_domain(self) -> None:
         """Disallow the incumbent point and response recipes on reference exports."""
