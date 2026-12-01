@@ -2,12 +2,10 @@
 #include <cstdint>
 
 #include "api/error.hpp"
+#include "api/ks_correction_resources.h"
+#include "dft/dispersion/d4_resources.hpp"
 #include "dft/dispersion/gcp_r2scan3c.hpp"
 #include "generativeqc/generativeqc.h"
-
-#if GENERATIVEQC_HAS_CUDA
-#include "dft/dispersion/gcp_cuda.hpp"
-#endif
 
 namespace {
 
@@ -33,26 +31,29 @@ extern "C" {
 
 const char* generativeqc_r2scan3c_gcp_provider_identity(void) { return "r2scan3c-gcp-cpu-v1"; }
 
-/** Private shape-only query for one retained native CUDA gCP owner.
- * Hessian staging belongs to the response ledger, not this primal layout. */
-GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_gcp_cuda_v1(std::uint32_t atoms,
-                                                                          std::uint64_t* output,
-                                                                          std::size_t count) {
-  if (!output || count != 2 || !atoms || atoms > INT_MAX / 3)
+GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_r2scan3c_v1(
+    generativeqc_backend backend, const std::uint32_t* atom_counts, std::uint32_t system_count,
+    std::uint64_t* output, std::size_t count) {
+  if (!atom_counts || !system_count || !output || count != 8)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-#if GENERATIVEQC_HAS_CUDA
+#if !GENERATIVEQC_HAS_CUDA
+  if (backend == GENERATIVEQC_BACKEND_CUDA) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
   try {
-    using namespace generativeqc::dft::dispersion;
-    const auto device_bytes = GcpCudaPlan::numeric_bytes(atoms);
-    output[0] = r2scan3c_gcp_host_bytes(atoms);
-    output[1] = device_bytes;
+    const auto layout = generativeqc::dft::dispersion::ks_r2scan3c_resource_usage(
+        backend, std::span(atom_counts, system_count));
+    output[0] = layout.d4.plan_host_bytes;
+    output[1] = layout.d4.execution_host_bytes;
+    output[2] = layout.d4.device_bytes;
+    output[3] = layout.d4.table_bytes;
+    output[4] = layout.d4.workspace_bytes;
+    output[5] = layout.gcp_host_bytes;
+    output[6] = layout.gcp_device_bytes;
+    output[7] = layout.minimum_maximum_bytes;
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
     return generativeqc::api::map_exception();
   }
-#else
-  return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
-#endif
 }
 
 generativeqc_status generativeqc_r2scan3c_gcp_evaluate(const int32_t* atomic_numbers,

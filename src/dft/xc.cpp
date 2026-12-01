@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "dft/gga_panel_workspace.hpp"
+#include "dft/host_force_resources.hpp"
 #include "dft/semilocal_family.hpp"
 #include "dft/xc_point.hpp"
 #include "runtime/df_progress_trace.hpp"
@@ -652,7 +653,7 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
   std::size_t field_points = 0;
   for (std::size_t begin = 0; begin < result.points; begin += tile_points) {
     const std::size_t count = std::min(tile_points, result.points - begin);
-    ao.resize((need_first ? 4 : 1) * count * n);
+    ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
     sample_xc_capacity(result, ao, count);
     if (!panel.empty())
       record.owned_numeric_bytes = std::max(
@@ -772,7 +773,7 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
       projection_norm[spin] = gga_projection_norm(*densities[spin], n);
   for (std::size_t begin = 0; begin < result.points; begin += tile_points) {
     const std::size_t count = std::min(tile_points, result.points - begin);
-    ao.resize((need_first ? 4 : 1) * count * n);
+    ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
     basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n, ao.data(),
                    ao.size());
     // Before a point is evaluated its workspace row holds Phi D; afterward
@@ -1399,7 +1400,7 @@ static PbeStationaryXcDerivative stationary_gga_xc_derivative(
   const auto& owners = grid.owners();
   for (std::size_t begin = 0; begin < grid.point_count(); begin += tile_points) {
     const std::size_t count = std::min(tile_points, grid.point_count() - begin);
-    ao.resize(10 * count * n);
+    ao.resize(host_xc_ao_tile_elements(n, count, 2));
     sample_owned();
     basis.evaluate(points.data() + 3 * begin, count, 2, 0, n, ao.data(), ao.size());
     for (std::size_t local = 0; local < count; ++local) {

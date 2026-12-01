@@ -35,6 +35,28 @@ void require(bool condition, const char* message) {
   if (!condition) throw std::runtime_error(message);
 }
 
+void test_cpu_semilocal_xc_tile_capacity() {
+  using generativeqc::dft::host_xc_ao_tile_elements;
+  constexpr std::size_t aos = 14;
+  constexpr std::size_t grid_points = 73;
+  constexpr std::size_t tile_points = 19;
+  require(host_xc_ao_tile_elements(aos, tile_points, 0) == aos * tile_points &&
+              host_xc_ao_tile_elements(aos, tile_points, 1) == 4 * aos * tile_points &&
+              host_xc_ao_tile_elements(aos, tile_points, 2) == 10 * aos * tile_points,
+          "host semilocal value, gradient and Hessian AO tile sizes differ from allocation");
+  const auto gradient =
+      generativeqc::dft::cpu_stationary_xc_workspace_bytes(2, aos, grid_points, tile_points);
+  const auto shorter =
+      generativeqc::dft::cpu_stationary_xc_workspace_bytes(2, aos, grid_points, tile_points - 1);
+  require(gradient - shorter == 10 * aos * sizeof(double),
+          "reducing the stationary meta-GGA tile must change only the AO Hessian panel");
+  try {
+    (void)host_xc_ao_tile_elements(std::numeric_limits<std::size_t>::max(), 2, 1);
+    require(false, "overflowing host XC tile accepted");
+  } catch (const std::overflow_error&) {
+  }
+}
+
 void test_fleet_owner() {
   using generativeqc::scf::CpuKsHostFleetResources;
   const generativeqc::scf::CpuKsHostResourceShape shape{2,  2, 2,   2, 6,   1,    0,     0, 6144,
@@ -345,6 +367,7 @@ void test_df_force_fleet_bridge() {
 }  // namespace
 
 int main() {
+  test_cpu_semilocal_xc_tile_capacity();
   test_fleet_owner();
   test_fleet_bridge();
   test_df_fleet_bridge();

@@ -4,10 +4,12 @@
 #include <limits>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include "api/host_resources.hpp"
 #include "api/ks_host_hessian.hpp"
 #include "api/named_ks_inputs.hpp"
+#include "dft/dispersion/d4_resources.hpp"
 #include "methods/dft_method_preparation.hpp"
 #include "methods/warm_seed_capacity.hpp"
 #include "molecule/basis.hpp"
@@ -35,8 +37,9 @@ class CpuKsHostAdmission {
       throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                                  "invalid CPU DF host property set");
     const auto& method = named.method.base;
+    const bool composite = methods::named_ks::cpu_r2scan3c_host_program(named.program->identity);
     if (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
-        !methods::named_ks::cpu_df_energy_program(named.program->identity) ||
+        (!composite && !methods::named_ks::cpu_df_energy_program(named.program->identity)) ||
         named.selection.cpu_packed_eri_maximum_bytes ||
         (method.initial_guess && method.initial_guess->kind) ||
         scf::cpu_materialized_df_derivatives_requested())
@@ -54,7 +57,8 @@ class CpuKsHostAdmission {
     spins_ = plan.spin_channels;
     diis_ = options.diis_history;
     iterations_ = options.max_iterations;
-    ao_cache_bytes_ = options.cpu_rks_ao_cache_bytes;
+    ao_cache_bytes_ = composite ? 0 : options.cpu_rks_ao_cache_bytes;
+    if (composite) correction_cap_ = named.selection.dispersion_maximum_bytes;
     tile_ = std::max(options.xc_tile_points,
                      forces() ? options.stationary_tile_points() : std::size_t{0});
   }
@@ -107,6 +111,9 @@ class CpuKsHostAdmission {
     const auto orbital = describe(system);
     std::uint64_t ecp_workspace{};
     if (has_ecp(system)) {
+      if (correction_cap_)
+        throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                                   "CPU DF r2SCAN-3c host admission requires all electrons");
       if (derivative_workspace_ && forces() && !saddle_ecp_forces_)
         throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                                    "CPU Hessian host force reservation requires all electrons");
@@ -159,6 +166,12 @@ class CpuKsHostAdmission {
     if (cold_damping)
       damping_workspace_ =
           std::max(damping_workspace_, cold_damping->proposal_bytes(orbital.aos, iterations_));
+    if (correction_cap_) {
+      if (system.atoms.size() > std::numeric_limits<std::uint32_t>::max())
+        throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                                   "r2SCAN-3c exceeds the correction atom domain");
+      correction_atoms_.push_back(static_cast<std::uint32_t>(system.atoms.size()));
+    }
     const auto inventory = fleet_.inventory();
     if (runtime::size_add(inventory[12], workspace_bytes(inventory[13])) > limit_)
       throw methods::MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
@@ -185,13 +198,28 @@ class CpuKsHostAdmission {
     return shared_ ? shared_->use_workspace() : std::unique_lock<std::mutex>{};
   }
 
-  /** The local per-owner gate has already authenticated this inventory. */
+  /** Authenticate the composed retained correction fleet before owner creation.
+   * Its cap is separate from the host limit, but its retained buffers are not. */
   std::shared_ptr<runtime::HostResourceLease> reserve() const {
-    if (!shared_) return nullptr;
     const auto inventory = fleet_.inventory();
+    auto retained = inventory[12];
+    const auto workspace = workspace_bytes(inventory[13]);
+    if (correction_cap_) {
+      const auto correction = dft::dispersion::ks_r2scan3c_resource_usage(
+          GENERATIVEQC_BACKEND_CPU_REFERENCE, correction_atoms_);
+      if (correction.minimum_maximum_bytes > *correction_cap_)
+        throw methods::MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                   "CPU DF r2SCAN-3c exceeds its equal-share correction cap");
+      retained = runtime::size_add(retained, correction.d4.plan_host_bytes);
+      retained = runtime::size_add(retained, correction.d4.execution_host_bytes);
+      retained = runtime::size_add(retained, correction.gcp_host_bytes);
+      if (runtime::size_add(retained, workspace) > limit_)
+        throw methods::MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                                   "CPU DF r2SCAN-3c exceeds the local host limit");
+    }
+    if (!shared_) return nullptr;
     try {
-      return std::make_shared<runtime::HostResourceLease>(shared_, inventory[12],
-                                                          workspace_bytes(inventory[13]));
+      return std::make_shared<runtime::HostResourceLease>(shared_, retained, workspace);
     } catch (const std::bad_alloc&) {
       throw methods::MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                                  "shared host capacity exceeds the limit");
@@ -270,6 +298,8 @@ class CpuKsHostAdmission {
   bool force_has_exact_exchange_{};
   std::size_t seed_restore_workspace_{};
   std::size_t damping_workspace_{};
+  std::optional<std::uint64_t> correction_cap_;
+  std::vector<std::uint32_t> correction_atoms_;
   scf::CpuKsHostFleetResources fleet_;
 };
 

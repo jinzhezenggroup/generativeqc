@@ -852,8 +852,16 @@ class KsPreparedState final : public KsSingleOwnerPort {
     const bool ordinary_uncorrected_auto_fit =
         ordinary_fp64 && strategy.precision == scf::FockPrecision::Float64 &&
         !execution_plan_.dispersion.kind && !execution_plan_.d4_correction;
+    // The bound 3c program uses the same stationary DF-J and geometry-only
+    // correction owners whether the caller selected CPU fitting or resolved it.
+    const bool fitted_r2scan3c =
+        ordinary_fp64 && strategy.precision == scf::FockPrecision::Float64 &&
+        !spec.exchange.present && execution_plan_.semilocal_family == dft::SemilocalFamily::R2scan &&
+        execution_plan_.dispersion.composite_profile == 1 && d4_ &&
+        d4_->profile() == dft::dispersion::D4EEQProfile::r2scan3c;
     const bool automatic_cpu_fit =
-        (ordinary_df_j || (composite && !host_range) || ordinary_uncorrected_auto_fit) &&
+        (ordinary_df_j || (composite && !host_range) || ordinary_uncorrected_auto_fit ||
+         fitted_r2scan3c) &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
         strategy.backend == scf::FockBackend::Cpu && (!system_has_ecp || automatic_cpu_df_j_ecp);
     if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
@@ -3168,6 +3176,24 @@ class KsPreparedState final : public KsSingleOwnerPort {
       if (p.charge_cn_cutoff != 25.0)
         throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "unsupported D4 charge-CN cutoff");
     }
+    auto maximum_bytes = execution_plan_.dispersion.kind ? execution_plan_.dispersion_maximum_bytes
+                                                         : 256ull * 1024ull * 1024ull;
+    std::uint64_t gcp_device_bytes = 0;
+    if (execution_plan_.dispersion.composite_profile == 1) {
+      // Each item gets an equal share of the fleet cap. Preflight the complete
+      // correction even for E-only requests, before either owner allocates.
+      if (system_.atoms.size() > std::numeric_limits<std::uint32_t>::max())
+        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                          "native r2SCAN-3c exceeds the per-item atom domain");
+      const auto atoms = static_cast<std::uint32_t>(system_.atoms.size());
+      const auto layout =
+          dft::dispersion::ks_r2scan3c_resource_usage(backend_, std::span(&atoms, 1));
+      if (maximum_bytes < layout.minimum_maximum_bytes)
+        throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                          "native r2SCAN-3c correction exceeds maximum_bytes");
+      gcp_device_bytes = layout.gcp_device_bytes;
+      maximum_bytes -= layout.gcp_host_bytes + gcp_device_bytes;
+    }
     std::vector<std::uint32_t> offsets{0, static_cast<std::uint32_t>(system_.atoms.size())};
     std::vector<std::int32_t> atomic_numbers;
     std::vector<double> coordinates;
@@ -3179,27 +3205,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
     }
     generativeqc_status status = GENERATIVEQC_STATUS_INTERNAL_ERROR;
     std::string detail;
-    auto maximum_bytes = execution_plan_.dispersion.kind ? execution_plan_.dispersion_maximum_bytes
-                                                         : 256ull * 1024ull * 1024ull;
-    if (execution_plan_.dispersion.composite_profile == 1) {
-      // Reserve the complete gCP receipt even for an energy-only execution, so
-      // later force requests cannot exceed the admitted correction budget.
-      // D4's diagnostic reports its remaining component budget independently.
-      auto extra_bytes = dft::dispersion::r2scan3c_gcp_host_bytes(system_.atoms.size());
 #if GENERATIVEQC_HAS_CUDA
-      if (backend_ == GENERATIVEQC_BACKEND_CUDA)
-        extra_bytes += dft::dispersion::GcpCudaPlan::numeric_bytes(system_.atoms.size());
+    if (gcp_device_bytes)
+      gcp_cuda_ =
+          std::make_unique<dft::dispersion::GcpCudaPlan>(device, atomic_numbers, gcp_device_bytes);
 #endif
-      if (maximum_bytes <= extra_bytes)
-        throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
-                          "native r2SCAN-3c correction exceeds maximum_bytes");
-      maximum_bytes -= extra_bytes;
-#if GENERATIVEQC_HAS_CUDA
-      if (backend_ == GENERATIVEQC_BACKEND_CUDA)
-        gcp_cuda_ =
-            std::make_unique<dft::dispersion::GcpCudaPlan>(device, atomic_numbers, extra_bytes);
-#endif
-    }
     d4_ = dft::dispersion::D4Plan::prepare(
         backend_, device, std::move(offsets), std::move(atomic_numbers),
         std::vector<double>{static_cast<double>(system_.charge)}, std::move(coordinates),
@@ -4251,28 +4261,26 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "named dispersion requires strict FP64");
     execution_plan.dispersion = *dispersion;
-    if (dispersion->composite_profile == 0) {
-      std::vector<std::uint32_t> atom_counts;
-      atom_counts.reserve(systems.size());
-      for (const auto& system : systems) {
-        const auto count = system.atoms.size();
-        if (dispersion->kind == 3 ? !dft::dispersion::d4_runtime_atom_count_indexable(
-                                        context.requested_backend, count)
-                                  : count > dft::dispersion::kD3ReplayAtomLimit)
-          throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                            "dispersion topology exceeds the provider's atom indexing range");
-        atom_counts.push_back(static_cast<std::uint32_t>(count));
-      }
-      const auto correction_cap =
-          dispersion->kind == 3
-              ? dft::dispersion::ks_d4_resource_usage(context.requested_backend, atom_counts)
-                    .maximum_bytes
-              : dft::dispersion::ks_d3_resource_usage(context.requested_backend, atom_counts)
-                    .maximum_bytes;
-      if (dispersion_bytes < correction_cap)
-        throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
-                          "KS dispersion fleet exceeds its equal-share correction budget");
+    using namespace dft::dispersion;
+    const auto backend = context.requested_backend;
+    std::vector<std::uint32_t> atom_counts;
+    atom_counts.reserve(systems.size());
+    for (const auto& system : systems) {
+      const auto count = system.atoms.size();
+      if (dispersion->kind == 3 ? !d4_runtime_atom_count_indexable(backend, count)
+                               : count > kD3ReplayAtomLimit)
+        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                          "dispersion topology exceeds the provider's atom indexing range");
+      atom_counts.push_back(static_cast<std::uint32_t>(count));
     }
+    const auto correction_cap =
+        dispersion->kind != 3 ? ks_d3_resource_usage(backend, atom_counts).maximum_bytes
+        : dispersion->composite_profile == 1
+            ? ks_r2scan3c_resource_usage(backend, atom_counts).minimum_maximum_bytes
+            : ks_d4_resource_usage(backend, atom_counts).maximum_bytes;
+    if (dispersion_bytes < correction_cap)
+      throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                        "KS dispersion fleet exceeds its equal-share correction budget");
     // KS retains a correction owner per system. Equal shares conservatively
     // bound their aggregate storage, including replicated immutable tables.
     execution_plan.dispersion_maximum_bytes = dispersion_bytes / systems.size();

@@ -11,12 +11,14 @@
 #include <vector>
 
 #include "api/host_resources.hpp"
+#include "api/ks_correction_resources.h"
 #include "cli/hessian.hpp"
 #include "cli/json.hpp"
 #include "cli/molecular_system.hpp"
 #include "cli/native_basis.hpp"
 #include "dft/grid.hpp"
 #include "integrals/s_integrals.hpp"
+#include "molecule/basis_template.hpp"
 #include "runtime/resource_planning.hpp"
 #include "scf/density_fitting.hpp"
 #include "scf/hf_cuda_resources.hpp"
@@ -234,6 +236,15 @@ const method_generated::Method* resource_ks_program(const RunOptions& options) {
   if (options.method_name == "lda-rks") return method_generated::find_method("lda_xc_pw-rks");
   if (options.method_name == "lda-uks") return method_generated::find_method("lda_xc_pw-uks");
   return method_generated::find_method(options.method_name);
+}
+
+bool cpu_3c_inventory(const RunOptions& options) {
+  return options.backend == GENERATIVEQC_BACKEND_CPU_REFERENCE && options.basis_program &&
+         options.composition && options.basis_program == options.composition &&
+         method_generated::cpu_r2scan3c_host_program(options.composition->identity) &&
+         (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_NONE ||
+          options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
+          options.density_fitting == GENERATIVEQC_DENSITY_FITTING_AUTO);
 }
 
 /** The allocation layout belongs to the exact compiled science. A carrier
@@ -461,7 +472,8 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
       cpu_program && options.composition &&
       matches_ks_inventory(ks_program, {"b3lyp-d4(bj-eeq-atm)-rks", "b3lyp-d4(bj-eeq-atm)-uks",
                                         "pbe0-d4(bj-eeq-atm)-rks", "pbe0-d4(bj-eeq-atm)-uks"});
-  const bool correction_program = pbe_dispersion_inventory(options) || cpu_pbe0_bj ||
+  const bool bound_3c = cpu_3c_inventory(options);
+  const bool correction_program = bound_3c || pbe_dispersion_inventory(options) || cpu_pbe0_bj ||
                                   cpu_hybrid_d4 ||
                                   (cpu_b3lyp && options.composition->dispersion.kind);
   const bool d4 = correction_program && options.composition->dispersion.kind == 3;
@@ -505,11 +517,12 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
   const Bytes packed_cap =
       derivative ? derivative->cpu_packed_eri_bytes : options.cpu_packed_eri_bytes;
   const bool ks_forces = ks && options.forces;
-  const bool cpu_ks_df = cpu_program && !derivative && !packed_cap && !options.nonlocal_grid &&
-                         !options.basis_program && !options.initial_guess.kind &&
-                         (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
-                          options.density_fitting == GENERATIVEQC_DENSITY_FITTING_AUTO) &&
-                         method_generated::cpu_df_energy_program(ks_program->identity);
+  const bool cpu_ks_df =
+      cpu_program && !derivative && !packed_cap && !options.nonlocal_grid &&
+      (!options.basis_program || bound_3c) && !options.initial_guess.kind &&
+      (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
+       options.density_fitting == GENERATIVEQC_DENSITY_FITTING_AUTO) &&
+      (bound_3c || method_generated::cpu_df_energy_program(ks_program->identity));
   if (derivative) {
     plan["property"] = derivative->operation;
     if (!cpu_backend || options.batch != 1 || options.forces || !ks ||
@@ -539,6 +552,10 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
     return finish();
   }
   if (ks_program && ks) plan["method_ir_identity"] = ks_program->identity;
+  if (bound_3c && (derivative || packed_cap || options.nonlocal_grid)) {
+    plan["diagnostic"] = "CPU 3c inventory excludes response, packed ERIs and nonlocal grids";
+    return finish();
+  }
   // Keep the new D4 slice on the ordinary Direct layout; packed resource
   // admission has separate retained-ERI and derivative-provider contracts.
   if (cpu_hybrid_d4 && packed_cap) {
@@ -587,7 +604,7 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
   }
   if (ks_forces) {
     plan["property"] = "forces";
-    if (!cpu_backend || options.nonlocal_grid || options.basis_program ||
+    if (!cpu_backend || options.nonlocal_grid || (options.basis_program && !bound_3c) ||
         (!cpu_ks_df && !integrals::has_packaged_cpu_eri_shell_derivatives())) {
       plan["diagnostic"] = "force inventory requires linked native FP64 CPU KS derivatives";
       return finish();
@@ -595,11 +612,15 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
     plan["exclusions"].push_back("integral recurrence temporaries and BLAS/runtime internals");
   }
   NativeBasisData local_basis;
-  if (!expanded_basis) {
+  if (!expanded_basis || bound_3c) {
     try {
-      local_basis = expand_basis_input(
-          options.basis_name, atoms,
-          options.representation_explicit ? std::optional(options.representation) : std::nullopt);
+      local_basis = bound_3c ? molecule::expand_basis_template(*options.basis_program->bound_basis,
+                                                               atoms, GENERATIVEQC_BASIS_SPHERICAL)
+                             : expand_basis_input(options.basis_name, atoms,
+                                                  options.representation_explicit
+                                                      ? std::optional(options.representation)
+                                                      : std::nullopt);
+      if (bound_3c) local_basis.identity = options.basis_program->basis_identity;
     } catch (const std::invalid_argument& error) {
       throw UsageError(error.what());
     }
@@ -760,8 +781,10 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
         shape.tile_points = std::max(shape.tile_points, options.grid.force_tile_points);
       plan["host_fleet_composition"] = "native-declared-capacity";
     }
+    if (bound_3c) plan["host_fleet_composition"] = "native-declared-capacity";
     plan["item_inventory"] = ks_inventory(
-        fleet.append(shape, options.batch, scf::cpu_ks_host_execution(packed_cap != 0, ks_forces)));
+        fleet.append(shape, options.batch, scf::cpu_ks_host_execution(packed_cap != 0, ks_forces),
+                     bound_3c ? 0 : scf::defaults::legacy_cpu_rks_ao_cache_bytes));
     const auto aggregate = fleet.inventory();
     retained = aggregate[12];
     workspace = aggregate[13];
@@ -894,7 +917,7 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
     }
     const std::vector<std::uint32_t> counts(options.batch,
                                             static_cast<std::uint32_t>(atoms.size()));
-    const auto append = [&](const auto& correction, const char* owner) {
+    const auto append = [&](const auto& correction, const char* owner, Bytes gcp_host = 0) {
       plan["correction_inventory"] = {{"owner", owner},
                                       {"method_identity", options.composition->identity},
                                       {"plan_host_bytes", correction.plan_host_bytes},
@@ -903,6 +926,7 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
                                       {"table_bytes", correction.table_bytes},
                                       {"workspace_bytes", correction.workspace_bytes},
                                       {"minimum_maximum_bytes", correction.maximum_bytes}};
+      if (gcp_host) plan["correction_inventory"]["gcp_host_bytes"] = gcp_host;
       plan["controls"]["dispersion_memory_bytes"] = options.dispersion_memory_bytes;
       if (options.dispersion_memory_bytes < correction.maximum_bytes) {
         plan["status"] = "infeasible";
@@ -910,7 +934,8 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
             "named correction owners exceed the equal-share dispersion memory budget";
         return false;
       }
-      retained = sum({retained, correction.plan_host_bytes, correction.execution_host_bytes});
+      retained = sum({retained, correction.plan_host_bytes, correction.execution_host_bytes,
+                      gcp_host});
       device = sum({device, correction.device_bytes});
       if (correction.device_bytes) {
         auto& resident = plan["resident_bytes"]["device:" + std::to_string(options.device_id)];
@@ -918,7 +943,19 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
       }
       return true;
     };
-    if (d4) {
+    if (bound_3c) {
+      std::array<Bytes, 8> capacity{};
+      generativeqc::check(generativeqc_resource_ks_r2scan3c_v1(
+          options.backend, counts.data(), options.batch, capacity.data(), capacity.size()));
+      generativeqc_d4_runtime_diagnostic correction{};
+      correction.plan_host_bytes = capacity[0];
+      correction.execution_host_bytes = capacity[1];
+      correction.device_bytes = capacity[2];
+      correction.table_bytes = capacity[3];
+      correction.workspace_bytes = capacity[4];
+      correction.maximum_bytes = capacity[7];
+      if (!append(correction, "native-ks-r2scan3c-layout-v1", capacity[5])) return finish();
+    } else if (d4) {
       generativeqc_d4_runtime_diagnostic correction{};
       correction.struct_size = sizeof(correction);
       correction.abi_version = GENERATIVEQC_ABI_VERSION;
@@ -1051,10 +1088,11 @@ CpuHostAdmission admit_cpu_host_budget(const RunOptions& options,
                                        std::span<const generativeqc_atom> atoms,
                                        const NativeBasisData& expanded_basis, Context* context,
                                        const System* system) {
+  const bool bound_3c = cpu_3c_inventory(options);
   if (!options.host_bytes || options.backend != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
       ((options.method == GENERATIVEQC_METHOD_RHF || options.method == GENERATIVEQC_METHOD_UHF) &&
        options.density_fitting != GENERATIVEQC_DENSITY_FITTING_NONE) ||
-      options.basis_program || options.owned_device_bytes)
+      (options.basis_program && !bound_3c) || options.owned_device_bytes)
     throw UsageError("run --host-bytes requires a supported FP64 CPU HF or KS inventory");
   // Use the existing two-spin CPU HF fleet bound for all-electron Direct UHF.
   // Leave ECP UHF as a planning-only inventory until its run gate is qualified.
@@ -1073,11 +1111,12 @@ CpuHostAdmission admit_cpu_host_budget(const RunOptions& options,
   const bool has_ecp =
       !expanded_basis.ecp_terms.empty() ||
       std::ranges::any_of(expanded_basis.core_electrons, [](auto core) { return core != 0; });
-  // Match the exact ordinary LDA/PBE graph, not a public name or the PBE spin
-  // carrier (which is also used by hybrid and corrected programs). Other
-  // modeled plans keep their existing behavior until their native lease lands.
+  // The bound 3c graph or the exact ordinary LDA/PBE graph proves the lease's
+  // owner. A public name or the shared PBE spin carrier cannot do so.
+  const bool direct_graph =
+      program && program->cpu && method_generated::cpu_df_energy_program(program->identity);
   const bool direct_ks =
-      program && program->cpu && method_generated::cpu_df_energy_program(program->identity) &&
+      (direct_graph || bound_3c) &&
       options.density_fitting == GENERATIVEQC_DENSITY_FITTING_NONE && !options.initial_guess.kind &&
       !options.cpu_packed_eri_bytes && !options.nonlocal_grid && !has_ecp;
   return {plan.at("peak_bytes").at("host").get<Bytes>(), plan.at("limits").at("host").get<Bytes>(),

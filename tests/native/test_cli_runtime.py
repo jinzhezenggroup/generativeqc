@@ -419,6 +419,105 @@ class RuntimeTests(unittest.TestCase):
                             ):
                                 self.assertAlmostEqual(actual, reference, delta=1e-9)
 
+    def test_cpu_3c_resource_plan_matches_prepared_lease(self) -> None:
+        """Both the scalar host lease and the correction cap gate publication."""
+        fixture = self.root / "h2-3c-lease.xyz"
+        fixture.write_text("2\nBohr\nH 0 0 -.7\nH 0 0 .7\n")
+        common = (
+            str(fixture),
+            "--units",
+            "bohr",
+            "--backend",
+            "cpu",
+            "--initial-guess",
+            "none",
+            "--json",
+        )
+        cases = [("rks", "cpu", ()), ("rks", "none", ())]
+        if os.environ.get("GENERATIVEQC_TEST_CPU_FORCE_AOT") != "0":
+            cases.extend(
+                [
+                    (
+                        "uks",
+                        "auto",
+                        ("--charge", "1", "--multiplicity", "2", "--forces"),
+                    ),
+                    ("rks", "none", ("--forces",)),
+                ]
+            )
+        for spin, fitting, properties in cases:
+            with self.subTest(spin=spin, fitting=fitting, properties=properties):
+                auxiliary = (
+                    () if fitting == "none" else ("--auxiliary-basis", "def2-svp")
+                )
+                flags = (
+                    *common,
+                    "--method",
+                    f"r2scan-3c-{spin}",
+                    *auxiliary,
+                    *properties,
+                )
+                fit = ("--density-fitting", fitting)
+                quote = self.cli("resources", *flags, *fit)
+                self.assertEqual(quote.returncode, 0, quote.stderr)
+                plan = json.loads(quote.stdout)
+                self.assertEqual(plan["status"], "feasible")
+                self.assertEqual(
+                    plan["host_fleet_composition"], "native-declared-capacity"
+                )
+                self.assertEqual(plan["item_inventory"]["ao_grid_cache"], 0)
+                host = plan["peak_bytes"]["host"]
+                correction = plan["correction_inventory"]["minimum_maximum_bytes"]
+                self.assertGreater(plan["correction_inventory"]["gcp_host_bytes"], 0)
+                for host_cap, correction_cap, diagnostic in (
+                    (host - 1, correction, "allocation inventory exceeds host budget"),
+                    (host, correction - 1, "named correction owners exceed"),
+                ):
+                    short = self.cli(
+                        "run",
+                        *flags,
+                        *fit,
+                        "--host-bytes",
+                        str(host_cap),
+                        "--dispersion-memory-bytes",
+                        str(correction_cap),
+                    )
+                    self.assertNotEqual(short.returncode, 0)
+                    self.assertEqual(short.stdout, "")
+                    self.assertIn(diagnostic, short.stderr)
+
+                leased = self.cli(
+                    "run",
+                    *flags,
+                    *fit,
+                    "--host-bytes",
+                    str(host),
+                    "--dispersion-memory-bytes",
+                    str(correction),
+                )
+                explicit_mode = "cpu" if fitting == "auto" else fitting
+                explicit = self.cli("run", *flags, "--density-fitting", explicit_mode)
+                self.assertEqual(leased.returncode, 0, leased.stderr)
+                self.assertEqual(explicit.returncode, 0, explicit.stderr)
+                actual, reference = (
+                    json.loads(leased.stdout),
+                    json.loads(explicit.stdout),
+                )
+                self.assertEqual(
+                    actual["method_ir_identity"], plan["method_ir_identity"]
+                )
+                self.assertEqual(actual["basis_identity"], plan["basis_identity"])
+                admission = {
+                    "modeled_host_peak_bytes": host,
+                    "effective_host_limit_bytes": host,
+                }
+                if fitting == "none":
+                    admission["owner"] = "native-direct-cpu-ks-host-lease-v1"
+                self.assertEqual(actual.pop("resource_admission"), admission)
+                self.assertEqual(actual.pop("density_fitting"), fitting)
+                self.assertEqual(reference.pop("density_fitting"), explicit_mode)
+                self.assertEqual(actual, reference)
+
     def test_preliminary_resource_and_run_share_exact_host_admission(self) -> None:
         """Retain all seeds, serialize source scratch, and honor the explicit cap."""
         molecule = str(SOURCE / "tests/data/h2_bohr.xyz")
