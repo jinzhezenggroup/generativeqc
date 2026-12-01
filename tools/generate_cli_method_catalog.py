@@ -204,7 +204,6 @@ def _admit(plan: Any) -> tuple[bool, bool, str, str]:
         return True, False, HOST_RANGE_DOMAIN, ""
     if (
         not plan.nonlocal_correlation
-        and not plan.post_scf
         and not plan.semilocal.functional.range_omega
         and len(plan.exchange) <= 1
         and all(
