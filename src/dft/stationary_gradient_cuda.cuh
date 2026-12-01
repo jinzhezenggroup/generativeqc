@@ -1779,6 +1779,65 @@ int stationary_point_binding_metrics_v1(void* pointer, uint64_t* output, size_t 
   return 0;
 }
 
+/** Submit one admitted dense FP64 molecular-grid window. The caller leases
+ * both owners and passes native grid entry points so a generated runtime never
+ * links against a second grid owner. Each borrowed view is consumed on its
+ * own producer stream before the next tile reuses that storage. */
+int stationary_geometry_resident_chunk_v1(
+    void* pointer, void* grid, const double* points, const double* weights, const double* raw,
+    size_t begin, size_t count, size_t tile_points, size_t points_per_atom, unsigned jets,
+    int restricted_point,
+    int (*evaluate)(void*, const double*, size_t, int, const size_t*, size_t, double*, double*,
+                    char*, size_t),
+    int (*borrow)(void*, generativeqc::dft::GridTaskView*, char*, size_t),
+    int (*density)(void*, uint64_t, unsigned, const double**, uint64_t*, char*, size_t),
+    uintptr_t* stream, char* error, size_t size) {
+  using namespace generativeqc_stationary_cuda;
+  auto* owner = static_cast<Owner*>(pointer);
+  const auto admission = guarded(owner, error, size, [&] {
+    if (!owner || !grid || !points || !weights || !raw || !evaluate || !borrow || !density ||
+        !stream || !count || !tile_points || tile_points > owner->points ||
+        (jets != 1 && jets != 4) || (restricted_point != 0 && restricted_point != 1) ||
+        1 + (count - 1) / tile_points > 4096 ||
+        !stationary_grid_span(*owner, begin, count, points_per_atom) ||
+        begin + count > SIZE_MAX / (3 * sizeof(double)))
+      throw std::invalid_argument("invalid resident stationary grid window");
+    check(*owner);
+  });
+  if (admission) return admission;
+  const auto end = begin + count;
+  uintptr_t grid_stream = 0;
+  for (auto offset = begin; offset < end;) {
+    const auto extent = std::min(tile_points, end - offset);
+    auto status = evaluate(grid, points + 3 * offset, extent, 1, nullptr, owner->aos, nullptr,
+                           nullptr, error, size);
+    if (status) return status;
+    generativeqc::dft::GridTaskView view;
+    status = borrow(grid, &view, error, size);
+    if (status) return status;
+    const auto current_stream = reinterpret_cast<uintptr_t>(view.stream);
+    if (view.version != 1 || view.npoint != extent || view.nao != owner->aos ||
+        view.nactive != view.nao || view.ao_ids || !current_stream ||
+        (grid_stream && grid_stream != current_stream)) {
+      return guarded(owner, error, size, [] {
+        throw std::invalid_argument("resident stationary grid produced an incompatible tile");
+      });
+    }
+    grid_stream = current_stream;
+    const double* work = nullptr;
+    uint64_t flags = 0;
+    status = density(grid, view.generation, jets, &work, &flags, error, size);
+    if (status) return status;
+    status = stationary_geometry_molecular_resident_weights_enqueue_impl(
+        pointer, &view, work, offset, points_per_atom, weights + offset, raw + offset,
+        restricted_point != 0, view.generation, flags, error, size);
+    if (status) return status;
+    offset += extent;
+  }
+  *stream = grid_stream;
+  return 0;
+}
+
 /** Diagnostic arithmetic transport for the phased/composite owner. It borrows
  * the current density proof; neither the symbol nor its counts qualify a model.
  * Point tails retain their strict evaluator, and external nonlocal seeds never

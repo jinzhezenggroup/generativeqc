@@ -1754,6 +1754,71 @@ class _CudaSources:
             raise ValueError(f"{label} device pointer is null")
         return pointer
 
+    @property
+    def supports_resident_grid_chunk(self) -> bool:
+        """A strict dense window can use the private native runner."""
+        return (
+            not self.profile_device
+            and not self.fp32_geometry_requested
+            and hasattr(self.library, "stationary_geometry_resident_chunk_v1")
+        )
+
+    def geometry_resident_grid_chunk(
+        self,
+        grid: typing.Any,
+        resident: typing.Any,
+        begin: int,
+        count: int,
+        points_per_atom: int,
+        ingredients: typing.Any,
+        functional: int,
+    ) -> None:
+        """Submit one admitted device window, borrowing neither view on return."""
+        if grid.device_id != self.device or resident.device != self.device:
+            raise ValueError("stationary/grid current owner device mismatch")
+        submit = self.library.stationary_geometry_resident_chunk_v1
+        submit.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            _DOUBLE,
+            _DOUBLE,
+            _DOUBLE,
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.c_uint,
+            ct.c_int,
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_size_t),
+            ct.POINTER(ct.c_char),
+            ct.c_size_t,
+        ]
+        submit.restype = ct.c_int
+        stream = ct.c_size_t()
+        with grid._borrow_dense_stationary_runner(ingredients) as (handle, functions):
+            self._call(
+                "stationary_geometry_resident_chunk_v1",
+                self.handle,
+                handle,
+                ct.cast(resident.points, _DOUBLE),
+                ct.cast(resident.weights, _DOUBLE),
+                ct.cast(resident.atomic_weights, _DOUBLE),
+                begin,
+                count,
+                grid.plan.tile_points,
+                points_per_atom,
+                _stationary_density_jet_count(functional),
+                int(self.restricted_point_requested),
+                *functions,
+                ct.byref(stream),
+            )
+        if not stream.value:
+            raise RuntimeError("stationary native grid window returned no stream")
+        self.borrowed_streams.add(stream.value)
+
     def geometry_molecular_resident_weights(
         self,
         task: typing.Any,
@@ -3939,7 +4004,8 @@ def _complete_rks_cuda_gradient_diagnostic(
         # derivative program. Explicit source exports keep their separate ABI.
         native_combined_integrals = False
         combined_requested = (
-            not use_fitted_integrals
+            not ecp
+            and not use_fitted_integrals
             and os.environ.get("GENERATIVEQC_DIRECT_FORCE_REDUCTION", "combined")
             == "combined"
         )
@@ -3951,7 +4017,40 @@ def _complete_rks_cuda_gradient_diagnostic(
             else direct_integral_provider
         )
         native_integral_budget = max_device_bytes - peak
-        if not ecp and native_integral_budget > 0 and callable(integral_provider):
+        native_integral = None
+        if (
+            ecp
+            and not use_fitted_integrals
+            and getattr(state._source, "has_cuda_ecp_integral_complement", False)
+            and callable(direct_integral_provider)
+        ):
+            # Keep optional complement admission inside the original cap. Grid
+            # and maps are already admitted independently of this provider.
+            if prepared is None and resident_ao_producer in {
+                "pre-ao-envelope-native-csr",
+                "exact-jets-native-bitmask",
+            }:
+                native_integral_budget -= ao_map_reserve
+            complement_reserve = stationary_native_pair_reserve(
+                atoms=na, aos=n, primitives=basis.nprimitive
+            )
+            retained_host = host_bound if prepared is None else prepared.host_bound
+            if (
+                complement_reserve <= native_integral_budget
+                and retained_host + ao_map_reserve + complement_reserve
+                <= max_host_bytes
+            ):
+                with timeline.phase("prepared_stationary_integral_derivatives"):
+                    native_integral = direct_integral_provider(
+                        na,
+                        native_integral_budget,
+                        range_exchange=False,
+                        separate_ecp=True,
+                    )
+                if native_integral is not None:
+                    native_integral_host_reserve = complement_reserve
+                    host_bound += complement_reserve
+        elif not ecp and native_integral_budget > 0 and callable(integral_provider):
             with timeline.phase("prepared_stationary_integral_derivatives"):
                 native_integral = (
                     integral_provider(na, native_integral_budget)
@@ -3975,18 +4074,18 @@ def _complete_rks_cuda_gradient_diagnostic(
                         na, native_integral_budget, range_exchange=False
                     )
                     combined_requested = False
-            if native_integral is not None:
-                native_integral_components, native_integral_resources = native_integral
-                native_integral_components = np.asarray(native_integral_components)
-                if (
-                    native_integral_components.shape
-                    != (3 if combined_requested else 5 if range_only else 4, na, 3)
-                    or not np.isfinite(native_integral_components).all()
-                ):
-                    raise RuntimeError(
-                        "prepared stationary integral source returned invalid output"
-                    )
-                native_combined_integrals = combined_requested
+        if native_integral is not None:
+            native_integral_components, native_integral_resources = native_integral
+            native_integral_components = np.asarray(native_integral_components)
+            if (
+                native_integral_components.shape
+                != (3 if combined_requested else 5 if range_only else 4, na, 3)
+                or not np.isfinite(native_integral_components).all()
+            ):
+                raise RuntimeError(
+                    "prepared stationary integral source returned invalid output"
+                )
+            native_combined_integrals = combined_requested
         if (use_fitted_integrals or range_only) and native_integral_components is None:
             raise NotImplementedError(
                 "density-fitted stationary derivative provider is unavailable; "
@@ -4010,6 +4109,8 @@ def _complete_rks_cuda_gradient_diagnostic(
             raise RuntimeError(
                 "fitted stationary device staging exceeds admitted reserve"
             )
+        if ecp and native_integral_device_peak > max(0, native_integral_budget):
+            raise RuntimeError("stationary ECP complement exceeds device allowance")
         if (
             not use_fitted_integrals
             and int(native_integral_resources.get("one_electron_host_peak_bytes", 0))
@@ -4215,7 +4316,27 @@ def _complete_rks_cuda_gradient_diagnostic(
             producer=resident_ao_producer,
             max_active_fraction=resident_ao_max_active_fraction,
         )
+        resident_grid_chunk = (
+            resident_grid is not None
+            and ao_maps is None
+            and getattr(sources, "supports_resident_grid_chunk", False)
+            and getattr(ao, "_supports_dense_stationary_runner", False)
+        )
         for chunk_begin, chunk_end in grid_work.chunks():
+            if resident_grid_chunk:
+                with timeline.phase("xc_geometry_enqueue"):
+                    sources.geometry_resident_grid_chunk(
+                        ao,
+                        resident_grid,
+                        chunk_begin,
+                        chunk_end - chunk_begin,
+                        points_per_atom,
+                        ingredients,
+                        functional,
+                    )
+                with timeline.phase("xc_geometry_drain"):
+                    sources.drain_geometry()
+                continue
             with timeline.phase("xc_geometry_enqueue"):
                 for begin in range(chunk_begin, chunk_end, tile_points):
                     end = min(begin + tile_points, chunk_end)
@@ -4460,6 +4581,9 @@ def _complete_rks_cuda_gradient_diagnostic(
         ecp_ordered_pairs=2 * n * n if ecp else 0,
         ecp_quadrature_pair_samples=ecp_pair_samples,
         ecp_pair_sample_budget=max_ecp_pair_samples,
+        grid_tile_submit_owner=(
+            "native-resident-window" if resident_grid_chunk else "python-per-tile"
+        ),
         grid_work_plan={
             "schema": "generativeqc.stationary-grid-work.v1",
             **asdict(grid_work),
@@ -4522,7 +4646,9 @@ def _complete_rks_cuda_gradient_diagnostic(
             )
         ),
         stationary_integral_derivative_route=(
-            "prepared-native-complete"
+            "prepared-native-ecp-complement"
+            if ecp and native_complete_integrals
+            else "prepared-native-complete"
             if native_complete_integrals
             else (
                 "prepared-shell-two-electron"
@@ -4626,7 +4752,9 @@ def _complete_rks_cuda_gradient_diagnostic(
             "sources": tuple(task_executions),
         },
         additional_host_numeric_bound=(
-            host_bound if prepared is None else prepared.host_bound
+            host_bound
+            if prepared is None
+            else prepared.host_bound + (native_integral_host_reserve if ecp else 0)
         ),
         additional_host_budget=max_host_bytes,
         prepared_execution=prepared is not None,

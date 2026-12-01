@@ -27,8 +27,9 @@ _LEGACY_CODES = dict(
             "WB97X-V",
             "B97M-V",
             "GAS22",
+            "WB97X-D3",
         ),
-        range(0x40000, 0x4000E),
+        range(0x40000, 0x4000F),
         strict=True,
     )
 )
@@ -67,8 +68,10 @@ def points() -> tuple[RangePoint, ...]:
             semilocal.functional.range_omega or plan.nonlocal_correlation
         ):
             continue
+        # Published points such as WB97X-D3 already have a separate owner
+        # for the correction; this point emits only their electronic program.
         if (
-            plan.post_scf
+            (plan.post_scf and name not in _LEGACY_CODES)
             or any(
                 term.operator not in ("short-range", "long-range")
                 for term in plan.exchange

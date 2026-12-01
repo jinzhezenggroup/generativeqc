@@ -456,8 +456,8 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   // linked profile and both spins. Size-dependent optimized schedules remain
   // provider choices; checked capacities, rather than oracle fixture sizes,
   // determine whether the complete owner fits. Exact Direct remains through-d
-  // generally. Only the qualified strict spherical PBE RKS profile may reuse
-  // the linked through-f Direct shell derivative source here.
+  // generally. Only the qualified strict spherical PBE RKS and WB97M-V
+  // profiles may reuse the linked through-f Direct shell derivative source.
   const bool exact_spherical_pbe_rks_f =
       exact && all_electron && maximum_angular == 3 &&
       execution_plan.semilocal_family == dft::SemilocalFamily::Pbe &&
@@ -472,7 +472,21 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
       options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
       options.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
       options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
-  const auto maximum_direct_angular = exact && !exact_spherical_pbe_rks_f ? 2U : 3U;
+  const bool exact_spherical_wb97mv_f =
+      exact && all_electron && maximum_angular == 3 &&
+      execution_plan.semilocal_family == dft::SemilocalFamily::Wb97mv &&
+      functional == dft::semilocal_family_code(dft::SemilocalFamily::Wb97mv) &&
+      execution_plan.range_exchange && execution_plan.nonlocal_correlation &&
+      !execution_plan.automatic_program && !execution_plan.generated_split_hybrid &&
+      !execution_plan.density_fitted_range_exchange && !execution_plan.d4_correction &&
+      !execution_plan.dispersion.kind && !execution_plan.dispersion.composite_profile &&
+      execution_plan.full_range_exchange == 0.0 && representation &&
+      *representation == core::kSphericalBasis &&
+      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
+      options.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+      options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
+  const auto maximum_direct_angular =
+      exact && !exact_spherical_pbe_rks_f && !exact_spherical_wb97mv_f ? 2U : 3U;
   if ((!r2scan_variational && maximum_angular > maximum_direct_angular) ||
       grid.partition_iterations != 3 ||
       (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !application && !budget_force) ||
@@ -2323,7 +2337,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       std::size_t maximum_bytes, std::array<std::uint64_t, 9>& work, std::string& detail,
       const std::vector<scf::reference::Matrix>* cached_density = nullptr,
       const std::vector<scf::reference::Matrix>* cached_weighted_density = nullptr,
-      bool combined_two_electron = false) {
+      bool combined_two_electron = false, bool separate_ecp = false) {
     if (has_energy_only_df_capacity_promise()) {
       output.clear();
       work = {};
@@ -2332,8 +2346,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
     }
     runtime::DeviceCapacityScope capacity_scope(capacity_);
 #if GENERATIVEQC_HAS_CUDA
-    if (!cuda_ || !system_.ecp_terms.empty()) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    if (!cuda_ || separate_ecp != !system_.ecp_terms.empty())
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     const bool fitted = options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE;
+    if (separate_ecp && (fitted || execution_plan_.range_exchange || combined_two_electron))
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     if (fitted && execution_plan_.range_exchange && !combined_two_electron)
       return mixed_rsh_df_integral_gradient(expected, output, maximum_bytes, work, detail,
                                             cached_density, cached_weighted_density);
@@ -2449,7 +2466,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
       status = scf::execute_prepared_cuda_stationary_one_electron_pair(
           fock_.cuda_direct_source(), resident_weights.density, resident_weights.weighted_density,
           resident_weights.matrix_elements, bytes, hcore, pulay, detail, &one);
-    if (status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED)
+    // The retained Direct pair uses ionic charges and does not add the residual
+    // ECP operator. The generic pair includes it in Hcore, so it cannot back
+    // the explicitly separated publication.
+    if (status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED && !separate_ecp)
       status = scf::execute_cuda_stationary_one_electron_pair(
           device, system_, {}, {}, scf::cuda_policy::one_electron_derivative_mapping_requested(),
           bytes, hcore, pulay, detail, &one, resident_weights.density,
@@ -2460,7 +2480,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       integral_response_cache_.clear();
       if (retry_without_cache)
         return cuda_integral_gradient(expected, output, maximum_bytes, work, detail, cached_density,
-                                      cached_weighted_density, combined_two_electron);
+                                      cached_weighted_density, combined_two_electron, separate_ecp);
       return status;
     }
     work[2] = std::max<std::uint64_t>(work[2], one.device_bytes);
@@ -4406,11 +4426,11 @@ class KsPreparedBatch final : public PreparedBatch,
       std::size_t maximum_bytes, std::array<std::uint64_t, 9>& work, std::string& detail,
       const std::vector<scf::reference::Matrix>* cached_density = nullptr,
       const std::vector<scf::reference::Matrix>* cached_weighted_density = nullptr,
-      bool combined_two_electron = false) override {
+      bool combined_two_electron = false, bool separate_ecp = false) override {
     if (index < items_.size() && items_[index].plan)
       return items_[index].plan->cuda_integral_gradient(
           expected, output, maximum_bytes, work, detail, cached_density, cached_weighted_density,
-          combined_two_electron);
+          combined_two_electron, separate_ecp);
     detail = "KS batch item has no prepared final-state owner";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }

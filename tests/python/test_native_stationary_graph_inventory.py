@@ -133,7 +133,9 @@ def test_prepared_admission_retains_graph_and_capacity(
         '#include "dft/cuda_stationary_capacity.hpp"\n'
         '#include "dft/host_range_program.hpp"\n'
         '#include "methods/named_ks_catalog.hpp"\n'
-        + emit_native_stationary_registry_cpp(("pbe_rks", "pbe_uks", "m06_2x_rks"))
+        + emit_native_stationary_registry_cpp(
+            ("pbe_rks", "pbe_uks", "m06_2x_rks", "wb97mv_rks", "wb97mv_uks")
+        )
         + r"""
 namespace generativeqc::dft {
 namespace generated {
@@ -163,6 +165,20 @@ const CudaStationaryBinding& native_stationary_profile_pbe_rks() {
 }
 const CudaStationaryBinding& native_stationary_profile_pbe_uks() {
   static const auto binding = make_binding(2);
+  return binding;
+}
+CudaStationaryBinding make_wb97mv_binding(unsigned spin) {
+  auto binding = make_binding(spin);
+  binding.model = {4, 3, spin, 3, 1.0, 1.0, 0.0, 0.15, 1.0, 0.3,
+                   6.0, 0.01, 1.0, nlc::Vv10Variant::vv10};
+  return binding;
+}
+const CudaStationaryBinding& native_stationary_profile_wb97mv_rks() {
+  static const auto binding = make_wb97mv_binding(1);
+  return binding;
+}
+const CudaStationaryBinding& native_stationary_profile_wb97mv_uks() {
+  static const auto binding = make_wb97mv_binding(2);
   return binding;
 }
 const CudaStationaryBinding& native_stationary_profile_m06_2x_rks() {
@@ -324,6 +340,58 @@ int main() {
   options.energy_tolerance = 1e-10;
   options.density_tolerance = 1e-8;
   if (select(24, 3, 2) != expected) return 22;
+
+  for (const unsigned spin : {1U, 2U}) {
+    NativeKsExecutionPlan wb97mv;
+    wb97mv.spin_channels = spin;
+    wb97mv.functional = dft::semilocal_family_code(dft::SemilocalFamily::Wb97mv);
+    wb97mv.domain = 3;
+    wb97mv.semilocal_family = dft::SemilocalFamily::Wb97mv;
+    wb97mv.range_exchange = wb97mv.nonlocal_correlation = true;
+    wb97mv.short_range_exchange = 0.15;
+    wb97mv.long_range_exchange = 1.0;
+    wb97mv.range_omega = 0.3;
+    wb97mv.nonlocal_parameters = {
+        .variant = dft::nlc::Vv10Variant::vv10, .b = 6.0, .c = 0.01, .coefficient = 1.0};
+    scf::ScfOptions strict_fp64;
+    strict_fp64.precision_mode = GENERATIVEQC_PRECISION_FP64;
+    strict_fp64.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
+    strict_fp64.xc_execution_schedule = scf::ScfOptions::XcExecutionSchedule::DeviceFused;
+    strict_fp64.resolved_fock_build.emplace();
+    auto& direct = *strict_fp64.resolved_fock_build;
+    direct.backend = scf::FockBackend::Cuda;
+    direct.spec.derivative_order = 0;
+    direct.spec.spin = spin == 1 ? scf::FockSpin::Restricted : scf::FockSpin::Unrestricted;
+    direct.spec.coulomb = {true, 1.0, scf::FockOperator::FullRange, 0.0,
+                           scf::FockApproximation::Exact};
+    direct.spec.exchange = {true, spin == 1 ? -0.075 : -0.15, scf::FockOperator::FullRange,
+                            0.0, scf::FockApproximation::Exact};
+    auto choose = [&](const NativeKsExecutionPlan& method, const scf::ScfOptions& controls,
+                      bool all_electron = true, unsigned angular = 3,
+                      std::optional<core::BasisRepresentation> layout = core::kSphericalBasis) {
+      return native_cuda_stationary_binding(method, controls, grid, all_electron, angular,
+                                             58, 3, false, layout);
+    };
+    const auto* exact = spin == 1 ? &dft::native_stationary_profile_wb97mv_rks()
+                                  : &dft::native_stationary_profile_wb97mv_uks();
+    if (choose(wb97mv, strict_fp64) != exact || choose(wb97mv, strict_fp64, true, 2) != exact)
+      return 30;
+    if (choose(wb97mv, strict_fp64, true, 4) || choose(wb97mv, strict_fp64, false) ||
+        choose(wb97mv, strict_fp64, true, 3, core::kCartesianBasis) ||
+        choose(wb97mv, strict_fp64, true, 3, std::nullopt)) return 31;
+    auto unsupported = strict_fp64;
+    unsupported.precision_mode = GENERATIVEQC_PRECISION_AUTO;
+    if (choose(wb97mv, unsupported)) return 32;
+    unsupported = strict_fp64;
+    unsupported.xc_execution_schedule = scf::ScfOptions::XcExecutionSchedule::HostUnfused;
+    if (choose(wb97mv, unsupported)) return 33;
+    auto different_model = wb97mv;
+    different_model.range_omega = 0.31;
+    if (choose(different_model, strict_fp64)) return 34;
+    different_model = wb97mv;
+    different_model.d4_correction = true;
+    if (choose(different_model, strict_fp64)) return 35;
+  }
 }
 """
     )

@@ -15,6 +15,29 @@ from generate_cli_method_catalog import render, rows
 
 
 class NativeMethodirProjectionTests(unittest.TestCase):
+    def test_wb97x_d3_keeps_the_published_host_point_and_correction(self) -> None:
+        from dataclasses import replace
+
+        from generativeqc_compiler.method.host_range_point import find_point
+        from generativeqc_compiler.method.ks_execution import compile_ks_execution_plan
+        from generativeqc_compiler.method.spec import resolve_method
+        from generativeqc_compiler.xc.host_range_point import DOMAIN
+
+        table = {row.name: row for row in rows()}
+        for spin, suffix in (("unpolarized", "rks"), ("polarized", "uks")):
+            with self.subTest(spin=spin):
+                method = resolve_method("WB97X-D3", spin=spin)
+                plan = compile_ks_execution_plan(method)
+                point = find_point(replace(plan, post_scf=()))
+                self.assertIsNotNone(point)
+                self.assertEqual(point.code, 0x4000E)
+                row = table[f"wb97x-d3-{suffix}"]
+                self.assertTrue(row.cpu)
+                self.assertEqual(row.domain, DOMAIN)
+                self.assertEqual(row.identity, method.identity)
+                self.assertEqual(row.components, (("HYB_GGA_XC_WB97X_D3", 1.0),))
+                self.assertNotEqual(row.dispersion[0], 0)
+
     def test_cam_d4_catalog_keeps_range_and_correction(self) -> None:
         table = {row.name: row for row in rows()}
         for suffix in ("rks", "uks"):
