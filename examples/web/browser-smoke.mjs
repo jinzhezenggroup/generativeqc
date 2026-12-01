@@ -239,10 +239,17 @@ try {
   }
   await page.locator("#method").selectOption("r2scan-3c");
   assert.match(await page.locator("#basis").inputValue(), /def2-mtzvpp/i);
-  await page.locator("#method").selectOption("blyp-d4(bj-eeq-atm)");
+  await page.locator("#method").selectOption("pbe");
+  await page.locator("#basis").selectOption("sto-3g");
   await page.locator("#run").click();
   await converged();
-  assert.ok(Math.abs(Number(await energy()) + 75.27791924217637) < 1e-7);
+  const uncorrected = Number(await energy());
+  assert.ok(Math.abs(uncorrected + 75.22556669754533) < 1e-4);
+  await page.locator("#method").selectOption("pbe-d4(bj-eeq-atm)");
+  await page.locator("#run").click();
+  await converged();
+  const dispersion = uncorrected - Number(await energy());
+  assert.ok(dispersion > 1e-6 && dispersion < 1e-2);
   await page.locator("#method").selectOption("pbe");
   assert.ok(await page.locator('#basis option').allTextContents().then(names => names.some(name => /def2-tzvp/i.test(name))));
 

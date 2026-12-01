@@ -18,7 +18,7 @@
     "version": "1",
     "source": "https://www.basissetexchange.org/api/basis/6-31g%2A%2A/format/json/?elements=1-18",
     "sourceSha256": "d17ccf5a2f4304679e53c2bc49f8a55e7c0a125b7f38bf1442caff002986427d",
-    "assetSha256": "d17ccf5a2f4304679e53c2bc49f8a55e7c0a125b7f38bf1442caff002986427d"
+    "assetSha256": "060e0802c54472e20a487eb1a1d80e85601b942c9569a51fd5f5d76af9fd94ea"
   },
   {
     "id": "cc-pvdz",

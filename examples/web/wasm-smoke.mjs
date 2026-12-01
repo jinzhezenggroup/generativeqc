@@ -280,8 +280,16 @@ for (const [method, restricted, unrestricted] of [
   const openShell = method === "scan" ? {...dihydrogen, charge: 1, multiplicity: 2} : lih;
   for (const [input, spin, expected] of [[model, "rks", restricted], [openShell, "uks", unrestricted]]) {
     const job = {...input, withForces: false, grid: 3};
+    const correctedMethod = `${method}-d4(bj-eeq-atm)-${spin}`;
+    const entry = chooseMethod(methods.get(`${method}-d4(bj-eeq-atm)`), job.multiplicity);
+    assert.equal(entry?.name, correctedMethod);
+    if (!entry.cpu && !fullNativeCatalog) {
+      assert.throws(() => execute(wasm, {...job, method: correctedMethod}), /unavailable/);
+      continue;
+    }
+    assert.equal(entry.cpu, true);
     const base = execute(wasm, {...job, method: `${method}-${spin}`});
-    const corrected = execute(wasm, {...job, method: `${method}-d4(bj-eeq-atm)-${spin}`});
+    const corrected = execute(wasm, {...job, method: correctedMethod});
     assert.ok(Math.abs(corrected.energy - base.energy - expected) < 2e-10, `${method}-D4 ${spin}`);
     assert.equal(corrected.iterations, base.iterations);
     assert.equal(corrected.diagnostics.ks.fockBuilds, base.diagnostics.ks.fockBuilds);
