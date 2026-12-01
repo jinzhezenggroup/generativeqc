@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <limits>
+#include <new>
 #include <numbers>
 #include <stdexcept>
 #include <utility>
@@ -701,6 +703,23 @@ struct ValueEriComponent {
 // A dddd quartet has at most 6^4 components, independent of molecular size.
 using ValueEriComponents = std::array<ValueEriComponent, 6 * 6 * 6 * 6>;
 
+template <class Publish>
+void for_each_shell_orbit(const std::vector<std::size_t>& offsets,
+                          const std::array<std::size_t, 4>& shells, const Publish& publish) {
+  const auto [si, sj, sk, sl] = shells;
+  const bool same_pair = si == sk && sj == sl;
+  for (std::size_t first = offsets[si]; first < offsets[si + 1]; ++first)
+    for (std::size_t second = offsets[sj]; second < offsets[sj + 1]; ++second) {
+      if (si == sj && second > first) continue;
+      for (std::size_t third = offsets[sk]; third < offsets[sk + 1]; ++third)
+        for (std::size_t fourth = offsets[sl]; fourth < offsets[sl + 1]; ++fourth) {
+          if (sk == sl && fourth > third) continue;
+          if (same_pair && (first < third || (first == third && second < fourth))) continue;
+          publish(std::array{first, second, third, fourth});
+        }
+    }
+}
+
 std::size_t prepare_value_eri_components(const std::vector<AoView>& aos,
                                          const std::vector<std::size_t>& offsets,
                                          const std::array<std::size_t, 4>& shells,
@@ -871,74 +890,73 @@ PreparedCartesianEri prepare_eri_cartesian(
           prefactor};
 }
 
+void build_f_value_eri_shell_quartet(const core::System& system, const std::vector<AoView>& aos,
+                                     const std::vector<std::size_t>& offsets,
+                                     const std::array<std::size_t, 4>& indices,
+                                     std::vector<ValueEriComponent>& components) {
+  std::array<const core::Shell*, 4> shells;
+  std::array<Vec3, 4> centers;
+  std::array<molecule::CartesianComponent, 4> maxima;
+  unsigned maximum_order = 0;
+  // Axis ceilings cover every component, but the radial order is the sum
+  // of shell labels, not the sum of all three independent axis ceilings.
+  for (unsigned slot = 0; slot < 4; ++slot) {
+    shells[slot] = &system.shells[indices[slot]];
+    maximum_order += shells[slot]->angular_momentum;
+    maxima[slot].fill(shells[slot]->angular_momentum);
+    const auto& position = system.atoms[shells[slot]->atom_index].position;
+    for (unsigned axis = 0; axis < 3; ++axis) centers[slot][axis] = Jet(position[axis], 0);
+  }
+  // This invocation-local buffer holds at most 10^4 Cartesian components.
+  // Only values use it; derivatives and g+ retain the scalar oracle schedule.
+  components.clear();
+  std::size_t component_bound = 1;
+  for (unsigned slot = 0; slot < 4; ++slot)
+    component_bound *= offsets[indices[slot] + 1] - offsets[indices[slot]];
+  components.reserve(component_bound);
+  for_each_shell_orbit(offsets, indices, [&](const auto& orbit) {
+    const auto [first, second, third, fourth] = orbit;
+    components.push_back({orbit, 0,
+                          aos[first].component_normalization * aos[second].component_normalization *
+                              aos[third].component_normalization *
+                              aos[fourth].component_normalization,
+                          0.0});
+  });
+  for (const auto& bra_first : shells[0]->primitives)
+    for (const auto& bra_second : shells[1]->primitives)
+      for (const auto& ket_first : shells[2]->primitives)
+        for (const auto& ket_second : shells[3]->primitives) {
+          // The existing recurrence is the scientific owner. Its full
+          // Coulomb box and all Hermite prefixes are component-independent.
+          const auto prepared = prepare_eri_cartesian(
+              bra_first.exponent, centers[0], maxima[0], bra_second.exponent, centers[1], maxima[1],
+              ket_first.exponent, centers[2], maxima[2], ket_second.exponent, centers[3], maxima[3],
+              maximum_order);
+          for (auto& component : components) {
+            const auto& selected = component.indices;
+            const double weight = component.normalization * bra_first.coefficient *
+                                  bra_second.coefficient * ket_first.coefficient *
+                                  ket_second.coefficient;
+            component.value += weight * (prepared.prefactor *
+                                         contract_prepared_eri_value(
+                                             prepared.first, prepared.second, prepared.auxiliary,
+                                             aos[selected[0]].angular, aos[selected[1]].angular,
+                                             aos[selected[2]].angular, aos[selected[3]].angular));
+          }
+        }
+}
+
 template <typename Consumer>
 void for_each_f_value_eri_shell_quartet(const core::System& system, const std::vector<AoView>& aos,
                                         Consumer&& consume) {
   const auto offsets = cartesian_shell_offsets(system);
   std::vector<ValueEriComponent> components;
   for_each_eri_shell_quartet(system, [&](const std::array<std::size_t, 4>& indices) {
-    std::array<const core::Shell*, 4> shells;
-    std::array<Vec3, 4> centers;
-    std::array<molecule::CartesianComponent, 4> maxima;
-    unsigned maximum_shell = 0, maximum_order = 0;
-    // Axis ceilings cover every component, but the radial order is the sum
-    // of shell labels, not the sum of all three independent axis ceilings.
-    for (unsigned slot = 0; slot < 4; ++slot) {
-      shells[slot] = &system.shells[indices[slot]];
-      maximum_shell = std::max(maximum_shell, shells[slot]->angular_momentum);
-      maximum_order += shells[slot]->angular_momentum;
-      maxima[slot].fill(shells[slot]->angular_momentum);
-      const auto& position = system.atoms[shells[slot]->atom_index].position;
-      for (unsigned axis = 0; axis < 3; ++axis) centers[slot][axis] = Jet(position[axis], 0);
-    }
-    if (maximum_shell != 3) return;
-    // This invocation-local buffer holds at most 10^4 Cartesian components.
-    // Only values use it; derivatives and g+ retain the scalar oracle schedule.
-    components.clear();
-    std::size_t component_bound = 1;
-    for (unsigned slot = 0; slot < 4; ++slot)
-      component_bound *= offsets[indices[slot] + 1] - offsets[indices[slot]];
-    components.reserve(component_bound);
-    for (std::size_t first = offsets[indices[0]]; first < offsets[indices[0] + 1]; ++first)
-      for (std::size_t second = offsets[indices[1]]; second < offsets[indices[1] + 1]; ++second) {
-        if (indices[0] == indices[1] && second > first) continue;
-        for (std::size_t third = offsets[indices[2]]; third < offsets[indices[2] + 1]; ++third)
-          for (std::size_t fourth = offsets[indices[3]]; fourth < offsets[indices[3] + 1];
-               ++fourth) {
-            if (indices[2] == indices[3] && fourth > third) continue;
-            if (indices[0] == indices[2] && indices[1] == indices[3] &&
-                first * (first + 1) / 2 + second < third * (third + 1) / 2 + fourth)
-              continue;
-            components.push_back(
-                {{first, second, third, fourth},
-                 0,
-                 aos[first].component_normalization * aos[second].component_normalization *
-                     aos[third].component_normalization * aos[fourth].component_normalization,
-                 0.0});
-          }
-      }
-    for (const auto& bra_first : shells[0]->primitives)
-      for (const auto& bra_second : shells[1]->primitives)
-        for (const auto& ket_first : shells[2]->primitives)
-          for (const auto& ket_second : shells[3]->primitives) {
-            // The existing recurrence is the scientific owner. Its full
-            // Coulomb box and all Hermite prefixes are component-independent.
-            const auto prepared = prepare_eri_cartesian(
-                bra_first.exponent, centers[0], maxima[0], bra_second.exponent, centers[1],
-                maxima[1], ket_first.exponent, centers[2], maxima[2], ket_second.exponent,
-                centers[3], maxima[3], maximum_order);
-            for (auto& component : components) {
-              const auto& selected = component.indices;
-              const double weight = component.normalization * bra_first.coefficient *
-                                    bra_second.coefficient * ket_first.coefficient *
-                                    ket_second.coefficient;
-              component.value += weight * (prepared.prefactor *
-                                           contract_prepared_eri_value(
-                                               prepared.first, prepared.second, prepared.auxiliary,
-                                               aos[selected[0]].angular, aos[selected[1]].angular,
-                                               aos[selected[2]].angular, aos[selected[3]].angular));
-            }
-          }
+    const auto maximum = std::max(
+        {system.shells[indices[0]].angular_momentum, system.shells[indices[1]].angular_momentum,
+         system.shells[indices[2]].angular_momentum, system.shells[indices[3]].angular_momentum});
+    if (maximum != 3) return;
+    build_f_value_eri_shell_quartet(system, aos, offsets, indices, components);
     consume(indices, std::span<const ValueEriComponent>(components), components.size());
   });
 }
@@ -2160,6 +2178,223 @@ PackedSphericalEri build_packed_spherical_eri(const core::System& system,
   return packed;
 }
 
+struct CoulombShellStream::Impl {
+  using Quartet = std::array<std::size_t, 4>;
+  constexpr static std::size_t cost_classes = 2 * std::numeric_limits<std::size_t>::digits + 1;
+  struct Pair {
+    std::size_t high, low, ao_pairs, primitive_pairs, cost_class;
+    double bound;
+  };
+  struct Scratch {
+    ValueEriComponents spd;
+    std::vector<ValueEriComponent> f;
+    ValueEriCartesianBlock projection;
+  };
+
+  static std::size_t triangle(std::size_t extent) { return extent * (extent + 1) / 2; }
+
+  static core::System validated_system(const core::System& system, double cutoff) {
+    if (!(cutoff >= 0.0) || !std::isfinite(cutoff) || system.shells.empty() ||
+        (system.basis_representation != GENERATIVEQC_BASIS_CARTESIAN &&
+         system.basis_representation != GENERATIVEQC_BASIS_SPHERICAL) ||
+        std::any_of(system.shells.begin(), system.shells.end(),
+                    [](const auto& shell) { return shell.angular_momentum > 3; }))
+      throw std::invalid_argument(
+          "direct Coulomb ERIs require a real s/p/d/f basis and finite cutoff");
+    return system;
+  }
+
+  explicit Impl(const core::System& system, double cutoff, std::size_t maximum_bytes)
+      : geometry(validated_system(system, cutoff)),
+        aos(expand_cartesian_aos(geometry)),
+        cart_offsets(cartesian_shell_offsets(geometry)),
+        cutoff(cutoff) {
+    if (system.basis_representation == GENERATIVEQC_BASIS_SPHERICAL)
+      expansion = spherical_expansions(geometry, &public_offsets);
+    else
+      public_offsets = cart_offsets;
+    const auto shell_count = system.shells.size();
+    pairs.reserve(checked_product(shell_count, checked_sum(shell_count, 1)) / 2);
+    Scratch scratch;
+    for (std::size_t high = 0; high < shell_count; ++high) {
+      const auto high_count = public_offsets[high + 1] - public_offsets[high];
+      for (std::size_t low = 0; low <= high; ++low) {
+        double norm_squared = 0.0;
+        if (cutoff > 0.0) {
+          // The maximum (ab|ab) must be in the PUBLIC AO representation:
+          // Cartesian diagonals need not bound a spherical linear combination.
+          evaluate({high, low, high, low}, scratch, [&](const auto& ao, double eri) {
+            if (ao[0] == ao[2] && ao[1] == ao[3]) {
+              if (!std::isfinite(eri)) throw std::runtime_error("nonfinite Schwarz diagonal");
+              norm_squared = std::max(norm_squared, std::abs(eri));
+            }
+          });
+        }
+        const auto low_count = public_offsets[low + 1] - public_offsets[low];
+        const auto primitive_pairs = checked_product(system.shells[high].primitives.size(),
+                                                     system.shells[low].primitives.size());
+        pairs.push_back({high, low, high == low ? triangle(high_count) : high_count * low_count,
+                         primitive_pairs, static_cast<std::size_t>(std::bit_width(primitive_pairs)),
+                         std::sqrt(norm_squared)});
+      }
+    }
+    // In decreasing norm order, a failing bound also excludes the rest of
+    // that row. Retained blocks follow a density-independent orbit order.
+    std::stable_sort(pairs.begin(), pairs.end(),
+                     [](const Pair& left, const Pair& right) { return left.bound > right.bound; });
+    plan_cache(maximum_bytes / sizeof(double));
+    if (cache_capacity) {
+      cache.reset(new (std::nothrow) double[cache_capacity]);
+      if (!cache) cache_capacity = 0;
+    }
+  }
+
+  std::size_t basis() const noexcept { return public_offsets.back(); }
+
+  std::size_t live_end(std::size_t row) const {
+    if (cutoff == 0.0) return pairs.size();
+    const auto first = pairs.begin() + row;
+    const auto end = std::partition_point(first, pairs.end(), [&](const Pair& ket) {
+      return pairs[row].bound * ket.bound >= cutoff;
+    });
+    return static_cast<std::size_t>(end - pairs.begin());
+  }
+
+  std::size_t quartet_extent(std::size_t row, std::size_t column) const {
+    const auto bra = pairs[row].ao_pairs;
+    return row == column ? triangle(bra) : bra * pairs[column].ao_pairs;
+  }
+
+  std::size_t cache_extent(std::size_t limit) const {
+    // Allocate only whole retained blocks, and only for actual live source
+    // work. Sparse systems can require far less than the configured budget.
+    if (!limit) return 0;
+    std::size_t count = 0;
+    for (std::size_t row = 0; row < pairs.size(); ++row)
+      for (std::size_t column = row, end = live_end(row); column < end; ++column) {
+        const auto elements = quartet_extent(row, column);
+        if (elements > limit - count) return count;
+        count += elements;
+      }
+    return count;
+  }
+
+  /** Keep high primitive-product cost per stored AO value. Buckets need no
+   * per-quartet metadata, and traversal and summation order do not change.
+   * For a very large live orbit domain, bound planning by retaining a prefix.
+   */
+  void plan_cache(std::size_t limit) {
+    if (!limit) return;
+    std::array<std::size_t, cost_classes> sizes{};
+    std::size_t planning_work_left = 16U << 20;
+    for (std::size_t row = 0; row < pairs.size(); ++row) {
+      const auto end = live_end(row);
+      if (end - row > planning_work_left) {
+        sizes.fill(0);
+        sizes[0] = cache_extent(limit);
+        break;
+      }
+      planning_work_left -= end - row;
+      for (std::size_t column = row; column < end; ++column) {
+        auto& size = sizes[pairs[row].cost_class + pairs[column].cost_class];
+        size += std::min(quartet_extent(row, column), limit - size);
+      }
+    }
+    prefix_cache = sizes[0] != 0;
+    for (std::size_t rank = cost_classes; rank-- > 0;) {
+      const auto length = std::min(sizes[rank], limit - cache_capacity);
+      cache_offsets[rank] = cache_capacity;
+      cache_capacity += length;
+      cache_ends[rank] = cache_capacity;
+    }
+  }
+
+  template <class Publish>
+  void evaluate(const Quartet& shells, Scratch& scratch, const Publish& publish) const {
+    std::span<const ValueEriComponent> components;
+    if (std::any_of(shells.begin(), shells.end(),
+                    [&](auto shell) { return geometry.shells[shell].angular_momentum == 3; })) {
+      build_f_value_eri_shell_quartet(geometry, aos, cart_offsets, shells, scratch.f);
+      components = scratch.f;
+    } else {
+      const auto count =
+          build_value_eri_shell_quartet(geometry, aos, cart_offsets, shells, scratch.spd);
+      components = {scratch.spd.data(), count};
+    }
+    if (expansion.empty()) {
+      for (const auto& component : components) publish(component.indices, component.value);
+    } else {
+      Quartet begins{}, extents{};
+      for (unsigned slot = 0; slot < 4; ++slot) {
+        begins[slot] = cart_offsets[shells[slot]];
+        extents[slot] = cart_offsets[shells[slot] + 1] - begins[slot];
+      }
+      assemble_value_eri_cartesian_block(components, components.size(), begins, extents,
+                                         scratch.projection);
+      project_value_eri_shell_quartet(shells, public_offsets, expansion, begins, extents,
+                                      scratch.projection, publish);
+    }
+  }
+
+  Work visit(const Sink& sink) const {
+    Work work;
+    Scratch scratch;
+    auto cursors = cache_offsets;
+    for (std::size_t row = 0; row < pairs.size(); ++row) {
+      const auto& bra = pairs[row];
+      const auto end = live_end(row);
+      work.screened_quartets += pairs.size() - end;
+      for (std::size_t column = row; column < end; ++column) {
+        const auto& ket = pairs[column];
+        const Quartet shells{bra.high, bra.low, ket.high, ket.low};
+        const auto count = quartet_extent(row, column);
+        const auto rank = prefix_cache ? 0 : bra.cost_class + ket.cost_class;
+        auto& cursor = cursors[rank];
+        const bool retained = cache && count <= cache_ends[rank] - cursor;
+        if (cache_ready && retained) {
+          for_each_shell_orbit(public_offsets, shells,
+                               [&](const auto& ao) { sink(ao, cache[cursor++]); });
+          ++work.cached_quartets;
+        } else {
+          evaluate(shells, scratch, [&](const auto& ao, double eri) {
+            if (retained) cache[cursor++] = eri;
+            sink(ao, eri);
+          });
+          ++work.computed_quartets;
+          work.computed_primitive_quartets +=
+              std::uint64_t{bra.primitive_pairs} * ket.primitive_pairs;
+        }
+      }
+    }
+    cache_ready = true;
+    return work;
+  }
+
+  core::System geometry;
+  std::vector<AoView> aos;
+  std::vector<std::size_t> cart_offsets, public_offsets;
+  std::vector<GlobalAoExpansion> expansion;
+  std::vector<Pair> pairs;
+  double cutoff;
+  std::size_t cache_capacity{};
+  std::array<std::size_t, cost_classes> cache_offsets{}, cache_ends{};
+  std::unique_ptr<double[]> cache;
+  bool prefix_cache{};
+  mutable bool cache_ready{};
+};
+
+CoulombShellStream::CoulombShellStream(const core::System& system, double cutoff,
+                                       std::size_t cache_bytes)
+    : impl_(std::make_unique<Impl>(system, cutoff, cache_bytes)) {}
+CoulombShellStream::~CoulombShellStream() = default;
+std::size_t CoulombShellStream::basis() const noexcept { return impl_->basis(); }
+std::size_t CoulombShellStream::capacity_bytes() const noexcept {
+  return impl_->cache_capacity * sizeof(double) + impl_->pairs.capacity() * sizeof(Impl::Pair);
+}
+CoulombShellStream::Work CoulombShellStream::visit(const Sink& sink) const {
+  return impl_->visit(sink);
+}
+
 IntegralData build_integrals(const core::System& system, bool include_derivatives,
                              bool include_eri) {
   IntegralData out;
@@ -2509,68 +2744,101 @@ bool evaluate_packaged_eri_derivative(const PackagedEriBinding& binding,
 /** Restore compiler-canonicalized slots before channel weighting. A unit
  * external weight evaluates the primitive once for every independent J/K
  * channel; coefficients and public-AO normalization stay in the shared loop. */
-std::array<double, 12> packaged_eri_derivative(
+std::array<double, 12> packaged_f_eri_derivative(
     const std::array<const core::Primitive*, 4>& primitives,
     const std::array<const molecule::CartesianExpansionTerm*, 4>& terms,
     const std::array<Vec3, 4>& centers) {
-  if (std::any_of(terms.begin(), terms.end(), [](const auto* term) {
-        return term->component[0] + term->component[1] + term->component[2] == 3;
-      })) {
 #if GENERATIVEQC_LINKED_HOST_ERI_FIRST
-    // The complete host Hessian core already links this compiler-owned leaf.
-    // It provides all Cartesian slots in one pass, excluding external weights.
-    std::array<unsigned, 4> angular{};
-    std::array<double, 16> record{};
-    unsigned component = 0;
-    for (std::size_t slot = 0; slot < terms.size(); ++slot) {
-      const auto& powers = terms[slot]->component;
-      const auto degree = powers[0] + powers[1] + powers[2];
-      angular[slot] = degree;
-      // CCA orders descending x, then ascending z for a fixed x.
-      const auto transverse = degree - powers[0];
-      const auto local = transverse * (transverse + 1) / 2 + powers[2];
-      component = component * static_cast<unsigned>(molecule::cartesian_count(degree)) + local;
-      record[slot] = primitives[slot]->exponent;
-      for (std::size_t axis = 0; axis < 3; ++axis)
-        record[4 + 3 * slot + axis] = centers[slot][axis].value;
-    }
-    std::array<double, 13> first{};
-    if (!full_range_primitive_first_cpu(angular.data(), component, record.data(), first.data()))
-      throw std::runtime_error("factorized full-range f-shell ERI derivative failed");
-    std::array<double, 12> values{};
-    std::copy_n(first.begin() + 1, values.size(), values.begin());
-    return values;
-#else
-    std::array<double, 4> exponents{};
-    std::array<double, 12> positions{}, values{};
-    std::array<unsigned, 12> powers{};
-    for (std::size_t slot = 0; slot < terms.size(); ++slot) {
-      exponents[slot] = primitives[slot]->exponent;
-      for (std::size_t axis = 0; axis < 3; ++axis) {
-        positions[3 * slot + axis] = centers[slot][axis].value;
-        powers[3 * slot + axis] = terms[slot]->component[axis];
-      }
-    }
-    if (generativeqc_full_range_primitive_derivative_cpu(exponents.data(), positions.data(),
-                                                         powers.data(), values.data()) != 0)
-      throw std::runtime_error("generated full-range f-shell ERI derivative failed");
-    return values;
-#endif
-  }
-  std::array<molecule::CartesianComponent, 4> components{};
-  for (std::size_t slot = 0; slot < 4; ++slot) components[slot] = terms[slot]->component;
-  const auto* binding = packaged_eri_binding(components);
-  if (!binding) throw std::invalid_argument("packaged CPU ERI component is unsupported");
-  std::array<double, 17> record{};
-  record[16] = 1.0;
-  for (std::size_t slot = 0; slot < 4; ++slot) {
+  // The complete host Hessian core already links this compiler-owned leaf.
+  // It provides all Cartesian slots in one pass, excluding external weights.
+  std::array<unsigned, 4> angular{};
+  std::array<double, 16> record{};
+  unsigned component = 0;
+  for (std::size_t slot = 0; slot < terms.size(); ++slot) {
+    const auto& powers = terms[slot]->component;
+    const auto degree = powers[0] + powers[1] + powers[2];
+    angular[slot] = degree;
+    // CCA orders descending x, then ascending z for a fixed x.
+    const auto transverse = degree - powers[0];
+    const auto local = transverse * (transverse + 1) / 2 + powers[2];
+    component = component * static_cast<unsigned>(molecule::cartesian_count(degree)) + local;
     record[slot] = primitives[slot]->exponent;
     for (std::size_t axis = 0; axis < 3; ++axis)
       record[4 + 3 * slot + axis] = centers[slot][axis].value;
   }
+  std::array<double, 13> first{};
+  if (!full_range_primitive_first_cpu(angular.data(), component, record.data(), first.data()))
+    throw std::runtime_error("factorized full-range f-shell ERI derivative failed");
+  std::array<double, 12> values{};
+  std::copy_n(first.begin() + 1, values.size(), values.begin());
+  return values;
+#else
+  std::array<double, 4> exponents{};
+  std::array<double, 12> positions{}, values{};
+  std::array<unsigned, 12> powers{};
+  for (std::size_t slot = 0; slot < terms.size(); ++slot) {
+    exponents[slot] = primitives[slot]->exponent;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      positions[3 * slot + axis] = centers[slot][axis].value;
+      powers[3 * slot + axis] = terms[slot]->component[axis];
+    }
+  }
+  if (generativeqc_full_range_primitive_derivative_cpu(exponents.data(), positions.data(),
+                                                       powers.data(), values.data()) != 0)
+    throw std::runtime_error("generated full-range f-shell ERI derivative failed");
+  return values;
+#endif
+}
+
+/** Contract s/p/d primitive records in bounded pages. Resolve the shell/axis
+ * permutation once per Cartesian component tuple, not once per primitive.
+ * Radial coefficients are shared by all J/K channels; their separate AO
+ * cotangents are applied by the caller after the primitive contraction. */
+std::array<double, 12> packaged_spd_eri_derivative(
+    const std::array<const core::Shell*, 4>& shells,
+    const std::array<const molecule::CartesianExpansionTerm*, 4>& terms,
+    const std::array<Vec3, 4>& centers, std::uint64_t& evaluations) {
+  std::array<molecule::CartesianComponent, 4> components{};
+  for (std::size_t slot = 0; slot < 4; ++slot) components[slot] = terms[slot]->component;
+  const auto* binding = packaged_eri_binding(components);
+  if (!binding) throw std::invalid_argument("packaged CPU ERI component is unsupported");
+  std::array<double, 17> canonical{};
+  for (std::size_t slot = 0; slot < 4; ++slot) {
+    const auto original = static_cast<std::size_t>((*binding)[2 + slot]);
+    for (std::size_t axis = 0; axis < 3; ++axis)
+      canonical[4 + 3 * slot + axis] = centers[original][(*binding)[6 + axis]].value;
+  }
+  constexpr std::size_t record_width = 17, page_records = 16;
+  std::array<double, record_width * page_records> page;
   std::array<double, 12> derivative{};
-  if (!evaluate_packaged_eri_derivative(*binding, record, derivative))
-    throw std::runtime_error("packaged CPU ERI derivative failed");
+  std::size_t count = 0;
+  const auto flush = [&] {
+    std::array<double, 12> values{};
+    if (generated_stationary_dispatch::evaluators[(*binding)[0]]((*binding)[1], page.data(), count,
+                                                                 values.data()) != 0)
+      throw std::runtime_error("packaged CPU ERI derivative failed");
+    if (count > std::numeric_limits<std::uint64_t>::max() - evaluations)
+      throw std::overflow_error("weighted ERI primitive count overflow");
+    evaluations += count;
+    count = 0;
+    for (std::size_t slot = 0; slot < 4; ++slot)
+      for (std::size_t axis = 0; axis < 3; ++axis)
+        derivative[3 * (*binding)[2 + slot] + (*binding)[6 + axis]] += values[3 * slot + axis];
+  };
+  for (const auto& first : shells[0]->primitives)
+    for (const auto& second : shells[1]->primitives)
+      for (const auto& third : shells[2]->primitives)
+        for (const auto& fourth : shells[3]->primitives) {
+          const std::array exponents{first.exponent, second.exponent, third.exponent,
+                                     fourth.exponent};
+          for (std::size_t slot = 0; slot < 4; ++slot)
+            canonical[slot] = exponents[(*binding)[2 + slot]];
+          canonical[16] =
+              first.coefficient * second.coefficient * third.coefficient * fourth.coefficient;
+          std::copy(canonical.begin(), canonical.end(), page.begin() + record_width * count);
+          if (++count == page_records) flush();
+        }
+  if (count) flush();
   return derivative;
 }
 
@@ -2683,15 +2951,27 @@ std::vector<std::array<double, 12>> contract_weighted_eri_shell_derivatives(
                 for (const auto& el : ao_l) {
                   const std::array<const molecule::CartesianExpansionTerm*, 4> terms{&ei, &ej, &ek,
                                                                                      &el};
-                  const std::uint64_t recurrence_passes =
-                      packaged && std::any_of(terms.begin(), terms.end(),
-                                              [](const auto* term) {
-                                                return term->component[0] + term->component[1] +
-                                                           term->component[2] ==
-                                                       3;
-                                              })
-                          ? packaged_f_passes
-                          : 1;
+                  const bool packaged_f =
+                      packaged && std::any_of(terms.begin(), terms.end(), [](const auto* term) {
+                        return term->component[0] + term->component[1] + term->component[2] == 3;
+                      });
+                  const auto component_weight = [&](std::size_t channel) {
+                    double weight = weights[channel][weight_index];
+                    for (const auto* term : terms)
+                      weight *= term->coefficient *
+                                molecule::cartesian_component_normalization(term->component);
+                    return weight;
+                  };
+                  if (packaged && !packaged_f) {
+                    const auto derivative =
+                        packaged_spd_eri_derivative(shells, terms, centers, evaluations);
+                    for (std::size_t channel = 0; channel < weights.size(); ++channel)
+                      if (weights[channel][weight_index] != 0.0)
+                        accumulate_packaged_eri_derivative(contracted[channel],
+                                                           component_weight(channel), derivative);
+                    continue;
+                  }
+                  const std::uint64_t recurrence_passes = packaged_f ? packaged_f_passes : 1;
                   for (const auto& pi : shells[0]->primitives)
                     for (const auto& pj : shells[1]->primitives)
                       for (const auto& pk : shells[2]->primitives)
@@ -2704,7 +2984,7 @@ std::vector<std::array<double, 12>> contract_weighted_eri_shell_derivatives(
                           std::array<double, coordinates> packaged_derivative{};
                           if (packaged)
                             packaged_derivative =
-                                packaged_eri_derivative({&pi, &pj, &pk, &pl}, terms, centers);
+                                packaged_f_eri_derivative({&pi, &pj, &pk, &pl}, terms, centers);
                           else
                             derivative = primitive_eri_cartesian(
                                 pi.exponent, centers[0], ei.component, pj.exponent, centers[1],
@@ -2712,14 +2992,9 @@ std::vector<std::array<double, 12>> contract_weighted_eri_shell_derivatives(
                                 centers[3], el.component);
                           for (std::size_t channel = 0; channel < weights.size(); ++channel) {
                             if (weights[channel][weight_index] == 0.0) continue;
-                            double component_weight = weights[channel][weight_index];
-                            for (const auto* term : terms)
-                              component_weight *=
-                                  term->coefficient *
-                                  molecule::cartesian_component_normalization(term->component);
-                            const double primitive_weight = component_weight * pi.coefficient *
-                                                            pj.coefficient * pk.coefficient *
-                                                            pl.coefficient;
+                            const double primitive_weight = component_weight(channel) *
+                                                            pi.coefficient * pj.coefficient *
+                                                            pk.coefficient * pl.coefficient;
                             if (packaged)
                               accumulate_packaged_eri_derivative(
                                   contracted[channel], primitive_weight, packaged_derivative);

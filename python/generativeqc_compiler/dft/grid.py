@@ -181,8 +181,8 @@ class GridSpec:
             object.__setattr__(self, "element_radii", radii)
             return
         checked_int(self.radial_points, "radial points", high=512)
-        checked_int(self.angular_polar, "polar points", high=256)
-        checked_int(self.angular_azimuth, "azimuth points", low=3, high=1024)
+        checked_int(self.angular_polar, "polar points", high=512)
+        checked_int(self.angular_azimuth, "azimuth points", low=3, high=(1 << 32) - 1)
         checked_int(self.partition_iterations, "partition iterations", high=5)
         if (
             self.radial_rule,
@@ -201,12 +201,6 @@ class GridSpec:
         if self.pruning != ("radial-v1" if self.version == 3 else "none"):
             raise ValueError(
                 "radial-v1 pruning requires grid version 3; v1/v2 are unpruned"
-            )
-        if self.version == 3 and (
-            self.angular_polar > 128 or self.angular_azimuth > 512
-        ):
-            raise ValueError(
-                "radial-v1 supports at most 128 polar and 512 azimuth points"
             )
         if not np.isfinite(self.coincident_tolerance) or self.coincident_tolerance < 0:
             raise ValueError("invalid coincident-center tolerance")

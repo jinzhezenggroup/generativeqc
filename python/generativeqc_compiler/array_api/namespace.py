@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import typing
+from dataclasses import replace
 from fractions import Fraction
 from math import copysign, isfinite
 from math import prod as _shape_product
@@ -676,6 +677,54 @@ def expand_dims(x: object, axis: int | tuple[int, ...]) -> VibeArray:
             "expand_dims scientific arrays require explicit TensorIR indices"
         )
     return reshape(value, _expand_shape(value.shape, axis))
+
+
+def _join_operands(arrays: object, operation: str) -> tuple[VibeArray, ...]:
+    if not isinstance(arrays, (tuple, list)):
+        raise TypeError(f"{operation} requires a static tuple or list of arrays")
+    if not 1 <= len(arrays) <= tensor_ir.MAX_CONCAT_INPUTS:
+        raise ValueError(
+            f"{operation} requires 1 to {tensor_ir.MAX_CONCAT_INPUTS} arrays"
+        )
+    values = tuple(_array(value, operation) for value in arrays)
+    if any(not tensor_ir._generic_spec(value.node.spec) for value in values):
+        raise ValueError(f"{operation} requires generic arrays, not scientific domains")
+    return values
+
+
+def _concat(values: tuple[VibeArray, ...], axis: int) -> VibeArray:
+    shape = values[0].shape
+    if any(
+        value.ndim != len(shape)
+        or value.shape[:axis] != shape[:axis]
+        or value.shape[axis + 1 :] != shape[axis + 1 :]
+        for value in values
+    ):
+        raise ValueError("concat requires matching shapes outside the joined axis")
+    if not all(value.dtype == "bool" for value in values):
+        values = _promote_generic_arrays(*values)
+    extent = builtins.sum(value.shape[axis] for value in values)
+    operands = tuple(_canonical_generic(value).node for value in values)
+    index = Index(operands[0].spec.indices[axis].name, _generic_space(extent))
+    return VibeArray(tensor_ir.concat(operands, axis, index))
+
+
+def concat(arrays: object, /, *, axis: int | None = 0) -> VibeArray:
+    """Join a bounded static sequence along a signed axis, or flatten in C order."""
+    values = _join_operands(arrays, "concat")
+    if axis is None:
+        values = tuple(reshape(value, (value.node.spec.size,)) for value in values)
+        axis = 0
+    return _concat(values, _axis(axis, values[0].ndim, "concat"))
+
+
+def stack(arrays: object, /, *, axis: int = 0) -> VibeArray:
+    """Insert an axis and join a bounded static sequence of equal-shaped arrays."""
+    values = _join_operands(arrays, "stack")
+    if any(value.shape != values[0].shape for value in values):
+        raise ValueError("stack requires all arrays to have the same shape")
+    axis = _axis(axis, values[0].ndim + 1, "stack")
+    return _concat(tuple(expand_dims(value, axis) for value in values), axis)
 
 
 def _squeezed_shape(
@@ -1475,6 +1524,96 @@ def vecdot(x1: object, x2: object, /, *, axis: object = -1) -> VibeArray:
     left, right = _broadcast_generic(left, shape), _broadcast_generic(right, shape)
     labels = ascii_letters[: len(shape)]
     return einsum(f"{labels},{labels}->{labels[:-1]}", left, right)
+
+
+def outer(x1: object, x2: object) -> VibeArray:
+    """Form the outer product of two rank-one finite real arrays."""
+    left, right = _binary_arrays(x1, x2, "outer")
+    if left.ndim != 1 or right.ndim != 1:
+        raise ValueError("outer requires two one-dimensional arrays")
+    generic = all(tensor_ir._generic_spec(value.node.spec) for value in (left, right))
+    if generic:
+        left, right = _promote_generic_arrays(left, right)
+    first, second = left.node.spec.indices[0], right.node.spec.indices[0]
+    # Output labels must be unique even when outer receives the same vector twice.
+    if first.name == second.name:
+        second = replace(second, name=f"{second.name}_right")
+    indices = (first, second)
+    # This is multiplication, not an accumulation starting from +0.0.
+    result = VibeArray(
+        tensor_ir.multiply(
+            tensor_ir.broadcast(left.node, indices, (0,)),
+            tensor_ir.broadcast(right.node, indices, (1,)),
+        )
+    )
+    return _canonical_generic(result) if generic else result
+
+
+def _diagonal_span(value: VibeArray, offset: int) -> tuple[bool, int, int, int]:
+    """Return generic admission and the bounded starts/length of the diagonal."""
+    if value.ndim < 2 or value.ndim > len(ascii_letters):
+        raise ValueError("linalg diagonal and trace require rank 2 through 52")
+    if value.dtype not in ("float32", "float64"):
+        raise TypeError("linalg diagonal and trace require finite real floating arrays")
+    if type(offset) is not int:
+        raise TypeError("linalg diagonal offset must be a static integer")
+    rows, columns = value.shape[-2:]
+    generic = tensor_ir._generic_spec(value.node.spec)
+    if not generic:
+        row_index, column_index = value.node.spec.indices[-2:]
+        if offset or row_index.domain != column_index.domain:
+            raise ValueError(
+                "scientifically annotated diagonals require zero offset and identical matrix domains"
+            )
+    row_start = builtins.min(builtins.max(-offset, 0), rows)
+    column_start = builtins.min(builtins.max(offset, 0), columns)
+    return (
+        generic,
+        row_start,
+        column_start,
+        builtins.min(rows - row_start, columns - column_start),
+    )
+
+
+def diagonal(x: object, *, offset: int = 0) -> VibeArray:
+    """Extract the signed-offset diagonal of each innermost matrix."""
+    value = _array(x)
+    generic, row_start, column_start, size = _diagonal_span(value, offset)
+    if size > _MAX_STATIC_GATHER_POSITIONS:
+        raise ValueError("linalg diagonal exceeds the static index budget")
+    rows, columns = value.shape[-2:]
+    indices = value.node.spec.indices
+    # The temporary flat axis does not escape; scientific outputs restore the
+    # proven common row/column domain rather than adopting an anonymous index.
+    flat = Index(indices[-2].name, _generic_space(rows * columns))
+    output_axis = Index(flat.name, _generic_space(size)) if generic else indices[-2]
+    base = row_start * columns + column_start
+    result = VibeArray(
+        tensor_ir.indexed_gather(
+            tensor_ir.reshape(value.node, (*indices[:-2], flat)),
+            value.ndim - 2,
+            (base + position * (columns + 1) for position in range(size)),
+            output_axis,
+        )
+    )
+    return _canonical_generic(result) if generic else result
+
+
+def matrix_trace(x: object, *, offset: int = 0, dtype: object = None) -> VibeArray:
+    """Sum matrix diagonals, using an explicit generic real cast if requested."""
+    value = _array(x)
+    generic, _, _, _ = _diagonal_span(value, offset)
+    if generic:
+        # Gather then reduce, so reverse mode can scatter the cotangent without
+        # generating a dense identity operand for the repeated matrix label.
+        return sum(diagonal(value, offset=offset), axis=-1, dtype=dtype)
+    if dtype is not None:
+        raise ValueError("trace dtype requests require generic arrays")
+    # Keep the canonical repeated-label contraction for typed zero-offset traces.
+    labels = ascii_letters[: value.ndim - 1]
+    return VibeArray(
+        tensor_ir.einsum(f"{labels}{labels[-1]}->{labels[:-1]}", value.node)
+    )
 
 
 def einsum(

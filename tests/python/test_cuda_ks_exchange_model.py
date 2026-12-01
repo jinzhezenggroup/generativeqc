@@ -32,6 +32,7 @@ PREFIX = r"""
 #include <string>
 #include <vector>
 #include "dft/global_hybrid_fock.hpp"
+#include "dft/host_range_program.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
 #include "generated_m06_2x_stationary_host.hpp"
 #include "generated_mn15_stationary_host.hpp"
@@ -44,6 +45,10 @@ using generativeqc::dft::cuda_global_hybrid_jk_match;
 using generativeqc::dft::semilocal_family_metadata_from_code;
 using generativeqc::dft::semilocal_family_domain_version;
 using generativeqc::dft::semilocal_family_has_cuda_ks;
+namespace generativeqc::dft::generated {
+// These fixtures do not link any host range point programs.
+std::span<const HostRangePoint> host_range_points() noexcept { return {}; }
+}
 namespace generated {
 using namespace generativeqc::dft::generated;
 struct SemilocalPointProgram { std::uint32_t domain_version{1}; };

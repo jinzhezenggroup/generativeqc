@@ -202,7 +202,8 @@ void launch_store_coulomb_pair_rows(cudaStream_t stream, const std::int32_t* pai
                                     CanonicalPairRows pair_rows, std::size_t first_begin,
                                     std::size_t first_count, std::size_t second_begin,
                                     std::size_t second_count, bool same_bucket, std::size_t count,
-                                    const double* source, double* rows, std::size_t stride);
+                                    const double* source, double* rows, std::size_t stride,
+                                    std::size_t work_begin = 0);
 
 /** Apply an unscreened pair matrix to both orientations of a public density. */
 void launch_coulomb_pair_action(cudaStream_t stream, const double* rows, std::size_t stride,

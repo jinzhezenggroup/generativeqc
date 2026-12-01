@@ -17,18 +17,12 @@ if TYPE_CHECKING:
     from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 
 
-def _validate_inputs(features: np.ndarray) -> np.ndarray:
-    """Own a bounded FP64 snapshot, including both unused declared inputs."""
+def _validate_layout(features: np.ndarray) -> None:
+    """Reject unsupported layouts before allocating an output."""
     if not isinstance(features, np.ndarray) or features.dtype != np.float64:
         raise TypeError("expression features require a float64 ndarray")
     if features.ndim != 2 or features.shape[0] != 2:
         raise ValueError("expression features require shape [2, point]")
-    if features.shape[1] > MAX_POINTS:
-        raise ValueError("expression batch exceeds point budget")
-    x = np.array(features, dtype=np.float64, order="C", copy=True)
-    if not np.all(np.isfinite(x)) or np.any(x < 0):
-        raise ValueError("rho inputs require finite nonnegative values")
-    return x
 
 
 class NativeUserExpression:
@@ -67,27 +61,48 @@ class NativeUserExpression:
         """Return the immutable mathematical recipe used by this runtime."""
         return self._program
 
-    def evaluate(self, features: np.ndarray) -> np.ndarray:
-        """Execute [2, point] float64 rho inputs and publish [output, point].
+    def _evaluate_tile(self, features: np.ndarray, output: np.ndarray) -> None:
+        """Snapshot one ABI-sized input tile and fill private, packed output."""
+        tile = np.array(features, dtype=np.float64, order="C", copy=True)
+        if not np.all(np.isfinite(tile)) or np.any(tile < 0):
+            raise ValueError("rho inputs require finite nonnegative values")
 
-        Both rho rows must be finite and nonnegative, including constant formulas.
-        Vacuum and empty batches are allowed. Excessive size or invalid dtype/
-        shape fails before execution; nonfinite native results raise without
-        publishing scratch. Successful results own immutable detached storage.
-        """
-        x = _validate_inputs(features)
-        result = np.empty((len(self.program.outputs), x.shape[1]), dtype=np.float64)
         status = self._function(
-            x.ctypes.data_as(ct.POINTER(ct.c_double)),
-            x.size,
-            result.ctypes.data_as(ct.POINTER(ct.c_double)),
-            result.size,
-            x.shape[1],
+            tile.ctypes.data_as(ct.POINTER(ct.c_double)),
+            tile.size,
+            output.ctypes.data_as(ct.POINTER(ct.c_double)),
+            output.size,
+            tile.shape[1],
         )
         if status:
             raise ArithmeticError(
                 f"native expression failed (status {status}); no result published"
             )
+
+    def evaluate(self, features: np.ndarray) -> np.ndarray:
+        """Execute [2, point] float64 rho inputs and publish [output, point].
+
+        Both rho rows must be finite and nonnegative, including constant formulas.
+        Vacuum and empty batches are allowed. Larger batches use bounded native
+        tiles; failure in any tile prevents publication of the entire result.
+        Successful results own immutable detached storage.
+        """
+        _validate_layout(features)
+        features = np.asarray(features)
+        rows, points = len(self.program.outputs), features.shape[1]
+        result = np.empty((rows, points), dtype=np.float64)
+        if points <= MAX_POINTS:
+            self._evaluate_tile(features, result)
+        else:
+            # A column slice of the full result is strided. Reuse one packed
+            # scratch buffer and reshape the tail to its actual row stride.
+            scratch = np.empty(rows * MAX_POINTS, dtype=np.float64)
+            for start in range(0, points, MAX_POINTS):
+                stop = min(start + MAX_POINTS, points)
+                width = stop - start
+                output = scratch[: rows * width].reshape(rows, width)
+                self._evaluate_tile(features[:, start:stop], output)
+                result[:, start:stop] = output
         return np.frombuffer(result.tobytes(), dtype=np.float64).reshape(result.shape)
 
     def point(self, *, rho_a: float, rho_b: float) -> np.ndarray:

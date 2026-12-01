@@ -31,6 +31,9 @@ from generativeqc_compiler.method.dispersion import (
     D4Spec,
     DispersionCorrectionPrimitive,
 )
+from generativeqc_compiler.method.host_range_point import (
+    find_point as find_host_range_point,
+)
 from generativeqc_compiler.method.ks_execution import (
     KsExecutionPlan,
     compile_ks_execution_plan,
@@ -50,6 +53,9 @@ from generativeqc_compiler.xc._generated_split_hybrids import (
 from generativeqc_compiler.xc.automatic_semilocal import (
     automatic_composition_name,
     automatic_scf_domain,
+)
+from generativeqc_compiler.xc.host_range_point import (
+    DOMAIN as HOST_RANGE_DOMAIN,
 )
 from generativeqc_compiler.xc.spec import POINTWISE_BULK_COMPONENTS
 
@@ -193,6 +199,9 @@ def _admit(plan: Any) -> tuple[bool, bool, str, str]:
 
     if _match_split(plan):
         return not plan.post_scf, True, "libxc-7.0/split-global-hybrid-v1", ""
+    # The correction check above already admitted D3/D4 independently of SCF.
+    if find_host_range_point(replace(plan, post_scf=())) is not None:
+        return True, False, HOST_RANGE_DOMAIN, ""
     if (
         not plan.nonlocal_correlation
         and not plan.post_scf

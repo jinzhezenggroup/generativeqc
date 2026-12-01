@@ -238,7 +238,7 @@ def test_budget_overflow_and_backend_admission(tmp_path: Path) -> None:
         emit_cpu(None)
     mask = ir.input_tensor("mask", TensorSpec(dtype="bool", role="input"))
     program = Program({"mask": mask})
-    _, resources = emit_cpu(program)
+    _, resources = emit_cpu(program, max_nodes=16_385)
     for options in (
         {"max_bytes": resources["required_bytes"] - 1},
         {"max_work": 0},

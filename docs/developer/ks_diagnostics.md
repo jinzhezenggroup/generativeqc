@@ -93,14 +93,14 @@ token-bound validation. Device and solver errors retain normal failure handling.
 
 Unset `GENERATIVEQC_KS_EARLY_FINAL_PROBE` admits only canonical PBE, PBE0,
 B3LYP and r2SCAN compositions on the default Treutler grid (including the
-electronic part of r2SCAN-3c). Generated split hybrids, custom mixtures and
-other grids retain conservative stopping. `0` disables this optional strict-tolerance probe; explicit
-`1` permits experimental admission while retaining every physical and resource
-gate. Other values fail explicitly. Set the
-control before constructing the owner. Fast/budget, mixed precision, UKS,
-fitted exchange, range-separated/nonlocal, incremental J/K, ECP and device
-chunks retain their incumbent stopping policy, as do owners without the
-required resident validation workspace and matrix library. Pure-J DF is
+electronic part of r2SCAN-3c) to the optional AO early probe. Standard orbital
+stopping has its own admission on both default and explicit grids. `0` disables
+the optional strict-tolerance probe. An explicit `1` permits experimental
+admission while retaining every physical and resource
+gate. Other values fail explicitly. Set the control before constructing the
+owner. Probe eligibility excludes Fast/budget, mixed precision, UKS, fitted
+exchange, range-separated/nonlocal, incremental J/K, ECP and device chunks.
+It requires resident validation workspace and the matrix library. Pure-J DF is
 eligible. Trace counters record probes, acceptances and rejections; the
 `ks_early_final_probe` region includes the complete additional proof work.
 

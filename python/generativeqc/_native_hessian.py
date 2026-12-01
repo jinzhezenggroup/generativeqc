@@ -61,16 +61,71 @@ def linked_cuda_split_hybrid_domain(library: typing.Any, method: str) -> str | N
 def canonical_cuda_split_hybrid_domain(
     library: typing.Any, graph: typing.Any
 ) -> str | None:
-    """Authorize the linked domain only for the exact physical MethodIR."""
-    from generativeqc_compiler.method import resolve_method
-
+    """Authorize a split-hybrid Hessian domain against the selected catalog."""
     domain = linked_cuda_split_hybrid_domain(library, graph.identifier)
+    if domain is None:
+        return None
+    catalog_identity = _native_split_hybrid_identity(library, graph)
+    if catalog_identity is None:
+        from generativeqc_compiler.method import resolve_method
+
+        catalog_identity = resolve_method(graph.identifier, spin=graph.spin).identity
+    return domain if graph.identity == catalog_identity else None
+
+
+def _native_split_hybrid_identity(library: typing.Any, graph: typing.Any) -> str | None:
+    """Read the graph's CUDA identity without constructing compiler IR.
+
+    A library without either catalog lookup ABI retains the legacy resolver.
+    An advertised catalog is authoritative: misses and malformed bindings do
+    not fall through to Python method discovery.
+    """
+    from ._named_ks import _CatalogBinding, _CatalogBindingV2
+
+    query = getattr(library, "generativeqc_ks_catalog_lookup_v2", None)
+    binding_type = _CatalogBindingV2
+    if query is None:
+        query = getattr(library, "generativeqc_ks_catalog_lookup_v1", None)
+        binding_type = _CatalogBinding
+    if query is None:
+        return None
+
+    spin = {"unpolarized": 1, "polarized": 2}.get(graph.spin)
+    if spin is None:
+        raise NotImplementedError("split-hybrid Hessian requires a named KS spin")
+    selector = f"{graph.identifier.lower()}-{'rks' if spin == 1 else 'uks'}".encode()
+    if not selector or len(selector) > 256 or b"\0" in selector:
+        raise ValueError("invalid split-hybrid KS catalog selector")
+
+    binding = binding_type(ct.sizeof(binding_type), _native.ABI_VERSION)
+    query.argtypes = [ct.c_char_p, ct.c_size_t, ct.c_int32, ct.POINTER(binding_type)]
+    query.restype = ct.c_int
+    _native.check(
+        library,
+        query(selector, len(selector), _native.BACKEND_CUDA, ct.byref(binding)),
+    )
     if (
-        domain
-        and graph.identity == resolve_method(graph.identifier, spin=graph.spin).identity
+        binding.struct_size != ct.sizeof(binding_type)
+        or binding.abi_version != _native.ABI_VERSION
     ):
-        return domain
-    return None
+        raise RuntimeError("invalid native KS catalog binding ABI")
+    if (
+        binding.identifier is None
+        and binding.identity is None
+        and binding.spin == 0
+        and not getattr(binding, "correction_role", 0)
+        and not getattr(binding, "facade_carrier", 0)
+    ):
+        raise NotImplementedError(
+            f"selected native KS catalog does not contain {selector.decode()}"
+        )
+    if binding.identifier is None or binding.identity is None or binding.spin != spin:
+        raise RuntimeError("incomplete native KS catalog binding")
+    try:
+        binding.identifier.decode("utf-8")
+        return binding.identity.decode("ascii")
+    except UnicodeDecodeError as error:
+        raise RuntimeError("invalid native KS catalog identity encoding") from error
 
 
 def cuda_hessian_bridge(library: typing.Any) -> typing.Any:
@@ -316,25 +371,6 @@ def run_native_cuda(
         if resource_version() != 1:
             raise NotImplementedError(
                 "native CUDA Hessian lacks shared ResourceBudget admission"
-            )
-        if (
-            direction is None
-            and options.grid_bytes >= 4 << 30
-            and options.integral_bytes >= 3 << 30
-        ):
-            # Only an explicit device lease can lift the default response cap.
-            # plan_cuda_hessian still subtracts all overlapping primal owners.
-            limits = budget.limits()
-            explicit_caps = (
-                limits.get("device"),
-                limits.get(f"device:{calculator._device_id}"),
-            )
-            options.device_bytes = max(
-                options.device_bytes,
-                min(
-                    20 << 30,
-                    min((cap for cap in explicit_caps if cap is not None), default=0),
-                ),
             )
         plan, request, capacity = plan_cuda_hessian(
             calculator,

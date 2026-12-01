@@ -140,6 +140,7 @@ def native_probe(
     end = ks.index("        prepared_ao_work =", start)
     source = r"""
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <charconv>
 #include <climits>
@@ -252,6 +253,7 @@ std::size_t product(std::size_t a,std::size_t b) { return size_mul(a,b); }
         "void generativeqc_resource_ledger_destroy_v1(",
         "int generativeqc_resource_ledger_bind_v1(",
         "int generativeqc_resource_ledger_read_v1(",
+        "generativeqc_status generativeqc_resource_ks_cuda_force_limits_v1(",
         "static std::size_t ks_cuda_xc_and_grid_bytes(",
         "int generativeqc_resource_ks_cuda_v2(",
         "int generativeqc_resource_ks_cuda_v1(",
@@ -594,6 +596,7 @@ def _request(
                 "generativeqc_resource_ledger_destroy_v1",
                 "generativeqc_resource_ledger_bind_v1",
                 "generativeqc_resource_ledger_read_v1",
+                "generativeqc_resource_ks_cuda_force_limits_v1",
             )
         },
     )
@@ -898,12 +901,14 @@ def test_point_capacity_scales_with_live_panels_and_preserves_bounded_fallback(
 def test_large_meta_gga_point_batches_keep_explicit_caps_and_allocation_fallback(
     native_probe: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The larger default is optional, with explicit and actual-allocation bounds."""
+    """Wide ragged panels charge their local matrices before choosing a batch."""
     native_probe.large_capacity.argtypes = [
         ctypes.c_size_t,
         ctypes.POINTER(ctypes.c_uint64),
     ]
-    for name in CONTROLS:
+    compact = "GENERATIVEQC_CUDA_XC_COMPACT_BATCH"
+    ragged = "GENERATIVEQC_CUDA_XC_RAGGED_BATCH"
+    for name in (*CONTROLS, compact, ragged):
         monkeypatch.delenv(name, raising=False)
 
     def capacity(limit: int = ctypes.c_size_t(-1).value) -> tuple[int, int]:
@@ -912,12 +917,23 @@ def test_large_meta_gga_point_batches_keep_explicit_caps_and_allocation_fallback
         return result[0], result[1]
 
     automatic = capacity()
-    assert 32 < automatic[1] <= 64 and automatic[0] <= 1 << 30
+    monkeypatch.setenv(ragged, "0")
+    incumbent = capacity()
+    monkeypatch.delenv(ragged)
+    assert 32 < incumbent[1] <= 64
+    assert 1 < automatic[1] < incumbent[1]
+    assert 0 < incumbent[0] < automatic[0] <= 1 << 30
+    monkeypatch.setenv(CONTROLS[0], "16")
+    assert 1 < capacity()[1] <= 16
+    monkeypatch.delenv(CONTROLS[0])
     monkeypatch.setenv(CONTROLS[1], str(128 << 20))
     bounded = capacity()
-    assert bounded[0] <= 128 << 20 and 1 < bounded[1] < automatic[1]
+    assert 0 < bounded[0] <= 128 << 20 and 1 < bounded[1] < automatic[1]
+    monkeypatch.setenv(CONTROLS[1], str(32 << 20))
+    retry = capacity()
+    assert 0 < retry[0] <= 32 << 20 and 1 < retry[1] < bounded[1]
     monkeypatch.delenv(CONTROLS[1])
-    assert capacity(32 << 20)[0] <= 32 << 20
+    assert capacity(32 << 20) == retry
     assert capacity(1) == (0, 1)
     monkeypatch.setenv(CONTROLS[1], "0")
     assert capacity() == (0, 1)

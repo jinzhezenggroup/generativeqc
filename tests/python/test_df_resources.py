@@ -11,7 +11,10 @@ from generativeqc.resources_df import (
 )
 
 
-def test_budgeted_df96_uses_its_own_native_inventory(monkeypatch: typing.Any) -> None:
+@pytest.mark.parametrize("water_count", (32, 33))
+def test_budgeted_df_uses_its_own_native_inventory(
+    monkeypatch: typing.Any, water_count: int
+) -> None:
     """A scalar DF plan must not borrow Direct-HF's small eigensolver domain."""
     import json
 
@@ -22,6 +25,8 @@ def test_budgeted_df96_uses_its_own_native_inventory(monkeypatch: typing.Any) ->
         Path(__file__).resolve().parents[2] / "tools/dft_mp_v1/inputs/water32.json"
     )
     atoms = json.loads(geometry.read_text())["atoms"]
+    if water_count == 33:
+        atoms.extend((symbol, (x + 40, y, z)) for symbol, (x, y, z) in atoms[:3])
     calculator = Calculator(
         device="cuda",
         basis="def2-svp",
@@ -39,11 +44,11 @@ def test_budgeted_df96_uses_its_own_native_inventory(monkeypatch: typing.Any) ->
     inventory = json.loads(dict(request.candidates[0].decisions)["bucket_inventory"])
     assert len(inventory) == 1
     row = inventory[0]
-    assert row["nbf"] == row["naux"] == 768
-    assert row["rhf_occupied"] == 160
+    assert row["nbf"] == row["naux"] == 24 * water_count
+    assert row["rhf_occupied"] == 5 * water_count
     assert row["energy_tiles"]["peak_workspace_bytes"] <= 2 << 30
     assert row["force_tiles"]["peak_workspace_bytes"] <= 1 << 30
-    assert row["ordinary_eigen_device_bytes"] >= (1 << 20) + 128 * 768**2
+    assert row["ordinary_eigen_device_bytes"] >= (1 << 20) + 128 * row["nbf"] ** 2
 
 
 def test_unbudgeted_df96_is_still_refused() -> None:
@@ -253,12 +258,12 @@ def test_exchange_reservation_preserves_full_scratch_and_minimum_boundaries(
     bytes) and both spin final frames (1176 bytes), while the occupied-factor
     differential remains unchanged. Metric and compact solvers now also have
     checked, separate workspace allowances, including their fixed floors.
-    Final validation reserves nine serialized matrices, a spectrum and bounded
+    Final validation reserves ten serialized matrices, a spectrum and bounded
     reduction storage equally for both exchange policies.
     """
     library = Calculator()._library
     solver_reserve = 2 * (1 << 20) + 16 * 8 * 8 * 8
-    solver_reserve += (9 * 8 * 8 + 8) * 8 + (3 * 1 + 1) * 128
+    solver_reserve += (10 * 8 * 8 + 8) * 8 + (3 * 1 + 1) * 128
     # This small shape is SCF-peak dominated. The metric-only scaled matrix,
     # scale vector and provider allowance expire before that live set; retain
     # the same one-byte admission/fallback gates without adding disjoint peaks.

@@ -62,8 +62,10 @@ EcpData ecp_integrals(const core::System& system, unsigned radial, unsigned angu
                 matrix[item] += v[0];
                 if (derivatives)
                   for (unsigned d = 0; d < 3; ++d) {
-                    gradient[(aos[a].shell->atom_index * 3 + d) * size + item] += v[d + 1];
-                    gradient[(aos[b].shell->atom_index * 3 + d) * size + item] += v[d + 4];
+                    gradient[(std::size_t{aos[a].shell->atom_index} * 3 + d) * size + item] +=
+                        v[d + 1];
+                    gradient[(std::size_t{aos[b].shell->atom_index} * 3 + d) * size + item] +=
+                        v[d + 4];
                     gradient[(center * 3 + d) * size + item] += v[d + 7];
                   }
               }

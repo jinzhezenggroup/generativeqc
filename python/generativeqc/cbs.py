@@ -210,22 +210,100 @@ class CBSResult:
     convergence: dict[str, typing.Any] = field(default_factory=dict)
 
 
-def _uses_native_cpu_cbs(
+def _uses_native_cbs_execution(
     workflow: CCSDTCBSCalculator,
     options: Mapping[str, typing.Any],
     schedule: tuple[typing.Any, ...],
 ) -> bool:
-    """Select the native transaction for admitted conventional CPU components."""
+    """Select the native transaction only when it can honor the resource contract."""
+    if options.get("resource_budget") is not None:
+        return False
+    if workflow.device == "cuda" and workflow._auxiliary_bases:
+        return True
     return (
-        workflow.device == "cpu"
-        and workflow.hf_reference == "exact"
+        workflow.hf_reference == "exact"
         and not workflow._auxiliary_bases
-        and options.get("resource_budget") is None
         and all(group.density_fitting == "none" for group in schedule)
     )
 
 
-def _execute_native_cpu_cbs(
+def _cbs_preconvergence_options(
+    workflow: CCSDTCBSCalculator, method: str
+) -> dict[str, str]:
+    """Send restricted fitted CC warmup controls to the same prepared owner."""
+    if method == "df-ccsd(t)" and workflow.policy.profile != "fp64":
+        return {"_correlation_preconvergence": workflow.preconvergence}
+    return {}
+
+
+def _cbs_convergence_receipt(
+    convergence: dict[str, typing.Any],
+    components: Sequence[CBSComponent],
+    *,
+    fitted_correction: Calculator | None,
+    forces_requested: bool,
+) -> dict[str, typing.Any]:
+    """Publish measured CC/Lambda arithmetic, never inferring it from a request."""
+    arithmetic = "fp64"
+    lambda_request = "fp64" if forces_requested else "not_requested"
+    lambda_arithmetic = lambda_request
+    fallback = None
+    warmup_requested = False
+    if fitted_correction is not None:
+        selected = getattr(fitted_correction, "_correlation_preconvergence", None)
+        fallback = getattr(
+            fitted_correction, "_correlation_preconvergence_fallback", None
+        )
+        performance = next(
+            component.result.cc_performance
+            for component in components
+            if component.method == "df-ccsd(t)"
+        )
+        warmup_requested = selected == "mixed" or (
+            selected is None and convergence["scale"] > 0
+        )
+        if selected == "auto":
+            if performance is None or performance.ccsd_fp32_requested is None:
+                raise RuntimeError("CBS lacks native FP32 admission telemetry")
+            warmup_requested = performance.ccsd_fp32_requested
+        if warmup_requested:
+            if performance is None or performance.ccsd_fp32_requested is not True:
+                raise RuntimeError("CBS lacks native FP32 admission telemetry")
+            if performance.ccsd_fp32_executed and performance.ccsd_fp32_gemm_calls:
+                arithmetic = "mixed"
+            if forces_requested:
+                lambda_request = "df_lambda_fp32_preconvergence"
+                if performance.lambda_fp32_requested is not True:
+                    raise RuntimeError(
+                        "CBS lacks native Lambda FP32 admission telemetry"
+                    )
+                if (
+                    performance.lambda_fp32_executed
+                    and performance.lambda_fp32_gemm_calls
+                ):
+                    lambda_arithmetic = arithmetic = "mixed"
+    return {
+        **convergence,
+        "selected": "strict"
+        if warmup_requested and not convergence["scale"]
+        else convergence["selected"],
+        "arithmetic_request": "df_ccsd_fp32_preconvergence"
+        if warmup_requested
+        else "fp64",
+        "preconvergence_fallback": fallback,
+        "preconvergence_selection": "mixed" if warmup_requested else "fp64",
+        "arithmetic": arithmetic,
+        "lambda_arithmetic_request": lambda_request,
+        "lambda_arithmetic": lambda_arithmetic,
+        "limits": dict(convergence["limits"]),
+        "budget": dict(convergence["budget"]) if convergence["budget"] else None,
+        "component_budget": dict(convergence["component_budget"])
+        if convergence["component_budget"]
+        else None,
+    }
+
+
+def _execute_native_cbs(
     workflow: CCSDTCBSCalculator,
     geometry: tuple[Atom, ...],
     *,
@@ -238,24 +316,35 @@ def _execute_native_cpu_cbs(
     basis_slots: tuple[BasisSet, BasisSet, BasisSet],
     started: float,
 ) -> CBSResult:
-    """Run and translate one admitted conventional CPU CBS transaction."""
+    """Run one admitted native transaction using the requested backend."""
     unrestricted = multiplicity != 1
     calculators = []
+    fitted_correction = None
     for group in schedule:
+        basis = basis_slots[group.basis_slot]
+        primary = group.components[0].method
+        group_options = {**options, **_cbs_preconvergence_options(workflow, primary)}
+        auxiliary_basis = workflow._auxiliary_bases.get(basis.identity)
+        if auxiliary_basis is not None:
+            group_options["density_fitting"] = group.density_fitting
+            group_options["auxiliary_basis"] = auxiliary_basis
         calculator = Calculator(
-            method=group.components[0].method,
-            basis=basis_slots[group.basis_slot],
-            device="cpu",
+            method=primary,
+            basis=basis,
+            device=workflow.device,
             device_id=workflow.device_id,
             precision="fp64",
-            **dict(options),
+            **group_options,
         )
+        if primary == "df-ccsd(t)":
+            fitted_correction = calculator
         calculator._preflight_hf_basis(geometry, compute_forces=forces_requested)
         calculators.append(calculator)
 
     library = calculators[0]._library
     context = ctypes.c_void_p()
     systems = []
+    auxiliaries = []
     group_inputs = []
     try:
         descriptor = calculators[0]._context_descriptor()
@@ -275,7 +364,17 @@ def _execute_native_cpu_cbs(
                 context, geometry, charge, multiplicity
             )
             systems.append(system)
-            method = calculator._method_descriptor(systems=(geometry,))
+            auxiliary = None
+            if calculator._auxiliary_basis is not None:
+                auxiliary = calculator._create_native_system(
+                    context,
+                    geometry,
+                    charge,
+                    multiplicity,
+                    calculator._auxiliary_basis,
+                )
+                auxiliaries.append(auxiliary)
+            method = calculator._method_descriptor(auxiliary, systems=(geometry,))
             group_inputs.append((system, method))
         basis_identities = tuple(basis.identity for basis in basis_slots)
         native_result = native_cbs_execute(
@@ -285,10 +384,13 @@ def _execute_native_cpu_cbs(
             basis_identities,
             tuple(group_inputs),
             unrestricted=unrestricted,
-            fitted=False,
+            fitted=bool(workflow._auxiliary_bases),
+            fitted_reference=workflow.hf_reference == "df",
             force_atom_count=len(geometry) if forces_requested else 0,
         )
     finally:
+        for auxiliary in reversed(auxiliaries):
+            library.generativeqc_system_destroy(auxiliary)
         for system in reversed(systems):
             library.generativeqc_system_destroy(system)
         if context.value:
@@ -296,7 +398,7 @@ def _execute_native_cpu_cbs(
         for calculator in calculators:
             calculator.clear_cache()
 
-    expected_backend = "cpu_reference"
+    expected_backend = "cuda" if workflow.device == "cuda" else "cpu_reference"
     if len(native_result.groups) != len(schedule) or len(native_result.components) != 6:
         raise RuntimeError("native CBS transaction returned an incomplete schedule")
     if not all(math.isfinite(value) for value in native_result.energies):
@@ -366,7 +468,7 @@ def _execute_native_cpu_cbs(
             cc_performance = None
             if (
                 is_primary
-                and scheduled_component.method in ("ccsd(t)", "uccsd(t)")
+                and scheduled_component.method in ("ccsd(t)", "uccsd(t)", "df-ccsd(t)")
                 and diagnostic.cc_performance is not None
             ):
                 precision = (
@@ -457,7 +559,6 @@ def _execute_native_cpu_cbs(
     hf_forces = force_blocks[1].copy() if force_blocks is not None else None
     mp2_forces = force_blocks[2].copy() if force_blocks is not None else None
     delta_forces = force_blocks[3].copy() if force_blocks is not None else None
-    lambda_request = "fp64" if forces_requested else "not_requested"
     return CBSResult(
         energy,
         forces,
@@ -496,29 +597,24 @@ def _execute_native_cpu_cbs(
                 .ecp_core_electrons
                 for atom in geometry
             ),
-            "density_fitting": False,
+            "density_fitting": bool(workflow._auxiliary_bases),
             "hf_reference": workflow.hf_reference,
             "spin_reference": "uhf" if unrestricted else "rhf",
             "charge": charge,
             "multiplicity": multiplicity,
-            "auxiliary_basis_identities": {},
+            "auxiliary_basis_identities": {
+                identity: basis.identity
+                for identity, basis in workflow._auxiliary_bases.items()
+            },
         },
         time.perf_counter() - started,
         tuple(execution_groups),
-        {
-            **convergence,
-            "arithmetic_request": "fp64",
-            "preconvergence_fallback": None,
-            "preconvergence_selection": "fp64",
-            "arithmetic": "fp64",
-            "lambda_arithmetic_request": lambda_request,
-            "lambda_arithmetic": lambda_request,
-            "limits": dict(convergence["limits"]),
-            "budget": dict(convergence["budget"]) if convergence["budget"] else None,
-            "component_budget": dict(convergence["component_budget"])
-            if convergence["component_budget"]
-            else None,
-        },
+        _cbs_convergence_receipt(
+            convergence,
+            components,
+            fitted_correction=fitted_correction,
+            forces_requested=forces_requested,
+        ),
     )
 
 
@@ -579,10 +675,12 @@ class CCSDTCBSCalculator:
     ) -> None:
         """Bind basis/cardinal snapshots and the shared correlation Hamiltonian.
 
-        Supplying two auxiliary bases selects CUDA correlation-only DF for
-        both MP2 and CCSD(T), retaining conventional RHF references. A distinct
-        correction basis requires its own explicit auxiliary basis. Equal
-        orbital bases must use the same auxiliary snapshot within this model.
+        Supplying two auxiliary bases selects fitted correlation for both MP2
+        and CCSD(T), retaining conventional HF references. CPU native CBS
+        execution currently admits this model for unrestricted UHF/UMP2/UCCSD(T)
+        groups only; restricted and fitted-HF CPU CBS remain unimplemented. A
+        distinct correction basis requires its own explicit auxiliary basis.
+        Equal orbital bases must use the same auxiliary snapshot within this model.
         ``hf_reference="df"`` selects full DF rather than a DF initial guess;
         the supplied auxiliary snapshots then serve both JK and correlation.
         ``preconvergence`` selects bounded DF-CCSD/Lambda auxiliary warmup
@@ -639,10 +737,6 @@ class CCSDTCBSCalculator:
             fitted = tuple(_basis_snapshot(basis) for basis in auxiliary_bases)
             if len(fitted) != 2:
                 raise ValueError("DF-CBS requires two explicit auxiliary bases")
-            if device != "cuda":
-                raise NotImplementedError(
-                    "DF-CBS analytic endpoints currently require CUDA"
-                )
             auxiliaries = {
                 low.basis.identity: fitted[0],
                 high.basis.identity: fitted[1],
@@ -665,12 +759,16 @@ class CCSDTCBSCalculator:
         elif correction_auxiliary_basis is not None:
             raise ValueError("correction_auxiliary_basis requires auxiliary_bases")
         self._auxiliary_bases = MappingProxyType(auxiliaries)
-        if preconvergence == "mixed" and not auxiliaries:
+        if preconvergence == "mixed" and (not auxiliaries or device != "cuda"):
             raise NotImplementedError("mixed CBS preconvergence requires CUDA DF bases")
         if hf_reference not in ("exact", "df"):
             raise ValueError("hf_reference must be 'exact' or 'df'")
         if hf_reference == "df" and not auxiliaries:
             raise ValueError("DF-HF CBS requires explicit auxiliary_bases")
+        if device == "cpu" and hf_reference == "df":
+            raise NotImplementedError(
+                "CPU fitted CBS currently requires hf_reference='exact'"
+            )
         self.hf_reference = hf_reference
         checked_integer(device_id, "CBS device ID", high=2**31 - 1)
         if hf_extrapolation not in ("exponential", "highest"):
@@ -920,8 +1018,29 @@ class CCSDTCBSCalculator:
 
             basis_slots = (low.basis, high.basis, self.correction_basis)
             schedule = self._schedules[int(unrestricted)]
-            if _uses_native_cpu_cbs(self, options, schedule):
-                return _execute_native_cpu_cbs(
+            if self.device == "cpu" and self._auxiliary_bases:
+                if not unrestricted:
+                    raise NotImplementedError(
+                        "CPU fitted CBS currently supports only unrestricted UHF/UMP2/UCCSD(T)"
+                    )
+                if options.get("resource_budget") is not None:
+                    raise NotImplementedError(
+                        "CPU fitted CBS native execution does not accept an external ResourceBudget"
+                    )
+                return _execute_native_cbs(
+                    self,
+                    geometry,
+                    charge=charge,
+                    multiplicity=multiplicity,
+                    forces_requested=forces_requested,
+                    options=options,
+                    convergence=convergence,
+                    schedule=schedule,
+                    basis_slots=basis_slots,
+                    started=started,
+                )
+            if _uses_native_cbs_execution(self, options, schedule):
+                return _execute_native_cbs(
                     self,
                     geometry,
                     charge=charge,
@@ -936,9 +1055,7 @@ class CCSDTCBSCalculator:
             completed_roles: dict[int, Result] = {}
             components = []
             execution_groups = []
-            warmup_requested = False
-            automatic_warmup = False
-            warmup_fallback = None
+            fitted_correction = None
             for group in schedule:
                 basis = basis_slots[group.basis_slot]
                 identity = basis.identity
@@ -953,11 +1070,7 @@ class CCSDTCBSCalculator:
                     device=self.device,
                     device_id=self.device_id,
                     precision="fp64",
-                    **(
-                        {"_correlation_preconvergence": self.preconvergence}
-                        if primary == "df-ccsd(t)" and self.policy.profile != "fp64"
-                        else {}
-                    ),
+                    **_cbs_preconvergence_options(self, primary),
                     **(
                         {
                             "density_fitting": group.density_fitting,
@@ -969,16 +1082,7 @@ class CCSDTCBSCalculator:
                     **options,
                 )
                 if primary == "df-ccsd(t)":
-                    selected_warmup = getattr(
-                        calculator, "_correlation_preconvergence", None
-                    )
-                    automatic_warmup = selected_warmup == "auto"
-                    warmup_requested = selected_warmup == "mixed" or (
-                        selected_warmup is None and convergence["scale"] > 0
-                    )
-                    warmup_fallback = getattr(
-                        calculator, "_correlation_preconvergence_fallback", None
-                    )
+                    fitted_correction = calculator
                 try:
                     results = calculator.singlepoint_components(
                         geometry,
@@ -1054,43 +1158,6 @@ class CCSDTCBSCalculator:
             hf_forces = mp2_forces = delta_forces = forces = None
             if force_blocks is not None:
                 forces, hf_forces, mp2_forces, delta_forces = force_blocks
-            # Report actual arithmetic from the copied native counters. A
-            # resource-refused FP32 request must not be relabelled as mixed.
-            arithmetic = "fp64"
-            lambda_request = "fp64" if forces is not None else "not_requested"
-            lambda_arithmetic = lambda_request
-            if automatic_warmup:
-                # Native dimensions/resource ownership decide admission. Do
-                # not infer a mixed request merely from Python's auto setting.
-                performance = next(
-                    component.result.cc_performance
-                    for component in components
-                    if component.method == "df-ccsd(t)"
-                )
-                if performance is None or performance.ccsd_fp32_requested is None:
-                    raise RuntimeError("CBS lacks native FP32 admission telemetry")
-                warmup_requested = performance.ccsd_fp32_requested
-            if warmup_requested:
-                performance = next(
-                    component.result.cc_performance
-                    for component in components
-                    if component.method == "df-ccsd(t)"
-                )
-                if performance is None or performance.ccsd_fp32_requested is not True:
-                    raise RuntimeError("CBS lacks native FP32 admission telemetry")
-                if performance.ccsd_fp32_executed and performance.ccsd_fp32_gemm_calls:
-                    arithmetic = "mixed"
-                if forces is not None:
-                    lambda_request = "df_lambda_fp32_preconvergence"
-                    if performance.lambda_fp32_requested is not True:
-                        raise RuntimeError(
-                            "CBS lacks native Lambda FP32 admission telemetry"
-                        )
-                    if (
-                        performance.lambda_fp32_executed
-                        and performance.lambda_fp32_gemm_calls
-                    ):
-                        lambda_arithmetic = arithmetic = "mixed"
             return CBSResult(
                 energy,
                 forces,
@@ -1139,27 +1206,12 @@ class CCSDTCBSCalculator:
                 },
                 time.perf_counter() - started,
                 tuple(execution_groups),
-                {
-                    **convergence,
-                    "selected": "strict"
-                    if warmup_requested and not convergence["scale"]
-                    else convergence["selected"],
-                    "arithmetic_request": "df_ccsd_fp32_preconvergence"
-                    if warmup_requested
-                    else "fp64",
-                    "preconvergence_fallback": warmup_fallback,
-                    "preconvergence_selection": "mixed" if warmup_requested else "fp64",
-                    "arithmetic": arithmetic,
-                    "lambda_arithmetic_request": lambda_request,
-                    "lambda_arithmetic": lambda_arithmetic,
-                    "limits": dict(convergence["limits"]),
-                    "budget": dict(convergence["budget"])
-                    if convergence["budget"]
-                    else None,
-                    "component_budget": dict(convergence["component_budget"])
-                    if convergence["component_budget"]
-                    else None,
-                },
+                _cbs_convergence_receipt(
+                    convergence,
+                    components,
+                    fitted_correction=fitted_correction,
+                    forces_requested=forces_requested,
+                ),
             )
 
 

@@ -403,7 +403,6 @@ class NativeDftDfCliTests(unittest.TestCase):
         for method, flags, reason in (
             ("rhf", ("--grid-radial-points", "64"), "require a generated"),
             ("b3lyp-rks", ("--grid-polar-points", "0"), "must be positive"),
-            ("b3lyp3-rks", (), "automatic bulk components cannot mix"),
             ("invented-ks-rks", (), "unknown native or compiler"),
         ):
             with self.subTest(method=method, flags=flags):
