@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -27,7 +29,7 @@ from test_readme_fast_cuda import GRID, options
 from benchmarks._cases import benchmark_cases
 from benchmarks.pbe0_precision import reference
 
-pytestmark = pytest.mark.skipif(
+requires_cuda = pytest.mark.skipif(
     os.environ.get("GENERATIVEQC_RESOURCE_CUDA_TEST") != "1"
     or not os.environ.get("SLURM_JOB_ID"),
     reason="requires a finite Slurm GPU allocation",
@@ -41,13 +43,15 @@ METHODS = [
 
 
 def observe_seed_arrays(
-    prepared: Any, monkeypatch: Any
+    prepared: Any, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[dict[int, list[np.ndarray]], dict[int, list[np.ndarray]]]:
-    """Keep initial captures separate from successful restores in each replay."""
+    """Keep the initial captures separate from actual restores in each replay."""
     history = prepared._history
     captured: dict[int, list[np.ndarray]] = {}
     restored: dict[int, list[np.ndarray]] = {}
-    capture, restore = history.capture, history.restore
+    capture, suspend = history.capture, history.suspend
+    suspend_audit, restore = history.suspend_audit, history.restore
+    restore_candidate = history.restore_candidate_and_consume
 
     def read_arrays(batch: Any) -> list[np.ndarray]:
         snapshot = capture_snapshot(batch, seed_capacity(batch)[0])
@@ -61,15 +65,100 @@ def observe_seed_arrays(
         if slot not in captured:
             captured[slot] = read_arrays(batch)
 
-    def observed_restore(slot: int, batch: Any, **kwargs: Any) -> None:
+    def observed_auditor_restore(slot: int, batch: Any, **kwargs: Any) -> None:
         restore(slot, batch, **kwargs)
-        restored[slot] = read_arrays(batch)
+        if slot != 0:
+            restored[slot] = read_arrays(batch)
+
+    def observed_candidate_restore(batch: Any, **kwargs: Any) -> None:
+        """A successful cold resume does not restore a seed."""
+        present = history.snapshots.query(0).present
+        restore_candidate(batch, **kwargs)
+        if present:
+            restored[0] = read_arrays(batch)
+
+    def observed_suspend(batch: Any, replay_bytes: int = 0) -> Any:
+        initial = read_arrays(batch) if 0 not in captured else None
+        transport = suspend(batch, replay_bytes=replay_bytes)
+        if initial is not None:
+            captured[0] = initial
+        return transport
+
+    def observed_audit_suspend(slot: int, batch: Any, **kwargs: Any) -> None:
+        initial = read_arrays(batch) if slot not in captured else None
+        suspend_audit(slot, batch, **kwargs)
+        if initial is not None:
+            captured[slot] = initial
 
     monkeypatch.setattr(history, "capture", observed_capture)
-    monkeypatch.setattr(history, "restore", observed_restore)
+    monkeypatch.setattr(history, "suspend", observed_suspend)
+    monkeypatch.setattr(history, "suspend_audit", observed_audit_suspend)
+    monkeypatch.setattr(history, "restore", observed_auditor_restore)
+    monkeypatch.setattr(
+        history, "restore_candidate_and_consume", observed_candidate_restore
+    )
     return captured, restored
 
 
+def assert_frozen_seed_restored(
+    captured: dict[int, list[np.ndarray]],
+    restored: dict[int, list[np.ndarray]],
+    slot: int,
+) -> None:
+    role = "candidate" if slot == 0 else "auditor"
+    assert restored.get(slot), f"{role} seed was not restored in this replay"
+    for initial, actual in zip(captured[slot], restored[slot], strict=True):
+        np.testing.assert_array_equal(actual, initial)
+
+
+@pytest.mark.parametrize("missing_slot", (0, 1), ids=("candidate", "auditor"))
+def test_seed_observer_requires_fresh_role_restores(
+    monkeypatch: pytest.MonkeyPatch, missing_slot: int
+) -> None:
+    """A suspend, a cold resume, and a preceding replay cannot prove restoration."""
+    seed = SimpleNamespace(present=True)
+    suspend = Mock(return_value=object())
+    history = SimpleNamespace(
+        snapshots=SimpleNamespace(query=lambda slot: seed),
+        capture=Mock(),
+        suspend=suspend,
+        suspend_audit=Mock(),
+        restore=Mock(),
+        restore_candidate_and_consume=Mock(),
+    )
+    monkeypatch.setitem(globals(), "seed_capacity", lambda batch: (1, 0))
+    monkeypatch.setitem(
+        globals(),
+        "capture_snapshot",
+        lambda batch, capacity: SimpleNamespace(
+            diagnostic_arrays=lambda: [np.array([batch])], close=Mock()
+        ),
+    )
+    captured, restored = observe_seed_arrays(
+        SimpleNamespace(_history=history), monkeypatch
+    )
+    assert history.suspend(10, replay_bytes=64) is suspend.return_value
+    suspend.assert_called_with(10, replay_bytes=64)
+    history.suspend_audit(1, 20)
+    assert not restored
+
+    for omitted in (None, missing_slot):
+        restored.clear()
+        seed.present = omitted != 0
+        history.restore_candidate_and_consume(10, updates=False)
+        if omitted != 1:
+            history.restore(1, 20, updates=False)
+        history.suspend(11)
+        history.suspend_audit(1, 21)
+        for slot in (0, 1):
+            if slot == omitted:
+                with pytest.raises(AssertionError, match="was not restored"):
+                    assert_frozen_seed_restored(captured, restored, slot)
+            else:
+                assert_frozen_seed_restored(captured, restored, slot)
+
+
+@requires_cuda
 def test_hf_audit_replay_preserves_independent_frozen_history(monkeypatch: Any) -> None:
     """Warm both solvers separately and still execute a measured audit each time."""
     case_name = "water-tetramer-def2-svp-spherical"
@@ -99,23 +188,15 @@ def test_hf_audit_replay_preserves_independent_frozen_history(monkeypatch: Any) 
                 assert result.precision_validation["audit_seed_bytes_retained"] > 0
                 if replay == 0:
                     prepared.set_warm_start_updates(False)
-                    candidate, auditor = captured[0], captured[1]
-                    assert candidate and auditor
+                    assert captured.get(0) and captured.get(1)
                 else:
-                    assert restored.get(0), (
-                        "candidate seed was not restored in this replay"
-                    )
-                    assert restored.get(1), (
-                        "auditor seed was not restored in this replay"
-                    )
-                    for actual, frozen in zip(restored[0], candidate, strict=True):
-                        np.testing.assert_array_equal(actual, frozen)
-                    for actual, frozen in zip(restored[1], auditor, strict=True):
-                        np.testing.assert_array_equal(actual, frozen)
+                    assert_frozen_seed_restored(captured, restored, 0)
+                    assert_frozen_seed_restored(captured, restored, 1)
     finally:
         calculator.clear_cache()
 
 
+@requires_cuda
 def test_hf_audit_seed_lease_respects_exact_native_capacity() -> None:
     """Budget cutoffs may retire audit history, not skip the independent audit."""
     atoms = benchmark_cases()[CASE].atoms
@@ -240,6 +321,7 @@ def check(observed: Any, expected: dict, *, fast: bool) -> None:
             )
 
 
+@requires_cuda
 @pytest.mark.parametrize("functional,fitted", METHODS)
 def test_prepared_fast_frozen_and_moved_independent_endpoints(
     functional: str, fitted: bool, monkeypatch: Any
@@ -291,6 +373,7 @@ def test_prepared_fast_frozen_and_moved_independent_endpoints(
             calculator.clear_cache()
 
 
+@requires_cuda
 def test_fitted_energy_audit_restores_only_candidate_frozen_density(
     monkeypatch: Any,
 ) -> None:
@@ -310,8 +393,7 @@ def test_fitted_energy_audit_restores_only_candidate_frozen_density(
             captured, restored = observe_seed_arrays(prepared, monkeypatch)
             prepared.execute(strict=True)
             prepared.set_warm_start_updates(False)
-            before = captured[0]
-            assert before
+            assert captured.get(0)
             restored.clear()
             energy = prepared.execute(properties=("energy",), strict=True)
             assert energy.items[0].forces is None
@@ -320,9 +402,7 @@ def test_fitted_energy_audit_restores_only_candidate_frozen_density(
             assert len(energy.precision_validation["audit_calls"]) == 1
             assert prepared._owner is None
             assert energy.precision_validation["seed_bytes_retained"] > 0
-            assert restored.get(0), "candidate seed was not restored in energy replay"
-            for left, right in zip(before, restored[0], strict=True):
-                np.testing.assert_array_equal(left, right)
+            assert_frozen_seed_restored(captured, restored, 0)
             restored.clear()
             result = prepared.execute(
                 [np.asarray([position for _, position in moved])],
@@ -332,13 +412,12 @@ def test_fitted_energy_audit_restores_only_candidate_frozen_density(
             check(result.items[0], expected, fast=False)
             assert result.items[0].precision_validation.status == "observed_met"
             assert result.items[0].warm_start_used
-            assert restored.get(0), "candidate seed was not restored in moved replay"
-            for left, right in zip(before, restored[0], strict=True):
-                np.testing.assert_array_equal(left, right)
+            assert_frozen_seed_restored(captured, restored, 0)
     finally:
         calculator.clear_cache()
 
 
+@requires_cuda
 def test_tight_budget_audits_survive_real_failed_neighbor() -> None:
     atoms, moved = geometries()
     policy = PrecisionPolicy("fast", budget=TargetErrorBudget(1e-8, 1e-7, 3e-8))
@@ -362,6 +441,7 @@ def test_tight_budget_audits_survive_real_failed_neighbor() -> None:
         calculator.clear_cache()
 
 
+@requires_cuda
 @pytest.mark.parametrize("functional", ("PBE", "PBE0"))
 @pytest.mark.parametrize("case_name", (CASE, "water-tetramer-def2-svp-spherical"))
 def test_application_fast_does_not_perturb_converged_frozen_seeds(
