@@ -34,6 +34,7 @@ from generativeqc_compiler.method import (
     D4_METHOD_SUFFIX,
     METHOD_ALIASES,
     METHOD_CATALOG,
+    ChgSpec,
     D3Spec,
     D4Spec,
     DispersionCorrectionPrimitive,
@@ -516,7 +517,7 @@ def _native_pbe_d4_semilocal(method_ir: typing.Any) -> typing.Any:
 
 
 def _dispersion_electronic_projection(method_ir: typing.Any) -> MethodIR | None:
-    """Separate one D3/D4 receipt without changing the electronic graph.
+    """Separate one dispersion receipt without changing the electronic graph.
 
     This projection selects the electronic carrier only. The full MethodIR
     remains authoritative for correction admission and native composition.
@@ -530,7 +531,7 @@ def _dispersion_electronic_projection(method_ir: typing.Any) -> MethodIR | None:
         if isinstance(primitive, DispersionCorrectionPrimitive)
     )
     if len(corrections) != 1 or not isinstance(
-        corrections[0].specification, (D3Spec, D4Spec)
+        corrections[0].specification, (D3Spec, D4Spec, ChgSpec)
     ):
         return None
     return replace(
@@ -783,7 +784,7 @@ def cpu_stationary_all_electron_force_eligible(
         if isinstance(primitive, DispersionCorrectionPrimitive)
     )
     has_dispersion = len(corrections) == 1 and isinstance(
-        corrections[0].specification, (D3Spec, D4Spec)
+        corrections[0].specification, (D3Spec, D4Spec, ChgSpec)
     )
     if dispersion_method_ir is not None and not has_dispersion:
         return False
