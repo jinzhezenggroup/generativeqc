@@ -6,6 +6,7 @@ import ctypes as ct
 import json
 import os
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from generativeqc import (
     GridSpec,
     HostResources,
     ResourceBudget,
+    ResourcePlan,
     _native,
     dispersion,
     resources_d4,
@@ -47,6 +49,22 @@ def calculator(device: str = "cpu", **kwargs: Any) -> Calculator:
         ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
         initial_guess=None,
         **kwargs,
+    )
+
+
+def mandatory_peak(quote: ResourcePlan, space: str) -> int:
+    """Find the hard budget floor without assuming the preferred caches fit."""
+    return min(
+        ResourcePlan(
+            ResourceBudget(),
+            quote.requests,
+            tuple(
+                (request.name, candidate.name)
+                for request, candidate in zip(quote.requests, combination, strict=True)
+            ),
+            "feasible",
+        ).peak_bytes[space]
+        for combination in product(*(request.candidates for request in quote.requests))
     )
 
 
@@ -526,28 +544,10 @@ def test_global_exact_and_below_capacity_gate(library: Any, device: str) -> None
         assert os.environ.get("SLURM_JOB_ID") or (
             os.environ.get("LSB_JOBID") and os.environ.get("CUDA_VISIBLE_DEVICES")
         ), "real GPU tests require a Slurm or LSF GPU allocation"
-    from itertools import product
-
-    from generativeqc import ResourcePlan
-
     calc = calculator(device)
     full = calc.estimate_resources(systems())
     space = "device" if device == "cuda" else "host"
-    # CUDA may drop optional electronic caches below the preferred plan's
-    # peak. Independently enumerate the declared alternatives to test the
-    # mandatory floor, without treating that valid fallback as a failure.
-    required = min(
-        ResourcePlan(
-            ResourceBudget(),
-            full.requests,
-            tuple(
-                (request.name, candidate.name)
-                for request, candidate in zip(full.requests, combination, strict=True)
-            ),
-            "feasible",
-        ).peak_bytes[space]
-        for combination in product(*(request.candidates for request in full.requests))
-    )
+    required = mandatory_peak(full, space)
     for delta in (-1, 0):
         plan = plan_resources(
             full.requests,
@@ -632,7 +632,7 @@ def test_direct_cpu_d4_shared_lease_is_exact_and_fail_closed(
     quote = calc.estimate_resources(
         items, properties=properties, **inputs
     ).require_feasible()
-    floor = quote.peak_bytes["host"]
+    floor = mandatory_peak(quote, "host")
     plan = calc.estimate_resources(
         items, properties=properties, budget=ResourceBudget(host_bytes=floor), **inputs
     ).require_feasible()
