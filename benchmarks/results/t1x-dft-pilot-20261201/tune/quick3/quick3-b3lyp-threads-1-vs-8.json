@@ -1,0 +1,229 @@
+{
+ "schema": "t1x-dft-pilot-run-comparison/1",
+ "root_a": "runs/quick2/b3lyp",
+ "root_b": "runs/quick3/b3lyp-threads8",
+ "settings_a": {
+  "gpu4pyscf-df": {
+   "threads": "1",
+   "grid": 3,
+   "method": "b3lyp",
+   "streams": [
+    "C2H2N4/rxn0834",
+    "C2H3N3O/rxn4177",
+    "C3H4N2O2/rxn6523",
+    "C3H6O2/rxn0045",
+    "C4H6N2O/rxn9681",
+    "C4H6O2/rxn4050",
+    "C4H9NO/rxn0782",
+    "C5H10O2/rxn5719",
+    "C5H11NO/rxn6130",
+    "C5H8O/rxn2470",
+    "C5H9NO/rxn6282",
+    "C6H12O/rxn5941"
+   ]
+  },
+  "gpu4pyscf-direct": {
+   "threads": "1",
+   "grid": 3,
+   "method": "b3lyp",
+   "streams": [
+    "C2H2N4/rxn0834",
+    "C2H3N3O/rxn4177",
+    "C3H4N2O2/rxn6523",
+    "C3H6O2/rxn0045",
+    "C4H6N2O/rxn9681",
+    "C4H6O2/rxn4050",
+    "C4H9NO/rxn0782",
+    "C5H10O2/rxn5719",
+    "C5H11NO/rxn6130",
+    "C5H8O/rxn2470",
+    "C5H9NO/rxn6282",
+    "C6H12O/rxn5941"
+   ]
+  },
+  "gqc-df": {
+   "threads": "1",
+   "grid": "treutler(3)",
+   "method": "b3lyp",
+   "streams": [
+    "C2H2N4/rxn0834",
+    "C2H3N3O/rxn4177",
+    "C3H4N2O2/rxn6523",
+    "C3H6O2/rxn0045",
+    "C4H6N2O/rxn9681",
+    "C4H6O2/rxn4050",
+    "C4H9NO/rxn0782",
+    "C5H10O2/rxn5719",
+    "C5H11NO/rxn6130",
+    "C5H8O/rxn2470",
+    "C5H9NO/rxn6282",
+    "C6H12O/rxn5941"
+   ]
+  },
+  "gqc-df-energy": {
+   "threads": "1",
+   "grid": "treutler(3)",
+   "method": "b3lyp",
+   "streams": [
+    "C2H2N4/rxn0834",
+    "C2H3N3O/rxn4177",
+    "C3H4N2O2/rxn6523",
+    "C3H6O2/rxn0045",
+    "C4H6N2O/rxn9681",
+    "C4H6O2/rxn4050",
+    "C4H9NO/rxn0782",
+    "C5H10O2/rxn5719",
+    "C5H11NO/rxn6130",
+    "C5H8O/rxn2470",
+    "C5H9NO/rxn6282",
+    "C6H12O/rxn5941"
+   ]
+  },
+  "gqc-direct": {
+   "threads": "1",
+   "grid": "treutler(3)",
+   "method": "b3lyp",
+   "streams": [
+    "C2H2N4/rxn0834",
+    "C2H3N3O/rxn4177",
+    "C3H4N2O2/rxn6523",
+    "C3H6O2/rxn0045",
+    "C4H6N2O/rxn9681",
+    "C4H6O2/rxn4050",
+    "C4H9NO/rxn0782",
+    "C5H10O2/rxn5719",
+    "C5H11NO/rxn6130",
+    "C5H8O/rxn2470",
+    "C5H9NO/rxn6282",
+    "C6H12O/rxn5941"
+   ]
+  },
+  "gqc-direct-energy": {
+   "threads": "1",
+   "grid": "treutler(3)",
+   "method": "b3lyp",
+   "streams": [
+    "C2H2N4/rxn0834",
+    "C2H3N3O/rxn4177",
+    "C3H4N2O2/rxn6523",
+    "C3H6O2/rxn0045",
+    "C4H6N2O/rxn9681",
+    "C4H6O2/rxn4050",
+    "C4H9NO/rxn0782",
+    "C5H10O2/rxn5719",
+    "C5H11NO/rxn6130",
+    "C5H8O/rxn2470",
+    "C5H9NO/rxn6282",
+    "C6H12O/rxn5941"
+   ]
+  }
+ },
+ "settings_b": {
+  "gpu4pyscf-df": {
+   "threads": "8",
+   "grid": 3,
+   "method": "b3lyp",
+   "streams": [
+    "C2H2N4/rxn0834",
+    "C4H6O2/rxn4050",
+    "C5H10O2/rxn5719",
+    "C6H12O/rxn5941"
+   ]
+  },
+  "gpu4pyscf-direct": {
+   "threads": "8",
+   "grid": 3,
+   "method": "b3lyp",
+   "streams": [
+    "C2H2N4/rxn0834",
+    "C4H6O2/rxn4050",
+    "C5H10O2/rxn5719",
+    "C6H12O/rxn5941"
+   ]
+  },
+  "gqc-df": {
+   "threads": "8",
+   "grid": "treutler(3)",
+   "method": "b3lyp",
+   "streams": [
+    "C2H2N4/rxn0834",
+    "C4H6O2/rxn4050",
+    "C5H10O2/rxn5719",
+    "C6H12O/rxn5941"
+   ]
+  },
+  "gqc-direct": {
+   "threads": "8",
+   "grid": "treutler(3)",
+   "method": "b3lyp",
+   "streams": [
+    "C2H2N4/rxn0834",
+    "C4H6O2/rxn4050",
+    "C5H10O2/rxn5719",
+    "C6H12O/rxn5941"
+   ]
+  }
+ },
+ "arms": {
+  "gpu4pyscf-df": {
+   "structures": 88,
+   "seconds_mean_a": 0.8172303904059597,
+   "seconds_mean_b": 0.7924742181150412,
+   "b_over_a": 0.9697072299543084,
+   "passed_a": 88,
+   "passed_b": 88,
+   "net_torque_max_a": 0.000569788631809719,
+   "net_torque_max_b": 0.000569788472714286,
+   "scf_seconds_mean_a": 0.5481942639135841,
+   "scf_seconds_mean_b": 0.5317306013523855,
+   "force_seconds_mean_a": 0.26798946484500036,
+   "force_seconds_mean_b": 0.2596859362569045
+  },
+  "gpu4pyscf-direct": {
+   "structures": 88,
+   "seconds_mean_a": 7.24887347413989,
+   "seconds_mean_b": 7.252218933691355,
+   "b_over_a": 1.0004615144081905,
+   "passed_a": 88,
+   "passed_b": 88,
+   "net_torque_max_a": 0.0005697794292666512,
+   "net_torque_max_b": 0.0005697794292033789,
+   "scf_seconds_mean_a": 6.572960917774418,
+   "scf_seconds_mean_b": 6.568130105670372,
+   "force_seconds_mean_a": 0.6747107565910979,
+   "force_seconds_mean_b": 0.6829294897404246
+  },
+  "gqc-df": {
+   "structures": 88,
+   "seconds_mean_a": 0.573976430343464,
+   "seconds_mean_b": 0.5309358796062456,
+   "b_over_a": 0.9250133830208616,
+   "passed_a": 88,
+   "passed_b": 88,
+   "net_torque_max_a": 0.0005705972067956439,
+   "net_torque_max_b": 0.0005705972069167085
+  },
+  "gqc-direct": {
+   "structures": 88,
+   "seconds_mean_a": 1.5106038782237605,
+   "seconds_mean_b": 1.5218180855312808,
+   "b_over_a": 1.0074236584912695,
+   "passed_a": 88,
+   "passed_b": 88,
+   "net_torque_max_a": 0.0005705844697472488,
+   "net_torque_max_b": 0.000570584469882977
+  }
+ },
+ "engine_ratio": {
+  "df": {
+   "structures": 88,
+   "gpu4pyscf_seconds_over_gqc_seconds_a": 1.4238047891913157,
+   "gpu4pyscf_seconds_over_gqc_seconds_b": 1.4925987271810648
+  },
+  "direct": {
+   "structures": 88,
+   "gpu4pyscf_seconds_over_gqc_seconds_a": 4.798659382937278,
+   "gpu4pyscf_seconds_over_gqc_seconds_b": 4.765496613979021
+  }
+ }
+}
