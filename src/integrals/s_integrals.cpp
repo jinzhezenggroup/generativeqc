@@ -3020,7 +3020,8 @@ std::vector<std::array<double, 12>> contract_weighted_eri_shell_derivatives(
 
 std::vector<double> contract_weighted_one_electron_derivative(
     const core::System& system, std::span<const double> overlap_weights,
-    std::span<const double> hcore_weights, bool include_nuclear_repulsion) {
+    std::span<const double> hcore_weights, bool include_nuclear_repulsion,
+    bool include_ecp_residual) {
   const auto n = molecule::ao_count(system);
   const auto matrix_size = checked_product(n, n);
   if (overlap_weights.size() != matrix_size || hcore_weights.size() != matrix_size ||
@@ -3097,7 +3098,7 @@ std::vector<double> contract_weighted_one_electron_derivative(
   // The Coulomb attraction above already uses ionic charges. Add only the
   // residual local/nonlocal operator from the same checked ECP provider as SCF.
   // Pure overlap/Pulay calls have no ECP cotangent and need no quadrature.
-  if (!system.ecp_terms.empty() &&
+  if (include_ecp_residual && !system.ecp_terms.empty() &&
       std::any_of(hcore_weights.begin(), hcore_weights.end(), [](double x) { return x != 0; })) {
     const auto gradient = checked_ecp_gradient(system, hcore_weights);
     for (std::size_t coordinate = 0; coordinate < ncoord; ++coordinate)

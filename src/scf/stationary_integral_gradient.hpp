@@ -24,10 +24,12 @@ bool cpu_stationary_direct_force_work_admitted(const core::System& system, bool 
                                                std::size_t grid_points,
                                                std::size_t tile_points) noexcept;
 
-/** Shape-only bound used by Direct force replay, including the ECP provider
- * selected for this system. No offsets, matrices or integrals are built. */
+/** Shape-only bound for Direct source/weight storage. ECP workspace is included
+ * only when its residual is contracted into Hcore. No offsets, matrices or
+ * integrals are built; recurrence scratch and allocator overhead are excluded. */
 std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System& system,
-                                                             bool hybrid, bool unrestricted);
+                                                             bool hybrid, bool unrestricted,
+                                                             bool include_ecp_residual = true);
 
 /** Compact hcore, Pulay, Coulomb and exchange positive derivatives, in that order.
  * Capacity covers owned numeric publication/weight buffers, not recurrence
@@ -64,7 +66,8 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     const PreparedFockPlan& target, std::span<const double> density,
     std::span<const double> weighted_density, std::size_t maximum_numeric_bytes,
     std::span<const double> beta_density = {}, std::span<const double> beta_weighted_density = {},
-    CpuStationaryForceScreening screening = CpuStationaryForceScreening::Conservative);
+    CpuStationaryForceScreening screening = CpuStationaryForceScreening::Conservative,
+    bool include_ecp_residual = true);
 
 /** CPU exact-LR cotangent for a full-range fitted primary. The resolved Fock
  * coefficient already contains spin and physical long-minus-short scaling.

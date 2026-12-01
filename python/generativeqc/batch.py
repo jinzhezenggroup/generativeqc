@@ -1565,6 +1565,7 @@ class PreparedBatch:
             CPU_DF_FORCE_PRIMITIVE_CAP,
             CPU_FORCE_HOST_CAP,
             CPU_MIXED_DF_INTEGRAL_TERMS,
+            cpu_direct_integral_reservation,
             cpu_force_inventory,
             qualified_basis,
             qualified_direct_semilocal_context,
@@ -1686,6 +1687,17 @@ class PreparedBatch:
                 )
                 if state._source.hamiltonian != expected_hamiltonian:
                     raise ValueError("public CPU force Hamiltonian identity mismatch")
+                # Only the live snapshot can quote its prepared Direct owner.
+                # Refuse this combined bound before any derivative provider runs.
+                _, direct_bytes = cpu_direct_integral_reservation(
+                    state._source, basis.natom
+                )
+                if direct_bytes:
+                    inventory["direct_integral_sources"] = direct_bytes
+                    if sum(inventory.values()) > CPU_FORCE_HOST_CAP:
+                        raise ValueError(
+                            "CPU force additional-host byte budget exceeded"
+                        )
                 result = complete_rks_gradient_diagnostic(
                     state,
                     basis,
@@ -1713,7 +1725,9 @@ class PreparedBatch:
                     work["ecp_provider"] = "checked-native-cpu-two-grid-v1"
                 else:
                     work["hamiltonian_provider"] = "checked-native-cpu-all-electron-v1"
-                work["host_inventory"] = inventory
+                # The live source can add a route-specific reservation after
+                # snapshot binding; keep the inventory actually admitted.
+                work.setdefault("host_inventory", inventory)
                 return -np.asarray(result.gradient).copy(), work
             finally:
                 state._source.close()

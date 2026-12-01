@@ -40,18 +40,27 @@ def test_cpu_force_checks_current_item_ecp_inventory(
     accepted: bool,
 ) -> None:
     class Basis:
+        def __init__(self, natom: int) -> None:
+            self.natom = natom
+
         def __enter__(self) -> Self:
             return self
 
         def __exit__(self, *args: object) -> None:
             pass
 
-    monkeypatch.setattr(dft, "NativeAO", lambda *args, **kwargs: Basis())
+    monkeypatch.setattr(dft, "NativeAO", lambda atoms, **kwargs: Basis(len(atoms)))
     monkeypatch.setattr(_cpu_force_resources, "qualified_basis", lambda basis: True)
     inventory = Mock(return_value={})
     monkeypatch.setattr(_cpu_force_resources, "cpu_force_inventory", inventory)
     monkeypatch.setattr(ecp, "resolve_ecp", lambda *args: (cores, ()))
-    source = SimpleNamespace(backend="cpu", hamiltonian=hamiltonian, close=Mock())
+    ks_options = resolve_ks_options("pbe-rks", KsOptions(grid=GridSpec(12, 4, 8)))
+    source = SimpleNamespace(
+        backend="cpu",
+        hamiltonian=hamiltonian,
+        method_ir=ks_options.method_ir,
+        close=Mock(),
+    )
     state = SimpleNamespace(_source=source)
     monkeypatch.setattr(
         _dft_gradient.StationaryKsState, "from_native", lambda *args, **kwargs: state
@@ -66,7 +75,7 @@ def test_cpu_force_checks_current_item_ecp_inventory(
         _device_name="cpu",
         _density_fitting_mode=0,
         _representation_name="cartesian",
-        _ks_options=resolve_ks_options("pbe-rks", KsOptions(grid=GridSpec(12, 4, 8))),
+        _ks_options=ks_options,
     )
     batch = SimpleNamespace(
         _calculator=calculator,

@@ -100,6 +100,36 @@ def qualified_basis(basis: typing.Any) -> bool:
     )
 
 
+def cpu_direct_integral_reservation(
+    source: typing.Any, atom_count: int
+) -> tuple[int | None, int]:
+    """Quote the live Direct owner and its publication for native force execution."""
+    from generativeqc_compiler.method import (
+        NonlocalCorrelationPrimitive,
+        RangeSeparatedExchangePrimitive,
+    )
+
+    if (
+        source.backend != "cpu"
+        or getattr(source, "density_fitted", False)
+        or any(
+            isinstance(
+                primitive,
+                (RangeSeparatedExchangePrimitive, NonlocalCorrelationPrimitive),
+            )
+            for primitive in source.method_ir.primitives
+        )
+    ):
+        return None, 0
+    quote = getattr(source, "cpu_direct_integral_source_capacity", None)
+    capacity = quote() if callable(quote) else None
+    if capacity is None:
+        return None, 0
+    # Caller output, immutable copy, and the four work/two bound words.
+    publication_bytes = (2 * 4 * 3 * atom_count + 6) * 8
+    return capacity, capacity + publication_bytes
+
+
 def cpu_force_inventory(
     basis: typing.Any,
     *,
@@ -111,13 +141,19 @@ def cpu_force_inventory(
     integral_terms: int = 32,
     range_exchange_sources: int = 0,
     native_fitted_integrals: bool = False,
+    direct_integral_source_bytes: int = 0,
     library: typing.Any = None,
 ) -> dict[str, int]:
-    """Read the selected native owner's simultaneous numeric capacity blocks."""
+    """Read simultaneous native blocks and an optional token-bound Direct quote."""
     from . import _native
 
     if type(range_exchange_sources) is not int or range_exchange_sources < 0:
         raise ValueError("CPU force range-exchange source count must be 0, 1, or 2")
+    if (
+        type(direct_integral_source_bytes) is not int
+        or direct_integral_source_bytes < 0
+    ):
+        raise ValueError("CPU Direct integral source reservation must be nonnegative")
     owner = _native.load_library(device="cpu") if library is None else library
     query = getattr(
         owner, "generativeqc_resource_ks_cpu_compat_force_inventory_v1", None
@@ -178,4 +214,8 @@ def cpu_force_inventory(
         raise ValueError("CPU stationary force byte capacity overflow")
     if status != 0:
         raise RuntimeError(f"native CPU force inventory failed ({status})")
-    return dict(zip(_INVENTORY_BLOCKS, output, strict=True))
+    inventory = dict(zip(_INVENTORY_BLOCKS, output, strict=True))
+    if direct_integral_source_bytes:
+        size(direct_integral_source_bytes, "Direct integral sources")
+        inventory["direct_integral_sources"] = direct_integral_source_bytes
+    return inventory

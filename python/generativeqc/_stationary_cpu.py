@@ -255,7 +255,7 @@ class _PrimitiveExecutor:
 
 
 class _NuclearExecutor(_PrimitiveExecutor):
-    """Fitted integrals need nuclear repulsion, not a full component dispatcher."""
+    """Supply only nuclear repulsion when prepared integrals own the other terms."""
 
     def __init__(
         self,
@@ -530,6 +530,25 @@ def complete_rks_gradient_diagnostic(
     ecp_budgets = None
     reduction_budget_bytes = 32 << 20
     range_budget_bytes = 256 << 20
+    direct_integral_capacity = None
+    direct_integral_inventory_bytes = 0
+    if execution == "native" and component_execution == "native":
+        from ._cpu_force_resources import cpu_direct_integral_reservation
+
+        direct_integral_capacity, direct_integral_inventory_bytes = (
+            cpu_direct_integral_reservation(state._source, basis.natom)
+        )
+    native_direct_integrals = direct_integral_capacity is not None
+    if native_direct_integrals:
+        # The legacy bound still gates admission. The prepared owner folds
+        # shell symmetry and accounts for its own work; the only remaining
+        # primitive records here are the unordered nuclear pairs.
+        work.update(
+            legacy_direct_primitive_record_bound=work["primitive_record_bound"],
+            primitive_record_bound=basis.natom * (basis.natom - 1) // 2,
+            ordered_quartets=0,
+            integral_quartet_passes=0,
+        )
     if max_host_bytes is not None:
         from ._cpu_force_resources import cpu_force_inventory
 
@@ -566,6 +585,7 @@ def complete_rks_gradient_diagnostic(
                 )
             ),
             native_fitted_integrals=native_fitted_integrals,
+            direct_integral_source_bytes=direct_integral_inventory_bytes,
             library=getattr(state._source, "_library", None),
         )
         host_bound = sum(inventory.values())
@@ -575,12 +595,18 @@ def complete_rks_gradient_diagnostic(
         work.update(
             additional_host_numeric_bound=host_bound,
             additional_host_budget=max_host_bytes,
+            host_inventory=inventory,
         )
         semilocal_budget_bytes = inventory["xc_tiles"]
         nonlocal_budget_bytes = inventory["nonlocal_force"]
         ecp_budgets = inventory["ecp_provider"], inventory["ecp_export_and_contraction"]
         reduction_budget_bytes = inventory["tensor_and_grid_arenas"]
-    elif state._source.hamiltonian == "scalar-semilocal-ecp":
+    if max_host_bytes is None and native_direct_integrals:
+        from ._cpu_force_resources import CPU_FORCE_HOST_CAP
+
+        if direct_integral_inventory_bytes > CPU_FORCE_HOST_CAP:
+            raise ValueError("CPU force additional-host byte budget exceeded")
+    if max_host_bytes is None and state._source.hamiltonian == "scalar-semilocal-ecp":
         from ._cpu_force_resources import CPU_FORCE_HOST_CAP
         from .resources_hf import _ecp_workspace
 
@@ -630,7 +656,7 @@ def complete_rks_gradient_diagnostic(
         else None
     )
     has_d_shell = any(shell.angular_momentum == 2 for shell in basis.shells)
-    if native_fitted_integrals:
+    if native_fitted_integrals or native_direct_integrals:
         native = (
             _NuclearExecutor(basis, cache, primitive_tile, compiler)
             if prepared_nuclear is None
@@ -662,10 +688,14 @@ def complete_rks_gradient_diagnostic(
     natom, n = basis.natom, basis.nao
     components = {name: np.zeros((natom, 3)) for name in plan.source_names}
     native_integral_components = None
+    native_direct_integral_components = None
     native_mixed_integrals = native_fitted_integrals and bool(
         plan.range_exchange_primitives
     )
     native_integral_resources: typing.Mapping[str, int] = MappingProxyType({})
+    native_direct_integral_resources: typing.Mapping[str, typing.Any] = (
+        MappingProxyType({})
+    )
     if native_fitted_integrals:
         integral_provider = getattr(
             state._source,
@@ -698,6 +728,30 @@ def complete_rks_gradient_diagnostic(
                 raise RuntimeError(
                     "density-fitted stationary integral source returned invalid output"
                 )
+    elif native_direct_integrals:
+        direct_provider = getattr(
+            state._source, "cpu_direct_integral_derivatives", None
+        )
+        if not callable(direct_provider):
+            raise NotImplementedError(
+                "quoted CPU Direct stationary source provider is unavailable"
+            )
+        native_integral = direct_provider(natom, direct_integral_capacity)
+        if native_integral is None:
+            raise NotImplementedError(
+                "quoted CPU Direct stationary source provider declined execution"
+            )
+        native_direct_integral_components, native_direct_integral_resources = (
+            native_integral
+        )
+        native_direct_integral_components = np.asarray(
+            native_direct_integral_components
+        )
+        if (
+            native_direct_integral_components.shape != (4, natom, 3)
+            or not np.isfinite(native_direct_integral_components).all()
+        ):
+            raise RuntimeError("CPU Direct stationary source returned invalid output")
     charges = np.asarray([atom.atomic_number for atom in basis.atoms]) - np.asarray(
         state._source.ecp_cores
     )
@@ -712,14 +766,18 @@ def complete_rks_gradient_diagnostic(
     # it never rebuilds method coefficients from a named-functional formula.
     integral_sources = (
         []
-        if native_fitted_integrals
+        if native_fitted_integrals or native_direct_integrals
         else [
             ("one_electron", 2),
             ("overlap_pulay", 2),
             ("coulomb", 4),
         ]
     )
-    if not native_fitted_integrals and plan.exchange is not None:
+    if (
+        not native_fitted_integrals
+        and not native_direct_integrals
+        and plan.exchange is not None
+    ):
         integral_sources.append(("exact_exchange", 4))
     for source, rank in integral_sources:
         iterator = product(range(n), repeat=rank)
@@ -796,6 +854,40 @@ def complete_rks_gradient_diagnostic(
         work["density_fitted_response_resources_included"] = False
         work["native_integral_resource_scope"] = (
             "compact-publication-and-host-one-electron-only"
+        )
+
+    if native_direct_integral_components is not None:
+        components["one_electron"] = np.ascontiguousarray(
+            native_direct_integral_components[0]
+        )
+        components["overlap_pulay"] = np.ascontiguousarray(
+            native_direct_integral_components[1]
+        )
+        components["coulomb"] = np.ascontiguousarray(
+            native_direct_integral_components[2]
+        )
+        if plan.exchange is not None:
+            components["exact_exchange"] = np.ascontiguousarray(
+                native_direct_integral_components[3]
+            )
+        elif np.any(native_direct_integral_components[3] != 0):
+            raise RuntimeError(
+                "semilocal Direct stationary source published unexpected K"
+            )
+        work.update(
+            stationary_integral_derivative_route="prepared-direct-cpu",
+            stationary_native_integral_sources=(
+                "one_electron",
+                "overlap_pulay",
+                "coulomb",
+                *(("exact_exchange",) if plan.exchange is not None else ()),
+            ),
+            native_integral_resources=dict(native_direct_integral_resources),
+            native_integral_resource_scope=(
+                "owned-source-and-weight-numeric-capacity; recurrence-scratch-excluded"
+            ),
+            direct_integral_recurrence_scratch_included=False,
+            direct_integral_ecp_residual_included=False,
         )
 
     range_native = None

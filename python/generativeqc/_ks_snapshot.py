@@ -945,6 +945,104 @@ class NativeKsSnapshot:
         work["density_fitted_response_resources_included"] = 0
         return immutable(output), MappingProxyType(work)
 
+    def cpu_direct_integral_source_capacity(self) -> int | None:
+        """Quote prepared Direct source/weight storage, excluding recurrence scratch."""
+        if self.backend != "cpu" or self.density_fitted:
+            return None
+        self.check_current()
+        query = getattr(
+            self._library,
+            "generativeqc_ks_snapshot_cpu_direct_integral_gradient_capacity_v1",
+            None,
+        )
+        if query is None:
+            return None
+        query.argtypes = [ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_uint64)]
+        query.restype = ct.c_int
+        capacity = ct.c_uint64()
+        status = query(self._batch._batch, self._handle, ct.byref(capacity))
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        if capacity.value == 0:
+            raise ArithmeticError("native Direct integral quote is empty")
+        return int(capacity.value)
+
+    def cpu_direct_integral_derivatives(
+        self, atom_count: int, maximum_bytes: int
+    ) -> typing.Any:
+        """Publish live CPU Direct H/Pulay/J/K sources without residual ECP."""
+        if self.backend != "cpu" or self.density_fitted:
+            return None
+        if type(atom_count) is not int or atom_count < 1:
+            raise ValueError("Direct derivative atom count must be positive")
+        if type(maximum_bytes) is not int or maximum_bytes < 1:
+            raise ValueError("Direct derivative budget must be positive")
+        capacity = self.cpu_direct_integral_source_capacity()
+        if capacity is None:
+            return None
+        if capacity > maximum_bytes:
+            raise MemoryError(
+                "CPU Direct integral sources exceed their native reservation"
+            )
+        evaluate = getattr(
+            self._library,
+            "generativeqc_ks_snapshot_cpu_direct_integral_gradient_v1",
+            None,
+        )
+        if evaluate is None:
+            return None
+        self.check_current()
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        output = np.empty((4, atom_count, 3), dtype=np.float64)
+        receipt = (ct.c_uint64 * 4)()
+        bounds = np.empty(2, dtype=np.float64)
+        status = evaluate(
+            self._batch._batch,
+            self._handle,
+            output.ctypes.data_as(ct.POINTER(ct.c_double)),
+            output.size,
+            maximum_bytes,
+            receipt,
+            len(receipt),
+            bounds.ctypes.data_as(ct.POINTER(ct.c_double)),
+            bounds.size,
+        )
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        owned, quartets, primitive_evaluations, screened = map(int, receipt)
+        if (
+            not output.nbytes <= owned <= maximum_bytes
+            or not np.isfinite(output).all()
+            or not np.isfinite(bounds).all()
+            or np.any(bounds < 0)
+        ):
+            raise ArithmeticError("invalid CPU Direct integral receipt")
+        resources = {
+            "direct_integral_native_numeric_capacity_bytes": owned,
+            "direct_integral_shell_quartets": quartets,
+            "direct_integral_primitive_evaluations": primitive_evaluations,
+            "direct_integral_screened_quartets": screened,
+            "direct_integral_omitted_coulomb_bound": float(bounds[0]),
+            "direct_integral_omitted_exchange_bound": float(bounds[1]),
+            "direct_integral_ecp_residual_included": 0,
+        }
+        return immutable(output), MappingProxyType(resources)
+
     def mixed_density_fitted_integral_derivatives(
         self,
         atom_count: int,

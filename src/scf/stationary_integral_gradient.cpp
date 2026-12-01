@@ -106,7 +106,8 @@ bool cpu_stationary_direct_force_work_admitted(const core::System& system, bool 
 }
 
 std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System& system,
-                                                             bool hybrid, bool unrestricted) {
+                                                             bool hybrid, bool unrestricted,
+                                                             bool include_ecp_residual) {
   using runtime::size_add;
   using runtime::size_mul;
   const auto basis = molecule::ao_count(system);
@@ -123,14 +124,14 @@ std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System&
                size_mul(size_add(largest_quartet, 12), hybrid ? 2 : 1));
   const auto offsets = size_mul(size_add(system.shells.size(), 1), sizeof(std::size_t));
   return size_add(size_add(size_mul(elements, sizeof(double)), offsets),
-                  integrals::ecp_gradient_workspace_capacity(system));
+                  include_ecp_residual ? integrals::ecp_gradient_workspace_capacity(system) : 0);
 }
 
 CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     const PreparedFockPlan& target, std::span<const double> density,
     std::span<const double> weighted_density, std::size_t maximum_numeric_bytes,
     std::span<const double> beta_density, std::span<const double> beta_weighted_density,
-    CpuStationaryForceScreening screening) {
+    CpuStationaryForceScreening screening, bool include_ecp_residual) {
   const auto& strategy = target.strategy();
   const bool hybrid = strategy.spec.exchange.present;
   const auto exact = [](const FockTermSpec& term) {
@@ -162,8 +163,8 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     throw std::invalid_argument("stationary Direct D/W is inconsistent or nonfinite");
   // Admit before allocating offsets or weights. The checked-grid ECP fallback
   // uses the same producer-specific bound here as in preparation.
-  const auto capacity =
-      cpu_stationary_direct_integral_gradient_capacity(system, hybrid, unrestricted);
+  const auto capacity = cpu_stationary_direct_integral_gradient_capacity(
+      system, hybrid, unrestricted, include_ecp_residual);
   if (capacity > maximum_numeric_bytes) throw std::bad_alloc();
   runtime::host_trace::Region trace("cpu_direct_stationary_integrals", nbf);
   std::vector<std::size_t> offsets;
@@ -217,7 +218,7 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     const auto hcore = [&] {
       runtime::host_trace::Region phase("cpu_stationary_hcore", nbf);
       return integrals::contract_weighted_one_electron_derivative(system, zeros, hcore_weights,
-                                                                  false);
+                                                                  false, include_ecp_residual);
     }();
     const auto pulay = [&] {
       runtime::host_trace::Region phase("cpu_stationary_pulay", nbf);

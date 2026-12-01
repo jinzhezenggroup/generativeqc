@@ -516,6 +516,7 @@ def check_spd_paired_endpoint(
     cold here means a fresh prepared SCF batch, not a fresh C++ toolchain cache.
     """
     from generativeqc import _stationary_cpu, resources_ks
+    from generativeqc._ks_snapshot import NativeKsSnapshot
     from generativeqc.batch import PreparedBatch
 
     original = _stationary_cpu.complete_rks_gradient_diagnostic
@@ -550,6 +551,13 @@ def check_spd_paired_endpoint(
                 PreparedBatch,
                 "_native_dft_force_eligible",
                 lambda self, index=None: False,
+            )
+            # Compare the same ordered work when the prepared Direct owner
+            # cannot offer a quote; otherwise the native consumer bypasses it.
+            patch.setattr(
+                NativeKsSnapshot,
+                "cpu_direct_integral_source_capacity",
+                lambda self: None,
             )
             patch.setattr(
                 resources_ks, "_native_host_fleet_inventory", compatibility_inventory
