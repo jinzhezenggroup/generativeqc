@@ -297,6 +297,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_cbs_execute_v1](#native-c-generativeqc-cbs-execute-v1)
 - [generativeqc_cbs_execution_result_release_v1](#native-c-generativeqc-cbs-execution-result-release-v1)
 - [generativeqc_r2scan3c_basis_record_v1](#native-c-generativeqc-r2scan3c-basis-record-v1)
+- [generativeqc_builtin_basis_record_query_v1](#native-c-generativeqc-builtin-basis-record-query-v1)
 
 (native-c-generativeqc-ks-nonlocal-grid-version-v1)=
 ## generativeqc_ks_nonlocal_grid_version_v1
@@ -7948,3 +7949,34 @@ runtime file access, provider initialization or numerical execution.
 
 **Units.** Decimal strings preserve the canonical source values; the record is spherical and
 basis exponents use inverse Bohr squared.
+
+(native-c-generativeqc-builtin-basis-record-query-v1)=
+## generativeqc_builtin_basis_record_query_v1
+
+Source: [builtin_basis_record.h](../../include/generativeqc/builtin_basis_record.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_builtin_basis_record_query_v1 ( const generativeqc_builtin_basis_record_request_v1 * request , generativeqc_builtin_basis_record_v1 * record ) ;
+```
+
+**Behavior.** Return the complete canonical BasisSet DTO generated from the same immutable
+bundled catalog as native basis expansion, including exact decimal strings, selected
+representation, ECP-free element identity, and source-pack provenance.
+
+**Inputs.** Versioned request/output records, an exact byte-counted built-in selector, and a
+Cartesian or real-spherical representation. The selector is not a path or custom record.
+
+**Outputs.** Publishes the canonical name, complete UTF-8 JSON record, and source-pack SHA-256.
+The JSON includes the BasisSet record checksum; representation participates in that checksum.
+
+**Lifetime.** Returned pointers borrow immutable loaded-library storage and require no context.
+Request name and both records are borrowed only during the call. Output extension tails stay
+intact. Refusal leaves the output record unchanged.
+
+**Errors.** ABI_MISMATCH for incompatible records; INVALID_ARGUMENT for malformed input,
+unsupported representation, unknown/custom name, aliasing or overflow. No fallback is tried.
+
+**Execution.** Synchronous host metadata lookup; no runtime JSON/file read, Python import, device,
+provider, normalization or scientific admission occurs.
+
+**Units.** Name/JSON/checksum counts are bytes; checksum count is 64.

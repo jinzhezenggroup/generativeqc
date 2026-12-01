@@ -3149,7 +3149,7 @@ class Calculator:
             "df_metric"
         )
         if not correlation_auxiliary and _basis_builtin.is_catalog_record(
-            selected_basis
+            selected_basis, library=self._library
         ):
             return _basis_builtin.create_system(
                 self._library, context, selected_basis, atoms, charge, multiplicity
