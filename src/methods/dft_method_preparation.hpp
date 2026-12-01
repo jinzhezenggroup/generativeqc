@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <memory>
 
 #include "dft/grid.hpp"
 #include "dft/nonlocal_correlation/vv10_runtime.hpp"
@@ -18,7 +20,16 @@ struct SemilocalPointProgram;
 struct RestrictedSemilocalPointProgram;
 }  // namespace generativeqc::dft
 
+namespace generativeqc::methods {
+class PreparedBatch;
+}
+
 namespace generativeqc::methods::detail {
+
+/** A detached, provider-free replay of the original resolved KS request. */
+using KsBatchReplay = std::function<std::unique_ptr<PreparedBatch>()>;
+std::size_t ks_batch_replay_bytes(const PreparedBatch& batch) noexcept;
+KsBatchReplay stage_ks_batch_replay(const PreparedBatch& batch);
 
 // Internal KS admission result, not a public method/ABI descriptor. Only
 // preparation may construct it; prepared owners consume a frozen copy.
@@ -31,6 +42,7 @@ struct NativeKsExecutionPlan {
   dft::nlc::Vv10Parameters nonlocal_parameters{};
   std::uint64_t nonlocal_maximum_bytes{};
   bool range_exchange{};
+  bool cosx_v1{};
   /** Frozen per batch item before its first energy: Direct LR versus matched RI-K. */
   bool density_fitted_range_exchange{};
   /** Physical coefficient from the compiler-resolved full-range contribution. */
