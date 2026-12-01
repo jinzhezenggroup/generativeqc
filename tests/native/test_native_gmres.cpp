@@ -1580,6 +1580,10 @@ void recycled_rhs_rank_extremes() {
   require(response_rhs_rank({square, 3, 3, 0, 3, 1}) == 2,
           "RHS rank lost the small-column Jacobi rotation");
 
+  const std::array<double, 4> subnormal{1.0, 0.0, 0.75, std::numeric_limits<double>::denorm_min()};
+  require(response_rhs_rank({subnormal, 2, 2, 0, 2, 1}) == 1,
+          "RHS rank did not accept a rotation below double precision");
+
   const std::array<double, 9> threshold{1e300, 0.0, 0.0, 0.0, 2e-12, 0.0, 0.0, 0.0, 5e-13};
   require(response_rhs_rank({threshold, 3, 3, 8, -3, -1}) == 2,
           "RHS rank changed the absolute tolerance for a reversed view");

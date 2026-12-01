@@ -112,6 +112,9 @@ inline std::size_t response_rhs_rank(const ResponseColumns& rhs) {
         if (coupling == 0.0) continue;
         const auto tangent = (right_norm >= left_norm ? coupling : -coupling) /
                              (diagonal_gap + std::hypot(diagonal_gap, coupling));
+        // A subnormal coupling can survive above but round to a zero angle
+        // here. The identity rotation cannot make this sweep progress.
+        if (tangent == 0.0) continue;
         const auto cosine = 1.0 / std::hypot(1.0, tangent);
         for (std::size_t index = 0; index < length; ++index) {
           const auto left_value = left[index];
