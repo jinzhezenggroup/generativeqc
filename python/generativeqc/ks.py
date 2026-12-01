@@ -1320,23 +1320,33 @@ def resolve_ks_options(
         named_ir, expected = resolve_ks_method(method)
     else:
         named_ir = _named_graph
-        expected = _named_functional(named_ir, named_ir.identifier)
     options = KsOptions() if options is None else options
     if not isinstance(options, KsOptions):
         raise TypeError("ks_options must be KsOptions")
 
     native_named_ir = named_ir
-    if not _is_pbe_d4_composition(named_ir):
+    named_pbe_d4 = _is_pbe_d4_composition(named_ir)
+    if not named_pbe_d4:
         electronic_projection = _dispersion_electronic_projection(named_ir)
         if electronic_projection is not None:
             native_named_ir = electronic_projection
+    if _named_graph is not None:
+        if _automatic_libxc_prefix(method) is None:
+            # Stable declarations preserve their published functional identity.
+            # The native receipt still supplies and validates the scientific graph.
+            expected = _named_functional(named_ir, named_ir.identifier)
+        elif named_pbe_d4:
+            expected = _native_pbe_d4_semilocal(named_ir)
+        else:
+            expected = _native_semilocal(native_named_ir)
+            ks_coefficients(native_named_ir)
     method_ir = native_named_ir
     # Calculator passes its resolved options to resource planning. Keep that
     # graph authoritative: rebinding the descriptive selector loses custom K.
     composition = options.composition or options._method_ir
     if composition is not None:
         method_ir = composition
-        if _is_pbe_d4_composition(named_ir):
+        if named_pbe_d4:
             if method_ir.identity != named_ir.identity:
                 raise NotImplementedError(
                     "public PBE-D4 requires the pinned named MethodIR without parameter overrides"
@@ -1344,8 +1354,10 @@ def resolve_ks_options(
             selected = _native_pbe_d4_semilocal(method_ir)
         else:
             selected = _native_semilocal(method_ir)
-        if parse_automatic_libxc_selector(method) is not None and (
-            SemilocalXCPrimitive(selected).semantic_payload()
+        if (
+            _named_graph is None
+            and parse_automatic_libxc_selector(method) is not None
+            and SemilocalXCPrimitive(selected).semantic_payload()
             != SemilocalXCPrimitive(expected).semantic_payload()
         ):
             raise NotImplementedError(
@@ -1361,7 +1373,7 @@ def resolve_ks_options(
             raise NotImplementedError(
                 "KS composition/spin disagrees with native family selector"
             )
-        if not _is_pbe_d4_composition(named_ir):
+        if not named_pbe_d4:
             ks_coefficients(method_ir)
         # Preserve the independent catalog projection's declaration order and
         # identity when options have already been resolved.
