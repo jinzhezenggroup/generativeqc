@@ -5,8 +5,9 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 
-#include "generativeqc/generativeqc.h"
+#include "generativeqc/builtin_basis_record.h"
 
 namespace {
 void require(bool condition, const char* message) {
@@ -51,6 +52,66 @@ void run() {
               !generativeqc_builtin_basis_resolve_name_v1(selector.data(), 257) &&
               !generativeqc_builtin_basis_resolve_name_v1(nullptr, 6),
           "builtin selection did not use the exact byte-counted alias");
+
+  auto record_request = versioned<generativeqc_builtin_basis_record_request_v1>();
+  record_request.name = "STO_3G";
+  record_request.name_count = std::strlen(record_request.name);
+  record_request.representation = GENERATIVEQC_BASIS_CARTESIAN;
+  auto record = versioned<generativeqc_builtin_basis_record_v1>();
+  require(generativeqc_builtin_basis_record_query_v1(&record_request, &record) ==
+                  GENERATIVEQC_STATUS_SUCCESS &&
+              std::string_view(record.canonical_name, record.canonical_name_count) == "sto-3g" &&
+              record.record_json_count > 0 && record.pack_checksum_count == 64 &&
+              std::strlen(record.pack_checksum) == 64,
+          "native basis record transport omitted canonical source identity");
+  const std::string_view cartesian_record(record.record_json, record.record_json_count);
+  require(cartesian_record.find("\"representation\":\"cartesian\"") != std::string_view::npos &&
+              cartesian_record.find("\"ecp_core_electrons\":0") != std::string_view::npos &&
+              cartesian_record.find("\"ecp_data\":null") != std::string_view::npos &&
+              cartesian_record.find(record.pack_checksum) != std::string_view::npos &&
+              cartesian_record.find(
+                  "\"checksum\":"
+                  "\"57f840292f55bef56089342640740d019174dff148ba5f00f056744b3eb74c6d\"") !=
+                  std::string_view::npos,
+          "canonical DTO omitted representation, ECP-free identity, or pack provenance");
+  const auto cartesian_record_result = record;
+  record_request.name = "sto-3g";
+  record_request.name_count = std::strlen(record_request.name);
+  require(generativeqc_builtin_basis_record_query_v1(&record_request, &record) ==
+                  GENERATIVEQC_STATUS_SUCCESS &&
+              record.record_json_count == cartesian_record_result.record_json_count &&
+              std::memcmp(record.record_json, cartesian_record_result.record_json,
+                          record.record_json_count) == 0,
+          "basis aliases did not transport the same exact canonical record");
+  record_request.representation = GENERATIVEQC_BASIS_SPHERICAL;
+  require(
+      generativeqc_builtin_basis_record_query_v1(&record_request, &record) ==
+              GENERATIVEQC_STATUS_SUCCESS &&
+          std::string_view(record.record_json, record.record_json_count)
+                  .find("\"representation\":\"spherical\"") != std::string_view::npos &&
+          std::string_view(record.record_json, record.record_json_count)
+                  .find("\"checksum\":"
+                        "\"cb4d7486a207478c98cb858e1d8b905335b17cef25cb44ae82333b9b6604505e\"") !=
+              std::string_view::npos &&
+          (record.record_json_count != cartesian_record_result.record_json_count ||
+           std::memcmp(record.record_json, cartesian_record_result.record_json,
+                       record.record_json_count) != 0),
+      "representation was omitted from the basis record identity");
+  const auto published_record = record;
+  record_request.name = "custom-ecp-basis";
+  record_request.name_count = std::strlen(record_request.name);
+  require(generativeqc_builtin_basis_record_query_v1(&record_request, &record) ==
+                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+              std::memcmp(&record, &published_record, sizeof(record)) == 0,
+          "custom/ECP basis name fell through to a built-in record or changed output");
+  record_request.name = "sto-3g";
+  record_request.name_count = std::strlen(record_request.name);
+  record_request.representation = static_cast<generativeqc_basis_representation>(99);
+  require(generativeqc_builtin_basis_record_query_v1(&record_request, &record) ==
+                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+              std::memcmp(&record, &published_record, sizeof(record)) == 0,
+          "invalid basis representation changed the published record");
+
   std::array<generativeqc_atom, 2> atoms{{{1, 0, 0, -0.7}, {1, 0, 0, 0.7}}};
   auto descriptor = versioned<generativeqc_builtin_basis_descriptor_v1>();
   descriptor.name = "STO_3G";
