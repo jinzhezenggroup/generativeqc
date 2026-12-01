@@ -115,6 +115,7 @@ void point_batch_cases(bool ragged = false) {
                 mixed.plan->point_batch_plan().compact_tiles == 4,
             "unsupported group disabled independent compact groups");
     local_ao_reference(mixed, basis, mixed_grid, mixed_maps, density(basis.nao, 2));
+    graph_capture(basis, mixed_grid, 1U, false, tile_points, &mixed_maps, 4, true, ragged, 0, true);
   }
   for (bool spherical : {false, true}) {
     auto molecule = system(3, spherical);
