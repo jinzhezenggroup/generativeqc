@@ -307,3 +307,9 @@ def native_grid_atomic_weights(
 ) -> NativeSnapshotVector:
     """Create a lazy measure vector corresponding to one native grid wire."""
     return NativeSnapshotVector(source, region=region, offset=offset, count=count)
+
+
+def snapshot_grid_point_count(grid: typing.Any) -> int:
+    """Query grid cardinality without materializing the ranged quadrature."""
+    count = getattr(grid, "point_count", None)
+    return count if isinstance(count, int) else len(grid.points)

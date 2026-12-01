@@ -109,6 +109,25 @@ generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v2(
     double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* work,
     std::size_t work_count);
 
+/** Private CPU semilocal compatibility publication. Returns AO, moving-grid,
+ * and Becke blocks and the owned numeric byte bound. Both caller buffers are
+ * unchanged if the source or capacity check fails. */
+generativeqc_status generativeqc_ks_snapshot_cpu_semilocal_compat_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::size_t tile_points,
+    double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* numeric_bytes);
+
+/** Private CPU nonlocal compatibility publication. Returns AO, moving-grid,
+ * and Becke blocks and a receipt (numeric capacity, actual pair evaluations).
+ * No caller storage changes on refusal or stale snapshot. */
+generativeqc_status generativeqc_ks_snapshot_cpu_nonlocal_compat_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::size_t tile_points,
+    double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* work,
+    std::size_t work_count);
+
+/** Private CPU Direct compatibility publication. Returns five source-major
+ * gradients: H' without residual ECP, Pulay, J, full-range K, and nuclei.
+ * Receipt: numeric bytes, canonical shell quartets, primitive evaluations.
+ * Both caller buffers remain untouched unless the live source succeeds. */
 generativeqc_status generativeqc_ks_snapshot_density_fitted_integral_gradient_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
     std::size_t count, std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count);

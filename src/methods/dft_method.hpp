@@ -208,6 +208,21 @@ generativeqc_status dft_cuda_integral_gradient_cached(
     std::size_t maximum_bytes, std::array<std::uint64_t, 9>& work, std::string& detail,
     bool combined_two_electron = false);
 
+/** Token-checked CPU VV10 compatibility sources from the prepared pair plan. */
+generativeqc_status dft_cpu_semilocal_compat_gradient_cached(
+    PreparedBatch& batch, std::size_t index, const dft::CudaKsFinalStateToken& expected,
+    const std::vector<scf::reference::Matrix>& density, std::size_t tile_points,
+    std::vector<double>& output, std::size_t maximum_bytes, std::uint64_t& numeric_bytes,
+    std::string& detail);
+
+generativeqc_status dft_cpu_nonlocal_compat_gradient_cached(
+    PreparedBatch& batch, std::size_t index, const dft::CudaKsFinalStateToken& expected,
+    const std::vector<scf::reference::Matrix>& density, std::size_t tile_points,
+    std::vector<double>& output, std::size_t maximum_bytes, std::array<std::uint64_t, 2>& work,
+    std::string& detail);
+
+/** Token-checked exact CPU compatibility sources: [H, Pulay, J, K, nuclear].
+ * H excludes residual ECP, which the caller accounts for as separate parts.
 /** Token-checked density-fitted stationary integral sources for CPU or CUDA.
  * Output is source-major [hcore, overlap/Pulay, J_DF, K_DF], each block
  * containing 3*Natom values. D/W must be the already validated snapshot frame. */

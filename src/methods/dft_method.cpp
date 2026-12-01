@@ -1618,6 +1618,68 @@ class KsPreparedState final : public KsSingleOwnerPort {
     return GENERATIVEQC_STATUS_SUCCESS;
   }
 
+  /** Use the prepared CPU semilocal program and the exact converged quadrature. */
+  generativeqc_status cpu_semilocal_compat_gradient(
+      const dft::CudaKsFinalStateToken& expected,
+      const std::vector<scf::reference::Matrix>& density, std::size_t tile_points,
+      std::vector<double>& output, std::size_t maximum_bytes, std::uint64_t& numeric_bytes,
+      std::string& detail) {
+    dft::CudaKsFinalStateToken current;
+    const auto status = final_state_token(current, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (current != expected || !tile_points || density.size() != expected.identity.model.spins)
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    const auto& plan = execution_plan_;
+    if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
+        (!plan.automatic_program &&
+         !dft::has_stationary_curated_xc_derivative(plan.semilocal_family)))
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    const auto owned =
+        dft::stationary_xc_component_capacity(basis_.nao, basis_.natom, grid_.point_count(), tile_points);
+    if (owned > maximum_bytes) {
+      detail = "CPU semilocal stationary derivative exceeds its numeric stage";
+      return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    }
+    auto response =
+        plan.automatic_program
+            ? dft::stationary_program_xc_derivative(basis_, grid_, density, tile_points,
+                                                   *plan.automatic_program, true)
+            : dft::stationary_curated_xc_derivative(
+                  basis_, grid_, density, tile_points, plan.semilocal_family,
+                  options_.semilocal_exchange_scale, options_.semilocal_correlation_scale, true);
+    output = std::move(response.components);
+    numeric_bytes = owned;
+    detail.clear();
+    return GENERATIVEQC_STATUS_SUCCESS;
+  }
+
+  /** Reuse the live CPU pair plan and its exact quadrature and active domain. */
+  generativeqc_status cpu_nonlocal_compat_gradient(
+      const dft::CudaKsFinalStateToken& expected,
+      const std::vector<scf::reference::Matrix>& density, std::size_t tile_points,
+      std::vector<double>& output, std::size_t maximum_bytes, std::array<std::uint64_t, 2>& work,
+      std::string& detail) {
+    dft::CudaKsFinalStateToken current;
+    const auto status = final_state_token(current, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (current != expected) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    const auto& model = expected.identity.model;
+    if (!nonlocal_ || backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
+        model.nonlocal_density_domain != dft::nlc::Vv10DensityDomain::MolecularV1 ||
+        !model.nonlocal_correlation || *model.nonlocal_correlation != nonlocal_->parameters())
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    if (!tile_points || density.size() != model.spins) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    const auto& grid = options_.nonlocal_grid ? *options_.nonlocal_grid : grid_;
+    std::size_t numeric_bytes{};
+    output = dft::nlc::stationary_vv10_derivative_components(
+        basis_, grid, density, *nonlocal_, tile_points, model.nonlocal_density_domain,
+        maximum_bytes, numeric_bytes);
+    work = {numeric_bytes, nonlocal_->last_execution_pair_evaluations()};
+    detail.clear();
+    return GENERATIVEQC_STATUS_SUCCESS;
+  }
+
+
   /** Reuse the exact retained response providers without claiming a complete
    * analytic force. The validated single-system snapshot supplies D/W and the
    * live token proves the SCF Hamiltonian and basis have not changed. */
@@ -3936,6 +3998,30 @@ class KsPreparedBatch final : public PreparedBatch,
     if (index < items_.size() && items_[index].plan)
       return items_[index].plan->cuda_integral_gradient_additional_device_bytes(expected, bytes,
                                                                                 detail);
+    detail = "KS batch item has no prepared final-state owner";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+
+  generativeqc_status cpu_semilocal_compat_gradient(
+      std::size_t index, const dft::CudaKsFinalStateToken& expected,
+      const std::vector<scf::reference::Matrix>& density, std::size_t tile_points,
+      std::vector<double>& output, std::size_t maximum_bytes, std::uint64_t& numeric_bytes,
+      std::string& detail) override {
+    if (index < items_.size() && items_[index].plan)
+      return items_[index].plan->cpu_semilocal_compat_gradient(
+          expected, density, tile_points, output, maximum_bytes, numeric_bytes, detail);
+    detail = "KS batch item has no prepared final-state owner";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+
+  generativeqc_status cpu_nonlocal_compat_gradient(
+      std::size_t index, const dft::CudaKsFinalStateToken& expected,
+      const std::vector<scf::reference::Matrix>& density, std::size_t tile_points,
+      std::vector<double>& output, std::size_t maximum_bytes, std::array<std::uint64_t, 2>& work,
+      std::string& detail) override {
+    if (index < items_.size() && items_[index].plan)
+      return items_[index].plan->cpu_nonlocal_compat_gradient(expected, density, tile_points,
+                                                                output, maximum_bytes, work, detail);
     detail = "KS batch item has no prepared final-state owner";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }

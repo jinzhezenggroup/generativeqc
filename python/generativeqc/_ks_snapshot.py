@@ -1091,6 +1091,114 @@ class NativeKsSnapshot:
             lazy_lr_device_owner=range_exchange and not self.range_density_fitted,
         )
 
+    def cpu_semilocal_compat_gradient(
+        self, tile_points: int, maximum_bytes: int
+    ) -> tuple[np.ndarray, int] | None:
+        """Read the live CPU semilocal AO, grid-translation and Becke blocks."""
+        evaluate = getattr(
+            self._library,
+            "generativeqc_ks_snapshot_cpu_semilocal_compat_gradient_v1",
+            None,
+        )
+        if evaluate is None:
+            return None
+        if type(tile_points) is not int or not 0 < tile_points <= 4096:
+            raise ValueError("invalid CPU semilocal derivative tile")
+        if type(maximum_bytes) is not int or not 0 < maximum_bytes <= 1 << 40:
+            raise ValueError("invalid CPU semilocal derivative budget")
+        self.check_current()
+        natom = self.metadata[3]
+        publication = 2 * 9 * natom * 8 + 8
+        if maximum_bytes <= publication:
+            raise MemoryError("CPU semilocal gradient exceeded its numeric stage")
+        output = np.empty((3, natom, 3), dtype=np.float64)
+        owned = ct.c_uint64()
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.POINTER(ct.c_uint64),
+        ]
+        evaluate.restype = ct.c_int
+        status = evaluate(
+            self._batch._batch,
+            self._handle,
+            tile_points,
+            output.ctypes.data_as(ct.POINTER(ct.c_double)),
+            output.size,
+            maximum_bytes - publication,
+            ct.byref(owned),
+        )
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        if status == _native.STATUS_OUT_OF_MEMORY:
+            raise MemoryError("CPU semilocal gradient exceeded its numeric stage")
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        if not output.nbytes <= owned.value <= maximum_bytes - publication:
+            raise ArithmeticError("invalid CPU semilocal gradient capacity receipt")
+        return immutable(output), owned.value + publication
+
+    def cpu_nonlocal_compat_gradient(
+        self, tile_points: int, maximum_bytes: int
+    ) -> tuple[np.ndarray, dict[str, int]] | None:
+        """Consume the live CPU VV10 AO, point-translation and Becke sources."""
+        evaluate = getattr(
+            self._library,
+            "generativeqc_ks_snapshot_cpu_nonlocal_compat_gradient_v1",
+            None,
+        )
+        if evaluate is None:
+            return None
+        if type(tile_points) is not int or not 0 < tile_points <= 1 << 32:
+            raise ValueError("invalid CPU nonlocal derivative tile")
+        if type(maximum_bytes) is not int or not 0 < maximum_bytes <= 1 << 40:
+            raise ValueError("invalid CPU nonlocal derivative budget")
+        self.check_current()
+        natom = self.metadata[3]
+        publication = 2 * 3 * natom * 3 * 8 + 2 * 8
+        if publication >= maximum_bytes:
+            raise MemoryError("CPU nonlocal gradient exceeded its numeric stage")
+        output = np.empty((3, natom, 3), dtype=np.float64)
+        usage = np.zeros(2, dtype=np.uint64)
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        status = evaluate(
+            self._batch._batch,
+            self._handle,
+            tile_points,
+            output.ctypes.data_as(ct.POINTER(ct.c_double)),
+            output.size,
+            maximum_bytes - publication,
+            usage.ctypes.data_as(ct.POINTER(ct.c_uint64)),
+            usage.size,
+        )
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        if status == _native.STATUS_OUT_OF_MEMORY:
+            raise MemoryError("CPU nonlocal gradient exceeded its numeric stage")
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        owned, pairs = map(int, usage)
+        if not output.nbytes <= owned <= maximum_bytes - publication:
+            raise ArithmeticError("invalid CPU nonlocal gradient capacity receipt")
+        return immutable(output), {
+            "nonlocal_native_numeric_bytes": owned + publication,
+            "nonlocal_native_pair_evaluations": pairs,
+        }
+
     def _decode_nonlocal_grid(self, options: typing.Any) -> None:
         """Read the native independent quadrature or its explicit absence."""
         from generativeqc_compiler.dft.grid import ExplicitGrid, GridSpec
