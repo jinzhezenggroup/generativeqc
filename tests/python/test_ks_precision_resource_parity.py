@@ -111,6 +111,10 @@ template<class... Arguments> unsigned ks_direct_derivative_order(Arguments&&...)
 template<class... Arguments> std::size_t ks_provider_bytes(Arguments&&...) { return 256; }
 template<class... Arguments> std::size_t ks_fitted_provider_budget(Arguments&&...) { return 256; }
 template<class... Arguments> int ks_fitted_projection_reservation(Arguments&&...) { return 0; }
+scf::Capacity ks_fitted_provider_capacity(const core::System&, const core::System*,
+                                          const scf::ScfOptions&, const NativeKsExecutionPlan&) {
+  return {};
+}
 std::optional<core::System> ks_auxiliary_for_system(const core::System&,
                                                   const std::optional<core::System>& auxiliary) {
   return auxiliary;

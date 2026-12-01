@@ -290,3 +290,57 @@ def test_host_fleet_does_not_interpret_cuda_nonlocal_subbudget(
         )
         is None
     )
+
+
+@pytest.mark.parametrize("memory_budget", [0, 4 << 20], ids=["automatic", "explicit"])
+def test_fitted_host_quote_uses_real_auxiliary_shape_and_selected_cap(
+    library: typing.Any,
+    memory_budget: int,
+) -> None:
+    """Calibrate the Python quote against the linked native owner capacity."""
+    assert hasattr(library, "generativeqc_resource_prepared_df_fock_cuda_v1")
+
+    def basis(nbf: int) -> dict:
+        return {
+            "nbf": nbf,
+            "cartesian_nbf": nbf,
+            "shells": nbf,
+            "primitives": nbf,
+            "maximum_angular": 0,
+        }
+
+    item = {
+        "atoms": 2,
+        "spins": 1,
+        "electrons": {"nalpha": 1},
+        "orbital": basis(2),
+        "auxiliary": basis(3),
+    }
+    # The fitted shape symbol also exists in CPU-only packages. Check the
+    # linked CUDA matrix inventory independently, without opening a device.
+    matrix_query = library.generativeqc_resource_ks_matrix_provider_cuda_v1
+    matrix_query.argtypes = [ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint64)]
+    matrix_query.restype = ctypes.c_int
+    matrix_capacity = ctypes.c_uint64()
+    status = matrix_query(item["orbital"]["nbf"], ctypes.byref(matrix_capacity))
+    if status == 2:
+        with pytest.raises(NotImplementedError, match="rejected the source"):
+            resources_ks._native_fitted_fock_inventory(
+                library, item, memory_budget=memory_budget, exchange=False
+            )
+        return
+    assert status == 0
+
+    small_auxiliary = resources_ks._native_fitted_fock_inventory(
+        library, item, memory_budget=memory_budget, exchange=False
+    )
+    larger_auxiliary = dict(item, auxiliary=basis(6))
+    large = resources_ks._native_fitted_fock_inventory(
+        library, larger_auxiliary, memory_budget=memory_budget, exchange=False
+    )
+    if memory_budget:
+        assert small_auxiliary.retained == large.retained == memory_budget
+        assert small_auxiliary.initial_setup == large.initial_setup == memory_budget
+    else:
+        assert large.initial_setup > small_auxiliary.initial_setup > 0
+    assert large.host > small_auxiliary.host > 0
