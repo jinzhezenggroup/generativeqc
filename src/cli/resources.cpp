@@ -934,8 +934,8 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
             "named correction owners exceed the equal-share dispersion memory budget";
         return false;
       }
-      retained = sum({retained, correction.plan_host_bytes, correction.execution_host_bytes,
-                      gcp_host});
+      retained =
+          sum({retained, correction.plan_host_bytes, correction.execution_host_bytes, gcp_host});
       device = sum({device, correction.device_bytes});
       if (correction.device_bytes) {
         auto& resident = plan["resident_bytes"]["device:" + std::to_string(options.device_id)];
@@ -1115,10 +1115,10 @@ CpuHostAdmission admit_cpu_host_budget(const RunOptions& options,
   // owner. A public name or the shared PBE spin carrier cannot do so.
   const bool direct_graph =
       program && program->cpu && method_generated::cpu_df_energy_program(program->identity);
-  const bool direct_ks =
-      (direct_graph || bound_3c) &&
-      options.density_fitting == GENERATIVEQC_DENSITY_FITTING_NONE && !options.initial_guess.kind &&
-      !options.cpu_packed_eri_bytes && !options.nonlocal_grid && !has_ecp;
+  const bool direct_ks = (direct_graph || bound_3c) &&
+                         options.density_fitting == GENERATIVEQC_DENSITY_FITTING_NONE &&
+                         !options.initial_guess.kind && !options.cpu_packed_eri_bytes &&
+                         !options.nonlocal_grid && !has_ecp;
   return {plan.at("peak_bytes").at("host").get<Bytes>(), plan.at("limits").at("host").get<Bytes>(),
           direct_ks ? program : nullptr};
 }

@@ -854,11 +854,12 @@ class KsPreparedState final : public KsSingleOwnerPort {
         !execution_plan_.dispersion.kind && !execution_plan_.d4_correction;
     // The bound 3c program uses the same stationary DF-J and geometry-only
     // correction owners whether the caller selected CPU fitting or resolved it.
-    const bool fitted_r2scan3c =
-        ordinary_fp64 && strategy.precision == scf::FockPrecision::Float64 &&
-        !spec.exchange.present && execution_plan_.semilocal_family == dft::SemilocalFamily::R2scan &&
-        execution_plan_.dispersion.composite_profile == 1 && d4_ &&
-        d4_->profile() == dft::dispersion::D4EEQProfile::r2scan3c;
+    const bool fitted_r2scan3c = ordinary_fp64 &&
+                                 strategy.precision == scf::FockPrecision::Float64 &&
+                                 !spec.exchange.present &&
+                                 execution_plan_.semilocal_family == dft::SemilocalFamily::R2scan &&
+                                 execution_plan_.dispersion.composite_profile == 1 && d4_ &&
+                                 d4_->profile() == dft::dispersion::D4EEQProfile::r2scan3c;
     const bool automatic_cpu_fit =
         (ordinary_df_j || (composite && !host_range) || ordinary_uncorrected_auto_fit ||
          fitted_r2scan3c) &&
@@ -4268,7 +4269,7 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     for (const auto& system : systems) {
       const auto count = system.atoms.size();
       if (dispersion->kind == 3 ? !d4_runtime_atom_count_indexable(backend, count)
-                               : count > kD3ReplayAtomLimit)
+                                : count > kD3ReplayAtomLimit)
         throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                           "dispersion topology exceeds the provider's atom indexing range");
       atom_counts.push_back(static_cast<std::uint32_t>(count));
