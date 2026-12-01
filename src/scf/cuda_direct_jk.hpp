@@ -52,12 +52,15 @@ std::size_t cuda_direct_jk_device_bytes(std::size_t batch, std::size_t nao, std:
  * Optional allocations never consume the promise's mandatory credit.
  * When shell metadata is available, cartesian_nao supplies the exact per-item
  * Cartesian dimension. Zero retains the conservative shape-only envelope.
+ * reserve_canonical includes the concurrent dense canonical source required
+ * by the bounded through-f value and stationary derivative portfolio.
  */
 std::size_t cuda_direct_coulomb_device_bytes(std::size_t batch, std::size_t nao, std::size_t atoms,
                                              std::size_t shells, std::size_t primitives,
                                              unsigned derivative_order = 0,
                                              bool reserve_optional_md = false,
-                                             std::size_t cartesian_nao = 0);
+                                             std::size_t cartesian_nao = 0,
+                                             bool reserve_canonical = false);
 
 /** Conservative host/device headroom for an individual through-d MD-J owner.
  * This allocation-free query shares the native optional storage ceiling. Host

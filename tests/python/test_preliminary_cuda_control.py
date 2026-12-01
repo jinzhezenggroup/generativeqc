@@ -264,7 +264,7 @@ void set_coordinates(System& system, const std::vector<double>& positions) {
 // BIND_BATCH_ITEM
 }
 void add_transfers(int& previous, int current) { previous += current; }
-struct ExecutionPlan { bool automatic_program{}; int semilocal_family{}; };
+struct ExecutionPlan { bool automatic_program{}, cosx_v1{}; int semilocal_family{}; };
 const char* ks_semilocal_family_name(const ExecutionPlan&) { return "probe"; }
 struct Plan {
   System system_;
@@ -286,10 +286,11 @@ struct Plan {
   }
   void add_prepared_native_forces(Result&) { throw std::logic_error("unexpected force request"); }
   void apply_dispersion(Result&) {}
+  void publish_cosx_warm_density() {}
   // This fixture models cold preparation without a NumericCap DF reservation.
   // The production batch preflight must see that there is no energy-only promise.
   bool has_energy_only_df_capacity_promise() const noexcept { return false; }
-  scf::ScfResult run_cpu(const std::vector<double>*, bool, bool, bool,
+  scf::ScfResult run_host(const std::vector<double>*, bool, bool, bool,
                          const scf::RksColdFockDamping*) {
     throw std::logic_error("unexpected CPU execution");
   }

@@ -130,6 +130,7 @@ def test_prepared_admission_retains_graph_and_capacity(
         '#include "dft/r2scan_rvv10_model.hpp"\n'
         '#include "dft/semilocal_family.hpp"\n'
         '#include "dft/cuda_stationary_capacity.hpp"\n'
+        '#include "methods/named_ks_catalog.hpp"\n'
         + emit_native_stationary_registry_cpp(("pbe_rks", "pbe_uks", "m06_2x_rks"))
         + r"""
 namespace generativeqc::dft {
@@ -175,6 +176,7 @@ struct NativeKsExecutionPlan {
   double full_range_exchange{}, short_range_exchange{}, long_range_exchange{}, range_omega{};
   dft::nlc::Vv10Parameters nonlocal_parameters{};
   dft::SemilocalFamily semilocal_family{dft::SemilocalFamily::Pbe};
+  named_ks::Dispersion dispersion{};
 };
 unsigned ks_xc_functional_code(const NativeKsExecutionPlan& plan) { return plan.functional; }
 unsigned ks_scf_domain_version(const NativeKsExecutionPlan& plan) { return plan.domain; }

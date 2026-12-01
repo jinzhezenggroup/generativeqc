@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, KsOptions, _native
+from generativeqc import Calculator, KsOptions, _native, _stationary_cpu_streaming
 from generativeqc._dft_gradient import StationaryKsState
 from generativeqc._stationary_cpu import complete_rks_gradient_diagnostic
 from generativeqc_compiler.dft import NativeAO
@@ -14,8 +14,13 @@ from test_ecp_stationary_cpu import GRID, reference
 
 
 @pytest.mark.parametrize("method,ecp", [("pbe0-rks", False), ("pbe-uks", True)])
+@pytest.mark.parametrize("prepared_nuclear", [True, False])
 def test_prepared_cpu_direct_sources_are_bounded_and_match_reference(
-    method: str, ecp: bool, tmp_path: Path
+    method: str,
+    ecp: bool,
+    prepared_nuclear: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     gto = pytest.importorskip("pyscf.gto")
     if ecp:
@@ -93,6 +98,24 @@ def test_prepared_cpu_direct_sources_are_bounded_and_match_reference(
             assert list(receipt) == [41] * 4
             assert list(bounds) == [51.0] * 2
 
+            def unavailable_component_executor(
+                *_args: object, **_kwargs: object
+            ) -> None:
+                pytest.fail("prepared Direct forces must not load legacy components")
+
+            monkeypatch.setattr(
+                _stationary_cpu_streaming,
+                "CompiledComponentExecutor",
+                unavailable_component_executor,
+            )
+            if not prepared_nuclear:
+                # Older packages can lack the nuclear symbol even with a usable
+                # Direct integral provider. The nuclear-only fallback must work.
+                monkeypatch.setattr(
+                    source._library,
+                    "generativeqc_ks_snapshot_cpu_nuclear_gradient_v1",
+                    None,
+                )
             result = complete_rks_gradient_diagnostic(
                 state,
                 basis,
@@ -104,7 +127,10 @@ def test_prepared_cpu_direct_sources_are_bounded_and_match_reference(
                 result.work["stationary_integral_derivative_route"]
                 == "prepared-direct-cpu"
             )
-            assert result.work["nuclear_pair_records"] == 1
+            if prepared_nuclear:
+                assert result.work["nuclear_pair_records"] == 1
+            else:
+                assert "nuclear_gradient_route" not in result.work
             assert (
                 result.work["primitive_record_bound"]
                 == result.work["primitive_records"]
@@ -119,6 +145,22 @@ def test_prepared_cpu_direct_sources_are_bounded_and_match_reference(
             reference_energy, gradient = reference(mol, state, method)
             assert energy == pytest.approx(reference_energy, abs=2e-8)
             np.testing.assert_allclose(result.gradient, gradient, rtol=0, atol=1e-7)
+
+            if prepared_nuclear and not ecp:
+                baseline = complete_rks_gradient_diagnostic(
+                    state,
+                    basis,
+                    execution="native",
+                    component_execution="python",
+                    cache=tmp_path,
+                    max_host_bytes=256 << 20,
+                )
+                assert baseline.work["ordered_quartets"] > 0
+                assert baseline.work["primitive_records"] > 1
+                for name, component in result.components.items():
+                    np.testing.assert_allclose(
+                        baseline.components[name], component, rtol=0, atol=1e-10
+                    )
 
             batch.execute(strict=True, properties=("energy",))
             assert evaluate_raw(capacity) == _native.STATUS_INVALID_ARGUMENT

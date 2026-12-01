@@ -85,6 +85,7 @@ class BatchItemResult:
     # Physical commutator at the returned density; absent for unsupported methods.
     physical_residual_rms: float | None = None
     ks_diagnostic: KsDiagnostic | None = None
+    exchange_provider: str | None = None
     correlation: CorrelationResult | None = None
     cc_performance: CcPerformanceResult | None = None
     dispersion: object | None = None
@@ -140,6 +141,19 @@ class BatchResult:
             failures.append(message)
         if failures:
             raise RuntimeError("batched item failures: " + "; ".join(failures))
+
+
+@dataclass(frozen=True)
+class _ProgressiveNativeHandleTransfer:
+    """Prepared-batch handles offered for synchronous native ownership."""
+
+    batch: int
+    context: int
+    owner: typing.Any = field(repr=False, compare=False)
+
+    def commit(self) -> None:
+        """Mark the offered handles borrowed by Python and owned by native code."""
+        self.owner._progressive_native_handles_owned = True
 
 
 class PreparedBatch:
@@ -265,7 +279,7 @@ class PreparedBatch:
             if not (
                 ks_export
                 and calculator._native_cpu_second_order
-                and _hessian_request is None
+                and (_hessian_request is None or resource_plan is not None)
                 and _cold_rks_fock is None
                 and not shell_class_profiling
                 and not inactive_eigensolver_profiling
@@ -531,7 +545,7 @@ class PreparedBatch:
                 resource_native_name is None
                 or self._cpu_df_plan
                 or any(
-                    component not in requests
+                    component not in requests and component != _hessian_request
                     for component in self.resource_plan.requests
                 )
             ):
@@ -642,6 +656,7 @@ class PreparedBatch:
         )
         self._context = ctypes.c_void_p()
         self._batch = ctypes.c_void_p()
+        self._progressive_native_handles_owned = False
         auxiliary_handle = ctypes.c_void_p()
         self._shell_class_profiling = shell_class_profiling
         self._inactive_eigensolver_profiling = inactive_eigensolver_profiling
@@ -1417,6 +1432,7 @@ class PreparedBatch:
             CPU_DF_FORCE_PRIMITIVE_CAP,
             CPU_FORCE_HOST_CAP,
             CPU_MIXED_DF_INTEGRAL_TERMS,
+            cpu_direct_integral_reservation,
             cpu_force_inventory,
             qualified_basis,
             qualified_direct_semilocal_context,
@@ -1538,6 +1554,17 @@ class PreparedBatch:
                 )
                 if state._source.hamiltonian != expected_hamiltonian:
                     raise ValueError("public CPU force Hamiltonian identity mismatch")
+                # Only the live snapshot can quote its prepared Direct owner.
+                # Refuse this combined bound before any derivative provider runs.
+                _, direct_bytes = cpu_direct_integral_reservation(
+                    state._source, basis.natom
+                )
+                if direct_bytes:
+                    inventory["direct_integral_sources"] = direct_bytes
+                    if sum(inventory.values()) > CPU_FORCE_HOST_CAP:
+                        raise ValueError(
+                            "CPU force additional-host byte budget exceeded"
+                        )
                 result = complete_rks_gradient_diagnostic(
                     state,
                     basis,
@@ -2367,6 +2394,11 @@ class PreparedBatch:
                     bucket_id=output.bucket_id,
                     warm_start_used=bool(output.warm_start_used),
                     warm_start_fallback=bool(output.warm_start_fallback),
+                    exchange_provider=(
+                        self._calculator._ks_options.exchange_provider
+                        if succeeded and self._calculator._ks_options is not None
+                        else None
+                    ),
                     basis_metadata=deepcopy(self._basis_metadata[index]),
                     precision=precision,
                     incremental_direct_jk=self._calculator._incremental_direct_jk_diagnostic(
@@ -2651,13 +2683,86 @@ class PreparedBatch:
                 self._stationary_cuda_execution.close()
             self._stationary_cuda_execution = None
         if self._batch.value:
-            self._library.generativeqc_batch_destroy(self._batch)
+            if not self._progressive_native_handles_owned:
+                self._library.generativeqc_batch_destroy(self._batch)
             self._batch = ctypes.c_void_p()
         if self._context.value:
-            self._library.generativeqc_context_destroy(self._context)
+            if not self._progressive_native_handles_owned:
+                self._library.generativeqc_context_destroy(self._context)
             self._context = ctypes.c_void_p()
+        self._progressive_native_handles_owned = False
         if self._resource_ledger is not None:
             self._resource_ledger.close()
+
+    def _progressive_native_handle_transfer(
+        self, *, scheduler_library: typing.Any
+    ) -> _ProgressiveNativeHandleTransfer | None:
+        """Offer only isolated, ordinary one-item CPU RHF/UHF handles.
+
+        The progressive native controller borrows these handles only during its
+        synchronous callback schedule and destroys batch before context. Plans
+        with resource leases, auxiliary providers, or Python-owned sidecars keep
+        the existing Python close path. The scheduler and prepared owner must
+        also resolve to the same native image and source identity because the
+        scheduler's destroy functions consume both transferred handles.
+        """
+        self._ensure_open()
+        if self._progressive_native_handles_owned:
+            raise RuntimeError("progressive native handles were already transferred")
+        try:
+            same_native_image = os.path.samefile(
+                self._library._name, scheduler_library._name
+            )
+            same_source_identity = (
+                self._library.generativeqc_get_source_identity()
+                == scheduler_library.generativeqc_get_source_identity()
+            )
+        except (AttributeError, OSError, TypeError, ValueError):
+            same_native_image = False
+            same_source_identity = False
+        calculator = self._calculator
+        eligible = (
+            same_native_image
+            and same_source_identity
+            and len(self._systems) == 1
+            and calculator._device_name == "cpu"
+            and calculator._method in (_native.METHOD_RHF, _native.METHOD_UHF)
+            and calculator._density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and calculator._auxiliary_basis is None
+            and calculator._initial_guess is None
+            and calculator._resource_budget is None
+            and calculator._dispersion_method_ir is None
+            and self.resource_plan is None
+            and self._resource_ledger is None
+            and self._resource_prepare is None
+            and self.resource_diagnostics is None
+            and self._host_hessian_workspace_bytes is None
+            and self._hessian_request is None
+            and not self._shell_class_profiling
+            and not self._inactive_eigensolver_profiling
+            and self._ks_export
+            and not self._output_aware_cpu_forces
+            and not self._cpu_hybrid_energy_plan
+            and self._dispersion_batch is None
+            and self._native_dispersion is None
+            and self._stationary_cuda_execution is None
+            and self._snapshot_grid_cache is None
+            and self._fixed_ks_resource_replay is None
+            and not self._packed_force_plan
+            and not self._dense_force_plan
+            and not self._cpu_df_plan
+            and not self._cpu_df_force_plan
+            and not self._cpu_direct_host_plan
+            and not self._cpu_direct_host_force_plan
+            and not self._cuda_ks_host_plan
+            and self._batch.value
+            and self._context.value
+        )
+        if not eligible:
+            return None
+        return _ProgressiveNativeHandleTransfer(
+            self._batch.value, self._context.value, self
+        )
 
     def __enter__(self) -> Self:
         """Require an open batch and return it for context-managed use."""

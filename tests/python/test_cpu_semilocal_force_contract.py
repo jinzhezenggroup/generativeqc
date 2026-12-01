@@ -618,6 +618,94 @@ def test_explicit_force_numeric_caps_stay_closed(
         assert 0 < sum(inventory.values()) < CPU_FORCE_HOST_CAP
 
 
+@pytest.mark.parametrize("method", ("pbe-rks", "wb97m-v-rks"))
+@pytest.mark.parametrize(
+    ("headroom", "has_quote", "expected"),
+    (
+        (-1, True, "base-refusal"),
+        (0, False, "admitted"),
+        (687, True, "direct-refusal"),
+        (688, True, "admitted"),
+    ),
+    ids=("before-snapshot", "no-quote", "one-byte-short", "exact"),
+)
+def test_public_cpu_force_admits_the_direct_reservation_before_execution(
+    fake_native: typing.Any,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    headroom: int,
+    has_quote: bool,
+    expected: str,
+) -> None:
+    from generativeqc import _cpu_force_resources, _stationary_cpu
+    from generativeqc._dft_gradient import StationaryKsState
+    from generativeqc_compiler import dft
+
+    grid = GridSpec(8, 4, 8)
+    calc = Calculator(method=method, ks_options=KsOptions(grid=grid))
+    plan = calc.ks_options.execution_plan
+    basis = SimpleNamespace(
+        natom=2, nao=2, nprimitive=6, shells=(SimpleNamespace(angular_momentum=0),)
+    )
+
+    class AO:
+        def __enter__(self) -> typing.Any:
+            return basis
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    base_bytes = sum(
+        cpu_force_inventory(
+            basis,
+            grid_points=grid.point_count((1, 1)),
+            ecp_terms=0,
+            nonlocal_correlation=plan.nonlocal_correlation is not None,
+            range_exchange_sources=sum(
+                term.operator in ("short-range", "long-range") for term in plan.exchange
+            ),
+            library=fake_native.library,
+        ).values()
+    )
+    source = SimpleNamespace(
+        backend="cpu",
+        hamiltonian="all-electron",
+        method_ir=calc.ks_options.method_ir,
+        cpu_direct_integral_source_capacity=Mock(
+            return_value=256 if has_quote else None
+        ),
+        close=Mock(),
+    )
+    # Two atoms use 432 publication bytes in addition to the 256-byte quote.
+    cap = base_bytes + headroom
+    snapshot = Mock(return_value=SimpleNamespace(_source=source))
+    derivative = Mock(return_value=SimpleNamespace(gradient=np.zeros((2, 3)), work={}))
+    monkeypatch.setattr(dft, "NativeAO", lambda *args, **kwargs: AO())
+    monkeypatch.setattr(StationaryKsState, "from_native", snapshot)
+    monkeypatch.setattr(_stationary_cpu, "complete_rks_gradient_diagnostic", derivative)
+    monkeypatch.setattr(_cpu_force_resources, "CPU_FORCE_HOST_CAP", cap)
+
+    with calc.prepare_batch([H2]) as batch:
+        if expected == "admitted":
+            result = batch.execute(strict=True, properties=FORCES)
+            np.testing.assert_array_equal(result.items[0].forces, np.zeros((2, 3)))
+            derivative.assert_called()
+        else:
+            with pytest.raises(
+                RuntimeError, match="additional-host byte budget exceeded"
+            ):
+                batch.execute(strict=True, properties=FORCES)
+            derivative.assert_not_called()
+
+    if expected == "base-refusal":
+        snapshot.assert_not_called()
+        source.cpu_direct_integral_source_capacity.assert_not_called()
+        source.close.assert_not_called()
+    else:
+        snapshot.assert_called()
+        source.close.assert_called_once()
+
+
 @pytest.mark.parametrize("failure", [MemoryError, ValueError])
 def test_constructor_failure_still_releases_handles(
     fake_native: typing.Any, failure: type[Exception]

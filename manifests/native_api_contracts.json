@@ -1233,7 +1233,7 @@
     "generativeqc::prepare_named_ks": {
       "kind": "cpp-operation",
       "header": "include/generativeqc/ks.hpp",
-      "signature_sha256": "f75f8c72dc711bc994c30c4f9f222ef594c3cbe4d778e17b2c6412235aa4f352",
+      "signature_sha256": "77fe5ae5b1092b2d79a8b6e85eb5d52f9acac93c35e06e3c4b7f80bf584042a3",
       "required_facets": [
         "behavior",
         "errors",
@@ -4186,6 +4186,22 @@
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",
       "signature_sha256": "967dedde3cb69b184171cf3232649892335206a92c4815f72252c19ae1f627aa",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_r2scan3c_basis_record_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/method_catalog.h",
+      "signature_sha256": "da63cf54131c74fb57036fba71fe0524f603c4c598dcde234242a22eb70bf069",
       "required_facets": [
         "behavior",
         "errors",
