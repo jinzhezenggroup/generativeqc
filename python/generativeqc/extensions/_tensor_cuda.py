@@ -73,7 +73,7 @@ def build_public_cuda(
     plan: TensorPlan,
     resources: dict[str, int],
     *,
-    compiler: Path | None,
+    compiler: str | Path | None,
     cache: Path,
     compile_timeout: float,
     device: int,
@@ -92,7 +92,7 @@ def build_public_cuda(
     nvcc = find_nvcc() if compiler is None else shutil.which(str(compiler))
     if nvcc is None:
         raise RuntimeError("target='cuda' requires an available NVCC toolchain")
-    adapter = CudaCompilerAdapter(Path(nvcc), plan.target, compile_timeout)
+    adapter = CudaCompilerAdapter(Path(nvcc).absolute(), plan.target, compile_timeout)
     artifact = compile_cuda(plan, adapter, cache)
     return _CudaTensorProgram(plan, artifact, resources, device)
 

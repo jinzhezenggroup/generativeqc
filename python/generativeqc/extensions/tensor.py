@@ -301,7 +301,7 @@ def compile(
         native = build_public_cuda(
             plan,
             resources,
-            compiler=None if compiler is None else Path(compiler),
+            compiler=compiler,
             cache=cache_path,
             compile_timeout=timeout,
             device=ordinal,

@@ -15,6 +15,8 @@ from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from generativeqc_compiler.tensor.cuda_plan import TensorPlan
+
 CUDA = {"target": "cuda", "cuda_arch": "sm_120"}
 
 
@@ -81,6 +83,33 @@ def test_cuda_missing_explicit_toolchain_has_no_fallback(tmp_path: Path) -> None
             _program(), compiler=tmp_path / "missing-nvcc", cache=tmp_path, **CUDA
         )
     assert not list(tmp_path.iterdir())
+
+
+def test_cuda_selects_explicit_relative_compiler(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from generativeqc_compiler.tensor import cuda_execute
+
+    local = tmp_path / "nvcc"
+    fallback = tmp_path / "bin" / "nvcc"
+    fallback.parent.mkdir()
+    for compiler in (local, fallback):
+        compiler.touch(mode=0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(fallback.parent))
+    monkeypatch.delenv("NVCC_PREPEND_FLAGS", raising=False)
+    monkeypatch.delenv("NVCC_APPEND_FLAGS", raising=False)
+
+    class EndOfProbe(Exception):
+        pass
+
+    def capture(plan: TensorPlan, compiler: CudaCompilerAdapter, cache: Path) -> None:
+        assert compiler.nvcc == local
+        raise EndOfProbe
+
+    monkeypatch.setattr(cuda_execute, "compile_cuda", capture)
+    with pytest.raises(EndOfProbe):
+        tensor.compile(_program(), compiler="./nvcc", cache=tmp_path, **CUDA)
 
 
 def test_cuda_refuses_target_or_arithmetic_overrides(
