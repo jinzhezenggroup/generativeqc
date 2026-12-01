@@ -281,7 +281,7 @@ The same retention checker also enforces the optional
 `benchmark_results_max_bytes` policy field across **all** indexed files under
 `benchmarks/results/`, including manifests and summaries. Its current budget is
 108,868,874 bytes. The
-[rMD17 dataset-scale projection](../../benchmarks/results/rmd17-pilot-20261129/README.md#dataset-scale-projection)
+[rMD17 dataset-scale projection](../../benchmarks/results/rmd17-pilot-20261129/README.md)
 adds 27,908 bytes to the prior 108,840,966-byte limit. The
 [rMD17 DFT label-production pilot](../../benchmarks/results/rmd17-pilot-20261129/README.md)
 adds 2,035,791 bytes to the prior 106,805,175-byte limit. The
