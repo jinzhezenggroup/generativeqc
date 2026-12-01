@@ -1,4 +1,4 @@
-"""Preserve raw journals and process output in a compact allocation bundle."""
+"""Preserve endpoint journals and acquired-file identities, not process logs."""
 
 import argparse
 import hashlib
@@ -6,7 +6,7 @@ import json
 import lzma
 from pathlib import Path
 
-from protocol import load
+from protocol import sha
 
 
 def redact(text: str, assets_path: str, python_root: str | None) -> str:
@@ -26,11 +26,7 @@ def main() -> None:
     )
     args = parser.parse_args()
     allocation = args.allocation
-    sources = [
-        allocation / "provenance.json",
-        *sorted(allocation.glob("*.jsonl")),
-        *sorted(allocation.glob("*.txt")),
-    ]
+    sources = [allocation / "provenance.json", *sorted(allocation.glob("*.jsonl"))]
     files = {path.name: path.read_bytes() for path in sources}
     sanitized = {
         name: redact(
@@ -57,15 +53,17 @@ def main() -> None:
         "provenance": json.loads(sanitized["provenance.json"]),
         "journals": journals,
         "torn_final_lines": torn,
-        "process_output": {
-            name: text for name, text in sanitized.items() if name.endswith(".txt")
-        },
         "acquired_sha256": {
             name: hashlib.sha256(contents).hexdigest()
             for name, contents in files.items()
         },
     }
-    if not bundle["journals"] or not load(allocation / "provenance.json")["systems"]:
+    # Logs stay in the acquisition directory. Stream their original bytes into
+    # the hash without reading them into the JSON or the packer's memory.
+    bundle["acquired_sha256"].update(
+        (path.name, sha(path)) for path in sorted(allocation.glob("*.txt"))
+    )
+    if not bundle["journals"] or not bundle["provenance"]["systems"]:
         raise ValueError("allocation has no endpoint journal")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with lzma.open(args.output, "xt", preset=6) as stream:
