@@ -10,7 +10,14 @@ from test_treutler_endpoints import WATER, reference, require_endpoint
 
 
 @pytest.mark.parametrize(
-    ("name", "libxc_id"), (("B3LYP3", 394), ("B3LYP5", 475), ("MB3LYP-RC04", 437))
+    ("name", "libxc_id"),
+    (
+        ("B3LYP3", 394),
+        ("B3LYP5", 475),
+        ("MB3LYP-RC04", 437),
+        ("B3LYP-MCM1", 461),
+        ("B3P86-NWCHEM", 315),
+    ),
 )
 @pytest.mark.parametrize("spin", (0, 1))
 def test_slater_exchange_hybrids_match_libxc_molecular_energy(
