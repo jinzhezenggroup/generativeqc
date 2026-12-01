@@ -327,7 +327,7 @@ the `full_df` entries of these files, and the `full_df` records fetched at the
 end are byte-identical to those fetched then, so the interim files are not
 retained. Library sha256 and native source
 identity re-checked inside the job (`library-sha256.txt`,
-`library-identity.txt`).
+`library-identity.txt`; both runs match the shared receipts below).
 
 Reference = the published conventional all-electron CCSD(T) labels, converted
 with the IT calorie. Step 2 puts their noise at ~2e-7 Eh (energy) and <1e-7
@@ -455,9 +455,10 @@ Retained here (compact, reviewed evidence):
   by `qz-cpu-notebook (redacted)`; nothing else changed).
 - Steps 3–5: every GenerativeQC structure record (`gpu/received/<run>/<molecule>-<mode>/records.jsonl`,
   `summary.json`), every Psi4 DFOCC record (`cpu/received/out/<chunk>/`),
-  `library-sha256.txt`, `library-identity.txt`, `nvidia-smi.txt` per GPU job,
   and the derived `analysis-tune.json`, `analysis-measure.json`,
-  `throughput-measure.json`.
+  `throughput-measure.json`. The [GPU provenance](gpu/received/provenance/)
+  retains one copy of the identical library receipts, shared hardware and
+  driver facts, and separate PCI IDs and original snapshot hashes per job.
 
 The GenerativeQC records are the original streams with the native telemetry
 inside `correlation` and `cc_performance` reduced to the fields listed in

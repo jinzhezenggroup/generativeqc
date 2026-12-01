@@ -27,6 +27,28 @@ def archive(path: Path, records: JsonObject | list[JsonObject]) -> None:
         json.dump(records, stream, separators=(",", ":"), allow_nan=False)
 
 
+def cpu_cases(raw: Path, replay: ModuleType) -> JsonObject:
+    """Capture receipts, including cases without any completed displacement."""
+    return {
+        case.name: replay.files(case) for case in sorted(raw.iterdir()) if case.is_dir()
+    }
+
+
+def capture_superseded_cpu(paths: list[Path], replay: ModuleType) -> None:
+    """Keep historical attempts distinct under their verified shared environment."""
+    target = ROOT / "superseded-cpu-receipts.json.xz"
+    receipts: JsonObject = {"runs": {}}
+    for raw in paths:
+        provenance = replay.read_json(raw / "provenance.json")
+        if receipts.setdefault("provenance", provenance) != provenance:
+            raise ValueError(f"superseded CPU environment differs: {raw}")
+        run = raw.parent.name
+        cases = cpu_cases(raw, replay)
+        if receipts["runs"].setdefault(run, cases) != cases:
+            raise ValueError(f"superseded CPU run has conflicting receipts: {run}")
+    archive(target, {"provenance": receipts["provenance"], "runs": receipts["runs"]})
+
+
 def numerical_range(values: list[float]) -> dict[str, float] | None:
     if not values:
         return None
@@ -304,17 +326,16 @@ def main() -> None:
                 for raw in args.gpu
             ],
         )
-    for raw in args.cpu + args.superseded_cpu:
-        cases = {
-            case.name: replay.files(case)
-            for case in sorted(raw.iterdir())
-            if case.is_dir()
-        }
-        prefix = "superseded-" if raw in args.superseded_cpu else ""
+    for raw in args.cpu:
         archive(
-            ROOT / f"{prefix}{raw.parent.name}.json.xz",
-            {"provenance": replay.read_json(raw / "provenance.json"), "cases": cases},
+            ROOT / f"{raw.parent.name}.json.xz",
+            {
+                "provenance": replay.read_json(raw / "provenance.json"),
+                "cases": cpu_cases(raw, replay),
+            },
         )
+    if args.superseded_cpu:
+        capture_superseded_cpu(args.superseded_cpu, replay)
     gpu_path = ROOT / "gpu-records.json.xz"
     gpu = read_archive(gpu_path) if gpu_path.is_file() else []
     cpu = [read_archive(path) for path in sorted(ROOT.glob("cpu-*.json.xz"))]

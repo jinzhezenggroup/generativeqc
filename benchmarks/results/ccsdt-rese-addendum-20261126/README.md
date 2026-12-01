@@ -193,8 +193,12 @@ jobs reused those point receipts. Unscheduled 55-core requests were
 withdrawn in favor of 40-core allocations. The first medium 40-core
 launch omitted the resume environment value and began a duplicate center
 calculation. It was stopped and replaced after validating the corrected
-command and copied checkpoint. The scheduler records and superseded
-outputs are retained alongside the final receipts.
+command and copied checkpoint. The scheduler records remain in the provenance
+ledger. `superseded-cpu-receipts.json.xz` preserves each attempt's cases, even
+when empty, under their identical software, basis and gate provenance. The
+final curvature replay uses the separately retained `cpu-*.json.xz` records.
+Repeated machine and package receipt text lives once in
+`shared_hardware_receipts`, indexed by filename and each job's `raw_outputs` hash.
 
 The baseline has separate accounting of 7.146 GPU card-hours and
 estimated points, including 0.093 for the withdrawn d154546d2 jobs,
