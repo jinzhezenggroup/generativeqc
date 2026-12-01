@@ -12,6 +12,8 @@
       "audit_axes": {"method_selectors": ["rhf", "uhf"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical"], "properties": ["energy", "forces"], "spins": ["restricted", "unrestricted"], "approximations": ["direct", "density-fitting"]},
       "call_paths": [
         {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/batch.py", "python_role": "wrapper", "scope": "Prepared RHF/UHF execution; construction, application precision and progressive policy are audited separately."},
+        {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/resources_hf.py", "python_role": "wrapper", "scope": "Selected Direct CUDA HF resource plans require the native fleet inventory; offline and CPU planning remain separate contracts."},
+        {"caller": "python/generativeqc/batch.py", "callee": "python/generativeqc/resources_native.py", "python_role": "wrapper", "scope": "Budgeted CUDA HF batch preparation requires the current native resource-owner ABI and does not fall back to legacy ledger binding."},
         {"caller": "python/generativeqc/batch.py", "callee": "src/api/c_api_batch.cpp", "python_role": "wrapper", "scope": "Prepared fleet replay and detached energy/force publication for native-admitted systems."},
         {"caller": "src/api/c_api_batch.cpp", "callee": "src/methods/hf_method.cpp", "python_role": null, "scope": "Shared registered HF method execution for installed native batch consumers."}
       ],
@@ -24,7 +26,7 @@
       "retired_python_runtime": ["SCF iterations and analytic HF force assembly in this prepared energy/force dispatch."],
       "remaining_python_runtime": [],
       "remaining_acceptance": ["Cross-cutting precision/progressive scheduling and whole-resource authority are tracked in their own rows; this dispatch does not complete R2/R4."],
-      "source_anchors": ["python/generativeqc/calculator.py", "python/generativeqc/batch.py", "src/methods/hf_method.cpp", "src/api/c_api_batch.cpp", "src/cli/main.cpp"],
+      "source_anchors": ["python/generativeqc/calculator.py", "python/generativeqc/batch.py", "python/generativeqc/resources_hf.py", "python/generativeqc/resources_native.py", "src/methods/hf_method.cpp", "src/api/c_api_batch.cpp", "src/cli/main.cpp"],
       "tests": ["tests/native/test_rhf.cpp", "tests/native/test_uhf_final_state.cpp", "tests/python/test_calculator.py"]
     },
     {
