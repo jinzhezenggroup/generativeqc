@@ -111,12 +111,13 @@ def test_automatic_derivative_reservation_matches_linked_force_inventory(
 
 @pytest.mark.parametrize("cuda", (False, True))
 @pytest.mark.parametrize("exact", (False, True))
+@pytest.mark.parametrize("packaged", (False, True))
 @pytest.mark.parametrize("bound", (False, True))
 def test_user_derivative_reservation_requires_its_own_stationary_binding(
-    derivative_reservation: Any, cuda: bool, exact: bool, bound: bool
+    derivative_reservation: Any, cuda: bool, exact: bool, packaged: bool, bound: bool
 ) -> None:
-    """The built-in force package is not a substitute for the user's binding."""
-    assert derivative_reservation(False, cuda, exact, True, True, bound) == int(
+    """User plans also populate the automatic point field, but own reservation."""
+    assert derivative_reservation(True, cuda, exact, packaged, True, bound) == int(
         cuda and exact and bound
     )
 

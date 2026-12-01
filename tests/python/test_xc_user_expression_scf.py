@@ -480,6 +480,43 @@ def test_prepared_user_xc_retains_loaded_module_across_geometry(
             assert result.converged and np.isfinite(result.forces).all()
 
 
+def _cpu_reference_library() -> str | None:
+    """Bind an explicit oracle by path, or leave default discovery unchanged."""
+    variable = "GENERATIVEQC_TEST_USER_XC_CPU_LIBRARY"
+    configured = os.environ.get(variable)
+    if configured is None:
+        return None
+    library = Path(configured)
+    if not library.is_file():
+        pytest.fail(f"{variable} must name an existing library file: {configured!r}")
+    return str(library.resolve())
+
+
+def test_cpu_reference_library_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("GENERATIVEQC_TEST_USER_XC_CPU_LIBRARY", raising=False)
+    assert _cpu_reference_library() is None
+
+    library = tmp_path / "reference.so"
+    library.touch()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GENERATIVEQC_TEST_USER_XC_CPU_LIBRARY", library.name)
+    assert _cpu_reference_library() == str(library.resolve())
+
+
+@pytest.mark.parametrize("configured", ("missing.so", ".", ""))
+def test_cpu_reference_library_rejects_invalid_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, configured: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GENERATIVEQC_TEST_USER_XC_CPU_LIBRARY", configured)
+    with pytest.raises(
+        pytest.fail.Exception, match="GENERATIVEQC_TEST_USER_XC_CPU_LIBRARY"
+    ):
+        _cpu_reference_library()
+
+
 @pytest.mark.skipif(
     not os.environ.get("GENERATIVEQC_TEST_USER_XC_NVCC"),
     reason="explicit CUDA user-XC build and scheduled GPU are required",
@@ -523,6 +560,7 @@ def test_user_xc_cuda_native_energy_and_forces(
 ) -> None:
     import resource
 
+    cpu_library = _cpu_reference_library()
     monkeypatch.setenv("GENERATIVEQC_PROFILE", "off")
     target = cuda_target_info(os.environ["GENERATIVEQC_TEST_USER_XC_ARCH"])
     compiler = CudaCompilerAdapter(
@@ -570,8 +608,7 @@ def test_user_xc_cuda_native_energy_and_forces(
             elapsed = perf_counter() - begin
             host_peak_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
             with monkeypatch.context() as reference_environment:
-                cpu_library = os.environ.get("GENERATIVEQC_TEST_USER_XC_CPU_LIBRARY")
-                if cpu_library:
+                if cpu_library is not None:
                     reference_environment.setenv("GENERATIVEQC_LIBRARY", cpu_library)
                 cpu = Calculator(method=model, basis="sto-3g", density_tolerance=1e-8)
                 geometry_atoms = list(zip(elements, geometry, strict=True))

@@ -259,12 +259,21 @@ class PreparedBatch:
 
         Charges and multiplicities default to zero and one per system. Explicit
         sequences must match the nonempty batch; an optional resource plan must
-        match the requested systems, method, and calculator budget. A shared
-        host cap additionally requires an admitted CPU KS, Direct CPU Hessian,
-        or Direct CUDA KS resource plan.
+        match the requested systems, method, and calculator budget. Compiled
+        user XC does not support CUDA batch resource plans. A shared host cap
+        additionally requires an admitted CPU KS, Direct CPU Hessian, or Direct
+        CUDA KS resource plan.
         """
         if not systems:
             raise ValueError("a batch requires at least one system")
+        if (
+            resource_plan is not None
+            and calculator._device_name == "cuda"
+            and calculator._compiled_user_xc is not None
+        ):
+            raise NotImplementedError(
+                "compiled user XC does not support CUDA batch resource plans"
+            )
         if host_resources is not None and not isinstance(host_resources, HostResources):
             raise TypeError("host_resources must be a HostResources instance")
         if host_hessian_workspace_bytes is not None:
