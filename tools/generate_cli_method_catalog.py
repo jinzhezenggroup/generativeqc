@@ -34,6 +34,9 @@ from generativeqc_compiler.method.dispersion import (
 from generativeqc_compiler.method.host_range_point import (
     find_point as find_host_range_point,
 )
+from generativeqc_compiler.method.host_range_point import (
+    registration_aliases as range_registration_aliases,
+)
 from generativeqc_compiler.method.ks_execution import (
     KsExecutionPlan,
     compile_ks_execution_plan,
@@ -204,7 +207,7 @@ def _admit(plan: Any) -> tuple[bool, bool, str, str]:
         return not plan.post_scf, True, "libxc-7.0/split-global-hybrid-v1", ""
     # The correction check above already admitted D3/D4 independently of SCF.
     if find_host_range_point(replace(plan, post_scf=())) is not None:
-        return True, False, HOST_RANGE_DOMAIN, ""
+        return True, True, HOST_RANGE_DOMAIN, ""
     if (
         not plan.nonlocal_correlation
         and not plan.semilocal.functional.range_omega
@@ -376,6 +379,10 @@ def rows() -> tuple[Row, ...]:
                 # names only, not as a Libxc electronic selector.
                 registry_carrier=None if item.bound_basis else item.registry_carrier,
             )
+    for registration, canonical in range_registration_aliases():
+        for prefix in ("libxc:", "libxc-uks:"):
+            alias = prefix + registration.lower()
+            result[alias] = replace(result[prefix + canonical.lower()], name=alias)
     # Atomic selectors share the same semantic specialization policy as recipes.
     for functional_name in sorted(POINTWISE_BULK_COMPONENTS):
         for spin in ("unpolarized", "polarized"):

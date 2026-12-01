@@ -55,21 +55,24 @@ bool valid_model(const KsFinalStateIdentity& identity) {
     return false;
   const auto* host_range = generated::host_range_point(model.functional);
   if (host_range) {
-    const auto divisor = model.spins == 1 ? 2.0 : 1.0;
-    if (fock.backend != scf::FockBackend::Cpu ||
-        model.range_correction.has_value() != (host_range->lr != 0) ||
+    bool linked_provider = fock.backend == scf::FockBackend::Cpu;
+#if GENERATIVEQC_HAS_CUDA
+    if (fock.backend == scf::FockBackend::Cuda) {
+      const auto* program = generated::automatic_cuda_point_entry(model.functional);
+      linked_provider =
+          program && program->matches_cpu_science(host_range->program->expression_identity, "",
+                                                  host_range->program->ingredient_mask,
+                                                  host_range->program->domain_version);
+    }
+#endif
+    if (!linked_provider ||
+        !generated::range_point_fock_matches(
+            *host_range, fock.spec, model.range_correction ? &*model.range_correction : nullptr) ||
         model.nonlocal_correlation != host_range->nonlocal ||
         (host_range->nonlocal &&
          model.nonlocal_density_domain != nlc::Vv10DensityDomain::MolecularV1) ||
         model.scf_domain_version != host_range->program->domain_version ||
-        model.semilocal_exchange_scale != 1 || model.semilocal_correlation_scale != 1 ||
-        fock.spec.exchange.present != (host_range->sr != 0) ||
-        (fock.spec.exchange.present &&
-         fock.spec.exchange.coefficient != -host_range->sr / divisor) ||
-        (model.range_correction &&
-         (model.range_correction->spec.exchange.omega != host_range->omega ||
-          model.range_correction->spec.exchange.coefficient !=
-              -(host_range->lr - host_range->sr) / divisor)))
+        model.semilocal_exchange_scale != 1 || model.semilocal_correlation_scale != 1)
       return false;
   }
 #if GENERATIVEQC_HAS_CUDA
@@ -104,7 +107,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
   // Detached evidence cannot reopen a product rejected by live preparation.
   // This checks the determinant's occupations, not a display name or a zeroed
   // potential: empty-spin raw-work coefficients remain available to XC users.
-  if (automatic_libxc && fock.backend == scf::FockBackend::Cuda && model.spins == 2 &&
+  if ((automatic_libxc || host_range) && fock.backend == scf::FockBackend::Cuda &&
+      model.spins == 2 &&
       std::any_of(identity.determinant.occupied.begin(), identity.determinant.occupied.end(),
                   [](auto occupied) { return occupied == 0; }))
     return false;

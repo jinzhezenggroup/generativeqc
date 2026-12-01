@@ -46,6 +46,9 @@ from generativeqc_compiler.method import (
 from generativeqc_compiler.method.host_range_point import (
     find_point as find_host_range_point,
 )
+from generativeqc_compiler.method.host_range_point import (
+    registration_aliases as range_registration_aliases,
+)
 from generativeqc_compiler.method.native_carriers import (
     electronic_carrier,
 )
@@ -160,6 +163,8 @@ def _public_dft_identifier_index() -> dict[str, str]:
         # Preserve the requested alias in MethodIR provenance; resolve_method()
         # still maps it to the canonical mathematical specification.
         result[key] = alias
+    for registration, canonical in range_registration_aliases():
+        result.setdefault(registration.lower(), canonical)
     for identifier in d4_composite_method_identifiers():
         result[identifier.lower()] = identifier
         base = identifier[: -len(D4_METHOD_SUFFIX)]

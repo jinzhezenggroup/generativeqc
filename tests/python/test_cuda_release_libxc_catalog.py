@@ -46,7 +46,7 @@ def test_release_presets_remain_architecture_neutral() -> None:
         assert "GENERATIVEQC_CUDA_COMPILE_ARCHITECTURES" not in options
         assert "CMAKE_CUDA_ARCHITECTURES" not in options
         assert options["GENERATIVEQC_AOT_PROFILE"] == "auto"
-    # Ordinary development builds should not incur release AOT costs.
+    # The development preset inherits the source build's catalog default.
     assert "GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT" not in _cache_variables(
         "cuda-dev-fast"
     )

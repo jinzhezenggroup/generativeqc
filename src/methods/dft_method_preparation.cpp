@@ -183,7 +183,7 @@ SemilocalAdmission admit_semilocal(const generativeqc_ks_options& input,
   if (!std::isfinite(input.semilocal_range_omega) || input.semilocal_range_omega < 0.0)
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT, "invalid semilocal range parameter");
 
-  if (backend == GENERATIVEQC_BACKEND_CPU_REFERENCE)
+  if (backend == GENERATIVEQC_BACKEND_CPU_REFERENCE || backend == GENERATIVEQC_BACKEND_CUDA)
     if (const auto* entry = admit_host_range(input))
       return {dft::SemilocalFamily::Pbe, 1, 1, entry->code, false, entry->program};
 
@@ -591,7 +591,8 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
   const bool complete_cuda_nonlocal =
       execution_plan.nonlocal_correlation &&
       ((semilocal_metadata.cuda_nonlocal_correlation && execution_plan.range_exchange) ||
-       (r2scan_rvv10 && options.precision_mode == GENERATIVEQC_PRECISION_FP64));
+       (r2scan_rvv10 && options.precision_mode == GENERATIVEQC_PRECISION_FP64) ||
+       dft::generated::host_range_point(execution_plan.functional));
   const bool cuda_nonlocal = backend == GENERATIVEQC_BACKEND_CUDA && complete_cuda_nonlocal;
   const bool scaled_or_hybrid = options.semilocal_exchange_scale != 1.0 ||
                                 options.semilocal_correlation_scale != 1.0 || fock.exchange.present;

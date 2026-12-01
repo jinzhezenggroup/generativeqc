@@ -17,11 +17,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
 from generativeqc_compiler.common.provenance import canonical_hash
+from generativeqc_compiler.method.host_range_point import RangePoint, points
 from generativeqc_compiler.xc.automatic_cuda_package import automatic_cuda_package
 from generativeqc_compiler.xc.automatic_semilocal import (
     AutomaticRegistryEntry,
     automatic_registry_entries,
 )
+from generativeqc_compiler.xc.host_range_point import emit_point
 from generativeqc_compiler.xc.parameter_cuda_package import (
     parameter_worker_groups,
 )
@@ -101,6 +103,7 @@ def emit_shard(
     force_profiles: tuple[str, ...] | None = None,
     share_parameters: bool = True,
     parameter_policy: Literal["qualified", "discover"] = "discover",
+    range_points: tuple[RangePoint, ...] = (),
 ) -> str:
     """Emit one bounded AOT unit from an authenticated structural package."""
     if not 0 <= index < SHARD_COUNT:
@@ -115,10 +118,25 @@ def emit_shard(
     definitions = "\n".join(
         [worker.source for worker in tuple(workers.values())[index::SHARD_COUNT]]
         + [registrations[entry.name] for entry in selected]
+        + [
+            emit_point(
+                item.plan.semilocal.functional,
+                item.code,
+                direct_libxc=item.uses_direct_libxc,
+                cuda=True,
+            )
+            for item in range_points[index::SHARD_COUNT]
+        ]
     )
     cases = "\n".join(
-        f"    case 0x{entry.code:x}U: return &cuda_xc_detail::automatic_{entry.name.lower()}_point_provider::program;"
-        for entry in selected
+        [
+            f"    case 0x{entry.code:x}U: return &cuda_xc_detail::automatic_{entry.name.lower()}_point_provider::program;"
+            for entry in selected
+        ]
+        + [
+            f"    case 0x{item.code:x}U: return &cuda_xc_detail::range_{item.code:x}_point_provider::program;"
+            for item in range_points[index::SHARD_COUNT]
+        ]
     )
     return f"""// Generated automatic Libxc CUDA point programs; do not edit.
 #include "generated_libxc_semilocal_cuda_registry.hpp"
@@ -174,7 +192,31 @@ def main() -> None:
         parser.error("--parameter-policy discover cannot be combined with --disabled")
     parameter_policy = args.parameter_policy or "discover"
     try:
-        entries = () if args.disabled else select_entries(args.functional)
+        requested = (
+            None
+            if args.functional is None
+            else [name.upper() for name in args.functional]
+        )
+        available_range = (
+            {}
+            if args.disabled
+            else {item.plan.method.identifier: item for item in points()}
+        )
+        range_points = tuple(
+            item
+            for name, item in available_range.items()
+            if requested is None or name in requested
+        )
+        semilocal_names = (
+            None
+            if requested is None
+            else [name for name in requested if name not in available_range]
+        )
+        entries = (
+            ()
+            if args.disabled or (range_points and semilocal_names == [])
+            else select_entries(semilocal_names)
+        )
     except ValueError as error:
         parser.error(str(error))
     output = args.output_directory
@@ -198,6 +240,7 @@ def main() -> None:
                 else tuple(args.stationary_profile),
                 share_parameters=args.share_parameters is not False,
                 parameter_policy=parameter_policy,
+                range_points=range_points,
             ),
         )
     if args.sharing_report:

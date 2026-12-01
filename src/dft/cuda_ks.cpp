@@ -27,6 +27,7 @@
 #include "dft/cuda_xc.hpp"
 #include "dft/energy_change.hpp"
 #include "dft/global_hybrid_fock.hpp"
+#include "dft/host_range_program.hpp"
 #include "dft/ks_incremental_policy.hpp"
 #include "dft/ks_stopping_policy.hpp"
 #include "dft/ks_tile_policy.hpp"
@@ -1706,15 +1707,27 @@ struct CudaKsPlan::Impl : KsStateStorage {
     has_exchange = strategy.spec.exchange.present;
     exchange_coefficient = has_exchange ? strategy.spec.exchange.coefficient : 0.0;
     has_range_correction = range_correction.has_value();
+    const auto* range_point = generated::host_range_point(functional);
+    if (range_point &&
+        (!automatic_program ||
+         !automatic_program->matches_cpu_science(range_point->program->expression_identity, "",
+                                                 range_point->program->ingredient_mask,
+                                                 range_point->program->domain_version) ||
+         !generated::range_point_fock_matches(*range_point, strategy.spec, range) ||
+         range_point->nonlocal.has_value() != (nonlocal != nullptr) ||
+         (nonlocal && *range_point->nonlocal != nonlocal->parameters())))
+      throw std::invalid_argument("CUDA KS range/VV10 recipe does not match its point program");
     // Automatic science shares the ordinary owner, not curated execution
     // qualifications. Refuse policies that could stage XC on the host or
     // inherit unrelated exchange, precision and derivative capabilities.
     if (automatic_program &&
-        ((has_exchange &&
-          !global_hybrid_coefficients_match(
-              strategy.spec, functional, strategy.spec.spin == scf::FockSpin::Restricted ? 1U : 2U,
-              options.semilocal_exchange_scale, options.semilocal_correlation_scale)) ||
-         has_range_correction || nonlocal_correlation ||
+        ((!range_point &&
+          (has_range_correction || nonlocal_correlation ||
+           (has_exchange &&
+            !global_hybrid_coefficients_match(
+                strategy.spec, functional,
+                strategy.spec.spin == scf::FockSpin::Restricted ? 1U : 2U,
+                options.semilocal_exchange_scale, options.semilocal_correlation_scale)))) ||
          options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused ||
          options.precision_mode.value_or(GENERATIVEQC_PRECISION_FP64) !=
              GENERATIVEQC_PRECISION_FP64 ||
@@ -1724,8 +1737,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
                      [](const auto& atom) { return atom.ecp_core != 0; })))
       throw std::invalid_argument(
           "automatic CUDA KS requires strict-FP64 device-fused all-electron "
-          "semilocal/global-hybrid "
-          "execution");
+          "execution with a matching electronic recipe");
     if (has_range_correction) {
       scf::validate_resolved_fock_build(*range_correction);
       range_exchange_coefficient = range_correction->spec.exchange.coefficient;
@@ -1792,20 +1804,21 @@ struct CudaKsPlan::Impl : KsStateStorage {
           family && r2scan_rvv10_model_matches(
                         family->family, parameters, options.semilocal_exchange_scale,
                         options.semilocal_correlation_scale, has_exchange || has_range_correction);
-      if (!family || (!family->native_nonlocal_correlation && !revised))
+      if (!range_point && (!family || (!family->native_nonlocal_correlation && !revised)))
         throw std::invalid_argument("CUDA KS nonlocal composition has no native family capability");
       device_nonlocal =
           options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
-      const auto expected_domain = family->molecular_nonlocal_domain || revised
+      const auto expected_domain = range_point || family->molecular_nonlocal_domain || revised
                                        ? nlc::Vv10DensityDomain::MolecularV1
                                        : nlc::Vv10DensityDomain::StrictPositive;
       if (revised && (!device_nonlocal || point_functional() != kCudaR2scanVariationalDomain ||
                       nonlocal_grid.spec().partition_iterations != 3))
         throw std::invalid_argument(
             "r2SCAN+rVV10 requires the FP64 variational point domain and partition order 3");
-      if (device_nonlocal && (nonlocal_domain != expected_domain ||
-                              (!revised && (!family->cuda_nonlocal_correlation ||
-                                            parameters.variant != nlc::Vv10Variant::vv10))))
+      if (device_nonlocal &&
+          (nonlocal_domain != expected_domain ||
+           (!range_point && !revised &&
+            (!family->cuda_nonlocal_correlation || parameters.variant != nlc::Vv10Variant::vv10))))
         throw std::invalid_argument(
             "device-resident CUDA nonlocal KS lacks a qualified family/domain capability");
       if (!device_nonlocal &&
