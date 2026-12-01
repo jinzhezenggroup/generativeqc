@@ -61,6 +61,10 @@ std::vector<double> gaussian_ecp_gradient(const core::System& system,
                                           std::span<const double> weights,
                                           EcpGaussianLimits limits = {});
 std::size_t gaussian_ecp_gradient_workspace_capacity(const core::System& system);
+/** The same analytic pair contraction, with local and nonlocal atom/xyz slots. */
+std::vector<double> gaussian_ecp_gradient_components(const core::System& system,
+                                                     std::span<const double> weights);
+std::size_t gaussian_ecp_gradient_components_capacity(const core::System& system);
 
 /** Contract second derivatives before physical-atom scatter and global storage. */
 EcpWeightedSecondOrder gaussian_ecp_weighted_second_order(const core::System& system,

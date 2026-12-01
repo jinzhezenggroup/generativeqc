@@ -156,6 +156,19 @@ def _input(
     )
 
 
+def ordered_component_sum(
+    atoms: int, sources: tuple[str, ...], provenance: dict[str, typing.Any]
+) -> Program:
+    """Build the common unit-weight stationary sum in provider-independent order."""
+    atom = Index("a", IndexSpace("atoms", "batch", atoms))
+    axis = Index("x", IndexSpace("cartesian", "batch", 3))
+    nodes = [_input(name, (atom, axis)) for name in sources]
+    return Program(
+        {"gradient": add(*nodes, coefficients=(1,) * len(nodes))},
+        provenance=provenance,
+    )
+
+
 def _unit_seeded_weight(primal: typing.Any) -> typing.Any:
     """Specialize the generated scalar-objective VJP at its exact unit seed.
 
@@ -581,13 +594,10 @@ class StationaryGradientPlan:
         expected = self.validate_source_coverage(
             sources=sources, combined_two_electron=combined_two_electron
         )
-        a = Index("a", IndexSpace("atoms", "batch", atoms))
-        x = Index("x", IndexSpace("cartesian", "batch", 3))
-        # Canonical source order is independent of provider completion order.
-        nodes = [_input(name, (a, x)) for name in expected]
-        return Program(
-            {"gradient": add(*nodes, coefficients=(1,) * len(nodes))},
-            provenance={
+        return ordered_component_sum(
+            atoms,
+            expected,
+            {
                 "stationary_plan": self.identity,
                 "role": "component-reduction",
                 **(
