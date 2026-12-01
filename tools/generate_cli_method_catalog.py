@@ -38,6 +38,7 @@ from generativeqc_compiler.method.ks_execution import (
     KsExecutionPlan,
     compile_ks_execution_plan,
 )
+from generativeqc_compiler.method.named_ks_graph import encode_named_ks_graph
 from generativeqc_compiler.method.native_carriers import (
     electronic_carrier,
     is_pbe_d4_composition,
@@ -78,6 +79,8 @@ class Row:
     dispersion: tuple[float | int, ...] = (0,) + (0.0,) * 16
     bound_basis: bool = False
     registry_carrier: str | None = None
+    graph: str = ""
+    manifest_identity: str = ""
 
 
 def _match_curated(plan: Any) -> Any:
@@ -347,6 +350,8 @@ def _row(identifier: str, spin: str) -> Row:
         dispersion=dispersion,
         bound_basis=bound_basis,
         registry_carrier=registry_carrier,
+        graph=encode_named_ks_graph(method) if cpu or cuda else "",
+        manifest_identity=method.manifest_identity if cpu or cuda else "",
     )
 
 
@@ -404,6 +409,10 @@ def rows() -> tuple[Row, ...]:
                 # must not fall back to Python lowering when a package omits it.
                 cuda=cuda,
                 reason=reason,
+                graph=encode_named_ks_graph(resolution.method) if cpu or cuda else "",
+                manifest_identity=(
+                    resolution.method.manifest_identity if cpu or cuda else ""
+                ),
             )
     return tuple(result[name] for name in sorted(result))
 
@@ -590,6 +599,13 @@ def render(items: tuple[Row, ...]) -> str:
             "}};",
             f"inline constexpr std::array<Method, {len(items)}> kMethods{{{{",
             *rows_cpp,
+            "}};",
+            "struct GraphRecord { std::string_view data, manifest_identity; };",
+            "inline constexpr std::array<GraphRecord, kMethods.size()> kGraphs{{",
+            *(
+                f"    {{{_q(row.graph)}, {_q(row.manifest_identity)}}},"
+                for row in items
+            ),
             "}};",
             "inline constexpr const Method* find_method(std::string_view name) noexcept {",
             *(

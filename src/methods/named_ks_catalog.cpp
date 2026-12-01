@@ -166,6 +166,14 @@ generativeqc_status catalog_binding(const char* name, std::size_t name_size,
       else
         binding.correction_role = GENERATIVEQC_KS_CATALOG_CORRECTION_DETACHED;
     }
+    if constexpr (requires { binding.graph_data; }) {
+      const auto& graph =
+          generativeqc::methods::named_ks::generated::kGraphs[static_cast<std::size_t>(
+              entry - generativeqc::methods::named_ks::generated::kMethods.data())];
+      binding.graph_data = graph.data.data();
+      binding.graph_size = graph.data.size();
+      binding.manifest_identity = graph.manifest_identity.data();
+    }
   }
   *output = binding;
   return GENERATIVEQC_STATUS_SUCCESS;
@@ -181,6 +189,12 @@ extern "C" generativeqc_status generativeqc_ks_catalog_lookup_v1(
 extern "C" generativeqc_status generativeqc_ks_catalog_lookup_v2(
     const char* name, std::size_t name_size, generativeqc_backend backend,
     generativeqc_ks_catalog_binding_v2* output) {
+  return catalog_binding(name, name_size, backend, output);
+}
+
+extern "C" generativeqc_status generativeqc_ks_catalog_lookup_v3(
+    const char* name, std::size_t name_size, generativeqc_backend backend,
+    generativeqc_ks_catalog_binding_v3* output) {
   return catalog_binding(name, name_size, backend, output);
 }
 
