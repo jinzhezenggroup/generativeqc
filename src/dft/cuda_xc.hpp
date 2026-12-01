@@ -56,7 +56,7 @@ struct CudaXcPointBatchPlan {
   bool compact{};
   /** Actual eligible groups/tiles; heterogeneous groups retain the incumbent. */
   std::size_t compact_groups{}, compact_tiles{}, compact_nonempty_tiles{};
-  /** Explicit research admission for tiled domains through 1024 AOs. */
+  /** Ragged contraction groups admitted by launch dimensions and arena bytes. */
   bool ragged{};
   /** Prepared nonempty domains above the incumbent 128-AO admission. */
   std::size_t compact_large_tiles{};

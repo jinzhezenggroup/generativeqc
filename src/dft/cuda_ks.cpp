@@ -605,11 +605,14 @@ struct CudaKsPlan::Impl : KsStateStorage {
     const auto& source_strategy = has_range_correction ? *range_correction : strategy;
     const auto& system = provider.system();
     const auto direct_nbf = molecule::cartesian_ao_count(system);
+    // The cold Hessian owner can attempt exact value residency only from
+    // unpromised capacity. The screened census and complete cache quote below
+    // determine whether larger sources fit; Cartesian AO count is not a cap.
     const bool managed_source =
         runtime::active_device_resource_ledger && CudaKsHessianReferenceScope::active() && cold &&
         !frozen_warm && !warm_updates && !mixed_source && !has_exchange && !nonlocal_correlation &&
-        !has_range_correction && spins == 1 && direct_nbf > 96 && direct_nbf <= 256 &&
-        system.ecp_terms.empty() && functional == semilocal_family_code(SemilocalFamily::R2scan);
+        !has_range_correction && spins == 1 && direct_nbf > 96 && system.ecp_terms.empty() &&
+        functional == semilocal_family_code(SemilocalFamily::R2scan);
     // Residency changes storage for exact ERIs; it cannot replace a fitted
     // radial operator. A fitted primary may have either kind of independent
     // LR provider, so the provider's existence alone does not admit this cache.

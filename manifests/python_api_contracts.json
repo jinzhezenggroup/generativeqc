@@ -323,6 +323,7 @@
     "generativeqc.experimental.array_api.unique_inverse": "generativeqc/experimental/array_api.py:unique_inverse",
     "generativeqc.experimental.array_api.unique_values": "generativeqc/experimental/array_api.py:unique_values",
     "generativeqc.experimental.array_api.unstack": "generativeqc/experimental/array_api.py:unstack",
+    "generativeqc.experimental.array_api.upload_cuda_dlpack": "generativeqc/experimental/_array_api_cuda_interop.py:upload_cuda_dlpack",
     "generativeqc.experimental.array_api.value_and_grad": "generativeqc/experimental/array_api.py:value_and_grad",
     "generativeqc.experimental.array_api.var": "generativeqc/experimental/array_api.py:var",
     "generativeqc.experimental.array_api.vecdot": "generativeqc/experimental/array_api.py:vecdot",
@@ -7795,6 +7796,17 @@
       }
     },
     "generativeqc_compiler/array_api/interop.py:import_dlpack": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "backends": "docs/reference/python_contracts.md#python-array-backends",
+        "errors": "docs/reference/python_contracts.md#python-array-errors",
+        "ownership": "docs/reference/python_contracts.md#python-array-ownership",
+        "values": "docs/reference/python_contracts.md#python-array-values"
+      }
+    },
+    "generativeqc/experimental/_array_api_cuda_interop.py:upload_cuda_dlpack": {
       "kind": "function",
       "profile": "execution",
       "facets": {

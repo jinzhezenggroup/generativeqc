@@ -42,6 +42,8 @@ from .ir import (
     broadcast,
     cast,
     compare,
+    concat,
+    concat_ranges,
     constant,
     divide,
     einsum,
@@ -319,6 +321,16 @@ def _jvp_graph(node: Node, operand_tangents: typing.Any) -> Node | None:
                 )
             )
         return _combine(terms)
+    if node.op == "concat":
+        axis = node.attrs["axis"]
+        return concat(
+            tuple(
+                tangent if tangent is not None else _zero_like(operand)
+                for operand, tangent in zip(node.inputs, operand_tangents, strict=True)
+            ),
+            axis,
+            node.spec.indices[axis],
+        )
     tangent = operand_tangents[0]
     if tangent is None:
         return None
@@ -530,6 +542,13 @@ def _vjp_graph(
         return [transpose(bar, inverse)]
     if node.op == "reshape":
         return [reshape(bar, node.inputs[0].spec.indices)]
+    if node.op == "concat":
+        return [
+            reshape(slice_tensor(bar, ranges), child.spec.indices) if needed else None
+            for child, ranges, needed in zip(
+                node.inputs, concat_ranges(node), active, strict=True
+            )
+        ]
     if node.op == "reduce":
         reduced = set(node.attrs["axes"])
         axes = [
@@ -758,6 +777,9 @@ def _rebuild_node(node: Node, inputs: typing.Any) -> Node:
         return transpose(inputs[0], node.attrs["axes"])
     if node.op == "reshape":
         return reshape(inputs[0], node.spec.indices)
+    if node.op == "concat":
+        axis = node.attrs["axis"]
+        return concat(tuple(inputs), axis, node.spec.indices[axis])
     if node.op == "slice":
         return slice_tensor(inputs[0], node.attrs["ranges"])
     if node.op == "gather":

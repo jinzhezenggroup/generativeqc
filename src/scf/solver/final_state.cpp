@@ -1,7 +1,9 @@
 #include "scf/solver/final_state.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -236,16 +238,56 @@ bool accept_final_state_products(const FinalStateIdentity& current, std::size_t 
       return false;
     }
   }
+  constexpr double absolute_tolerance = 1e-8;
   if (!std::isfinite(diagnostic.energy) || !std::isfinite(diagnostic.density_rms) ||
       !std::isfinite(diagnostic.maximum_trace_error) || diagnostic.maximum_commutator > tolerance ||
-      diagnostic.density_rms > tolerance || diagnostic.maximum_trace_error > 1e-8 ||
-      diagnostic.maximum_idempotency_error > 1e-8 ||
+      diagnostic.density_rms > tolerance || diagnostic.maximum_trace_error > absolute_tolerance ||
+      diagnostic.maximum_idempotency_error > absolute_tolerance ||
       (limits.require_canonicality &&
        (diagnostic.maximum_density_error > canonical_density_tolerance ||
-        diagnostic.maximum_canonical_error > 1e-8))) {
-    detail =
-        "final state failed physical commutator, density, electron trace, idempotency, energy "
-        "or requested canonicality checks";
+        diagnostic.maximum_canonical_error > absolute_tolerance))) {
+    detail = "final state failed:";
+    const char* separator = " ";
+    const auto append_number = [&](double value) {
+      char buffer[64];
+      const auto [end, error] =
+          std::to_chars(std::begin(buffer), std::end(buffer), value, std::chars_format::scientific);
+      if (error == std::errc{})
+        detail.append(buffer, end);
+      else
+        detail += "<unavailable>";
+    };
+    const auto append_check = [&](const char* name, double value) {
+      detail += separator;
+      separator = "; ";
+      detail += name;
+      detail += ' ';
+      append_number(value);
+    };
+    const auto report_excess = [&](const char* name, double value, double threshold,
+                                   const char* qualifier = "") {
+      if (value > threshold) {
+        append_check(name, value);
+        detail += " > ";
+        append_number(threshold);
+        detail += qualifier;
+      }
+    };
+    if (!std::isfinite(diagnostic.energy)) {
+      append_check("energy", diagnostic.energy);
+      detail += " (must be finite)";
+    }
+    report_excess("maximum_commutator", diagnostic.maximum_commutator, tolerance);
+    report_excess("density_rms", diagnostic.density_rms, tolerance);
+    report_excess("maximum_trace_error", diagnostic.maximum_trace_error, absolute_tolerance);
+    report_excess("maximum_idempotency_error", diagnostic.maximum_idempotency_error,
+                  absolute_tolerance);
+    if (limits.require_canonicality) {
+      report_excess("maximum_density_error", diagnostic.maximum_density_error,
+                    canonical_density_tolerance, " (requested canonicality)");
+      report_excess("maximum_canonical_error", diagnostic.maximum_canonical_error,
+                    absolute_tolerance, " (requested canonicality)");
+    }
     return false;
   }
   return true;

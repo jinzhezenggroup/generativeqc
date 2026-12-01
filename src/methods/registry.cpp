@@ -270,18 +270,18 @@ std::unique_ptr<PreparedCalculation> prepare_calculation(
     core::ContextState& context, const core::System& system,
     const generativeqc_method_descriptor& descriptor, const core::System* auxiliary_basis,
     const named_ks::Dispersion* dispersion, std::uint64_t dispersion_bytes,
-    std::uint64_t cpu_packed_eri_bytes) {
+    std::uint64_t cpu_packed_eri_bytes, std::uint64_t cpu_shell_eri_cache_bytes) {
   const MethodDefinition& definition = require_available(descriptor.method);
   validate_option_family(definition, descriptor, context.requested_backend);
   validate_system(definition, system);
   validate_preliminary_system(descriptor, system);
-  if (dispersion || cpu_packed_eri_bytes) {
+  if (dispersion || cpu_packed_eri_bytes || cpu_shell_eri_cache_bytes) {
     if (definition.provider.domain.family != GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL)
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "named KS resources require a DFT carrier");
-    return detail::prepare_composed_dft_calculation(definition.provider.domain, context, system,
-                                                    descriptor, auxiliary_basis, dispersion,
-                                                    dispersion_bytes, cpu_packed_eri_bytes);
+    return detail::prepare_composed_dft_calculation(
+        definition.provider.domain, context, system, descriptor, auxiliary_basis, dispersion,
+        dispersion_bytes, cpu_packed_eri_bytes, cpu_shell_eri_cache_bytes);
   }
   return definition.prepare_calculation(definition.provider.domain, context, system, descriptor,
                                         auxiliary_basis);
@@ -312,7 +312,7 @@ std::unique_ptr<PreparedBatch> prepare_batch(
     const generativeqc_method_descriptor& descriptor, generativeqc_batch_flags flags,
     const core::System* auxiliary_basis, const named_ks::Dispersion* dispersion,
     std::uint64_t dispersion_bytes, std::uint64_t cpu_packed_eri_bytes,
-    const scf::RksColdFockDamping* cold_damping,
+    const scf::RksColdFockDamping* cold_damping, std::uint64_t cpu_shell_eri_cache_bytes,
     std::shared_ptr<const dft::SemilocalPointProgram> user_point) {
   const MethodDefinition& definition = require_available(descriptor.method);
   validate_option_family(definition, descriptor, context.requested_backend);
@@ -327,13 +327,14 @@ std::unique_ptr<PreparedBatch> prepare_batch(
   if (cold_damping && !dispersion)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "cold Fock damping requires the composed B3LYP-D3(BJ) RKS program");
-  if (dispersion || cpu_packed_eri_bytes || user_point) {
+  if (dispersion || cpu_packed_eri_bytes || cpu_shell_eri_cache_bytes || user_point) {
     if (definition.provider.domain.family != GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL)
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "named KS resources require a DFT carrier");
     return detail::prepare_composed_dft_batch(
         definition.provider.domain, context, std::move(systems), descriptor, flags, auxiliary_basis,
-        dispersion, dispersion_bytes, cpu_packed_eri_bytes, cold_damping, std::move(user_point));
+        dispersion, dispersion_bytes, cpu_packed_eri_bytes, cold_damping,
+        cpu_shell_eri_cache_bytes, std::move(user_point));
   }
   return definition.prepare_batch(definition.provider.domain, context, std::move(systems),
                                   descriptor, flags, auxiliary_basis);

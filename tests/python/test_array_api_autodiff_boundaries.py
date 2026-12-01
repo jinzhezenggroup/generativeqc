@@ -99,3 +99,32 @@ def test_gradient_metadata_cannot_replace_transform_state() -> None:
     assert derivative.with_value is False
     assert not derivative.programs
     np.testing.assert_array_equal(derivative(np.asarray([1.0, 2.0])), [2.0, 4.0])
+
+
+@pytest.mark.parametrize("backend", ("reference", "cpu"))
+@pytest.mark.parametrize("with_value", (False, True))
+def test_forward_over_reverse_has_independent_hessian_oracle(
+    backend: str, with_value: bool, tmp_path: Path
+) -> None:
+    def energy(values: Any) -> Any:
+        quartic = xp.square(xp.square(values))
+        return xp.sum(quartic + values * xp.roll(values, 1))
+
+    values = np.asarray([0.5, -1.25, 2.0, -0.75])
+    direction = np.asarray([-0.25, 0.5, 1.25, -0.5])
+    gradient = 4 * values**3 + np.roll(values, 1) + np.roll(values, -1)
+    hessian_product = (
+        12 * values**2 * direction + np.roll(direction, 1) + np.roll(direction, -1)
+    )
+    transform = xp.value_and_grad if with_value else xp.grad
+    derivative = transform(energy, backend=backend, cache=tmp_path)
+    try:
+        first, tangent = xp.jvp(derivative, (values,), (direction,))
+        if with_value:
+            assert first[0] == np.sum(values**4 + values * np.roll(values, 1))
+            assert tangent[0] == np.dot(gradient, direction)
+            first, tangent = first[1], tangent[1]
+        np.testing.assert_array_equal(first, gradient)
+        np.testing.assert_array_equal(tangent, hessian_product)
+    finally:
+        derivative.close()

@@ -166,8 +166,8 @@ def test_native_capacity_exact_and_one_byte_short(
         "occupation": 2,
         "policy": projection.ProjectionPolicy(),
     }
-    result = _projection_native.project(
-        *arguments, **keywords, maximum_bytes=required.numeric_workspace_bytes
+    result = projection.project_occupied(
+        *arguments, maximum_host_bytes=required.numeric_workspace_bytes
     )
     np.testing.assert_allclose(result.density, 2 * np.eye(2), atol=1e-12, rtol=0)
     with pytest.raises(MemoryError, match="maximum_workspace_bytes"):

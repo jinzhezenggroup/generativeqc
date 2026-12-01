@@ -31,6 +31,10 @@ from generativeqc_compiler.xc.density_work import (
     DENSITY_WORK_DOMAIN,
     DENSITY_WORK_DOMAIN_VERSION,
 )
+from generativeqc_compiler.xc.host_range_point import DOMAIN as HOST_RANGE_DOMAIN
+from generativeqc_compiler.xc.host_range_point import (
+    DOMAIN_VERSION as HOST_RANGE_DOMAIN_VERSION,
+)
 from generativeqc_compiler.xc.libxc_work import (
     LIBXC_WORK_DOMAIN,
     LIBXC_WORK_DOMAIN_VERSION,
@@ -373,6 +377,8 @@ class NativeKsSnapshot:
                         "user XC snapshots are available for inspection only"
                     )
                 expected_domain_version = USER_XC_DOMAIN_VERSION
+            elif options.scf_domain == HOST_RANGE_DOMAIN:
+                expected_domain_version = HOST_RANGE_DOMAIN_VERSION
             elif functional_code >= AUTOMATIC_FUNCTIONAL_CODE_BASE:
                 expected_domain_version = {
                     LIBXC_WORK_DOMAIN: LIBXC_WORK_DOMAIN_VERSION,
