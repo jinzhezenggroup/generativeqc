@@ -129,10 +129,11 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
     return false;
   const bool wide_grid = options.wide_cartesian_grid;
   const bool cartesian_tiles = cuda_grid_tiled_cartesian_atom_extent(shape.atoms);
-  // Wide contractions pass the AO order to the signed cuBLAS interface.
-  // Their checked work and byte plans, not a fixed basis size, bound admission.
+  // Both wide contraction dimensions must fit the signed cuBLAS interface.
+  // Checked work and byte plans govern the practical AO and point sizes.
   if ((wide_grid && (!factored || !options.supports_wide_cartesian_grid() || shape.nao <= 96 ||
-                     shape.nao > std::numeric_limits<int>::max() || shape.points > 96 * 1024)) ||
+                     shape.nao > std::numeric_limits<int>::max() ||
+                     shape.points > std::numeric_limits<int>::max())) ||
       (factored &&
        (nonlocal || shape.spins != 1 || shape.points < 4096 ||
         (options.nuclear_response && !options.max_nuclear_adjoint_bytes) ||

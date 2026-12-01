@@ -62,7 +62,8 @@ struct CudaWb97mvJkOptions {
   std::size_t max_source_groups{100'000};
   /** On the directional action path, the resident host group limit may
    * select a one-window replay instead of refusing unscreened sources.
-   * Every source is still counted against the aggregate work limits. */
+   * Every source is still counted against the aggregate work limits.
+   * Window replay requires a non-capturing execution stream. */
   bool replay_unscreened_sources{};
   /** Certified dense-only replay bounds individually visited sources per pass.
    * Skipped sources are visited only as bitmap words, separately bounded by

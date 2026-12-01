@@ -256,7 +256,7 @@ def plan_cuda_hessian(
     device = f"device:{calculator._device_id}"
     limits = budget.limits()
     device_ceiling = options.device_bytes
-    if dense and options.grid_bytes >= 4 << 30 and options.integral_bytes >= 3 << 30:
+    if options.grid_bytes >= 4 << 30 and options.integral_bytes >= 3 << 30:
         # Match the wide native grid/integral opt-in. An explicit device lease
         # may lift the default response cap, but not the overlapping SCF peak.
         effective_cap = min(
