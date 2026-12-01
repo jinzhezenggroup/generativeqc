@@ -2,12 +2,14 @@
 
 Usage: python -I compare_runs.py ROOT_A ROOT_B OUTPUT.json
 
-Used for the thread-count check (1 against 8 math threads) and the grid-level
-check (level 3 against level 5). Only steady structures that returned in both
+Used for the thread-count check (1 against 8 math threads), the grid-level
+check (level 3 against level 5) and the reference-program release check
+(GPU4PySCF 1.9.0 against 1.9.3). Only steady structures that returned in both
 roots are compared: every production structure when the stream had a warm-up,
 otherwise production structures 2..N.
 
-Per arm: mean seconds over the common structures in A and in B, and B over A.
+Per arm: mean seconds over the common structures in A and in B, B over A, and
+the largest absolute energy and force-component difference between A and B.
 Per Coulomb/exchange treatment: GPU4PySCF seconds over GenerativeQC seconds in
 A and in B on the structures common to both engines and both roots. These are
 pooled over the compared tune structures and are not dataset estimates.
@@ -39,7 +41,7 @@ def setting(arms: dict) -> dict:
     for arm, streams in arms.items():
         s = next(iter(streams.values()))["summary"]
         out[arm] = {"threads": s["threads"].get("OMP_NUM_THREADS"), "grid": s["settings"].get("grid", s["settings"].get("grids.level")),
-                    "method": s["method"], "streams": sorted(streams)}
+                    "method": s["method"], "versions": s["settings"].get("versions"), "streams": len(streams)}
     return out
 
 
@@ -59,6 +61,15 @@ def main(root_a: str, root_b: str, output: str) -> None:
                "passed_a": sum(1 for i in ids if a[arm][i]["passed"]), "passed_b": sum(1 for i in ids if b[arm][i]["passed"]),
                "net_torque_max_a": max(a[arm][i]["net_torque_max"] for i in ids if "net_torque_max" in a[arm][i]),
                "net_torque_max_b": max(b[arm][i]["net_torque_max"] for i in ids if "net_torque_max" in b[arm][i])}
+        both = [i for i in ids if a[arm][i].get("forces_eh_per_bohr") is not None and b[arm][i].get("forces_eh_per_bohr") is not None]
+        row["energy_diff_max_abs"] = max(abs(a[arm][i]["energy"] - b[arm][i]["energy"]) for i in ids)
+        if both:
+            row["force_component_diff_max_abs"] = max(
+                float(np.abs(np.asarray(a[arm][i]["forces_eh_per_bohr"]) - np.asarray(b[arm][i]["forces_eh_per_bohr"])).max())
+                for i in both)
+        iters = lambda t: [t[arm][i].get("iterations", t[arm][i].get("cycles")) for i in ids]  # noqa: E731
+        if all(v is not None for v in iters(a) + iters(b)):
+            row["iterations_mean_a"], row["iterations_mean_b"] = float(np.mean(iters(a))), float(np.mean(iters(b)))
         for key in ("scf_seconds", "force_seconds"):
             if all(a[arm][i].get(key) is not None and b[arm][i].get(key) is not None for i in ids):
                 row[key + "_mean_a"] = float(np.mean([a[arm][i][key] for i in ids]))

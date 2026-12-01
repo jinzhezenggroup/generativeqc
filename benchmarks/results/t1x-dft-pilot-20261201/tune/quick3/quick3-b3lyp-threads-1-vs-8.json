@@ -7,115 +7,61 @@
    "threads": "1",
    "grid": 3,
    "method": "b3lyp",
-   "streams": [
-    "C2H2N4/rxn0834",
-    "C2H3N3O/rxn4177",
-    "C3H4N2O2/rxn6523",
-    "C3H6O2/rxn0045",
-    "C4H6N2O/rxn9681",
-    "C4H6O2/rxn4050",
-    "C4H9NO/rxn0782",
-    "C5H10O2/rxn5719",
-    "C5H11NO/rxn6130",
-    "C5H8O/rxn2470",
-    "C5H9NO/rxn6282",
-    "C6H12O/rxn5941"
-   ]
+   "versions": {
+    "gpu4pyscf": "1.9.0",
+    "pyscf": "2.14.0",
+    "cupy": "13.4.1",
+    "cuda_runtime": 12080
+   },
+   "streams": 12
   },
   "gpu4pyscf-direct": {
    "threads": "1",
    "grid": 3,
    "method": "b3lyp",
-   "streams": [
-    "C2H2N4/rxn0834",
-    "C2H3N3O/rxn4177",
-    "C3H4N2O2/rxn6523",
-    "C3H6O2/rxn0045",
-    "C4H6N2O/rxn9681",
-    "C4H6O2/rxn4050",
-    "C4H9NO/rxn0782",
-    "C5H10O2/rxn5719",
-    "C5H11NO/rxn6130",
-    "C5H8O/rxn2470",
-    "C5H9NO/rxn6282",
-    "C6H12O/rxn5941"
-   ]
+   "versions": {
+    "gpu4pyscf": "1.9.0",
+    "pyscf": "2.14.0",
+    "cupy": "13.4.1",
+    "cuda_runtime": 12080
+   },
+   "streams": 12
   },
   "gqc-df": {
    "threads": "1",
    "grid": "treutler(3)",
    "method": "b3lyp",
-   "streams": [
-    "C2H2N4/rxn0834",
-    "C2H3N3O/rxn4177",
-    "C3H4N2O2/rxn6523",
-    "C3H6O2/rxn0045",
-    "C4H6N2O/rxn9681",
-    "C4H6O2/rxn4050",
-    "C4H9NO/rxn0782",
-    "C5H10O2/rxn5719",
-    "C5H11NO/rxn6130",
-    "C5H8O/rxn2470",
-    "C5H9NO/rxn6282",
-    "C6H12O/rxn5941"
-   ]
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 12
   },
   "gqc-df-energy": {
    "threads": "1",
    "grid": "treutler(3)",
    "method": "b3lyp",
-   "streams": [
-    "C2H2N4/rxn0834",
-    "C2H3N3O/rxn4177",
-    "C3H4N2O2/rxn6523",
-    "C3H6O2/rxn0045",
-    "C4H6N2O/rxn9681",
-    "C4H6O2/rxn4050",
-    "C4H9NO/rxn0782",
-    "C5H10O2/rxn5719",
-    "C5H11NO/rxn6130",
-    "C5H8O/rxn2470",
-    "C5H9NO/rxn6282",
-    "C6H12O/rxn5941"
-   ]
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 12
   },
   "gqc-direct": {
    "threads": "1",
    "grid": "treutler(3)",
    "method": "b3lyp",
-   "streams": [
-    "C2H2N4/rxn0834",
-    "C2H3N3O/rxn4177",
-    "C3H4N2O2/rxn6523",
-    "C3H6O2/rxn0045",
-    "C4H6N2O/rxn9681",
-    "C4H6O2/rxn4050",
-    "C4H9NO/rxn0782",
-    "C5H10O2/rxn5719",
-    "C5H11NO/rxn6130",
-    "C5H8O/rxn2470",
-    "C5H9NO/rxn6282",
-    "C6H12O/rxn5941"
-   ]
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 12
   },
   "gqc-direct-energy": {
    "threads": "1",
    "grid": "treutler(3)",
    "method": "b3lyp",
-   "streams": [
-    "C2H2N4/rxn0834",
-    "C2H3N3O/rxn4177",
-    "C3H4N2O2/rxn6523",
-    "C3H6O2/rxn0045",
-    "C4H6N2O/rxn9681",
-    "C4H6O2/rxn4050",
-    "C4H9NO/rxn0782",
-    "C5H10O2/rxn5719",
-    "C5H11NO/rxn6130",
-    "C5H8O/rxn2470",
-    "C5H9NO/rxn6282",
-    "C6H12O/rxn5941"
-   ]
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 12
   }
  },
  "settings_b": {
@@ -123,45 +69,43 @@
    "threads": "8",
    "grid": 3,
    "method": "b3lyp",
-   "streams": [
-    "C2H2N4/rxn0834",
-    "C4H6O2/rxn4050",
-    "C5H10O2/rxn5719",
-    "C6H12O/rxn5941"
-   ]
+   "versions": {
+    "gpu4pyscf": "1.9.0",
+    "pyscf": "2.14.0",
+    "cupy": "13.4.1",
+    "cuda_runtime": 12080
+   },
+   "streams": 4
   },
   "gpu4pyscf-direct": {
    "threads": "8",
    "grid": 3,
    "method": "b3lyp",
-   "streams": [
-    "C2H2N4/rxn0834",
-    "C4H6O2/rxn4050",
-    "C5H10O2/rxn5719",
-    "C6H12O/rxn5941"
-   ]
+   "versions": {
+    "gpu4pyscf": "1.9.0",
+    "pyscf": "2.14.0",
+    "cupy": "13.4.1",
+    "cuda_runtime": 12080
+   },
+   "streams": 4
   },
   "gqc-df": {
    "threads": "8",
    "grid": "treutler(3)",
    "method": "b3lyp",
-   "streams": [
-    "C2H2N4/rxn0834",
-    "C4H6O2/rxn4050",
-    "C5H10O2/rxn5719",
-    "C6H12O/rxn5941"
-   ]
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 4
   },
   "gqc-direct": {
    "threads": "8",
    "grid": "treutler(3)",
    "method": "b3lyp",
-   "streams": [
-    "C2H2N4/rxn0834",
-    "C4H6O2/rxn4050",
-    "C5H10O2/rxn5719",
-    "C6H12O/rxn5941"
-   ]
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 4
   }
  },
  "arms": {
@@ -174,6 +118,10 @@
    "passed_b": 88,
    "net_torque_max_a": 0.000569788631809719,
    "net_torque_max_b": 0.000569788472714286,
+   "energy_diff_max_abs": 1.8189894035458565e-12,
+   "force_component_diff_max_abs": 1.4344998522375363e-09,
+   "iterations_mean_a": 10.875,
+   "iterations_mean_b": 10.875,
    "scf_seconds_mean_a": 0.5481942639135841,
    "scf_seconds_mean_b": 0.5317306013523855,
    "force_seconds_mean_a": 0.26798946484500036,
@@ -188,6 +136,10 @@
    "passed_b": 88,
    "net_torque_max_a": 0.0005697794292666512,
    "net_torque_max_b": 0.0005697794292033789,
+   "energy_diff_max_abs": 2.3874235921539366e-12,
+   "force_component_diff_max_abs": 2.682298827494378e-13,
+   "iterations_mean_a": 10.875,
+   "iterations_mean_b": 10.875,
    "scf_seconds_mean_a": 6.572960917774418,
    "scf_seconds_mean_b": 6.568130105670372,
    "force_seconds_mean_a": 0.6747107565910979,
@@ -201,7 +153,11 @@
    "passed_a": 88,
    "passed_b": 88,
    "net_torque_max_a": 0.0005705972067956439,
-   "net_torque_max_b": 0.0005705972069167085
+   "net_torque_max_b": 0.0005705972069167085,
+   "energy_diff_max_abs": 0.0,
+   "force_component_diff_max_abs": 1.7763568394002505e-13,
+   "iterations_mean_a": 13.272727272727273,
+   "iterations_mean_b": 13.272727272727273
   },
   "gqc-direct": {
    "structures": 88,
@@ -211,7 +167,11 @@
    "passed_a": 88,
    "passed_b": 88,
    "net_torque_max_a": 0.0005705844697472488,
-   "net_torque_max_b": 0.000570584469882977
+   "net_torque_max_b": 0.000570584469882977,
+   "energy_diff_max_abs": 3.410605131648481e-13,
+   "force_component_diff_max_abs": 1.021405182655144e-12,
+   "iterations_mean_a": 13.272727272727273,
+   "iterations_mean_b": 13.272727272727273
   }
  },
  "engine_ratio": {

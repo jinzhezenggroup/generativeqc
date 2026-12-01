@@ -68,6 +68,14 @@ empty kernel caches per stream.
 The two arms are reported in full and side by side. A throughput statement in
 the paper either holds in both arms or names the arm it is limited to.
 
+In the Direct arm GPU4PySCF 1.9.0 spends 7 to 10 s per structure from 8 to 19
+atoms. Phase timers and cProfile on an 8-atom and a 19-atom tune structure
+put that time in the exact-exchange build (`gpu4pyscf/scf/jk.py`, `get_k`):
+0.8 to 0.9 s per build, independent of molecule size, against 0.03 to 0.05 s
+for each Coulomb build and XC integration (`protocol/g4p_direct_profile.py`;
+the profile shared the GPU with another process, and the timed B3LYP streams
+give about 0.6 s per SCF cycle). A Direct ratio is quoted with this sentence.
+
 **Open**, each chosen on the tune block and recorded here with its evidence
 before the measure block:
 
@@ -77,9 +85,21 @@ before the measure block:
   are set for that level.
 - Stopping thresholds, with a residual alignment check as in the rMD17 v2
   supplement (final AO commutator and orbital-gradient norms of both engines
-  on the tune block).
-- Thread count, from single- and multi-thread tune runs of both engines. The
-  same rule applies to both engines.
+  on the tune block). The two defaults are nominally the same rule:
+  GenerativeQC Standard stops at |ΔE| < 1e-9 and
+  ‖2 C_virᵀ F C_occ‖_F < √1e-9 for the qualified CUDA RKS models
+  (`src/dft/ks_stopping_policy.hpp`, `docs/user/application_precision.md`),
+  and GPU4PySCF at `conv_tol = 1e-9`, `conv_tol_grad = √conv_tol`. Iteration
+  counts are not compared, because GenerativeQC counts guess and provisional
+  Fock builds. The check is the distance of each default arm from tight
+  references of both engines (`stream/residual_analyze.py`).
+
+Thread count: one math thread for both engines. On four tune streams (88
+structures, B3LYP) eight threads changed the mean seconds per structure by
+−7% (GenerativeQC DF), −3% (GPU4PySCF DF), +1% (GenerativeQC Direct) and 0%
+(GPU4PySCF Direct); the notebook's CPU quota was 20 cores
+(`tune/quick3/quick3-b3lyp-threads-1-vs-8.json`). The check is repeated on
+the build that carries CUDA ωB97X and reported as a sensitivity.
 
 ## Timing
 
