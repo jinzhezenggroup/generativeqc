@@ -614,9 +614,10 @@ use that same transaction for conventional or fitted HF references. The
 convergence receipt distinguishes a mixed CC/Lambda request from measured FP32
 execution, including when the native owner declines the warmup.
 
-CPU fitted CBS does not admit restricted fitted CCSD(T), fitted HF references,
-or external host `ResourceBudget` objects. Other facade calls with an external
-`ResourceBudget` retain the prior group-by-group path. Basis identity/family attestations
+CPU fitted CBS does not admit restricted fitted CCSD(T) or fitted HF references.
+The facade rejects external `ResourceBudget` objects before starting electronic
+execution. `correlation_memory_budget_bytes` continues to bound modeled per-group
+correlation storage; it is not a whole-transaction resource guarantee. Basis identity/family attestations
 still belong to the caller, and this API does not certify CBS accuracy or add a
 CLI workflow.
 
