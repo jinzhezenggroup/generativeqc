@@ -1,6 +1,6 @@
 """Project the v2 measure block to the whole rMD17 dataset (standard library only).
 
-Usage: python -I stream/dataset_projection.py <pilot_dir> <out.json>
+Usage: python -I benchmarks/rmd17_dataset_projection.py <pilot_dir> <out.json>
 
 Read the pilot manifest and measure streams. For each molecule m, the manifest gives
 N_m unique configurations and 50 IDs sampled uniformly without replacement. Project
@@ -23,6 +23,7 @@ import math
 import random
 import statistics
 import sys
+import typing
 from pathlib import Path
 
 SEED = 20261201
@@ -32,13 +33,16 @@ STALL_FACTOR = 2.0
 MEASURE_RUNS = ("measure-v1-main", "measure-v1-g4pdefault", "v2/measure-v2")
 
 
-def load_xz(path: Path):
+def load_xz(path: Path) -> dict[str, typing.Any]:
     return json.loads(lzma.decompress(path.read_bytes()))
 
 
 def interval(values: list[float]) -> list[float]:
     ordered = sorted(values)
-    return [ordered[int(0.025 * (len(ordered) - 1))], ordered[int(0.975 * (len(ordered) - 1))]]
+    return [
+        ordered[int(0.025 * (len(ordered) - 1))],
+        ordered[int(0.975 * (len(ordered) - 1))],
+    ]
 
 
 def sample_sd(values: list[float]) -> float:
@@ -65,7 +69,11 @@ def main(root: str, output: str) -> None:
     for mol in molecules:
         ids = None
         for arm in ARMS:
-            records = [r for r in streams[f"{mol}-{arm}"]["records"] if r["role"] == "production"]
+            records = [
+                r
+                for r in streams[f"{mol}-{arm}"]["records"]
+                if r["role"] == "production"
+            ]
             production[mol, arm] = records
             steady[mol, arm] = [r["seconds"] for r in records[1:]]
             arm_ids = [r["id"] for r in records]
@@ -89,15 +97,19 @@ def main(root: str, output: str) -> None:
             passed -= int(dropped["passed"])
         mean = statistics.fmean(seconds)
         return {
-            "population": sizes[mol], "measured": measured, "qc_passed": passed,
-            "steady_structures": len(seconds), "steady_mean_seconds": mean,
-            "steady_cv": sample_sd(seconds) / mean, "process_overhead_seconds": overhead,
+            "population": sizes[mol],
+            "measured": measured,
+            "qc_passed": passed,
+            "steady_structures": len(seconds),
+            "steady_mean_seconds": mean,
+            "steady_cv": sample_sd(seconds) / mean,
+            "process_overhead_seconds": overhead,
             "labels_per_gpu_hour_end_to_end_n50": passed * 3600.0 / end_to_end,
             "labels_per_gpu_hour_steady": 3600.0 / mean,
             "projected_seconds": sizes[mol] * mean + overhead,
         }
 
-    rng = random.Random(SEED)
+    rng = random.Random(SEED)  # noqa: S311
     per_molecule = {}
     for mol in molecules:
         g, p = stratum(mol, "gqc"), stratum(mol, "gpu4pyscf")
@@ -105,23 +117,37 @@ def main(root: str, output: str) -> None:
         draws = []
         for _ in range(BOOTSTRAP):
             pick = [rng.randrange(len(tg)) for _ in tg]
-            draws.append(statistics.fmean(tp[i] for i in pick) / statistics.fmean(tg[i] for i in pick))
+            draws.append(
+                statistics.fmean(tp[i] for i in pick)
+                / statistics.fmean(tg[i] for i in pick)
+            )
         per_molecule[mol] = {
-            "gqc": g, "gpu4pyscf": p,
+            "gqc": g,
+            "gpu4pyscf": p,
             "gqc_over_gpu4pyscf_end_to_end_n50": g["labels_per_gpu_hour_end_to_end_n50"]
             / p["labels_per_gpu_hour_end_to_end_n50"],
-            "gqc_over_gpu4pyscf_steady": p["steady_mean_seconds"] / g["steady_mean_seconds"],
+            "gqc_over_gpu4pyscf_steady": p["steady_mean_seconds"]
+            / g["steady_mean_seconds"],
             "gqc_over_gpu4pyscf_steady_ci95": interval(draws),
         }
 
     def dataset(drop_aspirin: str | None = None) -> dict:
         out = {}
         for arm in ARMS:
-            seconds = math.fsum(stratum(m, arm, drop_aspirin if m == "aspirin" and arm == "gqc" else None)
-                          ["projected_seconds"] for m in molecules)
-            out[arm] = {"structures": sum(sizes.values()), "projected_gpu_hours": seconds / 3600.0,
-                        "labels_per_gpu_hour": sum(sizes.values()) * 3600.0 / seconds}
-        out["gqc_over_gpu4pyscf"] = out["gpu4pyscf"]["projected_gpu_hours"] / out["gqc"]["projected_gpu_hours"]
+            seconds = math.fsum(
+                stratum(
+                    m, arm, drop_aspirin if m == "aspirin" and arm == "gqc" else None
+                )["projected_seconds"]
+                for m in molecules
+            )
+            out[arm] = {
+                "structures": sum(sizes.values()),
+                "projected_gpu_hours": seconds / 3600.0,
+                "labels_per_gpu_hour": sum(sizes.values()) * 3600.0 / seconds,
+            }
+        out["gqc_over_gpu4pyscf"] = (
+            out["gpu4pyscf"]["projected_gpu_hours"] / out["gqc"]["projected_gpu_hours"]
+        )
         return out
 
     whole = dataset()
@@ -134,17 +160,26 @@ def main(root: str, output: str) -> None:
             for arm in ARMS:
                 timings = steady[mol, arm]
                 overhead = per_molecule[mol][arm]["process_overhead_seconds"]
-                total[arm] += sizes[mol] * statistics.fmean(timings[i] for i in pick) + overhead
+                total[arm] += (
+                    sizes[mol] * statistics.fmean(timings[i] for i in pick) + overhead
+                )
         draws.append(total["gpu4pyscf"] / total["gqc"])
     whole["gqc_over_gpu4pyscf_ci95"] = interval(draws)
     gqc_seconds = {m: per_molecule[m]["gqc"]["projected_seconds"] for m in molecules}
-    whole["gqc_time_share"] = {m: gqc_seconds[m] / math.fsum(gqc_seconds.values()) for m in molecules}
+    whole["gqc_time_share"] = {
+        m: gqc_seconds[m] / math.fsum(gqc_seconds.values()) for m in molecules
+    }
 
-    rates = {arm: [per_molecule[m][arm]["labels_per_gpu_hour_steady"] for m in molecules] for arm in ARMS}
+    rates = {
+        arm: [per_molecule[m][arm]["labels_per_gpu_hour_steady"] for m in molecules]
+        for arm in ARMS
+    }
     unweighted = {
-        "arithmetic_mean_rate_ratio": statistics.fmean(rates["gqc"]) / statistics.fmean(rates["gpu4pyscf"]),
+        "arithmetic_mean_rate_ratio": statistics.fmean(rates["gqc"])
+        / statistics.fmean(rates["gpu4pyscf"]),
         "arithmetic_mean_of_steady_ratios": statistics.fmean(
-            per_molecule[m]["gqc_over_gpu4pyscf_steady"] for m in molecules),
+            per_molecule[m]["gqc_over_gpu4pyscf_steady"] for m in molecules
+        ),
     }
 
     stalls, scanned, by_id = [], 0, {}
@@ -155,40 +190,80 @@ def main(root: str, output: str) -> None:
             scanned += len(records)
             for r in records:
                 by_id.setdefault((key, r["id"]), []).append(
-                    {"run": run, "seconds": r["seconds"], "iterations": r.get("iterations", r.get("cycles"))})
-            stalls += [{"run": run, "stream": key, "id": r["id"], "seconds": r["seconds"],
-                        "stream_median_seconds": median,
-                        "iterations": r.get("iterations", r.get("cycles"))}
-                       for r in records if r["seconds"] > STALL_FACTOR * median]
+                    {
+                        "run": run,
+                        "seconds": r["seconds"],
+                        "iterations": r.get("iterations", r.get("cycles")),
+                    }
+                )
+            stalls += [
+                {
+                    "run": run,
+                    "stream": key,
+                    "id": r["id"],
+                    "seconds": r["seconds"],
+                    "stream_median_seconds": median,
+                    "iterations": r.get("iterations", r.get("cycles")),
+                }
+                for r in records
+                if r["seconds"] > STALL_FACTOR * median
+            ]
     for stall in stalls:
         stall["same_stream_id_in_runs"] = by_id[stall["stream"], stall["id"]]
 
     sensitivity = {}
     for stall in stalls:
         if stall["run"] == "v2/measure-v2" and stall["stream"] == "aspirin-gqc":
-            sensitivity[stall["id"]] = {"aspirin_gqc": stratum("aspirin", "gqc", stall["id"]),
-                                        "dataset": dataset(stall["id"])}
+            sensitivity[stall["id"]] = {
+                "aspirin_gqc": stratum("aspirin", "gqc", stall["id"]),
+                "dataset": dataset(stall["id"]),
+            }
 
-    passed = {arm: sum(per_molecule[m][arm]["qc_passed"] for m in molecules) for arm in ARMS}
-    measured = {arm: sum(per_molecule[m][arm]["measured"] for m in molecules) for arm in ARMS}
-    clean = {arm: all(per_molecule[m][arm]["qc_passed"] == per_molecule[m][arm]["measured"] for m in molecules)
-             for arm in ARMS}
+    passed = {
+        arm: sum(per_molecule[m][arm]["qc_passed"] for m in molecules) for arm in ARMS
+    }
+    measured = {
+        arm: sum(per_molecule[m][arm]["measured"] for m in molecules) for arm in ARMS
+    }
+    clean = {
+        arm: all(
+            per_molecule[m][arm]["qc_passed"] == per_molecule[m][arm]["measured"]
+            for m in molecules
+        )
+        for arm in ARMS
+    }
     result = {
         "schema": "rmd17-pilot-dataset-projection/1",
         "rule": __doc__.strip(),
-        "inputs": {str(p.relative_to(root_path)): hashlib.sha256(p.read_bytes()).hexdigest()
-                   for p in (manifest_path, stream_path)},
-        "seed": SEED, "bootstrap": BOOTSTRAP,
+        "inputs": {
+            str(p.relative_to(root_path)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in (manifest_path, stream_path)
+        },
+        "seed": SEED,
+        "bootstrap": BOOTSTRAP,
         "per_molecule": per_molecule,
         "dataset": whole,
         "unweighted_comparisons": unweighted,
-        "qc": {arm: {"measured": measured[arm], "qc_passed": passed[arm],
-                     "failure_rate_upper95_pooled": zero_failure_upper(measured[arm]) if clean[arm] else None,
-                     "failure_rate_upper95_per_molecule":
-                         zero_failure_upper(measured[arm] // len(molecules)) if clean[arm] else None}
-               for arm in ARMS},
-        "stall_scan": {"factor_over_stream_median": STALL_FACTOR, "steady_records": scanned,
-                       "records": stalls},
+        "qc": {
+            arm: {
+                "measured": measured[arm],
+                "qc_passed": passed[arm],
+                "failure_rate_upper95_pooled": zero_failure_upper(measured[arm])
+                if clean[arm]
+                else None,
+                "failure_rate_upper95_per_molecule": zero_failure_upper(
+                    measured[arm] // len(molecules)
+                )
+                if clean[arm]
+                else None,
+            }
+            for arm in ARMS
+        },
+        "stall_scan": {
+            "factor_over_stream_median": STALL_FACTOR,
+            "steady_records": scanned,
+            "records": stalls,
+        },
         "stall_sensitivity": sensitivity,
     }
     Path(output).write_text(json.dumps(result, indent=1) + "\n")
