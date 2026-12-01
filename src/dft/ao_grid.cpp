@@ -31,6 +31,15 @@ double differentiated_power(unsigned l, unsigned derivative, double alpha, doubl
   }
   return generated_ao::axis_nonzero(l, derivative, alpha, x);
 }
+
+struct AoGridComponent {
+  struct Term {
+    std::array<unsigned, 3> angular;
+    double weight;
+  };
+  std::array<Term, 3> terms;
+  unsigned term_count;
+};
 }  // namespace
 
 AoBasis::AoBasis(const core::System& system) {
@@ -124,11 +133,19 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
         records[components++] = record;
       }
       std::array<std::array<bool, 4>, 3> needed{};
+      std::array<AoGridComponent, maximum_components> expansions;
       for (std::size_t component = 0; component < components; ++component) {
         const auto* record = records[component];
-        for (unsigned term = 0; term < static_cast<unsigned>(record[3]); ++term)
-          for (unsigned axis = 0; axis < 3; ++axis)
-            needed[axis][static_cast<unsigned>(record[4 + 4 * term + axis])] = true;
+        auto& expansion = expansions[component];
+        expansion.term_count = static_cast<unsigned>(record[3]);
+        for (unsigned term = 0; term < expansion.term_count; ++term) {
+          auto& decoded = expansion.terms[term];
+          decoded.weight = record[7 + 4 * term];
+          for (unsigned axis = 0; axis < 3; ++axis) {
+            decoded.angular[axis] = static_cast<unsigned>(record[4 + 4 * term + axis]);
+            needed[axis][decoded.angular[axis]] = true;
+          }
+        }
       }
       const auto atom = static_cast<std::size_t>(first_record[0]);
       const auto first = static_cast<std::size_t>(first_record[1]);
@@ -142,29 +159,55 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
         }
 
         std::array<std::array<double, JetCount>, maximum_components> values{};
+        std::array<std::array<std::array<double, Order + 1>, 4>, 3> powers;
+        bool have_point_powers = false;
         for (auto p = first; p < end; ++p) {
           const double alpha = primitives[2 * p];
           const double radial = primitives[2 * p + 1] * std::exp(-alpha * r2);
           // Exact exponential underflow contributes zero, without evaluating
           // potentially overflowing far-field polynomial factors.
           if (radial == 0) continue;
-          std::array<std::array<std::array<double, Order + 1>, 4>, 3> powers;
+          // Zero-order factors depend on the point, not on the exponent.
+          // Compute them once, but only if some primitive has nonzero radial weight.
+          if (!have_point_powers) {
+            for (unsigned axis = 0; axis < 3; ++axis)
+              for (unsigned angular = 0; angular <= 3; ++angular)
+                if (needed[axis][angular])
+                  powers[axis][angular][0] = differentiated_power(angular, 0, 0.0, r[axis]);
+            have_point_powers = true;
+          }
           for (unsigned axis = 0; axis < 3; ++axis)
             for (unsigned angular = 0; angular <= 3; ++angular)
               if (needed[axis][angular])
-                for (unsigned derivative = 0; derivative <= Order; ++derivative)
+                for (unsigned derivative = 1; derivative <= Order; ++derivative)
                   powers[axis][angular][derivative] =
                       differentiated_power(angular, derivative, alpha, r[axis]);
           for (std::size_t component = 0; component < components; ++component) {
-            const auto* record = records[component];
-            for (unsigned t = 0; t < static_cast<unsigned>(record[3]); ++t) {
-              const double weighted_radial = radial * record[7 + 4 * t];
-              for (std::size_t jet = 0; jet < JetCount; ++jet) {
-                double term = weighted_radial;
-                for (unsigned axis = 0; axis < 3; ++axis)
-                  term *= powers[axis][static_cast<unsigned>(record[4 + 4 * t + axis])]
-                                [derivatives[jet][axis]];
-                values[component][jet] += term;
+            const auto& expansion = expansions[component];
+            auto& jet_values = values[component];
+            for (unsigned term = 0; term < expansion.term_count; ++term) {
+              const auto& decoded = expansion.terms[term];
+              const double weighted_radial = radial * decoded.weight;
+              const auto& x_powers = powers[0][decoded.angular[0]];
+              const auto& y_powers = powers[1][decoded.angular[1]];
+              const auto& z_powers = powers[2][decoded.angular[2]];
+              // The common SCF orders have fixed CCA slots. Keep the original
+              // x, y, z product order while reusing the value's prefix products.
+              if constexpr (Order <= 1) {
+                const double radial_x = weighted_radial * x_powers[0];
+                const double radial_xy = radial_x * y_powers[0];
+                jet_values[0] += radial_xy * z_powers[0];
+                if constexpr (Order == 1) {
+                  jet_values[1] += weighted_radial * x_powers[1] * y_powers[0] * z_powers[0];
+                  jet_values[2] += radial_x * y_powers[1] * z_powers[0];
+                  jet_values[3] += radial_xy * z_powers[1];
+                }
+              } else {
+                for (std::size_t jet = 0; jet < JetCount; ++jet) {
+                  const auto& indices = derivatives[jet];
+                  jet_values[jet] += weighted_radial * x_powers[indices[0]] * y_powers[indices[1]] *
+                                     z_powers[indices[2]];
+                }
               }
             }
           }
