@@ -142,6 +142,15 @@ explicitly on `singlepoint`, or pass the result of `estimate_resources` with
 `properties=("energy", "forces")` to `prepare_batch`. The force plan requires
 native derivatives for every item; an energy-only batch cannot upgrade to it.
 
+For named full-range FP64 CPU KS single points, `run --cpu-shell-eri-cache-bytes N`
+opts into screened shell-direct J/K with real Cartesian or spherical s/p/d/f
+bases. It avoids storing the dense ERI tensor, retains costly shell blocks up to
+the cache cap, and recomputes uncached blocks. This is not density fitting and
+the cap is not a process-RSS limit. It cannot be combined with explicit host
+leases or packed ERIs. Force support still depends on the separate derivative
+provider. Native named-KS callers can select the same policy using
+`generativeqc_named_ks_descriptor.cpu_shell_eri_cache_maximum_bytes`.
+
 ## Native molecular transition-state task
 
 `generativeqc saddle INPUT.xyz --masses FILE.json --json` executes the native
@@ -668,8 +677,9 @@ generativeqc run molecule.xyz --method rhf --basis sto-3g \
 
 `--initial-guess-max-iterations` limits preliminary iterations; its native
 default is 32. `--initial-guess-bytes` bounds preliminary numeric payloads;
-zero selects the native 256 MiB default. This is separate from the retained
-target calculation and allocator/provider overhead. A cap too small for the
+zero selects the native provider default (the checked per-system preparation
+bound for MINAO and Hückel, and 256 MiB for HF and LDA). This is separate from
+the retained target calculation and allocator/provider overhead. A cap too small for the
 preparation records `budget_skipped` and uses the native core-density fallback.
 The target's convergence controls remain `--max-iterations`,
 `--energy-tolerance` and `--density-tolerance`.

@@ -72,7 +72,7 @@ struct TraceOperation::State {
     std::int64_t parent{-1};
     Clock::time_point begin{}, end{};
     cudaEvent_t first{}, last{};
-    bool finished{};
+    bool finished{}, capture{};
     std::unique_ptr<df_progress::Scope> progress;
   };
   using Tile = std::array<std::uint64_t, 7>;
@@ -108,10 +108,19 @@ struct TraceOperation::State {
     const auto index = regions.size();
     regions.push_back({.name = name, .parent = current, .begin = Clock::now(), .progress = {}});
     auto& region = regions.back();
+    region.capture = capture || (current >= 0 && regions[current].capture);
+    if (!region.capture && index) {
+      // A stream operation can capture a conditional graph internally. Event
+      // nodes there may never execute, and must not be used for elapsed time.
+      cudaStreamCaptureStatus mode{};
+      const auto status = cudaStreamIsCapturing(stream, &mode);
+      check(status);
+      region.capture = status != cudaSuccess || mode != cudaStreamCaptureStatusNone;
+    }
     if (progress_enabled)
       region.progress =
-          std::make_unique<df_progress::Scope>(name, capture ? "graph_capture" : "stream");
-    if (!capture) {
+          std::make_unique<df_progress::Scope>(name, region.capture ? "graph_capture" : "stream");
+    if (!region.capture) {
       check(cudaEventCreate(&region.first));
       check(cudaEventCreate(&region.last));
       if (region.first) check(cudaEventRecord(region.first, stream));
@@ -125,16 +134,16 @@ struct TraceOperation::State {
     if (index >= regions.size() || regions[index].finished) return;
     auto& region = regions[index];
     if (current != static_cast<std::int64_t>(index)) invalid = true;
-    if (!capture && region.last) check(cudaEventRecord(region.last, stream));
+    if (!region.capture && region.last) check(cudaEventRecord(region.last, stream));
     // This additional fence is strictly opt-in. It makes raw completion and
     // the following metric GEMM distinguishable even if the process is killed
     // before the outer operation returns. Never fence a captured region.
     if (region.progress) {
-      if (!capture && region.last) check(cudaEventSynchronize(region.last));
+      if (!region.capture && region.last) check(cudaEventSynchronize(region.last));
       df_progress::number("cuda_error", static_cast<std::uint64_t>(cuda_error));
-      region.progress->finish(invalid   ? "trace_error"
-                              : capture ? "graph_constructed"
-                                        : "stream_complete");
+      region.progress->finish(invalid          ? "trace_error"
+                              : region.capture ? "graph_constructed"
+                                               : "stream_complete");
     }
     region.end = Clock::now();
     region.finished = true;
@@ -152,10 +161,12 @@ struct TraceOperation::State {
   void write(double synchronization_ms) {
     if (path.empty()) return;
     std::vector<double> gpu_ms(regions.size(), -1.0);
+    std::size_t event_count{};
     for (std::size_t i = 0; i < regions.size(); ++i) {
       const auto& region = regions[i];
       if (!region.finished) invalid = true;
-      if (capture) continue;
+      if (region.capture) continue;
+      event_count += static_cast<bool>(region.first) + static_cast<bool>(region.last);
       if (!region.finished || !region.first || !region.last) {
         invalid = true;
         continue;
@@ -189,8 +200,8 @@ struct TraceOperation::State {
         GENERATIVEQC_DF_TRACE_NVTX ? "true" : "false", shape.systems, shape.system_offset,
         shape.nbf, shape.naux, shape.source_backed ? "true" : "false",
         shape.streamed ? "true" : "false", synchronization_ms,
-        milliseconds(regions[0].begin, regions[0].end) + synchronization_ms,
-        capture ? 0U : 2 * regions.size(), dropped_regions, dropped_tiles);
+        milliseconds(regions[0].begin, regions[0].end) + synchronization_ms, event_count,
+        dropped_regions, dropped_tiles);
     bool comma = false;
     for (std::size_t i = 0; i < regions.size(); ++i) {
       const auto& region = regions[i];
@@ -204,6 +215,7 @@ struct TraceOperation::State {
         std::fprintf(output, "%.9g", gpu_ms[i]);
       else
         std::fputs("null", output);
+      if (region.capture && !capture) std::fputs(",\"execution\":\"graph_capture\"", output);
       std::fputc('}', output);
     }
     std::fputs("],\"counters\":{", output);

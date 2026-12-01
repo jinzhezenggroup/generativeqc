@@ -47,7 +47,8 @@ def test_cpu_consumers_share_master_namespace_without_publishing() -> None:
     assert "restore-keys: |\n            " + prefix in producer
     header = _job("master-cpu-cache").split("\n    steps:\n", 1)[0]
     assert "github.event_name == 'push' && github.ref == 'refs/heads/master'" in header
-    for job in ("cpu", "python", "cpu-benchmark"):
+    assert "'.github/scripts/ci_build_python_native.sh'" in key
+    for job in ("cpu", "python-native", "cpu-benchmark"):
         restore = _compiler_restore(job)
         assert key in restore
         assert "restore-keys: |\n            " + prefix in restore
@@ -128,55 +129,20 @@ def test_master_cpu_seed_executes_consumer_compiler_and_coverage_modes(
     assert "ctest" not in _job("master-cpu-cache")
 
 
-def test_master_python_seed_matches_python_shard_compilation_paths(
-    tmp_path: Path,
-) -> None:
-    """Exercise the seed with a fake CMake, without deleting the active build."""
+def test_master_seed_and_python_package_share_one_build_entry_point() -> None:
+    """Seed the real package configuration instead of another CMake recipe."""
     seed = _step("master-cpu-cache", "Build Python native cache seed")
-    consumer = _step("python", "Build the CPU native library")
-    script = textwrap.dedent(seed.split("        run: |\n", 1)[1])
-    calls = tmp_path / "calls.jsonl"
-    cmake = tmp_path / "cmake"
-    cmake.write_text(
-        "#!" + os.sys.executable + "\n"
-        "import json, os, sys\n"
-        "with open(os.environ['CALLS'], 'a') as stream:\n"
-        "    stream.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-    )
-    cmake.chmod(0o755)
-    ccache = tmp_path / "ccache"
-    ccache.write_text("#!/bin/sh\nexit 0\n")
-    ccache.chmod(0o755)
-    subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", script],
-        cwd=tmp_path,
-        env={
-            **os.environ,
-            "PATH": f"{tmp_path}:{os.environ['PATH']}",
-            "CALLS": str(calls),
-            "GENERATIVEQC_XTB_CPU_LINALG_LIBRARY": str(tmp_path / "openblas.so"),
-        },
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=10,
-    )
-    records = [json.loads(line) for line in calls.read_text().splitlines()]
-    assert len(records) == 2
-    assert records[0][records[0].index("-B") + 1] == "build"
-    assert records[1] == ["--build", "build", "--parallel"]
-    assert "-DGENERATIVEQC_BUILD_TESTS=OFF" in records[0]
-    assert "-DGENERATIVEQC_PYTHON_WHEEL=ON" in records[0]
-    assert "-DGENERATIVEQC_COMPILER_CACHE=ccache" in records[0]
-    # The real consumer uses the same path; compiler identity remains CMake's.
-    assert "cmake -S . -B build -G Ninja" in consumer
+    producer = _step("python-native", "Build the CPU native library")
+    entry = ".github/scripts/ci_build_python_native.sh"
+    assert entry in seed and entry in producer
+    assert entry not in _job("python")
 
 
 def test_python_test_timeout_leaves_finite_setup_headroom() -> None:
     job = _job("python")
     tests = _step("python", "Run Python tests with coverage")
     # Evaluate the matrix rather than requiring identical expression shapes:
-    # Every shard can miss optional native caches; preserve its test allowance.
+    # Every shard can miss optional probe caches; preserve its test allowance.
     pattern = r"^\s*timeout-minutes: (.+)$"
     job_limits = re.search(pattern, job.split("\n    steps:\n", 1)[0], re.MULTILINE)
     test_limits = re.search(pattern, tests, re.MULTILINE)

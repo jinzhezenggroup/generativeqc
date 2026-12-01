@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "dft/rks_ao_cache_policy.hpp"
 #include "dft/xc.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/resource_usage.hpp"
@@ -70,6 +71,44 @@ void same_xc(const dft::XcIntegral& actual, const dft::XcIntegral& expected) {
   for (std::size_t i = 0; i < actual.potential.size(); ++i)
     require(std::abs(actual.potential[i] - expected.potential[i]) < 3e-11,
             "native D/C XC potential mismatch");
+}
+
+void optional_ao_cache_failure() {
+  constexpr std::size_t bytes = 70ULL << 20;
+  const auto quote = [] { return bytes; };
+  const auto fits = [](std::size_t required) { return required == bytes; };
+  const auto refuses = [](std::size_t) { return false; };
+  const auto prepare = [] { return 17; };
+  const auto forbidden_quote = []() -> std::size_t {
+    throw std::logic_error("disabled cache quoted storage");
+  };
+  const auto forbidden_prepare = []() -> int {
+    throw std::logic_error("refused cache attempted allocation");
+  };
+  require(dft::try_rks_ao_cache(true, bytes, quote, fits, prepare) == 17,
+          "exact large AO allowance did not retain the cache");
+  require(!dft::try_rks_ao_cache(true, bytes - 1, quote, fits, forbidden_prepare) &&
+              !dft::try_rks_ao_cache(true, bytes, quote, refuses, forbidden_prepare) &&
+              !dft::try_rks_ao_cache(false, bytes, forbidden_quote, fits, forbidden_prepare) &&
+              !dft::try_rks_ao_cache(true, 0, forbidden_quote, fits, forbidden_prepare),
+          "refused AO cache did not select streaming");
+  const auto exhausted = []() -> int { throw std::bad_alloc(); };
+  const auto bad_length = []() -> int { throw std::bad_array_new_length(); };
+  require(!dft::try_rks_ao_cache(true, bytes, quote, fits, exhausted) &&
+              !dft::try_rks_ao_cache(true, bytes, quote, fits, bad_length),
+          "AO allocation exhaustion did not select streaming");
+  const auto bad_quote = []() -> std::size_t { throw std::invalid_argument("size"); };
+  try {
+    (void)dft::try_rks_ao_cache(true, bytes, bad_quote, fits, forbidden_prepare);
+    throw std::logic_error("invalid AO quote was silently discarded");
+  } catch (const std::invalid_argument&) {
+  }
+  const auto bad_collocation = []() -> int { throw std::runtime_error("collocation"); };
+  try {
+    (void)dft::try_rks_ao_cache(true, bytes, quote, fits, bad_collocation);
+    throw std::logic_error("AO collocation failure was silently discarded");
+  } catch (const std::runtime_error&) {
+  }
 }
 
 void fixed_density() {
@@ -486,6 +525,7 @@ void native_scf() {
 
 int main() {
   try {
+    optional_ao_cache_failure();
     fixed_density();
     generic_feature_masks();
     native_scf();

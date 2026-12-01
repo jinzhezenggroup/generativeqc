@@ -143,6 +143,8 @@ struct ScfOptions {
   double density_fitting_relative_threshold{1.0e-10};
   /** Byte budget for bounded DF plan/integral work; zero means implementation default. */
   std::size_t density_fitting_memory_budget_bytes{};
+  /** Transient, immutable restricted KS AO values and derivatives. */
+  std::size_t cpu_rks_ao_cache_bytes{defaults::legacy_cpu_rks_ao_cache_bytes};
   /** Single-system CUDA RHF may retry its compact solve with host-orchestrated
    * DIIS. Provisional density guesses disable this second SCF attempt so their
    * iteration limit bounds all preliminary SCF work. */

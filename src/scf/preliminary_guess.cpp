@@ -31,6 +31,12 @@ double elapsed(Clock::time_point start) {
   return std::chrono::duration<double>(Clock::now() - start).count();
 }
 
+/** The projection and atomic seeds have checked topology-sized preflights.
+ * The independent HF/LDA preliminary solves retain their bounded default. */
+bool uses_topology_budget(PreliminaryKind kind) noexcept {
+  return kind == PreliminaryKind::Minao || kind == PreliminaryKind::Huckel;
+}
+
 /** Shared compact and prepared target gate. The population cannot stand in for
  * the target spin: an unrestricted singlet still needs a different seed. */
 bool preliminary_target_topology_eligible(bool restricted, bool has_ecp, std::int64_t electrons,
@@ -120,7 +126,8 @@ std::optional<std::vector<double>> prepare_impl(const PreparedFockPlan& target,
     return std::nullopt;
   }
   diagnostic.preparation_numeric_capacity = preliminary_numeric_capacity(system, policy);
-  if (diagnostic.preparation_numeric_capacity > policy.maximum_numeric_bytes) {
+  if (diagnostic.preparation_numeric_capacity >
+      preliminary_numeric_limit(policy, diagnostic.preparation_numeric_capacity)) {
     diagnostic.outcome = PreliminaryOutcome::BudgetSkipped;
     return std::nullopt;
   }
@@ -199,7 +206,8 @@ std::optional<std::vector<double>> prepare_huckel_initial_density(
   if (policy.kind != PreliminaryKind::Huckel)
     throw std::invalid_argument("Huckel preparation requires its explicit provider kind");
   diagnostic.preparation_numeric_capacity = preliminary_numeric_capacity(system, policy);
-  if (diagnostic.preparation_numeric_capacity > policy.maximum_numeric_bytes) {
+  if (diagnostic.preparation_numeric_capacity >
+      preliminary_numeric_limit(policy, diagnostic.preparation_numeric_capacity)) {
     diagnostic.outcome = PreliminaryOutcome::BudgetSkipped;
     return std::nullopt;
   }
@@ -220,7 +228,8 @@ void validate_preliminary_options(const PreliminaryOptions& options) {
   if (!options.max_iterations || options.max_iterations > 64 || !options.diis_history ||
       options.diis_history > 16 || !(options.energy_tolerance > 0) ||
       !std::isfinite(options.energy_tolerance) || !(options.density_tolerance > 0) ||
-      !std::isfinite(options.density_tolerance) || !options.maximum_numeric_bytes ||
+      !std::isfinite(options.density_tolerance) ||
+      (!options.maximum_numeric_bytes && !uses_topology_budget(options.kind)) ||
       options.maximum_numeric_bytes > static_cast<std::uint64_t>(INT64_MAX))
     throw std::invalid_argument("invalid bounded preliminary SCF controls");
   if (options.kind == PreliminaryKind::Lda &&
@@ -246,7 +255,8 @@ std::optional<PreliminaryOptions> preliminary_options(
   if (descriptor->diis_history) options.diis_history = descriptor->diis_history;
   if (descriptor->energy_tolerance != 0) options.energy_tolerance = descriptor->energy_tolerance;
   if (descriptor->density_tolerance != 0) options.density_tolerance = descriptor->density_tolerance;
-  if (descriptor->maximum_numeric_bytes) {
+  // Keep the topology-sized default unresolved until the actual system is known.
+  if (descriptor->maximum_numeric_bytes || uses_topology_budget(options.kind)) {
     if (descriptor->maximum_numeric_bytes > std::numeric_limits<std::size_t>::max())
       throw std::overflow_error("preliminary SCF capacity exceeds size_t");
     options.maximum_numeric_bytes = static_cast<std::size_t>(descriptor->maximum_numeric_bytes);
@@ -371,12 +381,13 @@ CpuPreliminaryInventory cpu_preliminary_inventory(const CpuPreliminaryBasisShape
                                                   const PreliminaryOptions& policy,
                                                   NumericCapacity numeric_capacity) {
   CpuPreliminaryInventory result;
-  result.maximum_numeric_bytes = policy.maximum_numeric_bytes;
   if (policy.kind == PreliminaryKind::Lda && !lda_source_supports_angular(shape.angular)) {
+    result.maximum_numeric_bytes = preliminary_numeric_limit(policy, 0);
     result.disposition = CpuPreliminaryInventory::Disposition::SourceDeclined;
     return result;
   }
   result.required_numeric_bytes = numeric_capacity();
+  result.maximum_numeric_bytes = preliminary_numeric_limit(policy, result.required_numeric_bytes);
   if (result.required_numeric_bytes > result.maximum_numeric_bytes) {
     result.disposition = CpuPreliminaryInventory::Disposition::BudgetSkipped;
     return result;
@@ -452,7 +463,7 @@ CpuPreliminaryInventory cpu_direct_preliminary_inventory(
       preliminary_target_topology_eligible(spin_channels == 1, has_ecp, electrons, multiplicity);
   if (policy.automatic_cpu) {
     if (!common || !std::ranges::all_of(atomic_numbers, automatic_minao_element_eligible))
-      return {0, policy.maximum_numeric_bytes, 0, 0,
+      return {0, preliminary_numeric_limit(policy, 0), 0, 0,
               CpuPreliminaryInventory::Disposition::TargetDeclined};
   } else if (!common) {
     throw std::invalid_argument(

@@ -172,16 +172,18 @@ for a constant expression. Finite nonnegative rho includes vacuum and zero
 minority spin at every order. Built-in XC's separate interior-v1 validation is
 unchanged; inputs are never padded with sigma/tau.
 
-The adapter bounds batches to 65,536 points, derivative graphs to 8,192 nodes,
-derivative exact coefficients to 512 bits and generated source to 262,144 bytes.
-At order two the input snapshot and output scratch together contain at most
-4 MiB of FP64 data; publication adds at most 3 MiB of immutable output bytes.
-These bounds exclude compiler-process memory and Python/graph metadata. Empty
-batches return the correctly shaped empty result. Nonfinite/negative input,
-wrong dtype/shape, excessive budgets or nonfinite output fail explicitly. No
-caller output buffer is accepted: failed native scratch is discarded and a
-previous result remains unchanged. Successful outputs have detached, read-only
-byte storage. There is no interpreter or reference fallback.
+The Python runtime tiles larger requests into calls of at most 65,536 points,
+the compiled ABI limit. At order two the per-tile input snapshot and scratch
+contain at most 4 MiB of FP64 data. The result assembly and immutable publication
+each require storage proportional to the full output (up to 48 bytes per point
+each); this is not a streaming output API. Separate compiler bounds still limit
+derivative graphs to 8,192 nodes, derivative exact coefficients to 512 bits and
+generated source to 262,144 bytes. Empty batches return the correctly shaped empty
+result. Nonfinite or negative input, wrong dtype or shape, resource failures and
+nonfinite output fail explicitly. No caller output buffer is accepted: failure in
+any tile discards the entire pending result and leaves earlier returned results
+unchanged. Successful outputs have detached, read-only byte storage. There is no
+interpreter or reference fallback.
 
 Successful compilation establishes a compiled point/batch artifact, and successful
 calls establish only those finite pointwise outputs. Independent polynomial

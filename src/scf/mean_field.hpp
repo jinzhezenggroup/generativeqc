@@ -20,7 +20,8 @@ class OverlapOrthogonalizer;
 /** Shared physical reference validation, including canonical and SCF residuals.
  * Arrays use
  * detached row-major spatial AO/MO conventions on every backend. */
-void validate_physical_reference(PhysicalReference& reference);
+void validate_physical_reference(PhysicalReference& reference,
+                                 const reference::Matrix* orthogonalizer = nullptr);
 
 struct CudaRhfSourceHandoff;
 struct CudaDensityFittingMetricDiagnostic;
@@ -97,7 +98,8 @@ ScfResult run_r2scan_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis
 ScfResult run_semilocal_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
                             const dft::MolecularGrid& grid, const ScfOptions& options,
                             const dft::SemilocalPointProgram& program,
-                            const std::vector<double>* initial_density = nullptr);
+                            const std::vector<double>* initial_density = nullptr,
+                            const PreparedFockPlan* long_range_correction = nullptr);
 
 /** Restricted total-density counterpart with a separately bound point ABI. */
 ScfResult run_semilocal_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
@@ -181,7 +183,8 @@ ScfResult run_curated_semilocal_ks(const PreparedFockPlan& plan, const dft::AoBa
 ScfResult run_semilocal_uks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
                             const dft::MolecularGrid& grid, const ScfOptions& options,
                             const dft::SemilocalPointProgram& program,
-                            const std::vector<double>* initial_density = nullptr);
+                            const std::vector<double>* initial_density = nullptr,
+                            const PreparedFockPlan* long_range_correction = nullptr);
 
 ScfResult run_b3lyp_uks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
                         const dft::MolecularGrid& grid, const ScfOptions& options,

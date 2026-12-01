@@ -423,7 +423,7 @@ def test_search_is_finite_and_explicit_capacity_is_never_resized(
 
 
 @pytest.mark.parametrize(
-    "points,tile", [(0, None), (True, 256), (2**64, 256), (3, True), (3, 0), (3, 4097)]
+    "points,tile", [(0, None), (True, 256), (2**64, 256), (3, True), (3, 0), (3, 2**31)]
 )
 def test_invalid_contract_fails_before_calling_any_owner(
     points: int, tile: int | None
@@ -436,7 +436,7 @@ def test_invalid_contract_fails_before_calling_any_owner(
         )
 
 
-@pytest.mark.parametrize("preference", [1, 32, 128, 512, 1024, 4096])
+@pytest.mark.parametrize("preference", [1, 32, 128, 512, 1024, 8192])
 def test_consumer_preference_keeps_budget_fallbacks_bounded(preference: int) -> None:
     visited = []
 
@@ -457,7 +457,7 @@ def test_consumer_preference_keeps_budget_fallbacks_bounded(preference: int) -> 
     assert all(points <= preference for points in visited)
 
 
-@pytest.mark.parametrize("preference", [0, 4097, True, None, 512.0])
+@pytest.mark.parametrize("preference", [0, 2**31, True, None, 512.0])
 def test_invalid_consumer_preference_is_not_silently_ignored(
     preference: int,
 ) -> None:
@@ -506,7 +506,7 @@ def _ecp_admission(prepared: bool, host_budget: int) -> tuple[typing.Any, dict]:
         StationaryMeanField(SCF_POINT_MODEL, hamiltonian="scalar-semilocal-ecp"),
     )
     basis = SimpleNamespace(
-        natom=2,
+        natom=9,
         nao=12,
         nprimitive=12,
         numeric_bytes=1776,
@@ -515,13 +515,13 @@ def _ecp_admission(prepared: bool, host_budget: int) -> tuple[typing.Any, dict]:
     state = SimpleNamespace(
         grid=SimpleNamespace(points=np.empty((4096, 3))),
         _source=SimpleNamespace(
-            ecp_cores=(2, 0), ecp_terms=(object(),), values=np.empty(8)
+            ecp_cores=(2,) + (0,) * 8, ecp_terms=(object(),) * 129, values=np.empty(8)
         ),
     )
     scope = vars(runtime) | {
         "state": state,
         "basis": basis,
-        "na": 2,
+        "na": 9,
         "n": 12,
         "plan": plan,
         "target": cuda_target_info("sm_120"),

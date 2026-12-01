@@ -318,9 +318,14 @@ __device__ void normalize_cooperative(PhasedBeckeInput input) {
   }
   const bool active = active_points[lane];
   if (input.work.atoms > stationary_becke_normalize_max_atoms) {
-    if (active && atom_lane == 0 &&
-        !generativeqc_grid_phased::point_normalize_phase(input.work, point,
-            input.owner(point), input.seeds[point], local_ratio)) atomicExch(input.error, 1);
+    if (active && atom_lane == 0) {
+      const bool valid = BinaryScaled
+          ? generativeqc_grid_scaled::scaled_point_normalize_phase(input.work, point,
+                input.owner(point), input.seeds[point], local_ratio)
+          : generativeqc_grid_phased::point_normalize_phase(input.work, point,
+                input.owner(point), input.seeds[point], local_ratio);
+      if (!valid) atomicExch(input.error, 1);
+    }
     return;
   }
   using namespace generativeqc_grid_adjoint;

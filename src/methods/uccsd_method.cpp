@@ -27,6 +27,41 @@
 namespace generativeqc::methods::detail {
 namespace {
 
+/** Lift a physical RHF state into the two identical spin blocks of the
+ * host CC equations. The exact RHF reference is preserved; fitting belongs
+ * only to the correlation interaction and its nuclear pullback. */
+scf::ScfResult closed_shell_spin_reference(const core::System& system,
+                                           const scf::ScfOptions& options) {
+  auto result = scf::run_rhf(system, options);
+  if (!result.converged || !result.reference)
+    throw MethodError(GENERATIVEQC_STATUS_NOT_CONVERGED,
+                      "DF-RCCSD(T) did not produce a physical RHF reference");
+  const auto& rhf = *result.reference;
+  auto spin_reference = std::make_shared<hf::UnrestrictedPhysicalReference>();
+  spin_reference->nbf = rhf.nbf;
+  spin_reference->nocc = {rhf.nocc, rhf.nocc};
+  spin_reference->overlap = rhf.overlap;
+  spin_reference->hcore = rhf.hcore;
+  for (unsigned spin = 0; spin < 2; ++spin) {
+    spin_reference->fock[spin] = rhf.fock;
+    spin_reference->coefficients[spin] = rhf.coefficients;
+    spin_reference->orbital_energies[spin] = rhf.orbital_energies;
+    spin_reference->density[spin] = rhf.density;
+    for (auto& value : spin_reference->density[spin]) value *= 0.5;
+  }
+  spin_reference->energy = rhf.energy;
+  spin_reference->commutator_residual = rhf.commutator_residual;
+  spin_reference->canonical_density_drift = rhf.canonical_density_drift;
+  spin_reference->canonical_error = rhf.eigen_residual;
+  spin_reference->source_identity.emplace(system);
+  spin_reference->source_charge = system.charge;
+  spin_reference->source_electrons = system.electron_count;
+  spin_reference->source_multiplicity = system.multiplicity;
+  result.unrestricted_reference = std::move(spin_reference);
+  result.reference.reset();
+  return result;
+}
+
 class UccsdPrepared final : public PreparedCalculation {
  public:
   UccsdPrepared(Capabilities capabilities, core::System system, scf::ScfOptions reference_options,
@@ -71,12 +106,12 @@ class UccsdPrepared final : public PreparedCalculation {
     std::lock_guard<std::mutex> lock(mutex_);
     last_.reset();
     performance_.reset();
-    if ((components & ~(kHfComponent | kMp2Component)) ||
-        (components && capabilities_.method != GENERATIVEQC_METHOD_UCCSD_T))
+    const bool restricted_df = capabilities_.method == GENERATIVEQC_METHOD_DF_RCCSD_T;
+    const bool triples = restricted_df || capabilities_.method == GENERATIVEQC_METHOD_UCCSD_T;
+    if ((components & ~(kHfComponent | kMp2Component)) || (components && !triples))
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "unrestricted companions require UCCSD(T)");
     try {
-      const bool triples = capabilities_.method == GENERATIVEQC_METHOD_UCCSD_T;
       const auto derivative_capacity = cuda_ && compute_forces
                                            ? posthf::one_electron_response_capacity(system_)
                                            : posthf::source_scratch_bytes;
@@ -89,6 +124,9 @@ class UccsdPrepared final : public PreparedCalculation {
             fitting_.auxiliary && !fitting_.full_reference, derivative_capacity);
       }
       const auto started = std::chrono::steady_clock::now();
+      std::optional<scf::ScfResult> restricted_reference;
+      if (restricted_df)
+        restricted_reference.emplace(closed_shell_spin_reference(system_, reference_options_));
       const auto strategy = scf::resolve_fock_build(
           fitting_.reference_spec(compute_forces),
           cuda_ ? scf::FockBackend::Cuda : scf::FockBackend::Cpu, 0, fitting_.threshold);
@@ -103,12 +141,16 @@ class UccsdPrepared final : public PreparedCalculation {
           (cuda_ || fitting_.full_reference) && compute_forces && (components & kHfComponent);
       reference_options.density_fitting_relative_threshold = fitting_.threshold;
       reference_options.resolved_fock_build = reference_plan.strategy();
-      auto reference_result = warm_reference::solve_reference(
-          nullptr, scf::FockSpin::Unrestricted, nullptr,
-          [&](const std::vector<double>* seed) {
-            return scf::run_prepared_fock_strategy(reference_plan, reference_options, seed);
-          },
-          "UHF did not produce a converged physical unrestricted CC reference");
+      auto reference_result =
+          restricted_reference
+              ? std::move(*restricted_reference)
+              : warm_reference::solve_reference(
+                    nullptr, scf::FockSpin::Unrestricted, nullptr,
+                    [&](const std::vector<double>* seed) {
+                      return scf::run_prepared_fock_strategy(reference_plan, reference_options,
+                                                             seed);
+                    },
+                    "UHF did not produce a converged physical unrestricted CC reference");
       const auto reference_seconds =
           std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
       const auto& reference = *reference_result.unrestricted_reference;
@@ -404,7 +446,8 @@ std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
   const auto beta = static_cast<std::size_t>(system.electron_count) - alpha;
   try {
     cc::unrestricted_capacity(nbf, alpha, beta, options,
-                              capabilities.method == GENERATIVEQC_METHOD_UCCSD_T,
+                              capabilities.method == GENERATIVEQC_METHOD_UCCSD_T ||
+                                  capabilities.method == GENERATIVEQC_METHOD_DF_RCCSD_T,
                               reference_capacity);
   } catch (const std::length_error& error) {
     throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY, error.what());
