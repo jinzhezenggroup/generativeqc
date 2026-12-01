@@ -169,8 +169,8 @@ class CpuKsHostAdmission {
     if (reserve_seed_restore_)
       seed_restore_workspace_ = cpu_seed_restore_bytes(system, orbital.aos, ecp_workspace);
     if (cold_damping)
-      damping_workspace_ =
-          std::max(damping_workspace_, cold_damping->proposal_bytes(orbital.aos, iterations_));
+      damping_workspace_ = std::max<std::uint64_t>(
+          damping_workspace_, cold_damping->proposal_bytes(orbital.aos, iterations_));
     const auto inventory = fleet_.inventory();
     if (runtime::size_add(inventory[12], workspace_bytes(inventory[13])) > limit_)
       throw methods::MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
