@@ -21,9 +21,11 @@ inline generativeqc_named_ks_descriptor copy_named_ks_descriptor(const void* inp
   constexpr auto prefix = offsetof(generativeqc_named_ks_descriptor, cpu_packed_eri_maximum_bytes);
   constexpr auto packed = offsetof(generativeqc_named_ks_descriptor, cpu_df_host_maximum_bytes);
   constexpr auto local_host = offsetof(generativeqc_named_ks_descriptor, host_resources);
+  constexpr auto shared_host =
+      offsetof(generativeqc_named_ks_descriptor, cpu_shell_eri_cache_maximum_bytes);
   if (header[1] != GENERATIVEQC_ABI_VERSION ||
       (header[0] != prefix && header[0] != packed && header[0] != local_host &&
-       header[0] != sizeof(generativeqc_named_ks_descriptor)))
+       header[0] != shared_host && header[0] != sizeof(generativeqc_named_ks_descriptor)))
     throw methods::MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH,
                                "named KS descriptor ABI mismatch");
   generativeqc_named_ks_descriptor result{};
@@ -32,6 +34,10 @@ inline generativeqc_named_ks_descriptor copy_named_ks_descriptor(const void* inp
                           (result.cpu_df_host_maximum_bytes || result.host_resources)))
     throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                                "invalid CPU DF host admission controls");
+  if (result.cpu_shell_eri_cache_maximum_bytes &&
+      (result.cpu_packed_eri_maximum_bytes || result.cpu_df_host_properties))
+    throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                               "shell ERI cache excludes packed ERIs and explicit host leases");
   return result;
 }
 
@@ -54,7 +60,8 @@ inline const methods::named_ks::Method& named_ks_program(
  * library storage; execution controls retain their existing size-tagged ABI.
  * No pointer in this temporary survives the native prepared owner's copy. */
 struct NamedKsInputs {
-  generativeqc_ks_nonlocal_grid_options storage{};
+  generativeqc_ks_cpu_ao_cache_options storage{};
+  generativeqc_ks_exchange_provider_options exchange{};
   generativeqc_ks_options nonlocal_grid{};
   methods::detail::ApplicationPrecisionMethodOptions method{};
   const generativeqc_named_ks_descriptor selection;
@@ -71,15 +78,22 @@ struct NamedKsInputs {
     if (method.base.method != program->carrier)
       throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                                  "named KS identity or spin carrier mismatch");
-    auto& ks = storage.base.base;
+    auto& ks = input.ks_options && input.ks_options->struct_size == sizeof(exchange)
+                   ? exchange.base
+                   : storage.base.base.base;
     if (input.ks_options) {
       const auto size = input.ks_options->struct_size;
       if (input.ks_options->abi_version != GENERATIVEQC_ABI_VERSION ||
           (size != sizeof(generativeqc_ks_options) &&
-           size != sizeof(generativeqc_ks_precision_options) && size != sizeof(storage)))
+           size != sizeof(generativeqc_ks_precision_options) &&
+           size != sizeof(generativeqc_ks_nonlocal_grid_options) && size != sizeof(storage) &&
+           size != sizeof(exchange)))
         throw methods::MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH,
                                    "unknown named KS controls ABI");
-      std::memcpy(&storage, input.ks_options, size);
+      if (size == sizeof(exchange))
+        std::memcpy(&exchange, input.ks_options, size);
+      else
+        std::memcpy(&storage, input.ks_options, size);
     } else {
       ks.struct_size = sizeof(ks);
       ks.abi_version = GENERATIVEQC_ABI_VERSION;
@@ -92,16 +106,17 @@ struct NamedKsInputs {
       ks.nonlocal_maximum_bytes = 256ull * 1024 * 1024;
     }
     methods::named_ks::electronic_options(*program, ks);
-    if (ks.struct_size == sizeof(storage) && storage.grid) {
-      if (storage.grid->struct_size != sizeof(nonlocal_grid) ||
-          storage.grid->abi_version != GENERATIVEQC_ABI_VERSION)
+    auto& grid_options = storage.base;
+    if (ks.struct_size >= sizeof(grid_options) && grid_options.grid) {
+      if (grid_options.grid->struct_size != sizeof(nonlocal_grid) ||
+          grid_options.grid->abi_version != GENERATIVEQC_ABI_VERSION)
         throw methods::MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH,
                                    "unknown named nonlocal grid controls ABI");
       // The nested descriptor also contributes execution controls only. In
       // particular, callers need not duplicate the named model's SCF domain.
-      nonlocal_grid = *storage.grid;
+      nonlocal_grid = *grid_options.grid;
       methods::named_ks::electronic_options(*program, nonlocal_grid);
-      storage.grid = &nonlocal_grid;
+      grid_options.grid = &nonlocal_grid;
     }
     method.base.ks_options = &ks;
   }

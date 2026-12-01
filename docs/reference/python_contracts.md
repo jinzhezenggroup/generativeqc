@@ -204,10 +204,16 @@ once under their owner; overlap of phases models concurrent residency.
 
 `HostResources` takes an effective unsigned 64-bit cap for the modeled shared
 host capacity of admitted CPU DF-KS, Direct CPU KS Hessian, and
-[Direct CUDA KS energy batches](../user/ks_options.md).
+[Direct CUDA KS energy/force batches](../user/ks_options.md).
 `HostResourceSnapshot` reports the
 cap, total retained bytes, largest serialized workspace and live owner count.
 These counts are not allocator measurements or process RSS.
+For host-capped Direct FP64 CPU LDA/PBE/PBE-D3(BJ) RKS curvature, the public
+endpoint holds this lease across the primal energy and derivative. The lease
+includes any native automatic cold-start seeds and their preparation workspace.
+The same lease is used for linked, uncorrected Direct FP64 CPU PBE0 and B3LYP
+RKS/UKS and linked PBE0-D3(BJ) RKS/UKS curvature when there is no preliminary
+seed provider.
 
 `estimate_hf_resources`, `estimate_ks_resources`, `Calculator.estimate_resources`
 and `plan_resources` construct metadata plans, not scientific tensors or solves.
@@ -517,6 +523,11 @@ never manually extracts/reuses a capsule. A signature-verified legacy one-argume
 consumer is supported; otherwise `copy=False` is required. Imported storage can
 be shared with the producer: keep the protocol owners alive and do not race
 writes across consumers. Device relocation needs a separate explicit copy.
+`upload_cuda_dlpack` explicitly copies a same-device CUDA input into a named
+`PreparedResident` slot without host staging. The imported view and its
+readiness event are held until the resident copy completes; the resident owns
+its copy independently of the producer. See the
+[Array API guide](../user/experimental_array_api.md) for admission requirements.
 
 `MolecularModel` settings are immutable. Compiled source owners retain native method
 workspaces, not reusable energies for changed geometries. Eager molecular calls
@@ -832,6 +843,8 @@ coefficients and failed target occupation tests reject the entire proposal
 with `ProjectionRejected` or validation errors; missing orbitals are not
 invented. Raw overlap requires both calculators to use the same native library
 and admitted CPU overlap shells. Exceeding `maximum_bytes` raises `MemoryError`.
+The two standalone transport helpers separately enforce `maximum_host_bytes`
+for dense numeric workspace, also raising `MemoryError` if it is insufficient.
 Native failures propagate without returning a partial overlap matrix.
 Progressive callers may catch a rejected proposal and use their explicitly
 documented cold start; the algebra helper itself does not run that fallback.
@@ -897,17 +910,25 @@ density. A failed `run_progressive_hf` target has no retained target density. Th
 them. Keep calculators and policy inputs unchanged throughout an invocation;
 do not share prepared/estimator state with concurrent workflows.
 
-`run_progressive_hf` uses the selected target library's additive native HF
-execution controller when available. It owns stage order, success-dependent
+`run_progressive_hf` requires the selected target library's native HF execution
+controller. It owns stage order, success-dependent
 projection/density export, reverse-order cleanup and post-cleanup physical-audit
 scheduling. Python callbacks marshal the existing prepared owners; they do not
 replace their scientific kernels. Exceptions never cross the C callback ABI:
 the original exception is re-raised after cleanup, including cancellation.
-`diagnostics["execution_owner"]` reports `native-v1` or the explicit
-`portable-compatibility` path for an older library lacking the symbol. A native
-refusal never retries that compatibility path or loads another library.
-This does not migrate the Python physical-audit assembly, final-verification
-equations, general coarse-to-fine planning or force-aware execution policies.
+`diagnostics["execution_owner"]` reports `native-v1` for the callback-only
+protocol, or `native-v2-*` when the additive synchronous owner-transfer
+protocol is available. V2 adopts only explicitly offered, isolated one-item
+CPU RHF/UHF prepared batch/context pairs from the same native image; batches
+with resource leases, auxiliary providers, custom guesses, profiling, or live
+sidecars retain Python destruction. Native teardown is batch-before-context and
+target-before-source; Python callbacks close their sidecars and clear borrowed
+handles before the native owner destroys them. Other cases continue through the
+existing Python cleanup path. A missing protocol rejects before either prepared
+context is created; a native refusal never retries a Python schedule or loads
+another library. Physical audits outside
+the native provider domain, unbounded final-verification metadata, general
+coarse-to-fine planning and force-aware execution remain separate owners.
 
 (python-progressive-backends)=
 ## Progressive support boundary

@@ -23,6 +23,10 @@ H2 = ((1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7)))
     (
         ("lda-rks", 0, 1),
         ("pbe-rks", 0, 1),
+        ("pbe0-rks", 0, 1),
+        ("pbe0-uks", 1, 2),
+        ("b3lyp-rks", 0, 1),
+        ("b3lyp-uks", 1, 2),
         ("lda-uks", 1, 2),
         ("pbe-uks", 1, 2),
     ),
@@ -62,13 +66,17 @@ def test_direct_cpu_ks_host_lease_exact_admission_and_cleanup(
         **inputs,
     ).require_feasible()
     assert exact_plan.peak_bytes["host"] == exact
+    assert set(exact_plan.requests[0].identity.observables) == set(properties)
     below = calculator.estimate_resources(
         [H2],
         properties=properties,
         budget=ResourceBudget(host_bytes=exact - 1),
         **inputs,
     )
-    assert below.status == "infeasible"
+    if len(plan.requests[0].candidates) > 1:
+        assert dict(below.require_feasible().selections)["ks"] == "cpu-ks-streamed-ao"
+    else:
+        assert below.status == "infeasible"
 
     with HostResources(exact) as pool:
         with calculator.prepare_batch(
@@ -92,7 +100,11 @@ def test_direct_cpu_ks_host_lease_exact_admission_and_cleanup(
                     batch.execute(properties=("energy", "forces"))
 
             first = batch.execute(properties=properties, strict=True).items[0]
-            second = batch.execute(properties=properties, strict=True).items[0]
+            second = (
+                batch.execute(strict=True)
+                if properties == ("energy",)
+                else batch.execute(properties=properties, strict=True)
+            ).items[0]
             assert first.executed_backend == second.executed_backend == "cpu_reference"
             assert second.warm_start_used
             assert second.energy == pytest.approx(first.energy, abs=1e-11)
@@ -102,6 +114,8 @@ def test_direct_cpu_ks_host_lease_exact_admission_and_cleanup(
                     second.forces, first.forces, atol=1e-9, rtol=0
                 )
                 assert np.all(np.isfinite(first.forces))
+            else:
+                assert first.forces is None and second.forces is None
             assert pool.snapshot() == live
         assert pool.snapshot().owner_count == 0
         assert pool.snapshot().retained_bytes == pool.snapshot().workspace_bytes == 0
@@ -178,10 +192,59 @@ def test_direct_cpu_ks_host_leases_compose_and_release() -> None:
         assert empty.owner_count == empty.retained_bytes == empty.workspace_bytes == 0
 
 
-def test_direct_cpu_ks_host_admission_rejects_unlisted_method() -> None:
-    """A named hybrid is not admitted by the semilocal Direct host lease."""
+@pytest.mark.parametrize(
+    ("method", "automatic_seed"),
+    (
+        ("pbe0-rks", False),
+        ("pbe0-rks", True),
+        ("pbe0-uks", False),
+        ("b3lyp-rks", False),
+        ("b3lyp-rks", True),
+        ("b3lyp-uks", False),
+    ),
+)
+def test_direct_cpu_hybrid_explicit_unshared_energy_keeps_default_replay(
+    method: str,
+    automatic_seed: bool,
+) -> None:
+    """An explicit quote binds replay without changing the legacy default quote."""
     calculator = Calculator(
-        method="b3lyp-rks",
+        method=method,
+        basis="sto-3g",
+        device="cpu",
+        density_fitting="none",
+        ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
+        **({} if automatic_seed else {"initial_guess": None}),
+    )
+    assert (calculator.initial_guess is not None) == automatic_seed
+    default = calculator.estimate_resources([H2]).require_feasible()
+    assert set(default.requests[0].identity.observables) == {"energy", "forces"}
+    energy = calculator.estimate_resources(
+        [H2], properties=("energy",)
+    ).require_feasible()
+    assert set(energy.requests[0].identity.observables) == {"energy"}
+    assert energy.peak_bytes["host"] < default.peak_bytes["host"]
+    exact = energy.peak_bytes["host"]
+    energy = calculator.estimate_resources(
+        [H2], properties=("energy",), budget=ResourceBudget(host_bytes=exact)
+    ).require_feasible()
+    with calculator.prepare_batch([H2], resource_plan=energy) as batch:
+        assert batch.execute(strict=True).items[0].forces is None
+        with pytest.raises(NotImplementedError, match="energy-only resource plans"):
+            batch.execute(properties=("energy", "forces"))
+    if automatic_seed:
+        with HostResources(exact) as pool:
+            with pytest.raises(NotImplementedError, match="shared host lease requires"):
+                calculator.prepare_batch(
+                    [H2], resource_plan=energy, host_resources=pool
+                )
+            assert pool.snapshot().owner_count == 0
+
+
+def test_direct_cpu_ks_host_admission_rejects_unlisted_method() -> None:
+    """A named, quotable graph outside the qualified set has no shared lease."""
+    calculator = Calculator(
+        method="libxc:gga_x_pbe",
         basis="sto-3g",
         device="cpu",
         density_fitting="none",
@@ -193,7 +256,7 @@ def test_direct_cpu_ks_host_admission_rejects_unlisted_method() -> None:
     ).require_feasible()
     with HostResources(plan.peak_bytes["host"]) as pool:
         with pytest.raises(
-            NotImplementedError, match="named all-electron Direct CPU LDA/PBE"
+            NotImplementedError, match="named all-electron Direct CPU KS"
         ):
             calculator.prepare_batch([H2], resource_plan=plan, host_resources=pool)
         assert pool.snapshot().owner_count == 0

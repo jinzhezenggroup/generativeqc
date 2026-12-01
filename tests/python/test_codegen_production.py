@@ -50,6 +50,9 @@ from codegen_test_support import (
     typing,
     write_production_bundle,
 )
+from generativeqc_compiler.integral.capabilities import (
+    CAPABILITY_SHARED_RYS_WEIGHTED_Z_FOCK,
+)
 
 if typing.TYPE_CHECKING:
     from conftest import NativeCxx
@@ -1585,3 +1588,28 @@ def test_codegen_capability_report_covers_catalog_and_manifest() -> None:
     assert rows["dpps"]["production"]["force"] is True
     assert rows["dpps"]["production"]["status"] == "manifest_selected"
     assert CAPABILITY_STREAMING_FOCK in rows["dpps"]["production"]["capabilities"]
+
+
+@pytest.mark.parametrize(
+    ("architecture", "weighted_z_enabled"), (("sm_90", True), ("sm_120", False))
+)
+def test_capability_report_distinguishes_declared_and_enabled_companions(
+    architecture: str, weighted_z_enabled: bool
+) -> None:
+    """Report the same portable declarations with target-specific enablement."""
+    names = ("dppp", "pppp", "fddp")
+    report = build_capability_report(
+        architecture=architecture,
+        manifest=REPOSITORY_ROOT
+        / "python/generativeqc_compiler/integral/production_shell_classes.json",
+        profile="portable_cuda",
+        specifications=(FUSED_SHELL_SPEC_BY_NAME[name] for name in names),
+    )
+    rows = {row["shell_class"]: row["production"] for row in report["shell_classes"]}
+    for name in ("dppp", "pppp"):
+        assert CAPABILITY_SHARED_RYS_WEIGHTED_Z_FOCK in rows[name]["capabilities"]
+        enabled = rows[name]["enabled_capabilities"]
+        assert (CAPABILITY_SHARED_RYS_WEIGHTED_Z_FOCK in enabled) is weighted_z_enabled
+        assert CAPABILITY_STREAMING_FOCK in enabled
+    assert rows["fddp"]["status"] == "manifest_gap"
+    assert rows["fddp"]["capabilities"] == rows["fddp"]["enabled_capabilities"] == []

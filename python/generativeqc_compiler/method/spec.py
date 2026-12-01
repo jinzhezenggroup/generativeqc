@@ -25,6 +25,7 @@ from generativeqc_compiler.xc._generated_libxc_methods import (
 from generativeqc_compiler.xc._generated_split_hybrids import SPLIT_HYBRIDS
 from generativeqc_compiler.xc.spec import COMPONENTS, FunctionalSpec
 from generativeqc_compiler.xc.spec import VERSION as XC_VERSION
+from generativeqc_compiler.xc.user_expression import UserExpression
 
 from .basis_binding import BasisBinding, r2scan3c_def2_mtzvpp_h_ar
 from .dispersion import (
@@ -250,6 +251,32 @@ class SemilocalXCPrimitive:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class UserExpressionXCPrimitive:
+    """Original user XC mathematics; never inherits audited XC components."""
+
+    expression: UserExpression
+    kind: ClassVar[str] = "user_expression_xc"
+    derivative_capabilities: ClassVar[tuple[str, ...]] = (
+        "energy-density",
+        "feature-gradient",
+    )
+
+    def __post_init__(self) -> None:
+        if type(self.expression) is not UserExpression:
+            raise TypeError("user XC primitive requires UserExpression")
+
+    def semantic_payload(self) -> dict:
+        return {
+            "kind": self.kind,
+            "expression_identity": self.expression.identity,
+            "derivative_capabilities": self.derivative_capabilities,
+        }
+
+    def to_payload(self) -> dict:
+        return {**self.semantic_payload(), "expression": self.expression.to_payload()}
+
+
 @dataclass(frozen=True)
 class RangeSeparatedExchangePrimitive:
     """Explicit SR/LR exact exchange with one immutable inverse-Bohr omega."""
@@ -351,6 +378,7 @@ class ExactExchangePrimitive:
 
 MethodPrimitive = (
     SemilocalXCPrimitive
+    | UserExpressionXCPrimitive
     | ExactExchangePrimitive
     | NonlocalCorrelationPrimitive
     | RangeSeparatedExchangePrimitive
@@ -391,6 +419,7 @@ class MethodIR:
             raise UnsupportedMethod("MethodIR requires at least one primitive")
         allowed = (
             SemilocalXCPrimitive,
+            UserExpressionXCPrimitive,
             ExactExchangePrimitive,
             NonlocalCorrelationPrimitive,
             RangeSeparatedExchangePrimitive,
@@ -401,7 +430,7 @@ class MethodIR:
             raise UnsupportedMethod("MethodIR contains an unsupported primitive")
 
         def primitive_order(primitive: MethodPrimitive) -> int:
-            if isinstance(primitive, SemilocalXCPrimitive):
+            if isinstance(primitive, (SemilocalXCPrimitive, UserExpressionXCPrimitive)):
                 return 0
             if isinstance(primitive, ExactExchangePrimitive):
                 return 1
@@ -425,6 +454,12 @@ class MethodIR:
         ]
         if semilocal and semilocal[0].functional.spin != self.spin:
             raise UnsupportedMethod("semilocal primitive spin does not match MethodIR")
+        if any(isinstance(p, UserExpressionXCPrimitive) for p in self.primitives) and (
+            len(self.primitives) != 1 or self.basis is not None
+        ):
+            raise UnsupportedMethod(
+                "user XC MethodIR currently requires a standalone expression"
+            )
         if self.basis is not None and not isinstance(self.basis, BasisBinding):
             raise TypeError("MethodIR basis requires BasisBinding")
         gcp = [
@@ -505,6 +540,9 @@ class MethodIR:
             if isinstance(primitive, SemilocalXCPrimitive):
                 ingredients.update(primitive.functional.ingredients)
                 operators.append("semilocal-xc")
+            elif isinstance(primitive, UserExpressionXCPrimitive):
+                ingredients.update(primitive.expression.ingredients)
+                operators.append("user-expression-xc")
             elif isinstance(
                 primitive, (ExactExchangePrimitive, RangeSeparatedExchangePrimitive)
             ):

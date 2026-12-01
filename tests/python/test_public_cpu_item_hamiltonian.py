@@ -8,8 +8,16 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from generativeqc import _cpu_force_resources, _dft_gradient, _stationary_cpu, ecp
+from generativeqc import (
+    GridSpec,
+    KsOptions,
+    _cpu_force_resources,
+    _dft_gradient,
+    _stationary_cpu,
+    ecp,
+)
 from generativeqc.batch import PreparedBatch
+from generativeqc.ks import resolve_ks_options
 from generativeqc_compiler import dft
 
 if TYPE_CHECKING:
@@ -51,20 +59,21 @@ def test_cpu_force_checks_current_item_ecp_inventory(
     gradient = np.arange(6.0).reshape(2, 3)
     consumer = Mock(return_value=SimpleNamespace(gradient=gradient, work={}))
     monkeypatch.setattr(_stationary_cpu, "complete_rks_gradient_diagnostic", consumer)
+    native_library = object()
     calculator = SimpleNamespace(
         _basis=object(),
         _method_name="pbe-rks",
         _device_name="cpu",
         _density_fitting_mode=0,
         _representation_name="cartesian",
-        _ks_options=SimpleNamespace(
-            grid=SimpleNamespace(
-                point_count=lambda atomic_numbers: len(tuple(atomic_numbers))
-            ),
-            execution_plan=SimpleNamespace(exchange=(), nonlocal_correlation=None),
-        ),
+        _ks_options=resolve_ks_options("pbe-rks", KsOptions(grid=GridSpec(12, 4, 8))),
     )
-    batch = SimpleNamespace(_calculator=calculator, _charges=[0], _multiplicities=[1])
+    batch = SimpleNamespace(
+        _calculator=calculator,
+        _library=native_library,
+        _charges=[0],
+        _multiplicities=[1],
+    )
     atoms = (SimpleNamespace(atomic_number=3), SimpleNamespace(atomic_number=1))
     if accepted:
         forces, _ = PreparedBatch._public_dft_cpu_force(batch, 0, atoms)
@@ -76,5 +85,6 @@ def test_cpu_force_checks_current_item_ecp_inventory(
         consumer.assert_not_called()
     source.close.assert_called_once()
     inventory.assert_called_once()
+    assert inventory.call_args.kwargs["library"] is native_library
     assert inventory.call_args.kwargs["range_exchange_sources"] == 0
     assert inventory.call_args.kwargs["nonlocal_correlation"] is False

@@ -320,10 +320,11 @@ def test_component_subset_loads_real_aot_contract_and_uses_packaged_kind_indices
     )
 
     plan = _qualified_aot_plan(0, "unpolarized")
-    library = tmp_path / "libgenerativeqc_stationary_lda_rks_spd.so"
+    library = tmp_path / "libgenerativeqc_stationary_force.so"
     library.write_bytes(b"opaque component inventory fixture; never dlopen")
     metadata = {
-        "schema": "generativeqc.stationary-cuda-aot.v3",
+        "schema": "generativeqc.stationary-cuda-aot.v4",
+        "symbol_prefix": "generativeqc_aot_lda_rks_spd_",
         "functional": 0,
         "spin": "unpolarized",
         "plan_identity": plan.identity,

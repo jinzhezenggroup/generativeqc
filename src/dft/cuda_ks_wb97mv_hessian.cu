@@ -20,6 +20,7 @@
 #include "integrals/coulomb_derivative_envelope.hpp"
 #include "response/cuda_ks_cpks_reference.hpp"
 #include "response/wb97mv_stationary_assembly.cuh"
+#include "runtime/bounded_workspace.hpp"
 #include "runtime/cuda_component_trace.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "scf/cuda_density_fitting_device.hpp"
@@ -272,7 +273,7 @@ struct DenseAssemblyAudit {
 };
 
 const char* rhs_failure_reason(int flags) {
-  if (flags & cuda_grid_cartesian_repair_exhausted)
+  if (flags == cuda_grid_cartesian_repair_exhausted)
     return "Cartesian moving-grid repair work exhausted";
   if (flags & cuda_grid_geometry_invalid)
     return "Cartesian moving-grid geometry failed its device audit";
@@ -397,17 +398,19 @@ struct CudaKsWb97mvHessian::Impl {
       return;
     const auto shape = cpks_reference.shape();
     const auto dimension = shape.occupied[0] * (shape.nao - shape.occupied[0]);
-    constexpr std::size_t maximum_factor_order = 12288;
     constexpr std::size_t solver_allowance = 96ULL << 20;
-    constexpr std::size_t workspace_limit = 512ULL << 20;
     constexpr std::size_t trsm_workspace = 32ULL << 20;
+    // Bound the optional POTRF work by the dense columns that can amortize it.
+    // d^3/3 is at most 48 dense products (2*d^2 each) per Hessian column.
+    constexpr std::size_t products_per_column = 48;
     const auto matrix_bytes = receipt.cpks_operator_bytes;
     // Reuse the relaxation-fold handle when available; otherwise the
     // triangular solve must budget and prepare its own handle.
     const auto provider_allowance =
         solver_allowance +
         (xc_relaxation_blas.handle() ? 0 : tensor::CudaContractionContext::kProviderAllowance);
-    if (dimension < 2048 || dimension > maximum_factor_order || matrix_bytes > remaining ||
+    if (dimension < 2048 || dimension > INT_MAX ||
+        (dimension - 1) / (6 * products_per_column) >= coordinates || matrix_bytes > remaining ||
         provider_allowance > remaining - matrix_bytes)
       return;
     // Preserve the immutable operator for GMRES; an unsuccessful Cholesky
@@ -420,18 +423,22 @@ struct CudaKsWb97mvHessian::Impl {
     int elements{};
     if (solver::cuda::query_lower_cholesky(cpks_factor_solver.view().solver, order,
                                            static_cast<double*>(operator_matrix), elements) ||
-        elements < 0 || static_cast<std::size_t>(elements) > workspace_limit / sizeof(double)) {
+        elements < 0) {
       cpks_factor_solver.reset();
       return;
     }
-    const auto offset = (matrix_bytes + 255) / 256 * 256;
-    const auto scratch =
-        std::max(trsm_workspace, static_cast<std::size_t>(elements) * sizeof(double));
-    const auto bytes = offset + scratch + sizeof(double);
-    if (bytes > remaining - provider_allowance) {
+    const auto solver_bytes = static_cast<std::size_t>(elements) * sizeof(double);
+    const auto scratch = std::max(trsm_workspace, solver_bytes);
+    runtime::WorkspaceLayout layout;
+    std::size_t matrix_offset{}, scratch_offset{}, status_offset{};
+    if (!layout.append_bytes(matrix_bytes, 256, matrix_offset) ||
+        !layout.append_bytes(scratch, 256, scratch_offset) ||
+        !layout.append<double>(1, status_offset) ||
+        layout.bytes() > remaining - provider_allowance) {
       cpks_factor_solver.reset();
       return;
     }
+    const auto bytes = layout.bytes();
     const auto error = runtime::resource_cuda_malloc(reinterpret_cast<void**>(&cpks_factor), bytes);
     if (error == cudaErrorMemoryAllocation) {
       (void)cudaGetLastError();
@@ -447,10 +454,11 @@ struct CudaKsWb97mvHessian::Impl {
     }
     charge(bytes + provider_allowance);
     cpks_factor_bytes = bytes;
-    cpks_factor_scratch_offset = offset;
+    cpks_factor_scratch_offset = scratch_offset;
     cpks_factor_scratch_bytes = scratch;
     cpks_factor_order = order;
     cpks_factor_workspace = elements;
+    runtime::cuda_trace::trace_counter("cpks_factor_cusolver_workspace_bytes", solver_bytes);
     cpks_operator.set_rotation_guess(guess_from_cpks_factor, this);
   }
   static cudaError_t guess_from_cpks_factor(void* context, const double* source, const double* rhs,
@@ -839,7 +847,8 @@ struct CudaKsWb97mvHessian::Impl {
   }
   cudaError_t compute(CudaKsWb97mvHessianResult& result, bool repeated_rhs = false,
                       std::size_t column = SIZE_MAX,
-                      response::CudaCpksDenseReplay* cpks_replay = nullptr) {
+                      response::CudaCpksDenseReplay* cpks_replay = nullptr,
+                      bool allow_cartesian_column = true, bool* repair_exhausted = nullptr) {
     // The first column includes one-time CPKS setup; the middle column samples
     // steady work. Disabled traces do not enqueue events or alter capture.
     namespace trace = runtime::cuda_trace;
@@ -935,7 +944,7 @@ struct CudaKsWb97mvHessian::Impl {
         repeated_rhs && column < coordinates && !separate && grid.admits_cartesian_mixed();
     CudaGridGeometryCartesianView cartesian_column;
     CudaGridGeometryDirectionView right_motion;
-    if (cartesian_mixed && grid.admits_cartesian_mixed(coordinates)) {
+    if (allow_cartesian_column && cartesian_mixed && grid.admits_cartesian_mixed(coordinates)) {
       error = geometry.enqueue_private_cartesian_column(
           at(direction), column, cartesian_column, at<int>(status_offset), stream, &right_motion,
           grid.private_becke_activity());
@@ -1021,6 +1030,8 @@ struct CudaKsWb97mvHessian::Impl {
           return error != cudaSuccess ? error : synchronized;
         const auto transaction_status = transaction_flags[0] | transaction_flags[1];
         if (transaction_status) {
+          if (repair_exhausted)
+            *repair_exhausted = transaction_status == cuda_grid_cartesian_repair_exhausted;
           result.failure_check = rhs_failure_reason(transaction_status);
           return cudaErrorInvalidValue;
         }
@@ -1377,15 +1388,26 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     owner->options.grid.max_nuclear_adjoint_bytes = 0;
     owner->options.grid.max_point_linearization_bytes = 0;
     auto grid_admission = cuda_wb97mv_grid_workspace(shape, owner->options.grid, owner->grid_bytes);
-    if (grid_admission == cudaErrorInvalidValue && !separate && shape.spins == 1 &&
-        shape.nao > 64 && !owner->options.grid.includes_nonlocal() && dense &&
-        options.grid.replay_nuclear_maps) {
+    bool wide_factored_exact = false;
+    const bool wide_action = !dense && has_explicit_wide_cuda_hessian_capacity(options);
+    const bool factored_grid_domain = !separate && shape.spins == 1 && shape.nao > 64 &&
+                                      !owner->options.grid.includes_nonlocal() &&
+                                      options.grid.replay_nuclear_maps;
+    const bool wide_action_grid_domain =
+        wide_action && factored_grid_domain &&
+        (shape.nao <= 96 || owner->options.grid.supports_wide_cartesian_grid());
+    if (grid_admission == cudaErrorInvalidValue && factored_grid_domain &&
+        (dense || wide_action_grid_domain)) {
       // The required adjoints are charged to the original shared grid arena.
       // They replace the over-work affine fallback, not other consumers' budgets.
       if (shape.nao <= 96) {
-        owner->options.grid.max_nuclear_adjoint_bytes = 512ULL << 20;
-      } else if (shape.nao <= 256 && shape.atoms <= cuda_grid_tiled_cartesian_atoms &&
-                 shape.points <= 96 * 1024 && owner->options.grid.supports_wide_cartesian_grid()) {
+        if (dense) {
+          configure_factored_dense_cuda_hessian(owner->options);
+          wide_factored_exact = has_wide_dense_cuda_hessian_lease(owner->options);
+        } else {
+          owner->options.grid.max_nuclear_adjoint_bytes = owner->options.grid.max_workspace_bytes;
+        }
+      } else if (owner->options.grid.supports_wide_cartesian_grid()) {
         // This route is bounded by the fused AO adjoint and tiled FP64 products,
         // not by the larger generated affine map. Keep both limits explicit.
         owner->options.grid.wide_cartesian_grid = true;
@@ -1396,6 +1418,14 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
         grid_admission = cuda_wb97mv_grid_workspace(shape, owner->options.grid, owner->grid_bytes);
     }
     check(grid_admission, "stationary Hessian XC/VV10 workspace admission");
+    // The work bound for exact sources does not depend on whether the grid
+    // needed a retry with factored adjoints.
+    wide_factored_exact = (wide_factored_exact || wide_action_grid_domain) && !owner->has_df &&
+                          !owner->fock.correction;
+    if (wide_action && owner->options.grid.max_nuclear_adjoint_bytes) {
+      owner->options.geometry.max_partition_pairs =
+          std::max<std::uint64_t>(owner->options.geometry.max_partition_pairs, 1ULL << 29);
+    }
     if (owner->options.grid.wide_cartesian_grid) {
       owner->charge(CudaWb97mvGridResponse::wide_grid_provider_allowance());
       // A non-s basis retains all twenty spatial planes. The geometry owner
@@ -1403,7 +1433,6 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       // charges the actual residency to the overall device lease below.
       owner->options.geometry.max_ao_jet_values = 1ULL << 29;
       owner->options.geometry.max_ao_primitive_terms = 1ULL << 31;
-      owner->options.max_frozen_exact_bytes = 128ULL << 20;
     }
     auto vv10_grid_options = owner->options.grid;
     if (separate) {
@@ -1489,7 +1518,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       owner->d3_scratch = layout.reserve(dispersion::d3_hessian_workspace_elements(shape.atoms));
     if (owner->corrections.d4) {
       const auto d4_workspace =
-          shape.atoms <= dispersion::kD4MaximumAtoms
+          shape.atoms <= static_cast<std::size_t>(dispersion::kD4IndexableAtoms)
               ? dispersion::d4_eeq_direction_workspace_elements(static_cast<int>(shape.atoms))
               : 0;
       require(d4_workspace, "unqualified D4 Hessian correction shape");
@@ -1531,17 +1560,16 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       induced_options.grid.wide_cartesian_grid = true;
       induced_options.grid.max_nuclear_affine_terms = owner->options.grid.max_nuclear_affine_terms;
     }
-    if (owner->options.grid.wide_cartesian_grid && !owner->has_df && !owner->fock.correction) {
-      // The response owner admits against the unscreened Cartesian quartic,
-      // then audits each submitted action. The wide branch is already bounded
-      // to 256 AOs and has one direct Coulomb operator.
+    if ((owner->options.grid.wide_cartesian_grid || (wide_action && wide_factored_exact)) &&
+        !owner->has_df && !owner->fock.correction) {
+      // The response owner admits against the unscreened Cartesian quartic
+      // or, for deferred pure Coulomb, against the resident pair products.
       induced_options.max_direct_eri_evaluations = 1ULL << 32;
       if (mode == CudaKsWb97mvHessianMode::dense_only && shape.spins == 1 &&
           !owner->fock.primary->strategy().spec.exchange.present &&
           induced_options.max_resident_integral_bytes) {
-        // Keep both the canonical exact values and their contiguous pair
-        // rows when the enclosing lease has slack. The 224-AO layout needs
-        // about 7 GiB; a 1 GiB cap instead repeats unscreened ERIs in CPKS.
+        // Budget the contiguous pair rows and their producer's temporary
+        // storage. A 1 GiB cap instead repeats unscreened ERIs in CPKS.
         // Actual admission still occurs after mandatory allocations.
         induced_options.max_resident_integral_bytes = 12ULL << 30;
         induced_options.max_device_bytes = 16ULL << 30;
@@ -1618,6 +1646,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     }
     // Reserve every mandatory consumer before optional integral residency.
     auto exact_options = options.exact;
+    exact_options.replay_unscreened_sources = mode == CudaKsWb97mvHessianMode::action_only;
     if (owner->options.grid.wide_cartesian_grid && !owner->has_df && !owner->fock.correction) {
       // Bound both the envelope census and the retained canonical windows.
       // This admits the wider topology without relaxing the omission ledger.
@@ -1629,11 +1658,31 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       exact_options.max_batch_workspace_bytes = 384ULL << 20;
       exact_options.max_batch_projection_bytes = 96ULL << 20;
     }
-    // A dense sweep can reuse contracted frozen Fock derivatives instead of
-    // revisiting the same right direction's primitive jets.
-    const auto frozen_bytes = product(product(coordinates, panels + coordinates), sizeof(double));
-    exact_options.prefer_fresh_direction_batches =
-        dense && frozen_bytes <= owner->options.max_frozen_exact_bytes;
+    // Only dense exact consumers can reuse these columns. A larger optional
+    // table must not replace the original J/K schedule or displace other caches.
+    const auto frozen_bytes =
+        dense && owner->has_exact
+            ? product(product(coordinates, panels + coordinates), sizeof(double))
+            : 0;
+    const bool wide_exact = owner->options.grid.wide_cartesian_grid;
+    const auto exact_cache_limit = options.max_frozen_exact_bytes.value_or(
+        wide_exact ? SIZE_MAX : options.ordinary_frozen_exact_target_bytes);
+    constexpr std::size_t early_wide_exact_bytes = 128ULL << 20;
+    const bool defer_frozen_exact = wide_exact && frozen_bytes > early_wide_exact_bytes;
+    const bool allow_frozen_exact = frozen_bytes != 0 && frozen_bytes <= exact_cache_limit;
+    exact_options.prefer_fresh_direction_batches = allow_frozen_exact && !defer_frozen_exact;
+    const auto retain_frozen_exact = [&] {
+      if (!allow_frozen_exact || owner->frozen_exact || frozen_bytes > owner->remaining) return;
+      const auto allocation = runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes);
+      if (allocation == cudaErrorMemoryAllocation) {
+        (void)cudaGetLastError();
+        owner->frozen_exact = nullptr;
+      } else {
+        check(allocation);
+        owner->charge(frozen_bytes);
+        owner->receipt.frozen_exact_bytes = frozen_bytes;
+      }
+    };
     const auto& exchange = owner->fock.primary->strategy().spec.exchange;
     exact_options.full_exchange_fraction = 0;
     if (owner->fock.correction) {
@@ -1647,23 +1696,55 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     exact_options.max_workspace_bytes =
         std::min(exact_options.max_workspace_bytes, owner->remaining);
     if (owner->has_exact) {
-      CudaWb97mvJkAdmissionFailure exact_failure{};
-      status =
-          owner->exact.prepare(batch, item, expected, exact_options, detail, false, &exact_failure);
-      if (status == GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
-          exact_failure == CudaWb97mvJkAdmissionFailure::canonical_source_limit &&
-          mode == CudaKsWb97mvHessianMode::dense_only &&
-          exact_options.prefer_fresh_direction_batches && frozen_bytes < owner->remaining &&
-          shape.spins == 1 && !owner->has_df && !owner->fock.correction) {
-        // A derivative-only schedule is not a fallback for arbitrary HVPs.
-        // Reserve its required table before admitting the screened source.
-        check(runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes));
-        owner->charge(frozen_bytes);
-        owner->receipt.frozen_exact_bytes = frozen_bytes;
-        exact_options.max_workspace_bytes =
-            std::min(exact_options.max_workspace_bytes, owner->remaining);
-        status = owner->exact.prepare(batch, item, expected, exact_options, detail, true);
-      }
+      const bool allow_screened = mode == CudaKsWb97mvHessianMode::dense_only &&
+                                  allow_frozen_exact && frozen_bytes < owner->remaining &&
+                                  shape.spins == 1 && !owner->has_df && !owner->fock.correction;
+      status = admit_cuda_hessian_exact_jk(
+          exact_options, allow_screened, wide_factored_exact,
+          [&](auto limits, CudaWb97mvJkAdmissionFailure* failure) {
+            if (owner->frozen_exact) {
+              // An unsuccessful screened attempt left only its reserved table.
+              check(runtime::resource_cuda_free(owner->frozen_exact));
+              owner->frozen_exact = nullptr;
+              owner->remaining += owner->receipt.frozen_exact_bytes;
+              owner->receipt.device_bytes -= std::exchange(owner->receipt.frozen_exact_bytes, 0);
+            }
+            const auto prepared =
+                owner->exact.prepare(batch, item, expected, limits, detail, false, failure);
+            if (prepared != GENERATIVEQC_STATUS_SUCCESS ||
+                !owner->exact.work().frozen_multi_right_bytes)
+              return prepared;
+
+            // The unscreened multi-right sweep needs a private table. If it
+            // cannot coexist with this source, retry with the same admission limits.
+            const auto source_bytes = owner->exact.work().workspace_bytes;
+            auto allocation = cudaErrorMemoryAllocation;
+            bool host_oom{};
+            if (source_bytes <= owner->remaining &&
+                frozen_bytes <= owner->remaining - source_bytes) {
+              allocation = runtime::resource_cuda_malloc(
+                  reinterpret_cast<void**>(&owner->frozen_exact), frozen_bytes, &host_oom);
+              if (allocation == cudaErrorMemoryAllocation && !host_oom) (void)cudaGetLastError();
+            }
+            if (allocation == cudaErrorMemoryAllocation && !host_oom) {
+              limits.max_frozen_multi_right_bytes = 0;
+              return owner->exact.prepare(batch, item, expected, limits, detail, false, failure);
+            }
+            check(allocation);
+            owner->charge(frozen_bytes);
+            owner->receipt.frozen_exact_bytes = frozen_bytes;
+            return prepared;
+          },
+          [&](auto limits) {
+            // A derivative-only schedule is not a fallback for arbitrary HVPs.
+            // Reserve its required table before admitting the screened source.
+            check(runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes));
+            owner->charge(frozen_bytes);
+            owner->receipt.frozen_exact_bytes = frozen_bytes;
+            limits.prefer_fresh_direction_batches = true;
+            limits.max_workspace_bytes = std::min(limits.max_workspace_bytes, owner->remaining);
+            return owner->exact.prepare(batch, item, expected, limits, detail, true);
+          });
       if (status != GENERATIVEQC_STATUS_SUCCESS) {
         detail = "stationary Hessian exact nuclear J/K: " + detail;
         return status;
@@ -1675,7 +1756,6 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     if (dense && options.grid.replay_nuclear_maps) {
       owner->options.grid.max_nuclear_adjoint_bytes =
           std::max<std::size_t>(owner->options.grid.max_nuclear_adjoint_bytes, 64ULL << 20);
-      owner->options.grid.max_point_linearization_bytes = 16ULL << 20;
     }
     // All arena slots are 256-byte aligned. Do not let an optional payload
     // consume the alignment bytes needed by its enclosing reservation.
@@ -1708,7 +1788,49 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     require(owner->one_electron.work().device_bytes >= core_bytes,
             "one-electron preparation differs from its mandatory reservation");
     owner->charge(owner->one_electron.work().device_bytes - core_bytes);
-    check(runtime::resource_cuda_malloc(&owner->arena, owner->bytes));
+    bool arena_host_oom{};
+    const auto allocate_arena = [&] {
+      if (dense && options.grid.replay_nuclear_maps) {
+        auto point_options = owner->options.grid;
+        // The moving cache is optional. Keep the already planned replay and
+        // one-electron batch, and quote only against the aligned capacity left.
+        const auto available_grid = owner->bytes - owner->grid_offset + owner->remaining;
+        point_options.max_workspace_bytes =
+            std::min(point_options.max_workspace_bytes, available_grid / 256 * 256);
+        point_options.max_point_linearization_bytes = point_options.max_workspace_bytes;
+        std::size_t point_grid_bytes{};
+        if (cuda_wb97mv_grid_workspace(shape, point_options, point_grid_bytes) == cudaSuccess &&
+            point_grid_bytes > owner->grid_bytes) {
+          Layout point_layout{owner->grid_offset};
+          point_layout.reserve(point_grid_bytes, 1);
+          const auto allocation =
+              runtime::resource_cuda_malloc(&owner->arena, point_layout.bytes, &arena_host_oom);
+          if (allocation == cudaSuccess) {
+            owner->charge(point_layout.bytes - owner->bytes);
+            owner->bytes = point_layout.bytes;
+            owner->grid_bytes = point_grid_bytes;
+            owner->options.grid = point_options;
+            return cudaSuccess;
+          }
+          if (allocation != cudaErrorMemoryAllocation || arena_host_oom) return allocation;
+          (void)cudaGetLastError();
+        }
+      }
+      return runtime::resource_cuda_malloc(&owner->arena, owner->bytes, &arena_host_oom);
+    };
+    const auto arena_allocation = allocate_arena();
+    if (arena_allocation == cudaErrorMemoryAllocation && !arena_host_oom &&
+        options.exact.max_frozen_multi_right_bytes && owner->frozen_exact &&
+        owner->exact.work().frozen_multi_right_bytes) {
+      // Even the replay arena did not fit. Drop the mixed source and table
+      // before replanning: their charge affected the grid and one-electron leases.
+      (void)cudaGetLastError();
+      auto fallback = options;
+      fallback.exact.max_frozen_multi_right_bytes = 0;
+      owner.reset();
+      return prepare(batch, item, expected, mode, fallback, detail);
+    }
+    check(arena_allocation);
     std::vector<double> charges;
     for (const auto& atom : owner->fock.primary->system().atoms)
       charges.push_back(atom.ionic_charge());
@@ -1788,8 +1910,31 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
               "ECP preparation differs from its mandatory reservation");
       owner->charge(owner->ecp.device_bytes() - ecp_mandatory_bytes);
     }
-    // Only the dense column loop consumes these caches. Do not size or charge
-    // them on the directional path, including when providers compete for slack.
+    // Only the dense column loop consumes these caches. Preserve priority for
+    // the existing cache sizes; larger wide-grid panels may only use slack
+    // left by the other optional providers.
+    const auto core_cache_bytes =
+        dense ? product(product(owner->coordinates, product(2, owner->matrix) + owner->coordinates),
+                        sizeof(double))
+              : 0;
+    constexpr std::size_t early_wide_core_cache_bytes = 256ULL << 20;
+    const bool defer_core_cache =
+        owner->options.grid.wide_cartesian_grid && core_cache_bytes > early_wide_core_cache_bytes;
+    const auto retain_core_cache = [&] {
+      const auto limit = options.max_frozen_core_bytes.value_or(
+          owner->options.grid.wide_cartesian_grid ? owner->remaining
+                                                  : options.ordinary_frozen_core_target_bytes);
+      if (core_cache_bytes > limit || core_cache_bytes > owner->remaining) return;
+      const auto allocation = runtime::resource_cuda_malloc(&owner->frozen_core, core_cache_bytes);
+      if (allocation == cudaErrorMemoryAllocation) {
+        (void)cudaGetLastError();
+        owner->frozen_core = nullptr;
+      } else {
+        check(allocation);
+        owner->charge(core_cache_bytes);
+        owner->receipt.frozen_core_bytes = core_cache_bytes;
+      }
+    };
     if (dense) {
       std::size_t operator_bytes{};
       check(response::cuda_cpks_operator_workspace(owner->cpks_reference.shape(),
@@ -1803,29 +1948,31 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       // otherwise pay for many more columns than it has useful repeated work.
       constexpr std::size_t small_operator_bytes = 128ULL << 10;
       const auto cpks_shape = owner->cpks_reference.shape();
-      const bool complete_projection = owner->induced.can_seed_fitted_operator(cpks_shape) ||
-                                       (mode == CudaKsWb97mvHessianMode::dense_only &&
-                                        owner->induced.can_seed_direct_operator(cpks_shape));
+      const bool complete_projection =
+          owner->options.cpks.resident_precision == response::CudaCpksResidentPrecision::fp64 &&
+          (owner->induced.can_seed_fitted_operator(cpks_shape) ||
+           (mode == CudaKsWb97mvHessianMode::dense_only &&
+            owner->induced.can_seed_direct_operator(cpks_shape)));
       constexpr std::size_t ordinary_operator_bytes = 512ULL << 10;
       // The explicit wide lease can amortize a fitted semilocal operator
       // across all columns without evicting the mandatory fitted sources.
-      const bool wide_fitted = options.max_resident_cpks_bytes >= (64ULL << 20) &&
+      const bool wide_fitted = has_wide_dense_cuda_hessian_lease(options) &&
                                !owner->fock.primary->strategy().spec.exchange.present;
       const bool extended =
           operator_bytes > ordinary_operator_bytes && cpks_shape.spins == 1 &&
           (!owner->has_df || wide_fitted) && !owner->has_ecp && !owner->fock.correction &&
           !owner->expected.identity.model.nonlocal_grid &&
           owner->options.cpks.resident_precision == response::CudaCpksResidentPrecision::fp64;
-      const auto operator_limit =
-          complete_projection ? (1ULL << 30)
-          : extended          ? options.max_resident_cpks_bytes
-                              : std::min(options.max_resident_cpks_bytes, ordinary_operator_bytes);
+      const auto replay_limit =
+          extended ? options.max_resident_cpks_bytes
+                   : std::min(options.max_resident_cpks_bytes, ordinary_operator_bytes);
       // A complete projection has its own one-time work cap. Unlike the
       // individual-column builder, it can use a larger lease after mandatory
       // owners are funded; this does not raise the per-direction CPKS scratch.
-      const auto cpks_matrix_limit =
-          complete_projection ? operator_limit
-                              : owner->options.cpks.max_workspace_bytes - owner->cpks_bytes;
+      const auto operator_limit =
+          complete_projection
+              ? owner->remaining
+              : std::min(replay_limit, owner->options.cpks.max_workspace_bytes - owner->cpks_bytes);
       // Dense semilocal Direct solves in the larger lease can revisit the
       // physical Fock operator more than 25 times per RHS. Still bound the
       // one-time build to ten rotations per RHS in this additional regime.
@@ -1840,8 +1987,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
           (owner->options.cpks.gmres.max_iterations > build_actions_per_rhs &&
            (rotations == 0 || (rotations - 1) / build_actions_per_rhs < coordinates));
       if (options.max_resident_cpks_bytes && eligible && amortized && operator_bytes &&
-          operator_bytes <= operator_limit && operator_bytes <= owner->remaining &&
-          operator_bytes <= cpks_matrix_limit) {
+          operator_bytes <= operator_limit && operator_bytes <= owner->remaining) {
         const auto allocation =
             runtime::resource_cuda_malloc(&owner->operator_matrix, operator_bytes);
         if (allocation == cudaErrorMemoryAllocation) {
@@ -1855,36 +2001,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
                                      owner->options.cpks.resident_precision);
         }
       }
-      if (owner->has_exact && !owner->frozen_exact &&
-          frozen_bytes <= owner->options.max_frozen_exact_bytes &&
-          frozen_bytes <= owner->remaining) {
-        const auto allocation = runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes);
-        if (allocation == cudaErrorMemoryAllocation) {
-          (void)cudaGetLastError();
-          owner->frozen_exact = nullptr;
-        } else {
-          check(allocation);
-          owner->charge(frozen_bytes);
-          owner->receipt.frozen_exact_bytes = frozen_bytes;
-        }
-      }
-      const auto core_cache_bytes =
-          product(product(owner->coordinates, product(2, owner->matrix) + owner->coordinates),
-                  sizeof(double));
-      const auto core_cache_limit =
-          owner->options.grid.wide_cartesian_grid ? 256ULL << 20 : options.max_frozen_core_bytes;
-      if (core_cache_bytes <= core_cache_limit && core_cache_bytes <= owner->remaining) {
-        const auto allocation =
-            runtime::resource_cuda_malloc(&owner->frozen_core, core_cache_bytes);
-        if (allocation == cudaErrorMemoryAllocation) {
-          (void)cudaGetLastError();
-          owner->frozen_core = nullptr;
-        } else {
-          check(allocation);
-          owner->charge(core_cache_bytes);
-          owner->receipt.frozen_core_bytes = core_cache_bytes;
-        }
-      }
+      if (!defer_frozen_exact) retain_frozen_exact();
+      if (!defer_core_cache) retain_core_cache();
     }
     const auto induced_bytes = owner->induced.work().device_bytes;
     status =
@@ -1896,10 +2014,10 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     if (dense && options.grid.replay_nuclear_maps &&
         owner->remaining > owner->induced.work().device_bytes - induced_bytes) {
       const auto spare = owner->remaining - (owner->induced.work().device_bytes - induced_bytes);
-      const auto point_lease = options.max_resident_cpks_bytes >= (64ULL << 20) ? 32ULL : 16ULL;
-      check(
-          owner->induced.retain_fixed_grid_points(std::min<std::size_t>(point_lease << 20, spare)),
-          "stationary Hessian optional fixed XC residency");
+      // The response owner checks the complete point Jacobian against its own
+      // grid and device limits. The CPKS matrix lease does not size this cache.
+      check(owner->induced.retain_fixed_grid_points(spare),
+            "stationary Hessian optional fixed XC residency");
     }
     if (owner->operator_matrix &&
         owner->options.cpks.resident_precision == response::CudaCpksResidentPrecision::fp64) {
@@ -1911,12 +2029,13 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       if (direct_projection)
         direct_admission.emplace("hessian_direct_projection_admission", owner->stream,
                                  runtime::cuda_trace::TraceShape{1, shape.nao, 0, true, false});
-      const auto tile_lease = direct_projection                                  ? 512ULL
-                              : fitted_projection && shape.nao > 128             ? 128ULL
-                              : options.max_resident_cpks_bytes >= (64ULL << 20) ? 24ULL
-                                                                                 : 12ULL;
-      check(owner->induced.retain_transition_builder(
-                cpks_shape, std::min<std::size_t>(tile_lease << 20, spare)),
+      // Complete projections have independent work bounds and exact workspace
+      // quotes. Both can use the lease left after the matrix and pair rows.
+      const std::size_t tile_lease =
+          direct_projection || fitted_projection
+              ? spare
+              : (options.max_resident_cpks_bytes >= (64ULL << 20) ? 24ULL : 12ULL) << 20;
+      check(owner->induced.retain_transition_builder(cpks_shape, std::min(tile_lease, spare)),
             "stationary Hessian optional CPKS XC projection");
       if (direct_admission) {
         const auto work = owner->induced.work();
@@ -1926,9 +2045,10 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
         runtime::cuda_trace::trace_counter("transition_workspace_bytes",
                                            work.transition_workspace_bytes);
       }
-      if (direct_projection && !owner->induced.has_transition_builder()) {
-        // This larger cache has no unit-column builder. On optional lease
-        // refusal return its unused bytes to the enclosing dense owner.
+      if ((direct_projection || fitted_projection) && !owner->induced.has_transition_builder()) {
+        // The projected matrix lease assumes the bounded complete builder,
+        // not a potentially much larger unit-column replay. Return the unused
+        // matrix allocation if its builder could not retain scratch.
         check(runtime::resource_cuda_free(owner->operator_matrix));
         owner->operator_matrix = nullptr;
         owner->cpks_operator.reset(nullptr, 0);
@@ -1952,13 +2072,6 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     check(owner->sum_weights(lease.density, owner->at(owner->weights), owner->totals));
     check(owner->gate());
     check(owner->authenticate());
-    if (dense && owner->options.grid.wide_cartesian_grid) {
-      const auto prior = owner->grid.work().workspace_bytes;
-      check(owner->grid.retain_wide_nuclear_products(
-                std::min<std::size_t>(768ULL << 20, owner->remaining)),
-            "stationary Hessian optional wide nuclear AO products");
-      owner->charge(owner->grid.work().workspace_bytes - prior);
-    }
     if (dense && !separate && owner->grid.admits_cartesian_mixed(coordinates)) {
       const auto* energy = owner->grid.private_becke_energy();
       const auto fold_bytes = owner->geometry.cartesian_weight_fold_workspace();
@@ -2068,12 +2181,22 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
         }
       }
     }
+    if (defer_core_cache) retain_core_cache();
     if (mode == CudaKsWb97mvHessianMode::dense_only && owner->operator_matrix &&
         owner->frozen_core && owner->options.grid.wide_cartesian_grid) {
       const auto prior = owner->induced.work().device_bytes;
       check(owner->induced.retain_metric_projection(owner->frozen_core, owner->remaining),
             "stationary Hessian optional projected metric RHS");
       owner->charge(owner->induced.work().device_bytes - prior);
+    }
+    if (defer_frozen_exact) retain_frozen_exact();
+    if (dense && owner->options.grid.wide_cartesian_grid) {
+      // The grid checks the actual panel against its own lease as well. Leave
+      // this growing cache last so it cannot displace the other retained maps.
+      const auto prior = owner->grid.work().workspace_bytes;
+      check(owner->grid.retain_wide_nuclear_products(owner->remaining),
+            "stationary Hessian optional wide nuclear AO products");
+      owner->charge(owner->grid.work().workspace_bytes - prior);
     }
     owner->receipt.nuclear_pairs = owner->pairs;
     impl_ = std::move(owner);
@@ -2130,7 +2253,22 @@ cudaError_t CudaKsWb97mvHessian::apply(const double* direction, double* output, 
 }
 cudaError_t CudaKsWb97mvHessian::hessian(double* output, cudaStream_t stream,
                                          CudaKsWb97mvHessianResult& result) noexcept {
+  bool repair_exhausted = false;
+  auto error = hessian_attempt(output, stream, result, true, repair_exhausted);
+  // A failed attempt has drained its private candidate. Only capacity exhaustion
+  // can replay it, once, without the optional Cartesian column cache.
+  if (error == cudaErrorInvalidValue && repair_exhausted)
+    error = hessian_attempt(output, stream, result, false, repair_exhausted);
+  if (impl_) impl_->receipt.completed_directions += result.completed_directions;
+  return error;
+}
+
+cudaError_t CudaKsWb97mvHessian::hessian_attempt(double* output, cudaStream_t stream,
+                                                 CudaKsWb97mvHessianResult& result,
+                                                 bool allow_cartesian_column,
+                                                 bool& repair_exhausted) noexcept {
   result = {};
+  repair_exhausted = false;
   if (!impl_ || impl_->mode == CudaKsWb97mvHessianMode::action_only)
     return cudaErrorInvalidResourceHandle;
   try {
@@ -2174,6 +2312,8 @@ cudaError_t CudaKsWb97mvHessian::hessian(double* output, cudaStream_t stream,
           runtime::cuda_trace::TraceShape{1, owner.grid_reference.shape().nao,
                                           owner.full_df.nuclear.shape().naux, true, false});
     if (direct_trace) {
+      if (!allow_cartesian_column)
+        runtime::cuda_trace::trace_counter("hessian_cartesian_repair_retries", 1);
       const auto work = owner.induced.work();
       runtime::cuda_trace::trace_counter("resident_pair_bytes", work.resident_pair_bytes);
       runtime::cuda_trace::trace_counter("resident_source_evaluations",
@@ -2189,9 +2329,13 @@ cudaError_t CudaKsWb97mvHessian::hessian(double* output, cudaStream_t stream,
       DenseAssemblyAudit columns{};
       auto read = cudaMemcpyAsync(&columns, audit, sizeof(columns), cudaMemcpyDeviceToHost, stream);
       if (read == cudaSuccess) read = cudaStreamSynchronize(stream);
-      if (read != cudaSuccess) return pending == cudaSuccess ? read : pending;
+      if (read != cudaSuccess) {
+        repair_exhausted = false;
+        return pending == cudaSuccess ? read : pending;
+      }
       result.completed_directions = columns.completed;
-      owner.receipt.completed_directions += columns.completed;
+      if (columns.failed && columns.failed != cuda_grid_cartesian_repair_exhausted)
+        repair_exhausted = false;
       if (deferred_cpks && columns.cpks.last.code) {
         owner.cpks_operator.collect_dense(columns.cpks);
         if (!owner.operator_matrix) owner.receipt.cpks_strict_iterations += columns.cpks.iterations;
@@ -2206,8 +2350,15 @@ cudaError_t CudaKsWb97mvHessian::hessian(double* output, cudaStream_t stream,
         gmres.operator_actions = 2 * last.iterations;
         gmres.preconditioner_actions = last.iterations;
         if (columns.cpks.upstream_flags) {
+          // Ignore only the assembly marker emitted by CPKS, not generic
+          // numerical failures in this receipt or another column.
+          const auto other_failures = columns.failed & ~(response::cuda_cpks_dense_column_rejected |
+                                                         cuda_grid_cartesian_repair_exhausted);
+          const auto upstream_flags = columns.cpks.upstream_flags | other_failures;
+          repair_exhausted =
+              pending == cudaSuccess && upstream_flags == cuda_grid_cartesian_repair_exhausted;
           result.status = CudaKsWb97mvHessianStatus::failed;
-          result.failure_check = rhs_failure_reason(columns.cpks.upstream_flags);
+          result.failure_check = rhs_failure_reason(upstream_flags);
           return pending == cudaSuccess ? cudaErrorInvalidValue : pending;
         }
         if (columns.cpks.failure != response::CudaCpksStatus::running) {
@@ -2220,9 +2371,10 @@ cudaError_t CudaKsWb97mvHessian::hessian(double* output, cudaStream_t stream,
       }
       if (!columns.failed) return pending;
       result.status = CudaKsWb97mvHessianStatus::failed;
-      if (columns.failed & cuda_grid_cartesian_repair_exhausted)
+      if (columns.failed == cuda_grid_cartesian_repair_exhausted) {
+        if (pending == cudaSuccess) repair_exhausted = true;
         result.failure_check = "Cartesian moving-grid repair work exhausted";
-      else if (columns.completed != owner.coordinates)
+      } else if (columns.completed != owner.coordinates)
         result.failure_check = "Hessian column failed its device transaction audit";
       else
         result.failure_check = "nonfinite or nonsymmetric assembled Hessian";
@@ -2234,8 +2386,8 @@ cudaError_t CudaKsWb97mvHessian::hessian(double* output, cudaStream_t stream,
       unit<<<maps::blocks(owner.coordinates), 128, 0, stream>>>(owner.at(owner.direction),
                                                                 owner.coordinates, coordinate);
       if ((error = cudaGetLastError()) != cudaSuccess ||
-          (error = owner.compute(result, true, coordinate,
-                                 deferred_cpks ? &cpks_replay : nullptr)) != cudaSuccess ||
+          (error = owner.compute(result, true, coordinate, deferred_cpks ? &cpks_replay : nullptr,
+                                 allow_cartesian_column, &repair_exhausted)) != cudaSuccess ||
           !result.converged())
         return collect_columns(error);
       result.status = CudaKsWb97mvHessianStatus::failed;

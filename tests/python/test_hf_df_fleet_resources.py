@@ -9,12 +9,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from generativeqc import (
-    ResourceBudget,
-    _native,
-    _resources_hf_df_compat,
-    resources_hf_df,
-)
+from _hf_df_legacy_reference import cuda_df_candidates as legacy_candidates
+from generativeqc import ResourceBudget, _native, resources_hf_df
 from generativeqc.resources_planning import plan_resources
 from generativeqc_compiler.common.resources import ResourceIdentity, ResourceRequest
 
@@ -49,9 +45,16 @@ def topology(nbf: int = 2, *, spins: int = 1) -> dict[str, Any]:
     }
 
 
-def candidates(library: Any, items: list[dict[str, Any]], **options: Any) -> Any:
-    """Use stable public phase/device labels for both native and legacy routes."""
-    return resources_hf_df.cuda_df_candidates(
+def candidates(
+    library: Any,
+    items: list[dict[str, Any]],
+    *,
+    reference: bool = False,
+    **options: Any,
+) -> Any:
+    """Use identical controls for production quotes and the test-only oracle."""
+    quote = legacy_candidates if reference else resources_hf_df.cuda_df_candidates
+    return quote(
         library,
         items,
         diis_history=options.pop("history", 8),
@@ -62,16 +65,9 @@ def candidates(library: Any, items: list[dict[str, Any]], **options: Any) -> Any
     )
 
 
-class OldLibrary:
-    """Model an older real SDK, not a second numerical implementation."""
-
-    def __init__(self, library: Any) -> None:
-        self.library = library
-
-    def __getattr__(self, name: str) -> Any:
-        if name == "generativeqc_resource_hf_df_cuda_fleet_v1":
-            raise AttributeError(name)
-        return getattr(self.library, name)
+def test_missing_native_fleet_does_not_quote_from_legacy_scalars() -> None:
+    with pytest.raises(NotImplementedError, match="native fleet inventory ABI"):
+        candidates(SimpleNamespace(), [topology()])
 
 
 @pytest.mark.parametrize("storage", ("auto", "dense", "packed", "packed-single"))
@@ -99,7 +95,7 @@ def test_complete_publication_matches_old_library_contract(
     if ragged:
         items.insert(0, topology(5, spins=spins))
     reference = candidates(
-        OldLibrary(library), items, history=history, requested_budget=budget
+        library, items, history=history, requested_budget=budget, reference=True
     )
     actual = candidates(library, items, history=history, requested_budget=budget)
     assert actual == reference
@@ -115,7 +111,7 @@ def test_sub_budget_exact_and_one_byte_below(
     monkeypatch: pytest.MonkeyPatch,
     storage: str,
 ) -> None:
-    """Find the actual native admission boundary, then check both SDK routes."""
+    """Find the native admission boundary and check it against historical sizing."""
     monkeypatch.setenv("GENERATIVEQC_DF_VALUE_STORAGE", storage)
     items = [topology(5)]
     lower, upper = 1, 64 << 20
@@ -128,11 +124,11 @@ def test_sub_budget_exact_and_one_byte_below(
         else:
             upper = middle
     assert candidates(library, items, requested_budget=lower) == candidates(
-        OldLibrary(library), items, requested_budget=lower
+        library, items, requested_budget=lower, reference=True
     )
-    for selected in (library, OldLibrary(library)):
+    for reference in (False, True):
         with pytest.raises(ValueError):
-            candidates(selected, items, requested_budget=lower - 1)
+            candidates(library, items, requested_budget=lower - 1, reference=reference)
 
 
 @pytest.mark.parametrize("kind", (0, 1))
@@ -199,11 +195,6 @@ def test_native_refusal_and_malformed_output_never_retry_python(
     # Bind the real ABI before a Python wrapper intercepts owner configuration.
     assert candidates(native, [topology()], requested_budget=budget)
 
-    def forbidden(*arguments: Any, **options: Any) -> Any:
-        raise AssertionError("native DF refusal retried compatibility composition")
-
-    monkeypatch.setattr(_resources_hf_df_compat, "cuda_df_candidates", forbidden)
-
     def corrupt(*arguments: Any) -> int:
         if corruption == "refusal":
             return 1
@@ -242,9 +233,7 @@ def test_native_refusal_and_malformed_output_never_retry_python(
         ("atoms", 0),
         ("spins", 3),
         ("primitives", 2**62),
-        ("nbf", 17),
         ("cartesian_nbf", 1),
-        ("naux", 129),
         ("nalpha", 3),
     ),
 )
@@ -262,14 +251,25 @@ def test_native_topology_refusal_is_transactional(
         if field in ("atoms", "spins")
         else invalid["electrons"]
         if field == "nalpha"
-        else invalid["auxiliary"]
-        if field == "naux"
         else invalid["orbital"]
     )
-    target["nbf" if field == "naux" else field] = value
-    expected_error = NotImplementedError if field in ("nbf", "naux") else ValueError
-    with pytest.raises(expected_error):
+    target[field] = value
+    with pytest.raises(ValueError):
         candidates(library, [first, invalid])
+
+
+@pytest.mark.parametrize("basis,count", (("orbital", 17), ("auxiliary", 129)))
+def test_large_native_topology_requires_explicit_budget(
+    library: Any, monkeypatch: pytest.MonkeyPatch, basis: str, count: int
+) -> None:
+    """An otherwise valid larger RHF item needs a finite explicit budget."""
+    monkeypatch.setenv("GENERATIVEQC_DF_VALUE_STORAGE", "dense")
+    large = topology(nbf=count if basis == "orbital" else 3)
+    if basis == "auxiliary":
+        large[basis].update(nbf=count, cartesian_nbf=count)
+    with pytest.raises(NotImplementedError, match="explicitly budgeted RHF"):
+        candidates(library, [topology(), large])
+    assert candidates(library, [topology(), large], requested_budget=64 << 20)
 
 
 def test_existing_bucket_compatibility_guard(library: Any) -> None:

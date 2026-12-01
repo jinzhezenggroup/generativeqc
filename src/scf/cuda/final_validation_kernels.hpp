@@ -50,7 +50,12 @@ void launch_validation_eigen(cudaStream_t stream, ValidationInputs inputs, const
                              ValidationPartial* partial);
 void launch_validation_density(cudaStream_t stream, ValidationInputs inputs,
                                const double* reconstructed, const double* ds, const double* dsd,
+                               const double* orthonormal_delta, bool use_ao_maximum,
                                ValidationPartial* partial);
+// Form the AO difference before applying the metric to avoid cancellation of
+// two separately transformed densities. Output is column-major.
+void launch_validation_density_difference(cudaStream_t stream, ValidationInputs inputs,
+                                          const double* reconstructed, double* delta);
 void launch_validation_commutator(cudaStream_t stream, std::size_t n, const double* fds,
                                   const double* sdf, ValidationPartial* partial);
 void launch_validation_finish(cudaStream_t stream, ValidationPartial* partial,

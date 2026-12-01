@@ -14,6 +14,7 @@
 #include "api/ks_dispersion.hpp"
 #include "dft/application_precision.hpp"
 #include "generativeqc/ks.hpp"
+#include "integrals/s_integrals.hpp"
 #include "methods/application_precision.hpp"
 #include "methods/named_ks_catalog.hpp"
 #include "molecule/basis_template.hpp"
@@ -28,6 +29,10 @@ extern "C" int generativeqc_resource_ks_cpu_df_fleet_v1(const std::uint64_t*, st
 extern "C" int generativeqc_resource_ks_cpu_df_force_fleet_v1(const std::uint64_t*, std::size_t,
                                                               std::uint64_t, std::uint64_t*,
                                                               std::size_t);
+extern "C" generativeqc_status generativeqc_resource_ks_r2scan3c_v1(generativeqc_backend,
+                                                                    const std::uint32_t*,
+                                                                    std::uint32_t, std::uint64_t*,
+                                                                    std::size_t);
 
 namespace {
 void require(bool condition, const char* message) {
@@ -842,6 +847,47 @@ void test_cpu_df_native_host_budget() {
   }
 }
 
+void test_cpu_shell_eri_cache() {
+  generativeqc::Context context({sizeof(generativeqc_context_descriptor), GENERATIVEQC_ABI_VERSION,
+                                 0, GENERATIVEQC_BACKEND_CPU_REFERENCE});
+  const std::array<generativeqc_atom, 2> atoms{{{1, 0, 0, -0.7}, {1, 0, 0, 0.7}}};
+  generativeqc::System system(context, atoms, "sto-3g");
+  auto method = generativeqc::default_method_descriptor("pbe-rks");
+  auto grid = controls();
+  grid.grid_version = 1;
+  grid.radial_points = 8;
+  grid.angular_polar = 4;
+  grid.angular_azimuth = 8;
+  grid.force_tile_points = 400;
+  method.ks_options = &grid;
+  generativeqc_named_ks_descriptor named{};
+  named.struct_size = offsetof(generativeqc_named_ks_descriptor, cpu_shell_eri_cache_maximum_bytes);
+  named.abi_version = GENERATIVEQC_ABI_VERSION;
+  named.name = "pbe-rks";
+  constexpr auto both = GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES;
+  generativeqc::Calculation dense(context, system, method, named);
+  named.struct_size = sizeof(named);
+  // Intentionally too small for a packed ERI tensor, but valid as a cache cap.
+  named.cpu_shell_eri_cache_maximum_bytes = sizeof(double);
+  generativeqc::Calculation streamed(context, system, method, named);
+  const auto expected = dense.execute(both);
+  const auto actual = streamed.execute(both);
+  require(actual.iterations > 0 && expected.iterations > 0 &&
+              std::abs(actual.energy - expected.energy) < 1e-11 && actual.forces &&
+              expected.forces && actual.forces->size() == expected.forces->size(),
+          "named shell ERI source changed energy convergence or force admission");
+  for (std::size_t coordinate = 0; coordinate < actual.forces->size(); ++coordinate)
+    require(std::abs((*actual.forces)[coordinate] - (*expected.forces)[coordinate]) < 1e-10,
+            "named shell ERI source changed analytic forces");
+  named.cpu_packed_eri_maximum_bytes = 4096;
+  auto* rejected = reinterpret_cast<generativeqc_calculation*>(1);
+  require(generativeqc_calculation_prepare_named_ks_v1(context.get(), system.get(), &method, &named,
+                                                       &rejected) ==
+                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+              !rejected,
+          "named preparation accepted conflicting shell and packed ERI policies");
+}
+
 void test_cpu_direct_native_host_budget() {
   generativeqc::Context context({sizeof(generativeqc_context_descriptor), GENERATIVEQC_ABI_VERSION,
                                  0, GENERATIVEQC_BACKEND_CPU_REFERENCE});
@@ -935,6 +981,104 @@ void test_cpu_direct_native_host_budget() {
   }
 }
 
+void test_cpu_composite_host_budget(bool fitted) {
+  constexpr auto backend = GENERATIVEQC_BACKEND_CPU_REFERENCE;
+  constexpr auto properties = GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES;
+  generativeqc::Context context(
+      {sizeof(generativeqc_context_descriptor), GENERATIVEQC_ABI_VERSION, 0, backend});
+  const auto* program = generativeqc::methods::named_ks::find_method("r2scan-3c-rks");
+  require(program && program->cpu, "CPU 3c catalog entry is required");
+  generativeqc_named_ks_descriptor named{};
+  named.struct_size = sizeof(named);
+  named.abi_version = GENERATIVEQC_ABI_VERSION;
+  named.name = program->name.data();
+  named.identity = program->identity.data();
+  const std::array<generativeqc_atom, 2> pair{{{1, 0, 0, -0.7}, {1, 0, 0, 0.7}}};
+  const std::array<generativeqc_atom, 1> single{{{2, 0, 0, 0}}};
+  generativeqc::System molecule(context, pair, named);
+  generativeqc::System atom(context, single, named);
+  const std::array<const generativeqc::System*, 2> systems{&molecule, &atom};
+  const std::array<const generativeqc_system*, 2> handles{molecule.get(), atom.get()};
+  const std::array<std::uint32_t, 2> counts{2, 1};
+  std::array<std::uint64_t, 8> correction{};
+  generativeqc::check(generativeqc_resource_ks_r2scan3c_v1(backend, counts.data(), counts.size(),
+                                                           correction.data(), correction.size()));
+  named.dispersion_maximum_bytes = correction.back();
+  auto method = generativeqc::default_method_descriptor("pbe-rks");
+  method.method = program->carrier;
+  method.density_fitting_mode =
+      fitted ? GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE : GENERATIVEQC_DENSITY_FITTING_NONE;
+  auto grid = controls();
+  grid.grid_version = 1;
+  grid.radial_points = 16;
+  grid.angular_polar = 8;
+  grid.angular_azimuth = 16;
+  method.ks_options = &grid;
+  const auto expected = [&] {
+    auto batch = generativeqc::Batch::prepare_named_ks(context, systems, method, named);
+    return batch.execute({}, true);
+  }();
+
+  const std::uint64_t maximum = 1ULL << 30;
+  const generativeqc::HostResources probe(maximum);
+  const auto descriptor = [&](const generativeqc::HostResources& pool, std::uint64_t limit) {
+    auto request = named;
+    request.cpu_df_host_properties = properties;
+    request.cpu_df_host_maximum_bytes = limit;
+    request.host_resources = pool.get();
+    return request;
+  };
+  const auto prepare = [&](const generativeqc::HostResources& pool, std::uint64_t limit) {
+    if (fitted)
+      return generativeqc::Batch::prepare_named_ks(context, systems, method,
+                                                   descriptor(pool, limit));
+    return generativeqc::Batch::prepare_named_ks_with_direct_host_resources(
+        context, systems, method, named, pool, limit, properties, 0);
+  };
+  const auto capacity = [&] {
+    auto batch = prepare(probe, maximum);
+    const auto lease = probe.snapshot();
+    require(lease.owner_count == 1 &&
+                lease.retained_bytes > correction[0] + correction[1] + correction[5] &&
+                lease.workspace_bytes > 0,
+            "composite lease did not retain electronic + correction owners");
+    return lease.retained_bytes + lease.workspace_bytes;
+  }();
+  require(probe.snapshot().owner_count == 0, "composite lease outlived its provider");
+  const auto refused = [&](const generativeqc::HostResources& pool, std::uint64_t limit,
+                           const char* message) {
+    auto* output = reinterpret_cast<generativeqc_batch*>(1);
+    const auto status = [&] {
+      if (fitted) {
+        const auto request = descriptor(pool, limit);
+        return generativeqc_batch_prepare_named_ks_v1(context.get(), handles.data(), handles.size(),
+                                                      &method, &request, 0, &output);
+      }
+      return generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1(
+          context.get(), handles.data(), handles.size(), &method, &named, 0, pool.get(), limit,
+          properties, &output);
+    }();
+    require(
+        status == GENERATIVEQC_STATUS_OUT_OF_MEMORY && !output && pool.snapshot().owner_count == 0,
+        message);
+  };
+  refused(probe, capacity - 1, "one-byte-short total capacity published a CPU 3c owner");
+  --named.dispersion_maximum_bytes;
+  refused(probe, capacity, "one-byte-short correction capacity published a CPU 3c owner");
+  ++named.dispersion_maximum_bytes;
+  const generativeqc::HostResources short_pool(capacity - 1);
+  refused(short_pool, capacity, "one-byte-short shared capacity published a CPU 3c owner");
+  const generativeqc::HostResources exact_pool(capacity);
+  auto batch = prepare(exact_pool, capacity);
+  const auto actual = batch.execute({}, true);
+  for (std::size_t index = 0; index < actual.size(); ++index)
+    require(expected[index].converged && actual[index].converged &&
+                actual[index].energy == expected[index].energy &&
+                actual[index].forces == expected[index].forces &&
+                actual[index].iterations == expected[index].iterations,
+            "leased CPU 3c E/F endpoint changed the science");
+}
+
 void dump_bound_basis() {
   const auto* entry = generativeqc::methods::named_ks::find_method("r2scan-3c-rks");
   std::cout << std::setprecision(17);
@@ -969,7 +1113,11 @@ int main(int argc, char**) {
     test_backend_bound_execution_policy();
     test_cpu_df_inventory_identity();
     test_cpu_df_native_host_budget();
+    test_cpu_composite_host_budget(true);
+    if (generativeqc::integrals::has_packaged_cpu_eri_shell_derivatives())
+      test_cpu_composite_host_budget(false);
     test_cpu_direct_native_host_budget();
+    test_cpu_shell_eri_cache();
     test_identity_and_transaction_boundaries();
     test_borrowed_controls_and_extension_aliases();
     test_named_preparation_failures_and_lifetime();

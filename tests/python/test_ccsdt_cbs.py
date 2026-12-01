@@ -6,6 +6,7 @@ import ctypes
 import json
 import math
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -20,6 +21,25 @@ if TYPE_CHECKING:
 
 
 ATOMS = (("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.4)))
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_cbs_rejects_external_budget_before_loading_execution(
+    bases: tuple[CBSBasis, CBSBasis], device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never reinterpret a global cap as just correlation workspace."""
+    from generativeqc import ResourceBudget
+
+    def reject_runtime_load(**_options: object) -> None:
+        pytest.fail("unsupported CBS budget initialized the runtime")
+
+    monkeypatch.setattr(cbs_module._native, "load_library", reject_runtime_load)
+    with pytest.raises(NotImplementedError, match="external ResourceBudget"):
+        CCSDTCBSCalculator(
+            bases,
+            device=device,
+            calculator_options={"resource_budget": ResourceBudget(device_bytes=1024)},
+        )
 
 
 @pytest.mark.parametrize("failure", ("missing", "refused"))
@@ -228,7 +248,6 @@ def test_df_cbs_same_reference_groups_and_force_weights(
 @pytest.mark.parametrize(
     "options,error,match",
     (
-        ({"auxiliary_bases": ("sto-3g", "def2-svp")}, NotImplementedError, "CUDA"),
         (
             {"device": "cuda", "auxiliary_bases": ("sto-3g",)},
             ValueError,
@@ -265,13 +284,31 @@ def bases() -> tuple[CBSBasis, CBSBasis]:
 
 @pytest.fixture
 def fake_native(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
-    """Exercise compatibility dispatch; real transactions have linked tests."""
+    """Inject detached receipts at the native execution boundary."""
     from generativeqc import _native
     from generativeqc._api_types import CcPerformanceResult
+    from generativeqc._cbs_plan import (
+        _METHOD_NAMES,
+        NativeCbsComponentResult,
+        NativeCbsComposer,
+        NativeCbsExecution,
+        NativeCbsGroupResult,
+        native_cbs_schedule,
+    )
 
     events = []
+    policy_library = _native.load_library(device="cpu")
+    unavailable = _native.STATUS_PRECISION_UNAVAILABLE
+    methods = {name: method for method, name in _METHOD_NAMES.items()}
+    library = SimpleNamespace(
+        _handle=1,
+        generativeqc_context_create=lambda *_: _native.STATUS_SUCCESS,
+        generativeqc_system_destroy=lambda *_: None,
+    )
 
     class FakeCalculator:
+        _library = library
+
         def __init__(self, method: str, basis: BasisSet, **options: object) -> None:
             self.method = method
             self.basis = basis
@@ -281,7 +318,34 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
             )
             self.event = {"method": method, "basis": basis.identity, "closed": False}
             events.append(self.event)
-            assert all(event["closed"] for event in events[:-1])
+            self._auxiliary_basis = options.get("auxiliary_basis")
+
+        def _preflight_hf_basis(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def _context_descriptor(self) -> _native.ContextDescriptor:
+            return _native.ContextDescriptor()
+
+        def _create_native_system(
+            self,
+            context: object,
+            atoms: tuple,
+            charge: int,
+            multiplicity: int,
+            basis: BasisSet | None = None,
+        ) -> tuple[tuple, int, int]:
+            return atoms, charge, multiplicity
+
+        def _method_descriptor(
+            self, *_args: object, **_kwargs: object
+        ) -> FakeCalculator:
+            return self
+
+        def basis_metadata(self, *_args: object, **_kwargs: object) -> dict:
+            return {}
+
+        def _accuracy_assessment(self, *_args: object, **_kwargs: object) -> None:
+            return None
 
         def singlepoint(
             self, atoms: tuple, *, properties: tuple[str, ...], **kwargs: object
@@ -357,7 +421,107 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
                 self.method = primary
             return results
 
-    monkeypatch.setattr(cbs_module, "_uses_native_cpu_cbs", lambda *_: False)
+    def execute(
+        _library: object,
+        _context: object,
+        plan: Any,
+        identities: tuple[str, ...],
+        inputs: tuple,
+        *,
+        force_atom_count: int,
+        **schedule_options: bool,
+    ) -> NativeCbsExecution:
+        _, schedule = native_cbs_schedule(
+            policy_library, plan, identities, **schedule_options
+        )
+        properties = ("energy", "forces") if force_atom_count else ("energy",)
+        summaries = {}
+        forces = {}
+        diagnostics = []
+        for slot, ((system, calculator), group) in enumerate(
+            zip(inputs, schedule, strict=True)
+        ):
+            atoms, charge, multiplicity = system
+            results = calculator.singlepoint_components(
+                atoms,
+                companions=tuple(
+                    component.method for component in group.components[1:]
+                ),
+                properties=properties,
+                charge=charge,
+                multiplicity=multiplicity,
+            )
+            expected = (
+                "cuda" if calculator.options["device"] == "cuda" else "cpu_reference"
+            )
+            for component in group.components:
+                result = results[component.method]
+                if not result.converged or result.executed_backend != expected:
+                    raise RuntimeError(
+                        "CBS component did not complete on the requested backend"
+                    )
+                if not math.isfinite(result.energy):
+                    raise RuntimeError("CBS component returned a nonfinite energy")
+                if force_atom_count and (
+                    result.forces is None
+                    or result.forces.shape != (force_atom_count, 3)
+                    or not np.all(np.isfinite(result.forces))
+                ):
+                    raise RuntimeError("CBS component returned invalid analytic forces")
+                for role in component.roles:
+                    summaries[role] = NativeCbsComponentResult(
+                        methods[component.method],
+                        slot,
+                        result.iterations,
+                        _native.BACKEND_CUDA
+                        if expected == "cuda"
+                        else _native.BACKEND_CPU_REFERENCE,
+                        result.energy,
+                        result.energy_change,
+                        result.density_rms,
+                    )
+                    forces[role] = result.forces
+            diagnostics.append(
+                NativeCbsGroupResult(
+                    elapsed_seconds=1e-6,
+                    primary_correlation=None,
+                    mp2_companion=None,
+                    cc_performance=results[calculator.method].cc_performance,
+                    scf=None,
+                    initial_guess=None,
+                    precision=None,
+                    precision_work=None,
+                    precision_work_status=unavailable,
+                    precision_work_events=(),
+                    precision_work_operators=(),
+                    incremental_direct_jk=None,
+                    cc_precision_status=unavailable,
+                    cc_precision=(),
+                    df_response_status=unavailable,
+                    df_response_counters=(),
+                    df_response_seconds=(),
+                    gradient_precision_status=unavailable,
+                    gradient_precision=(),
+                )
+            )
+        ordered = tuple(summaries[role] for role in range(6))
+        role_forces = (
+            tuple(forces[role] for role in range(6)) if force_atom_count else None
+        )
+        energy, composite_forces = NativeCbsComposer(policy_library, plan)(
+            tuple(result.energy for result in ordered), role_forces
+        )
+        force_blocks = (
+            np.stack((*composite_forces, *role_forces)) if force_atom_count else None
+        )
+        return NativeCbsExecution(energy, ordered, force_blocks, 0, tuple(diagnostics))
+
+    monkeypatch.setattr(cbs_module, "native_cbs_execute", execute)
+    monkeypatch.setattr(
+        cbs_module,
+        "cc_performance_result_from_diagnostic",
+        lambda receipt, **_: receipt,
+    )
     monkeypatch.setattr(cbs_module, "Calculator", FakeCalculator)
     return events
 

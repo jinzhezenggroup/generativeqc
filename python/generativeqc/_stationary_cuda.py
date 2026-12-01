@@ -68,6 +68,7 @@ from generativeqc_compiler.method.stationary_cuda import (
     load_stationary_aot_artifact,
     plan_stationary_cuda_primitive_demand,
     qualified_sp_requests,
+    stationary_aot_bundle_fingerprint,
     stationary_runtime_sources,
 )
 from generativeqc_compiler.method.stationary_gradient import (
@@ -584,6 +585,33 @@ class _Fp32GeometryUnavailable(NotImplementedError):
     """Optional mixed transport/proof absent; not a numerical or driver failure."""
 
 
+class _PackagedStationarySymbols:
+    """Present the logical force ABI for one profile in the shared library."""
+
+    def __init__(self, library: ct.CDLL, prefix: str) -> None:
+        self._library = library
+        self._prefix = prefix
+
+    def __getattr__(self, name: str) -> typing.Any:
+        return getattr(self._library, self._prefix + name)
+
+
+class _OrderedAoTaskInput(ct.Structure):
+    """Immutable compiler topology and kind tables borrowed by native paging."""
+
+    _fields_ = [
+        ("ao_ranges", _INT),
+        ("component_counts", _INT),
+        ("component_labels", _INT),
+        ("component_coefficients", _DOUBLE),
+        ("kinds", _INT),
+        ("attraction_kinds", _INT),
+        ("ionic_charges", _DOUBLE),
+        ("component_width", ct.c_size_t),
+        ("component_stride", ct.c_size_t),
+    ]
+
+
 class _CudaSources:
     """Serialized finite owner; bounded AO tasks expand primitives only on CUDA.
 
@@ -635,13 +663,24 @@ class _CudaSources:
             becke_primitive = _resolve_becke_primitive_policy(becke_primitive)
         self.source_names = source_names
         self.integral_derivatives = integral_derivatives
-        if file_hash(artifact.library) != artifact.metadata["binary_sha256"]:
+        packaged = artifact.metadata.get("artifact_kind") == "packaged-aot"
+        digest = (
+            stationary_aot_bundle_fingerprint(artifact.library)[0]
+            if packaged
+            else file_hash(artifact.library)
+        )
+        if digest != artifact.metadata["binary_sha256"]:
             raise ValueError("stationary CUDA binary hash mismatch")
         self.artifact = artifact
         self.timeline = timeline
         self.profile_device = False
         self.handle = ct.c_void_p()
-        self.library = lib = ct.CDLL(str(artifact.library))
+        binary = ct.CDLL(str(artifact.library))
+        self.library = lib = (
+            _PackagedStationarySymbols(binary, artifact.metadata["symbol_prefix"])
+            if packaged
+            else binary
+        )
         configure_normalize = getattr(
             lib, "stationary_configure_becke_normalize_v1", None
         )
@@ -1200,6 +1239,124 @@ class _CudaSources:
                 table[tuple(component_index[label] for label in components)] = kind
         self.kind_tables[key] = table
         return table
+
+    @property
+    def supports_ordered_ao_tasks(self) -> bool:
+        """Keep profiling and explicit legacy packing on their existing route."""
+        return (
+            self.integral_derivatives
+            and not self.profile_device
+            and "GENERATIVEQC_STATIONARY_COMPONENT_PACKING" not in os.environ
+            and hasattr(self.library, "stationary_ordered_ao_tasks_v1")
+        )
+
+    def ordered_ao_tasks(
+        self,
+        source: int,
+        operator: str,
+        domain: RuntimeTaskDomain,
+        executor: _BoundedStationaryTaskExecutor,
+        *,
+        ionic_charges: np.ndarray | None,
+    ) -> _StationaryTaskExecution:
+        """Submit one complete rectangular source to the bounded native packer."""
+        if (
+            self.used
+            or domain.extents != (self.nao,) * domain.rank
+            or domain.kind != "rectangular"
+            or domain.rank not in (2, 4)
+            or len(self.tasks) != executor.page_capacity
+            or (
+                ionic_charges is not None
+                and (domain.rank != 2 or ionic_charges.shape != (self.natom,))
+            )
+        ):
+            raise ValueError("invalid ordered stationary AO task domain")
+        if self.component_mode:
+            counts, labels, coefficients = self._component_arrays()
+            stride = labels.shape[1]
+        else:
+            counts, labels, coefficients = None, self.component_ids, None
+            stride = 1
+        kinds = self._kind_table(operator, domain.rank)
+        attraction = (
+            None
+            if ionic_charges is None
+            else self._kind_table("nuclear_attraction", 2, True)
+        )
+        charges = (
+            None
+            if ionic_charges is None
+            else np.ascontiguousarray(ionic_charges, dtype=np.float64)
+        )
+        inputs = _OrderedAoTaskInput(
+            _ptr(self.ao_ranges),
+            _ptr(counts) if counts is not None else None,
+            _ptr(labels),
+            _ptr(coefficients) if coefficients is not None else None,
+            _ptr(kinds),
+            _ptr(attraction) if attraction is not None else None,
+            _ptr(charges) if charges is not None else None,
+            len(COMPONENT_LABELS),
+            stride,
+        )
+        submit = self.library.stationary_ordered_ao_tasks_v1
+        submit.argtypes = [
+            ct.c_void_p,
+            ct.c_int64,
+            ct.c_uint,
+            ct.POINTER(_OrderedAoTaskInput),
+            _INT,
+            _DOUBLE,
+            ct.c_size_t,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+            ct.c_char_p,
+            ct.c_size_t,
+        ]
+        submit.restype = ct.c_int
+        receipt = (ct.c_uint64 * 4)()
+        with (
+            self.timeline.phase("native_ordered_ao_tasks")
+            if self.timeline is not None
+            else nullcontext()
+        ):
+            self._call(
+                "stationary_ordered_ao_tasks_v1",
+                self.handle,
+                source,
+                domain.rank,
+                ct.byref(inputs),
+                _ptr(self.tasks),
+                _ptr(self.charges),
+                executor.page_capacity,
+                receipt,
+                len(receipt),
+            )
+        logical_pages, submitted, peak, descriptors = receipt
+        if (
+            logical_pages != domain.page_count(executor.page_capacity)
+            or not 1 <= submitted <= descriptors
+            or descriptors < domain.logical_size
+            or not 1 <= peak <= self.page_work_budget
+        ):
+            raise RuntimeError("invalid stationary native AO task receipt")
+        self.primitive_pages += submitted
+        self.primitive_page_peak_records = max(self.primitive_page_peak_records, peak)
+        return _StationaryTaskExecution(
+            "fixed"
+            if domain.logical_size <= executor.fixed_capacity
+            else "resident"
+            if domain.logical_size <= executor.resident_capacity
+            else "paged",
+            domain.to_payload()["schema"],
+            domain.identity,
+            domain.logical_size,
+            executor.fixed_capacity,
+            executor.resident_capacity,
+            executor.page_capacity,
+            logical_pages,
+        )
 
     def _component_arrays(self) -> tuple[np.ndarray, ...]:
         """Retain only linear AO topology, never a Cartesian descriptor inventory."""
@@ -2991,17 +3148,11 @@ def _plan_stationary_cuda_tile(
 
         from .resources_hf import _ecp_workspace
 
-        # Dense export/contraction is a deliberately small diagnostic domain.
-        if (
-            n > 16
-            or na > 8
-            or basis.nprimitive > 128
-            or len(state._source.ecp_terms) > 128
-        ):
-            raise ValueError("ECP diagnostic dense-export domain exceeded")
+        active_pairs = sum(core > 0 for core in state._source.ecp_cores) * (
+            n * (n + 1) // 2
+        )
         ecp_pair_samples = (
-            sum(core > 0 for core in state._source.ecp_cores)
-            * (n * (n + 1) // 2)
+            active_pairs
             * 2
             * (
                 COARSE_RADIAL_POINTS * COARSE_POLAR_POINTS**2
@@ -3010,6 +3161,14 @@ def _plan_stationary_cuda_tile(
         )
         if ecp_pair_samples > max_ecp_pair_samples:
             raise ValueError("ECP quadrature pair-sample work budget exceeded")
+        # The native checked grids scan every term once per radial/AO pair,
+        # including terms that belong to a different ECP center.
+        term_count = len(state._source.ecp_terms)
+        term_visits = (
+            active_pairs * (COARSE_RADIAL_POINTS + REFINED_RADIAL_POINTS) * term_count
+        )
+        if term_visits > max_ecp_pair_samples:
+            raise ValueError("ECP radial term work budget exceeded")
         ecp_workspace = _ecp_workspace(
             {
                 "atoms": na,
@@ -3017,10 +3176,11 @@ def _plan_stationary_cuda_tile(
                     "nbf": n,
                     "cartesian_nbf": n,
                     "primitives": basis.nprimitive,
-                    "ecp_terms": len(state._source.ecp_terms),
+                    "ecp_terms": term_count,
                 },
             },
             cuda=True,
+            library=getattr(state._source, "_library", None),
         )
         for name in ("ecp_local", "ecp_nonlocal"):
             tensor_plans[name] = plan_cuda(
@@ -3505,8 +3665,7 @@ def _complete_rks_cuda_gradient_diagnostic(
         return layout, work
 
     requested_tile_points = tile_points
-    from . import _cuda_force_resources
-    from ._cuda_force_resources import DF_FORCE_DEVICE_CAP, DF_FORCE_HOST_CAP
+    from ._cuda_force_resources import expanded_cuda_force_tile
 
     # Large fitted grids need both a larger AO tile and the phased Becke cache.
     # A larger tile under the original small cap can evict that cache and lose
@@ -3519,25 +3678,22 @@ def _complete_rks_cuda_gradient_diagnostic(
         and callable(getattr(state._source, "stationary_integral_device_reserve", None))
     )
     preferred_tile_points = 512
-    if large_fitted:
-        preferred_tile_points = (
-            1024
-            if max_device_bytes >= DF_FORCE_DEVICE_CAP
-            and max_host_bytes >= DF_FORCE_HOST_CAP
-            else 256
-        )
-    if (
+    direct_candidate = (
         not large_fitted
         and not ecp
-        and na >= _cuda_force_resources.DIRECT_FORCE_MIN_ATOMS
         and callable(getattr(state._source, "cuda_integral_derivatives", None))
-        and max_device_bytes >= DF_FORCE_DEVICE_CAP
-        and max_host_bytes >= DF_FORCE_HOST_CAP
+    )
+    if (large_fitted or direct_candidate) and expanded_cuda_force_tile(
+        na,
+        density_fitted=large_fitted,
+        hamiltonian="scalar-semilocal-ecp" if ecp else "all-electron",
+        device_bytes=max_device_bytes,
+        host_bytes=max_host_bytes,
+        library=getattr(state._source, "_library", None),
     ):
-        # Large Direct owners can otherwise fall to 256 points when the
-        # original host cap cannot hold both AO staging and phased geometry.
-        # The shared dry search retains smaller tiles on any capacity refusal.
         preferred_tile_points = 1024
+    elif large_fitted:
+        preferred_tile_points = 256
     layout, grid_work, ao_capacity_fallback = _plan_stationary_optional_ao_schedule(
         grid_points=len(state.grid.points),
         tile_points=tile_points,
@@ -3713,9 +3869,9 @@ def _complete_rks_cuda_gradient_diagnostic(
     )
     if peak > max_device_bytes:
         raise ValueError("stationary additional-device budget exceeded")
-    charges = np.asarray([a.atomic_number for a in basis.atoms]) - np.asarray(
-        state._source.ecp_cores
-    )
+    charges = np.asarray(
+        [atom.atomic_number for atom in basis.atoms], dtype=np.float64
+    ) - np.asarray(state._source.ecp_cores)
     with ExitStack() as stack:
         if prepared is None:
             with timeline.phase("owner_construction"):
@@ -3867,31 +4023,31 @@ def _complete_rks_cuda_gradient_diagnostic(
                 "prepared native integral derivatives are unavailable within the admitted "
                 "budget; enlarged stationary CUDA domains cannot use AO-task fallback"
             )
-        resident_grid_density = None
-        if native_complete_integrals:
-            resident_provider = getattr(state._source, "cuda_resident_density", None)
-            if callable(resident_provider):
-                resident_grid_density = resident_provider()
+        # The grid needs only the accepted D, regardless of whether the
+        # integral provider still needs separately staged host D and W.
+        resident_provider = getattr(state._source, "cuda_resident_density", None)
+        resident_grid_density = (
+            resident_provider() if callable(resident_provider) else None
+        )
         with timeline.phase("owner_state_reset"):
             if native_complete_integrals:
                 sources.reset_geometry(spec.coincident_tolerance)
-                if resident_grid_density is None:
-                    ao.set_density(density)
-                else:
-                    ao.set_density_device(
-                        device_id=resident_grid_density.device,
-                        alpha=resident_grid_density.alpha,
-                        beta=resident_grid_density.beta,
-                        matrix_elements=resident_grid_density.matrix_elements,
-                        spins=resident_grid_density.spins,
-                        source_stream=resident_grid_density.source_stream,
-                    )
-                    state._source.check_current()
             else:
                 sources.reset(
                     spec.coincident_tolerance, state.density, state.weighted_density
                 )
+            if resident_grid_density is None:
                 ao.set_density(density)
+            else:
+                ao.set_density_device(
+                    device_id=resident_grid_density.device,
+                    alpha=resident_grid_density.alpha,
+                    beta=resident_grid_density.beta,
+                    matrix_elements=resident_grid_density.matrix_elements,
+                    spins=resident_grid_density.spins,
+                    source_stream=resident_grid_density.source_stream,
+                )
+                state._source.check_current()
         shell_full_range = None
         shell_provider = getattr(state._source, "cuda_full_range_derivatives", None)
         if not native_complete_integrals and not ecp and callable(shell_provider):
@@ -3944,6 +4100,23 @@ def _complete_rks_cuda_gradient_diagnostic(
         for source, rank, operator in task_sources:
             domain = RuntimeTaskDomain.rectangular((n,) * rank)
             source_index = source_names.index(source)
+            if getattr(sources, "supports_ordered_ao_tasks", False):
+                execution = sources.ordered_ao_tasks(
+                    source_index,
+                    operator,
+                    domain,
+                    task_executor,
+                    ionic_charges=charges if source == "one_electron" else None,
+                )
+                task_executions.append(
+                    {
+                        "source": source,
+                        "rank": rank,
+                        "submit_owner": "native-ordered-ao",
+                        **asdict(execution),
+                    }
+                )
+                continue
 
             def submit_page(
                 page: RuntimeTaskPage,
@@ -3976,10 +4149,9 @@ def _complete_rks_cuda_gradient_diagnostic(
                 }
             )
             sources.flush()
-        for atom in range(na):
-            for other in range(atom):
-                sources.nuclear(atom, other, charges)
-        sources.flush()
+        # Admission already charges every unordered pair. Keep that count and
+        # summation order while native code owns the entire nuclear source.
+        sources.nuclear_all(charges)
         grid = state.grid
         grid_points = len(grid.points)
         resident_grid_provider = getattr(state._source, "cuda_resident_grid", None)

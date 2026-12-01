@@ -156,19 +156,31 @@ generativeqc_status CudaKsWb97mvNuclearJk::prepare(methods::PreparedBatch& batch
     }
     const auto* certificate = screened_frozen ? &omissions : nullptr;
     CudaWb97mvNuclearJk::Plan plan;
-    const auto admission =
-        runtime::cuda_trace::trace_call("hessian_exact_window_inventory", candidate->stream, [&] {
-          return plan.build(integral_shape, shells, bound_options, &detail, certificate, failure);
-        });
-    if (admission == cudaErrorInvalidValue)
-      throw std::runtime_error("J/K workspace admission: " + detail);
-    check(admission);
-    const auto bytes = plan.bytes();
-    check(runtime::resource_cuda_malloc(&candidate->arena, bytes));
+    const auto admit = [&] {
+      const auto admission =
+          runtime::cuda_trace::trace_call("hessian_exact_window_inventory", candidate->stream, [&] {
+            return plan.build(integral_shape, shells, bound_options, &detail, certificate, failure);
+          });
+      if (admission == cudaErrorInvalidValue)
+        throw std::runtime_error("J/K workspace admission: " + detail);
+      check(admission);
+    };
+    admit();
+    bool host_oom{};
+    auto allocation = runtime::resource_cuda_malloc(&candidate->arena, plan.bytes(), &host_oom);
+    if (allocation == cudaErrorMemoryAllocation && !host_oom && plan.frozen_multi_right_bytes()) {
+      // No workspace has been bound or written. Readmit the incumbent layout
+      // under the same lease before retrying the allocation.
+      (void)cudaGetLastError();
+      bound_options.max_frozen_multi_right_bytes = 0;
+      admit();
+      allocation = runtime::resource_cuda_malloc(&candidate->arena, plan.bytes());
+    }
+    check(allocation);
     const CudaWb97mvJkReference reference{lease.basis, device, candidate->stream,
                                           Impl::authenticate, candidate.get()};
     check(runtime::cuda_trace::trace_call("hessian_exact_bind", candidate->stream, [&] {
-      return candidate->response.prepare(plan, reference, candidate->arena, bytes);
+      return candidate->response.prepare(plan, reference, candidate->arena, plan.bytes());
     }));
     impl_ = std::move(candidate);
     detail.clear();
@@ -206,8 +218,30 @@ cudaError_t CudaKsWb97mvNuclearJk::enqueue_private_frozen_dense(double* directio
   if (!impl_) return cudaErrorInvalidResourceHandle;
   const auto lease = impl_->grid.reference();
   if (!lease.density) return cudaErrorInvalidResourceHandle;
-  return impl_->response.enqueue_private_frozen_dense(direction, lease.density, zero_delta_density,
-                                                      table, transaction_status, stream);
+  const auto before = impl_->response.work();
+  const auto error = impl_->response.enqueue_private_frozen_dense(
+      direction, lease.density, zero_delta_density, table, transaction_status, stream);
+  const auto& after = impl_->response.work();
+  namespace trace = runtime::cuda_trace;
+  trace::trace_counter("exact_frozen_field_values",
+                       after.frozen_field_values - before.frozen_field_values);
+  trace::trace_counter("exact_frozen_local_values",
+                       after.frozen_local_values - before.frozen_local_values);
+  trace::trace_counter("exact_frozen_owner_segments",
+                       after.frozen_owner_segments - before.frozen_owner_segments);
+  trace::trace_counter("exact_frozen_separate_fold_launches",
+                       after.frozen_local_fold_launches - before.frozen_local_fold_launches);
+  trace::trace_counter(
+      "exact_primitive_geometry_evaluations",
+      after.primitive_geometry_evaluations - before.primitive_geometry_evaluations);
+  trace::trace_counter("exact_frozen_mixed_right_lanes",
+                       after.frozen_mixed_right_lanes - before.frozen_mixed_right_lanes);
+  trace::trace_counter("exact_frozen_multi_right_windows",
+                       after.frozen_multi_right_windows - before.frozen_multi_right_windows);
+  trace::trace_counter("exact_frozen_multi_right_sources",
+                       after.frozen_multi_right_sources - before.frozen_multi_right_sources);
+  trace::trace_maximum("exact_frozen_multi_right_bytes", after.frozen_multi_right_bytes);
+  return error;
 }
 const CudaWb97mvJkWork& CudaKsWb97mvNuclearJk::work() const noexcept {
   static const CudaWb97mvJkWork empty;

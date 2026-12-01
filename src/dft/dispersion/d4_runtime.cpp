@@ -6,6 +6,7 @@
 #include <new>
 #include <stdexcept>
 
+#include "dft/dispersion/gcp_resources.hpp"
 #include "generated_d4_derivative.hpp"
 #if GENERATIVEQC_HAS_CUDA
 #include "dft/dispersion/d4_cuda.hpp"
@@ -68,11 +69,15 @@ D4ResourceUsage resources_for(generativeqc_backend backend, std::size_t systems,
       overflow = true;
       return r;
     }
-    r.device_bytes =
-        (systems + 1) * sizeof(std::uint32_t) + atoms * sizeof(std::int32_t) +
-        systems * sizeof(double) + 3 * atoms * sizeof(double) + 3 * systems * sizeof(std::uint8_t) +
-        2 * systems * sizeof(D4Status) + 2 * systems * sizeof(double) + 3 * atoms * sizeof(double) +
-        2 * atoms * sizeof(double) + sizeof(std::uint32_t) + r.workspace_bytes + r.table_bytes;
+    r.device_bytes = (systems + 1) * sizeof(std::uint32_t) + atoms * sizeof(std::int32_t) +
+                     systems * sizeof(double) + 3 * atoms * sizeof(double) +
+                     3 * systems * sizeof(std::uint8_t) + 2 * systems * sizeof(D4Status) +
+                     2 * systems * sizeof(double) + 3 * atoms * sizeof(double) +
+                     2 * atoms * sizeof(double) + sizeof(std::uint32_t) + r.table_bytes;
+    if (!add_bytes(r.device_bytes, r.workspace_bytes)) {
+      overflow = true;
+      return r;
+    }
   }
   std::uint64_t total = 0;
   overflow = !add_bytes(total, r.plan_host_bytes) || !add_bytes(total, r.execution_host_bytes) ||
@@ -92,18 +97,24 @@ bool valid_profile_parameters(const D4Parameters& p, D4EEQProfile profile) {
 
 }  // namespace
 
+bool d4_runtime_atom_count_indexable(generativeqc_backend backend, std::uint64_t atoms) {
+  return d4_eeq_count_indexable(atoms) &&
+         (backend != GENERATIVEQC_BACKEND_CUDA || d4_cuda_member_indexable(atoms));
+}
+
 D4ResourceUsage d4_resource_usage(generativeqc_backend backend, std::uint64_t systems,
                                   std::uint64_t atoms, std::uint64_t maximum_atoms,
                                   std::uint64_t maximum_bytes) {
   constexpr auto maximum_count = std::numeric_limits<std::uint32_t>::max();
   if ((backend != GENERATIVEQC_BACKEND_CPU_REFERENCE && backend != GENERATIVEQC_BACKEND_CUDA) ||
       !systems || systems > maximum_count || !atoms || atoms > maximum_count || !maximum_atoms ||
-      maximum_atoms > kD4MaximumAtoms || atoms < maximum_atoms + systems - 1 ||
-      atoms > systems * maximum_atoms || !maximum_bytes)
+      !d4_runtime_atom_count_indexable(backend, maximum_atoms) ||
+      (backend == GENERATIVEQC_BACKEND_CUDA &&
+       (systems > INT_MAX || atoms > kD4CudaMaximumFleetAtoms)) ||
+      atoms < maximum_atoms + systems - 1 || atoms > systems * maximum_atoms || !maximum_bytes)
     throw std::invalid_argument("invalid D4 resource shape or budget");
-  // Validated uint32 aggregate counts and the 256-atom EEQ bound keep every
-  // capacity below signed int64. Preserve the incumbent descending worker
-  // schedule: no estimate can select storage unavailable to the real owner.
+  // Keep the descending worker schedule; an estimate cannot select a layout
+  // unavailable to the real owner.
   std::uint32_t workers = backend == GENERATIVEQC_BACKEND_CUDA
                               ? static_cast<std::uint32_t>(std::min<std::uint64_t>(systems, 32))
                               : 1u;
@@ -116,32 +127,60 @@ D4ResourceUsage d4_resource_usage(generativeqc_backend backend, std::uint64_t sy
   throw std::bad_alloc();
 }
 
-D4ResourceUsage ks_d4_resource_usage(generativeqc_backend backend,
-                                     std::span<const std::uint32_t> atom_counts) {
+namespace {
+
+R2scan3cCorrectionResourceUsage ks_correction_fleet_usage(
+    generativeqc_backend backend, std::span<const std::uint32_t> atom_counts, bool composite) {
   if (atom_counts.empty() || atom_counts.size() > std::numeric_limits<std::uint32_t>::max())
     throw std::invalid_argument("invalid KS D4 fleet shape");
-  D4ResourceUsage total{};
+  R2scan3cCorrectionResourceUsage result{};
+  auto& total = result.d4;
   total.system_count = static_cast<std::uint32_t>(atom_counts.size());
-  std::uint64_t largest_owner = 0;
+  std::uint64_t largest_d4 = 0;
+  std::uint64_t largest_correction = 0;
   // KS owns one correction per item, so each has one EEQ workspace slot and
   // its own immutable tables. This is intentionally not the ragged schedule.
   for (const auto atoms : atom_counts) {
     const auto item =
         d4_resource_usage(backend, 1, atoms, atoms, std::numeric_limits<std::uint64_t>::max());
-    total.plan_host_bytes += item.plan_host_bytes;
-    total.execution_host_bytes += item.execution_host_bytes;
-    total.device_bytes += item.device_bytes;
-    total.table_bytes += item.table_bytes;
-    total.workspace_bytes += item.workspace_bytes;
-    total.total_atoms += atoms;
+    if (!add_bytes(total.plan_host_bytes, item.plan_host_bytes) ||
+        !add_bytes(total.execution_host_bytes, item.execution_host_bytes) ||
+        !add_bytes(total.device_bytes, item.device_bytes) ||
+        !add_bytes(total.table_bytes, item.table_bytes) ||
+        !add_bytes(total.workspace_bytes, item.workspace_bytes) ||
+        !add_bytes(total.total_atoms, atoms))
+      throw std::bad_alloc();
     total.maximum_atoms = std::max(total.maximum_atoms, atoms);
     total.worker_blocks += item.worker_blocks;
     total.workspace_slots += item.workspace_slots;
-    largest_owner = std::max(largest_owner,
-                             item.plan_host_bytes + item.execution_host_bytes + item.device_bytes);
+    auto item_charge = item.plan_host_bytes + item.execution_host_bytes + item.device_bytes;
+    largest_d4 = std::max(largest_d4, item_charge);
+    if (composite) {
+      const auto gcp = r2scan3c_gcp_resource_usage(backend, atoms);
+      if (!add_bytes(result.gcp_host_bytes, gcp.host_bytes) ||
+          !add_bytes(result.gcp_device_bytes, gcp.device_bytes) ||
+          !add_bytes(item_charge, gcp.host_bytes) || !add_bytes(item_charge, gcp.device_bytes))
+        throw std::bad_alloc();
+    }
+    largest_correction = std::max(largest_correction, item_charge);
   }
-  total.maximum_bytes = largest_owner * total.system_count;
-  return total;
+  if (largest_correction > std::numeric_limits<std::uint64_t>::max() / total.system_count)
+    throw std::bad_alloc();
+  total.maximum_bytes = largest_d4 * total.system_count;
+  result.minimum_maximum_bytes = largest_correction * total.system_count;
+  return result;
+}
+
+}  // namespace
+
+D4ResourceUsage ks_d4_resource_usage(generativeqc_backend backend,
+                                     std::span<const std::uint32_t> atom_counts) {
+  return ks_correction_fleet_usage(backend, atom_counts, false).d4;
+}
+
+R2scan3cCorrectionResourceUsage ks_r2scan3c_resource_usage(
+    generativeqc_backend backend, std::span<const std::uint32_t> atom_counts) {
+  return ks_correction_fleet_usage(backend, atom_counts, true);
 }
 
 std::unique_ptr<D4Plan> D4Plan::prepare(
@@ -167,9 +206,9 @@ std::unique_ptr<D4Plan> D4Plan::prepare(
     }
     const auto count = static_cast<std::size_t>(offsets[i + 1] - offsets[i]);
     maximum_atoms = std::max(maximum_atoms, count);
-    if (count > static_cast<std::size_t>(kD4MaximumAtoms)) {
+    if (!d4_runtime_atom_count_indexable(backend, count)) {
       status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
-      detail = "D4 system exceeds the production per-system atom bound";
+      detail = "D4 system exceeds the provider's atom indexing or workspace range";
       return nullptr;
     }
   }

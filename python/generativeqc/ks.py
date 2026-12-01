@@ -69,6 +69,9 @@ from generativeqc_compiler.xc.spec import (
 
 from ._api_types import Shell
 from ._generated_methods import NAMED_KS_ALIASES
+from ._xc_user_ks import FUNCTIONAL_CODE as USER_XC_FUNCTIONAL_CODE
+from ._xc_user_ks import SCF_DOMAIN as USER_XC_SCF_DOMAIN
+from ._xc_user_ks import user_xc
 from .basis import BasisSet
 
 SCF_DOMAIN = SCF_DOMAIN_BY_VERSION[1]
@@ -81,6 +84,7 @@ _NATIVE_SCF_DOMAINS = frozenset(
         SPLIT_HYBRID_SCF_DOMAIN,
         AUTOMATIC_SCF_DOMAIN,
         DENSITY_WORK_DOMAIN,
+        USER_XC_SCF_DOMAIN,
         HOST_RANGE_DOMAIN,
     )
 )
@@ -92,22 +96,49 @@ _AUTOMATIC_LIBXC_PREFIXES = (
 )
 
 
-def parse_automatic_libxc_selector(method: typing.Any) -> tuple[str, str] | None:
-    """Parse and structurally validate one public automatic Libxc selector."""
+def _automatic_libxc_prefix(method: typing.Any) -> tuple[str, str] | None:
     if not isinstance(method, str):
         return None
     lowered = method.lower()
     for prefix, spin in _AUTOMATIC_LIBXC_PREFIXES:
-        if not lowered.startswith(prefix):
-            continue
-        name = method[len(prefix) :].strip().upper()
-        if not name:
-            raise ValueError("Libxc selector requires a functional registration name")
-        if name.lower() in _PUBLIC_DFT_IDENTIFIERS:
-            return None
-        automatic_functional_code(name)
-        return name, spin
+        if lowered.startswith(prefix):
+            return prefix, spin
     return None
+
+
+def _native_libxc_alias_registered(library: typing.Any, selector: str) -> bool:
+    """Prefer an installed named alias while retaining old-library fallback."""
+    if getattr(library, "generativeqc_ks_catalog_registry_carrier_v1", None) is None:
+        return False
+    from ._named_ks import registry_carrier
+
+    return registry_carrier(library, _named_catalog_selector(selector)) is not None
+
+
+def parse_automatic_libxc_selector(
+    method: typing.Any, *, native_library: typing.Any = None
+) -> tuple[str, str] | None:
+    """Resolve catalog-backed built-ins before dynamic Libxc selectors.
+
+    A native registry hit reserves the spelling for its named program. Misses
+    retain compiler-owned dynamic and unsupported-method classification; calls
+    without a selected library keep the pure-Python resolver contract.
+    """
+    prefix = _automatic_libxc_prefix(method)
+    if prefix is None:
+        return None
+    prefix, spin = prefix
+    name = method[len(prefix) :].strip().upper()
+    if not name:
+        raise ValueError("Libxc selector requires a functional registration name")
+    if native_library is not None and _native_libxc_alias_registered(
+        native_library, method.lower()
+    ):
+        return None
+    if name.lower() in _PUBLIC_DFT_IDENTIFIERS:
+        return None
+    automatic_functional_code(name)
+    return name, spin
 
 
 def _named_catalog_selector(selector: str) -> str:
@@ -193,6 +224,11 @@ class KsOptions:
     of the SCF tile (1..4096 points). None preserves the existing force policy.
     It changes neither scientific controls nor CPU tiling and remains subject to
     the complete native force arena and nonlocal memory budgets.
+
+    ``exchange_provider="cosx-v1"`` requests versioned full-range COSX K,
+    rather than the default exchange provider. Native preparation admits only
+    uncorrected FP64 CUDA PBE0 and B3LYP with explicit CUDA RI-J. This path
+    uses native host XC with separate XC and COSX grids.
     """
 
     functional: FunctionalSpec | None = None
@@ -206,6 +242,7 @@ class KsOptions:
     # force bound is independent of SCF and remains subject to arena admission.
     force_tile_points: int | None = None
     xc_schedule: str = "device_fused"
+    exchange_provider: str | None = None
     scf_domain: str = SCF_DOMAIN
     # Finite capacity for the full-grid pair/force owners. Actual allocation is
     # shape-sized; a caller-specified smaller cap remains a hard admission gate.
@@ -229,6 +266,14 @@ class KsOptions:
 
     def __post_init__(self) -> None:
         """Validate exclusive functional/composition inputs, grid, schedule, and budget."""
+        if self.exchange_provider not in (None, "cosx-v1"):
+            raise ValueError("KS exchange_provider must be None or 'cosx-v1'")
+        if self.exchange_provider and (
+            self.nonlocal_grid is not None or self._precision_budget is not None
+        ):
+            raise ValueError(
+                "COSX-v1 does not support these nonlocal or precision controls"
+            )
         if self._precision_budget is not None and (
             not isinstance(self._precision_budget, tuple)
             or len(self._precision_budget) != 3
@@ -257,11 +302,8 @@ class KsOptions:
             raise ValueError("KS grid_accuracy must be 'standard' or 'tight'")
         if self.tile_points is not None:
             checked_int(self.tile_points, "KS XC tile points")
-        if self.force_tile_points is not None and (
-            type(self.force_tile_points) is not int
-            or not 1 <= self.force_tile_points <= 4096
-        ):
-            raise ValueError("force_tile_points must be None or an integer in [1,4096]")
+        if self.force_tile_points is not None:
+            checked_int(self.force_tile_points, "force_tile_points")
         if self.xc_schedule not in ("device_fused", "host_unfused"):
             raise ValueError("KS XC schedule must be 'device_fused' or 'host_unfused'")
         if self.scf_domain not in _NATIVE_SCF_DOMAINS:
@@ -310,7 +352,7 @@ class KsOptions:
     @property
     def uses_host_xc_schedule(self) -> bool:
         """Report whether the selected XC schedule runs outside device-fused execution."""
-        return self.xc_schedule != "device_fused"
+        return self.exchange_provider is not None or self.xc_schedule != "device_fused"
 
     @property
     def has_nonlocal_correlation(self) -> bool:
@@ -330,30 +372,40 @@ class KsOptions:
     @property
     def ao_order(self) -> typing.Any:
         """SCF needs the potential; GGA/meta-GGA compositions need first AO jets."""
+        if custom := user_xc(self._method_ir):
+            return int("sigma" in custom.expression.ingredients)
         if self.functional is None:
             raise ValueError("resolve KS options against a method first")
         return int("sigma" in self.functional.ingredients)
 
     def to_payload(self) -> typing.Any:
         """Keep composition provenance and the effective SCF domain explicit."""
-        if self.functional is None:
+        custom = user_xc(self._method_ir)
+        if self.functional is None and custom is None:
             raise ValueError("resolve KS options against a method first")
         if self.grid is None:
             raise ValueError("resolve KS grid policy against a method first")
         payload = {
-            "functional": self.functional.to_payload(),
+            "functional": custom.to_payload()
+            if custom
+            else self.functional.to_payload(),
             "scf_domain": self.scf_domain,
             "grid": asdict(self.grid),
             "grid_provenance": grid_policy_provenance(self.grid),
             "tile_points": self.tile_points,
             "xc_schedule": self.xc_schedule,
             "required_ao_order": self.ao_order,
-            "required_ingredients": self.functional.ingredients,
+            "required_ingredients": custom.expression.ingredients
+            if custom
+            else self.functional.ingredients,
             "scalar_derivative_order": 1,
             "observable": "scf-energy",
         }
         if self._precision_budget is not None:
             payload["application_precision_budget"] = self._precision_budget
+        if self.exchange_provider is not None:
+            payload["exchange_provider"] = self.exchange_provider
+            payload["xc_schedule"] = "host_unfused"
         if self.force_tile_points is not None:
             payload["force_tile_points"] = self.force_tile_points
         if self.has_separate_nonlocal_grid:
@@ -498,7 +550,7 @@ def _native_semilocal(method_ir: typing.Any) -> typing.Any:
 
 def _automatic_semilocal_name(method_ir: typing.Any) -> str | None:
     """Select generic code only after preserving existing semantic specializations."""
-    if not isinstance(method_ir, MethodIR):
+    if not isinstance(method_ir, MethodIR) or user_xc(method_ir):
         return None
     # Selection is a predicate: corrected compositions retain their existing
     # owner instead of entering the electronic-only native projection.
@@ -722,6 +774,8 @@ def cpu_stationary_all_electron_force_eligible(
     Full-range hybrids, canonical range+nonlocal graphs and separately composed
     dispersion corrections reuse that owner without a method-name whitelist.
     """
+    if user_xc(method_ir):
+        return dispersion_method_ir is None
     correction_graph = dispersion_method_ir or method_ir
     corrections = tuple(
         primitive
@@ -970,6 +1024,8 @@ def _curated_semilocal_record(
 
 
 def _native_semilocal_record(method_ir: typing.Any) -> typing.Mapping[str, typing.Any]:
+    if user_xc(method_ir):
+        raise NotImplementedError("user XC is not a curated semilocal functional")
     if _is_pbe_d4_composition(method_ir):
         return _curated_semilocal_record(_native_pbe_d4_semilocal(method_ir))
     plan = _native_execution_plan(method_ir)
@@ -991,6 +1047,8 @@ def _native_semilocal_record(method_ir: typing.Any) -> typing.Mapping[str, typin
 
 def _native_semilocal_code(method_ir: typing.Any) -> int:
     """Return the stable curated/generated selector consumed by native KS execution."""
+    if user_xc(method_ir):
+        return USER_XC_FUNCTIONAL_CODE
     if not _is_pbe_d4_composition(method_ir):
         automatic_name = _automatic_semilocal_name(method_ir)
         if automatic_name is not None:
@@ -1005,6 +1063,8 @@ def ks_coefficients(method_ir: typing.Any) -> typing.Any:
     """Lower one supported MethodIR graph to explicit native X/C/K coefficients."""
     if not isinstance(method_ir, MethodIR):
         raise TypeError("KS coefficients require a resolved MethodIR")
+    if user_xc(method_ir):
+        return (1.0, 1.0, 0.0)
     plan = _native_execution_plan(method_ir)
     components = dict(plan.semilocal.functional.components)
     automatic_name = _automatic_semilocal_name(method_ir)
@@ -1151,6 +1211,8 @@ def public_dft_selectors() -> tuple[str, ...]:
 
 def native_dft_carrier_for_ir(method_ir: MethodIR) -> str:
     """Choose a provider carrier from the electronic ingredient contract."""
+    if user_xc(method_ir):
+        return "lda-uks" if method_ir.spin == "polarized" else "lda-rks"
     semilocal = _native_semilocal(method_ir)
     ks_coefficients(method_ir)
     return electronic_carrier(semilocal.ingredients, method_ir.spin)
@@ -1174,6 +1236,8 @@ def _named_dft_carrier_for_ir(method_ir: MethodIR) -> str:
 
 def _scf_domain_for_ir(method_ir: typing.Any) -> str:
     """Select the native work domain from the resolved, possibly renamed IR."""
+    if user_xc(method_ir):
+        return USER_XC_SCF_DOMAIN
     electronic_projection = _dispersion_electronic_projection(method_ir)
     if electronic_projection is not None:
         method_ir = electronic_projection
@@ -1228,27 +1292,61 @@ def resolve_ks_options(
     _named_policy: "NamedExecutionPolicy | None" = None,
 ) -> typing.Any:
     """Validate a MethodIR-resolved model before resource/native allocation."""
+    if isinstance(options, KsOptions):
+        custom_graph = options.composition or options._method_ir
+        if user_xc(custom_graph):
+            if (
+                options.functional is not None
+                or options.nonlocal_grid is not None
+                or options._precision_budget is not None
+                or options.scf_domain not in (SCF_DOMAIN, USER_XC_SCF_DOMAIN)
+                or options.xc_schedule != "device_fused"
+            ):
+                raise NotImplementedError(
+                    "unsupported user XC grid or execution policy"
+                )
+            result = replace(
+                options,
+                composition=custom_graph,
+                grid=options.grid
+                or GridPolicy(options.grid_accuracy).resolve(
+                    native_dft_carrier_for_ir(custom_graph), derivative_order=0
+                ),
+                scf_domain=USER_XC_SCF_DOMAIN,
+            )
+            object.__setattr__(result, "_method_ir", custom_graph)
+            return result
     if _named_graph is None:
         named_ir, expected = resolve_ks_method(method)
     else:
         named_ir = _named_graph
-        expected = _named_functional(named_ir, named_ir.identifier)
     options = KsOptions() if options is None else options
     if not isinstance(options, KsOptions):
         raise TypeError("ks_options must be KsOptions")
 
     native_named_ir = named_ir
-    if not _is_pbe_d4_composition(named_ir):
+    named_pbe_d4 = _is_pbe_d4_composition(named_ir)
+    if not named_pbe_d4:
         electronic_projection = _dispersion_electronic_projection(named_ir)
         if electronic_projection is not None:
             native_named_ir = electronic_projection
+    if _named_graph is not None:
+        if _automatic_libxc_prefix(method) is None:
+            # Stable declarations preserve their published functional identity.
+            # The native receipt still supplies and validates the scientific graph.
+            expected = _named_functional(named_ir, named_ir.identifier)
+        elif named_pbe_d4:
+            expected = _native_pbe_d4_semilocal(named_ir)
+        else:
+            expected = _native_semilocal(native_named_ir)
+            ks_coefficients(native_named_ir)
     method_ir = native_named_ir
     # Calculator passes its resolved options to resource planning. Keep that
     # graph authoritative: rebinding the descriptive selector loses custom K.
     composition = options.composition or options._method_ir
     if composition is not None:
         method_ir = composition
-        if _is_pbe_d4_composition(named_ir):
+        if named_pbe_d4:
             if method_ir.identity != named_ir.identity:
                 raise NotImplementedError(
                     "public PBE-D4 requires the pinned named MethodIR without parameter overrides"
@@ -1256,8 +1354,10 @@ def resolve_ks_options(
             selected = _native_pbe_d4_semilocal(method_ir)
         else:
             selected = _native_semilocal(method_ir)
-        if parse_automatic_libxc_selector(method) is not None and (
-            SemilocalXCPrimitive(selected).semantic_payload()
+        if (
+            _named_graph is None
+            and parse_automatic_libxc_selector(method) is not None
+            and SemilocalXCPrimitive(selected).semantic_payload()
             != SemilocalXCPrimitive(expected).semantic_payload()
         ):
             raise NotImplementedError(
@@ -1273,7 +1373,7 @@ def resolve_ks_options(
             raise NotImplementedError(
                 "KS composition/spin disagrees with native family selector"
             )
-        if not _is_pbe_d4_composition(named_ir):
+        if not named_pbe_d4:
             ks_coefficients(method_ir)
         # Preserve the independent catalog projection's declaration order and
         # identity when options have already been resolved.
@@ -1347,7 +1447,7 @@ def profiled_ks_selection(
 
     if (
         options is None
-        or options.xc_schedule != "device_fused"
+        or options.uses_host_xc_schedule
         or options.tile_points is not None
         or diagnostics.get("source") != "local"
     ):
@@ -1432,7 +1532,11 @@ def profiled_ks_options(
 
 
 def native_ks_options(
-    options: typing.Any, *, library: typing.Any = None, backend: int = 0
+    options: typing.Any,
+    *,
+    library: typing.Any = None,
+    backend: int = 0,
+    cpu_ao_cache_bytes: int | None = None,
 ) -> typing.Any:
     """Lower one compiler KS execution plan into the current semantic C ABI.
 
@@ -1443,6 +1547,9 @@ def native_ks_options(
     import ctypes
 
     from . import _native
+
+    if options.exchange_provider is not None and cpu_ao_cache_bytes is not None:
+        raise ValueError("an explicit exchange provider cannot use a CPU AO cache")
 
     grid = options.grid
     if grid is None:
@@ -1500,15 +1607,22 @@ def native_ks_options(
         )
         nonlocal_descriptor._radii_owner = nonlocal_radii
 
-    def bind_nonlocal_grid(descriptor: typing.Any) -> None:
-        """Retain every borrowed grid field through native preparation."""
+    def bind_execution_controls(descriptor: typing.Any) -> None:
+        """Bind explicit capacity and retain the optional grid through prepare."""
         if nonlocal_descriptor is not None:
             descriptor.nonlocal_grid_version = 1
             descriptor.nonlocal_grid = ctypes.pointer(nonlocal_descriptor)
             descriptor._nonlocal_grid_owner = nonlocal_descriptor
 
+        if cpu_ao_cache_bytes is not None:
+            descriptor.ao_cache_bytes = cpu_ao_cache_bytes
+
     descriptor_type = (
-        _native.NonlocalGridKsOptionsDescriptor
+        _native.ExchangeProviderKsOptionsDescriptor
+        if options.exchange_provider is not None
+        else _native.CpuAoCacheKsOptionsDescriptor
+        if cpu_ao_cache_bytes is not None
+        else _native.NonlocalGridKsOptionsDescriptor
         if split_grid
         else _native.ApplicationPrecisionKsOptionsDescriptor
         if options._precision_budget is not None
@@ -1537,11 +1651,20 @@ def native_ks_options(
     )
     descriptor._domain_owner = domain
     descriptor._radii_owner = radii
-    bind_nonlocal_grid(descriptor)
+    if options.exchange_provider == "cosx-v1":
+        descriptor.exchange_provider = 1
+    bind_execution_controls(descriptor)
     if options._precision_budget is not None:
         descriptor.application_energy_budget = options._precision_budget[0]
         descriptor.application_max_force_budget = options._precision_budget[1]
         descriptor.application_rms_force_budget = options._precision_budget[2]
+    if user_xc(options.method_ir):
+        descriptor.spin_channels = 2 if options.method_ir.spin == "polarized" else 1
+        if descriptor_type is not _native.KsOptionsDescriptor:
+            prefix = _native.KsOptionsDescriptor.from_buffer(descriptor)
+            prefix._extension_owner = descriptor
+            return prefix
+        return descriptor
     from ._ks_catalog_native import select_catalog_plan
 
     if select_catalog_plan(library, options.method_ir, backend, descriptor):
@@ -1645,7 +1768,7 @@ def native_ks_options(
     descriptor._components_owner = components
     descriptor._exchange_owner = exchange_terms
     descriptor._radii_owner = radii
-    bind_nonlocal_grid(descriptor)
+    bind_execution_controls(descriptor)
     if descriptor_type is not _native.KsOptionsDescriptor:
         prefix = _native.KsOptionsDescriptor.from_buffer(descriptor)
         prefix._extension_owner = descriptor

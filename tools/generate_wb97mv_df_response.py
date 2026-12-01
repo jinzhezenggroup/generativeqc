@@ -29,6 +29,12 @@ def generate() -> str:
         "namespace": namespace,
         "extents": extents,
         "tiled_matrix_products": True,
+        # The native fitted owner authenticates and audits the reference raw
+        # source at preparation, and retains it read-only on the same stream.
+        "authenticated_inputs": {
+            f"rks_response_coulomb{suffix}": ("three_center",)
+            for suffix in ("", "_fock", "_weights")
+        },
     }
     # The spectral Gram only needs raw legs, so finish it before evaluating
     # fitted legs. In the implicit full-rank schedule, consume the residual

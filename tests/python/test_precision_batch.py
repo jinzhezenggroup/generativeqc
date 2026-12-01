@@ -17,7 +17,13 @@ import numpy as np
 import pytest
 from generativeqc import PrecisionCalculator, PrecisionPolicy, ResourceBudget, _native
 from generativeqc import _warm_seed_native as native_seeds
-from generativeqc._precision_batch import _SeedLease
+from generativeqc._precision_batch import _SeedHistory
+from generativeqc._precision_seed_history import _Receipt
+from generativeqc._precision_seed_lease import (
+    AuditSeedRole,
+    _AuditSeedActionReceipt,
+    decide_precision_audit_seed_action,
+)
 from generativeqc._warm_state import WarmStartState
 from generativeqc.batch import BatchItemResult, BatchResult
 from generativeqc.force_aware_numerics import TargetErrorBudget
@@ -145,6 +151,70 @@ def test_changed_candidate_action_rejects_before_fleet_execution(
         assert fleet.executions == []
 
 
+def test_missing_audit_seed_action_rejects_before_fleet_preparation_or_execution(
+    fleet: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    facade = PrecisionCalculator(policy="balanced")
+    monkeypatch.setattr(
+        facade._candidate._library,
+        "generativeqc_internal_precision_seed_history_audit_action_v1",
+        None,
+    )
+    with pytest.raises(RuntimeError, match="required paired precision seed history"):
+        facade.prepare_batch([ATOMS])
+    assert fleet.fleets == [] and fleet.executions == [] and fleet.exports == 0
+
+
+def test_missing_audit_seed_capture_rejects_before_fleet_preparation_or_execution(
+    fleet: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    facade = PrecisionCalculator(policy="balanced")
+    monkeypatch.setattr(
+        facade._candidate._library,
+        "generativeqc_precision_audit_seed_capture_query_v1",
+        None,
+    )
+    with pytest.raises(
+        NotImplementedError, match="required precision audit-seed capture query"
+    ):
+        facade.prepare_batch([ATOMS])
+    assert fleet.fleets == [] and fleet.executions == [] and fleet.exports == 0
+
+
+def test_changed_audit_seed_action_rejects_before_fleet_execution(
+    fleet: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    facade = PrecisionCalculator(policy="balanced")
+    with facade.prepare_batch([ATOMS]) as prepared:
+        monkeypatch.setattr(
+            facade._candidate._library,
+            "generativeqc_internal_precision_seed_history_audit_action_v1",
+            None,
+        )
+        with pytest.raises(
+            RuntimeError, match="required paired precision seed history"
+        ):
+            prepared.execute()
+        assert fleet.executions == []
+
+
+def test_changed_audit_seed_capture_rejects_before_fleet_execution(
+    fleet: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    facade = PrecisionCalculator(policy="balanced")
+    with facade.prepare_batch([ATOMS]) as prepared:
+        monkeypatch.setattr(
+            facade._candidate._library,
+            "generativeqc_precision_audit_seed_capture_query_v1",
+            None,
+        )
+        with pytest.raises(
+            NotImplementedError, match="required precision audit-seed capture query"
+        ):
+            prepared.execute()
+        assert fleet.executions == []
+
+
 def test_missing_observable_protocol_rejects_before_candidate_fleet_work(
     fleet: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -249,8 +319,123 @@ def fleet(backend: Any, monkeypatch: Any, policy_library: Any) -> Any:
     state.seed_lease_policy_calls = []
     state.snapshots = {}
     state.next_snapshot = 1
+    histories = {}
 
     class Library:
+        @staticmethod
+        def generativeqc_internal_precision_seed_history_create_v1(
+            count: int, maximum: int, pointer: Any
+        ) -> int:
+            history = [maximum, [None] * (count + 1)]
+            handle = id(history)
+            histories[handle] = history
+            ctypes.cast(
+                pointer, ctypes.POINTER(ctypes.c_void_p)
+            ).contents.value = handle
+            return 0
+
+        @staticmethod
+        def generativeqc_internal_precision_seed_history_apply_v1(
+            handle: Any,
+            action: int,
+            slot: int,
+            owner: Any,
+            identity: bytes,
+            bound: int,
+            pointer: Any,
+        ) -> int:
+            maximum, entries = histories[handle.value]
+            current = entries[slot]
+            if action == 1:
+                if sum(entry[2] for entry in entries if entry) + bound > maximum:
+                    return _native.STATUS_OUT_OF_MEMORY
+                info = native_seeds._SnapshotInfo()
+                snapshot = ctypes.c_void_p()
+                owner._library.generativeqc_batch_capture_warm_seeds_v1(
+                    owner, bound, ctypes.byref(info), ctypes.byref(snapshot)
+                )
+                if current is not None:
+                    Library.generativeqc_warm_seed_snapshot_destroy(current[1])
+                entries[slot] = (
+                    identity,
+                    snapshot,
+                    info.numeric_bytes,
+                    info.largest_density_bytes,
+                )
+            elif action == 2:
+                if current is None or current[0] != identity:
+                    return _native.STATUS_INVALID_ARGUMENT
+                owner._library.generativeqc_batch_restore_warm_seeds_v1(
+                    owner, current[1]
+                )
+            elif action == 3 and current is not None:
+                Library.generativeqc_warm_seed_snapshot_destroy(current[1])
+                entries[slot] = None
+            output = ctypes.cast(pointer, ctypes.POINTER(_Receipt)).contents
+            output.total_numeric_bytes = sum(entry[2] for entry in entries if entry)
+            current = entries[slot]
+            if current is not None:
+                output.present = 1
+                output.identity_matches = int(current[0] == identity)
+                output.numeric_bytes, output.largest_density_bytes = current[2:]
+            return 0
+
+        @staticmethod
+        def generativeqc_internal_precision_seed_history_audit_action_v1(
+            handle: Any, slot: int, role: int, identity: bytes, pointer: Any
+        ) -> int:
+            _, entries = histories[handle.value]
+            current = entries[slot]
+            action = decide_precision_audit_seed_action(
+                policy_library,
+                AuditSeedRole(role),
+                seed_present=current is not None,
+                identity_matches=current is not None and current[0] == identity,
+            )
+            output = ctypes.cast(
+                pointer, ctypes.POINTER(_AuditSeedActionReceipt)
+            ).contents
+            output.policy_version = 1
+            output.action = int(action)
+            return _native.STATUS_SUCCESS
+
+        @staticmethod
+        def generativeqc_internal_precision_seed_history_restore_candidate_consume_v1(
+            handle: Any, owner: Any, identity: bytes, expected_present: int
+        ) -> int:
+            _, entries = histories[handle.value]
+            current = entries[0]
+            if bool(current) != bool(expected_present):
+                return _native.STATUS_INVALID_ARGUMENT
+            if current is None:
+                return _native.STATUS_SUCCESS
+            if current[0] != identity:
+                return _native.STATUS_INVALID_ARGUMENT
+            status = owner._library.generativeqc_batch_restore_warm_seeds_v1(
+                owner, current[1]
+            )
+            if status == _native.STATUS_SUCCESS:
+                Library.generativeqc_warm_seed_snapshot_destroy(current[1])
+                entries[0] = None
+            return status
+
+        @staticmethod
+        def generativeqc_internal_precision_seed_history_suspend_audit_v1(
+            *_args: Any,
+        ) -> int:
+            raise AssertionError(
+                "the mock fleet cannot transfer native batch ownership"
+            )
+
+        @staticmethod
+        def generativeqc_internal_precision_seed_history_destroy_v1(
+            handle: Any,
+        ) -> None:
+            _, entries = histories.pop(handle.value)
+            for entry in entries:
+                if entry is not None:
+                    Library.generativeqc_warm_seed_snapshot_destroy(entry[1])
+
         @staticmethod
         def generativeqc_batch_query_warm_seed_capacity_v1(
             owner: Any, pointer: Any
@@ -345,10 +530,24 @@ def fleet(backend: Any, monkeypatch: Any, policy_library: Any) -> Any:
     def initialize(calculator: Any, **options: Any) -> None:
         """Preflight fake work symbols, never real native work on fake pointers."""
         original_init(calculator, **options)
+        calculator._library._handle = id(library)
         for symbol in SEED_PROTOCOL:
+            setattr(calculator._library, symbol, getattr(library, symbol))
+        for action in (
+            "create",
+            "apply",
+            "destroy",
+            "audit_action",
+            "suspend_audit",
+            "restore_candidate_consume",
+        ):
+            symbol = f"generativeqc_internal_precision_seed_history_{action}_v1"
             setattr(calculator._library, symbol, getattr(library, symbol))
         calculator._library.generativeqc_precision_candidate_action_query_v1 = (
             policy_library.generativeqc_precision_candidate_action_query_v1
+        )
+        calculator._library.generativeqc_precision_audit_seed_capture_query_v1 = (
+            policy_library.generativeqc_precision_audit_seed_capture_query_v1
         )
         calculator._library.generativeqc_internal_precision_seed_lease_bytes_fit_v1 = (
             library.generativeqc_internal_precision_seed_lease_bytes_fit_v1
@@ -367,7 +566,7 @@ def fleet(backend: Any, monkeypatch: Any, policy_library: Any) -> Any:
             self._warm_state = WarmStartState(
                 self.system_count, enabled=options.get("warm_start", True)
             )
-            self._library = library
+            self._library = calculator._library
             self._context = None
             self._batch = self
             self.charges = tuple(options.get("charges") or [0] * self.system_count)
@@ -681,6 +880,36 @@ def test_auditor_replays_only_its_own_frozen_density(fleet: Any) -> None:
             )
 
 
+def test_native_capture_policy_receives_explicit_update_setting(
+    fleet: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from generativeqc import _precision_batch
+
+    fleet.fleet_outputs = [[item()], [item()], [item()], [item()]]
+    observed = []
+    native_decision = _precision_batch.decide_precision_audit_seed_capture
+
+    def record_decision(library: Any, role: Any, **facts: Any) -> Any:
+        observed.append((role, facts["audit_succeeded"], facts["warm_start_updates"]))
+        return native_decision(library, role, **facts)
+
+    monkeypatch.setattr(
+        _precision_batch, "decide_precision_audit_seed_capture", record_decision
+    )
+    with PrecisionCalculator(
+        policy=PrecisionPolicy("fp64", target=ENERGY)
+    ).prepare_batch([ATOMS]) as prepared:
+        first = prepared.execute(strict=True)
+        assert first.precision_validation["audit_seed_bytes_retained"] == 80
+        prepared.set_warm_start_updates(False)
+        second = prepared.execute(strict=True)
+        assert second.precision_validation["audit_seed_bytes_retained"] == 80
+    assert observed == [
+        (0, True, True),
+        (0, True, False),
+    ]
+
+
 def test_audit_seed_budget_falls_back_to_full_cold_audit(fleet: Any) -> None:
     """The candidate's required staging wins over optional auditor history."""
     fleet.fleet_outputs = [[item()] for _ in range(4)]
@@ -695,15 +924,33 @@ def test_audit_seed_budget_falls_back_to_full_cold_audit(fleet: Any) -> None:
         assert fleet.executions[3][3] == [None]
 
 
-def test_tighter_verification_never_uses_regular_audit_seed(fleet: Any) -> None:
-    """A failed comparison still triggers an independent tighter SCF."""
+def test_tighter_verification_never_uses_regular_audit_seed(
+    fleet: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fallback stays cold without consuming the auditor's retained history."""
+    from generativeqc import _precision_batch
+    from generativeqc._precision_seed_lease import AuditSeedCapture, AuditSeedRole
+
     fleet.fleet_outputs = [
         [item(energy=-1)],
         [item(energy=-1)],
         [item(energy=-2)],
         [item(energy=-1)],
         [item(energy=-1 + 1e-8)],
+        [item(energy=-1)],
+        [item(energy=-1)],
     ]
+    decisions = []
+    native_decision = _precision_batch.decide_precision_audit_seed_capture
+
+    def record_decision(library: Any, role: Any, **facts: Any) -> Any:
+        decision = native_decision(library, role, **facts)
+        decisions.append((role, facts["audit_succeeded"], decision))
+        return decision
+
+    monkeypatch.setattr(
+        _precision_batch, "decide_precision_audit_seed_capture", record_decision
+    )
     with PrecisionCalculator(
         policy=PrecisionPolicy("fp64", target=ENERGY)
     ).prepare_batch([ATOMS]) as prepared:
@@ -713,6 +960,17 @@ def test_tighter_verification_never_uses_regular_audit_seed(fleet: Any) -> None:
         assert result.items[0].precision_validation.solve_count == 3
         np.testing.assert_array_equal(fleet.executions[3][3][0][0], -1)
         assert fleet.executions[4][3] == [None]
+        prepared.execute(strict=True)
+        candidate_seed = fleet.executions[5][3][0]
+        audit_seed = fleet.executions[6][3][0]
+        assert candidate_seed is not None and audit_seed is not None
+        np.testing.assert_array_equal(candidate_seed[0], np.full(4, -2))
+        np.testing.assert_array_equal(audit_seed[0], np.full(4, -1))
+    assert (
+        AuditSeedRole.FALLBACK_VERIFICATION,
+        True,
+        AuditSeedCapture.SKIP,
+    ) in decisions
 
 
 def test_snapshot_geometry_and_per_item_audit_failure(fleet: Any) -> None:
@@ -927,55 +1185,57 @@ def test_seed_lease_limits_and_detached_metadata(fleet: Any) -> None:
     with calculator.prepare_batch([ATOMS]) as prepared:
         prepared.execute(strict=True)
         owner = fleet.live
+        short = _SeedHistory(owner._library, 1, 79)
         with pytest.raises(MemoryError, match="maximum_seed_bytes"):
-            _SeedLease(owner, 79)
+            short.capture(0, owner)
         assert fleet.exports == 0
-        lease = _SeedLease(owner, 80)
-        assert lease.numeric_bytes == 80
+        lease = _SeedHistory(owner._library, 1, 80)
+        lease.capture(0, owner)
+        assert lease.snapshots.query(0).numeric_bytes == 80
         owner._warm_state.metadata[0]["backend"] = "changed"
-        assert lease.metadata.metadata[0]["backend"] == "cpu_reference"
-        assert all(not array.flags.writeable for array in lease.storage)
+        assert lease.metadata[0].metadata[0]["backend"] == "cpu_reference"
         owner.resource_plan = SimpleNamespace(
             budget=ResourceBudget(host_bytes=1), peak_bytes={"host": 0}
         )
         with pytest.raises(MemoryError, match="headroom"):
-            _SeedLease(owner, 80)
-        assert fleet.seed_lease_policy_calls[:2] == [(80, 0, 79), (80, 0, 80)]
+            lease.capture(0, owner)
+        assert lease.snapshots.query(0).numeric_bytes == 80
 
 
-def test_seed_history_limit_drops_only_optional_history(fleet: Any) -> None:
+def test_seed_history_limit_preserves_old_audit_on_replacement_refusal(
+    fleet: Any,
+) -> None:
     fleet.fleet_outputs = [[item()], [item()], [item()], [item()]]
     with PrecisionCalculator(policy="balanced").prepare_batch(
-        [ATOMS], maximum_seed_bytes=256
+        [ATOMS], maximum_seed_bytes=160
     ) as prepared:
         first = prepared.execute(strict=True)
         assert first.precision_validation["audit_seed_bytes_retained"] == 80
-        prepared._maximum_seed_bytes = 159
         second = prepared.execute(strict=True)
         assert second.precision_validation["seed_bytes_retained"] == 80
-        assert second.precision_validation["audit_seed_bytes_retained"] == 0
-        assert (80, 80, 159) in fleet.seed_lease_policy_calls
-        assert len(fleet.restored) == 1
+        assert second.precision_validation["audit_seed_bytes_retained"] == 80
+        assert len(fleet.restored) == 2 and fleet.exports == 3
 
 
 def test_host_budget_policy_preserves_candidate_and_drops_audit_history(
     fleet: Any,
 ) -> None:
-    with PrecisionCalculator(policy="fp64").prepare_batch([ATOMS]) as prepared:
-        prepared._owner.close()
-        prepared._owner = None
+    fleet.fleet_outputs = [[item()], [item()]]
+    with PrecisionCalculator(policy="balanced").prepare_batch([ATOMS]) as prepared:
+        prepared.execute(strict=True)
+        candidate_bytes, audit_bytes = prepared._history.host_bytes
+        assert audit_bytes > 0
         prepared.resource_plan = SimpleNamespace(
-            budget=ResourceBudget(host_bytes=30), peak_bytes={"host": 10}
+            budget=ResourceBudget(host_bytes=candidate_bytes + 10),
+            peak_bytes={"host": 10},
         )
-        prepared._seeds = SimpleNamespace(
-            reserved_host_bytes=20, restore=lambda owner, *, updates: None
-        )
-        prepared._audit_seeds = [
-            SimpleNamespace(numeric_bytes=80, reserved_host_bytes=11)
-        ]
         prepared._resume()
-        assert prepared._audit_seeds == [None]
-        assert fleet.seed_lease_policy_calls[-1] == (30, 11, 30)
+        assert not prepared._history.snapshots.query(1).present
+        assert fleet.seed_lease_policy_calls[-1] == (
+            candidate_bytes + 10,
+            audit_bytes,
+            candidate_bytes + 10,
+        )
         assert prepared._owner is fleet.fleets[-1]
 
 
@@ -992,6 +1252,27 @@ def test_explicit_resource_plan_is_charged_to_auditors(fleet: Any) -> None:
             auditor._resource_budget.host_reserve_bytes > budget.host_reserve_bytes + 80
         )
         assert auditor._resource_budget.host_bytes == budget.host_bytes
+
+
+def test_rebuilt_candidate_host_refusal_preserves_both_histories(fleet: Any) -> None:
+    fleet.fleet_outputs = [[item()] for _ in range(4)]
+    with PrecisionCalculator(policy="balanced").prepare_batch([ATOMS]) as prepared:
+        prepared.execute(strict=True)
+
+        def shrink(_: Any, options: dict) -> None:
+            options["resource_plan"] = SimpleNamespace(
+                budget=ResourceBudget(host_bytes=sum(prepared._history.host_bytes) - 1),
+                peak_bytes={"host": 0},
+            )
+
+        fleet.on_prepare = shrink
+        with pytest.raises(MemoryError, match="restore exceeds current host headroom"):
+            prepared.execute(strict=True)
+        assert fleet.live is None and not fleet.restored
+        assert prepared._history.snapshots.query(0).total_numeric_bytes == 160
+        fleet.on_prepare = None
+        assert prepared.execute(strict=True).succeeded
+        assert len(fleet.restored) == 2
 
 
 def test_disabled_warm_start_materializes_no_seeds(fleet: Any) -> None:
@@ -1013,7 +1294,9 @@ def test_incomplete_auditor_protocol_is_not_an_optional_cold_fallback(
     def remove_protocol(owner: Any, coordinates: Any) -> None:
         if owner is not fleet.fleets[0]:
             monkeypatch.setattr(
-                owner._library, "generativeqc_warm_seed_snapshot_read_v1", None
+                owner._library,
+                "generativeqc_internal_precision_seed_history_apply_v1",
+                None,
             )
 
     with PrecisionCalculator(policy="balanced").prepare_batch([ATOMS]) as prepared:
@@ -1022,7 +1305,7 @@ def test_incomplete_auditor_protocol_is_not_an_optional_cold_fallback(
         assert output.failure_indices == (0,)
         attempt = output.precision_validation["audit_calls"][0]
         assert not attempt["completed"]
-        assert "required warm-seed protocol" in attempt["error"]
+        assert "required paired precision seed history" in attempt["error"]
 
 
 @pytest.mark.parametrize(
@@ -1129,11 +1412,36 @@ def test_native_seed_without_python_success_metadata_is_not_dropped(fleet: Any) 
         owner = fleet.live
         owner.seeds[0] = (np.ones(4), np.zeros(6))
         assert owner._warm_state.metadata == [None]
-        lease = _SeedLease(owner, 80)
+        lease = _SeedHistory(owner._library, 1, 80)
+        lease.capture(0, owner)
     with calculator.prepare_batch([ATOMS]):
-        lease.restore(fleet.live, updates=False)
+        lease.restore(0, fleet.live, updates=False)
         assert fleet.live._warm_state.metadata == [None]
         np.testing.assert_array_equal(fleet.live.seeds[0][0], np.ones(4))
+
+
+def test_audit_export_failure_preserves_previous_warm_history(fleet: Any) -> None:
+    facade = PrecisionCalculator(policy="balanced")
+    fleet.fleet_outputs = [[item()] for _ in range(6)]
+
+    def fail_second_audit(owner: Any, coordinates: Any) -> None:
+        fleet.seed_failure = (
+            (
+                MemoryError("optional provider export failed")
+                if owner is fleet.fleets[3]
+                else None
+            )
+            if len(fleet.fleets) >= 4
+            else None
+        )
+
+    fleet.on_execute = fail_second_audit
+    with facade.prepare_batch([ATOMS]) as prepared:
+        for _ in range(3):
+            output = prepared.execute(strict=True)
+            assert output.precision_validation["audit_seed_bytes_retained"] == 80
+        assert fleet.executions[-1][3][0] is not None
+    assert not fleet.snapshots
 
 
 def test_audit_cleanup_failure_cannot_be_reported_as_completed(

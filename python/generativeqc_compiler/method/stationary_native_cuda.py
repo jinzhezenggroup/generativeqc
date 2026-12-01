@@ -8,7 +8,6 @@ the same as the independently qualified packaged stationary wrappers.
 from __future__ import annotations
 
 import json
-import re
 from fractions import Fraction
 from functools import cache
 from typing import TYPE_CHECKING
@@ -31,6 +30,7 @@ from generativeqc_compiler.xc.density_work import (
 from generativeqc_compiler.xc.libxc_work import LIBXC_WORK_DOMAIN_VERSION
 
 from .ks_execution import compile_ks_execution_plan
+from .spec import SemilocalXCPrimitive
 from .stationary_cuda import (
     AUTOMATIC_STATIONARY_AOT_PROFILE_NAMES,
     COMPOSITE_STATIONARY_CUDA_EXTERNAL_SOURCES,
@@ -43,6 +43,7 @@ from .stationary_cuda import (
     qualified_sp_requests,
     stationary_aot_profile_contract_identity,
     stationary_runtime_sources,
+    stationary_wrapper_aliases,
 )
 
 if TYPE_CHECKING:
@@ -81,7 +82,10 @@ def native_stationary_model(profile: str) -> tuple[int, int, Fraction, Fraction]
     the actual outer X/C weights, including nonstandard hybrid compositions.
     """
     plan = compile_ks_execution_plan(native_stationary_profile(profile).plan.method)
-    functional = plan.semilocal.functional
+    semilocal = plan.semilocal
+    if not isinstance(semilocal, SemilocalXCPrimitive):
+        raise TypeError("packaged CUDA profiles require audited XC components")
+    functional = semilocal.functional
     actual = dict(functional.components)
     if profile.startswith("libxc_"):
         if (
@@ -242,28 +246,6 @@ def emit_native_stationary_profile_cuda(
     )
     runtime = asset_path("src/dft/stationary_gradient_cuda.cuh").read_text()
     transport = asset_path("src/dft/native_stationary_runtime.cuh").read_text()
-    identifiers = set(
-        re.findall(r"\bstationary_[A-Za-z0-9_]+\b", wrapper + runtime + transport)
-    )
-    identifiers.update(re.findall(r"\bgenerativeqc_grid_[A-Za-z0-9_]+\b", wrapper))
-    # Only implementation namespaces are profile-local. The center table
-    # crosses the fixed transport binding under one C++ type.
-    identifiers.discard("generativeqc_grid_pair_geometry")
-    identifiers.update(
-        ("generativeqc_stationary_cuda", "StationaryPointValue", "ao_pullback")
-    )
-    identifiers.update(
-        f"{name}{suffix}"
-        for name in (
-            "local_ratio_geometry",
-            "local_ratio_prepared",
-            "local_norm",
-            "local_ratio",
-            "local_log",
-            "local_becke",
-        )
-        for suffix in ("", "_fp32")
-    )
     profile_name = (
         f"{profile}_variational"
         if variational and not revised_nonlocal
@@ -294,9 +276,7 @@ def emit_native_stationary_profile_cuda(
             ),
         }
     )
-    aliases = "\n".join(
-        f"#define {name} {prefix}{name}" for name in sorted(identifiers)
-    )
+    aliases = stationary_wrapper_aliases(wrapper, runtime, prefix, transport=transport)
     slots = {name: sources.index(name) for name in sources}
     exchange_slot = slots.get("exact_exchange", -1)
     integral_mask = sum(
@@ -436,13 +416,16 @@ def native_stationary_shared_contract(profile: str) -> dict:
     selected = _qualified_aot_profile(profile)
     plan = selected.plan
     execution = compile_ks_execution_plan(plan.method)
+    semilocal = execution.semilocal
+    if not isinstance(semilocal, SemilocalXCPrimitive):
+        raise TypeError("shared CUDA profiles require audited XC components")
     # This also rejects unregistered recipes, range terms and corrections.
     native_stationary_model(profile)
     from .stationary_cuda import stationary_aot_profile_weight_programs
 
     return {
         "schema": "generativeqc.stationary-shared-consumer.v1",
-        "ingredients": execution.semilocal.functional.ingredients,
+        "ingredients": semilocal.functional.ingredients,
         "spin_blocks": plan.spin_blocks,
         "sources": stationary_runtime_sources(plan),
         "weights": stationary_aot_profile_weight_programs(profile),

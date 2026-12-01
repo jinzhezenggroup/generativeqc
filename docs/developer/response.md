@@ -112,7 +112,7 @@ not alter the separate RHF-SCF graph or public prepared CPKS owners.
 unavailable headroom information disables automatic RAM admission.
 `GENERATIVEQC_RHF_RESPONSE_HOST_BUCKET_MASK` restricts the optional buckets.
 `GENERATIVEQC_RHF_RESPONSE_HOST_TILE_BYTES` bounds each of two staging slots
-(default 256 MiB, positive FP64-aligned, at most 512 MiB). Admission shrinks
+(default 256 MiB, positive and FP64-aligned). Admission shrinks
 tiles to preserve room for values, checks free VRAM after reserving mandatory
 response storage, and charges values, two pinned tiles and two device tiles
 to the complete numeric budget. No RAM tier is created without an admitted
@@ -247,6 +247,11 @@ a caller-supplied Hamiltonian label must match that metric. Supplying the
 exporter's `metric` avoids rebuilding it during backend preparation.
 `RHFResponseOperator.apply` is the JVP, `apply_transpose` is the VJP entry point, and `dot_identity` checks the
 Euclidean transpose identity.
+
+`to_dense()` is an opt-in diagnostic export, not a solver path. It forms one
+column per response action. Raise both `maximum_actions` and
+`maximum_numeric_bytes` to export a larger Jacobian; the byte budget covers
+the FP64 export matrix and two vectors, not the backend's own work or scratch.
 
 `explicit_rhf_response_matrix` independently assembles the tiny MO matrix
 

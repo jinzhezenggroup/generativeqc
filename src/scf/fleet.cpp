@@ -20,6 +20,7 @@
 #include "scf/preliminary_guess.hpp"
 
 #if GENERATIVEQC_HAS_CUDA
+#include "scf/cuda/rhf_bucket_internal.hpp"
 #include "scf/cuda/warm_density.hpp"
 #endif
 
@@ -198,6 +199,64 @@ FleetPlan::~FleetPlan() {
   }
 }
 
+std::size_t FleetPlan::execution_bucket_end(std::size_t begin) const noexcept {
+  const auto bucket = bucket_ids_[execution_order_[begin]];
+  auto end = begin + 1;
+  while (end < execution_order_.size() && bucket_ids_[execution_order_[end]] == bucket) ++end;
+  return end;
+}
+
+generativeqc_status FleetPlan::quote_cuda_direct_resources(
+    bool compute_forces, std::optional<std::uint64_t> retained_provider_allowance,
+    std::optional<std::uint64_t> probe_provider_allowance, CudaDirectHfCapacity& output) const {
+#if GENERATIVEQC_HAS_CUDA
+  const auto& strategy = *options_.resolved_fock_build;
+  if (!cuda_fock_enabled_ || cuda_density_fitting_enabled_ ||
+      strategy.schedule != FockSchedule::CudaFused || !strategy.spec.derivative_order ||
+      shell_class_profiling_enabled_ || inactive_eigensolver_profiling_enabled_)
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  try {
+    ScfOptions execution_options = options_;
+    execution_options.compute_forces = options_.compute_forces && compute_forces;
+    CudaDirectHfFleetResources fleet;
+    using Lifetime = CudaDirectHfFleetResources::Lifetime;
+    const auto append = [&](const std::vector<core::System>& systems, Lifetime lifetime) {
+      return append_hf_cuda_bucket_resources(
+          systems, execution_options, device_id_, method_ == GENERATIVEQC_METHOD_UHF,
+          retained_provider_allowance, probe_provider_allowance, fleet, lifetime);
+    };
+    for (std::size_t begin = 0; begin < execution_order_.size();) {
+      const auto end = execution_bucket_end(begin);
+      std::vector<core::System> systems;
+      systems.reserve(end - begin);
+      for (auto index = begin; index < end; ++index)
+        systems.push_back(systems_[execution_order_[index]]);
+      const auto status = append(systems, Lifetime::RetainedBucket);
+      if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+      // Retry executes a singleton, not a second full bucket. Its provider
+      // may choose a different algorithm even with the same AO dimension.
+      if (warm_starts_enabled_ && systems.size() > 1) {
+        for (const auto& system : systems) {
+          const auto retry = append({system}, Lifetime::SerializedRetry);
+          if (retry != GENERATIVEQC_STATUS_SUCCESS) return retry;
+        }
+      }
+      begin = end;
+    }
+    output = fleet.inventory();
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (const std::bad_alloc&) {
+    return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  }
+#else
+  (void)compute_forces;
+  (void)retained_provider_allowance;
+  (void)probe_provider_allowance;
+  (void)output;
+  return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
+}
+
 std::vector<FleetItemResult> FleetPlan::execute(
     const std::vector<std::optional<std::vector<double>>>& coordinates, bool compute_forces) {
   invalidate_projection_source();
@@ -320,12 +379,8 @@ std::vector<FleetItemResult> FleetPlan::execute(
   // batched small-matrix library calls without changing result semantics.
   std::size_t bucket_begin = 0;
   while (bucket_begin < execution_order_.size()) {
-    std::size_t bucket_end = bucket_begin + 1;
+    const auto bucket_end = execution_bucket_end(bucket_begin);
     const std::size_t bucket = bucket_ids_[execution_order_[bucket_begin]];
-    while (bucket_end < execution_order_.size() &&
-           bucket_ids_[execution_order_[bucket_end]] == bucket) {
-      ++bucket_end;
-    }
     const std::size_t bucket_size = bucket_end - bucket_begin;
     const std::size_t hardware_threads = std::max<unsigned>(1, std::thread::hardware_concurrency());
     // An accepted global CPU resource plan may require serialized items.

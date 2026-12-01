@@ -77,6 +77,38 @@ def _scf_grid_fingerprint(grid: typing.Any) -> str:
     return digest.hexdigest()
 
 
+def _cuda_r2scan_stationary_catalog_matches(
+    library: typing.Any, graph: typing.Any, electronic: typing.Any
+) -> tuple[bool, bool]:
+    """Match canonical R2SCAN graphs by their selected CUDA catalog identity.
+
+    MethodIR identity hashes the full semantic payload, including spin and any
+    composite corrections. The RKS composite keeps its established unsuffixed
+    selector; libraries without a catalog retain the legacy resolver fallback.
+    """
+    from ._named_ks import matches_catalog_method
+
+    def matches(candidate: typing.Any, selector_root: str, legacy_name: str) -> bool:
+        if selector_root == "r2scan-3c":
+            selector = "r2scan-3c-uks" if candidate.spin == "polarized" else "r2scan-3c"
+        else:
+            spin_suffix = "uks" if candidate.spin == "polarized" else "rks"
+            selector = f"{selector_root}-{spin_suffix}"
+        return matches_catalog_method(
+            library,
+            candidate,
+            selector,
+            _native.BACKEND_CUDA,
+            legacy_identifier=legacy_name,
+        )
+
+    canonical_r2scan = matches(electronic, "r2scan", "R2SCAN")
+    canonical_composite = graph.identifier.casefold() == "r2scan-3c" and matches(
+        graph, "r2scan-3c", "R2SCAN-3c"
+    )
+    return canonical_r2scan, canonical_composite
+
+
 _METHODS = _method_manifest.METHOD_NAME_TO_ID
 _COMPOSITE_METHOD_ALIASES = _method_manifest.COMPOSITE_METHOD_ALIASES
 _HF_METHODS = _method_manifest.HF_METHOD_IDS
@@ -129,7 +161,8 @@ def method_capabilities(method: str) -> MethodCapabilities:
     canonical = method.lower()
     from .ks import parse_automatic_libxc_selector
 
-    automatic = parse_automatic_libxc_selector(method)
+    library = _native.load_library()
+    automatic = parse_automatic_libxc_selector(method, native_library=library)
     if automatic is not None:
         from generativeqc_compiler.method import resolve_bulk_ks
 
@@ -143,7 +176,6 @@ def method_capabilities(method: str) -> MethodCapabilities:
             supported_properties=frozenset({"energy"}),
         )
     method_id = _METHODS.get(canonical)
-    library = _native.load_library()
     if method_id is None:
         from ._named_ks import registry_carrier
         from .ks import _named_catalog_selector
@@ -349,6 +381,8 @@ class Calculator:
         discovered_native_graph = None
         named_model = None
         selected_library = None
+        canonical_method = None
+        native_method_id = None
 
         from generativeqc_compiler.method import (
             D3Spec,
@@ -360,12 +394,53 @@ class Calculator:
             validate_basis_snapshot,
         )
 
+        from ._xc_user_ks import CompiledExpressionMethod, user_xc
+
+        self._compiled_user_xc = (
+            method if type(method) is CompiledExpressionMethod else None
+        )
+        if self._compiled_user_xc is not None:
+            method = self._compiled_user_xc.method_ir
+            if device == "cuda" and self._compiled_user_xc._cuda_path is None:
+                raise NotImplementedError(
+                    "CUDA user XC requires an explicitly compiled CUDA artifact"
+                )
+            if (
+                str(precision).lower() != "fp64"
+                or not (
+                    density_fitting is False or str(density_fitting).lower() == "none"
+                )
+                or auxiliary_basis is not None
+                or initial_guess not in (None, "auto")
+                or resource_budget is not None
+                or cpu_packed_eri_maximum_bytes
+            ):
+                raise NotImplementedError(
+                    "compiled user XC requires Direct FP64 without preliminary SCF "
+                    "or explicit resource budgets"
+                )
+            self._automatic_initial_guess = False
+            self._initial_guess = None
+        elif user_xc(method):
+            raise ValueError(
+                "user XC requires explicit xc.compile_expression_method compilation"
+            )
+
         discovered_method_name = None
         if isinstance(method, str):
-            from .ks import parse_automatic_libxc_selector
+            from .ks import (
+                _automatic_libxc_prefix,
+                parse_automatic_libxc_selector,
+            )
 
             canonical_method = method.lower()
-            automatic = parse_automatic_libxc_selector(method)
+            if _automatic_libxc_prefix(method) is not None:
+                selected_library = _native.load_library(
+                    device=device, device_id=int(device_id)
+                )
+            automatic = parse_automatic_libxc_selector(
+                method, native_library=selected_library
+            )
             if automatic is not None:
                 # Native selectors do not consume the bulk-XC resolver or its
                 # compiler evidence; load that path only for an automatic KS request.
@@ -382,7 +457,54 @@ class Calculator:
                 method = automatic_libxc_resolution.method
             else:
                 composite = _COMPOSITE_METHOD_ALIASES.get(canonical_method)
-                carrier_id = _METHODS.get(canonical_method)
+                if composite is None:
+                    # Built-in Libxc aliases already selected a library. Bind
+                    # their options against its graph instead of the offline
+                    # preflight, which only protects the pre-load boundary.
+                    if ks_options is not None and selected_library is None:
+                        from .ks import KsOptions
+
+                        if (
+                            isinstance(ks_options, KsOptions)
+                            and ks_options._method_ir is None
+                            and (
+                                ks_options.composition is not None
+                                or ks_options.functional is not None
+                            )
+                        ):
+                            from .ks import (
+                                _validate_named_ks_functional,
+                                resolve_ks_method,
+                            )
+
+                            try:
+                                named, expected = resolve_ks_method(canonical_method)
+                            except ValueError:
+                                pass
+                            else:
+                                # Validate caller-owned bindings before native discovery
+                                # loads a library; unsupported overrides must fail closed.
+                                if ks_options.composition is not None:
+                                    if ks_options.composition.spin != named.spin:
+                                        raise NotImplementedError(
+                                            "KS composition/spin disagrees with native family selector"
+                                        )
+                                elif ks_options.functional is not None:
+                                    _validate_named_ks_functional(
+                                        ks_options.functional, expected
+                                    )
+                    if selected_library is None:
+                        selected_library = _native.load_library(
+                            device=device, device_id=int(device_id)
+                        )
+                    from ._method_native import resolve_canonical_id
+
+                    native_method_id = resolve_canonical_id(
+                        selected_library, canonical_method
+                    )
+                carrier_id = native_method_id
+                if carrier_id is None:
+                    carrier_id = _METHODS.get(canonical_method)
                 native_graph = None
                 if (
                     carrier_id is None
@@ -390,39 +512,11 @@ class Calculator:
                 ):
                     # Bind named identity to this calculator's selected backend.
                     from ._named_ks import resolve_named_model
-                    from .ks import (
-                        KsOptions,
-                        _validate_named_ks_functional,
-                        resolve_ks_method,
-                    )
 
-                    if (
-                        carrier_id in _method_manifest.NATIVE_DFT_METHOD_IDS
-                        and composite is None
-                        and isinstance(ks_options, KsOptions)
-                        and ks_options._method_ir is None
-                        and (
-                            ks_options.composition is not None
-                            or ks_options.functional is not None
+                    if selected_library is None:
+                        selected_library = _native.load_library(
+                            device=device, device_id=int(device_id)
                         )
-                    ):
-                        # Check the caller's explicit binding before discovery.
-                        # A full MethodIR may change coefficients, but not spin.
-                        # Native discovery still owns the accepted name binding.
-                        named, expected = resolve_ks_method(canonical_method)
-                        if ks_options.composition is not None:
-                            if ks_options.composition.spin != named.spin:
-                                raise NotImplementedError(
-                                    "KS composition/spin disagrees with native family selector"
-                                )
-                        elif ks_options.functional is not None:
-                            _validate_named_ks_functional(
-                                ks_options.functional, expected
-                            )
-
-                    selected_library = _native.load_library(
-                        device=device, device_id=int(device_id)
-                    )
                     named_model = resolve_named_model(
                         selected_library,
                         canonical_method,
@@ -529,18 +623,15 @@ class Calculator:
                             "Calculator D3 execution does not accept a gCP primitive"
                         )
                 elif isinstance(correction, D4Spec):
-                    if gcp_nodes:
-                        expected = resolve_method(
-                            "R2SCAN-3c", spin=supplied_method_ir.spin
+                    # MethodIR seals this identifier to the canonical primitives
+                    # and basis; another manifest lookup cannot strengthen the gate.
+                    if gcp_nodes and (
+                        len(gcp_nodes) != 1
+                        or supplied_method_ir.identifier != "R2SCAN-3c"
+                    ):
+                        raise NotImplementedError(
+                            "Calculator D4+gCP execution requires the canonical composite MethodIR"
                         )
-                        if (
-                            len(gcp_nodes) != 1
-                            or supplied_method_ir.manifest_identity
-                            != expected.manifest_identity
-                        ):
-                            raise NotImplementedError(
-                                "Calculator D4+gCP execution requires the canonical composite MethodIR"
-                            )
                 else:
                     raise NotImplementedError(
                         "Calculator MethodIR execution does not support this correction family"
@@ -618,13 +709,20 @@ class Calculator:
             if corrections:
                 self._dispersion_method_ir = supplied_method_ir
 
-        if not isinstance(method, str) or method.lower() not in _METHODS:
+        resolved_name = method.lower() if isinstance(method, str) else None
+        method_id = (
+            native_method_id
+            if resolved_name is not None and resolved_name == canonical_method
+            else None
+        )
+        if method_id is None and resolved_name is not None:
+            method_id = _METHODS.get(resolved_name)
+        if method_id is None:
             raise ValueError(f"unknown method {method!r}")
         representations = {
             "cartesian": _native.BASIS_CARTESIAN,
             "spherical": _native.BASIS_SPHERICAL,
         }
-        method_id = _METHODS[method.lower()]
         intrinsic_xtb_basis = method_id == _native.METHOD_GFN2_XTB
         resolve_orbital_name = resolve_auxiliary_name = False
         if intrinsic_xtb_basis:
@@ -651,7 +749,11 @@ class Calculator:
                         )
                     from .r2scan3c import load_r2scan3c_basis
 
-                    basis = load_r2scan3c_basis()
+                    if selected_library is None:
+                        selected_library = _native.load_library(
+                            device=device, device_id=int(device_id)
+                        )
+                    basis = load_r2scan3c_basis(library=selected_library)
                 else:
                     basis = "sto-3g"
             fixed_method_basis = (
@@ -690,10 +792,6 @@ class Calculator:
                 )
         intrinsic_df_rccsdt = method_id == _native.METHOD_DF_RCCSD_T
         if intrinsic_df_rccsdt:
-            if device != "cuda":
-                raise NotImplementedError(
-                    "df-rccsd(t) currently requires device='cuda'"
-                )
             if auxiliary_basis is None:
                 raise ValueError("df-rccsd(t) requires an explicit auxiliary_basis")
             if (
@@ -701,7 +799,7 @@ class Calculator:
                 or density_fitting is False
                 or str(density_fitting).lower() == "none"
             ):
-                density_fitting = "cuda"
+                density_fitting = "cuda" if device == "cuda" else "cpu"
         if isinstance(density_fitting, bool):
             density_fitting = "cpu" if density_fitting else "none"
         density_fitting_modes = {
@@ -747,14 +845,19 @@ class Calculator:
                 raise ValueError(
                     "correlation-only DF-MP2 requires an explicit auxiliary basis"
                 )
-        if intrinsic_df_rccsdt and density_fitting_mode not in (
-            _native.DENSITY_FITTING_CUDA,
-            _native.DENSITY_FITTING_AUTO,
-            _native.DENSITY_FITTING_FULL_CUDA,
-        ):
-            raise NotImplementedError(
-                "df-rccsd(t) currently requires CUDA density fitting"
+        if intrinsic_df_rccsdt:
+            required_modes = (
+                (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_FULL_CUDA)
+                if device == "cuda"
+                else (_native.DENSITY_FITTING_CPU_REFERENCE,)
             )
+            if density_fitting_mode not in (
+                *required_modes,
+                _native.DENSITY_FITTING_AUTO,
+            ):
+                raise NotImplementedError(
+                    "DF-RCCSD(T) density fitting must match its device"
+                )
         if (
             auxiliary_basis is not None
             and density_fitting_mode == _native.DENSITY_FITTING_NONE
@@ -899,8 +1002,69 @@ class Calculator:
             )
         elif ks_options is not None:
             raise ValueError("ks_options requires a supported RKS/UKS method")
+        cosx_v1 = (
+            self._ks_options is not None
+            and self._ks_options.exchange_provider == "cosx-v1"
+        )
+        if cosx_v1 and (
+            device != "cuda"
+            or self._precision_mode != _native.PRECISION_FP64
+            or density_fitting_mode != _native.DENSITY_FITTING_CUDA
+            or auxiliary_basis is None
+            or self._dispersion_method_ir is not None
+            or resource_budget is not None
+        ):
+            raise NotImplementedError(
+                "COSX-v1 requires uncorrected FP64 CUDA KS with explicit CUDA RI-J "
+                "and no shared resource budget"
+            )
+        if cosx_v1:
+            if self._initial_guess is not None:
+                raise NotImplementedError(
+                    "COSX-v1 supports only the native Hcore cold guess"
+                )
+            self._automatic_initial_guess = False
         if self._dispersion_method_ir is not None and resource_budget is not None:
-            from ._named_ks import CorrectionRole, cuda_r2scan3c_resource_graph
+            from ._named_ks import (
+                CorrectionRole,
+                cpu_r2scan3c_host_program,
+                cuda_r2scan3c_resource_graph,
+            )
+
+            def composite_resource_graph() -> bool:
+                """Authenticate the backend-specific native composite owner."""
+                nonlocal selected_library
+                graph = self._dispersion_method_ir
+                if graph.identifier != "R2SCAN-3c":
+                    return False
+                if device == "cuda":
+                    return cuda_r2scan3c_resource_graph(graph, device)
+                if selected_library is None:
+                    selected_library = _native.load_library(
+                        device=device, device_id=int(device_id)
+                    )
+                if (
+                    device != "cpu"
+                    or density_fitting_mode
+                    not in (
+                        _native.DENSITY_FITTING_NONE,
+                        _native.DENSITY_FITTING_CPU_REFERENCE,
+                        _native.DENSITY_FITTING_AUTO,
+                    )
+                    or self._automatic_initial_guess
+                    or self._initial_guess is not None
+                    or str(precision).lower() != "fp64"
+                    or not fixed_method_basis
+                    or graph.basis.ecp_core_electrons
+                    or any(
+                        element.ecp_core_electrons
+                        for element in getattr(basis, "elements", ())
+                    )
+                ):
+                    return False
+                # Both a selector and an explicit MethodIR must match the
+                # native catalog by value, not by Python object identity.
+                return cpu_r2scan3c_host_program(selected_library, graph) is not None
 
             if (
                 named_model is not None
@@ -913,9 +1077,7 @@ class Calculator:
                     named_model.correction_role is CorrectionRole.DETACHED
                     or (
                         named_model.correction_role is CorrectionRole.BOUND
-                        and cuda_r2scan3c_resource_graph(
-                            self._dispersion_method_ir, device
-                        )
+                        and composite_resource_graph()
                     )
                 )
             else:
@@ -932,15 +1094,13 @@ class Calculator:
                             isinstance(node, GeometricCounterpoisePrimitive)
                             for node in self._dispersion_method_ir.primitives
                         )
-                        or cuda_r2scan3c_resource_graph(
-                            self._dispersion_method_ir, device
-                        )
+                        or composite_resource_graph()
                     )
                 )
             if not correction_budget_supported:
                 raise NotImplementedError(
-                    "global resource_budget supports individual D3/D4 corrections; "
-                    "composite gCP planning remains unavailable"
+                    "global resource_budget supports individual D3/D4, native CUDA "
+                    "r2SCAN-3c, or explicit Hcore Direct/DF CPU r2SCAN-3c"
                 )
         if self._method == _native.METHOD_GFN2_XTB:
             # Backend-specific admission is owned by native calculation preparation.
@@ -1575,6 +1735,10 @@ class Calculator:
                     )
                 )
                 or density_fitted_force
+                or (
+                    self._ks_options is not None
+                    and self._ks_options.exchange_provider == "cosx-v1"
+                )
             )
             and not (
                 self._device_name == "cuda"
@@ -1610,21 +1774,43 @@ class Calculator:
                 and all(shell.angular_momentum <= 3 for shell in self._basis)
             )
         )
+        from ._named_ks import matches_catalog_method
         from .ks import (
-            composite_stationary_second_order_eligible,
             cuda_pbe_range_stationary_second_order_eligible,
             cuda_semilocal_stationary_second_order_eligible,
             full_range_stationary_second_order_eligible,
         )
 
+        graph = None if self._ks_options is None else self._ks_options.method_ir
+        spin_suffix = (
+            "uks" if graph is not None and graph.spin == "polarized" else "rks"
+        )
         native_cpu_b3lyp = (
             self._device_name == "cpu"
-            and self._ks_options is not None
-            and self._ks_options.method_ir.identity
-            == resolve_method("B3LYP", spin=self._ks_options.method_ir.spin).identity
+            and graph is not None
+            and (
+                matches_catalog_method(
+                    self._library,
+                    graph,
+                    f"b3lyp-{spin_suffix}",
+                    _native.BACKEND_CPU_REFERENCE,
+                    legacy_identifier="B3LYP",
+                )
+            )
         )
-        self._composite_rks_second_order = self._ks_options is not None and (
-            composite_stationary_second_order_eligible(self._ks_options.method_ir)
+        self._composite_rks_second_order = graph is not None and (
+            (
+                self._ks_options.has_nonlocal_correlation
+                and matches_catalog_method(
+                    self._library,
+                    graph,
+                    f"wb97m-v-{spin_suffix}",
+                    _native.BACKEND_CPU_REFERENCE
+                    if device == "cpu"
+                    else _native.BACKEND_CUDA,
+                    legacy_identifier="WB97M-V",
+                )
+            )
             or (
                 self._device_name == "cpu"
                 and (not basis_has_ecp or native_cpu_b3lyp)
@@ -1652,8 +1838,6 @@ class Calculator:
                 or self._ks_options.grid.partition_iterations == 3
             )
         ):
-            from generativeqc_compiler.method import resolve_method
-
             from ._named_ks import select_named_program
             from ._native_hessian import (
                 canonical_cuda_split_hybrid_domain,
@@ -1693,15 +1877,12 @@ class Calculator:
             ):
                 self._cuda_split_hybrid_stationary = (graph.identifier, split_domain)
             variational_available = has_cuda_r2scan_stationary_domain(self._library)
-            canonical_r2scan = variational_available and (
-                electronic.semantic_payload()
-                == resolve_method("R2SCAN", spin=electronic.spin).semantic_payload()
-            )
-            canonical_composite = (
-                variational_available
-                and graph.identifier.casefold() == "r2scan-3c"
-                and graph.semantic_payload()
-                == resolve_method("R2SCAN-3c", spin=graph.spin).semantic_payload()
+            canonical_r2scan, canonical_composite = (
+                _cuda_r2scan_stationary_catalog_matches(
+                    self._library, graph, electronic
+                )
+                if variational_available
+                else (False, False)
             )
             if self._dispersion_method_ir is not None and (
                 canonical_r2scan
@@ -1833,8 +2014,14 @@ class Calculator:
                 or native_cpu_exact_uks
                 or (
                     self._composite_rks_second_order
-                    and self._ks_options.method_ir.identity
-                    == resolve_method("PBE0").identity
+                    and graph.spin == "unpolarized"
+                    and matches_catalog_method(
+                        self._library,
+                        graph,
+                        "pbe0-rks",
+                        _native.BACKEND_CPU_REFERENCE,
+                        legacy_identifier="PBE0",
+                    )
                 )
             )
         ):
@@ -2035,10 +2222,12 @@ class Calculator:
             return True
         if graph.identifier != "R2SCAN-3c":
             return False
-        from generativeqc_compiler.method import resolve_method
+        from ._named_ks import matches_bound_catalog_manifest
 
-        canonical = resolve_method("R2SCAN-3c", spin=graph.spin)
-        return graph.manifest_identity == canonical.manifest_identity
+        selector = "r2scan-3c-uks" if graph.spin == "polarized" else "r2scan-3c-rks"
+        return matches_bound_catalog_manifest(
+            self._library, graph, selector, self._backend, legacy_identifier="R2SCAN-3c"
+        )
 
     def _default_properties(
         self, *, batch: bool = False, native_forces: bool = False
@@ -2200,16 +2389,22 @@ class Calculator:
         """Allow creating an ECP system for a native fitted KS admission check."""
         # A CPU ECP system describes only the orbital Hamiltonian. Let the
         # prepared owner authenticate the actual method, auxiliary and bounds.
-        # Composite methods can share the PBE native carrier, so check the
+        # Composite methods can share a semilocal native carrier, so check the
         # canonical method name as well as its carrier id before admitting Auto.
-        cpu_auto_pbe_ecp = (
+        cpu_auto_semilocal_ecp = (
             self._device_name == "cpu"
             and self._capabilities.family == "density_functional"
             and self._density_fitting_mode == _native.DENSITY_FITTING_AUTO
             and self._precision_mode == _native.PRECISION_FP64
             and self._auxiliary_basis is not None
-            and self._method_name in ("pbe-rks", "pbe-uks")
-            and self._method in (_native.METHOD_PBE_RKS, _native.METHOD_PBE_UKS)
+            and self._method_name in ("lda-rks", "lda-uks", "pbe-rks", "pbe-uks")
+            and self._method
+            in (
+                _native.METHOD_LDA_RKS,
+                _native.METHOD_LDA_UKS,
+                _native.METHOD_PBE_RKS,
+                _native.METHOD_PBE_UKS,
+            )
         )
         return (
             (
@@ -2217,7 +2412,7 @@ class Calculator:
                 and self._capabilities.family == "density_functional"
                 and self._density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
             )
-            or cpu_auto_pbe_ecp
+            or cpu_auto_semilocal_ecp
             or self._composite_rks_second_order
             or (
                 self._cuda_rks_second_order
@@ -2275,9 +2470,25 @@ class Calculator:
         if active_ks_options is not None and self._ks_options_version >= 1:
             from .ks import native_ks_options
 
+            ao_cache_bytes = None
+            if self._device_name == "cpu" and resource_plan is not None:
+                from .resources_ks import selected_cpu_ao_cache_bytes
+
+                ao_cache_bytes = selected_cpu_ao_cache_bytes(resource_plan)
+            elif self._device_name == "cpu" and hasattr(
+                self._library, "generativeqc_resource_ks_cpu_fleet_v2"
+            ):
+                from generativeqc_compiler.common.resources import MAX_BYTES
+
+                # No modeled owner to reserve: native still checks physical
+                # headroom before admitting a large optional cache.
+                ao_cache_bytes = MAX_BYTES
             descriptor.ks_options = ctypes.pointer(
                 native_ks_options(
-                    active_ks_options, library=self._library, backend=self._backend
+                    active_ks_options,
+                    library=self._library,
+                    backend=self._backend,
+                    cpu_ao_cache_bytes=ao_cache_bytes,
                 )
             )
         if self._method in _COUPLED_CLUSTER_METHODS:
@@ -3218,11 +3429,182 @@ class Calculator:
 
     def _resource_dispersion_graph(self) -> typing.Any:
         """Use the identical catalog program for budgeted intrinsic CUDA PBE-D4."""
-        if self._cuda_intrinsic_pbe_d4:
+        if self._cuda_intrinsic_pbe_d4 or (
+            self._device_name == "cpu" and self._method == _native.METHOD_PBE_D4_RKS
+        ):
             # The intrinsic C ABI has a fixed D4 allowance. The named ABI
             # transports the caller's correction cap and global device ledger.
             return self.method_ir
-        return self._dispersion_method_ir
+        if self._dispersion_method_ir is not None:
+            return self._dispersion_method_ir
+        if self._cpu_r2scan3c_catalog_binding() is not None:
+            return self.method_ir
+        return None
+
+    def _cpu_r2scan3c_catalog_binding(self) -> tuple[bytes, str] | None:
+        """Authenticate the CPU Hcore 3c lease, including backend-following DF.
+
+        The native CPU resolver gives Auto the same FP64 DF-J layout as explicit
+        CPU fitting. Keep the original setting in the execution descriptor.
+        """
+        if (
+            self._device_name != "cpu"
+            or self._density_fitting_mode
+            not in (
+                _native.DENSITY_FITTING_NONE,
+                _native.DENSITY_FITTING_CPU_REFERENCE,
+                _native.DENSITY_FITTING_AUTO,
+            )
+            or self._precision_mode != _native.PRECISION_FP64
+            or self._automatic_initial_guess
+            or self._initial_guess is not None
+        ):
+            return None
+        if self._density_fitting_mode == _native.DENSITY_FITTING_NONE and not hasattr(
+            self._library,
+            "generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1",
+        ):
+            return None
+        graph = self._dispersion_method_ir
+        basis_binding = None if graph is None else graph.basis
+        basis = self._basis
+        if (
+            graph is None
+            or graph.identifier != "R2SCAN-3c"
+            or basis_binding is None
+            or not isinstance(basis, BasisSet)
+            or basis.name != basis_binding.name
+            or basis.identity != basis_binding.basis_identity
+            or basis.provenance.checksum != basis_binding.source_sha256
+            or basis.representation != basis_binding.representation
+            or basis_binding.ecp_core_electrons
+            or any(element.ecp_core_electrons for element in basis.elements)
+            or (
+                isinstance(self._auxiliary_basis, BasisSet)
+                and any(
+                    element.ecp_core_electrons
+                    for element in self._auxiliary_basis.elements
+                )
+            )
+        ):
+            return None
+        from ._named_ks import cpu_r2scan3c_host_program
+
+        program = cpu_r2scan3c_host_program(self._library, graph)
+        if program is None:
+            return None
+        return program, graph.manifest_identity
+
+    def _ordinary_cpu_direct_context(self) -> bool:
+        """Match the base graph for Direct quotes independently of seed policy."""
+        return (
+            self._device_name == "cpu"
+            and self._density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and self._precision_mode == _native.PRECISION_FP64
+            and self._auxiliary_basis is None
+            and not self._cpu_packed_eri_maximum_bytes
+            and (
+                not isinstance(self._basis, BasisSet)
+                or not any(
+                    element.ecp_core_electrons for element in self._basis.elements
+                )
+            )
+        )
+
+    def _direct_cpu_native_d4(self) -> bool:
+        """Match the complete correction graph and its seed-free admission scope."""
+        from ._named_ks import direct_cpu_d4_program
+
+        return (
+            self._ordinary_cpu_direct_context()
+            and self._initial_guess is None
+            and direct_cpu_d4_program(self._library, self._resource_dispersion_graph())
+            is not None
+        )
+
+    def _direct_cpu_sealed_energy_plan(self, options: typing.Any) -> bool:
+        """Honor separate energy quotes for qualified native hybrid/D4 models."""
+        from ._named_ks import select_named_program
+
+        if self._direct_cpu_native_d4():
+            return True
+        return (
+            self._ordinary_cpu_direct_context()
+            and self._method_name in ("pbe0-rks", "pbe0-uks", "b3lyp-rks", "b3lyp-uks")
+            and self._resource_dispersion_graph() is None
+            and select_named_program(
+                self._library, options.method_ir, _native.BACKEND_CPU_REFERENCE
+            )
+            in (
+                b"libxc:pbe0",
+                b"libxc-uks:pbe0",
+                b"pbe0-rks",
+                b"pbe0-uks",
+                b"b3lyp-rks",
+                b"b3lyp-uks",
+            )
+        )
+
+    def _quote_cuda_direct_hf_fleet(
+        self, systems: typing.Any, charges: typing.Any, multiplicities: typing.Any
+    ) -> tuple[int, ...]:
+        """Quote the same cold native HF topology without retaining a second fleet."""
+        library = self._library
+        query = library.generativeqc_resource_hf_cuda_prepared_quote_v1
+        query.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint,
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.c_size_t,
+        ]
+        query.restype = ctypes.c_int
+        count = len(systems)
+        charges = (0,) * count if charges is None else charges
+        multiplicities = (1,) * count if multiplicities is None else multiplicities
+        context = ctypes.c_void_p()
+        batch = ctypes.c_void_p()
+        handles = []
+        try:
+            _native.check(
+                library,
+                library.generativeqc_context_create(
+                    ctypes.byref(self._context_descriptor()), ctypes.byref(context)
+                ),
+            )
+            for atoms, charge, multiplicity in zip(
+                systems, charges, multiplicities, strict=True
+            ):
+                handles.append(
+                    self._create_native_system(context, atoms, charge, multiplicity)
+                )
+            handle_array = (ctypes.c_void_p * count)(
+                *(handle.value for handle in handles)
+            )
+            method = self._method_descriptor(systems=systems)
+            _native.check(
+                library,
+                library.generativeqc_batch_prepare(
+                    context,
+                    handle_array,
+                    count,
+                    ctypes.cast(
+                        ctypes.byref(method), ctypes.POINTER(_native.MethodDescriptor)
+                    ),
+                    _native.BATCH_ENABLE_WARM_STARTS,
+                    ctypes.byref(batch),
+                ),
+                context=context,
+            )
+            output = (ctypes.c_uint64 * 7)()
+            _native.check(library, query(batch, 1, output, len(output)))
+            return tuple(output)
+        finally:
+            if batch.value:
+                library.generativeqc_batch_destroy(batch)
+            for handle in handles:
+                library.generativeqc_system_destroy(handle)
+            if context.value:
+                library.generativeqc_context_destroy(context)
 
     def _base_resource_request(
         self,
@@ -3241,18 +3623,21 @@ class Calculator:
                 _native.DENSITY_FITTING_CPU_REFERENCE,
                 _native.DENSITY_FITTING_AUTO,
             )
+            cpu_composite_binding = self._cpu_r2scan3c_catalog_binding()
+            direct_cpu_3c = cpu_composite_binding is not None and not cpu_fitted
             if self._density_fitting_mode != _native.DENSITY_FITTING_NONE and not (
                 fitted or cpu_fitted
             ):
                 raise NotImplementedError(
                     "unqualified KS density-fitting resource plans"
                 )
+            correction_graph = self._resource_dispersion_graph()
             if cpu_fitted and (
                 self._initial_guess is not None
-                or self._resource_dispersion_graph() is not None
+                or (correction_graph is not None and cpu_composite_binding is None)
             ):
                 raise NotImplementedError(
-                    "CPU DF KS host resource plans exclude preliminary guesses and corrections"
+                    "CPU DF KS host resource plans require Hcore and exclude unsupported corrections"
                 )
             from ._cpu_force_resources import qualified_direct_semilocal_context
             from ._named_ks import has_d4_correction, select_named_program
@@ -3266,8 +3651,10 @@ class Calculator:
             requested = self._resource_properties(properties)
             options = self._ks_options if ks_options is None else ks_options
             method = self._method_name
-            if self._cuda_intrinsic_pbe_d4:
-                if "forces" in requested:
+            if self._cuda_intrinsic_pbe_d4 or (
+                self._device_name == "cpu" and self._method == _native.METHOD_PBE_D4_RKS
+            ):
+                if self._cuda_intrinsic_pbe_d4 and "forces" in requested:
                     raise NotImplementedError(
                         "budgeted CUDA pbe-d4-rks supports energy and second derivatives, not forces"
                     )
@@ -3313,7 +3700,13 @@ class Calculator:
             output_aware = (
                 self._cpu_packed_eri_maximum_bytes
                 or qualified_direct_semilocal_context(self)
+                or (
+                    properties is not None
+                    and requested == {"energy"}
+                    and self._direct_cpu_sealed_energy_plan(options)
+                )
                 or cpu_fitted
+                or direct_cpu_3c
                 or (
                     self._device_name == "cuda"
                     and (
@@ -3379,6 +3772,10 @@ class Calculator:
                     if fitted or cpu_fitted
                     else None
                 ),
+                _cpu_df_catalog_program=cpu_composite_binding if cpu_fitted else None,
+                _cpu_direct_3c_catalog_program=cpu_composite_binding
+                if direct_cpu_3c
+                else None,
                 _application_precision_budget=getattr(
                     self, "_application_precision_budget", None
                 ),
@@ -3421,6 +3818,17 @@ class Calculator:
             density_fitting_memory_budget_bytes=self._density_fitting_memory_budget_bytes,
             device_id=self._device_id,
             library=self._library,
+            _prepared_cuda_quote=(
+                lambda: self._quote_cuda_direct_hf_fleet(
+                    systems, charges, multiplicities
+                )
+            )
+            if self._device_name == "cuda"
+            and self._density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and hasattr(
+                self._library, "generativeqc_resource_hf_cuda_prepared_quote_v1"
+            )
+            else None,
         )
         if request.identity.backend == "cpu":
             query = getattr(
@@ -3467,13 +3875,22 @@ class Calculator:
         )
         from ._named_ks import cuda_r2scan3c_resource_graph, select_resource_program
 
+        cpu_composite_binding = self._cpu_r2scan3c_catalog_binding()
+        cpu_composite = self._device_name == "cpu" and cpu_composite_binding is not None
+
         if (
             len(corrections) != 1
             or not isinstance(corrections[0].specification, (D3Spec, D4Spec))
-            or (has_gcp and not cuda_r2scan3c_resource_graph(graph, self._device_name))
+            or (
+                has_gcp
+                and not (
+                    cuda_r2scan3c_resource_graph(graph, self._device_name)
+                    or cpu_composite
+                )
+            )
         ):
             raise NotImplementedError(
-                "global ResourcePlan supports individual D3/D4 or native CUDA r2SCAN-3c corrections"
+                "global ResourcePlan supports individual D3/D4 or qualified native r2SCAN-3c corrections"
             )
 
         native_ks = (
@@ -3491,12 +3908,24 @@ class Calculator:
                     "global D4 ResourcePlan requires native KS correction capacity and qualified electronic ownership"
                 )
             from .resources_d4 import d4_resource_request
+            from .resources_ks import native_dense_force_request
 
             request = d4_resource_request
+            correction_controls = {
+                "_cpu_native_only": (
+                    self._direct_cpu_native_d4() or (cpu_composite and native_ks)
+                )
+                and (
+                    electronic_request.identity.observables == ("energy",)
+                    or native_dense_force_request(electronic_request)
+                    or cpu_composite
+                )
+            }
         else:
             from .resources_d3 import d3_resource_request
 
             request = d3_resource_request
+            correction_controls = {}
         return request(
             tuple(tuple(atom.atomic_number for atom in system) for system in systems),
             method=graph,
@@ -3505,6 +3934,7 @@ class Calculator:
             maximum_bytes=self._dispersion_memory_budget_bytes,
             library=self._library,
             _native_ks=native_ks,
+            **correction_controls,
         )
 
     def _effective_ks_selection(
@@ -3602,9 +4032,9 @@ class Calculator:
         """Dry-run the active scientific inputs; no solve or warm-state mutation.
 
         Optional direct all-electron CPU semilocal forces reserve their workspace
-        only when explicitly requested in ``properties``. Qualified named CUDA
-        corrections and hybrids can plan energy separately from forces; their
-        energy-only prepared batches cannot replay forces.
+        only when explicitly requested in ``properties``. Ordinary native Direct
+        CPU PBE0/B3LYP and qualified named CUDA corrections and hybrids can plan
+        explicit energy separately; those energy-only batches cannot replay forces.
         """
         from generativeqc_compiler.common.resources import ResourceBudget
 
@@ -3684,6 +4114,9 @@ class Calculator:
         A Direct CUDA LDA/PBE energy resource plan with ``initial_guess=None``
         can instead share its host capacity across prepared fleets; it does not
         admit derivatives.
+        Qualified FP64 CPU Direct/DF r2SCAN-3c Hcore plans can share a complete
+        KS plus D4/gCP host lease. Force replay requires an energy-and-forces
+        plan admitted by the linked stationary force provider.
         See :ref:`python-batch-errors` and :ref:`python-batch-ownership`."""
 
         if getattr(self, "_provider_initialization_intent", None) is not None:
@@ -4652,11 +5085,13 @@ class Calculator:
             and (
                 self._dispersion_method_ir is None
                 or compute_forces
+                or self._direct_cpu_native_d4()
                 or self._density_fitting_mode
                 in (
                     _native.DENSITY_FITTING_CPU_REFERENCE,
                     _native.DENSITY_FITTING_AUTO,
                 )
+                or self._cpu_r2scan3c_catalog_binding() is not None
             )
             and requested_properties <= {"energy", "forces"}
         )
@@ -4730,6 +5165,7 @@ class Calculator:
                     precision=item.precision,
                     physical_residual_rms=item.physical_residual_rms,
                     ks_diagnostic=item.ks_diagnostic,
+                    exchange_provider=item.exchange_provider,
                     initial_guess=item.initial_guess,
                     ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
                     dispersion=item.dispersion,
@@ -5018,6 +5454,9 @@ class Calculator:
                 cc_performance=cc_performance,
                 physical_residual_rms=physical_residual_rms,
                 ks_diagnostic=ks_diagnostic,
+                exchange_provider=self._ks_options.exchange_provider
+                if self._ks_options
+                else None,
                 initial_guess=read_initial_guess_diagnostic(self._library, calculation),
                 ks_transport_diagnostic=ks_transport_diagnostic,
             )

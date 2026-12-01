@@ -3,6 +3,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -48,14 +49,16 @@ generativeqc_status dft_automatic_artifact_diagnostic(const PreparedBatch& batch
 /** Context-qualified additional CUDA force capacity without any CUDA operation.
  * Shapes are atoms, AOs, primitives, grid points, maximum shell l, ECP terms
  * and total ECP core electrons. Element metadata resolves independent ragged
- * grid extents through the same native point-count rules as preparation.
- * Model admission is shared with prepared owners;
- * this metadata alone neither supplies a final token nor evaluates science. */
-generativeqc_status dft_cuda_stationary_capacity(const generativeqc_method_descriptor& descriptor,
-                                                 std::span<const std::uint64_t> shape,
-                                                 dft::CudaStationaryCapacity& capacity,
-                                                 std::string& detail,
-                                                 std::span<const std::uint32_t> elements = {});
+ * grid extents through the same native point-count rules as preparation. The
+ * legacy shape omits AO representation; layout-specific bindings require an
+ * explicit representation rather than inferring it from counts. Model
+ * admission is shared with prepared owners; this metadata alone neither
+ * supplies a final token nor evaluates science. */
+generativeqc_status dft_cuda_stationary_capacity(
+    const generativeqc_method_descriptor& descriptor, std::span<const std::uint64_t> shape,
+    dft::CudaStationaryCapacity& capacity, std::string& detail,
+    std::span<const std::uint32_t> elements = {},
+    std::optional<core::BasisRepresentation> representation = std::nullopt);
 
 /** Read the same capacity from an authenticated prepared item, before SCF. */
 generativeqc_status dft_cuda_stationary_capacity(PreparedBatch& batch, std::size_t index,
@@ -208,6 +211,21 @@ generativeqc_status dft_cuda_integral_gradient_cached(
     std::size_t maximum_bytes, std::array<std::uint64_t, 9>& work, std::string& detail,
     bool combined_two_electron = false);
 
+/** Token-checked CPU VV10 compatibility sources from the prepared pair plan. */
+generativeqc_status dft_cpu_semilocal_compat_gradient_cached(
+    PreparedBatch& batch, std::size_t index, const dft::CudaKsFinalStateToken& expected,
+    const std::vector<scf::reference::Matrix>& density, std::size_t tile_points,
+    std::vector<double>& output, std::size_t maximum_bytes, std::uint64_t& numeric_bytes,
+    std::string& detail);
+
+generativeqc_status dft_cpu_nonlocal_compat_gradient_cached(
+    PreparedBatch& batch, std::size_t index, const dft::CudaKsFinalStateToken& expected,
+    const std::vector<scf::reference::Matrix>& density, std::size_t tile_points,
+    std::vector<double>& output, std::size_t maximum_bytes, std::array<std::uint64_t, 2>& work,
+    std::string& detail);
+
+/** Token-checked exact CPU compatibility sources: [H, Pulay, J, K, nuclear].
+ * H excludes residual ECP, which the caller accounts for as separate parts.
 /** Token-checked density-fitted stationary integral sources for CPU or CUDA.
  * Output is source-major [hcore, overlap/Pulay, J_DF, K_DF], each block
  * containing 3*Natom values. D/W must be the already validated snapshot frame. */
@@ -220,12 +238,18 @@ generativeqc_status dft_density_fitted_integral_gradient_cached(
 /** Mixed fitted-primary/exact-LR sources through the shared native composer.
  * CPU binds a compiler-generated compact weighted LR correction; CUDA owns
  * its resident derivative execution. Output is [H, Pulay, J_DF, K_SR, K_LR]. */
+struct CpuMixedRangeWork {
+  std::size_t maximum_bytes{};
+  std::array<std::uint64_t, 4> usage{};
+};
+
 generativeqc_status dft_mixed_density_fitted_integral_gradient_cached(
     PreparedBatch& batch, std::size_t index, const dft::CudaKsFinalStateToken& expected,
     const std::vector<scf::reference::Matrix>& density,
     const std::vector<scf::reference::Matrix>& weighted_density,
     std::span<const double> lr_correction, std::vector<double>& output, std::size_t maximum_bytes,
-    std::array<std::uint64_t, 9>& work, std::string& detail);
+    std::array<std::uint64_t, 9>& work, std::string& detail,
+    CpuMixedRangeWork* cpu_range = nullptr);
 
 /** Token-checked full-range J'/K' through the prepared Direct shell owner.
  * Output is source-major [J,K], each block containing 3*Natom values. */
@@ -337,12 +361,14 @@ std::unique_ptr<PreparedBatch> prepare_dft_batch(const Capabilities& capabilitie
 std::unique_ptr<PreparedCalculation> prepare_composed_dft_calculation(
     const Capabilities&, core::ContextState&, const core::System&,
     const generativeqc_method_descriptor&, const core::System*, const named_ks::Dispersion*,
-    std::uint64_t maximum_bytes, std::uint64_t cpu_packed_eri_bytes);
+    std::uint64_t maximum_bytes, std::uint64_t cpu_packed_eri_bytes,
+    std::uint64_t cpu_shell_eri_cache_bytes);
 std::unique_ptr<PreparedBatch> prepare_composed_dft_batch(
     const Capabilities&, core::ContextState&, std::vector<core::System>,
     const generativeqc_method_descriptor&, generativeqc_batch_flags, const core::System*,
     const named_ks::Dispersion*, std::uint64_t maximum_bytes, std::uint64_t cpu_packed_eri_bytes,
-    const scf::RksColdFockDamping* cold_damping);
+    const scf::RksColdFockDamping* cold_damping, std::uint64_t cpu_shell_eri_cache_bytes,
+    std::shared_ptr<const dft::SemilocalPointProgram> user_point = {});
 
 }  // namespace generativeqc::methods::detail
 

@@ -8,6 +8,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pytest
 from generativeqc import _native, ks, method_capabilities
 from generativeqc._generated_methods import COMPOSITE_METHOD_ALIASES, METHOD_NAME_TO_ID
@@ -79,9 +80,76 @@ def test_public_query_does_not_resolve_a_compiler_graph(
     def forbidden(*_args: Any) -> None:
         pytest.fail("named registry hit entered compiler graph resolution")
 
+    monkeypatch.setattr(ks, "_PUBLIC_DFT_IDENTIFIERS", {})
+    monkeypatch.setattr("generativeqc_compiler.method.resolve_bulk_ks", forbidden)
     monkeypatch.setattr(ks, "native_dft_carrier", forbidden)
     monkeypatch.setattr(ks, "resolve_method", forbidden)
     assert method_capabilities(selector) == replace(expected, method=selector.lower())
+
+
+def test_calculator_binds_catalog_libxc_alias_without_offline_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An authenticated alias owns its graph, including with explicit options."""
+    from generativeqc import Calculator, GridSpec, KsOptions
+    from generativeqc_compiler.dft.grid import MolecularGrid
+    from generativeqc_compiler.method import resolve_method
+
+    expected = resolve_method("PBE0")
+    wrong_graph = resolve_method("PBE")
+    grid_spec = GridSpec(32, 10, 20)
+    selector = {"method": "libxc-rks:PBE0", "basis": "sto-3g", "device": "cpu"}
+
+    class CompilerIndex:
+        def __contains__(self, _name: str) -> bool:
+            pytest.fail("catalog-backed alias queried the offline selector index")
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("catalog-backed alias re-resolved its scientific graph")
+
+    monkeypatch.setattr(ks, "_PUBLIC_DFT_IDENTIFIERS", CompilerIndex())
+    monkeypatch.setattr(ks, "resolve_ks_method", forbidden)
+    monkeypatch.setattr(ks, "functional", forbidden)
+    monkeypatch.setattr("generativeqc_compiler.method.resolve_bulk_ks", forbidden)
+    calculator = Calculator(**selector, ks_options=KsOptions(grid=grid_spec))
+    assert calculator.method_ir.identity == expected.identity
+    assert calculator.ks_options.grid == grid_spec
+    with pytest.raises(ValueError, match="owns its KS composition"):
+        Calculator(**selector, ks_options=KsOptions(composition=wrong_graph))
+
+    pyscf = pytest.importorskip("pyscf")
+    from pyscf import dft, gto
+
+    pyscf.lib.num_threads(1)
+    atoms = [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]
+    explicit = MolecularGrid(atoms, spec=grid_spec).explicit()
+    mol = gto.M(atom=atoms, basis="sto-3g", unit="Bohr", cart=True, verbose=0)
+    reference = dft.RKS(mol, xc="PBE0")
+    reference.grids.coords = np.asarray(explicit.points)
+    reference.grids.weights = np.asarray(explicit.weights)
+    reference.small_rho_cutoff = 0
+    reference.conv_tol = 1e-12
+    reference.kernel()
+    actual = calculator.singlepoint(atoms, properties=("energy",))
+    assert actual.converged and reference.converged
+    assert actual.executed_backend == "cpu_reference"
+    assert actual.energy == pytest.approx(reference.e_tot, abs=1e-8, rel=0)
+
+
+def test_native_libxc_catalog_miss_retains_dynamic_compiler_boundary(
+    library: ctypes.CDLL,
+) -> None:
+    """A noncatalog Libxc registration remains a compiler-owned dynamic input."""
+    assert registry_carrier(library, "libxc:gga_x_apbe") is None
+    assert ks.parse_automatic_libxc_selector(
+        "libxc:GGA_X_APBE", native_library=library
+    ) == ("GGA_X_APBE", "unpolarized")
+    assert (
+        ks.parse_automatic_libxc_selector(
+            "libxc-rks:PBE0", native_library=SimpleNamespace()
+        )
+        is None
+    )
 
 
 def test_catalog_miss_keeps_unsupported_composite_and_unknown_name_contract(
@@ -89,6 +157,7 @@ def test_catalog_miss_keeps_unsupported_composite_and_unknown_name_contract(
 ) -> None:
     name = "libxc:r2scan-3c"
     assert registry_carrier(library, name) is None
+    assert ks.parse_automatic_libxc_selector(name, native_library=library) is None
     with pytest.raises(NotImplementedError, match="electronic projection"):
         method_capabilities(name)
     with pytest.raises(ValueError, match="unknown method"):

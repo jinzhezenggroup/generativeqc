@@ -167,10 +167,10 @@ int main() {
     subprocess.run([executable], check=True, capture_output=True, text=True, timeout=10)
 
 
-def test_early_final_default_requires_the_complete_qualified_model(
+def test_early_final_probe_composition_requires_the_complete_model(
     tmp_path: Path, required_native_cxx: NativeCxx
 ) -> None:
-    """A family label, altered mixture or nondefault grid cannot grant promotion."""
+    """The composition check rejects custom mixes and excludes M06-2X from the AO probe."""
     source = tmp_path / "stopping.cpp"
     source.write_text(
         r"""
@@ -182,21 +182,20 @@ int main() {
   const auto pbe = semilocal_family_code(SemilocalFamily::Pbe);
   const auto r2scan = semilocal_family_code(SemilocalFamily::R2scan);
   const auto b3lyp = semilocal_family_code(SemilocalFamily::B3lyp);
-  assert(early_final_probe_default_model(pbe,1,1,0,true));
-  assert(early_final_probe_default_model(pbe,.75,1,-.125,true));
-  assert(early_final_probe_default_model(r2scan,1,1,0,true));
-  assert(early_final_probe_default_model(b3lyp,1,1,-.1,true));
+  assert(early_final_probe_composition(pbe,1,1,0));
+  assert(early_final_probe_composition(pbe,.75,1,-.125));
+  assert(early_final_probe_composition(r2scan,1,1,0));
+  assert(early_final_probe_composition(b3lyp,1,1,-.1));
   for (auto family : {pbe, r2scan, b3lyp}) {
-    assert(!early_final_probe_default_model(family,1,1,0,false));
-    assert(!early_final_probe_default_model(family,1,.9,0,true));
-    assert(!early_final_probe_default_model(family,.5,1,-.25,true));
-    assert(!early_final_probe_default_model(family,1,1,
-        std::numeric_limits<double>::quiet_NaN(),true));
+    assert(!early_final_probe_composition(family,1,.9,0));
+    assert(!early_final_probe_composition(family,.5,1,-.25));
+    assert(!early_final_probe_composition(family,1,1,
+        std::numeric_limits<double>::quiet_NaN()));
   }
-  for (auto family : {0U, 4U, 5U, 100U, 1024U, 0xffffffffU})
-    assert(!early_final_probe_default_model(family,1,1,-.27,true));
-  assert(!early_final_probe_default_model(r2scan,.75,1,-.125,true));
-  assert(!early_final_probe_default_model(b3lyp,1,1,0,true));
+  for (auto family : {0U, 4U, 5U, 100U, 1024U, 0x20000U | 450U, 0xffffffffU})
+    assert(!early_final_probe_composition(family,1,1,-.27));
+  assert(!early_final_probe_composition(r2scan,.75,1,-.125));
+  assert(!early_final_probe_composition(b3lyp,1,1,0));
   KsStoppingState state{2,false,true,true,1e-12,1e-10,1e-11,1e-11,1e-10,1e-8,1e-9};
   assert(ordinary_ks_converged(state));
   state.target_ready = false;
@@ -275,6 +274,62 @@ int main() {
     executable = required_native_cxx.build_executable(
         [source],
         tmp_path / "work",
+        compile_args=["-std=c++20", f"-I{ROOT / 'src'}", f"-I{ROOT / 'include'}"],
+    )
+    subprocess.run([executable], check=True, capture_output=True, text=True, timeout=10)
+
+
+def test_uhf_bucket_failed_jk_withholds_receipt_for_converged_members(
+    tmp_path: Path, required_native_cxx: NativeCxx
+) -> None:
+    """A late batch fault invalidates counters without changing inactive statuses."""
+    source = tmp_path / "uhf_jk_receipt.cpp"
+    source.write_text(
+        r"""
+#include <array>
+#include <cassert>
+#include "scf/cuda/df_uhf_jk_receipt.hpp"
+#include "scf/hf_fock_work.hpp"
+int main() {
+  using namespace generativeqc::scf;
+  std::array<RhfBucketItem, 4> outputs;
+  auto& converged = outputs[0];
+  auto& outside_bucket = outputs[1];
+  auto& iterating = outputs[2];
+  auto& prior_failure = outputs[3];
+  // Converged members still carry the pending status until finalization.
+  converged.scf.converged = true;
+  prior_failure.status = GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+  prior_failure.detail = "previous member failure";
+  const std::array<std::size_t, 3> sources{0, 2, 3};
+  const std::vector<bool> active{false, true, false};
+
+  record_uhf_bucket_jk_receipt(outputs, sources, active, GENERATIVEQC_STATUS_SUCCESS, "");
+  for (const auto source : sources) assert(outputs[source].scf.fock_builds == 1);
+  assert(completed_hf_fock_work(converged.scf, false, true) == 1);
+  assert(iterating.status == GENERATIVEQC_STATUS_INTERNAL_ERROR && iterating.detail.empty());
+
+  record_uhf_bucket_jk_receipt(outputs, sources, active, GENERATIVEQC_STATUS_CUDA_ERROR,
+                               "batch synchronization failed");
+  for (const auto source : sources) {
+    assert(!outputs[source].scf.preliminary_guess.work_counters_complete);
+    assert(outputs[source].scf.fock_builds == 1);
+  }
+  assert(converged.scf.converged && converged.status == GENERATIVEQC_STATUS_INTERNAL_ERROR);
+  assert(converged.detail.empty());
+  assert(!completed_hf_fock_work(converged.scf, false, true));
+  assert(iterating.status == GENERATIVEQC_STATUS_CUDA_ERROR);
+  assert(iterating.detail == "batch synchronization failed");
+  assert(prior_failure.status == GENERATIVEQC_STATUS_NUMERICAL_FAILURE);
+  assert(prior_failure.detail == "previous member failure");
+  assert(outside_bucket.scf.preliminary_guess.work_counters_complete);
+  assert(outside_bucket.scf.fock_builds == 0);
+}
+"""
+    )
+    executable = required_native_cxx.build_executable(
+        [source],
+        tmp_path / "uhf_jk_receipt",
         compile_args=["-std=c++20", f"-I{ROOT / 'src'}", f"-I{ROOT / 'include'}"],
     )
     subprocess.run([executable], check=True, capture_output=True, text=True, timeout=10)

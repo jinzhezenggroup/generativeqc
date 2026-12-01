@@ -37,6 +37,8 @@ struct KsModelIdentity {
   nlc::Vv10DensityDomain nonlocal_density_domain{nlc::Vv10DensityDomain::StrictPositive};
   /** Distinct full quadrature prescription, never just a total point count. */
   std::optional<GridSpec> nonlocal_grid{};
+  /** Canonical expression identity when the point program is user-compiled. */
+  std::string user_expression_identity{};
   bool operator==(const KsModelIdentity&) const = default;
 };
 
@@ -114,7 +116,8 @@ core::ElectronicReferenceView electronic_reference(const VerifiedKsFinalState& s
 
 /** Preserve shared physical/canonical gates and KS component-energy ownership.
  * An optional backend supplies only authenticated validation products; the
- * shared policy still accepts/rejects, and orbital-energy W is unchanged. */
+ * shared policy still accepts/rejects, and orbital-energy W is unchanged.
+ * A supplied overlap root must belong to this overlap. */
 bool validate_ks_final_state(const KsFinalStateIdentity& current,
                              const scf::reference::Matrix& overlap,
                              const scf::reference::Matrix& hcore, const KsPhysicalState& physical,
@@ -122,6 +125,7 @@ bool validate_ks_final_state(const KsFinalStateIdentity& current,
                              const scf::solver::FinalStateLimits& limits,
                              bool compute_weighted_density, VerifiedKsFinalState& output,
                              std::string& detail,
-                             const scf::solver::FinalStateOperations* operations = nullptr);
+                             const scf::solver::FinalStateOperations* operations = nullptr,
+                             const scf::reference::Matrix* overlap_root = nullptr);
 
 }  // namespace generativeqc::dft

@@ -10,6 +10,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -574,9 +575,12 @@ void test_gfn2_launch(shared::SymmetricEigenFamily family, shared::Eigenvectors 
       assert(calls.empty());
     }
   }
-  // Values-only still takes the generic provider even under tridiagonal policy.
+  // Vector dispatch accepts the former cutoff plus one at exact capacity;
+  // values-only still takes the generic provider even under tridiagonal policy.
   options.strategy = gfn2::Gfn2EigensolverStrategy::kTridiagonalBisection;
-  bucket = {5, 3};
+  if (vectors == shared::Eigenvectors::values_and_vectors) bucket = {1025, 1};
+  options.tridiagonal_shared_memory_bytes =
+      static_cast<std::size_t>(bucket.orbital_count) * sizeof(double);
   fixture.reset();
   gfn2::tridiagonal_calls = 0;
   check_gfn2_status(run(), CUSOLVER_STATUS_SUCCESS);
@@ -1167,21 +1171,27 @@ void test_df_ao_setup() {
 
 void test_metric_setup() {
   Fixture fixture;
-  for (int outcome = 0; outcome != 5; ++outcome) {
+  for (int outcome = 0; outcome != 7; ++outcome) {
     for (std::size_t fail_call = 0; fail_call != 4; ++fail_call) {
       fixture.reset(outcome == 1 ? CUSOLVER_STATUS_ALLOC_FAILED : CUSOLVER_STATUS_SUCCESS,
                     fail_call);
       reset_allocations();
       const auto allowance = generativeqc::scf::df_eigen_workspace_allowance(5);
       query_device = {outcome == 2 ? 0U : outcome == 3 ? allowance + 1 : 513U};
-      query_host = {outcome == 2 ? 0U : outcome == 4 ? allowance + 1 : 79U};
+      const bool live_quote = outcome >= 5;
+      const bool live_quote_overrun = outcome == 6;
+      // The requery can require more host scratch than the device cap permits.
+      query_host = {outcome == 2 ? 0U : outcome == 4 ? allowance + 1 : live_quote ? 769U : 79U};
+      const std::optional<std::size_t> device_cap =
+          live_quote ? std::make_optional(query_device[0] - (live_quote_overrun ? 1 : 0))
+                     : std::nullopt;
       CudaDensityFittingJkPlan plan;
       initialize_handles(plan.eigen_handles, fixture);
       MetricSetup setup{
           fixture.matrices.data(), fixture.values.data(), fixture.info.data(), nullptr, {}};
       std::string detail;
-      const auto status = prepare_metric(&plan, setup, 5, 3, detail);
-      const bool capacity_rejected = outcome == 3 || outcome == 4;
+      const auto status = prepare_metric(&plan, setup, 5, 3, detail, device_cap);
+      const bool capacity_rejected = outcome == 3 || outcome == 4 || live_quote_overrun;
       const bool failed = outcome == 1 || capacity_rejected;
       assert(status == (failed ? GENERATIVEQC_STATUS_OUT_OF_MEMORY : GENERATIVEQC_STATUS_SUCCESS));
       assert(calls[0].operation == Operation::query_serial && calls[0].batch == 1);

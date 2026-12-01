@@ -1,0 +1,20 @@
+{
+  "path": "src/dft/xc_user_expression_ks_point.hpp",
+  "role": "runtime",
+  "subsystem": "xc",
+  "reason": "Shared CPU/CUDA point ABI and finite-domain checks for an explicitly compiled scalar expression. Formula evaluation and feature-space differentiation remain compiler-owned.",
+  "regions": [
+    {
+      "start": "  double input[features]{rho[0], rho[1]};",
+      "stop": "  for (double value : input)",
+      "role": "scientific",
+      "reason": "Assemble collinear sigma dot products and pack physical rho/tau for the declared feature layout."
+    },
+    {
+      "start": "  SemilocalPointValue point{values[0], {values[1], values[2]}};",
+      "stop": "  return point;",
+      "role": "scientific",
+      "reason": "Apply the sigma chain rule and existing half-vtau convention to the physical coefficients shared by SCF and stationary forces."
+    }
+  ]
+}

@@ -18,6 +18,7 @@ from generativeqc.initial_guess import (
 )
 
 DEFAULT_QUERY = "generativeqc_initial_guess_default_kind_v1"
+CUDA_FLEET_QUERY = "generativeqc_initial_guess_auto_cuda_fleet_kind_v1"
 
 
 class PolicyQuery:
@@ -46,6 +47,15 @@ class PolicyQuery:
         ctypes.cast(
             output_pointer, ctypes.POINTER(ctypes.c_uint32)
         ).contents.value = self.kind
+        return self.status
+
+    def fleet(self, requests: object, count: int, selected: int, output: object) -> int:
+        assert selected == _native.INITIAL_GUESS_MINAO
+        descriptors = ctypes.cast(
+            requests, ctypes.POINTER(_native.InitialGuessAutoPolicyDescriptor)
+        )
+        for index in range(count):
+            self(ctypes.byref(descriptors[index]), output)
         return self.status
 
 
@@ -80,6 +90,18 @@ def calculator(query: PolicyQuery) -> SimpleNamespace:
     )
 
 
+def cuda_calculator(query: PolicyQuery) -> SimpleNamespace:
+    calc = calculator(query)
+    calc._method = _native.METHOD_PBE_RKS
+    calc._device_name = "cuda"
+
+    def fleet(*args: object) -> int:
+        return query.fleet(*args)
+
+    setattr(calc._library, CUDA_FLEET_QUERY, fleet)
+    return calc
+
+
 @pytest.mark.parametrize(
     "kind,expected", [(0, (None, 0)), (4, (InitialGuessSpec("minao"), 4))]
 )
@@ -106,13 +128,15 @@ def test_model_selection_uses_native_result(
 
 def test_element_selection_does_not_override_native_policy() -> None:
     query = PolicyQuery(0)
-    assert initial_guess_for_systems(calculator(query), [[("He", (0, 0, 0))]]) is None
+    assert (
+        initial_guess_for_systems(cuda_calculator(query), [[("He", (0, 0, 0))]]) is None
+    )
     assert query.requests[0]["atomic_numbers"] == (2,)
 
 
 def test_mixed_batch_retains_conservative_shared_descriptor() -> None:
     query = PolicyQuery(3)
-    calc = calculator(query)
+    calc = cuda_calculator(query)
     assert (
         initial_guess_for_systems(calc, [[("H", (0, 0, 0))], [("He", (0, 0, 0))]])
         is calc._initial_guess
@@ -127,36 +151,101 @@ def test_ecp_facts_include_terms_without_removed_core(
 
     monkeypatch.setattr(ecp, "resolve_ecp", lambda basis, atoms: ((0,), (object(),)))
     query = PolicyQuery(0)
-    assert initial_guess_for_systems(calculator(query), [[("He", (0, 0, 0))]]) is None
+    assert (
+        initial_guess_for_systems(cuda_calculator(query), [[("He", (0, 0, 0))]]) is None
+    )
     assert query.requests[0]["has_ecp"] == 1
 
 
 def test_explicit_choice_does_not_query_automatic_policy() -> None:
     query = PolicyQuery(0)
-    calc = calculator(query)
+    calc = cuda_calculator(query)
     calc._automatic_initial_guess = False
     assert initial_guess_for_systems(calc, [[("He", (0, 0, 0))]]) is calc._initial_guess
     assert not query.requests
 
 
 def test_missing_eligibility_query_does_not_reselect_in_python() -> None:
-    calc = calculator(PolicyQuery(3))
-    calc._library = SimpleNamespace()
-    with pytest.raises(NotImplementedError, match="policy lacks.*auto_kind_v1"):
+    query = PolicyQuery(3)
+    calc = cuda_calculator(query)
+    delattr(calc._library, CUDA_FLEET_QUERY)
+    with pytest.raises(NotImplementedError, match=CUDA_FLEET_QUERY):
         initial_guess_for_systems(calc, [[("He", (0, 0, 0))]])
+    assert not query.requests
 
 
 def test_unknown_policy_result_does_not_silently_fall_back() -> None:
     with pytest.raises(RuntimeError, match="unsupported native automatic"):
-        initial_guess_for_systems(calculator(PolicyQuery(99)), [[("He", (0, 0, 0))]])
+        initial_guess_for_systems(
+            cuda_calculator(PolicyQuery(99)), [[("He", (0, 0, 0))]]
+        )
 
 
 def test_failed_query_does_not_silently_fall_back() -> None:
     query = PolicyQuery(0, _native.STATUS_INVALID_ARGUMENT)
-    calc = calculator(query)
+    calc = cuda_calculator(query)
     calc._library.generativeqc_status_message = lambda status: b"invalid policy"
     with pytest.raises(RuntimeError, match="invalid policy"):
         initial_guess_for_systems(calc, [[("He", (0, 0, 0))]])
+
+
+@pytest.mark.parametrize(
+    "method,provider",
+    [(_native.METHOD_PBE_RKS, "minao"), (_native.METHOD_RHF, "huckel")],
+)
+def test_compiled_cuda_fleet_policy_preserves_shared_seed_domain(
+    method: int, provider: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from generativeqc import ecp
+
+    calc = cuda_calculator(PolicyQuery(99))
+    calc._library = _native.load_library(device="cpu")
+    calc._method = method
+    calc._initial_guess = InitialGuessSpec(provider)
+    light = [("He", (0, 0, 0))]
+    heavy = [("Ca", (0, 0, 0))]
+    assert initial_guess_for_systems(calc, [light, light]) is calc._initial_guess
+    assert initial_guess_for_systems(calc, [light, heavy]) is None
+    assert initial_guess_for_systems(calc, [heavy, light]) is None
+
+    # ECP terms without removed core electrons still invalidate the seed.
+    monkeypatch.setattr(
+        ecp,
+        "resolve_ecp",
+        lambda basis, atoms: ((0,), (object(),)) if len(atoms) == 2 else ((0,), ()),
+    )
+    assert initial_guess_for_systems(calc, [light, light + light]) is None
+
+    query = getattr(calc._library, CUDA_FLEET_QUERY)
+    descriptor = _native.InitialGuessAutoPolicyDescriptor
+    elements = (ctypes.c_int32 * 1)(2)
+    row = descriptor(
+        ctypes.sizeof(descriptor),
+        _native.ABI_VERSION,
+        method,
+        _native.BACKEND_CUDA,
+        _native.PRECISION_FP64,
+        _native.DENSITY_FITTING_NONE,
+        1,
+        0,
+        elements,
+        1,
+    )
+    items = (descriptor * 2)(row, row)
+    selected = calc._initial_guess.native().kind
+    output = ctypes.c_uint32(99)
+    items[0].has_ecp = 1  # A later error must not be hidden by fallback.
+    items[1].backend = _native.BACKEND_CPU_REFERENCE
+    assert (
+        query(items, 2, selected, ctypes.byref(output))
+        == _native.STATUS_INVALID_ARGUMENT
+    )
+    assert output.value == 99
+    items[1].abi_version += 1
+    assert (
+        query(items, 2, selected, ctypes.byref(output)) == _native.STATUS_ABI_MISMATCH
+    )
+    assert output.value == 99
 
 
 def test_automatic_requires_the_combined_native_policy(
@@ -283,15 +372,12 @@ def test_missing_system_query_does_not_guess_capacity_policy() -> None:
 
 
 @pytest.mark.parametrize("version,transport", [(1, 4), (2, 6)])
-def test_shape_v1_resource_planner_obeys_native_system_policy(
+def test_uncomposed_cpu_seed_planner_obeys_native_system_policy(
     monkeypatch: pytest.MonkeyPatch, version: int, transport: int
 ) -> None:
     """An eligible element/population must not override a native Hcore decision."""
     library = _native.load_library(device="cpu")
     monkeypatch.setattr(library, DEFAULT_QUERY, PolicyQuery(transport))
-    monkeypatch.setattr(
-        library, "generativeqc_resource_preliminary_cpu_shape_v2", None, raising=False
-    )
     monkeypatch.setattr(_native, "load_library", lambda *args, **kwargs: library)
     calc = Calculator("rhf", "sto-3g", device="cpu")
     systems = [[("He", (0, 0, 0))]]
@@ -299,7 +385,12 @@ def test_shape_v1_resource_planner_obeys_native_system_policy(
     topology = json.loads(target.identity.topology)
     topology["items"][0]["orbital"]["ecp_terms"] = 1
     target = replace(
-        target, identity=replace(target.identity, topology=json.dumps(topology))
+        target,
+        identity=replace(
+            target.identity,
+            topology=json.dumps(topology),
+            provider="uncomposed-provider-for-policy-test",
+        ),
     )
     query = SystemPolicyQuery(0)
     monkeypatch.setattr(

@@ -39,6 +39,9 @@ DfShellLaunch select_launch(unsigned architecture, DfShellLaunch context) {
   // Range scaling belongs to its shared geometry owner; unavailable classes
   // (including auxiliary g) retain polynomial lowering through this policy.
   context.rys = use_choice && choice.rys;
+  // A/B are the logical orientation, not the canonical unit's template
+  // arguments. In particular an untuned reverse class does not inherit Rys.
+  if constexpr (A < B) context.pairs = DfDerivativePairs::full_transposed;
   return context;
 }
 }  // namespace
@@ -59,6 +62,8 @@ cudaError_t launch_df_shell_derivative_panel(
       [&]<unsigned A, unsigned B, unsigned C>(const DfShellDispatch& entry) {
         if (status != cudaSuccess || (!full_domain && (A > 1 || B > 1 || C > 1 || A + B + C == 0)))
           return;
+        if constexpr (A < B)
+          if (pairs != DfDerivativePairs::full) return;
         status = entry.panel(o, x, select_launch<A, B, C>(architecture, context));
       });
   return status;
@@ -81,7 +86,14 @@ cudaError_t launch_df_shell_derivative_group(
                                             const DfShellDispatch& entry) {
     if (status != cudaSuccess || (!full_domain && (A > 1 || B > 1 || C > 1 || A + B + C == 0)))
       return;
-    status = entry.group(first, second, x, triangle, select_launch<A, B, C>(architecture, context));
+    if constexpr (A < B) {
+      if (pairs != DfDerivativePairs::full) return;
+      status =
+          entry.group(second, first, x, triangle, select_launch<A, B, C>(architecture, context));
+    } else {
+      status =
+          entry.group(first, second, x, triangle, select_launch<A, B, C>(architecture, context));
+    }
   });
   return status;
 }
@@ -108,6 +120,8 @@ cudaError_t launch_df_shell_derivative_packets(
       [&]<unsigned A, unsigned B, unsigned C>(const DfShellDispatch& entry) {
         if (status != cudaSuccess || (!full_domain && (A > 1 || B > 1 || C > 1 || A + B + C == 0)))
           return;
+        if constexpr (A < B)
+          if (pairs != DfDerivativePairs::full) return;
         status = entry.packets(orbital, auxiliary, select_launch<A, B, C>(architecture, context));
       });
   return status;

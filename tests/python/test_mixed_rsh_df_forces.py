@@ -8,6 +8,7 @@ dependent exchange is exact, matching the native mixed provider contract.
 from __future__ import annotations
 
 import ast
+import ctypes as ct
 import os
 from dataclasses import replace
 from fractions import Fraction
@@ -42,6 +43,8 @@ from generativeqc_compiler.method.stationary_gradient import (
     StationaryMeanField,
 )
 from generativeqc_compiler.tensor import execute
+
+CPU_MIXED_SYMBOL = "generativeqc_ks_snapshot_cpu_mixed_integral_gradient_v1"
 
 
 @pytest.mark.parametrize("spin", ("unpolarized", "polarized"))
@@ -470,7 +473,89 @@ def test_cpu_mixed_snapshot_is_revoked_by_warm_replay() -> None:
             snapshot.close()
 
 
-def test_cpu_mixed_dense_limit_rejects_before_snapshot_export(
+def test_cpu_native_mixed_lr_lease_and_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the legacy bounded route and verify transactional native leases."""
+    from generativeqc import _native
+    from generativeqc._ks_snapshot import NativeKsSnapshot
+
+    atoms = [("H", (0.0, 0.0, 0.0)), ("H", (0.15, 0.13, 1.5))]
+    calculator = Calculator(
+        method="wb97m-v",
+        basis="sto-3g",
+        device="cpu",
+        density_fitting="auto",
+        auxiliary_basis="def2-svp",
+        ks_options=KsOptions(
+            grid=GridSpec(radial_points=12, angular_polar=4, angular_azimuth=8)
+        ),
+    )
+    if not hasattr(calculator._library, CPU_MIXED_SYMBOL):
+        pytest.skip("native CPU mixed integral source is not packaged")
+    public_atoms = [Atom.from_value(atom) for atom in atoms]
+    with calculator.prepare_batch([atoms], warm_start=True) as batch:
+        batch.execute(strict=True, properties=("energy",))
+        native_force, work = batch._public_dft_cpu_force(0, public_atoms)
+        assert work["range_exchange_native_route"] == "prepared-cpu-mixed-df"
+        with monkeypatch.context() as patch:
+            patch.setattr(calculator._library, CPU_MIXED_SYMBOL, None)
+            fallback_force, fallback_work = batch._public_dft_cpu_force(0, public_atoms)
+        assert "range_exchange_native_route" not in fallback_work
+        np.testing.assert_allclose(native_force, fallback_force, atol=2e-9, rtol=0)
+
+        snapshot = NativeKsSnapshot(batch, 0)
+        try:
+            range_cap = work["native_range_numeric_bytes"]
+            publication_cap = work["native_integral_resources"][
+                "compact_source_publication_host_peak_bytes"
+            ]
+            exact = snapshot.cpu_mixed_integral_derivatives(
+                len(atoms), publication_cap, range_cap
+            )
+            assert exact is not None
+            assert exact[2]["native_range_numeric_bytes"] == range_cap
+
+            evaluate = getattr(calculator._library, CPU_MIXED_SYMBOL)
+            values = np.full(15 * len(atoms), 2.0, dtype=np.float64)
+            receipt = np.full(13, 3, dtype=np.uint64)
+
+            def evaluate_into(count: int, host_cap: int, lr_cap: int) -> int:
+                return evaluate(
+                    batch._batch,
+                    snapshot._handle,
+                    values.ctypes.data_as(ct.POINTER(ct.c_double)),
+                    count,
+                    host_cap,
+                    lr_cap,
+                    receipt.ctypes.data_as(ct.POINTER(ct.c_uint64)),
+                    receipt.size,
+                )
+
+            assert (
+                evaluate_into(values.size - 1, publication_cap, range_cap)
+                == _native.STATUS_INVALID_ARGUMENT
+            )
+            assert (
+                evaluate_into(values.size, publication_cap - 1, range_cap)
+                == _native.STATUS_OUT_OF_MEMORY
+            )
+            assert (
+                evaluate_into(values.size, publication_cap, range_cap - 1)
+                == _native.STATUS_OUT_OF_MEMORY
+            )
+            batch.execute(strict=True, properties=("energy",))
+            assert (
+                evaluate_into(values.size, publication_cap, range_cap)
+                != _native.STATUS_SUCCESS
+            )
+            np.testing.assert_array_equal(values, 2.0)
+            np.testing.assert_array_equal(receipt, 3)
+        finally:
+            snapshot.close()
+
+
+def test_cpu_mixed_host_budget_rejects_before_snapshot_export(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from types import SimpleNamespace
@@ -482,7 +567,10 @@ def test_cpu_mixed_dense_limit_rejects_before_snapshot_export(
 
     def oversized_inventory(basis: Any, **options: Any) -> Any:
         metadata = SimpleNamespace(
-            natom=basis.natom, nao=65, nprimitive=basis.nprimitive, shells=basis.shells
+            natom=basis.natom,
+            nao=2048,
+            nprimitive=basis.nprimitive,
+            shells=basis.shells,
         )
         return original_inventory(metadata, **options)
 
@@ -492,7 +580,7 @@ def test_cpu_mixed_dense_limit_rejects_before_snapshot_export(
 
     def unexpected_export(*args: Any, **kwargs: Any) -> None:
         raise AssertionError(
-            "unsupported orbital domain must reject before snapshot export"
+            "insufficient host budget must reject before snapshot export"
         )
 
     monkeypatch.setattr(StationaryKsState, "from_native", unexpected_export)
@@ -512,7 +600,7 @@ def test_cpu_mixed_dense_limit_rejects_before_snapshot_export(
     )
     with (
         calc.prepare_batch([atoms]) as batch,
-        pytest.raises(ValueError, match="dense-export"),
+        pytest.raises(ValueError, match="additional-host byte budget"),
     ):
         batch._public_dft_cpu_force(0, tuple(Atom.from_value(atom) for atom in atoms))
 
@@ -648,6 +736,12 @@ def test_complete_mixed_df_forces_against_independent_energies(
             assert work["range_exchange_primitive_records"] > 0
             assert work["primitive_records"] == work["primitive_record_bound"]
             assert not work["density_fitted_response_resources_included"]
+            if (
+                basis_name == "sto-3g"
+                and os.environ.get("GENERATIVEQC_TEST_CPU_FORCE_AOT") == "1"
+            ):
+                assert work["range_exchange_native_route"] == "prepared-cpu-mixed-df"
+                assert work["range_exchange_runtime_compilations"] == 0
         assert cold.energy == pytest.approx(
             _mixed_pyscf_energy(calc, atoms, spin), abs=2e-8
         )

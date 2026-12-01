@@ -9,10 +9,12 @@
 #include "dft/ao_grid.hpp"
 #include "dft/density_source.hpp"
 #include "dft/grid.hpp"
+#include "dft/semilocal_point_value.hpp"
 
 namespace generativeqc::dft {
 
 enum class SemilocalFamily : std::uint32_t;
+struct CudaXcPointProgram;
 
 /** LDA tail-v1: exact positive-density formula, analytic zero-density limit,
  * and explicit rejection of negative or non-finite density. No clipping or
@@ -165,14 +167,6 @@ SpinXcIntegral integrate_pbe_uks_scaled(const AoBasis& basis, const MolecularGri
  */
 inline constexpr const char* kB3lypProductionTailPolicy =
     "b3lyp-vwn-rpa-tail-v1/density-vacuum-1e-18";
-struct SemilocalPointValue {
-  double energy{};
-  double rho[2]{};
-  double gradient[2][3]{};
-  /** Coefficient of grad(phi_mu).grad(phi_nu), i.e. vtau/2 when tau is active. */
-  double kinetic[2]{};
-};
-
 using SemilocalPointEvaluator = SemilocalPointValue (*)(const double rho[2],
                                                         const double (&gradient)[2][3],
                                                         const double tau[2]);
@@ -187,6 +181,8 @@ struct SemilocalPointProgram {
   unsigned ingredient_mask{};
   unsigned domain_version{};
   SemilocalPointEvaluator evaluate{};
+  /** Only explicit user artifacts carry a prepared-owner-local CUDA module. */
+  const CudaXcPointProgram* cuda_program{};
 };
 
 /** Restricted coefficients are derivatives with respect to original total
@@ -317,17 +313,19 @@ SpinXcIntegral integrate_pbe_uks_with_tail(const AoBasis& basis, const Molecular
 struct PbeStationaryXcDerivative {
   double energy{};
   std::vector<double> gradient;
+  // Optional source-major AO-center, grid-translation and Becke blocks.
+  std::vector<double> components;
 };
 PbeStationaryXcDerivative stationary_pbe_xc_derivative(
     const AoBasis& basis, const MolecularGrid& grid,
     const std::vector<std::vector<double>>& density, std::size_t tile_points,
-    double exchange_scale = 1.0, double correlation_scale = 1.0);
+    double exchange_scale = 1.0, double correlation_scale = 1.0, bool split = false);
 
 /** The same analytic moving-grid GGA AO/Becke pullback with the canonical
  * generated B3LYP semilocal point response used by the prepared CPU SCF. */
 PbeStationaryXcDerivative stationary_b3lyp_xc_derivative(
     const AoBasis& basis, const MolecularGrid& grid,
-    const std::vector<std::vector<double>>& density, std::size_t tile_points);
+    const std::vector<std::vector<double>>& density, std::size_t tile_points, bool split = false);
 
 /** Dispatch the mathematically bound stationary XC geometry source by the
  * generated native family code. Missing or unqualified implementations reject
@@ -336,14 +334,22 @@ PbeStationaryXcDerivative stationary_b3lyp_xc_derivative(
 PbeStationaryXcDerivative stationary_curated_xc_derivative(
     const AoBasis& basis, const MolecularGrid& grid,
     const std::vector<std::vector<double>>& density, std::size_t tile_points,
-    SemilocalFamily family, double exchange_scale, double correlation_scale);
+    SemilocalFamily family, double exchange_scale, double correlation_scale, bool split = false);
 
 /** Use the prepared SCF's compiled semilocal program for the same analytic
  * AO, moving-grid and partition pullback as curated LDA/GGA/meta-GGA methods. */
 PbeStationaryXcDerivative stationary_program_xc_derivative(
     const AoBasis& basis, const MolecularGrid& grid,
     const std::vector<std::vector<double>>& density, std::size_t tile_points,
-    const SemilocalPointProgram& program);
+    const SemilocalPointProgram& program, bool split = false);
+
+/** Whether a curated family's SCF point evaluator has a stationary pullback. */
+bool has_stationary_curated_xc_derivative(SemilocalFamily family) noexcept;
+
+/** Owned numeric peak for the split pullback, excluding the borrowed SCF
+ * snapshot and caller publication buffers. Used by planning and execution. */
+std::size_t stationary_xc_component_capacity(std::size_t aos, std::size_t atoms, std::size_t points,
+                                             std::size_t tile_points);
 
 }  // namespace generativeqc::dft
 

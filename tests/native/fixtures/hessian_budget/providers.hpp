@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -16,13 +17,27 @@
 #include "dft/hessian_aot.hpp"
 #include "generated_dispersion_scalar.hpp"
 
+namespace stub {
+inline bool moving_jacobian = false;
+inline std::size_t largest_tracked_request{};
+inline constexpr std::size_t moving_jacobian_bytes = 1024;
+}  // namespace stub
+
 namespace generativeqc::runtime {
 /** Route the owner's ledger-aware allocation calls through the same instrumented
- * host CUDA double as its mocked providers. Real ledger admission is tested
- * separately at the public CUDA endpoint. */
+ * host CUDA double as its mocked providers. The double has no host ledger, so
+ * it only simulates device allocation failures. */
+inline cudaError_t resource_cuda_malloc(void** output, std::size_t bytes,
+                                        bool* host_oom = nullptr) {
+  if (host_oom) {
+    *host_oom = false;
+    stub::largest_tracked_request = std::max(stub::largest_tracked_request, bytes);
+  }
+  return cudaMalloc(output, bytes);
+}
 template <class T>
 inline cudaError_t resource_cuda_malloc(T** output, std::size_t bytes) {
-  return cudaMalloc(reinterpret_cast<void**>(output), bytes);
+  return resource_cuda_malloc(reinterpret_cast<void**>(output), bytes);
 }
 inline cudaError_t resource_cuda_free(void* pointer) { return cudaFree(pointer); }
 namespace cuda_trace {
@@ -67,8 +82,13 @@ inline std::size_t points = 8;
 inline unsigned spins = 1;
 inline bool df = false, range_df = false;
 inline bool canonical_source_limit = false;
+inline constexpr std::size_t mixed_exact_bytes = 2048;
+inline bool allow_mixed_exact = false;
 inline bool retain_df_tape = false;
+inline bool fitted_projection = false;
 inline constexpr std::size_t df_tape_bytes = 256;
+inline constexpr std::size_t transition_workspace_bytes = 512;
+inline std::optional<std::size_t> live_bytes_at_transition_refusal;
 inline std::size_t screened_exact_preparations = 0;
 enum class Provider { none, core, induced, exact, raw_df, fitted, raw_df_range, fitted_range, ecp };
 inline Provider reject_provider = Provider::none;
@@ -165,6 +185,10 @@ cudaError_t cuda_wb97mv_grid_workspace(const CudaWb97mvGridShape&, const CudaWb9
   bytes = o.replay_nuclear_maps && o.max_workspace_bytes >= stub::grid_parallel()
               ? stub::grid_parallel()
               : stub::grid_scalar();
+  if (stub::moving_jacobian && o.replay_nuclear_maps &&
+      o.max_point_linearization_bytes >= stub::moving_jacobian_bytes &&
+      o.max_workspace_bytes - bytes >= stub::moving_jacobian_bytes)
+    bytes += stub::moving_jacobian_bytes;
   return cudaSuccess;
 }
 CudaWb97mvGridResponse::CudaWb97mvGridResponse() = default;
@@ -236,6 +260,8 @@ generativeqc_status CudaKsOneElectronResponse::prepare(
 CudaKsOneElectronWork CudaKsOneElectronResponse::work() const noexcept { return impl_->work; }
 struct CudaKsWb97mvResponse::Impl : stub::Storage {
   CudaKsWb97mvResponseWork work;
+  void* transition_workspace{};
+  ~Impl() { cudaFree(transition_workspace); }
 };
 CudaKsWb97mvResponse::CudaKsWb97mvResponse() = default;
 CudaKsWb97mvResponse::~CudaKsWb97mvResponse() = default;
@@ -255,17 +281,30 @@ generativeqc_status CudaKsWb97mvResponse::retain_integrals(std::size_t, bool, st
 cudaError_t CudaKsWb97mvResponse::retain_fixed_grid_points(std::size_t) noexcept {
   return cudaSuccess;  // Decline optional residency without charging the mandatory budget.
 }
-cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::CudaCpksShape&,
-                                                            std::size_t) noexcept {
-  return cudaSuccess;
+cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::CudaCpksShape& shape,
+                                                            std::size_t lease) noexcept {
+  if (!can_seed_fitted_operator(shape) || has_transition_builder()) return cudaSuccess;
+  if (lease < stub::transition_workspace_bytes) {
+    stub::live_bytes_at_transition_refusal = stub::live_bytes;
+    return cudaSuccess;  // A refused optional lease is not a provider failure.
+  }
+  const auto error = cudaMalloc(&impl_->transition_workspace, stub::transition_workspace_bytes);
+  if (error == cudaErrorMemoryAllocation) return cudaSuccess;
+  if (error == cudaSuccess) {
+    impl_->work.transition_workspace_bytes = stub::transition_workspace_bytes;
+    impl_->work.device_bytes += stub::transition_workspace_bytes;
+  }
+  return error;
 }
 bool CudaKsWb97mvResponse::can_seed_direct_operator(const response::CudaCpksShape&) const noexcept {
   return false;
 }
 bool CudaKsWb97mvResponse::can_seed_fitted_operator(const response::CudaCpksShape&) const noexcept {
-  return false;
+  return stub::df && stub::fitted_projection;
 }
-bool CudaKsWb97mvResponse::has_transition_builder() const noexcept { return false; }
+bool CudaKsWb97mvResponse::has_transition_builder() const noexcept {
+  return impl_->transition_workspace != nullptr;
+}
 cudaError_t CudaKsWb97mvResponse::retain_metric_projection(const double*, std::size_t) noexcept {
   return cudaSuccess;
 }
@@ -312,8 +351,12 @@ generativeqc_status CudaKsWb97mvNuclearJk::prepare(methods::PreparedBatch&, std:
   stub::screened_exact_preparations += screened_frozen;
   impl_ = std::make_unique<Impl>();
   impl_->work.omitted_frozen_source_groups = screened_frozen ? 1 : 0;
-  impl_->work.workspace_bytes = 1700;
-  return impl_->allocate(1700, options.max_workspace_bytes, stub::Provider::exact);
+  if (stub::allow_mixed_exact && !screened_frozen && options.prefer_fresh_direction_batches &&
+      options.max_frozen_multi_right_bytes >= stub::mixed_exact_bytes)
+    impl_->work.frozen_multi_right_bytes = stub::mixed_exact_bytes;
+  impl_->work.workspace_bytes = 1700 + impl_->work.frozen_multi_right_bytes;
+  return impl_->allocate(impl_->work.workspace_bytes, options.max_workspace_bytes,
+                         stub::Provider::exact);
 }
 const CudaWb97mvJkWork& CudaKsWb97mvNuclearJk::work() const noexcept { return impl_->work; }
 #define STUB_PROVIDER(CLASS, OPTIONS, WORK, BYTES, ID, REF)                                \

@@ -9,6 +9,7 @@
 #include "api/handles.hpp"
 #include "api/ks_cpu_df_host_budget.hpp"
 #include "api/provider_initialization_intent.hpp"
+#include "dft/dispersion/d4_resources.hpp"
 #include "dft/grid.hpp"
 #include "integrals/ecp.hpp"
 #include "methods/dft_method_preparation.hpp"
@@ -69,13 +70,11 @@ generativeqc_device_resources* make_resources() {
 }  // namespace
 
 namespace generativeqc::methods {
-std::unique_ptr<PreparedCalculation> prepare_calculation(core::ContextState&, const core::System&,
-                                                         const generativeqc_method_descriptor&,
-                                                         const core::System*,
-                                                         const named_ks::Dispersion* dispersion,
-                                                         std::uint64_t dispersion_bytes,
-                                                         std::uint64_t packed_eri_bytes) {
-  require(!dispersion && !dispersion_bytes && !packed_eri_bytes,
+std::unique_ptr<PreparedCalculation> prepare_calculation(
+    core::ContextState&, const core::System&, const generativeqc_method_descriptor&,
+    const core::System*, const named_ks::Dispersion* dispersion, std::uint64_t dispersion_bytes,
+    std::uint64_t packed_eri_bytes, std::uint64_t shell_eri_cache_bytes) {
+  require(!dispersion && !dispersion_bytes && !packed_eri_bytes && !shell_eri_cache_bytes,
           "legacy metadata factory received named KS resources");
   return std::make_unique<MetadataPlan>();
 }
@@ -94,11 +93,13 @@ const Method* find_method(std::string_view) noexcept { std::abort(); }
 const Method* cpu_df_energy_program(std::string_view) noexcept { std::abort(); }
 void electronic_options(const Method&, generativeqc_ks_options&) noexcept { std::abort(); }
 void validate_bound_basis(const Method&, const core::System&) { std::abort(); }
+const Method* cpu_r2scan3c_host_program(std::string_view) noexcept { std::abort(); }
 }  // namespace named_ks
 namespace detail {
 // Any entry into the DF host admission path violates this metadata-only probe.
 scf::ScfOptions dft_options(const generativeqc_method_descriptor&, generativeqc_backend,
-                            NativeKsExecutionPlan&) {
+                            NativeKsExecutionPlan&,
+                            std::shared_ptr<const dft::SemilocalPointProgram>) {
   std::abort();
 }
 dft::GridSpec ks_grid_options(const generativeqc_method_descriptor&, scf::ScfOptions&,
@@ -126,8 +127,16 @@ std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System&
   std::abort();
 }
 namespace initial_guess {
-// The fake CUDA context must not enter CPU Direct HF resource admission.
+// The fake CUDA context must not enter CPU Direct initial-guess planning.
 std::optional<PreliminaryOptions> preliminary_options(const generativeqc_initial_guess_options*) {
+  std::abort();
+}
+void resolve_automatic_preliminary_guess(const core::System&, const ResolvedFockBuild&,
+                                         ScfOptions&) {
+  std::abort();
+}
+CpuPreliminaryInventory cpu_direct_preliminary_inventory(const core::System&,
+                                                         const PreliminaryOptions&, bool) {
   std::abort();
 }
 }  // namespace initial_guess
@@ -139,6 +148,13 @@ std::size_t ecp_workspace_capacity(const core::System&) { std::abort(); }
 
 namespace generativeqc::dft {
 std::size_t grid_point_count(const core::System&, const GridSpec&) { std::abort(); }
+namespace dispersion {
+// This metadata-only probe must never size the real D4/gCP correction workspace.
+R2scan3cCorrectionResourceUsage ks_r2scan3c_resource_usage(generativeqc_backend,
+                                                           std::span<const std::uint32_t>) {
+  std::abort();
+}
+}  // namespace dispersion
 }  // namespace generativeqc::dft
 
 namespace generativeqc::molecule {

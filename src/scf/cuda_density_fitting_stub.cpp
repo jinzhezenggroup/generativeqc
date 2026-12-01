@@ -183,6 +183,18 @@ generativeqc_status create_cuda_density_fitting_jk_plan_from_source(
       ao_pair_tile, plan, diagnostics, detail);
 }
 
+generativeqc_status create_cuda_density_fitting_jk_plan_from_source(
+    int device_id, CudaDensityFittingIntegralSource** source, std::size_t batch_size,
+    std::size_t nbf, std::size_t naux, const std::vector<double>& metrics,
+    double relative_threshold, std::size_t auxiliary_tile, std::size_t ao_pair_tile,
+    CudaDensityFittingJkPlan** plan, std::vector<CudaDensityFittingMetricDiagnostic>& diagnostics,
+    std::string& detail, bool retain_three_center, DfValueStorageOptions storage,
+    std::size_t automatic_rhf_rank, std::optional<std::size_t>) {
+  return create_cuda_density_fitting_jk_plan_from_source(
+      device_id, source, batch_size, nbf, naux, metrics, relative_threshold, auxiliary_tile,
+      ao_pair_tile, plan, diagnostics, detail, retain_three_center, storage, automatic_rhf_rank);
+}
+
 generativeqc_status generate_cuda_density_fitting_transformed_tile(
     CudaDensityFittingIntegralSource*, std::size_t, std::size_t, std::size_t, std::size_t,
     std::size_t, std::int64_t, const double*, void*, double*, std::string& detail) {
@@ -385,8 +397,8 @@ solver::PhysicalFockFrame evaluate_cuda_density_fitting_final_fock(
     const std::vector<reference::Matrix>&, const reference::Matrix&) {
   throw std::runtime_error("CUDA physical Fock evaluation is unavailable");
 }
-solver::FinalStateOperations cuda_density_fitting_final_state_operations(
-    CudaDensityFittingJkPlan*) {
+solver::FinalStateOperations cuda_density_fitting_final_state_operations(CudaDensityFittingJkPlan*,
+                                                                         const reference::Matrix*) {
   throw std::runtime_error("CUDA final-state validation is unavailable");
 }
 bool validate_cuda_density_fitting_eigen_frame(CudaDensityFittingJkPlan*, const reference::Matrix&,

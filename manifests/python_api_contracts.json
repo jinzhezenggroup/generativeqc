@@ -323,6 +323,7 @@
     "generativeqc.experimental.array_api.unique_inverse": "generativeqc/experimental/array_api.py:unique_inverse",
     "generativeqc.experimental.array_api.unique_values": "generativeqc/experimental/array_api.py:unique_values",
     "generativeqc.experimental.array_api.unstack": "generativeqc/experimental/array_api.py:unstack",
+    "generativeqc.experimental.array_api.upload_cuda_dlpack": "generativeqc/experimental/_array_api_cuda_interop.py:upload_cuda_dlpack",
     "generativeqc.experimental.array_api.value_and_grad": "generativeqc/experimental/array_api.py:value_and_grad",
     "generativeqc.experimental.array_api.var": "generativeqc/experimental/array_api.py:var",
     "generativeqc.experimental.array_api.vecdot": "generativeqc/experimental/array_api.py:vecdot",
@@ -449,6 +450,8 @@
     "generativeqc.extensions.xc.NativeUserExpression": "generativeqc/_xc_user_expression.py:NativeUserExpression",
     "generativeqc.extensions.xc.UserExpressionProgram": "generativeqc_compiler/xc/user_expression_program.py:UserExpressionProgram",
     "generativeqc.extensions.xc.compile_expression": "generativeqc/extensions/xc.py:compile_expression",
+    "generativeqc.extensions.xc.CompiledExpressionMethod": "generativeqc/_xc_user_ks.py:CompiledExpressionMethod",
+    "generativeqc.extensions.xc.compile_expression_method": "generativeqc/extensions/xc.py:compile_expression_method",
     "generativeqc.extensions.xc.expression_program": "generativeqc/extensions/xc.py:expression_program",
     "generativeqc.experimental.integral_autodiff.IntegralGradient": "generativeqc/experimental/integral_autodiff.py:IntegralGradient",
     "generativeqc.experimental.integral_autodiff.IntegralRHF": "generativeqc/experimental/integral_autodiff.py:IntegralRHF",
@@ -7803,6 +7806,17 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
+    "generativeqc/experimental/_array_api_cuda_interop.py:upload_cuda_dlpack": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "backends": "docs/reference/python_contracts.md#python-array-backends",
+        "errors": "docs/reference/python_contracts.md#python-array-errors",
+        "ownership": "docs/reference/python_contracts.md#python-array-ownership",
+        "values": "docs/reference/python_contracts.md#python-array-values"
+      }
+    },
     "generativeqc_compiler/array_api/trace.py:input_array": {
       "kind": "function",
       "profile": "transformation",
@@ -9398,6 +9412,14 @@
         "values": "docs/developer/custom_xc_expressions.md#xc-expression-values"
       }
     },
+    "generativeqc_compiler/xc/user_expression.py:UserExpression.features": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/developer/custom_xc_expressions.md#xc-expression-values"
+      }
+    },
     "generativeqc_compiler/xc/user_expression.py:UserExpression.identity": {
       "kind": "function",
       "profile": "accessor",
@@ -9493,6 +9515,26 @@
         "errors": "docs/developer/custom_xc_expressions.md#xc-expression-native",
         "ownership": "docs/developer/custom_xc_expressions.md#xc-expression-native",
         "values": "docs/developer/custom_xc_expressions.md#xc-expression-native"
+      }
+    },
+    "generativeqc/_xc_user_ks.py:CompiledExpressionMethod": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/developer/custom_xc_expressions.md#xc-expression-method",
+        "values": "docs/developer/custom_xc_expressions.md#xc-expression-method"
+      }
+    },
+    "generativeqc/extensions/xc.py:compile_expression_method": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "backends": "docs/developer/custom_xc_expressions.md#xc-expression-method",
+        "behavior": "docstring",
+        "errors": "docs/developer/custom_xc_expressions.md#xc-expression-method",
+        "ownership": "docs/developer/custom_xc_expressions.md#xc-expression-method",
+        "values": "docs/developer/custom_xc_expressions.md#xc-expression-method"
       }
     },
     "generativeqc/extensions/xc.py:expression_program": {

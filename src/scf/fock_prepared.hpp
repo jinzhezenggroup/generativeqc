@@ -60,6 +60,12 @@ struct CpuPackedEriPreparation {
   PackedEriContraction contraction{PackedEriContraction::Streamed};
 };
 
+/** Optional cache for full-range CPU shell-direct Fock values. Unlike packed
+ * storage, the cap is not an admission threshold: missing blocks are rebuilt. */
+struct CpuShellEriPreparation {
+  std::size_t maximum_cache_bytes;
+};
+
 /** Reject an unsupported exact-value request or a fleet that cannot fit all
  * of its retained ERIs. Performs no preparation or numeric allocation. */
 void preflight_packed_eri(const ResolvedFockBuild& strategy, std::span<const core::System> systems,
@@ -103,7 +109,8 @@ class PreparedFockPlan {
                    unsigned retained_direct_derivative_order = 0,
                    unsigned retained_fitted_derivative_order = 0,
                    FockOccupiedProjectionReservation projection_reservation = {},
-                   std::optional<CpuPackedEriPreparation> packed_eri = {});
+                   std::optional<CpuPackedEriPreparation> packed_eri = {},
+                   std::optional<CpuShellEriPreparation> shell_eri = {});
   /** Own explicit differentiable integral values for an unscreened HF solve.
    * CUDA uses a retained dense integral provider; CPU uses the exact source view.
    * No integral or force provider is evaluated during construction. Such a plan

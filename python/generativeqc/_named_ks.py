@@ -7,8 +7,10 @@ owner executes and combines all terms before publishing its result.
 from __future__ import annotations
 
 import ctypes as ct
+import json
 from dataclasses import dataclass
 from enum import IntEnum
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -60,6 +62,29 @@ class _CatalogBindingV2(ct.Structure):
     ]
 
 
+class _CatalogBindingV3(ct.Structure):
+    _fields_ = [
+        *_CatalogBindingV2._fields_,
+        ("graph_data", ct.c_void_p),
+        ("graph_size", ct.c_size_t),
+        ("manifest_identity", ct.c_char_p),
+    ]
+
+
+_NAMED_CATALOG_LOOKUP_SYMBOLS = (
+    "generativeqc_ks_catalog_lookup_v3",
+    "generativeqc_ks_catalog_lookup_v2",
+    "generativeqc_ks_catalog_lookup_v1",
+)
+
+
+def _has_named_catalog_lookup(library: Any) -> bool:
+    return any(
+        getattr(library, name, None) is not None
+        for name in _NAMED_CATALOG_LOOKUP_SYMBOLS
+    )
+
+
 class _ExecutionPolicyResult(ct.Structure):
     _fields_ = [
         ("struct_size", ct.c_uint32),
@@ -90,6 +115,19 @@ class NamedModel:
     graph: Any
     correction_role: CorrectionRole | None
     facade_carrier: str | None
+
+
+@dataclass(frozen=True)
+class _NamedCatalogBinding:
+    """Validated identity fields published by the selected native catalog."""
+
+    identifier: str
+    identity: str
+    spin: str
+    correction_role: CorrectionRole | None
+    facade_carrier: str | None
+    graph_data: bytes | None = None
+    manifest_identity: str | None = None
 
 
 @dataclass(frozen=True)
@@ -251,17 +289,24 @@ def registry_carrier(library: Any, selector: str) -> int | None:
     return carrier.value
 
 
-def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel | None:
-    """Use native name/role selection and authenticate the public graph view.
-
-    Compatibility libraries report no role. A current library's miss is
-    explicit; its failures or malformed receipts never retry the old protocol.
-    """
-    query = getattr(library, "generativeqc_ks_catalog_lookup_v2", None)
-    binding_type = _CatalogBindingV2
+def _lookup_named_catalog_binding(
+    library: Any, selector: str, backend: int, *, with_graph: bool = False
+) -> _NamedCatalogBinding | None:
+    query = (
+        getattr(library, "generativeqc_ks_catalog_lookup_v3", None)
+        if with_graph
+        else None
+    )
+    binding_type = _CatalogBindingV3
+    if query is None:
+        query = getattr(library, "generativeqc_ks_catalog_lookup_v2", None)
+        binding_type = _CatalogBindingV2
     if query is None:
         query = getattr(library, "generativeqc_ks_catalog_lookup_v1", None)
         binding_type = _CatalogBinding
+    if query is None and not with_graph:
+        query = getattr(library, "generativeqc_ks_catalog_lookup_v3", None)
+        binding_type = _CatalogBindingV3
     if query is None:
         return None
     name = selector.encode("utf-8")
@@ -278,6 +323,9 @@ def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel
         raise RuntimeError("invalid native KS catalog binding ABI")
     role = getattr(binding, "correction_role", None)
     carrier_id = getattr(binding, "facade_carrier", 0)
+    graph_pointer = getattr(binding, "graph_data", None)
+    graph_size = getattr(binding, "graph_size", 0)
+    manifest_digest = getattr(binding, "manifest_identity", None)
     if (
         binding.identifier is None
         and binding.identity is None
@@ -285,6 +333,8 @@ def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel
         and role in (None, 0)
         and not carrier_id
     ):
+        if graph_pointer or graph_size or manifest_digest is not None:
+            raise RuntimeError("native KS catalog miss carries graph data")
         return None
     if (
         binding.identifier is None
@@ -292,6 +342,11 @@ def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel
         or binding.spin not in (1, 2)
     ):
         raise RuntimeError("incomplete native KS catalog binding")
+    try:
+        identifier = binding.identifier.decode("utf-8")
+        identity = binding.identity.decode("ascii")
+    except UnicodeDecodeError as error:
+        raise RuntimeError("invalid native KS catalog identity encoding") from error
     if role is not None:
         try:
             role = CorrectionRole(role)
@@ -306,16 +361,141 @@ def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel
             raise RuntimeError("native KS facade carrier disagrees with spin")
     if (role is CorrectionRole.INTRINSIC) != (facade_carrier == "pbe-d4-rks"):
         raise RuntimeError("native KS catalog correction role disagrees with carrier")
+    graph_data = manifest_identity = None
+    if binding_type is _CatalogBindingV3:
+        from generativeqc_compiler.method.named_ks_graph import MAX_NAMED_KS_GRAPH_BYTES
+
+        if (
+            not graph_pointer
+            or not 0 < graph_size <= MAX_NAMED_KS_GRAPH_BYTES
+            or not manifest_digest
+            or len(manifest_digest) != 64
+            or not manifest_digest.isascii()
+        ):
+            raise RuntimeError("incomplete native KS catalog graph receipt")
+        graph_data = ct.string_at(graph_pointer, graph_size)
+        manifest_identity = manifest_digest.decode("ascii")
+    return _NamedCatalogBinding(
+        identifier,
+        identity,
+        "unpolarized" if binding.spin == 1 else "polarized",
+        role,
+        facade_carrier,
+        graph_data,
+        manifest_identity,
+    )
+
+
+def native_named_model_identity(
+    library: Any, selector: str, backend: int
+) -> str | None:
+    """Return one selected catalog identity without constructing compiler IR.
+
+    A missing lookup ABI retains compatibility for older libraries. Once the
+    selected library advertises a lookup ABI, a catalog miss or malformed result
+    is authoritative and cannot fall back to Python method discovery. Identity-
+    only v1/v2 queries stay preferred; a v3-only library remains authoritative
+    through its checked construction receipt, without decoding it to compiler IR.
+    """
+    has_lookup = _has_named_catalog_lookup(library)
+    if not has_lookup:
+        return None
+    binding = _lookup_named_catalog_binding(library, selector, backend)
+    if binding is None:
+        raise NotImplementedError(
+            f"selected native KS catalog does not contain {selector!r}"
+        )
+    return binding.identity
+
+
+def matches_catalog_method(
+    library: Any, graph: Any, selector: str, backend: int, *, legacy_identifier: str
+) -> bool:
+    """Match a prepared capability by exact graph, not by its facade label."""
+    binding = _lookup_named_catalog_binding(library, selector, backend)
+    if binding is not None:
+        return binding.spin == graph.spin and binding.identity == graph.identity
+    if _has_named_catalog_lookup(library):
+        return False
 
     from generativeqc_compiler.method import resolve_method
 
-    graph = resolve_method(
-        binding.identifier.decode("utf-8"),
-        spin="unpolarized" if binding.spin == 1 else "polarized",
+    return graph.identity == resolve_method(legacy_identifier, spin=graph.spin).identity
+
+
+def matches_bound_catalog_manifest(
+    library: Any, graph: Any, selector: str, backend: int, *, legacy_identifier: str
+) -> bool:
+    """Match a basis-bound correction by its full catalog provenance, not only science."""
+    if getattr(library, "generativeqc_ks_catalog_lookup_v3", None) is not None:
+        binding = _lookup_named_catalog_binding(
+            library, selector, backend, with_graph=True
+        )
+        return (
+            binding is not None
+            and binding.correction_role is CorrectionRole.BOUND
+            and binding.identifier == graph.identifier
+            and binding.spin == graph.spin
+            and binding.identity == graph.identity
+            and binding.manifest_identity == graph.manifest_identity
+        )
+
+    # An identity-only catalog cannot attest full provenance. Keep the previous
+    # comparison for libraries that do not implement the manifest protocol.
+    from generativeqc_compiler.method import resolve_method
+
+    return (
+        graph.manifest_identity
+        == resolve_method(legacy_identifier, spin=graph.spin).manifest_identity
     )
-    if graph.identity.encode("ascii") != binding.identity:
+
+
+@lru_cache(maxsize=256)
+def _resolve_authenticated_catalog_graph(
+    identifier: str,
+    spin: str,
+    identity: str,
+    graph_data: bytes | None,
+    manifest_identity: str | None,
+) -> Any:
+    """Cache only verified graphs, keyed by the full current or legacy receipt."""
+    if graph_data is None:
+        from generativeqc_compiler.method import resolve_method
+
+        graph = resolve_method(identifier, spin=spin)
+    else:
+        from generativeqc_compiler.method.named_ks_graph import decode_named_ks_graph
+
+        try:
+            graph = decode_named_ks_graph(graph_data, identifier=identifier, spin=spin)
+        except (TypeError, ValueError, ArithmeticError, RecursionError) as error:
+            raise RuntimeError("invalid native KS catalog graph receipt") from error
+        if graph.manifest_identity != manifest_identity:
+            raise RuntimeError(
+                "native KS catalog manifest identity disagrees with graph"
+            )
+    if graph.identity != identity:
         raise RuntimeError("native KS catalog identity disagrees with Python metadata")
-    return NamedModel(graph, role, facade_carrier)
+    return graph
+
+
+def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel | None:
+    """Use native name/role selection and authenticate the public graph view.
+
+    Compatibility libraries report no role. A current library's miss is
+    explicit; its failures or malformed receipts never retry the old protocol.
+    """
+    binding = _lookup_named_catalog_binding(library, selector, backend, with_graph=True)
+    if binding is None:
+        return None
+    graph = _resolve_authenticated_catalog_graph(
+        binding.identifier,
+        binding.spin,
+        binding.identity,
+        binding.graph_data,
+        binding.manifest_identity,
+    )
+    return NamedModel(graph, binding.correction_role, binding.facade_carrier)
 
 
 def select_named_program(library: Any, graph: Any, backend: int) -> bytes | None:
@@ -330,6 +510,26 @@ def select_named_program(library: Any, graph: Any, backend: int) -> bytes | None
         library, query(graph.identity.encode("ascii"), backend, ct.byref(selected))
     )
     return selected.value
+
+
+def direct_cpu_d4_program(library: Any, graph: Any) -> bytes | None:
+    """Identify a complete native correction with a qualified Direct envelope."""
+    if graph is None:
+        return None
+    program = select_named_program(library, graph, _native.BACKEND_CPU_REFERENCE)
+    return (
+        program
+        if program
+        in (
+            b"libxc:pbe-d4(bj-eeq-atm)",
+            b"libxc-uks:pbe-d4(bj-eeq-atm)",
+            b"libxc:pbe0-d4(bj-eeq-atm)",
+            b"libxc-uks:pbe0-d4(bj-eeq-atm)",
+            b"b3lyp-d4(bj-eeq-atm)-rks",
+            b"b3lyp-d4(bj-eeq-atm)-uks",
+        )
+        else None
+    )
 
 
 def select_cpu_df_energy_program(library: Any, graph: Any) -> bytes | None:
@@ -353,6 +553,41 @@ def cuda_r2scan3c_resource_graph(graph: Any, backend: str) -> bool:
         and graph.identifier == "R2SCAN-3c"
         and graph.identity == resolve_method("R2SCAN-3c", spin=graph.spin).identity
     )
+
+
+def cpu_r2scan3c_host_program(library: Any, graph: Any) -> bytes | None:
+    """Select CPU 3c only from the exact native bound catalog manifest.
+
+    CPU resource accounting needs both the meta-GGA AO-cache control and
+    the composed D4/gCP inventory. Older identity-only catalog ABIs cannot
+    authenticate the basis provenance required by this prepared owner.
+    """
+    if (
+        graph is None
+        or graph.identifier != "R2SCAN-3c"
+        or graph.basis is None
+        or getattr(library, "generativeqc_ks_catalog_lookup_v3", None) is None
+        or not all(
+            hasattr(library, symbol)
+            for symbol in (
+                "generativeqc_ks_catalog_name_v1",
+                "generativeqc_batch_prepare_named_ks_v1",
+                "generativeqc_resource_ks_cpu_fleet_v2",
+                "generativeqc_resource_ks_r2scan3c_v1",
+            )
+        )
+    ):
+        return None
+    selector = "r2scan-3c-uks" if graph.spin == "polarized" else "r2scan-3c-rks"
+    if not matches_bound_catalog_manifest(
+        library,
+        graph,
+        selector,
+        _native.BACKEND_CPU_REFERENCE,
+        legacy_identifier="R2SCAN-3c",
+    ):
+        return None
+    return select_named_program(library, graph, _native.BACKEND_CPU_REFERENCE)
 
 
 def has_d4_correction(graph: Any) -> bool:
@@ -398,12 +633,32 @@ def select_resource_program(calculator: Any, electronic_request: Any) -> bytes |
         isinstance(node, GeometricCounterpoisePrimitive) for node in graph.primitives
     )
     library = calculator._library
-    if composite and not (
-        cuda_r2scan3c_resource_graph(graph, calculator._device_name)
-        and getattr(calculator, "_cuda_r2scan_stationary", False)
-        and hasattr(library, "generativeqc_resource_ks_gcp_cuda_v1")
-    ):
-        return None
+    if composite:
+        if calculator._device_name == "cuda":
+            if not (
+                cuda_r2scan3c_resource_graph(graph, "cuda")
+                and getattr(calculator, "_cuda_r2scan_stationary", False)
+                and hasattr(library, "generativeqc_resource_ks_r2scan3c_v1")
+            ):
+                return None
+        elif calculator._device_name == "cpu":
+            cpu_binding = calculator._cpu_r2scan3c_catalog_binding()
+            if cpu_binding is None:
+                return None
+            from .resources_ks import native_cpu_df_program
+
+            controls = json.loads(electronic_request.identity.schedule)
+            if calculator._density_fitting_mode == _native.DENSITY_FITTING_NONE:
+                selector = controls.get("cpu_direct_3c_named_program")
+                manifest = controls.get("cpu_direct_3c_catalog_manifest_identity")
+            else:
+                program = native_cpu_df_program(electronic_request)
+                selector = None if program is None else program.decode("ascii")
+                manifest = controls.get("cpu_df_catalog_manifest_identity")
+            if selector != cpu_binding[0].decode("ascii") or manifest != cpu_binding[1]:
+                return None
+        else:
+            return None
     corrections = [
         node.specification
         for node in graph.primitives
@@ -415,7 +670,10 @@ def select_resource_program(calculator: Any, electronic_request: Any) -> bytes |
     energy_only = electronic_request.identity.observables == ("energy",)
     if (
         calculator._precision_mode != _native.PRECISION_FP64
-        or not hasattr(library, f"generativeqc_ks_{family}_resource_query_v1")
+        or (
+            not composite
+            and not hasattr(library, f"generativeqc_ks_{family}_resource_query_v1")
+        )
         or (
             calculator._device_name == "cuda"
             and (

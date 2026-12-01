@@ -124,6 +124,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_batch_get_device_resources](#native-c-generativeqc-batch-get-device-resources)
 - [generativeqc_batch_destroy](#native-c-generativeqc-batch-destroy)
 - [generativeqc_batch_get_system_count](#native-c-generativeqc-batch-get-system-count)
+- [generativeqc_batch_get_item_failure_detail_v1](#native-c-generativeqc-batch-get-item-failure-detail-v1)
 - [generativeqc_batch_get_last_shell_class_profile](#native-c-generativeqc-batch-get-last-shell-class-profile)
 - [generativeqc_batch_get_last_ppps_queue_profile](#native-c-generativeqc-batch-get-last-ppps-queue-profile)
 - [generativeqc_batch_get_last_eigensolver_diagnostics](#native-c-generativeqc-batch-get-last-eigensolver-diagnostics)
@@ -271,6 +272,8 @@ capability authorities, serialization, and status handling.
 - [generativeqc_precision_candidate_query_v1](#native-c-generativeqc-precision-candidate-query-v1)
 - [generativeqc_precision_controls_query_v1](#native-c-generativeqc-precision-controls-query-v1)
 - [generativeqc_precision_candidate_action_query_v1](#native-c-generativeqc-precision-candidate-action-query-v1)
+- [generativeqc_precision_audit_seed_action_query_v1](#native-c-generativeqc-precision-audit-seed-action-query-v1)
+- [generativeqc_precision_audit_seed_capture_query_v1](#native-c-generativeqc-precision-audit-seed-capture-query-v1)
 - [generativeqc_precision_execution_callback_v1](#native-c-generativeqc-precision-execution-callback-v1)
 - [generativeqc_precision_execution_run_v1](#native-c-generativeqc-precision-execution-run-v1)
 - [generativeqc_observable_comparison_query_v1](#native-c-generativeqc-observable-comparison-query-v1)
@@ -293,6 +296,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_saddle_correct_v1](#native-c-generativeqc-saddle-correct-v1)
 - [generativeqc_cbs_execute_v1](#native-c-generativeqc-cbs-execute-v1)
 - [generativeqc_cbs_execution_result_release_v1](#native-c-generativeqc-cbs-execution-result-release-v1)
+- [generativeqc_r2scan3c_basis_record_v1](#native-c-generativeqc-r2scan3c-basis-record-v1)
 
 (native-c-generativeqc-ks-nonlocal-grid-version-v1)=
 ## generativeqc_ks_nonlocal_grid_version_v1
@@ -2626,6 +2630,10 @@ GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_with_ho
 **Behavior.** Prepare a linked CPU Direct FP64 KS fleet for energy replay and
 Hessian/HVP. Charge retained providers and serialized primal workspace plus the declared
 derivative workspace against the local effective limit and the supplied shared host ledger.
+For Direct restricted semilocal energy prefixes, native automatic initial guesses
+also charge the sum of seed bytes and the largest serialized preparation scratch.
+Explicit preliminary providers and automatic-seed force/saddle reservations are
+not admitted by this entry point.
 An explicit packed ERI request charges the actual packed value array and independently
 enforces the named descriptor's fleet-wide packed value cap.
 Admitted scalar ECP systems include their conservative setup workspace in the lease.
@@ -2687,7 +2695,8 @@ GENERATIVEQC_API generativeqc_status generativeqc_ks_d3_resource_query_v1 ( gene
 **Behavior.** Query the capacities of KS's retained per-system D3 correction owners.
 
 **Inputs.** A CPU_REFERENCE or CUDA selector, nonempty uint32 atom counts, and an ABI-headed
-output are required. Every item must satisfy the production D3 atom bound.
+output are required. Each item's Cartesian replay extent (`3 * atom_count`) must fit
+`uint32_t`; native allocation and fleet byte extents must also fit.
 
 **Outputs.** Publishes summed host/device/table/workspace capacities. maximum_bytes is the
 minimum aggregate dispersion cap under the named batch's equal-per-item budget rule;
@@ -3550,6 +3559,33 @@ Return the number of original input systems in this prepared batch.
 
 **Execution.** Synchronous; serialize calls involving the same owner/context, including queries
 and destruction. No concurrent execute/query or destroy/use is supported.
+
+(native-c-generativeqc-batch-get-item-failure-detail-v1)=
+## generativeqc_batch_get_item_failure_detail_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_batch_get_item_failure_detail_v1 ( const generativeqc_batch * batch , uint32_t index , char * detail , size_t detail_capacity , size_t * required_size ) ;
+```
+
+**Behavior.** Read a failed item's native detail from the latest completed batch replay.
+
+**Inputs.** A live batch, zero-based original input index, caller-owned byte buffer and capacity,
+and a nonnull required_size. Use NULL and zero capacity to query the size without copying.
+
+**Outputs.** Writes the required byte count including the NUL terminator when detail is available.
+SUCCESS copies the full string when a buffer is supplied.
+
+**Errors.** NOT_IMPLEMENTED means no detail is available and sets required_size to zero.
+INVALID_ARGUMENT means invalid pointers, index, or capacity. A short buffer stays unchanged
+and required_size reports the needed capacity.
+
+**Lifetime.** Every replay invalidates the previous detail, including a replay rejected during
+validation. Copied text belongs to the caller and survives replay and destruction.
+
+**Execution.** Synchronous; serialize queries, both calls of a size-query/copy pair, and all
+other operations involving the same batch or context.
 
 (native-c-generativeqc-batch-get-last-shell-class-profile)=
 ## generativeqc_batch_get_last_shell_class_profile
@@ -6497,7 +6533,7 @@ selects the force schedule independently with automatic SCF tiling.
 Source: [ks.hpp](../../include/generativeqc/ks.hpp)
 
 ```cpp
-inline Calculation prepare_named_ks ( Context & context , const System & system , generativeqc_method_descriptor method , const std :: string & name , KsGrid grid = { } , std :: uint64_t nonlocal_bytes = 256 ull < < 20 , std :: uint64_t dispersion_bytes = 256 ull < < 20 , const char * identity = nullptr , std :: optional < KsGrid > nonlocal_grid = std :: nullopt , std :: uint64_t packed_eri_bytes = 0 , std :: uint64_t cpu_df_host_bytes = 0 , generativeqc_property_flags cpu_df_host_properties = 0 , const generativeqc_host_resources * host_resources = nullptr )
+inline Calculation prepare_named_ks ( Context & context , const System & system , generativeqc_method_descriptor method , const std :: string & name , KsGrid grid = { } , std :: uint64_t nonlocal_bytes = 256 ull < < 20 , std :: uint64_t dispersion_bytes = 256 ull < < 20 , const char * identity = nullptr , std :: optional < KsGrid > nonlocal_grid = std :: nullopt , std :: uint64_t packed_eri_bytes = 0 , std :: uint64_t cpu_df_host_bytes = 0 , generativeqc_property_flags cpu_df_host_properties = 0 , const generativeqc_host_resources * host_resources = nullptr , std :: uint64_t shell_eri_cache_bytes = 0 , generativeqc_ks_exchange_provider exchange_provider = GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT )
 ```
 
 **Behavior.** Prepare a catalog KS graph, including range exchange, nonlocal correlation and
@@ -6512,6 +6548,11 @@ zero keeps the ordinary provider. Forces still use the prepared derivative owner
 cpu_df_host_bytes and cpu_df_host_properties optionally admit a named CPU
 semilocal DF-J calculation against an effective modeled host limit. Pass
 host_resources to additionally reserve from a shared cap.
+shell_eri_cache_bytes opts into screened CPU shell-direct values instead;
+it caps cached ERIs, cannot be combined with packed storage or host leases,
+and does not authorize new derivative properties.
+exchange_provider explicitly selects a versioned full-range K provider;
+COSX-v1 uses CUDA RI-J and a separate, fixed COSX grid for qualified global hybrids.
 
 **Outputs.** Returns one owned Calculation.
 
@@ -7161,6 +7202,63 @@ Python policy fallback, resource allocation or implicit retry is performed.
 
 **Units.** Action and status values are dimensionless enum codes.
 
+(native-c-generativeqc-precision-audit-seed-action-query-v1)=
+## generativeqc_precision_audit_seed_action_query_v1
+
+Source: [precision_admission.h](../../include/generativeqc/precision_admission.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_precision_audit_seed_action_query_v1 ( const generativeqc_precision_audit_seed_action_context_v1 * context , generativeqc_precision_audit_seed_action_v1 * output ) ;
+```
+
+**Behavior.** Select whether an independent audit seed is restored, dropped as
+stale, kept unused for a cold verification, or absent for a cold solve.
+A matching audit seed is never restored for fallback verification.
+
+**Inputs.** Nonnull versioned context and output. Role and Boolean facts use the
+declared enums/codes; identity_matches must be zero when no seed is present.
+
+**Outputs.** Transactionally write policy version 1 and one typed action.
+
+**Errors.** INVALID_ARGUMENT for unknown roles, malformed flags, or identity
+facts without a seed; ABI_MISMATCH for incompatible descriptor headers.
+Output stays unchanged on failure.
+
+**Lifetime.** Inputs are copied before output is written; no pointer is retained.
+
+**Execution.** Constant-storage, allocation-free host decision; no solve,
+snapshot read/write, device work, Python fallback, or lease ownership change.
+
+**Units.** Action and role values are dimensionless enum codes.
+
+(native-c-generativeqc-precision-audit-seed-capture-query-v1)=
+## generativeqc_precision_audit_seed_capture_query_v1
+
+Source: [precision_admission.h](../../include/generativeqc/precision_admission.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_precision_audit_seed_capture_query_v1 ( const generativeqc_precision_audit_seed_capture_context_v1 * context , generativeqc_precision_audit_seed_capture_v1 * output ) ;
+```
+
+**Behavior.** Decide whether to try retaining an independent audit seed after a
+successful regular FP64 audit with warm-start updates enabled. Fallback
+verification and disabled updates never retain or replace audit history.
+
+**Inputs.** Nonnull versioned context and output. Role is one of the declared
+audit-seed roles; success and update facts are Boolean codes.
+
+**Outputs.** Transactionally write policy version 1 and RETAIN or SKIP.
+
+**Errors.** INVALID_ARGUMENT for unknown roles or malformed Boolean facts;
+ABI_MISMATCH for incompatible descriptor headers. Output stays unchanged.
+
+**Lifetime.** Inputs are copied before output is written; no pointer is retained.
+
+**Execution.** Constant-storage, allocation-free host decision; no solve,
+snapshot read/write, resource allocation, Python fallback or lease ownership.
+
+**Units.** Role and decision values are dimensionless enum codes.
+
 (native-c-generativeqc-precision-execution-callback-v1)=
 ## generativeqc_precision_execution_callback_v1
 
@@ -7715,7 +7813,8 @@ A nonstationary input requires an already negative target mode, not minimum esca
 All controls are explicit, finite and positive; coordinate triples are finite Bohr.
 project_rigid_motions is zero or one. The optional initial_mode has count values.
 All numerical output pointers and detail are required and must not overlap inputs
-or one another. coordinate_count<=max_coordinates<=300. detail_capacity>=1.
+or one another. coordinate_count must fit max_coordinates and the checked numeric budget.
+detail_capacity>=1.
 evaluator is required; progress and cancelled may be NULL. Callbacks bind one fixed
 physical model/state policy; this mathematical owner does not establish their chemistry.
 
@@ -7758,7 +7857,10 @@ generativeqc_cbs_compose_v1. No component equations are reimplemented.
 
 **Inputs.** Current-ABI schedule, extrapolation plan, context, and one validated
 system plus primary method descriptor per unique group in schedule order. Each
-method and fitting mode must match the native schedule. Systems must share
+method and fitting mode must match the native schedule. CPU fitting is limited
+to unrestricted correlation-fitted groups with a conventional UHF reference;
+restricted fitted CCSD(T) and fitted HF references are not admitted. CUDA
+retains its existing fitted modes. Systems must share
 geometry, charge, multiplicity, basis representation, and scalar ECP Hamiltonian;
 basis identities and basis-family consistency remain caller attestations. The
 context selects the existing CPU or CUDA correlated path. CPU/CUDA methods,
@@ -7816,3 +7918,33 @@ the result descriptor. Force buffers remain caller-owned.
 **Execution.** Synchronous; releases only detached telemetry and no native calculation owner.
 
 **Units.** Event/operator row counts follow the embedded precision-work detail descriptor.
+
+(native-c-generativeqc-r2scan3c-basis-record-v1)=
+## generativeqc_r2scan3c_basis_record_v1
+
+Source: [method_catalog.h](../../include/generativeqc/method_catalog.h)
+
+```cpp
+GENERATIVEQC_API const char * generativeqc_r2scan3c_basis_record_v1 ( void ) ;
+```
+
+**Behavior.** Return the complete canonical basis DTO owned by the pinned r2SCAN-3c method.
+
+**Inputs.** No arguments or context are required; this query is only for the method-specific
+def2-mTZVPP H-Ar spherical fixed-basis record.
+
+**Outputs.** Returns the exact UTF-8 canonical basis JSON embedded from the source catalog,
+or NULL when the installed method catalog does not contain its matching fixed-basis owner.
+The DTO carries its ordinary canonical basis identity and provenance; this query does not
+use or alter the generic bundled basis-pack checksum.
+
+**Lifetime.** The immutable NUL-terminated string belongs to the loaded library and remains
+valid until that library is unloaded.
+
+**Errors.** Missing or mismatched method ownership returns NULL; no alternate basis is selected.
+
+**Execution.** Synchronous immutable metadata lookup with no context, device, compiler, Python,
+runtime file access, provider initialization or numerical execution.
+
+**Units.** Decimal strings preserve the canonical source values; the record is spherical and
+basis exponents use inverse Bohr squared.

@@ -127,21 +127,13 @@ def cuda_df_candidates(
 
     All retained buckets coexist with serialized work and an independent cold
     singleton retry. The existing CUDA SCF/CPU numerical-recovery contract is
-    unchanged. Only a missing symbol permits historical Python composition;
-    native rejection or an incoherent wire result is final, never a fallback.
+    unchanged. A missing query, native rejection or an incoherent wire result
+    never admits a plan through Python composition.
     """
     query = getattr(library, "generativeqc_resource_hf_df_cuda_fleet_v1", None)
     if query is None:
-        from ._resources_hf_df_compat import cuda_df_candidates as legacy_candidates
-
-        return legacy_candidates(
-            library,
-            items,
-            diis_history=diis_history,
-            device=device,
-            first_phase=first_phase,
-            last_phase=last_phase,
-            requested_budget=requested_budget,
+        raise NotImplementedError(
+            "CUDA DF resource planning requires the native fleet inventory ABI"
         )
     storage = os.environ.get("GENERATIVEQC_DF_VALUE_STORAGE", "auto")
     selectors = ("auto", "dense", "packed", "packed-single")
@@ -270,12 +262,8 @@ def cuda_df_candidates(
             if (
                 restricted not in (0, 1)
                 or not row["batch"]
-                or not 0 < row["nbf"] <= 768
-                or not 0 < row["naux"] <= 768
-                or (
-                    (row["nbf"] > 16 or row["naux"] > 128)
-                    and (not requested_budget or not restricted)
-                )
+                or not 0 < row["nbf"] <= row["cartesian_nbf"]
+                or not 0 < row["naux"] <= row["cartesian_naux"]
             ):
                 raise ValueError("native CUDA DF fleet returned invalid bucket")
             if not restricted:

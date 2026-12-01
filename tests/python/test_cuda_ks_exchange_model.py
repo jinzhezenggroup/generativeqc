@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 import pytest
 from test_ks_point_batch_resources import (
     _configure_stationary_domains,
+    _generate_host_split_hybrid_programs,
     _generate_stationary_nlc_parameters,
 )
 
@@ -30,9 +31,16 @@ PREFIX = r"""
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "dft/cosx_ks_model.hpp"
 #include "dft/global_hybrid_fock.hpp"
 #include "dft/host_range_program.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
+#include "dft/xc_user_expression_ks_abi.hpp"
+#include "generated_m06_2x_stationary_host.hpp"
+#include "generated_mn15_stationary_host.hpp"
+namespace user_expression = generativeqc::dft::user_expression;
+using generativeqc::dft::cosx_ks_fock_matches;
+using generativeqc::dft::public_cosx_v1_spec;
 using generativeqc::dft::kCudaR2scanVariational;
 using generativeqc::dft::kCudaR2scanVariationalDomain;
 using generativeqc::dft::r2scan_rvv10_model_matches;
@@ -43,10 +51,11 @@ using generativeqc::dft::semilocal_family_metadata_from_code;
 using generativeqc::dft::semilocal_family_domain_version;
 using generativeqc::dft::semilocal_family_has_cuda_ks;
 namespace generativeqc::dft::generated {
+// These fixtures do not link any host range point programs.
 std::span<const HostRangePoint> host_range_points() noexcept { return {}; }
 }
 namespace generated {
-using generativeqc::dft::generated::host_range_point;
+using namespace generativeqc::dft::generated;
 struct SemilocalPointProgram { std::uint32_t domain_version{1}; };
 struct AutomaticLibxcEntry {
  const SemilocalPointProgram* program{};
@@ -58,15 +67,13 @@ namespace nlc {
 using generativeqc::dft::nlc::Vv10Parameters;
 enum class Vv10DensityDomain { MolecularV1 };
 }
-namespace scf {
-using generativeqc::scf::FockBackend;
-using generativeqc::scf::FockSpin;
-using generativeqc::scf::FockPrecision;
-using generativeqc::scf::FockApproximation;
-using generativeqc::scf::FockOperator;
-using Spec = generativeqc::scf::FockBuildSpec;
-struct Fock {FockBackend backend=FockBackend::Cuda;FockPrecision precision=FockPrecision::Float64;
- Spec spec;double screening_tolerance=1e-12,metric_relative_threshold=1e-10;};
+namespace scf = generativeqc::scf;
+using Fock = scf::ResolvedFockBuild;
+namespace generativeqc::scf {
+FockCosxSpec make_cosx_v1_spec(std::size_t, std::size_t, std::size_t, unsigned,
+                              double, std::array<double, 119>) {
+ throw std::logic_error("COSX identity is outside this probe");
+}
 // Preserve the basic finite-coefficient contract of the independent validator.
 void validate_resolved_fock_build(const Fock& f) {
  if(!std::isfinite(f.spec.exchange.coefficient))throw std::invalid_argument("coefficient");
@@ -79,13 +86,14 @@ struct Grid {
 };
 struct Model {unsigned version=1,functional=1,scf_domain_version=1,tile_points=257,owner=1,spins=1;
  int device=0; Grid grid;double semilocal_exchange_scale=1,semilocal_correlation_scale=1;
- std::optional<scf::Fock> range_correction;
+ std::optional<Fock> range_correction;
  std::optional<nlc::Vv10Parameters> nonlocal_correlation;
  std::optional<Grid> nonlocal_grid;
- nlc::Vv10DensityDomain nonlocal_density_domain=nlc::Vv10DensityDomain::MolecularV1;};
+ nlc::Vv10DensityDomain nonlocal_density_domain=nlc::Vv10DensityDomain::MolecularV1;
+ std::string user_expression_identity;};
 struct KsFinalStateIdentity {
  Model model;
- struct {scf::Fock model;std::vector<unsigned> occupied{1};} determinant;
+ struct {Fock model;std::vector<unsigned> occupied{1};} determinant;
 };
 void validate_grid_spec(Grid grid) {if(!grid.partition_iterations)throw std::invalid_argument("grid");}
 """
@@ -99,6 +107,9 @@ int main(int argc,char** argv) {
  state.model.functional=functional;state.model.spins=spins;
  state.determinant.occupied.assign(spins,1);
  auto& f=state.determinant.model;
+ f.backend=scf::FockBackend::Cuda;
+ f.schedule=scf::FockSchedule::CudaIndependent;
+ f.metric_relative_threshold=1e-10;
  f.spec.derivative_order=0;
  f.spec.spin=spins==1?scf::FockSpin::Restricted:scf::FockSpin::Unrestricted;
  f.spec.exchange.coefficient=spins==1?-0.125:-0.25;
@@ -127,7 +138,7 @@ int main(int argc,char** argv) {
  else if(mode=="df-j")f.spec.coulomb.approximation=scf::FockApproximation::DensityFitted;
  else if(mode=="df-k")f.spec.exchange.approximation=scf::FockApproximation::DensityFitted;
  else if(mode=="range-k")f.spec.exchange.op=scf::FockOperator::LongRange;
- else if(mode=="range-decoration")state.model.range_correction=scf::Fock{};
+ else if(mode=="range-decoration")state.model.range_correction=Fock{};
  else if(mode=="nlc-decoration")state.model.nonlocal_correlation.emplace();
  else if(mode=="scale-x")state.model.semilocal_exchange_scale=0.73;
  else if(mode=="scale-c")state.model.semilocal_correlation_scale=0.5;
@@ -139,7 +150,7 @@ int main(int argc,char** argv) {
    if(mode=="pbe0-df-wrong-k")f.spec.exchange.coefficient=-0.2;
    else if(mode=="pbe0-df-mixed-j")f.spec.coulomb.approximation=scf::FockApproximation::Exact;
    else if(mode=="pbe0-df-mixed-k")f.spec.exchange.approximation=scf::FockApproximation::Exact;
-   else if(mode=="pbe0-df-range")state.model.range_correction=scf::Fock{};
+   else if(mode=="pbe0-df-range")state.model.range_correction=Fock{};
    else if(mode=="pbe0-df-nlc")state.model.nonlocal_correlation.emplace();
    else if(mode=="pbe0-df-scale-x")state.model.semilocal_exchange_scale=0.8;
    else if(mode=="pbe0-df-scale-c")state.model.semilocal_correlation_scale=0.9;
@@ -148,7 +159,7 @@ int main(int argc,char** argv) {
    state.model.semilocal_exchange_scale=0.75;f.spec.exchange.coefficient=-0.2;
  }
  else if(mode=="pbe0-range-decoration") {
-   state.model.semilocal_exchange_scale=0.75;state.model.range_correction=scf::Fock{};
+   state.model.semilocal_exchange_scale=0.75;state.model.range_correction=Fock{};
  }
  else if(mode=="pbe0-nlc-decoration") {
    state.model.semilocal_exchange_scale=0.75;state.model.nonlocal_correlation.emplace();
@@ -163,7 +174,7 @@ int main(int argc,char** argv) {
  else if(mode=="wrong-domain")state.model.scf_domain_version=2;
  if(mode.rfind("rsh",0)==0) {
    state.model.semilocal_exchange_scale=1;
-   scf::Fock correction=f;
+   Fock correction=f;
    correction.spec.coulomb.present=false;
    correction.spec.exchange.op=scf::FockOperator::LongRange;
    correction.spec.exchange.omega=0.33;
@@ -182,6 +193,20 @@ int main(int argc,char** argv) {
    else if(mode=="rsh-nonlocal")state.model.nonlocal_correlation.emplace();
    state.model.range_correction=correction;
  }
+ if(mode.rfind("user-",0)==0) {
+   f.backend=scf::FockBackend::Cpu;
+   f.spec.exchange.present=false;
+   state.model.device=-1;
+   state.model.user_expression_identity.assign(64,'a');
+   if(mode!="user-builtin") {
+     state.model.functional=user_expression::kFunctionalCode;
+     state.model.scf_domain_version=user_expression::kDomainVersion;
+   }
+   if(mode=="user-missing")state.model.user_expression_identity.clear();
+   else if(mode=="user-nonhex")state.model.user_expression_identity.back()='g';
+   else if(mode=="user-exchange")f.spec.exchange.present=true;
+   else if(mode=="user-fitted")f.spec.coulomb.approximation=scf::FockApproximation::DensityFitted;
+ }
  if(valid_model(state)!=expected) {std::cerr<<mode<<" functional="<<functional<<" spins="<<spins;return 1;}
 }
 """
@@ -196,6 +221,7 @@ def model_probe(
     end = source.index("bool finite_components(", start)
     directory = tmp_path_factory.mktemp("ks-exchange-model")
     _configure_stationary_domains(directory)
+    _generate_host_split_hybrid_programs(directory)
     _generate_stationary_nlc_parameters(directory)
     unit, executable = directory / "probe.cpp", directory / "probe"
     unit.write_text(PREFIX + source[start:end] + DRIVER)
@@ -319,6 +345,32 @@ def test_final_identity_binds_complete_rsh_correction(
 ) -> None:
     result = subprocess.run(
         [str(model_probe), mode, "1", str(spins), str(int(accepted))],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("spins", (1, 2))
+@pytest.mark.parametrize(
+    "mode,accepted",
+    [
+        ("user-exact", True),
+        ("user-missing", False),
+        ("user-nonhex", False),
+        ("user-exchange", False),
+        ("user-fitted", False),
+        ("user-builtin", False),
+    ],
+)
+def test_final_identity_keeps_user_expression_separate_from_builtin_models(
+    model_probe: Path, mode: str, spins: int, accepted: bool
+) -> None:
+    """Exercise the compiled gate for both the custom and built-in records."""
+    result = subprocess.run(
+        [str(model_probe), mode, "0", str(spins), str(int(accepted))],
         check=False,
         capture_output=True,
         text=True,

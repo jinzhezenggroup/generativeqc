@@ -28,6 +28,35 @@ class NativeMethodirProjectionTests(unittest.TestCase):
             self.assertNotEqual(corrected.identity, bare.identity)
             self.assertEqual(corrected.dispersion[0], 3)
 
+    def test_every_admitted_graph_preserves_both_identities(self) -> None:
+        from generativeqc_compiler.method.named_ks_graph import decode_named_ks_graph
+
+        transported_tags = set()
+        for row in rows():
+            with self.subTest(selector=row.name):
+                if not (row.cpu or row.cuda):
+                    self.assertEqual((row.graph, row.manifest_identity), ("", ""))
+                    continue
+                graph = decode_named_ks_graph(
+                    row.graph.encode("ascii"),
+                    identifier=row.source,
+                    spin="unpolarized" if row.spin == 1 else "polarized",
+                )
+                self.assertEqual(graph.identity, row.identity)
+                self.assertEqual(graph.manifest_identity, row.manifest_identity)
+                transported_tags.update(node.kind for node in graph.primitives)
+        self.assertEqual(
+            transported_tags,
+            {
+                "semilocal_xc",
+                "exact_exchange",
+                "range_separated_exchange",
+                "nonlocal_correlation",
+                "dispersion_correction",
+                "geometric_counterpoise",
+            },
+        )
+
     def test_b3lyp_bj_complete_native_program_uses_canonical_total_identity(
         self,
     ) -> None:
@@ -127,21 +156,8 @@ class NativeMethodirProjectionTests(unittest.TestCase):
 
         for name in ("m06-2x-rks", "mn15-uks"):
             with self.subTest(name=name):
-                self.assertFalse(table[name].cpu)
+                self.assertTrue(table[name].cpu)
                 self.assertTrue(table[name].cuda)
-
-        for name in (
-            "b3lyp3-rks",
-            "b3lyp3-uks",
-            "mb3lyp-rc04-rks",
-            "mb3lyp-rc04-uks",
-        ):
-            with self.subTest(nonserializable=name):
-                row = table[name]
-                self.assertFalse(row.cpu)
-                self.assertFalse(row.cuda)
-                self.assertEqual(row.identity, "")
-                self.assertIn("automatic bulk components cannot mix", row.reason)
 
         nonlocal_row = table["wb97m-v-rks"]
         self.assertTrue(nonlocal_row.cpu)
@@ -162,6 +178,46 @@ class NativeMethodirProjectionTests(unittest.TestCase):
         self.assertTrue(table["r2scan-3c-rks"].cpu)
         self.assertTrue(table["r2scan-3c-rks"].bound_basis)
         self.assertEqual("", table["r2scan-3c-rks"].reason)
+
+    def test_slater_exchange_compositions_keep_their_own_correlation(self) -> None:
+        from generativeqc_compiler.method.spec import resolve_method
+
+        table = {row.name: row for row in rows()}
+        for suffix, spin in (("rks", "unpolarized"), ("uks", "polarized")):
+            for method, correlation, coefficient in (
+                ("b3lyp3", "LDA_C_VWN_3", 0.19),
+                ("b3lyp5", "LDA_C_VWN", 0.19),
+                ("mb3lyp-rc04", "LDA_C_RC04", 0.5383),
+            ):
+                with self.subTest(method=method, spin=spin):
+                    row = table[f"{method}-{suffix}"]
+                    self.assertTrue(row.cpu)
+                    self.assertEqual(
+                        row.identity, resolve_method(method.upper(), spin=spin).identity
+                    )
+                    self.assertEqual(
+                        dict(row.components),
+                        {
+                            "LDA_X": 0.08,
+                            "GGA_X_B88": 0.72,
+                            "GGA_C_LYP": 0.81,
+                            correlation: coefficient,
+                        },
+                    )
+                    self.assertEqual(row.exchange, ((1, 0.2, 0.0),))
+
+    def test_signed_hybrids_keep_the_subtracted_component(self) -> None:
+        table = {row.name: row for row in rows()}
+        for suffix in ("rks", "uks"):
+            for method, component, weight, exchange in (
+                ("b3lyp-mcm1", "LDA_C_VWN_RPA", -0.1779, 0.1986),
+                ("b3p86-nwchem", "LDA_C_PZ", -0.81, 0.20),
+            ):
+                with self.subTest(method=method, spin=suffix):
+                    row = table[f"{method}-{suffix}"]
+                    self.assertTrue(row.cpu)
+                    self.assertEqual(dict(row.components)[component], weight)
+                    self.assertEqual(row.exchange, ((1, exchange, 0.0),))
 
     def test_render_is_deterministic_and_complete(self) -> None:
         catalog = rows()

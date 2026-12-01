@@ -50,6 +50,11 @@ struct CudaWb97mvJkOptions {
   /** Reusable projected shell-group tile, within the same arena/cap. Small
    * tiles retain group/incidence sum order; zero disables optional batching. */
   std::size_t max_batch_projection_bytes{16ULL << 20};
+  /** Joint device-list and host-staging bound for the dense frozen sweep.
+   * Zero or insufficient spare exact arena capacity uses generic reduction. */
+  std::size_t max_frozen_owner_bytes{64ULL << 20};
+  /** Optional window-local full-range s/p/d mixed jets and source descriptors. */
+  std::size_t max_frozen_multi_right_bytes{};
   std::size_t max_groups{100'000};
   /** Bounded canonical-source replay when the ordered schedule or its requested
    * resident jet cache does not fit. Source/work bounds still apply across all
@@ -57,6 +62,11 @@ struct CudaWb97mvJkOptions {
    * Zero disables this fallback; it never enlarges the caller's arena. */
   std::size_t source_tile{1024};
   std::size_t max_source_groups{100'000};
+  /** On the directional action path, the resident host group limit may
+   * select a one-window replay instead of refusing unscreened sources.
+   * Every source is still counted against the aggregate work limits.
+   * Window replay requires a non-capturing execution stream. */
+  bool replay_unscreened_sources{};
   /** Certified dense-only replay bounds individually visited sources per pass.
    * Skipped sources are visited only as bitmap words, separately bounded by
    * ceil(limit/32) even when very few bits are set. Zero disables replay.
@@ -124,6 +134,15 @@ struct CudaWb97mvJkWork {
   /** Cache fill work and primitive components consuming prepared geometry. */
   std::uint64_t prepared_geometry_records_bound{}, prepared_geometry_components{};
   std::uint64_t indexed_component_blocks{};
+  std::uint64_t frozen_field_values{}, frozen_local_values{}, frozen_owner_segments{},
+      frozen_local_fold_launches{};
+  // Ordinary ERI geometry/Boys binds, including actual prepared-record fills.
+  // The separate certified contracted-Coulomb algorithm has its own work model.
+  std::uint64_t primitive_geometry_evaluations{};
+  // Per-primitive 12-field JVP lanes emitted by the multi-right producer.
+  std::uint64_t frozen_mixed_right_lanes{}, frozen_multi_right_windows{},
+      frozen_multi_right_sources{};
+  std::size_t frozen_multi_right_bytes{};
 };
 
 /** The source census is the only admission failure a certified omission can retry. */
@@ -171,6 +190,7 @@ class CudaWb97mvNuclearJk {
                       const integrals::CoulombDerivativeOmissions* omissions = nullptr,
                       CudaWb97mvJkAdmissionFailure* failure = nullptr) noexcept;
     std::size_t bytes() const noexcept;
+    std::size_t frozen_multi_right_bytes() const noexcept;
 
    private:
     friend class CudaWb97mvNuclearJk;

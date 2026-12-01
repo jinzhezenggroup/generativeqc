@@ -516,26 +516,19 @@ def _native_action(
         assert capability in ("yes", "no")
         if capability == "no":
             pytest.skip("probe was built without the development M06-2X point")
-    values = np.concatenate(
-        [
-            fixture[name].ravel()
-            for name in (
-                "basis",
-                "points",
-                "weights",
-                "density",
-                "direction",
-                "right_ao",
-                "left_ao",
-                "mixed_ao",
-                "weight_right",
-                "weight_left",
-                "weight_mixed",
-                "point_right",
-                "point_left",
-            )
-        ]
-    )
+    fields = ("basis", "points", "weights", "density", "direction")
+    if not mode.startswith("fixed-"):
+        fields += (
+            "right_ao",
+            "left_ao",
+            "mixed_ao",
+            "weight_right",
+            "weight_left",
+            "weight_mixed",
+            "point_right",
+            "point_left",
+        )
+    values = np.concatenate([fixture[name].ravel() for name in fields])
     pairs = 16777216 if scales is None and mode != "nuclear-split-semilocal" else 0
     header = f"{len(fixture['centers'])} {len(fixture['primitives'])} {fixture['nao']} {len(fixture['points'])} {fixture['spins']} {tile} {pairs}\n"
     if scales is not None:
@@ -684,6 +677,61 @@ def test_wide_nuclear_tiles_match_reference_actions(family: str) -> None:
     negative = _scaled_libxc_grid(*_displaced(fixture, 0, -step), family, scales)[1]
     expected = ((positive - negative) / (2 * step)).ravel()
     np.testing.assert_allclose(wide["response"], expected, atol=2e-8, rtol=2e-6)
+
+
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+    reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the 102725-point CUDA replay",
+)
+def test_wide_grid_response_above_old_point_bound() -> None:
+    """Repeating quadrature points with split weights leaves both actions invariant."""
+    if not os.environ.get("GENERATIVEQC_CUDA_WB97MV_GRID_PROBE"):
+        pytest.skip("requires optional native CUDA WB97M-V grid probe")
+    fixture = _data(1, points=4109, orbital_replicas=25)
+    fixture["weights"] /= len(fixture["points"])
+    repeats = 25
+    large = {
+        **fixture,
+        "points": np.tile(fixture["points"], (repeats, 1)),
+        "weights": np.tile(fixture["weights"], repeats) / repeats,
+    }
+    mode, scales = "fixed-pbe-wide", (1.0, 1.0)
+    baseline = _native_action(fixture, tile=0, mode=mode, scales=scales)
+    actual = _native_action(large, tile=0, mode=mode, scales=scales)
+    _, potential = _scaled_libxc_grid(fixture, fixture["density"], "pbe", scales)
+    np.testing.assert_allclose(
+        actual["potential"], potential.ravel(), atol=2e-11, rtol=2e-9
+    )
+    for field in ("potential", "response", "private_response"):
+        np.testing.assert_allclose(
+            actual[field], baseline[field], atol=2e-11, rtol=2e-9
+        )
+
+
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") != "1",
+    reason="set GENERATIVEQC_LARGE_CAPACITY_TESTS=1 for the 260-AO CUDA replay",
+)
+def test_wide_nuclear_grid_above_old_ao_bound() -> None:
+    """Match admitted wide reference and moving-grid response to Libxc."""
+    if not os.environ.get("GENERATIVEQC_CUDA_WB97MV_GRID_PROBE"):
+        pytest.skip("requires optional native CUDA WB97M-V grid probe")
+    points = 4109
+    fixture = _data(1, points=points, orbital_replicas=65)
+    for field in ("weights", "weight_left", "weight_right", "weight_mixed"):
+        fixture[field] /= points
+    family, scales = "pbe", (1.0, 1.0)
+    result = _native_action(fixture, tile=0, mode="nuclear-pbe-wide", scales=scales)
+    energy, potential = _scaled_libxc_grid(fixture, fixture["density"], family, scales)
+    np.testing.assert_allclose(result["energy"], energy, atol=2e-11, rtol=2e-9)
+    np.testing.assert_allclose(
+        result["potential"], potential.ravel(), atol=2e-11, rtol=2e-9
+    )
+    step = 0.001
+    positive = _scaled_libxc_grid(*_displaced(fixture, 0, step), family, scales)[1]
+    negative = _scaled_libxc_grid(*_displaced(fixture, 0, -step), family, scales)[1]
+    expected = ((positive - negative) / (2 * step)).ravel()
+    np.testing.assert_allclose(result["response"], expected, atol=2e-8, rtol=2e-6)
 
 
 @pytest.mark.parametrize("spins", (1, 2))

@@ -4,9 +4,14 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "core/types.hpp"
+#include "dft/cuda_stationary_capacity.hpp"
+#include "methods/dft_method.hpp"
 #include "methods/dft_method_preparation.hpp"
 #include "methods/method.hpp"
 #include "molecule/basis.hpp"
@@ -15,11 +20,12 @@
 
 namespace generativeqc::api {
 
-/** Recompute the Direct CUDA energy budget from the physical descriptors.
+/** Recompute the Direct CUDA energy/force budget from physical descriptors.
  * A shape-only planner receipt cannot authorize copying native topology. */
 class CudaKsHostInventory {
  public:
-  explicit CudaKsHostInventory(const generativeqc_method_descriptor& descriptor) {
+  explicit CudaKsHostInventory(const generativeqc_method_descriptor& descriptor, bool forces)
+      : descriptor_(descriptor), forces_(forces) {
     auto& plan = plan_;
     auto options = methods::detail::dft_options(descriptor, GENERATIVEQC_BACKEND_CUDA, plan);
     grid_ = methods::detail::ks_grid_options(descriptor, options, plan);
@@ -48,21 +54,44 @@ class CudaKsHostInventory {
       primitives = size_add(primitives, shell.primitives.size());
       angular = std::max(angular, std::size_t{shell.angular_momentum});
     }
-    if (angular > 2 || !system.ecp_terms.empty() ||
+    // Through-f is only a candidate for Direct E/F. The same representation-
+    // aware binding as the actual force below still has to accept the model.
+    const auto maximum_angular = forces_ ? 3U : 2U;
+    if (angular > maximum_angular || !system.ecp_terms.empty() ||
         std::any_of(system.atoms.begin(), system.atoms.end(),
                     [](const auto& atom) { return atom.ecp_core != 0; }))
-      throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                                 "CUDA KS host admission requires all-electron through-d shells");
+      throw methods::MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "CUDA KS host admission requires an admitted all-electron shell domain");
     const auto topology = size_add(size_mul(system.atoms.size(), sizeof(core::Atom)),
                                    size_add(size_mul(system.shells.size(), sizeof(core::Shell)),
                                             size_mul(primitives, sizeof(core::Primitive))));
     templates_ = size_add(templates_, topology);
     coordinates_ = size_add(coordinates_, size_mul(system.atoms.size(), 6 * sizeof(double)));
     binding_ = std::max(binding_, topology);
+    const auto points = dft::grid_point_count(system, grid_);
+    if (forces_) {
+      std::array<std::uint64_t, 7> shape{
+          system.atoms.size(), molecule::ao_count(system), primitives, points, angular, 0, 0};
+      std::vector<std::uint32_t> elements;
+      elements.reserve(system.atoms.size());
+      for (const auto& atom : system.atoms)
+        elements.push_back(static_cast<std::uint32_t>(atom.atomic_number));
+      dft::CudaStationaryCapacity stationary;
+      std::string detail;
+      const auto status = methods::detail::dft_cuda_stationary_capacity(
+          descriptor_, std::span<const std::uint64_t>(shape), stationary, detail, elements,
+          system.basis_representation);
+      if (status != GENERATIVEQC_STATUS_SUCCESS)
+        throw methods::MethodError(
+            status, detail.empty() ? "CUDA KS force host inventory is unavailable" : detail);
+      stationary_host_ = size_add(stationary_host_, stationary.ao_map_host_bytes);
+      force_output_ = size_add(force_output_, size_mul(system.atoms.size(), 3 * sizeof(double)));
+    }
     fleet_.append(
         {system.atoms.size(), molecule::ao_count(system), molecule::cartesian_ao_count(system),
-         system.shells.size(), primitives, spins_, angular, 0, dft::grid_point_count(system, grid_),
-         grid_.radial_points, grid_.version == 4 ? 0 : grid_.angular_polar, options_.xc_tile_points,
+         system.shells.size(), primitives, spins_, angular, 0, points, grid_.radial_points,
+         grid_.version == 4 ? 0 : grid_.angular_polar, options_.xc_tile_points,
          options_.diis_history, options_.max_iterations, first_derivatives_, false, 0},
         1, scf::KsHostExecution::cuda_fused);
     // Rebinding retires the old provider before constructing its replacement.
@@ -73,18 +102,21 @@ class CudaKsHostInventory {
   /** Templates coexist across the fleet; one replacement binding is live at a time. */
   std::array<std::uint64_t, 2> capacity() const {
     const auto inventory = fleet_.inventory();
-    return {runtime::size_add(inventory[12], templates_),
-            runtime::size_add(inventory[13], runtime::size_add(coordinates_, binding_))};
+    return {runtime::size_add(runtime::size_add(inventory[12], templates_), stationary_host_),
+            runtime::size_add(runtime::size_add(inventory[13], coordinates_),
+                              runtime::size_add(binding_, force_output_))};
   }
 
  private:
+  const generativeqc_method_descriptor& descriptor_;
+  bool forces_{};
   methods::detail::NativeKsExecutionPlan plan_;
   scf::ScfOptions options_;
   dft::GridSpec grid_;
   std::uint64_t spins_{};
   bool first_derivatives_{};
   scf::KsHostFleetResources fleet_;
-  std::size_t templates_{}, coordinates_{}, binding_{};
+  std::size_t templates_{}, coordinates_{}, binding_{}, stationary_host_{}, force_output_{};
 };
 
 }  // namespace generativeqc::api

@@ -77,6 +77,28 @@ class RuntimeTests(unittest.TestCase):
             *arguments,
         )
 
+    def test_cpu_host_lease_cannot_ignore_explicit_cosx_provider(self) -> None:
+        result = self.cli(
+            "run",
+            str(SOURCE / "tests/data/h2_bohr.xyz"),
+            "--units",
+            "bohr",
+            "--method",
+            "pbe0-rks",
+            "--backend",
+            "cpu",
+            "--host-bytes",
+            "1000000000",
+            "--exchange-provider",
+            "cosx-v1",
+            "--json",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(
+            "--exchange-provider cosx-v1 requires a named CUDA KS", result.stderr
+        )
+
     def test_builtin_basis_aliases_share_cli_topology_identity(self) -> None:
         alias = self.resources("--basis", "STO_3G")
         canonical = self.resources("--basis", "sto-3g")
@@ -342,6 +364,182 @@ class RuntimeTests(unittest.TestCase):
                 )
                 self.assertFalse(trace.exists())
 
+    def test_direct_cpu_ks_run_enforces_native_host_lease(self) -> None:
+        """The CLI quote and native lease agree for registered and named KS."""
+        fixture = self.root / "heh-lease.xyz"
+        fixture.write_text("2\nBohr\nHe .03 -.02 .01\nH .15 .13 1.5\n")
+        force_available = os.environ.get("GENERATIVEQC_TEST_CPU_FORCE_AOT") != "0"
+        cases = [((), ())]
+        if force_available:
+            cases.extend([((), ("--forces",)), (("--grid-level", "0"), ("--forces",))])
+        for method in KS_INVENTORY_METHODS:
+            spin = (
+                ("--charge", "1") if method.endswith("rks") else ("--multiplicity", "2")
+            )
+            for grid, properties in cases:
+                with self.subTest(method=method, grid=grid, properties=properties):
+                    flags = (
+                        str(fixture),
+                        "--units",
+                        "bohr",
+                        "--method",
+                        method,
+                        *spin,
+                        *grid,
+                        *properties,
+                    )
+                    quoted = self.cli("resources", *flags)
+                    self.assertEqual(quoted.returncode, 0, quoted.stderr)
+                    peak = json.loads(quoted.stdout)["peak_bytes"]["host"]
+                    short_plan = self.cli(
+                        "resources", *flags, "--host-bytes", str(peak - 1)
+                    )
+                    self.assertEqual(short_plan.returncode, 2, short_plan.stderr)
+                    self.assertEqual(
+                        json.loads(short_plan.stdout)["status"], "infeasible"
+                    )
+                    short = self.cli(
+                        "run", *flags, "--host-bytes", str(peak - 1), "--json"
+                    )
+                    self.assertNotEqual(short.returncode, 0)
+                    self.assertEqual(short.stdout, "")
+                    self.assertIn(
+                        "allocation inventory exceeds host budget", short.stderr
+                    )
+                    leased = self.cli(
+                        "run", *flags, "--host-bytes", str(peak), "--json"
+                    )
+                    ordinary = self.cli("run", *flags, "--json")
+                    self.assertEqual(leased.returncode, 0, leased.stderr)
+                    self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                    result, expected = (
+                        json.loads(leased.stdout),
+                        json.loads(ordinary.stdout),
+                    )
+                    self.assertEqual(
+                        result["resource_admission"],
+                        {
+                            "modeled_host_peak_bytes": peak,
+                            "effective_host_limit_bytes": peak,
+                            "owner": "native-direct-cpu-ks-host-lease-v1",
+                        },
+                    )
+                    self.assertEqual(result["backend"], expected["backend"])
+                    self.assertAlmostEqual(
+                        result["energy_hartree"],
+                        expected["energy_hartree"],
+                        delta=1e-11,
+                    )
+                    if properties:
+                        for actual_atom, expected_atom in zip(
+                            result["forces_hartree_per_bohr"],
+                            expected["forces_hartree_per_bohr"],
+                            strict=True,
+                        ):
+                            for actual, reference in zip(
+                                actual_atom, expected_atom, strict=True
+                            ):
+                                self.assertAlmostEqual(actual, reference, delta=1e-9)
+
+    def test_cpu_3c_resource_plan_matches_prepared_lease(self) -> None:
+        """Both the scalar host lease and the correction cap gate publication."""
+        fixture = self.root / "h2-3c-lease.xyz"
+        fixture.write_text("2\nBohr\nH 0 0 -.7\nH 0 0 .7\n")
+        common = (
+            str(fixture),
+            "--units",
+            "bohr",
+            "--backend",
+            "cpu",
+            "--initial-guess",
+            "none",
+            "--json",
+        )
+        cases = [("rks", "cpu", ()), ("rks", "none", ())]
+        if os.environ.get("GENERATIVEQC_TEST_CPU_FORCE_AOT") != "0":
+            cases.extend(
+                [
+                    (
+                        "uks",
+                        "auto",
+                        ("--charge", "1", "--multiplicity", "2", "--forces"),
+                    ),
+                    ("rks", "none", ("--forces",)),
+                ]
+            )
+        for spin, fitting, properties in cases:
+            with self.subTest(spin=spin, fitting=fitting, properties=properties):
+                auxiliary = (
+                    () if fitting == "none" else ("--auxiliary-basis", "def2-svp")
+                )
+                flags = (
+                    *common,
+                    "--method",
+                    f"r2scan-3c-{spin}",
+                    *auxiliary,
+                    *properties,
+                )
+                fit = ("--density-fitting", fitting)
+                quote = self.cli("resources", *flags, *fit)
+                self.assertEqual(quote.returncode, 0, quote.stderr)
+                plan = json.loads(quote.stdout)
+                self.assertEqual(plan["status"], "feasible")
+                self.assertEqual(
+                    plan["host_fleet_composition"], "native-declared-capacity"
+                )
+                self.assertEqual(plan["item_inventory"]["ao_grid_cache"], 0)
+                host = plan["peak_bytes"]["host"]
+                correction = plan["correction_inventory"]["minimum_maximum_bytes"]
+                self.assertGreater(plan["correction_inventory"]["gcp_host_bytes"], 0)
+                for host_cap, correction_cap, diagnostic in (
+                    (host - 1, correction, "allocation inventory exceeds host budget"),
+                    (host, correction - 1, "named correction owners exceed"),
+                ):
+                    short = self.cli(
+                        "run",
+                        *flags,
+                        *fit,
+                        "--host-bytes",
+                        str(host_cap),
+                        "--dispersion-memory-bytes",
+                        str(correction_cap),
+                    )
+                    self.assertNotEqual(short.returncode, 0)
+                    self.assertEqual(short.stdout, "")
+                    self.assertIn(diagnostic, short.stderr)
+
+                leased = self.cli(
+                    "run",
+                    *flags,
+                    *fit,
+                    "--host-bytes",
+                    str(host),
+                    "--dispersion-memory-bytes",
+                    str(correction),
+                )
+                explicit_mode = "cpu" if fitting == "auto" else fitting
+                explicit = self.cli("run", *flags, "--density-fitting", explicit_mode)
+                self.assertEqual(leased.returncode, 0, leased.stderr)
+                self.assertEqual(explicit.returncode, 0, explicit.stderr)
+                actual, reference = (
+                    json.loads(leased.stdout),
+                    json.loads(explicit.stdout),
+                )
+                self.assertEqual(
+                    actual["method_ir_identity"], plan["method_ir_identity"]
+                )
+                self.assertEqual(actual["basis_identity"], plan["basis_identity"])
+                admission = {
+                    "modeled_host_peak_bytes": host,
+                    "effective_host_limit_bytes": host,
+                }
+                if fitting == "none":
+                    admission["owner"] = "native-direct-cpu-ks-host-lease-v1"
+                self.assertEqual(actual.pop("resource_admission"), admission)
+                self.assertEqual(actual.pop("density_fitting"), fitting)
+                self.assertEqual(reference.pop("density_fitting"), explicit_mode)
+                self.assertEqual(actual, reference)
+
     def test_preliminary_resource_and_run_share_exact_host_admission(self) -> None:
         """Retain all seeds, serialize source scratch, and honor the explicit cap."""
         molecule = str(SOURCE / "tests/data/h2_bohr.xyz")
@@ -405,9 +603,22 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(
                     peak, core + 32 + guess_layout["serialized_workspace_bytes"]
                 )
-                self.assertNotEqual(
-                    plan["identity"], inventory(*exact_guess)["identity"]
-                )
+                exact_plan = inventory(*exact_guess)
+                exact_layout = exact_plan["initial_guess_inventory"]
+                self.assertEqual(exact_layout["maximum_numeric_bytes"], required)
+                if kind in {"minao", "huckel", "auto"}:
+                    # The identity hashes the resolved inventory, not the
+                    # spelling of an equivalent default or explicit cap.
+                    self.assertEqual(guess_layout["maximum_numeric_bytes"], required)
+                    self.assertEqual(plan["identity"], exact_plan["identity"])
+                else:
+                    self.assertEqual(guess_layout["maximum_numeric_bytes"], 256 << 20)
+                    self.assertNotEqual(plan["identity"], exact_plan["identity"])
+                if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1":
+                    larger_guess = (*guess, "--initial-guess-bytes", str(required + 1))
+                    self.assertNotEqual(
+                        exact_plan["identity"], inventory(*larger_guess)["identity"]
+                    )
                 fleet_flags = ("--batch", "3")
                 fleet = inventory(*exact_guess, *fleet_flags)
                 self.assertEqual(
@@ -424,6 +635,7 @@ class RuntimeTests(unittest.TestCase):
                 self.assertIn("exceeds host budget", run_refused.stderr)
                 low_guess = (*guess, "--initial-guess-bytes", str(required - 1))
                 skipped_plan = inventory(*low_guess, "--host-bytes", str(core))
+                self.assertNotEqual(exact_plan["identity"], skipped_plan["identity"])
                 self.assertEqual(skipped_plan["peak_bytes"]["host"], core)
                 self.assertEqual(
                     skipped_plan["initial_guess_inventory"]["disposition"],
@@ -912,7 +1124,7 @@ class RuntimeTests(unittest.TestCase):
                         self.assertEqual(controls["density_tolerance"], density)
                         self.assertEqual(controls["screening_tolerance"], 1e-14)
                         self.assertEqual(controls["max_iterations"], 100)
-                        if backend != "cpu":
+                        if backend == "cuda":
                             self.assertEqual(
                                 json.loads(run.stderr),
                                 {
@@ -920,6 +1132,8 @@ class RuntimeTests(unittest.TestCase):
                                     "screening_tolerance": 1e-14,
                                 },
                             )
+                        elif backend == "cuda-df":
+                            self.assertEqual(run.stderr, "")
 
     def test_canonical_json_matches_python(self) -> None:
         generator = random.Random(20261011)
@@ -1358,10 +1572,57 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(diagnostic["status"], "infeasible")
             self.assertEqual(diagnostic["selection"], least_excess.name)
 
+    def test_budgeted_cuda_df_above_legacy_ao_limits_without_gpu(self) -> None:
+        """The CLI composes the real DF inventory without loading any CUDA provider."""
+        geometry = self.root / "water33.xyz"
+        # Distinct nonoverlapping centers; planning needs only the basis topology.
+        sites = [
+            f"{element} {molecule * 8 + offset} {height} 0"
+            for molecule in range(33)
+            for element, offset, height in (("O", 0, 0), ("H", -1, 1), ("H", 1, 1))
+        ]
+        geometry.write_text(
+            f"{len(sites)}\nsynthetic waters\n" + "\n".join(sites) + "\n"
+        )
+        self.env["GENERATIVEQC_DF_VALUE_STORAGE"] = "auto"
+        self.env["GENERATIVEQC_DF_EXCHANGE"] = "auto"
+        arguments = (
+            "resources",
+            str(geometry),
+            "--units",
+            "bohr",
+            "--backend",
+            "cuda",
+            "--basis",
+            "def2-svp",
+            "--auxiliary-basis",
+            "def2-svp",
+            "--density-fitting",
+            "cuda",
+        )
+        unbudgeted = self.cli(*arguments)
+        self.assertEqual(unbudgeted.returncode, 2, unbudgeted.stderr)
+        self.assertIn(
+            "explicitly budgeted RHF", json.loads(unbudgeted.stdout)["diagnostic"]
+        )
+
+        budgeted = (*arguments, "--density-fitting-memory-bytes", str(2 << 30))
+        result = self.cli(*budgeted)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        plan = json.loads(result.stdout)
+        self.assertGreater(plan["orbital"]["nbf"], 768)
+        self.assertGreater(plan["auxiliary"]["nbf"], 768)
+        self.assertEqual(plan["selection"], "cuda-df-source")
+        peak = plan["peak_bytes"]["device"]
+        for limit, code in ((peak, 0), (peak - 1, 2)):
+            checked = self.cli(*budgeted, "--device-bytes", str(limit))
+            self.assertEqual(checked.returncode, code, checked.stdout + checked.stderr)
+            self.assertEqual(
+                json.loads(checked.stdout)["peak_bytes"], plan["peak_bytes"]
+            )
+
     def test_cuda_df_shared_source_owner_and_byte_caps_without_gpu(self) -> None:
-        """Actual CLI/DF composition; only the CUDA availability gate is synthetic."""
-        if sys.platform != "linux":
-            self.skipTest("host-only interposition fixture requires Linux")
+        """Actual CLI/DF composition with no device initialization."""
         sys.path.insert(0, str(SOURCE / "python"))
         try:
             from generativeqc.resources_hf_df import cuda_df_candidates
@@ -1371,7 +1632,6 @@ class RuntimeTests(unittest.TestCase):
 
         library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
         orbital = {"nbf": 2, "cartesian_nbf": 2, "shells": 2, "primitives": 6}
-        self.env["LD_PRELOAD"] = str(PROFILE_PROBE)
         for storage in ("auto", "dense", "packed", "packed-single"):
             for exchange in ("auto", "occupied"):
                 controls = {
@@ -1724,6 +1984,14 @@ class RuntimeTests(unittest.TestCase):
                                 )
 
     def test_named_d4_inventory_keeps_electronic_and_composite_boundaries(self) -> None:
+        default_3c = self.resources("--method", "r2scan-3c-rks")
+        self.assertEqual(default_3c.returncode, 0, default_3c.stderr)
+        plan = json.loads(default_3c.stdout)
+        self.assertEqual(plan["status"], "feasible")
+        self.assertEqual(
+            plan["correction_inventory"]["owner"], "native-ks-r2scan3c-layout-v1"
+        )
+
         for method, extra in (
             ("pbe0-d4(bj-eeq-atm)-rks", ("--backend", "cuda")),
             ("pbe0-d4(bj-eeq-atm)-rks", ("--density-fitting", "cpu")),
@@ -1737,7 +2005,7 @@ class RuntimeTests(unittest.TestCase):
                     "48",
                 ),
             ),
-            ("r2scan-3c-rks", ()),
+            ("r2scan-3c-rks", ("--cpu-packed-eri-budget-bytes", "48")),
             ("pbe-d4-rks", ()),
             ("pbe-d4(bj-eeq-atm)-rks", ("--backend", "cuda", "--forces")),
             ("pbe-d4(bj-eeq-atm)-rks", ("--density-fitting", "cpu")),
@@ -1780,15 +2048,15 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["status"], "unsupported")
 
-    def test_named_d3_inventory_preserves_native_shape_refusal(self) -> None:
-        """A topology rejected by D3 cannot receive an electronic-only plan."""
+    def test_named_d3_inventory_uses_native_budget_above_old_atom_limit(self) -> None:
+        """Quote the correction above the old atom limit and refuse a short lease."""
         atoms = 4098
         geometry = self.root / "above-d3-domain.xyz"
         geometry.write_text(
-            f"{atoms}\nshape-only refusal fixture\n"
+            f"{atoms}\nshape-only budget fixture\n"
             + "".join(f"H {2 * index} 0 0\n" for index in range(atoms))
         )
-        result = self.cli(
+        command = (
             "resources",
             str(geometry),
             "--units",
@@ -1798,10 +2066,23 @@ class RuntimeTests(unittest.TestCase):
             "--basis",
             "sto-3g",
         )
-        self.assertEqual(result.returncode, 2, result.stderr)
+        result = self.cli(*command)
+        self.assertEqual(result.returncode, 0, result.stderr)
         plan = json.loads(result.stdout)
-        self.assertEqual(plan["status"], "unsupported")
-        self.assertIn("native D3 correction inventory rejects", plan["diagnostic"])
+        correction = plan["correction_inventory"]
+        self.assertEqual(correction["owner"], "native-ks-d3-layout-v1")
+        required_bytes = correction["minimum_maximum_bytes"]
+        self.assertGreater(required_bytes, 0)
+
+        exact = self.cli(*command, "--dispersion-memory-bytes", str(required_bytes))
+        self.assertEqual(exact.returncode, 0, exact.stderr)
+        self.assertEqual(json.loads(exact.stdout)["correction_inventory"], correction)
+
+        short = self.cli(*command, "--dispersion-memory-bytes", str(required_bytes - 1))
+        self.assertEqual(short.returncode, 2, short.stderr)
+        refused = json.loads(short.stdout)
+        self.assertEqual(refused["status"], "infeasible")
+        self.assertIn("dispersion memory budget", refused["diagnostic"])
 
     def test_cuda_ks_cli_uses_shared_native_host_fleet_without_gpu(self) -> None:
         """Synthetic device leaves retain both real native fleet owners."""

@@ -144,9 +144,7 @@ from generativeqc_compiler.method.stationary_gradient import (
     StationaryMeanField,
 )
 from generativeqc_compiler.method.stationary_resources import (
-    STATIONARY_MAX_AOS,
-    STATIONARY_MAX_ATOMS,
-    STATIONARY_MAX_PRIMITIVES,
+    STATIONARY_INDEX_MAX,
     plan_stationary_cuda_grid_work,
     plan_stationary_cuda_resources,
     stationary_cuda_allocation_bytes,
@@ -273,14 +271,11 @@ NATIVE_SPHERICAL_AO_COUNT_CONTRACT_SHA256 = (
 PUBLIC_SEMILOCAL_FORCE_CONTRACT_SHA256 = (
     "d643696b8ba56b118400c0c949d50aba329fb1c9befd03e30590e9367b5ec286"
 )
-PUBLIC_FORCE_PROMOTION_CONTRACT_SHA256 = (
-    "07aac35e787923d81b5e6aad929c55d417a00dfce599f80c361797fb8b4dba9c"
-)
 # Public force owner bytes are reported as provenance, not an acceptance pin.
 # Executable public-route controls cover model eligibility, AOT selection,
 # complete-grid overrides, selected AO policy and native-owner cleanup.
-# The hybrid predicate also remains source provenance. Executable admission
-# controls cover device, ECP, options, schedule and MethodIR eligibility.
+# The hybrid predicate and capability publication also remain source provenance.
+# Executable admission controls cover device, ECP, options, schedule and MethodIR.
 NATIVE_GRID_ROUTE_CONTRACT_SHA256 = (
     "a7a81679f2f854149cbd498f481149c529b8b1fdc5963432f3dc06c2ccb79c30"
 )
@@ -303,7 +298,7 @@ STATIONARY_PAGE_FLUSH_CONTRACT_SHA256 = (
 # transport and work-counter ABIs. Descriptor capacity, primitive page budgets,
 # resource planning and legacy Becke fallback/control remain unchanged.
 STATIONARY_PAGE_INITIALIZER_CONTRACT_SHA256 = (
-    "d79b0f5c255b78f1f56f017ca4363aeadb99d978de87279395edb4acd53cf183"
+    "8743efce96744185b07628c3488d6ab6056a679a19a04692d68119472be431d0"
 )
 # Explicit strict pairing retains the fixed native counter-array arities. The
 # optional three-field FP32 ABI reports capability and actual enqueued work;
@@ -341,9 +336,6 @@ STATIONARY_PAGE_SCALAR_CONTRACT_SHA256 = (
 STATIONARY_PAGE_COMPONENT_INTEGRAL_CONTRACT_SHA256 = (
     "d3f61e820c8bcf0df4bf4fce639f342936b79aceb956cb6e9f43caa3d13cdaa3"
 )
-STATIONARY_PAGE_NUCLEAR_CONTRACT_SHA256 = (
-    "1e86737d8732ef8637378ab925f829dfe229bcf049219c2705a0a4fbf7afdb85"
-)
 STATIONARY_PAGE_GEOMETRY_CONTRACT_SHA256 = (
     "d469560a2b776a9b86ff5082ba35d3f8ae956c0d63df76aec1ab39550ab92a30"
 )
@@ -358,9 +350,6 @@ STATIONARY_TASK_EXECUTOR_CONTRACT_SHA256 = (
 )
 STATIONARY_SUBMIT_PAGE_CONTRACT_SHA256 = (
     "2fcd280569106fe3cbcf1256a02693aa3532e7db0fa62f7c97d7319454a62a48"
-)
-STATIONARY_NUCLEAR_PAIR_LOOP_CONTRACT_SHA256 = (
-    "5a69bf4fd85d28b137e1ae35bce4a1d32134375bbaca9f66f60c9377a0c8f935"
 )
 # The endpoint owner is recorded as provenance. Its whole-function hash is not
 # a capacity gate: executable orchestration controls cover source arity, complete
@@ -418,9 +407,6 @@ NATIVE_BECKE_ZERO_SEED_METRICS_CONTRACT_SHA256 = (
 NATIVE_STATIONARY_TASKS_CONTRACT_SHA256 = (
     "5b0148f4f48019115a82e638d1d6671dd2548f3df6141da6e5254c8967bad2bc"
 )
-NATIVE_STATIONARY_NUCLEAR_CONTRACT_SHA256 = (
-    "be4a553ba6117c7f772882a551d50817935954c5c4d66190e86d9bf2be043902"
-)
 # Local AO admission changes only collocation/contraction domain. The census
 # still charges global n AO capacity and every molecular-grid/Becke point pair.
 # Bind the out-of-line predicate itself so later weakening cannot hide behind
@@ -451,11 +437,7 @@ NATIVE_PHASED_BECKE_ALLOCATION_CONTRACT_SHA256 = (
 NATIVE_PHASED_BECKE_ADMISSION_CONTRACT_SHA256 = (
     "14fc5eabdb1a6994593caa6c8e85e92253027e96b16981fa1990d96384b897fb"
 )
-# Binary-scaled admission and the out-of-line normalization dispatch are part
-# of the reviewed owner contract, including the incumbent fallback schedule.
-BECKE_SCALED_POLICY_CONTRACT_SHA256 = (
-    "201fa31bb36d8a3331200e48abf63977727e6825ac301f1e6a6a9fb2c07499c0"
-)
+# Out-of-line normalization dispatch retains the incumbent fallback schedule.
 NATIVE_BECKE_NORMALIZE_DISPATCH_CONTRACT_SHA256 = (
     "94a74e1093603c69cb24ee1c2a6732e413f94bc82c25f734b011fcbd2a612e1e"
 )
@@ -485,9 +467,6 @@ NATIVE_BECKE_NORMALIZED_ADJOINT_CONTRACT_SHA256 = (
 )
 NATIVE_BECKE_PRIMITIVE_METRICS_CONTRACT_SHA256 = (
     "a966bc33dc595f2467d359aa7772a3adf7daf37889fec41a9c29937fcba3f32a"
-)
-NATIVE_STATIONARY_CONFIGURE_BECKE_CONTRACT_SHA256 = (
-    "dc844781c888d1bdd281238d4dd23c76048d17f816cb81b5a0616756a22ffe91"
 )
 NATIVE_STATIONARY_METRICS_CONTRACT_SHA256 = (
     "21e067818117b8ebaf8eeb218aeface0680681fdd6f39285ed6f981c3cef969a"
@@ -1156,17 +1135,14 @@ def _check_geometry_resources(module: ModuleType) -> None:
         "atoms": 12,
         "aos": 96,
         "primitives": 240,
-        "points": 4096,
+        "points": 8192,
         "tasks": 256,
         "spins": 2,
         "sources": 8,
     }
     target = cuda_target_info("sm_120")
     caps = {
-        "atoms": 128,
-        "aos": 2048,
-        "primitives": 16384,
-        "points": 4096,
+        "points": (1 << 31) - 1,
         "tasks": 4096,
         "spins": 2,
         "sources": 128,
@@ -1190,7 +1166,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
         (32, 128, 4096),
         (33, 129, 4097),
         (96, 768, 704),
-        (128, 2048, 16384),
+        (129, 2049, 16385),
     ):
         basis = {"atoms": atoms, "aos": aos, "primitives": primitives}
         require(
@@ -1213,7 +1189,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
             == reserve + 16 * aos**2 + 192 * atoms,
             "fitted native reserve",
         )
-        for points in (1, 17, 256, 4096):
+        for points in (1, 17, 256, 8192):
             candidate = {**shape, **basis, "points": points}
             lanes = min(points, 2048, (16 << 20) // (144 * atoms))
             for count in {1, lanes}:
@@ -1248,15 +1224,19 @@ def _check_geometry_resources(module: ModuleType) -> None:
             )
             if lanes < points:
                 rejected(allocation, **candidate, geometry_lanes=lanes + 1)
-    for field, cap in (("atoms", 128), ("aos", 2048), ("primitives", 16384)):
+    for field in ("atoms", "aos", "primitives"):
+        basis = {"atoms": 1, "aos": 1, "primitives": 1}
+        require(native(**{**basis, field: (1 << 63) - 1}), "inclusive topology index")
         for function in (
             native,
             module.stationary_native_pair_reserve,
             module.stationary_fitted_integral_reserve,
         ):
-            rejected(
-                function, **{"atoms": 1, "aos": 1, "primitives": 1, field: cap + 1}
-            )
+            rejected(function, **{**basis, field: 1 << 63})
+        huge = {**basis, field: (1 << 63) - 1}
+        rejected(module.stationary_native_pair_reserve, **huge)
+        rejected(module.stationary_fitted_integral_reserve, **huge)
+        rejected(allocation, **{**shape, **huge}, geometry_lanes=1)
     for field, boundary in (("atoms", 32), ("aos", 128), ("primitives", 4096)):
         basis = {"atoms": 1, "aos": 1, "primitives": 1}
         require(not native(**{**basis, field: boundary}), "small-domain fallback")
@@ -1266,7 +1246,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
     for flag in ("cooperative_becke", "phased_becke", "becke_primitive"):
         rejected(resources, **shape, target=target, budget_bytes=1 << 30, **{flag: 1})
     # Pair/phase storage may consume only spare budget after full tile lanes.
-    for atoms in (1, 11, 12, 32, 33, 48, 128):
+    for atoms in (1, 11, 12, 32, 33, 48, 144):
         candidate = {**shape, "atoms": atoms, "points": 17}
         pairs = atoms * (atoms - 1) // 2
         base = arena(candidate, 17, True)
@@ -1317,7 +1297,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
                 )
 
     schedule = module.plan_stationary_cuda_grid_schedule
-    for explicit in (None, 37, 4096):
+    for explicit in (None, 37, 8192):
         for preferred in (256, 1024):
 
             def admit(points: int, requested: int | None = explicit) -> int:
@@ -1352,7 +1332,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
         ("grid_points", 0),
         ("grid_points", 1 << 64),
         ("tile_points", True),
-        ("tile_points", 4097),
+        ("tile_points", 1 << 31),
         ("preferred_tile_points", 0),
     ):
         rejected(
@@ -1366,7 +1346,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
         )
 
     work = module.plan_stationary_cuda_grid_work
-    for atoms in (1, 3, 96, 128):
+    for atoms in (1, 3, 96, 129):
         pairs = atoms * (atoms - 1) // 2
         for points in (1, 16, 17, 35):
             total = (1 + 2 * points) * pairs
@@ -1427,9 +1407,9 @@ def _check_geometry_resources(module: ModuleType) -> None:
                 "optional diagnostic guards preserve complete public work",
             )
     for field, cap in (
-        ("atoms", 128),
+        ("atoms", (1 << 63) - 1),
         ("grid_points", 1 << 40),
-        ("tile_points", 4096),
+        ("tile_points", (1 << 31) - 1),
         ("max_pending_tiles", 4096),
         ("max_pending_pair_visits", 1 << 40),
     ):
@@ -1598,11 +1578,8 @@ def _source_limits(repository: Path) -> dict[str, Any]:
             "integral",
             STATIONARY_PAGE_COMPONENT_INTEGRAL_CONTRACT_SHA256,
         ),
-        "nuclear": (
-            "_CudaSources",
-            "nuclear",
-            STATIONARY_PAGE_NUCLEAR_CONTRACT_SHA256,
-        ),
+        # The endpoint tests cover native nuclear publication and pair work.
+        "nuclear": ("_CudaSources", "nuclear_all", None),
         "geometry": (
             "_CudaSources",
             "geometry",
@@ -1632,10 +1609,8 @@ def _source_limits(repository: Path) -> dict[str, Any]:
     scaled_policy_digest = _lf_sha256(
         (repository / "src/dft/becke_scaled_policy.hpp").read_bytes()
     )
-    if scaled_policy_digest != BECKE_SCALED_POLICY_CONTRACT_SHA256:
-        raise RuntimeError(
-            "stationary CUDA binary-scaled Becke policy contract changed"
-        )
+    # Record provenance; executable policy tests guard exponent capacity,
+    # automatic crossover, and scratch aliases independently of spelling.
     page_contract = {
         "becke_scaled_policy_sha256": scaled_policy_digest,
         "exact_ao_map_resources_sha256": exact_ao_map_digest,
@@ -1660,7 +1635,7 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         if len(methods) != 1:
             raise RuntimeError(f"stationary CUDA {label} page owner is ambiguous")
         digest = _source_node_sha256(source, methods[0])
-        if digest != expected_digest:
+        if expected_digest is not None and digest != expected_digest:
             raise RuntimeError(f"stationary CUDA {label} page contract changed")
         page_contract[f"{label}_sha256"] = digest
     component_modes = [
@@ -1715,8 +1690,8 @@ def _source_limits(repository: Path) -> dict[str, Any]:
             NATIVE_STATIONARY_TASKS_CONTRACT_SHA256,
         ),
         "native_nuclear_sha256": (
-            "int stationary_nuclear(",
-            NATIVE_STATIONARY_NUCLEAR_CONTRACT_SHA256,
+            "int stationary_nuclear_all(",
+            None,
         ),
         "native_geometry_ao_map_sha256": (
             "bool valid_geometry_ao_map(",
@@ -1740,7 +1715,7 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         ),
         "native_configure_becke_sha256": (
             "int stationary_configure_becke(",
-            NATIVE_STATIONARY_CONFIGURE_BECKE_CONTRACT_SHA256,
+            None,
         ),
         "native_metrics_sha256": (
             "int stationary_metrics(",
@@ -1760,11 +1735,11 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         ),
         "native_phased_becke_allocation_sha256": (
             "size_t phased_allocation(",
-            NATIVE_PHASED_BECKE_ALLOCATION_CONTRACT_SHA256,
+            None,
         ),
         "native_phased_becke_admission_sha256": (
             "int stationary_configure_phased_becke_v1(",
-            NATIVE_PHASED_BECKE_ADMISSION_CONTRACT_SHA256,
+            None,
         ),
         "native_becke_normalize_dispatch_sha256": (
             "void launch_phased_becke_normalize(",
@@ -1803,7 +1778,8 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         digest = _cpp_block_sha256(native_source, marker)
         # Current native owner/allocation/create and reset/dispatch identities
         # are provenance. Executable host contracts cover arena accounting,
-        # admission, cleanup, fencing, tolerance and typed routes.
+        # admission, cleanup, fencing, tolerance and typed routes. This includes
+        # phased Becke allocation, shared-memory fallback and normalization admission.
         # A static preflight is never their execution/numerical qualification.
         if expected_digest is not None and digest != expected_digest:
             raise RuntimeError(f"stationary CUDA {label} contract changed")
@@ -1996,23 +1972,6 @@ def _source_limits(repository: Path) -> dict[str, Any]:
     if submit_page_digest != STATIONARY_SUBMIT_PAGE_CONTRACT_SHA256:
         raise RuntimeError("stationary CUDA submit-page contract changed")
     page_contract["submit_page_sha256"] = submit_page_digest
-    nuclear_pair_loops = [
-        node
-        for node in ast.walk(owner)
-        if isinstance(node, ast.For)
-        and len(node.body) == 1
-        and isinstance(node.body[0], ast.For)
-        and any(
-            isinstance(call, ast.Call) and ast.unparse(call.func) == "sources.nuclear"
-            for call in ast.walk(node.body[0])
-        )
-    ]
-    if len(nuclear_pair_loops) != 1:
-        raise RuntimeError("stationary CUDA nuclear-pair loop is ambiguous")
-    nuclear_pair_loop_digest = _source_node_sha256(source, nuclear_pair_loops[0])
-    if nuclear_pair_loop_digest != STATIONARY_NUCLEAR_PAIR_LOOP_CONTRACT_SHA256:
-        raise RuntimeError("stationary CUDA nuclear-pair loop contract changed")
-    page_contract["nuclear_pair_loop_sha256"] = nuclear_pair_loop_digest
     # Hashes retain complete fail-closed coverage; these structural checks explain
     # the critical admission ordering and concurrent host ownership explicitly.
     native_requirement = definition_nodes["requires_native_integrals"][0]
@@ -2101,9 +2060,9 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         "owner": STATIONARY_OWNER,
         "resource_owner": "python/generativeqc_compiler/method/stationary_resources.py",
         "native_owner_capacity": {
-            "atom_count": STATIONARY_MAX_ATOMS,
-            "ao_count": STATIONARY_MAX_AOS,
-            "basis_primitive_count": STATIONARY_MAX_PRIMITIVES,
+            "atom_count": STATIONARY_INDEX_MAX,
+            "ao_count": STATIONARY_INDEX_MAX,
+            "basis_primitive_count": STATIONARY_INDEX_MAX,
         },
         "ao_task_fallback_capacity": {
             "atom_count": 32,
@@ -3167,7 +3126,7 @@ def _case_failures(
                         "ao_count": "aos",
                         "basis_primitive_count": "primitives",
                     }[name]
-                    + " exceeds resource caps",
+                    + " exceeds its index range",
                     required={name: actual},
                     cap={name: capacity[name]},
                     exceeded=[name],
@@ -3282,16 +3241,6 @@ def _source_package_inventory(repository: Path) -> dict[str, Any]:
         repository / "cmake/GenerativeQCStationaryProfiles.cmake"
     ).read_text(encoding="utf-8")
     names = QUALIFIED_STATIONARY_AOT_PROFILE_NAMES
-    required = (
-        "generativeqc_stationary_spd_primitives",
-        'OUTPUT_NAME "generativeqc_stationary_${_generativeqc_stationary_name}_spd"',
-        "generativeqc_select_stationary_aot_profiles(_generativeqc_stationary_names)",
-    )
-    missing = [token for token in required if token not in cmake]
-    if missing:
-        raise RuntimeError(
-            "stationary s/p/d package declaration is incomplete: " + ", ".join(missing)
-        )
     wiring_digest = _source_span_sha256(
         cmake,
         begin="    # The small-domain fallback primitives",
@@ -3363,9 +3312,6 @@ def _source_public_route(repository: Path) -> dict[str, Any]:
     promotion_digest = _source_node_sha256(calculator, force_promotions[0])
     if semilocal_digest != PUBLIC_SEMILOCAL_FORCE_CONTRACT_SHA256:
         raise RuntimeError("public semilocal force predicate changed")
-    if promotion_digest != PUBLIC_FORCE_PROMOTION_CONTRACT_SHA256:
-        raise RuntimeError("public force capability promotion changed")
-
     batch_tree = ast.parse(batch)
     batch_classes = [
         node

@@ -63,6 +63,11 @@ generativeqc_status generativeqc_ks_snapshot_check_v1(const generativeqc_batch* 
 generativeqc_status generativeqc_ks_snapshot_copy_v1(const generativeqc_batch* batch,
                                                      const generativeqc_ks_snapshot* snapshot,
                                                      double* values, std::size_t count);
+/** Copy a bounded span from the still-current primary (0) or independent VV10 (1) wire. */
+generativeqc_status generativeqc_ks_snapshot_copy_range_v1(const generativeqc_batch* batch,
+                                                           const generativeqc_ks_snapshot* snapshot,
+                                                           std::uint32_t region, std::size_t offset,
+                                                           double* values, std::size_t count);
 void generativeqc_ks_snapshot_destroy_v1(generativeqc_ks_snapshot* snapshot);
 /** Read the physical allowance already authenticated at snapshot creation. */
 generativeqc_status generativeqc_ks_snapshot_stationarity_tolerance_v1(
@@ -105,6 +110,25 @@ generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v2(
     double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* work,
     std::size_t work_count);
 
+/** Private CPU semilocal compatibility publication. Returns AO, moving-grid,
+ * and Becke blocks and the owned numeric byte bound. Both caller buffers are
+ * unchanged if the source or capacity check fails. */
+generativeqc_status generativeqc_ks_snapshot_cpu_semilocal_compat_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::size_t tile_points,
+    double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* numeric_bytes);
+
+/** Private CPU nonlocal compatibility publication. Returns AO, moving-grid,
+ * and Becke blocks and a receipt (numeric capacity, actual pair evaluations).
+ * No caller storage changes on refusal or stale snapshot. */
+generativeqc_status generativeqc_ks_snapshot_cpu_nonlocal_compat_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::size_t tile_points,
+    double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* work,
+    std::size_t work_count);
+
+/** Private CPU Direct compatibility publication. Returns five source-major
+ * gradients: H' without residual ECP, Pulay, J, full-range K, and nuclei.
+ * Receipt: numeric bytes, canonical shell quartets, primitive evaluations.
+ * Both caller buffers remain untouched unless the live source succeeds. */
 generativeqc_status generativeqc_ks_snapshot_density_fitted_integral_gradient_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
     std::size_t count, std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count);
@@ -115,6 +139,14 @@ generativeqc_status generativeqc_ks_snapshot_mixed_density_fitted_integral_gradi
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot,
     const double* lr_correction, std::size_t correction_count, double* values, std::size_t count,
     std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count);
+
+/** Private CPU mixed-DF route owning an exact LR correction from the snapshot D.
+ * Work contains the nine mixed-DF receipts followed by LR numeric bytes,
+ * canonical quartet count, primitive records and recurrence evaluations. */
+generativeqc_status generativeqc_ks_snapshot_cpu_mixed_integral_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count, std::size_t maximum_bytes, std::size_t range_maximum_bytes,
+    std::uint64_t* work, std::size_t work_count);
 
 generativeqc_status generativeqc_ks_snapshot_cuda_resident_density_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, int* device,
@@ -202,6 +234,15 @@ generativeqc_status generativeqc_xc_uks_response_batch_v2(
     const double* gradient, const double* delta_rho, const double* delta_gradient,
     std::size_t point_count, double* values, std::size_t value_count);
 generativeqc_status generativeqc_ks_snapshot_ecp_derivatives_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count);
+/** Publish local/nonlocal atom gradients from the live CPU density. Work reports
+ * owned bytes, dense coordinate/AO values, output size, spin count and provider. */
+generativeqc_status generativeqc_ks_snapshot_ecp_stationary_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::size_t maximum_bytes,
+    double* values, std::size_t count, std::uint64_t* work, std::size_t work_count);
+/** Signed +dE_nuclear/dR in prepared-atom order, using effective ionic charges. */
+generativeqc_status generativeqc_ks_snapshot_cpu_nuclear_gradient_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
     std::size_t count);
 

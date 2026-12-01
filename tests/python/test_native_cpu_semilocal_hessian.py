@@ -77,6 +77,28 @@ def test_hvp_panel_admits_exact_host_and_output_capacities(
     assert bounded.diagnostics["resource_admission"]["plan_host_peak_bytes"] == exact
     np.testing.assert_allclose(bounded.value, probe.value, atol=2e-8, rtol=0)
 
+    # One byte below the resident floor requires streaming AO values. Requote
+    # the floor using that route's receipt, excluding optional response headroom.
+    fallback = make(ResourceBudget(host_bytes=exact - 1)).hessian_vector_products(
+        ATOMS, directions, output_budget_bytes=output_bytes
+    )
+    streamed = fallback.diagnostics["resource_admission"]
+    minimum = (
+        streamed["plan_host_peak_bytes"]
+        - streamed["derivative_host_cap_bytes"]
+        + numeric
+    )
+    assert minimum < exact - 1
+    at_minimum = make(ResourceBudget(host_bytes=minimum)).hessian_vector_products(
+        ATOMS, directions, output_budget_bytes=output_bytes
+    )
+    assert at_minimum.diagnostics["numeric_reservation_bytes"] == numeric
+    assert (
+        at_minimum.diagnostics["resource_admission"]["plan_host_peak_bytes"] == minimum
+    )
+    np.testing.assert_allclose(fallback.value, probe.value, atol=2e-8, rtol=0)
+    np.testing.assert_allclose(at_minimum.value, probe.value, atol=2e-8, rtol=0)
+
     mutable = directions.copy()
     prepare = calculator.prepare_batch
 
@@ -95,7 +117,7 @@ def test_hvp_panel_admits_exact_host_and_output_capacities(
 
     monkeypatch.setattr(Calculator, "prepare_batch", forbidden)
     with pytest.raises(MemoryError, match="no supported plan fits"):
-        make(ResourceBudget(host_bytes=exact - 1)).hessian_vector_products(
+        make(ResourceBudget(host_bytes=minimum - 1)).hessian_vector_products(
             ATOMS, directions, output_budget_bytes=output_bytes
         )
     with pytest.raises(ValueError, match="output_budget_bytes"):
@@ -380,16 +402,154 @@ def test_packed_prepared_hvp_reserves_actual_values_not_packed_cap() -> None:
         assert result.diagnostics["scf_fock_builds"] == 0
 
 
+def test_prepared_curvature_lease_charges_ragged_automatic_seed_inventory() -> None:
+    systems = (ATOMS, (("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.4))))
+    workspace = 1 << 21
+
+    def make(initial_guess: str | None) -> Calculator:
+        return Calculator(
+            method="pbe-rks",
+            device="cpu",
+            basis="sto-3g",
+            ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
+            initial_guess=initial_guess,
+        )
+
+    seeded = make("auto")
+    if not linked_method(seeded._library, seeded.method_ir.identity):
+        pytest.skip("linked CPU Hessian is unavailable")
+
+    def prepare(calculator: Calculator, pool: HostResources) -> PreparedBatch:
+        return calculator.prepare_batch(
+            systems,
+            warm_start=False,
+            host_resources=pool,
+            host_hessian_workspace_bytes=workspace,
+        )
+
+    with HostResources(1 << 30) as probe:
+        with prepare(make(None), probe):
+            unseeded = probe.snapshot()
+        with prepare(seeded, probe) as batch:
+            quoted = probe.snapshot()
+            (seed,) = (
+                row.bytes
+                for row in batch.resource_plan.estimates
+                if row.name.startswith("all retained ")
+            )
+            (scratch,) = (
+                row.bytes
+                for row in batch.resource_plan.estimates
+                if row.name == "largest serialized CPU preliminary workspace"
+            )
+    assert seed > 0 and scratch > 0
+    assert quoted.retained_bytes - unseeded.retained_bytes == seed
+    assert quoted.workspace_bytes - unseeded.workspace_bytes == scratch
+
+    # Only the native ledger receives this cap; the facade plan has no host limit.
+    exact = quoted.retained_bytes + quoted.workspace_bytes
+    with HostResources(exact) as pool:
+        with prepare(seeded, pool):
+            assert pool.snapshot().owner_count == 1
+        assert pool.snapshot().owner_count == 0
+    with HostResources(exact - 1) as pool:
+        with pytest.raises(MemoryError, match="shared host capacity"):
+            prepare(seeded, pool)
+        assert pool.snapshot().owner_count == 0
+
+
+@pytest.mark.parametrize(
+    ("xc", "corrected"), (("PBE0", False), ("B3LYP", False), ("PBE0", True))
+)
+@pytest.mark.parametrize("multiplicity", (1, 2))
+def test_hybrid_shared_host_hvp_against_independent_moving_gradient(
+    xc: str, multiplicity: int, corrected: bool
+) -> None:
+    """Check the sealed direct hybrid lease without borrowing native density."""
+    pytest.importorskip("pyscf")
+    charge = 2 - multiplicity
+    molecule = {"charge": charge, "multiplicity": multiplicity}
+    spin = "rks" if multiplicity == 1 else "uks"
+    method = f"{xc.lower()}{'-d3(bj)' if corrected else ''}-{spin}"
+    grid = GridSpec(radial_points=12, angular_polar=6, angular_azimuth=12)
+    calculator = Calculator(
+        method=method,
+        device="cpu",
+        basis="sto-3g",
+        basis_representation="spherical",
+        ks_options=KsOptions(grid=grid),
+        initial_guess=None,
+        resource_budget=ResourceBudget(host_bytes=1 << 30),
+        energy_tolerance=1e-13,
+        density_tolerance=1e-11,
+        max_iterations=240,
+    )
+    if not linked_method(calculator._library, calculator.method_ir.identity):
+        pytest.skip("requires a linked CPU Direct hybrid curvature endpoint")
+    atoms = (Atom(2, (0.0, 0.0, -0.72)), Atom(1, (0.11, 0.13, 0.72)))
+    direction = np.array(((0.12, -0.07, 0.04), (-0.08, 0.06, 0.15)))
+    result = calculator.hessian_vector_product(atoms, direction, **molecule)
+    assert result.diagnostics["numerical_runtime"] == "native-cpp-cpu"
+    assert (result.diagnostics["d3_pair_visits"] > 0) == corrected
+    if corrected:
+        dispersion = pytest.importorskip("dftd3.interface")
+        numbers = np.array([atom.atomic_number for atom in atoms])
+        parameters = dispersion.RationalDampingParam(method=xc.lower(), atm=False)
+
+    def gradient(offset: np.ndarray) -> np.ndarray:
+        displaced = tuple(
+            Atom(atom.atomic_number, tuple(np.asarray(atom.position) + shift))
+            for atom, shift in zip(atoms, offset, strict=True)
+        )
+        state = SimpleNamespace(
+            grid=MolecularGrid(displaced, grid, charge, multiplicity).explicit(),
+            _source=SimpleNamespace(
+                grid_spec=grid,
+                atomic_weights=np.concatenate(
+                    [
+                        MolecularGrid((atom,), grid, 0, 1).explicit().weights
+                        for atom in displaced
+                    ]
+                ),
+            ),
+        )
+        with NativeAO(
+            displaced, basis="sto-3g", representation="spherical", **molecule
+        ) as basis:
+            _, value = independent_global_hybrid_gradient(basis, state, method, xc=xc)
+        if corrected:
+            positions = np.array([atom.position for atom in displaced])
+            d3 = dispersion.DispersionModel(numbers, positions).get_dispersion(
+                parameters, grad=True
+            )
+            value = value + d3["gradient"]
+        return value
+
+    step = 3e-4
+    expected = (gradient(step * direction) - gradient(-step * direction)) / (2 * step)
+    np.testing.assert_allclose(result.value, expected, atol=2e-7, rtol=0)
+
+
 @pytest.mark.parametrize(
     ("representation", "basis_name"),
     (("cartesian", "sto-3g"), ("spherical", "def2-svp")),
 )
-@pytest.mark.parametrize(("charge", "multiplicity"), ((0, 1), (1, 2)))
+@pytest.mark.parametrize(
+    ("charge", "multiplicity", "shared_host", "initial_guess"),
+    (
+        (0, 1, False, "auto"),
+        (1, 2, False, "auto"),
+        (0, 1, True, None),
+        (0, 1, True, "auto"),
+    ),
+)
 def test_linked_pbe_bj_matches_independent_total_curvature(
     representation: str,
     basis_name: str,
     charge: int,
     multiplicity: int,
+    shared_host: bool,
+    initial_guess: str | None,
     monkeypatch: pytest.MonkeyPatch,
     record_property: Callable[[str, object], None],
 ) -> None:
@@ -407,6 +567,8 @@ def test_linked_pbe_bj_matches_independent_total_curvature(
             max_iterations=240,
             energy_tolerance=1e-13,
             density_tolerance=1e-11,
+            initial_guess=initial_guess,
+            resource_budget=ResourceBudget(host_bytes=1 << 30) if shared_host else None,
         )
         for method in (f"pbe-{spin}", f"pbe-d3(bj)-{spin}")
     )
@@ -547,14 +709,19 @@ def test_unlinked_semilocal_correction_does_not_publish_electronic_hessian(
     ("method", "xc"), (("lda-rks", "LDA_X,LDA_C_PW"), ("pbe-rks", "PBE"))
 )
 @pytest.mark.parametrize(
-    ("representation", "basis_name"),
-    (("cartesian", "sto-3g"), ("spherical", "def2-svp")),
+    ("representation", "basis_name", "shared_host"),
+    (
+        ("cartesian", "sto-3g", False),
+        ("spherical", "def2-svp", False),
+        ("cartesian", "sto-3g", True),
+    ),
 )
 def test_linked_hessian_against_reconverged_gradient(
     method: str,
     xc: str,
     representation: str,
     basis_name: str,
+    shared_host: bool,
     monkeypatch: pytest.MonkeyPatch,
     record_property: Callable[[str, object], None],
 ) -> None:
@@ -570,6 +737,8 @@ def test_linked_hessian_against_reconverged_gradient(
         max_iterations=240,
         energy_tolerance=1e-13,
         density_tolerance=1e-11,
+        initial_guess=None if shared_host else "auto",
+        resource_budget=ResourceBudget(host_bytes=1 << 30) if shared_host else None,
     )
     if not linked_method(calculator._library, calculator.method_ir.identity):
         pytest.skip("requires a linked native CPU semilocal Hessian inventory")

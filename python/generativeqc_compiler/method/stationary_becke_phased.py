@@ -139,7 +139,7 @@ __global__ void phased_becke_pair(PhasedBeckeInput input) {
 // Analytic route (generativeqc_grid_phased::analytic_*_phase): forward-mode
 // partition derivatives with the same point_pair geometry and no pair panel.
 // Each (points, atom) block evaluates its atom's elemental adjustments against
-// every neighbor once; larger owners keep the per-call adjustment.
+// every neighbor once when the launch can hold the complete shared table.
 template <bool Fallback, class Phase>
 __device__ void analytic_atom_lane(PhasedBeckeInput input, size_t atom, Phase phase) {
   using namespace generativeqc_grid_adjoint;
@@ -147,7 +147,7 @@ __device__ void analytic_atom_lane(PhasedBeckeInput input, size_t atom, Phase ph
     phase(PreparedCenterGeometry<decltype(&local_ratio_prepared)>{
         input.center_pairs, local_ratio_prepared, input.atomic_radii});
   } else {
-    __shared__ double adjustments[stationary_becke_normalize_max_atoms];
+    extern __shared__ double adjustments[];
     if (input.atomic_radii)
       for (size_t neighbor = threadIdx.x; neighbor < input.work.atoms; neighbor += blockDim.x)
         adjustments[neighbor] =
@@ -162,8 +162,7 @@ __device__ void analytic_atom_lane(PhasedBeckeInput input, size_t atom, Phase ph
   }
 }
 
-// Fallback keeps the per-call adjustment when one block cannot table every
-// neighbor of its atom (radii with more than stationary_becke_normalize_max_atoms).
+// Fallback keeps the per-call adjustment when a block cannot table every neighbor.
 template <bool Fallback>
 __global__ void analytic_becke_products(PhasedBeckeInput input) {
   const size_t point = blockIdx.x * blockDim.x + threadIdx.x;
@@ -318,9 +317,14 @@ __device__ void normalize_cooperative(PhasedBeckeInput input) {
   }
   const bool active = active_points[lane];
   if (input.work.atoms > stationary_becke_normalize_max_atoms) {
-    if (active && atom_lane == 0 &&
-        !generativeqc_grid_phased::point_normalize_phase(input.work, point,
-            input.owner(point), input.seeds[point], local_ratio)) atomicExch(input.error, 1);
+    if (active && atom_lane == 0) {
+      const bool valid = BinaryScaled
+          ? generativeqc_grid_scaled::scaled_point_normalize_phase(input.work, point,
+                input.owner(point), input.seeds[point], local_ratio)
+          : generativeqc_grid_phased::point_normalize_phase(input.work, point,
+                input.owner(point), input.seeds[point], local_ratio);
+      if (!valid) atomicExch(input.error, 1);
+    }
     return;
   }
   using namespace generativeqc_grid_adjoint;

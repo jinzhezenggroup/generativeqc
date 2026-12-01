@@ -4,7 +4,6 @@
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -14,14 +13,17 @@
 
 #include "dft/ao_grid.hpp"
 #if GENERATIVEQC_HAS_CUDA
+#include "dft/cosx_ks_model.hpp"
 #include "dft/cosx_scf.hpp"
 #endif
 #include "dft/grid.hpp"
 #include "dft/nonlocal_correlation/vv10_integration.hpp"
 #include "dft/nonlocal_correlation/vv10_runtime.hpp"
+#include "dft/rks_ao_cache_policy.hpp"
 #include "dft/semilocal_family.hpp"
 #include "dft/xc.hpp"
 #include "runtime/df_progress_trace.hpp"
+#include "runtime/host_cache_budget.hpp"
 #include "runtime/resource_usage.hpp"
 #include "scf/fock_build.hpp"
 #include "scf/fock_prepared.hpp"
@@ -609,7 +611,9 @@ ScfResult run_rks(
       strategy.backend == FockBackend::Cuda && strategy.spec.exchange.present &&
       strategy.spec.exchange.op == FockOperator::FullRange && strategy.spec.exchange.omega == 0.0 &&
       strategy.spec.exchange.approximation == FockApproximation::SeminumericalCosx;
-  if (strategy.spec.spin != FockSpin::Restricted || strategy.spec.derivative_order != 0 ||
+  if (strategy.spec.spin != FockSpin::Restricted ||
+      (strategy.spec.derivative_order != 0 &&
+       !(cosx_primary && strategy.spec.derivative_order == 1)) ||
       !strategy.spec.coulomb.present || strategy.spec.coulomb.coefficient != 1.0 ||
       (!ordinary_primary && !cosx_primary))
     throw std::invalid_argument(
@@ -742,19 +746,14 @@ ScfResult run_rks(
   // Repeated CPU SCF builds see an immutable geometry/grid. Retain the complete
   // order-1 AO grid only when its exact FP64 footprint is bounded; larger
   // workloads keep the existing tile-streaming recomputation path.
-  constexpr std::size_t kCpuRksAoCacheMaximumBytes = 64ULL * 1024ULL * 1024ULL;
-  std::optional<dft::RksAoCache> ao_cache;
-  if (evaluate_xc.cached_direct) {
-    const auto cache_bytes = dft::rks_ao_cache_bytes(basis, grid, ks.ao_order);
-    if (cache_bytes <= kCpuRksAoCacheMaximumBytes) {
-      try {
-        ao_cache.emplace(dft::prepare_rks_ao_cache(basis, grid, ks.ao_order));
-      } catch (const std::bad_alloc&) {
-        // Optional retention must not make the existing streamed path unavailable.
-        ao_cache.reset();
-      }
-    }
-  }
+  const auto ao_cache = dft::try_rks_ao_cache(
+      evaluate_xc.cached_direct != nullptr, options.cpu_rks_ao_cache_bytes,
+      [&] { return dft::rks_ao_cache_bytes(basis, grid, ks.ao_order); },
+      [](std::size_t bytes) {
+        return bytes <= defaults::legacy_cpu_rks_ao_cache_bytes ||
+               bytes <= runtime::automatic_host_cache_bytes();
+      },
+      [&] { return dft::prepare_rks_ao_cache(basis, grid, ks.ao_order); });
   if (incremental_state) {
     constexpr std::size_t kCpuIncrementalXcFeatureCacheMaximumBytes = 64ULL * 1024ULL * 1024ULL;
     incremental_state->retain_anchor_features =
@@ -1128,28 +1127,24 @@ ScfResult run_pbe_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
 }
 
 #if GENERATIVEQC_HAS_CUDA
-ScfResult run_pbe0_cosx_rks(dft::PreparedCosxFockPlan& plan, const dft::AoBasis& basis,
-                            const dft::MolecularGrid& grid, const ScfOptions& options,
-                            const std::vector<double>* initial_density) {
-  const auto& strategy = plan.strategy();
-  const bool pbe0_exchange =
-      strategy.backend == FockBackend::Cuda && strategy.spec.spin == FockSpin::Restricted &&
-      strategy.spec.derivative_order == 0 && strategy.spec.coulomb.present &&
-      strategy.spec.coulomb.coefficient == 1.0 && strategy.spec.exchange.present &&
-      strategy.spec.exchange.op == FockOperator::FullRange && strategy.spec.exchange.omega == 0.0 &&
-      strategy.spec.exchange.approximation == FockApproximation::SeminumericalCosx;
-  // The prepared spin-resolved Fock coefficient, not a named hybrid, owns a.
-  const double exact_exchange_fraction = -2.0 * strategy.spec.exchange.coefficient;
-  if (!pbe0_exchange || !std::isfinite(exact_exchange_fraction) || exact_exchange_fraction <= 0.0 ||
-      exact_exchange_fraction > 1.0 ||
-      options.semilocal_exchange_scale != 1.0 - exact_exchange_fraction ||
-      options.semilocal_correlation_scale != 1.0)
-    throw std::invalid_argument(
-        "COSX RKS requires physical full-range exchange and complementary PBE scales");
-  return run_rks(
-      plan, nullptr, basis, grid, options, initial_density,
-      RksXcEvaluator(evaluate_pbe_xc_rks, dft::SemilocalFamily::Pbe, evaluate_pbe_xc_rks_cached),
-      "PBE0-COSX", nullptr);
+ScfResult run_global_hybrid_cosx_rks(dft::PreparedCosxFockPlan& plan, const dft::AoBasis& basis,
+                                     const dft::MolecularGrid& grid, const ScfOptions& options,
+                                     dft::SemilocalFamily family,
+                                     const std::vector<double>* initial_density) {
+  if (!dft::cosx_ks_fock_matches(plan.strategy(), family, 1, options.semilocal_exchange_scale,
+                                 options.semilocal_correlation_scale))
+    throw std::invalid_argument("COSX RKS Fock strategy does not match the XC composition");
+  switch (family) {
+    case dft::SemilocalFamily::Pbe:
+      return run_rks(plan, nullptr, basis, grid, options, initial_density,
+                     RksXcEvaluator(evaluate_pbe_xc_rks, family, evaluate_pbe_xc_rks_cached),
+                     "PBE0-COSX", nullptr);
+    case dft::SemilocalFamily::B3lyp:
+      return run_rks(plan, nullptr, basis, grid, options, initial_density,
+                     RksXcEvaluator(evaluate_b3lyp_xc_rks, family), "B3LYP-COSX", nullptr);
+    default:
+      throw std::logic_error("no native COSX RKS XC binding for this family");
+  }
 }
 
 #endif

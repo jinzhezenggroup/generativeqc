@@ -254,13 +254,23 @@ def plan_cuda_hessian(
     )
     prerequisites = (scf,) if correction is None else (scf, correction)
     device = f"device:{calculator._device_id}"
+    limits = budget.limits()
+    device_ceiling = options.device_bytes
+    if options.grid_bytes >= 4 << 30 and options.integral_bytes >= 3 << 30:
+        # Match the wide native grid/integral opt-in. An explicit device lease
+        # may lift the default response cap, but not the overlapping SCF peak.
+        effective_cap = min(
+            (limits[space] for space in ("device", device) if space in limits),
+            default=0,
+        )
+        device_ceiling = max(device_ceiling, effective_cap)
     coordinates = byte_product(3, len(atoms))
     output = byte_product(coordinates, coordinates if dense else 1, 8)
     direction = 0 if dense else byte_product(coordinates, 8)
     # The native arena always retains a separate result candidate. This is
     # only a shape-only floor; native admission sizes the full response.
     minimum = byte_product(2, output) + direction
-    if minimum > options.device_bytes:
+    if minimum > device_ceiling:
         raise MemoryError("native Hessian buffers exceed the endpoint device limit")
     last_phase = _last_phase(prerequisites)
 
@@ -277,7 +287,9 @@ def plan_cuda_hessian(
                         "scf": scf.identity.identity,
                         "coordinates": coordinates,
                         "controls": {
-                            name: getattr(options, name)
+                            name: device_ceiling
+                            if name == "device_bytes"
+                            else getattr(options, name)
                             for name, _ in options._fields_[2:]
                         },
                     }
@@ -327,8 +339,7 @@ def plan_cuda_hessian(
         (*prerequisites, request(minimum)), budget, library=calculator._library
     ).require_feasible()
     peaks = provisional.peak_bytes
-    limits = budget.limits()
-    capacity = options.device_bytes
+    capacity = device_ceiling
     for space in ("device", device):
         if space in limits:
             capacity = min(capacity, minimum + limits[space] - peaks[space])

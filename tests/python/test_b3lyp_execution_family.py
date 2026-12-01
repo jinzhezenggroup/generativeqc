@@ -32,16 +32,16 @@ def test_b3lyp_family_does_not_alias_unqualified_rsh_semilocal() -> None:
     assert _native_semilocal_code(cam) != _native_semilocal_code(
         resolve_method("B3LYP")
     )
-    unqualified = replace(
+    # The qualified host point matches a complete recipe, not any B88/ITYH hybrid.
+    drift = replace(
         cam,
         primitives=tuple(
-            replace(term, coefficient=term.coefficient + Fraction(1, 100))
-            if isinstance(term, RangeSeparatedExchangePrimitive)
-            and term.operator == "short-range"
-            else term
-            for term in cam.primitives
+            replace(primitive, coefficient=Fraction(1, 5))
+            if isinstance(primitive, RangeSeparatedExchangePrimitive)
+            and primitive.operator == "short-range"
+            else primitive
+            for primitive in cam.primitives
         ),
     )
-    # The display identity must not admit a different exact-exchange recipe.
     with pytest.raises(NotImplementedError, match="qualified lowerer"):
-        _native_semilocal_code(unqualified)
+        _native_semilocal_code(drift)

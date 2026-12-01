@@ -75,12 +75,14 @@ def test_units_cover_all_classes_once_and_are_deterministic(
     units: typing.Any,
 ) -> None:
     assert units == dict(emit_df_shell_units())
-    assert len(units) == 1 + 4 * len(SUPPORTED_SHELL_CLASSES)
+    canonical = [(a, b, c) for a, b, c in SUPPORTED_SHELL_CLASSES if a >= b]
+    assert len(canonical) == 50
+    assert len(units) == 1 + 4 * len(canonical)
     registry = units["generated_df_shell_dispatch.hpp"]
     calls = re.findall(r"operator\(\)<(\d),(\d),(\d)>\(df_shell_(\d{3})\)", registry)
     assert [tuple(map(int, row[:3])) for row in calls] == list(SUPPORTED_SHELL_CLASSES)
-    assert all("".join(row[:3]) == row[3] for row in calls)
-    for angular in SUPPORTED_SHELL_CLASSES:
+    assert all(f"{max(a, b)}{min(a, b)}{c}" == unit for a, b, c, unit in calls)
+    for angular in canonical:
         name = "".join(map(str, angular))
         source = units[f"df_shell_{name}.cu"]
         assert f'GENERATIVEQC_DF_SHELL_MATH_HEADER "df_shell_math_{name}.cuh"' in source
@@ -95,6 +97,8 @@ def test_selected_class_math_and_schedules_are_byte_identical(
     polynomial = emit_df_shell_derivatives_cuda()
     rys = emit_df_rys_shell_cuda()
     for angular in SHELL_CLASSES:
+        if angular[0] < angular[1]:
+            continue
         name = "".join(map(str, angular))
         parameters = ",".join(map(str, angular))
         selected = units[f"df_shell_polynomial_{name}.cuh"]
@@ -128,6 +132,8 @@ def test_selected_class_math_and_schedules_are_byte_identical(
         )  # Per-TU capabilities have internal linkage.
     # Auxiliary-g units carry their own Rys capability bit and specialization.
     for angular in AUXILIARY_G_SHELL_CLASSES:
+        if angular[0] < angular[1]:
+            continue
         name = "".join(map(str, angular))
         policy = units[f"df_shell_policy_{name}.hpp"]
         available = angular in RYS_SHELL_CLASSES

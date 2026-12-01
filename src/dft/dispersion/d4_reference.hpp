@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cfloat>
+#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -23,8 +24,14 @@
 
 namespace generativeqc::dft::dispersion {
 
-// A deliberately bounded scalar baseline, not a promoted GPU schedule.
-inline constexpr int kD4MaximumAtoms = 256;
+// The seven per-atom fixed-charge weights use signed int offsets.
+inline constexpr int kD4IndexableAtoms = INT_MAX / 7;
+// The cooperative CUDA scheduler still uses uint32 ragged offsets and
+// signed int products for triangular pair indexing.
+inline constexpr std::uint32_t kD4CudaMaximumFleetAtoms = UINT32_MAX / 27;
+GENERATIVEQC_D4_HD inline constexpr bool d4_cuda_member_indexable(std::uint64_t atoms) {
+  return atoms <= 1 || atoms <= INT_MAX / (atoms - 1);
+}
 inline constexpr int kD4MaximumReferences = 7;
 inline constexpr std::size_t kD4TableElementCount = 86u;
 inline constexpr std::size_t kD4TableReferenceCount = 262u;
@@ -66,7 +73,7 @@ struct D4Tables {
 D4Tables gfn2_d4_host_tables();
 
 GENERATIVEQC_D4_HD inline std::size_t d4_unbounded_workspace_elements(int atoms) {
-  if (atoms < 0) return 0u;
+  if (atoms < 0 || atoms > kD4IndexableAtoms) return 0u;
   constexpr std::size_t kMaximumSize = static_cast<std::size_t>(-1);
   const std::size_t count = static_cast<std::size_t>(atoms);
   return count <= kMaximumSize / (27u * sizeof(double)) ? 27u * count : 0u;

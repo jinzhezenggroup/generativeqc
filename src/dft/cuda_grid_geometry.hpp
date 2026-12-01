@@ -14,11 +14,21 @@ namespace generativeqc::dft {
 /** Maximum atom lanes in the one-warp Cartesian Becke column. Consumers
  * reserve at most three reduction rows per supported atom. */
 inline constexpr std::size_t cuda_grid_cartesian_atoms = 32;
-/** Upper extent of the globally backed Cartesian point-tile schedule. */
-inline constexpr std::size_t cuda_grid_tiled_cartesian_atoms = 96;
+/** Whether per-atom shared scratch fits the globally backed Cartesian tile.
+ * Point work, global scratch and caller budget are checked separately. */
+bool cuda_grid_tiled_cartesian_atom_extent(std::size_t atoms) noexcept;
 /** Private transaction status bit, independent of the generic invalid-data bit. */
 inline constexpr int cuda_grid_cartesian_repair_exhausted = 2;
 inline constexpr int cuda_grid_geometry_invalid = 4;
+
+/** A private RHS rejected solely for repair capacity may carry a finite
+ * placeholder. Its transaction status still forbids use or publication. */
+#if defined(__CUDACC__)
+__host__ __device__
+#endif
+    constexpr bool cuda_grid_use_repair_placeholder(int flags) noexcept {
+  return flags == cuda_grid_cartesian_repair_exhausted;
+}
 
 struct CudaGridGeometryShape {
   std::size_t atoms{}, primitives{}, nao{}, points{}, points_per_atom{};

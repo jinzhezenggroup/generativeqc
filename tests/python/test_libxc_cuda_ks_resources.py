@@ -13,7 +13,11 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from generativeqc import KsOptions, resources_ks
 from generativeqc_compiler.xc.automatic_semilocal import automatic_functional_code
-from test_ks_point_batch_resources import _configure_stationary_domains, _definition
+from test_ks_point_batch_resources import (
+    _configure_stationary_domains,
+    _definition,
+    _generate_host_split_hybrid_programs,
+)
 
 from tools.generate_xc_split_hybrid_registry import emit_registry
 
@@ -40,7 +44,12 @@ def derivative_reservation(
         '#include "generativeqc/generativeqc.h"\n'
         '#include "dft/cuda_stationary_binding.hpp"\n'
         "using namespace generativeqc;\n"
-        "struct NativeKsExecutionPlan { const void* automatic_program{}; unsigned spin_channels{1}; };\n"
+        "struct NativeKsExecutionPlan {\n"
+        "  const void* automatic_program{};\n"
+        "  unsigned spin_channels{1};\n"
+        "  const void* user_point{};\n"
+        "  const void* user_stationary{};\n"
+        "};\n"
         "unsigned ks_xc_functional_code(const NativeKsExecutionPlan&) { return 196792; }\n"
         "unsigned ks_scf_domain_version(const NativeKsExecutionPlan&) { return 4; }\n"
         "namespace generativeqc::dft {\n"
@@ -51,7 +60,8 @@ def derivative_reservation(
         "}\n}\n"
         + definition
         + r"""
-extern "C" unsigned reservation(bool automatic, bool cuda, bool exact, bool packaged) {
+extern "C" unsigned reservation(bool automatic, bool cuda, bool exact, bool packaged,
+                                bool user, bool user_stationary) {
   dft::packaged = packaged;
   scf::ResolvedFockBuild strategy{};
   strategy.backend = cuda ? scf::FockBackend::Cuda : scf::FockBackend::Cpu;
@@ -60,6 +70,8 @@ extern "C" unsigned reservation(bool automatic, bool cuda, bool exact, bool pack
   strategy.spec.coulomb.approximation = exact ? scf::FockApproximation::Exact
                                              : scf::FockApproximation::DensityFitted;
   NativeKsExecutionPlan plan{automatic ? &strategy : nullptr};
+  plan.user_point = user ? &strategy : nullptr;
+  plan.user_stationary = user_stationary ? &strategy : nullptr;
   return ks_direct_derivative_order(strategy, cuda ? GENERATIVEQC_BACKEND_CUDA
                                                   : GENERATIVEQC_BACKEND_CPU_REFERENCE, plan);
 }
@@ -76,7 +88,7 @@ extern "C" unsigned reservation(bool automatic, bool cuda, bool exact, bool pack
         ),
     )
     library = ctypes.CDLL(str(path))
-    library.reservation.argtypes = [ctypes.c_bool] * 4
+    library.reservation.argtypes = [ctypes.c_bool] * 6
     library.reservation.restype = ctypes.c_uint
     return library.reservation
 
@@ -92,8 +104,21 @@ def test_automatic_derivative_reservation_matches_linked_force_inventory(
     exact: bool,
     packaged: bool,
 ) -> None:
-    assert derivative_reservation(automatic, cuda, exact, packaged) == int(
-        cuda and exact and (not automatic or packaged)
+    expected = int(cuda and exact and (not automatic or packaged))
+    actual = derivative_reservation(automatic, cuda, exact, packaged, False, False)
+    assert actual == expected
+
+
+@pytest.mark.parametrize("cuda", (False, True))
+@pytest.mark.parametrize("exact", (False, True))
+@pytest.mark.parametrize("packaged", (False, True))
+@pytest.mark.parametrize("bound", (False, True))
+def test_user_derivative_reservation_requires_its_own_stationary_binding(
+    derivative_reservation: Any, cuda: bool, exact: bool, packaged: bool, bound: bool
+) -> None:
+    """User plans also populate the automatic point field, but own reservation."""
+    assert derivative_reservation(True, cuda, exact, packaged, True, bound) == int(
+        cuda and exact and bound
     )
 
 
@@ -113,6 +138,7 @@ def final_model_admission(
     )
     folder = tmp_path_factory.mktemp("automatic-ks-final-model")
     _configure_stationary_domains(folder)
+    _generate_host_split_hybrid_programs(folder)
     subprocess.run(
         [
             sys.executable,
@@ -135,7 +161,9 @@ def final_model_admission(
     source.write_text(
         r"""
 #include <cmath>
+#include <stdexcept>
 #include <string_view>
+#include "dft/cosx_ks_model.hpp"
 #include "dft/cuda_xc_point_program.hpp"
 #include "dft/global_hybrid_fock.hpp"
 #include "dft/host_range_program.hpp"
@@ -144,11 +172,15 @@ def final_model_admission(
 #include "dft/semilocal_family.hpp"
 #include "dft/split_hybrid_cuda_selection.hpp"
 #include "dft/xc.hpp"
+#include "dft/xc_user_expression_ks_abi.hpp"
+#include "generated_m06_2x_stationary_host.hpp"
+#include "generated_mn15_stationary_host.hpp"
 #include "r2scan_cuda_domain.hpp"
 #include "scf/mean_field.hpp"
 namespace generativeqc::dft {
 void validate_grid_spec(const GridSpec&) {}
 namespace generated {
+// This automatic-LibXC fixture has no linked host range points.
 std::span<const HostRangePoint> host_range_points() noexcept { return {}; }
 struct AutomaticLibxcEntry {
   const SemilocalPointProgram* program{};
@@ -170,6 +202,10 @@ const RestrictedSemilocalPointProgram* automatic_restricted_libxc_program(std::s
 }
 }
 namespace generativeqc::scf {
+FockCosxSpec make_cosx_v1_spec(std::size_t, std::size_t, std::size_t, unsigned,
+                              double, std::array<double, 119>) {
+  throw std::logic_error("COSX identity is outside this probe");
+}
 void validate_resolved_fock_build(const ResolvedFockBuild&) {}
 void require_wb97mv_composition(const ResolvedFockBuild&, const ResolvedFockBuild&,
                                 const dft::nlc::Vv10Parameters&) {}

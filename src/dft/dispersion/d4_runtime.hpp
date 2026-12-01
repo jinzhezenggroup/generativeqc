@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "dft/dispersion/d4_eeq.hpp"
+#include "dft/dispersion/d4_resources.hpp"
 #include "generativeqc/generativeqc.h"
 
 namespace generativeqc::dft::dispersion {
@@ -19,35 +20,6 @@ inline constexpr char kD4EEQChargeParameterSha256[] =
 inline constexpr char kD4ProductionProviderIdentity[] = "generativeqc-native-d4-bj-eeq-v1";
 inline constexpr char kD4ProductionSchedulerIdentity[] =
     "bounded-eeq-workers-cooperative-fixed-charge-v1";
-
-struct D4ResourceUsage {
-  std::uint64_t plan_host_bytes{};
-  std::uint64_t execution_host_bytes{};
-  std::uint64_t device_bytes{};
-  std::uint64_t table_bytes{};
-  std::uint64_t workspace_bytes{};
-  std::uint64_t maximum_bytes{};
-  std::uint64_t total_atoms{};
-  std::uint32_t system_count{};
-  std::uint32_t maximum_atoms{};
-  std::uint32_t worker_blocks{};
-  std::uint32_t workspace_slots{};
-};
-
-/** Allocation-free capacity for the same bounded ragged schedule as D4Plan.
- * Invalid shapes throw invalid_argument; a budget below the minimum schedule
- * throws bad_alloc. CUDA is a metadata selector even in CPU-only builds.
- */
-D4ResourceUsage d4_resource_usage(generativeqc_backend backend, std::uint64_t systems,
-                                  std::uint64_t atoms, std::uint64_t maximum_atoms,
-                                  std::uint64_t maximum_bytes);
-
-/** Sum retained per-system KS correction owners, including replicated tables.
- * maximum_bytes is the aggregate cap needed by equal per-item budget shares.
- * Composite gCP storage is outside this correction-only inventory.
- */
-D4ResourceUsage ks_d4_resource_usage(generativeqc_backend backend,
-                                     std::span<const std::uint32_t> atom_counts);
 
 struct D4RuntimeCounters {
   std::uint64_t execution_count{};

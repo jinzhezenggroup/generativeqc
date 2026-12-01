@@ -149,13 +149,21 @@ def _evidence(name: typing.Any, payload: typing.Any) -> None:
 @pytest.mark.parametrize("molecule", ["h2", "water"])
 @pytest.mark.parametrize("method", ["lda-rks", "pbe-rks"])
 def test_complete_cuda_independent_analytic(
-    method: typing.Any, molecule: typing.Any, compiler: typing.Any
+    method: typing.Any,
+    molecule: typing.Any,
+    compiler: typing.Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from generativeqc._dft_gradient import StationaryKsState
+    from generativeqc._stationary_cuda import _CudaSources
     from generativeqc_compiler.common.provenance import file_hash
     from generativeqc_compiler.dft import NativeAO
     from test_dft_complete_cpu import ATOMS, independent_gradient
 
+    def forbidden_pair(*args: typing.Any) -> None:
+        pytest.fail("CUDA compatibility endpoint submitted a Python nuclear pair")
+
+    monkeypatch.setattr(_CudaSources, "nuclear", forbidden_pair)
     atoms = (
         ATOMS
         if molecule == "water"
@@ -1426,14 +1434,27 @@ __device__ bool first_derivative(unsigned, const double*, const double*, double*
                 + retained_centers
             )
             assert owner.metrics()["center_geometry_bytes"] == retained_centers
-            selected = cooperative and atom_count <= 128
+            shared_limit = min(
+                compiler.target.shared_memory_per_block,
+                compiler.target.tuning_maximum_shared_bytes,
+            )
+            footprints = (
+                (16 + 64 * pairs,)
+                if atom_count <= 32
+                else tuple(
+                    16 + 32 * rows * (2 * atom_count - rows - 1)
+                    for rows in (4, 3, 2, 1)
+                )
+            )
+            required_shared = next(
+                (num for num in footprints if num <= shared_limit), 0
+            )
+            selected = cooperative and required_shared > 0
             assert owner.metrics()["becke_threads_per_point"] == (
                 BECKE_COOPERATIVE_THREADS if selected else 1
             )
             assert owner.metrics()["becke_shared_bytes"] == (
-                16 + 64 * (pairs if atom_count <= 32 else 4 * (2 * atom_count - 5) // 2)
-                if selected
-                else 0
+                required_shared if selected else 0
             )
             with pytest.raises((ValueError, RuntimeError)):
                 owner.reset_geometry(-1.0)

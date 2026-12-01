@@ -6,7 +6,9 @@ import ctypes as ct
 import json
 import os
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -15,7 +17,9 @@ from generativeqc import (
     Calculator,
     D4CorrectionBatch,
     GridSpec,
+    HostResources,
     ResourceBudget,
+    ResourcePlan,
     _native,
     dispersion,
     resources_d4,
@@ -46,6 +50,22 @@ def calculator(device: str = "cpu", **kwargs: Any) -> Calculator:
         ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
         initial_guess=None,
         **kwargs,
+    )
+
+
+def mandatory_peak(quote: ResourcePlan, space: str) -> int:
+    """Find the hard budget floor without assuming the preferred caches fit."""
+    return min(
+        ResourcePlan(
+            ResourceBudget(),
+            quote.requests,
+            tuple(
+                (request.name, candidate.name)
+                for request, candidate in zip(quote.requests, combination, strict=True)
+            ),
+            "feasible",
+        ).peak_bytes[space]
+        for combination in product(*(request.candidates for request in quote.requests))
     )
 
 
@@ -197,7 +217,7 @@ def test_replay_rejects_changed_scientific_inputs(
             batch.execute(properties=("energy",), strict=True)
 
 
-@pytest.mark.parametrize("counts", [(1,), (2, 3, 7), (256, 1)])
+@pytest.mark.parametrize("counts", [(1,), (2, 3, 7), (258, 1)])
 def test_query_matches_independent_prepared_cpu_owners(
     library: Any, counts: tuple[int, ...]
 ) -> None:
@@ -220,7 +240,7 @@ def test_query_matches_independent_prepared_cpu_owners(
     assert actual["minimum_maximum_bytes"] == len(counts) * max(totals)
 
 
-@pytest.mark.parametrize("counts", [(1,), (2, 3, 7), (256, 1), (1,) * 4100])
+@pytest.mark.parametrize("counts", [(1,), (2, 3, 7), (258, 1), (1,) * 4100])
 def test_cuda_shape_query_requires_no_device(
     library: Any, counts: tuple[int, ...]
 ) -> None:
@@ -240,7 +260,7 @@ def test_cuda_shape_query_requires_no_device(
     )
 
 
-@pytest.mark.parametrize("backend,counts", [(2, [1]), (0, [0]), (1, [257])])
+@pytest.mark.parametrize("backend,counts", [(2, [1]), (0, [0]), (1, [2**32 - 1])])
 def test_invalid_public_query_is_transactional(
     library: Any, backend: int, counts: list[int]
 ) -> None:
@@ -411,34 +431,140 @@ def test_native_preparation_refusal_does_not_retry_corrections(
         calc.prepare_batch(systems(), resource_plan=plan)
 
 
-def test_cpu_composite_gcp_remains_outside_global_inventory() -> None:
-    with pytest.raises(NotImplementedError, match="gCP"):
+def test_unqualified_cpu_composite_rejects_global_resource_budget() -> None:
+    with pytest.raises(NotImplementedError, match="Hcore Direct/DF CPU r2SCAN-3c"):
         Calculator(
             method=resolve_method("R2SCAN-3c"),
+            initial_guess="auto",
             resource_budget=ResourceBudget(host_bytes=1 << 30),
         )
+
+
+@pytest.mark.parametrize("backend", ["cpu", "cuda"])
+def test_composite_inventory_composes_each_item_before_equal_shares(
+    library: Any,
+    backend: str,
+) -> None:
+    """Native shape-only capacities use summed retained storage, not fleet padding."""
+    query = library.generativeqc_resource_ks_r2scan3c_v1
+    query.argtypes = [
+        ct.c_int32,
+        ct.POINTER(ct.c_uint32),
+        ct.c_uint32,
+        ct.POINTER(ct.c_uint64),
+        ct.c_size_t,
+    ]
+    query.restype = ct.c_int
+    output = (ct.c_uint64 * 8)(*range(8))
+    assert query(
+        int(backend == "cuda"), (ct.c_uint32 * 1)(3), 0, output, len(output)
+    ) == (_native.STATUS_INVALID_ARGUMENT)
+    assert tuple(output) == tuple(range(8))
+    counts = (2, 5, 3)
+    status = query(
+        int(backend == "cuda"),
+        (ct.c_uint32 * len(counts))(*counts),
+        len(counts),
+        output,
+        len(output),
+    )
+    if status == _native.STATUS_NOT_IMPLEMENTED:
+        assert backend == "cuda"
+        assert tuple(output) == tuple(range(8))
+        pytest.skip("native library has no CUDA gCP owner")
+    assert status == 0
+    fleet = resources_d4._r2scan3c_inventory(counts, backend, library)
+    separate = [
+        resources_d4._r2scan3c_inventory((n,), backend, library) for n in counts
+    ]
+    d4 = resources_d4._ks_d4_inventory(counts, backend, library)
+    for key in (
+        "plan_host_bytes",
+        "execution_host_bytes",
+        "device_bytes",
+        "table_bytes",
+        "workspace_bytes",
+    ):
+        assert fleet[key] == d4[key] == sum(item[key] for item in separate)
+    for key in ("gcp_host_bytes", "gcp_device_bytes"):
+        assert fleet[key] == sum(item[key] for item in separate)
+    assert fleet["gcp_host_bytes"] == sum(counts) * (
+        ct.sizeof(ct.c_int32) + 6 * ct.sizeof(ct.c_double)
+    )
+    assert (fleet["gcp_device_bytes"] > 0) == (backend == "cuda")
+    charges = [
+        sum(
+            item[key]
+            for key in (
+                "plan_host_bytes",
+                "execution_host_bytes",
+                "device_bytes",
+                "gcp_host_bytes",
+                "gcp_device_bytes",
+            )
+        )
+        for item in separate
+    ]
+    assert fleet["minimum_maximum_bytes"] == max(charges) * len(counts)
+    assert charges == [item["minimum_maximum_bytes"] for item in separate]
+
+
+def test_cuda_composite_budget_uses_the_split_native_inventory() -> None:
+    """The CUDA quote only needs the existing D4 and gCP layout entry points."""
+
+    def d4_layout(backend: int, counts: Any, size: int, output: Any) -> int:
+        receipt = ct.cast(output, ct.POINTER(_native.D4RuntimeDiagnostic)).contents
+        receipt.backend = backend
+        receipt.system_count = receipt.worker_blocks = receipt.workspace_slots = size
+        receipt.total_atoms = sum(counts)
+        receipt.maximum_atoms = max(counts)
+        receipt.plan_host_bytes, receipt.execution_host_bytes = 100, 80
+        receipt.device_bytes, receipt.maximum_bytes = 20, 230
+        return _native.STATUS_SUCCESS
+
+    def gcp_layout(count: int, output: Any, size: int) -> int:
+        assert size == 2
+        output[0], output[1] = 4 * count, 8 * count
+        return _native.STATUS_SUCCESS
+
+    parameters = {
+        "method": resolve_method("R2SCAN-3c"),
+        "backend": "cuda",
+        "library": SimpleNamespace(
+            generativeqc_ks_d4_resource_query_v1=d4_layout,
+            generativeqc_resource_ks_gcp_cuda_v1=gcp_layout,
+        ),
+        "_native_ks": True,
+    }
+    numbers = ((1, 1), (8, 1, 1))
+    minimum = 230 + 2 * (4 + 8) * 3
+    short = resources_d4.d4_resource_request(
+        numbers, maximum_bytes=minimum - 1, **parameters
+    )
+    assert short.infeasible_reason and not short.candidates
+    exact = resources_d4.d4_resource_request(
+        numbers, maximum_bytes=minimum, **parameters
+    )
+    estimates = {row.name: row.bytes for row in exact.candidates[0].estimates}
+    assert estimates["D4 retained CUDA owner"] == 20
+    assert estimates["gCP host staging"] == 20
+    assert estimates["gCP retained CUDA owner"] == 40
+    assert (
+        json.loads(exact.identity.schedule)["inventory_owner"]
+        == "native-ks-d4-layout-v1"
+    )
 
 
 def test_cuda_composite_budget_includes_gcp_and_an_equal_share_cap(
     library: Any,
 ) -> None:
-    """Charge immutable gCP storage per item and retain a separate D4 receipt."""
-    query = library.generativeqc_resource_ks_gcp_cuda_v1
-    query.argtypes = [ct.c_uint32, ct.POINTER(ct.c_uint64), ct.c_size_t]
-    query.restype = ct.c_int
-    output = (ct.c_uint64 * 2)(123, 456)
-    assert query(0, output, len(output)) == _native.STATUS_INVALID_ARGUMENT
-    assert tuple(output) == (123, 456)
-    status = query(3, output, len(output))
-    if status == _native.STATUS_NOT_IMPLEMENTED:
-        pytest.skip("native library has no CUDA gCP owner")
-    assert status == 0
-    large = tuple(output)
-    assert query(2, output, len(output)) == 0
-    small = tuple(output)
+    """The exact cap passes and one byte below can't publish a candidate."""
     counts = (2, 3)
-    d4 = resources_d4._ks_d4_inventory(counts, "cuda", library)
-    minimum = d4["minimum_maximum_bytes"] + 2 * sum(large)
+    try:
+        inventory = resources_d4._r2scan3c_inventory(counts, "cuda", library)
+    except NotImplementedError:
+        pytest.skip("native library has no CUDA gCP owner")
+    minimum = inventory["minimum_maximum_bytes"]
     controls = {
         "method": resolve_method("R2SCAN-3c"),
         "backend": "cuda",
@@ -452,9 +578,41 @@ def test_cuda_composite_budget_includes_gcp_and_an_equal_share_cap(
     assert tight.infeasible_reason and not tight.candidates
     exact = resources_d4.d4_resource_request(numbers, maximum_bytes=minimum, **controls)
     estimates = {row.name: row.bytes for row in exact.candidates[0].estimates}
-    assert estimates["gCP host staging"] == small[0] + large[0]
-    assert estimates["gCP retained CUDA owner"] == small[1] + large[1]
-    assert estimates["D4 retained CUDA owner"] == d4["device_bytes"]
+    assert estimates["gCP host staging"] == inventory["gcp_host_bytes"]
+    assert estimates["gCP retained CUDA owner"] == inventory["gcp_device_bytes"]
+    assert estimates["D4 retained CUDA owner"] == inventory["device_bytes"]
+
+
+@pytest.mark.parametrize("backend", ["cpu", "cuda"])
+def test_r2scan3c_preparation_enforces_the_exact_native_correction_cap(
+    library: Any,
+    backend: str,
+) -> None:
+    if backend == "cuda" and os.environ.get("GENERATIVEQC_DFT_CUDA_TEST") != "1":
+        pytest.skip("requires a Slurm-allocated CUDA device")
+    if backend == "cuda":
+        assert os.environ.get("SLURM_JOB_ID")
+    fleet = systems()
+    counts = tuple(len(atoms) for atoms in fleet)
+    cap = resources_d4._r2scan3c_inventory(counts, backend, library)[
+        "minimum_maximum_bytes"
+    ]
+    controls = {
+        "method": "r2scan-3c-rks",
+        "device": backend,
+        "density_fitting": "none",
+        "ks_options": KsOptions(grid=GridSpec(12, 6, 12)),
+    }
+    short = Calculator(dispersion_memory_budget_bytes=cap - 1, **controls)
+    with pytest.raises(
+        RuntimeError, match=r"GENERATIVEQC error 7: .*equal-share correction budget"
+    ):
+        short.prepare_batch(fleet)
+    exact = Calculator(dispersion_memory_budget_bytes=cap, **controls)
+    with exact.prepare_batch(fleet) as batch:
+        items = batch.execute(strict=True, properties=("energy", "forces")).items
+    assert len(items) == len(fleet)
+    assert all(item.converged and item.dispersion.gcp is not None for item in items)
 
 
 @pytest.mark.parametrize("optional_protocol", [True, False])
@@ -525,28 +683,10 @@ def test_global_exact_and_below_capacity_gate(library: Any, device: str) -> None
         assert os.environ.get("SLURM_JOB_ID") or (
             os.environ.get("LSB_JOBID") and os.environ.get("CUDA_VISIBLE_DEVICES")
         ), "real GPU tests require a Slurm or LSF GPU allocation"
-    from itertools import product
-
-    from generativeqc import ResourcePlan
-
     calc = calculator(device)
     full = calc.estimate_resources(systems())
     space = "device" if device == "cuda" else "host"
-    # CUDA may drop optional electronic caches below the preferred plan's
-    # peak. Independently enumerate the declared alternatives to test the
-    # mandatory floor, without treating that valid fallback as a failure.
-    required = min(
-        ResourcePlan(
-            ResourceBudget(),
-            full.requests,
-            tuple(
-                (request.name, candidate.name)
-                for request, candidate in zip(full.requests, combination, strict=True)
-            ),
-            "feasible",
-        ).peak_bytes[space]
-        for combination in product(*(request.candidates for request in full.requests))
-    )
+    required = mandatory_peak(full, space)
     for delta in (-1, 0):
         plan = plan_resources(
             full.requests,
@@ -572,9 +712,19 @@ def test_global_exact_and_below_capacity_gate(library: Any, device: str) -> None
                 )
 
 
-def test_cpu_compatibility_gradient_owner_has_reserved_capacity(library: Any) -> None:
+def test_cpu_compatibility_gradient_owner_has_reserved_capacity(
+    library: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A native energy owner cannot hide the lifetime of an optional force peer."""
     calc = calculator()
+    request = calc._resource_request
+
+    def compatibility_request(*args: Any, **kwargs: Any) -> Any:
+        # An older ordinary plan without the native dense force inventory must
+        # still reserve its separate correction-gradient peer.
+        return request(*args, **{**kwargs, "_allow_native_dense_forces": False})
+
+    monkeypatch.setattr(calc, "_resource_request", compatibility_request)
     plan = calc.estimate_resources(systems())
     correction = next(r for r in plan.requests if r.name == "d4")
     allowance = next(
@@ -598,6 +748,80 @@ def test_cpu_compatibility_gradient_owner_has_reserved_capacity(library: Any) ->
                 np.testing.assert_allclose(
                     item.dispersion.gradient, component.gradient, atol=3e-13, rtol=0
                 )
+
+
+@pytest.mark.parametrize("model", ("pbe", "pbe0", "b3lyp"))
+@pytest.mark.parametrize("spin", ("rks", "uks"))
+@pytest.mark.parametrize("properties", (("energy",), ("energy", "forces")))
+def test_direct_cpu_d4_shared_lease_is_exact_and_fail_closed(
+    model: str, spin: str, properties: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both the retained KS owner and per-item D4 owner count against the pool."""
+    calc = Calculator(
+        method=f"{model}-d4-{spin}",
+        device="cpu",
+        initial_guess=None,
+        ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
+    )
+    inputs = {
+        "charges": [int(spin == "uks")] * 2,
+        "multiplicities": [1 + int(spin == "uks")] * 2,
+    }
+    items = systems()
+    quote = calc.estimate_resources(
+        items, properties=properties, **inputs
+    ).require_feasible()
+    floor = mandatory_peak(quote, "host")
+    plan = calc.estimate_resources(
+        items, properties=properties, budget=ResourceBudget(host_bytes=floor), **inputs
+    ).require_feasible()
+    assert (
+        calc.estimate_resources(
+            items,
+            properties=properties,
+            budget=ResourceBudget(host_bytes=floor - 1),
+            **inputs,
+        ).status
+        == "infeasible"
+    )
+    correction = next(r for r in plan.requests if r.name == "d4")
+    assert resources_d4.cpu_native_only_request(correction)
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("an admitted native D4 lease invoked the Python force peer")
+
+    with HostResources(floor - 1) as short:
+        before = short.snapshot()
+        with pytest.raises(MemoryError, match="shared host capacity exceeded"):
+            calc.prepare_batch(
+                items, resource_plan=plan, host_resources=short, **inputs
+            )
+        assert short.snapshot() == before
+    with HostResources(floor) as pool:
+        with calc.prepare_batch(
+            items, resource_plan=plan, host_resources=pool, **inputs
+        ) as batch:
+            live = pool.snapshot()
+            assert live.retained_bytes + live.workspace_bytes == floor
+            monkeypatch.setattr(batch, "_public_dft_cpu_force", forbidden)
+            monkeypatch.setattr(
+                batch._native_dispersion, "compatibility_owner", forbidden
+            )
+            first = batch.execute(properties=properties, strict=True)
+            second = batch.execute(strict=True)
+            for original, replay in zip(first.items, second.items, strict=True):
+                assert replay.dispersion is not None
+                assert replay.warm_start_used
+                assert replay.energy == pytest.approx(original.energy, abs=1e-9)
+                assert (replay.forces is not None) == ("forces" in properties)
+            if properties == ("energy",):
+                with pytest.raises(
+                    NotImplementedError,
+                    match="outside the admitted Direct CPU KS host budget",
+                ):
+                    batch.execute(properties=("energy", "forces"))
+            assert pool.snapshot() == live
+        assert pool.snapshot().owner_count == 0
 
 
 @pytest.mark.parametrize("properties", [("energy",), ("energy", "forces")])
@@ -665,9 +889,11 @@ def test_standalone_cuda_budget_preserves_bounded_worker_selection(
         )
 
 
-@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize(
+    "device,shared", [("cpu", False), ("cpu", True), ("cuda", False)]
+)
 def test_complete_budgeted_endpoint_against_independent_pyscf_and_d4(
-    library: Any, device: str
+    library: Any, device: str, shared: bool
 ) -> None:
     """Compare complete E/F to PySCF differences plus pinned dftd4 EEQ data.
 
@@ -702,7 +928,20 @@ def test_complete_budgeted_endpoint_against_independent_pyscf_and_d4(
     calc = calculator(
         device, resource_budget=ResourceBudget(host_bytes=2 << 30, device_bytes=2 << 30)
     )
-    result = calc.singlepoint(atoms, properties=("energy", "forces"))
+    properties = ("energy", "forces")
+    if shared:
+        plan = calc.estimate_resources(
+            [atoms], properties=properties
+        ).require_feasible()
+        with (
+            HostResources(plan.peak_bytes["host"]) as pool,
+            calc.prepare_batch(
+                [atoms], resource_plan=plan, host_resources=pool
+            ) as batch,
+        ):
+            result = batch.execute(properties=properties, strict=True).items[0]
+    else:
+        result = calc.singlepoint(atoms, properties=properties)
     labels = [
         f"{ELEMENTS[atom.atomic_number]}{index}" for index, atom in enumerate(atoms)
     ]

@@ -73,8 +73,11 @@ alone does not request a broken-symmetry open-shell singlet.
 
 Open-shell CBS supports conventional or explicitly fitted,
 real-FP64 energy and analytic-force endpoints on CPU/CUDA. Explicit CBS
-auxiliary bases require CUDA. The correction basis inherits native UCCSD(T)'s s/p/d,
-numeric memory and scalar-work admission, without a fixed AO-count cutoff.
+auxiliary bases on CPU currently admit correlation-fitted UHF/UMP2/UCCSD(T)
+with a conventional UHF reference only; restricted fits and fitted HF references
+remain outside that CPU path. CUDA retains its existing fitted modes. The
+correction basis inherits native UCCSD(T)'s s/p/d, numeric memory and scalar-work
+admission, without a fixed AO-count cutoff.
 The finite work policy and explicit override are documented under
 [correlated resource controls](correlated_methods.md#control-cost-memory-and-convergence).
 The larger UMP2 bases retain their own native limits. Scalar ECPs follow the
@@ -599,16 +602,24 @@ The C API also exposes
 {ref}`generativeqc_cbs_execute_v1 <native-c-generativeqc-cbs-execute-v1>` for
 callers that already own validated native system and method descriptors. The
 Python `CCSDTCBSCalculator` uses this sequential transaction for conventional
-CPU RHF/UHF CBS without an external `ResourceBudget`. It consumes the native
+CPU and CUDA RHF/UHF CBS without an external `ResourceBudget`. It consumes the native
 schedule, prepares and releases one group owner at a time, copies fixed and
 variable-length diagnostics before release, and publishes only a complete
 native composition. Existing per-group convergence and correlation-memory
-budgets remain in force.
+budgets remain in force. It also admits CPU correlation-fitted open-shell
+UHF/UMP2/UCCSD(T) groups with a conventional UHF reference; this path uses the
+same sequential native transaction and retains the auxiliary-basis identities
+in result metadata. CUDA fitted workflows without an external `ResourceBudget`
+use that same transaction for conventional or fitted HF references. The
+convergence receipt distinguishes a mixed CC/Lambda request from measured FP32
+execution, including when the native owner declines the warmup.
 
-CUDA, fitted, and externally resource-budgeted facade calls retain their prior
-group-by-group path; this migration does not expand those domains. Basis
-identity/family attestations still belong to the caller, and this API does not
-certify CBS accuracy or add a CLI workflow.
+CPU fitted CBS does not admit restricted fitted CCSD(T) or fitted HF references.
+The facade rejects external `ResourceBudget` objects before starting electronic
+execution. `correlation_memory_budget_bytes` continues to bound modeled per-group
+correlation storage; it is not a whole-transaction resource guarantee. Basis identity/family attestations
+still belong to the caller, and this API does not certify CBS accuracy or add a
+CLI workflow.
 
 `CBSBasis` snapshots local records at construction. Modifying a file or the
 caller-owned options dictionary does not change an existing workflow. Keep the

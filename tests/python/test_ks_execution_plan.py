@@ -131,7 +131,7 @@ def test_public_dft_discovery_tracks_current_native_lowerers() -> None:
 
     assert "cam-b3lyp-rks" in public_dft_selectors()
     cam, functional = resolve_ks_method("cam-b3lyp-rks")
-    assert cam.identity == resolve_method("CAM-B3LYP").identity
+    assert cam.identity == resolve_method("CAM-B3LYP", spin="unpolarized").identity
     assert functional.spin == "unpolarized"
 
 
@@ -146,16 +146,14 @@ def test_execution_plan_rejects_cross_primitive_omega_drift() -> None:
         compile_ks_execution_plan(wrong)
 
 
-@pytest.mark.parametrize(
-    "name, short, long, omega",
-    (("CAM-B3LYP", 0.19, 0.65, 0.33), ("WB97M-V", 0.15, 1.0, 0.3)),
-)
-def test_native_projection_carries_range_exchange_from_methodir(
-    name: str, short: float, long: float, omega: float
-) -> None:
-    graph = resolve_method(name)
-    assert ks_coefficients(graph) == (1.0, 1.0, -short / 2)
-    assert ks_range_exchange_parameters(graph) == pytest.approx((short, long, omega))
+def test_native_projection_carries_range_exchange_from_methodir() -> None:
+    cam = resolve_method("CAM-B3LYP")
+    assert ks_coefficients(cam) == (1.0, 1.0, -0.095)
+    assert ks_range_exchange_parameters(cam) == pytest.approx((0.19, 0.65, 0.33))
+
+    wb97mv = resolve_method("WB97M-V")
+    assert ks_coefficients(wb97mv) == (1.0, 1.0, -0.075)
+    assert ks_range_exchange_parameters(wb97mv) == pytest.approx((0.15, 1.0, 0.3))
 
 
 @pytest.mark.parametrize("method", ("LDA_XC_PW", "R2SCAN"))

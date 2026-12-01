@@ -31,6 +31,7 @@
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/cuda_component_trace.hpp"
 #include "runtime/cuda_device_facts.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/loaded_provider_identity.hpp"
 #include "runtime/residency_cuda.cuh"
@@ -467,11 +468,31 @@ void fill_global_failure(std::vector<RhfBucketItem>& outputs, generativeqc_statu
 
 namespace {
 
+eigen_provider::EigenWorkspaceResult prepare_hf_eigen_workspace(
+    const eigen_provider::SymmetricEigenResources& resources,
+    eigen_provider::SymmetricEigenFamily family, std::size_t nbf, std::size_t batch_size,
+    std::size_t spin_batch_size, const double* matrix, const double* eigenvalues,
+    eigen_provider::PreparedSymmetricEigenWorkspace& prepared) noexcept {
+  const bool jacobi = family == eigen_provider::SymmetricEigenFamily::jacobi_batched;
+  const bool serial = family == eigen_provider::SymmetricEigenFamily::xsyevd;
+  // UHF submits both capacities; RHF deliberately queries its duplicate
+  // capacity twice. Serial workspace is independent of the number of solves.
+  const std::int64_t first_capacity = jacobi ? spin_batch_size : serial ? 1 : batch_size;
+  const auto spin_capacity = static_cast<std::int64_t>(spin_batch_size);
+  const eigen_provider::SymmetricEigenQueryRange ranges[]{
+      {first_capacity, first_capacity, eigen_provider::Eigenvectors::values_and_vectors},
+      {spin_capacity, spin_capacity, eigen_provider::Eigenvectors::values_and_vectors}};
+  return eigen_provider::prepare_symmetric_eigen_workspace(
+      resources, {family, static_cast<std::int64_t>(nbf), ranges, jacobi || serial ? 1u : 2u},
+      matrix, eigenvalues, prepared);
+}
+
 std::vector<RhfBucketItem> execute_hf_cuda_bucket(
     CudaRhfBucketPlan& plan, const HostBatch& host, const std::vector<core::System>& systems,
     const ScfOptions& options, int device_id, bool unrestricted, bool shell_class_profiling,
     bool inactive_eigensolver_profiling, const runtime::CudaTargetInfo& direct_target,
-    std::vector<initial_guess::PreliminaryDiagnostic>* seed_diagnostics) {
+    std::vector<initial_guess::PreliminaryDiagnostic>* seed_diagnostics,
+    DirectHfArenaQuote* arena_quote) {
   const auto pending_resident_selection =
       options.reference_provider_initialization_owner
           ? reference_resident_values_selection(std::getenv("GENERATIVEQC_RHF_RESIDENT_VALUES"))
@@ -1010,6 +1031,11 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
         tensor::CudaStructuredProductBinding::basis_workspace_required(),
         requested_fp32_block_screening);
   };
+  if (arena_quote &&
+      (!first_setup || !requested_quartet_direct || options.export_physical_reference)) {
+    fill_global_failure(outputs, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
+    return outputs;
+  }
   if (first_setup) {
     if (!make_page_layout(bounded_generated_task_capacity)) {
       plan.retry_without_persistent_eri = requested_persistent_eri;
@@ -1044,6 +1070,24 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
         fill_global_failure(outputs, GENERATIVEQC_STATUS_INVALID_ARGUMENT);
         return outputs;
       }
+    }
+    if (arena_quote) {
+      // Both fixed queues and bounded pages use this production arena layout.
+      // The layout contains the chosen queue's descriptors, never an estimate
+      // based on a different schedule or a dense AO quartet count.
+      const auto device_bytes =
+          runtime::add_capacity(plan.layout.bytes, sizeof(DirectTileValidationRecord));
+      const auto host_bytes = runtime::add_capacity(host_batch_numeric_bytes(host),
+                                                    hf_cuda_retained_host_numeric_bytes(plan));
+      if (device_bytes == std::numeric_limits<std::size_t>::max() ||
+          host_bytes == std::numeric_limits<std::size_t>::max()) {
+        fill_global_failure(outputs, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
+        return outputs;
+      }
+      *arena_quote = {device_bytes, host_bytes, bounded_generated_task_capacity,
+                      matrix_admission.requires_provider_context()};
+      fill_global_failure(outputs, GENERATIVEQC_STATUS_SUCCESS);
+      return outputs;
     }
     plan.resident_psss_bra_primitive_pairs = 0;
     plan.one_electron_value_mapping = cuda_policy::one_electron_value_mapping_requested();
@@ -1363,16 +1407,28 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
   cusolverStatus_t solver_error = CUSOLVER_STATUS_SUCCESS;
   if (first_setup) {
     std::unique_lock<std::mutex> allocation_lock(runtime::allocation_measurement_mutex);
+    const bool can_shrink_page =
+        requested_bounded_direct_streaming && !options.export_physical_reference;
+    const auto page_fits_ledger = [&] {
+      const auto available = runtime::device_resource_available(device_id);
+      return available >= sizeof(DirectTileValidationRecord) &&
+             layout.bytes <= available - sizeof(DirectTileValidationRecord);
+    };
     cuda_error = cudaStreamCreateWithFlags(&resources.stream_, cudaStreamNonBlocking);
     if (cuda_error == cudaSuccess)
-      cuda_error =
-          runtime::resource_cuda_malloc_async(&resources.arena_, layout.bytes, resources.stream_);
-    const auto fallback_capacity =
-        std::min(bounded_generated_task_capacity, std::size_t{8} * 1024U * 1024U);
-    if (cuda_error == cudaErrorMemoryAllocation && resources.stream_ && !resources.arena_ &&
-        requested_bounded_direct_streaming && !options.export_physical_reference &&
-        fallback_capacity < bounded_generated_task_capacity) {
-      // Ledger or allocator refusal must preserve the bounded original route.
+      cuda_error = can_shrink_page && !page_fits_ledger()
+                       ? cudaErrorMemoryAllocation
+                       : runtime::resource_cuda_malloc_async(&resources.arena_, layout.bytes,
+                                                             resources.stream_);
+    // Leave at least one slot per generated class, including legacy force
+    // queues, unless the original small topology already used fewer slots.
+    const auto minimum_page = std::min(bounded_generated_task_capacity,
+                                       std::size_t{detail::kDirectQuartetShellClassCount});
+    while (cuda_error == cudaErrorMemoryAllocation && resources.stream_ && !resources.arena_ &&
+           can_shrink_page && bounded_generated_task_capacity > minimum_page) {
+      // The task page is scratch; shrinking it neither drops candidates nor
+      // changes the exported-reference layout contract. Halve on allocator
+      // refusal so an unavailable physical page never causes a linear retry.
       // A failed allocation owns no storage. Only clear the expected OOM slot;
       // an unrelated asynchronous error must not be relabelled as capacity.
       const auto pending = cudaGetLastError();
@@ -1380,16 +1436,15 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
         fill_global_failure(outputs, cuda_status(pending));
         return outputs;
       }
-      if (!make_page_layout(fallback_capacity)) {
-        fill_global_failure(outputs, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
-        return outputs;
-      }
-      bounded_generated_task_capacity = fallback_capacity;
-      plan.bounded_generated_task_capacity = fallback_capacity;
-      plan.bounded_generated_task_offsets = make_bounded_generated_task_offsets(
-          host, fallback_capacity, &plan.bounded_generated_task_upper_bounds);
+      bounded_generated_task_capacity = std::max(minimum_page, bounded_generated_task_capacity / 2);
+      if (!make_page_layout(bounded_generated_task_capacity) || !page_fits_ledger()) continue;
       cuda_error =
           runtime::resource_cuda_malloc_async(&resources.arena_, layout.bytes, resources.stream_);
+      if (cuda_error == cudaSuccess) {
+        plan.bounded_generated_task_capacity = bounded_generated_task_capacity;
+        plan.bounded_generated_task_offsets = make_bounded_generated_task_offsets(
+            host, bounded_generated_task_capacity, &plan.bounded_generated_task_upper_bounds);
+      }
     }
     if (cuda_error != cudaSuccess) {
       if (requested_persistent_eri && cuda_error == cudaErrorMemoryAllocation) {
@@ -2112,19 +2167,10 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
                         : ordinary_eigensolver_family == CudaEigensolverFamily::xsyevd
                             ? eigen_provider::SymmetricEigenFamily::xsyevd
                             : eigen_provider::SymmetricEigenFamily::xsyev_batched;
-    const bool serial = family == eigen_provider::SymmetricEigenFamily::xsyevd;
-    // UHF submits both capacities; RHF deliberately queries its duplicate
-    // capacity twice. Xsyevd workspace is independent of serialized batch size.
-    const std::int64_t first_capacity = use_jacobi ? spin_batch_size : serial ? 1 : batch_size;
-    const eigen_provider::SymmetricEigenQueryRange ranges[]{
-        {first_capacity, first_capacity, eigen_provider::Eigenvectors::values_and_vectors},
-        {static_cast<std::int64_t>(spin_batch_size), static_cast<std::int64_t>(spin_batch_size),
-         eigen_provider::Eigenvectors::values_and_vectors}};
     eigen_provider::PreparedSymmetricEigenWorkspace prepared;
-    const auto queried = eigen_provider::prepare_symmetric_eigen_workspace(
-        resources.eigen_handles_.view(),
-        {family, static_cast<std::int64_t>(nbf), ranges, use_jacobi || serial ? 1u : 2u},
-        eigensystem, eigenvalues, prepared);
+    const auto queried =
+        prepare_hf_eigen_workspace(resources.eigen_handles_.view(), family, nbf, batch_size,
+                                   spin_batch_size, eigensystem, eigenvalues, prepared);
     if (!queried.success()) {
       fill_global_failure(
           outputs, queried.error == eigen_provider::EigenWorkspaceError::provider_failure
@@ -2290,8 +2336,8 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
           required, tensor::CudaMatrixProductBinding::kPreparationHostBytes +
                         tensor::CudaStructuredProductBinding::kPreparationHostBytes);
       if (options.preliminary_guess)
-        // The seed owner independently refuses work above this declared bound.
-        required = posthf::checked_add(required, options.preliminary_guess->maximum_numeric_bytes);
+        required = posthf::checked_add(
+            required, hf_cuda_cold_seed_host_bytes(systems.front(), *options.preliminary_guess));
     }
     resident_values = std::make_unique<RhfResidentValues>(resources.stream_);
     const auto resident_status = resident_values->prepare(
@@ -6089,6 +6135,78 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
 
 }  // namespace
 
+generativeqc_status quote_hf_cuda_eigen_workspace(std::size_t nbf, std::size_t systems,
+                                                  bool unrestricted, int device_id,
+                                                  DirectHfEigenWorkspaceQuote& result) {
+  using eigen_provider::SymmetricEigenFamily;
+  std::size_t spin_batch{};
+  if (!nbf || !systems || nbf > std::size_t{std::numeric_limits<int>::max()} ||
+      !runtime::checked_multiply(systems, unrestricted ? 2u : 1u, spin_batch) ||
+      spin_batch > std::size_t{std::numeric_limits<int>::max()})
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  DirectHfEigenWorkspaceQuote staged{};
+  if (nbf <= kSmallEigensolverLimit || cuda_policy::graph_native_eigensolver_override_requested()) {
+    result = staged;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  }
+  const bool jacobi = nbf <= kBatchedEigensolverLimit;
+  const auto eligible = xsyev_batched_api_eligibility(nbf, nbf, spin_batch);
+  if (!jacobi && !eligible.eligible) {
+    result = staged;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  }
+  staged.solver_provider_possible = true;
+
+  runtime::CudaDeviceScope device(device_id, std::nothrow);
+  if (device.status() != cudaSuccess) return cuda_execution::cuda_status(device.status());
+  const auto status = [&]() -> generativeqc_status {
+    eigen_provider::PreparedSymmetricEigenHandles handles;
+    auto error = static_cast<cusolverStatus_t>(handles.create());
+    if (error != CUSOLVER_STATUS_SUCCESS) return solver_status(error);
+    error = static_cast<cusolverStatus_t>(jacobi ? handles.configure_jacobi(1.0e-13, 100, 1)
+                                                 : handles.create_parameters());
+    if (error != CUSOLVER_STATUS_SUCCESS) return solver_status(error);
+    const auto query = [&](SymmetricEigenFamily family) {
+      eigen_provider::PreparedSymmetricEigenWorkspace prepared;
+      const auto quoted = prepare_hf_eigen_workspace(handles.view(), family, nbf, systems,
+                                                     spin_batch, nullptr, nullptr, prepared);
+      if (!quoted.success()) return false;
+      staged.retained_device_bytes =
+          std::max(staged.retained_device_bytes, prepared.required().device_bytes);
+      staged.retained_host_bytes =
+          std::max(staged.retained_host_bytes, prepared.required().host_bytes);
+      return true;
+    };
+    if (jacobi)
+      return query(SymmetricEigenFamily::jacobi_batched) ? GENERATIVEQC_STATUS_SUCCESS
+                                                         : GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+
+    // Quote both outcomes of the real graph probe, without running it. The
+    // batched workspace envelope also bounds the probe's full-spin capacity.
+    if (!query(SymmetricEigenFamily::xsyev_batched)) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    const auto saturating_product = [](std::size_t count, std::size_t width) {
+      std::size_t bytes{};
+      return runtime::checked_multiply(count, width, bytes) ? bytes : SIZE_MAX;
+    };
+    const auto probe_matrices = saturating_product(eligible.matrix_batch_product, sizeof(double));
+    const auto probe_values = saturating_product(nbf * spin_batch, sizeof(double));
+    const auto probe_info = saturating_product(spin_batch, sizeof(int));
+    const auto explicit_arrays =
+        runtime::add_capacity(runtime::add_capacity(probe_matrices, probe_values), probe_info);
+    staged.probe_host_bytes = runtime::add_capacity(explicit_arrays, staged.retained_host_bytes);
+    staged.probe_device_bytes = runtime::add_capacity(
+        runtime::add_capacity(explicit_arrays, sizeof(unsigned)), staged.retained_device_bytes);
+    if (staged.probe_host_bytes == SIZE_MAX || staged.probe_device_bytes == SIZE_MAX)
+      return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    return query(SymmetricEigenFamily::xsyevd) ? GENERATIVEQC_STATUS_SUCCESS
+                                               : GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  }();
+  const auto restore = device.restore();
+  if (restore != cudaSuccess) return cuda_execution::cuda_status(restore);
+  if (status == GENERATIVEQC_STATUS_SUCCESS) result = staged;
+  return status;
+}
+
 generativeqc_status query_hf_cuda_target(int device_id, runtime::CudaTargetInfo& target,
                                          cuda_policy::HfMatrixProfileAdmission* matrix_profile) {
   char device_name[256]{};
@@ -6154,10 +6272,11 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket_driver(
     const std::vector<core::System>& systems, const ScfOptions& options, int device_id,
     bool unrestricted, bool shell_class_profiling, bool inactive_eigensolver_profiling,
     const runtime::CudaTargetInfo& direct_target,
-    std::vector<initial_guess::PreliminaryDiagnostic>* seed_diagnostics) {
+    std::vector<initial_guess::PreliminaryDiagnostic>* seed_diagnostics,
+    DirectHfArenaQuote* arena_quote) {
   return execute_hf_cuda_bucket(plan, host, systems, options, device_id, unrestricted,
                                 shell_class_profiling, inactive_eigensolver_profiling,
-                                direct_target, seed_diagnostics);
+                                direct_target, seed_diagnostics, arena_quote);
 }
 
 generativeqc_status contract_cuda_weighted_eri_primitives(
@@ -6225,21 +6344,26 @@ generativeqc_status contract_cuda_weighted_eri_primitives(
       diagnostic.host_peak_bytes = output_bytes;
       return GENERATIVEQC_STATUS_SUCCESS;
     }
-    const std::size_t capacity =
-        std::min({record_count, std::size_t{65536},
-                  (memory_budget_bytes - result_peak) / sizeof(CudaWeightedEriPrimitive)});
+    std::size_t capacity = std::min(
+        record_count, (memory_budget_bytes - result_peak) / sizeof(CudaWeightedEriPrimitive));
     if (capacity == 0U) {
       detail = "weighted ERI budget cannot hold one primitive and its outputs";
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     }
-    diagnostic.primitive_capacity = capacity;
-    diagnostic.host_peak_bytes = output_bytes;
-    diagnostic.device_peak_bytes = output_bytes + capacity * sizeof(CudaWeightedEriPrimitive);
     auto error = cudaSetDevice(device_id);
     if (error != cudaSuccess) {
       detail = "weighted ERI CUDA device selection failed";
       return cuda_status(error);
     }
+    int grid_x = 0;
+    error = cudaDeviceGetAttribute(&grid_x, cudaDevAttrMaxGridDimX, device_id);
+    if (error != cudaSuccess || grid_x <= 0) {
+      detail = "weighted ERI CUDA launch capacity is unavailable";
+      return cuda_status(error != cudaSuccess ? error : cudaErrorInvalidConfiguration);
+    }
+    // The highest angular order launches one thread per block. Its grid bound
+    // also covers every wider launch without changing the ordered page walk.
+    capacity = std::min(capacity, static_cast<std::size_t>(grid_x));
     struct Buffers {
       CudaWeightedEriPrimitive* records{};
       CudaWeightedEriResult* results{};
@@ -6252,9 +6376,24 @@ generativeqc_status contract_cuda_weighted_eri_primitives(
       }
     } buffers;
     error = cudaStreamCreateWithFlags(&buffers.stream, cudaStreamNonBlocking);
-    if (error == cudaSuccess)
-      error = runtime::resource_cuda_malloc(&buffers.records, capacity * sizeof(*buffers.records));
     if (error == cudaSuccess) error = runtime::resource_cuda_malloc(&buffers.results, output_bytes);
+    if (error == cudaSuccess) {
+      // The caller's lease does not guarantee that the optional input page
+      // fits live. Keep the fixed result arena and shrink only failed pages.
+      for (;;) {
+        bool host_oom = false;
+        error = runtime::resource_cuda_malloc(reinterpret_cast<void**>(&buffers.records),
+                                              capacity * sizeof(*buffers.records), &host_oom);
+        if (error != cudaErrorMemoryAllocation || host_oom || capacity == 1U) break;
+        (void)cudaGetLastError();
+        capacity /= 2U;
+      }
+    }
+    if (error == cudaSuccess) {
+      diagnostic.primitive_capacity = capacity;
+      diagnostic.host_peak_bytes = output_bytes;
+      diagnostic.device_peak_bytes = output_bytes + capacity * sizeof(CudaWeightedEriPrimitive);
+    }
     if (error == cudaSuccess)
       error = cudaMemsetAsync(buffers.results, 0, output_bytes, buffers.stream);
     constexpr unsigned threads = 64U;

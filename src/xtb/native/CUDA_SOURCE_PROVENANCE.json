@@ -16,19 +16,19 @@
     "src/backends/cuda/gfn2_integrals.cu": "Consume compiler-generated S/D/Q primitive values/coordinate derivatives and shared moment-origin translation primal/VJP; retain CUDA screening, contraction, spherical transforms, reduction, and publication ownership. H0 values consume the same generated pair primal as CPU/CUDA forces. Use compiler-selected 64/256-thread force preflight widths for small/large mean matrix extents; retain once-per-system validation and seed scans, all launches, and fixed 64-lane scientific reductions. Bind unchanged FP64 accumulation calls to the shared runtime atomic primitive; preserve native/CAS arithmetic and existing reduction order.",
     "src/backends/cuda/gfn2_es2.cu": "Consume compiler-generated TensorIR/AD ES2 scalar science and coordinate-VJP algebra; retain CUDA topology, validation, reductions, cache/publication, and error ownership. Bind unchanged FP64 accumulation calls to the shared runtime atomic primitive; preserve native/CAS arithmetic and existing reduction order.",
     "src/backends/cuda/gfn2_spin.cu": "Consume shared compiler TensorIR FMA potential/energy updates and symmetric-energy AD identity; retain ragged admission, restricted zero branch and scratch publication.",
-    "src/backends/cuda/gfn2_d4.cu": "Consume compiler-AD ATM energy, edge and C6 responses, including an absolute-C6-product energy-only specialization, and cached Cartesian-norm pullbacks for coordination gradients. After shared D4 scalar ownership, retain production pair-list traversal, cutoff, validation, reduction, error, and publication policy. Bind unchanged FP64 accumulation calls to the shared runtime atomic primitive; preserve native/CAS arithmetic and existing reduction order.",
+    "src/backends/cuda/gfn2_d4.cu": "Consume compiler-AD ATM energy, edge and C6 responses, including an absolute-C6-product energy-only specialization, and cached Cartesian-norm pullbacks for coordination gradients. After shared D4 scalar ownership, retain production pair-list traversal, cutoff, validation, error, and publication policy. Bind FP64 accumulation to the shared runtime atomic primitive. Size ATM work per ragged member and store deterministic energy partials in its own atom span.",
     "src/backends/cuda/gfn2_mulliken.cu": "Consume compiler-generated #505 population-update TensorIR for overlap/dipole/quadrupole Mulliken contractions in restricted and spin-packed paths; retain CUDA topology, reductions, reference-charge/spin conversion, validation and publication ownership.",
     "src/backends/cuda/gfn2_classical_force.cu": "Consume compiler-generated TensorIR/AD repulsion and ES2 coordinate response, including radial Cartesian projection; retain CUDA topology, activity masks, cutoffs, reductions, force publication, and error ownership. Bind unchanged FP64 accumulation calls to the shared runtime atomic primitive; preserve native/CAS arithmetic and existing reduction order.",
     "src/backends/cuda/gfn2_external_point_charges.cu": "Consume compiler-generated softened shell/point energy VJP force weight and Cartesian projection; retain stable softened distance, topology, zero-displacement handling, accumulation, and error/publication ownership. Bind unchanged FP64 accumulation calls to the shared runtime atomic primitive; preserve native/CAS arithmetic and existing reduction order.",
     "src/backends/cuda/gfn2_density.cu": "Consume compiler-owned bounded matrix tiling; preserve complete ordered orbital sums, finite-range checks, trace reductions, ragged spin packing and atomic per-system publication. Reuse the compiler tile width for disjoint final matrix copies after all per-system errors settle; scalar/channel diagnostics have one publishing tile. Consume the shared TensorIR weighted-Gram emitted fragment unchanged in default builds. An opt-in diagnostic build consumes a method-local instrumented sibling that counts actual checked-pair visits and records bounded per-CTA cycles without changing scientific arithmetic.",
     "src/backends/cuda/gfn2_occupations.cu": "Consume compiler-owned exact restricted-spin task sharing after full native admission; copy identical occupation and diagnostic outputs while preserving independent open-shell/unrestricted solves and all binary64 root, reduction, degeneracy and publication policies.",
-    "src/backends/cuda/gfn2_scc_setup_eigensolver.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy. Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
-    "src/backends/cuda/gfn2_scc_setup_inputs.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy.",
+    "src/backends/cuda/gfn2_scc_setup_eigensolver.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy. Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header. Use the configured inverse-iteration launch capacity consistently for workspace admission and large-bucket capture decisions.",
+    "src/backends/cuda/gfn2_scc_setup_inputs.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy. Supply the maximum atom count as an ATM launch bound, not a batch-wide eligibility gate.",
     "src/backends/cuda/gfn2_scc_setup_topology.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy.",
     "src/runtime/gfn2_cuda_topology_staging.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy.",
-    "src/backends/cuda/gfn2_eigensolver.cu": "Consume the shared method-neutral symmetric-eigen provider and prepared workspace service; declare exact-capacity/mode domains while shared setup owns transactional maxima and checked Jacobi units; retain padded-capacity Jacobi binding, method arena validation, tridiagonal path, host execution order and every CUDA kernel byte. Consume shared phased generalized-eigen reduction and recovery through backend-only lower-triangular tensor lowering; bind actual solve count independently of physical system count and borrowed pointer-table capacity, preserving host call order, separate compacted recovery, provider selection and every device body. Keep the private CUDA ABI isolated from official provider headers through the shared opaque-handle, raw-32-bit-status generalized phase boundary.",
+    "src/backends/cuda/gfn2_eigensolver.cu": "Consume the shared method-neutral symmetric-eigen provider and prepared workspace service; declare exact-capacity/mode domains while shared setup owns transactional maxima and checked Jacobi units; retain padded-capacity Jacobi binding, method arena validation, tridiagonal path, host execution order and every CUDA kernel byte. Consume shared phased generalized-eigen reduction and recovery through backend-only lower-triangular tensor lowering; bind actual solve count independently of physical system count and borrowed pointer-table capacity, preserving host call order, separate compacted recovery, provider selection and every device body. Keep the private CUDA ABI isolated from official provider headers through the shared opaque-handle, raw-32-bit-status generalized phase boundary. Query configured inverse-iteration pivot capacity during setup and use it in dispatch without a capture-time query.",
     "src/backends/cuda/gfn2_scc_mixer.cu": "Consume candidate-selected shared ordered-history TensorIR scalar algebra and chronological-overlay, full Gram/RHS, strided Cholesky and seeded-correction schedules. Retain native packing, norms, weight/convergence policy, activity guards, launch/barrier order, error wrappers, scratch and persistent publication, and existing compiler FMA policy. Add default-off CTA stage-cycle and actual history-visit receipts without changing the ordered arithmetic.",
-    "src/backends/cuda/gfn2_eigensolver.cuh": "Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
+    "src/backends/cuda/gfn2_eigensolver.cuh": "Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header. Carry the setup-owned inverse-iteration pivot capacity in the borrowed workspace and share provider admission with setup.",
     "src/backends/cuda/gfn2_scc_iteration.cuh": "Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
     "src/backends/cuda/gfn2_scc_setup_eigensolver.cuh": "Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
     "src/runtime/backend.hpp": "Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior."
@@ -114,12 +114,12 @@
     "src/backends/cuda/gfn2_d4.cu": {
       "adapted": true,
       "upstream_sha256": "9e3982dbf865f64d9c7969a6dd4410bfa39fe6c532edb0124063a28d1be5fbb5",
-      "vendored_sha256": "850bcc96f18073855b034dea3ce3db3466d2f79a5a9cf5212d9f8a24f54a8c8d"
+      "vendored_sha256": "5d31790faaecfc01142ea344f0beb2d71078c0a7224066d8ac91c17db72d4fc4"
     },
     "src/backends/cuda/gfn2_d4.cuh": {
       "adapted": true,
       "upstream_sha256": "507ea4a8b3fb0619ed1951dad358a7548b7a395e5c5d0259f7a18937f7658701",
-      "vendored_sha256": "e072b022221b12db692b527510403076816cfc99e2b0774347bc9a50490b7568"
+      "vendored_sha256": "bdf2809a7eb62274e37503fd3ee8da3e22fbc7b02d1ad44e2e28fbdcc7076b20"
     },
     "src/backends/cuda/gfn2_density.cu": {
       "adapted": true,
@@ -139,12 +139,12 @@
     "src/backends/cuda/gfn2_eigensolver.cu": {
       "adapted": true,
       "upstream_sha256": "c4bef7285e6afd0b880a060da005799aa65371135d14e5ad846d4e172b357c54",
-      "vendored_sha256": "2c9e7134b1f4097eff69fdad29b5b86110521a77f0bbe5b3e4f61bf063e50ab3"
+      "vendored_sha256": "3c846adc7a56a7fa5f73479488f64c2f1ba03c132d067d92af929446fdda7e87"
     },
     "src/backends/cuda/gfn2_eigensolver.cuh": {
       "adapted": true,
       "upstream_sha256": "c6e338e098cbdc9d8623be85c1f27648e03e40bfa51949065d95dd0db1910bbf",
-      "vendored_sha256": "3e41bcda4068739a1809a785ac2e7b8abf00f655bd13082aaacbf433bdec3651"
+      "vendored_sha256": "44eec65e46cde8d323d88062dc1047a093bd52b1a4b604c16b3f7f9f860da842"
     },
     "src/backends/cuda/gfn2_electric_field.cu": {
       "adapted": true,
@@ -534,7 +534,7 @@
     "src/backends/cuda/gfn2_scc_setup_eigensolver.cu": {
       "adapted": true,
       "upstream_sha256": "b53efa1527059556065800aa9c455a3ab361a3e0f639b24a201f9edae81e7f07",
-      "vendored_sha256": "b8f4e533b6633cf58cef7fe7dc00d2c329dff69575a707cb7d587dd78d4c2697"
+      "vendored_sha256": "11fba51129130dcd50b7cd42771e3675933f68b94c2c83e9f00dd9e0ea6e05f5"
     },
     "src/backends/cuda/gfn2_scc_setup_eigensolver.cuh": {
       "adapted": true,
@@ -544,7 +544,7 @@
     "src/backends/cuda/gfn2_scc_setup_inputs.cu": {
       "adapted": true,
       "upstream_sha256": "6496a8dd876ff075b6f596afae85ffe2c28a6c98ac964e222bb321e892eb16b3",
-      "vendored_sha256": "1ae6d7e6e40ac3ffd7d98ed177f5594c362b021d1d8643033d8f0069b1e1625d"
+      "vendored_sha256": "7952241241936e47fce39f5e4087fcb333a296c8ebbcd136de3ed1e40436ec11"
     },
     "src/backends/cuda/gfn2_scc_setup_inputs.cuh": {
       "adapted": true,

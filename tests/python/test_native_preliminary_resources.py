@@ -135,9 +135,7 @@ def test_bad_automatic_inventory_cannot_restart_the_legacy_planner(
         return -1
 
     def malformed(*args: Any) -> int:
-        for index, value in enumerate(
-            (0, calc.initial_guess.maximum_numeric_bytes, 0, 0, 3, 5)
-        ):
+        for index, value in enumerate((0, 0, 0, 0, 3, 5)):
             args[-2][index] = value
         return 0
 
@@ -184,31 +182,32 @@ def test_ragged_explicit_layout_excludes_budget_skipped_members() -> None:
                 ]
 
 
-def test_legacy_symbol_absence_is_distinct_from_native_refusal(
+@pytest.mark.parametrize("method", ("rhf", "pbe-rks"))
+@pytest.mark.parametrize("automatic", (False, True))
+def test_direct_cpu_preliminary_inventory_is_required(
+    method: str, automatic: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing composer cannot turn a native Direct quote into a leaf quote."""
+    kwargs = {} if automatic else {"initial_guess": InitialGuessSpec("minao")}
+    calc = Calculator(method, **kwargs)
+    symbol = AUTO_SYMBOL if automatic else SYMBOL
+    native = calc.estimate_resources([H2], properties=("energy",)).require_feasible()
+    assert "initial_guess_inventory" in json.loads(native.requests[0].identity.schedule)
+    monkeypatch.setattr(calc._library, symbol, None)
+    with pytest.raises(NotImplementedError, match=symbol):
+        calc.estimate_resources([H2], properties=("energy",))
+
+
+def test_bad_explicit_inventory_cannot_restart_planning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Only an older image may keep the conservative preliminary planner."""
+    """Native refusal and malformed publication remain authoritative."""
     calc = Calculator(
         "rhf", initial_guess=InitialGuessSpec("hf", maximum_numeric_bytes=1)
     )
     library = calc._library
     if not hasattr(library, SYMBOL):
         pytest.skip("requires the native explicit CPU preliminary inventory")
-    native = calc.estimate_resources([H2]).require_feasible()
-
-    class Legacy:
-        def __getattr__(self, name: str) -> Any:
-            if name == SYMBOL:
-                raise AttributeError(name)
-            return getattr(library, name)
-
-    calc._library = Legacy()
-    legacy = calc.estimate_resources([H2]).require_feasible()
-    assert legacy.peak_bytes["host"] > native.peak_bytes["host"]
-    assert "initial_guess_inventory" not in json.loads(
-        legacy.requests[0].identity.schedule
-    )
-    calc._library = library
 
     def reject(*_args: Any) -> int:
         return -1

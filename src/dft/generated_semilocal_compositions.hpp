@@ -6,22 +6,58 @@ namespace generativeqc::dft::generated {
 // This describes XC/EXX science, independently of installed CPU/CUDA artifacts.
 constexpr double automatic_libxc_exact_exchange(std::uint32_t code) noexcept {
   switch (code) {
+    case 1098313953U:
+      return 0x1.0000000000000p-1;
+    case 1101288846U:
+      return 0x1.be76c8b439581p-3;
+    case 1103209367U:
+      return 0x1.0000000000000p-1;
+    case 1109656278U:
+      return 0x1.96bb98c7e2824p-3;
     case 1129688491U:
       return 0x1.0000000000000p-1;
+    case 1139182071U:
+      return 0x1.999999999999ap-3;
+    case 1154724922U:
+      return 0x1.999999999999ap-3;
+    case 1162080077U:
+      return 0x1.999999999999ap-3;
+    case 1166709219U:
+      return 0x1.999999999999ap-3;
+    case 1170724396U:
+      return 0x1.999999999999ap-3;
+    case 1171987755U:
+      return 0x1.3d70a3d70a3d7p-1;
     case 1188851609U:
       return 0x1.0000000000000p-2;
     case 1201525626U:
       return 0x1.0000000000000p-2;
     case 1206955111U:
       return 0x1.0000000000000p-1;
+    case 1220203183U:
+      return 0x1.999999999999ap-3;
     case 1234340983U:
       return 0x1.0000000000000p-2;
+    case 1253065022U:
+      return 0x1.c84b5dcc63f14p-3;
     case 1262326165U:
       return 0x1.0000000000000p-1;
+    case 1267973436U:
+      return 0x1.999999999999ap-3;
     case 1276041238U:
       return 0x1.0000000000000p-2;
+    case 1285402575U:
+      return 0x1.be76c8b439581p-3;
+    case 1286452953U:
+      return 0x1.3333333333333p-3;
     case 1308866354U:
       return 0x1.999999999999ap-4;
+    case 1329999098U:
+      return 0x1.999999999999ap-3;
+    case 1330240909U:
+      return 0x1.1d2f1a9fbe76dp-1;
+    case 1333581025U:
+      return 0x1.999999999999ap-3;
     default:
       return 0.0;
   }

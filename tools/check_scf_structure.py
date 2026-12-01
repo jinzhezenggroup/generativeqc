@@ -380,7 +380,10 @@ CUDA_ALLOWED["cuda_direct_fock_lowering"] = ("scf/aot_shell_registry.hpp",)
 # This new leaf allowance is an exact path, not a module-name prefix: a file
 # such as generated_shell_task.hpp.cuh must not acquire device implementation.
 CUDA_EXACT_ALLOWED = {
-    "cuda_df_runtime": ("tensor/cuda_square_linalg.hpp",),
+    "cuda_df_runtime": (
+        "scf/cuda_df_index_limits.hpp",
+        "tensor/cuda_square_linalg.hpp",
+    ),
     "cuda_direct_fock_lowering": ("scf/generated_shell_task.hpp",),
     # Shared leaf arithmetic carries generated scalar AD, not integral traversal.
     "cuda_integral_numerics": (
@@ -430,6 +433,7 @@ CUDA_ALLOWED["cuda_direct_provider_host"] = (
     "scf/aot_shell_registry.hpp",
     "scf/cuda/direct_jk_kernels.hpp",
     "scf/cuda/direct_response_pair_kernels.hpp",
+    "scf/cuda/direct_response_row_capacity.hpp",
     "scf/cuda/direct_md_j.hpp",
     "scf/cuda/packed_basis.",
     "scf/cuda/checked_layout.",
@@ -703,6 +707,10 @@ CUDA_ALLOWED["cuda_direct_kernel_interfaces"] = (
 # implementations; the Graph owner knows only CUDA capture lifecycle.
 CUDA_MODULES["cuda_hf_bucket"] = ("rhf_bucket", "rhf_bucket_internal")
 CUDA_ALLOWED["cuda_hf_bucket"] = (
+    # The capacity quote borrows the same ECP and seed layout declarations as
+    # execution. It never owns or calls the underlying integral kernels.
+    "integrals/ecp_cuda.hpp",
+    "runtime/cuda_device_scope.hpp",
     "runtime/resource_usage.hpp",
     "molecule/basis.hpp",
     "scf/cuda/rhf_bucket.",
@@ -712,6 +720,9 @@ CUDA_ALLOWED["cuda_hf_bucket"] = (
     "scf/cuda/arena.",
     "scf/cuda/topology.",
     "scf/cuda/rhf_policy.",
+    "scf/cuda/hf_initial_guess.hpp",
+    "scf/cuda/runtime_support.hpp",
+    "scf/hf_cuda_resources.hpp",
     # #1792 shares this pure topology/budget policy with reference export;
     # the bucket still cannot depend on the reference-export implementation.
     "scf/cuda/reference_eri_policy.hpp",
@@ -794,6 +805,7 @@ CUDA_ALLOWED["cuda_hf_driver"] = (
     "runtime/df_progress_trace.hpp",
     "runtime/cuda_component_trace.hpp",
     "runtime/cuda_device_facts.hpp",
+    "runtime/cuda_device_scope.hpp",
     # Exact loaded-object metadata is observed before preparing an opt-in
     # calibration. Lifecycle/planning owners may consume only its value record.
     "runtime/loaded_provider_identity.hpp",

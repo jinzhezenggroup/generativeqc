@@ -1,8 +1,14 @@
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <vector>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <dlfcn.h>
+#endif
 
 #include "api/device_resources.hpp"
 #include "api/error.hpp"
@@ -20,11 +26,114 @@
 #include "api/precision.hpp"
 #include "api/prepared_publication.hpp"
 #include "dft/cuda_ks_hessian_reference_scope.hpp"
+#include "dft/xc.hpp"
+#include "dft/xc_user_expression_ks_abi.hpp"
 #include "generativeqc/generativeqc.h"
 #include "methods/batch_capabilities.hpp"
 #include "methods/method.hpp"
 #include "runtime/host_component_trace.hpp"
 #include "scf/rks_cold_fock.hpp"
+
+#if GENERATIVEQC_HAS_CUDA
+#include "dft/cuda_xc_point_program.hpp"
+#endif
+
+namespace {
+
+struct UserPointArtifact {
+  const char* path;
+  const char* expression_identity;
+  unsigned ingredient_mask;
+  const char* cuda_path;
+};
+
+std::shared_ptr<const generativeqc::dft::SemilocalPointProgram> load_user_point(
+    const UserPointArtifact& artifact, int device) {
+  using namespace generativeqc;
+#if defined(__unix__) || defined(__APPLE__)
+  const std::string_view expected(artifact.expression_identity);
+  if (expected.size() != 64 || expected.find_first_not_of("0123456789abcdef") != expected.npos ||
+      artifact.path[0] != '/')
+    throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                               "user XC requires an absolute artifact path and canonical identity");
+  struct PointOwner {
+    std::shared_ptr<void> library;
+    std::shared_ptr<void> cuda_library;
+    dft::SemilocalPointProgram program;
+  };
+  auto owner = std::make_shared<PointOwner>();
+  owner->library = {dlopen(artifact.path, RTLD_NOW | RTLD_LOCAL), [](void* handle) {
+                      if (handle) dlclose(handle);
+                    }};
+  if (!owner->library)
+    throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                               "cannot load compiled user XC module");
+  using ReadIdentity = const char* (*)() noexcept;
+  const auto read_identity =
+      reinterpret_cast<ReadIdentity>(dlsym(owner->library.get(), "xc_user_expression_identity_v1"));
+  using ReadIngredients = unsigned (*)() noexcept;
+  const auto read_ingredients = reinterpret_cast<ReadIngredients>(
+      dlsym(owner->library.get(), "xc_user_expression_ingredients_v1"));
+  const auto evaluate = reinterpret_cast<dft::SemilocalPointEvaluator>(
+      dlsym(owner->library.get(), "xc_user_expression_point_v1"));
+  const char* actual = read_identity ? read_identity() : nullptr;
+  if (!evaluate || !actual || expected != actual || !read_ingredients ||
+      read_ingredients() != artifact.ingredient_mask)
+    throw methods::MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH,
+                               "compiled user XC point ABI or expression identity mismatch");
+  owner->program = {"user-expression semilocal polynomial", actual, artifact.ingredient_mask,
+                    dft::user_expression::kDomainVersion, evaluate};
+  if (device >= 0) {
+#if GENERATIVEQC_HAS_CUDA
+    if (!artifact.cuda_path || artifact.cuda_path[0] != '/')
+      throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                                 "CUDA user XC requires an explicitly compiled CUDA artifact");
+    owner->cuda_library = {dlopen(artifact.cuda_path, RTLD_NOW | RTLD_LOCAL), [](void* handle) {
+                             if (handle) dlclose(handle);
+                           }};
+    if (!owner->cuda_library)
+      throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                                 "cannot load compiled CUDA user XC module");
+    using ReadProgram = const dft::CudaXcPointProgram* (*)() noexcept;
+    const auto read_program = reinterpret_cast<ReadProgram>(
+        dlsym(owner->cuda_library.get(), "xc_user_expression_cuda_point_v1"));
+    const auto read_target = reinterpret_cast<ReadIdentity>(
+        dlsym(owner->cuda_library.get(), "xc_user_expression_cuda_target_v1"));
+    const auto* program = read_program ? read_program() : nullptr;
+    int major{}, minor{};
+    if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device) != cudaSuccess ||
+        cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device) != cudaSuccess)
+      throw methods::MethodError(GENERATIVEQC_STATUS_CUDA_ERROR,
+                                 "cannot determine CUDA user XC target architecture");
+    if (major != 12 || minor != 0)
+      throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                                 "CUDA user XC is qualified on sm_120 devices only");
+    const char* target = read_target ? read_target() : nullptr;
+    if (!target || target != "sm_" + std::to_string(major) + std::to_string(minor) || !program ||
+        program->functional_code != dft::user_expression::kFunctionalCode ||
+        !program->matches_cpu_science(expected, "", artifact.ingredient_mask,
+                                      dft::user_expression::kDomainVersion) ||
+        program->feature_terms != (artifact.ingredient_mask == 1   ? 1U
+                                   : artifact.ingredient_mask == 7 ? 4U
+                                                                   : 5U) ||
+        !program->launch || !program->launch_stationary)
+      throw methods::MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH,
+                                 "CUDA user XC point identity, layout or target mismatch");
+    owner->program.cuda_program = program;
+#else
+    throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "CUDA user XC is not built");
+#endif
+  }
+  return {owner, &owner->program};
+#else
+  (void)artifact;
+  (void)device;
+  throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                             "compiled user XC requires POSIX dynamic loading");
+#endif
+}
+
+}  // namespace
 
 extern "C" {
 
@@ -129,8 +238,9 @@ generativeqc_status generativeqc_ks_batch_supported_properties_v1(
   std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
   const auto value = batch->plan->supported_properties(index);
   if (!value) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
-  if (batch->cuda_ks_host_energy_only) {
+  if (batch->cuda_ks_host_budgeted) {
     *output = *value & GENERATIVEQC_PROPERTY_ENERGY;
+    if (batch->cuda_ks_host_force_admitted) *output |= *value & GENERATIVEQC_PROPERTY_FORCES;
     return GENERATIVEQC_STATUS_SUCCESS;
   }
   auto admitted = batch->cpu_df_host_properties;
@@ -159,6 +269,7 @@ struct HostHessianAdmission {
 struct CudaKsHostAdmission {
   const generativeqc_host_resources& resources;
   std::uint64_t limit;
+  bool forces;
 };
 
 struct DirectCpuKsHostAdmission {
@@ -175,7 +286,8 @@ static generativeqc_status prepare_batch(
     const generativeqc::scf::RksColdFockDamping* cold_damping = nullptr,
     const HostHessianAdmission* hessian_admission = nullptr,
     const CudaKsHostAdmission* cuda_host = nullptr,
-    const DirectCpuKsHostAdmission* direct_cpu_host = nullptr) {
+    const DirectCpuKsHostAdmission* direct_cpu_host = nullptr,
+    const UserPointArtifact* user_point = nullptr) {
   generativeqc::runtime::host_trace::Region trace("batch_prepare");
   if (context == nullptr || systems == nullptr || system_count == 0 || descriptor == nullptr ||
       batch == nullptr) {
@@ -191,6 +303,9 @@ static generativeqc_status prepare_batch(
 
   std::lock_guard<std::recursive_mutex> context_lock(context->mutex);
   try {
+    if (user_point && context->state.executed_backend != context->state.requested_backend)
+      throw generativeqc::methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                                               "compiled user XC forbids backend fallback");
     if (resource_owner) {
       if (context->state.executed_backend != generativeqc::core::kCudaBackend)
         return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
@@ -211,11 +326,15 @@ static generativeqc_status prepare_batch(
         throw generativeqc::methods::MethodError(
             GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
             "CUDA KS shared host resources require a selected device inventory");
-      cuda_host_inventory.emplace(*descriptor);
+      cuda_host_inventory.emplace(*descriptor, cuda_host->forces);
     }
     if (named) {
       named_inputs.emplace(*descriptor, named, context->state.executed_backend);
       descriptor = &named_inputs->method.base;
+      if (named_inputs->selection.cpu_shell_eri_cache_maximum_bytes &&
+          (direct_cpu_host || hessian_admission || cuda_host))
+        throw generativeqc::methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                                                 "shell ERI cache excludes explicit host leases");
       if (direct_cpu_host)
         direct_cpu_host_admission.emplace(*named_inputs, context->state.executed_backend,
                                           direct_cpu_host->resources, direct_cpu_host->limit,
@@ -288,7 +407,8 @@ static generativeqc_status prepare_batch(
     candidate->context = context;
     candidate->resource_ledger = resource_owner;
     candidate->host_lease = host_lease;
-    candidate->cuda_ks_host_energy_only = cuda_host != nullptr;
+    candidate->cuda_ks_host_budgeted = cuda_host != nullptr;
+    candidate->cuda_ks_host_force_admitted = cuda_host && cuda_host->forces;
     if (direct_cpu_host_admission) {
       candidate->cpu_direct_host_properties = direct_cpu_host_admission->properties();
     } else if (hessian_admission) {
@@ -300,6 +420,7 @@ static generativeqc_status prepare_batch(
     candidate->flags = flags;
     candidate->atom_counts = std::move(atom_counts);
     candidate->last_fock_builds.resize(system_count);
+    candidate->item_failure_details.resize(system_count);
     candidate->precision.resize(system_count);
     candidate->incremental_direct_jk.resize(system_count);
     candidate->precision_work.resize(system_count);
@@ -313,7 +434,13 @@ static generativeqc_status prepare_batch(
         named_inputs && named_inputs->program->dispersion.kind ? &named_inputs->program->dispersion
                                                                : nullptr,
         named_inputs ? named_inputs->selection.dispersion_maximum_bytes : 0,
-        named_inputs ? named_inputs->selection.cpu_packed_eri_maximum_bytes : 0, cold_damping);
+        named_inputs ? named_inputs->selection.cpu_packed_eri_maximum_bytes : 0, cold_damping,
+        named_inputs ? named_inputs->selection.cpu_shell_eri_cache_maximum_bytes : 0,
+        user_point ? load_user_point(*user_point,
+                                     context->state.executed_backend == GENERATIVEQC_BACKEND_CUDA
+                                         ? context->state.device_id
+                                         : -1)
+                   : nullptr);
     if ((cpu_host_admission && cpu_host_admission->forces()) ||
         (direct_cpu_host_admission && direct_cpu_host_admission->forces())) {
       for (std::uint32_t index = 0; index < system_count; ++index) {
@@ -322,6 +449,15 @@ static generativeqc_status prepare_batch(
           throw generativeqc::methods::MethodError(
               GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
               "prepared CPU KS item lacks admitted analytic forces");
+      }
+    }
+    if (cuda_host && cuda_host->forces) {
+      for (std::uint32_t index = 0; index < system_count; ++index) {
+        const auto properties = candidate->plan->supported_properties(index);
+        if (!properties || !(*properties & GENERATIVEQC_PROPERTY_FORCES))
+          throw generativeqc::methods::MethodError(
+              GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+              "prepared CUDA KS item lacks native analytic forces");
       }
     }
     *batch = candidate.release();
@@ -338,6 +474,23 @@ generativeqc_status generativeqc_batch_prepare(generativeqc_context* context,
                                                generativeqc_batch_flags flags,
                                                generativeqc_batch** batch) {
   return prepare_batch(context, systems, system_count, descriptor, flags, {}, batch, nullptr);
+}
+
+/** Internal bridge for the trusted explicit Python compiler output, not an
+ * external plugin ABI. Native preparation checks and retains the loaded point. */
+GENERATIVEQC_API generativeqc_status generativeqc_internal_batch_prepare_user_xc_v1(
+    generativeqc_context* context, const generativeqc_system* const* systems, uint32_t system_count,
+    const generativeqc_method_descriptor* descriptor, const char* artifact_path,
+    const char* expression_identity, unsigned ingredient_mask, const char* cuda_path,
+    generativeqc_batch_flags flags, generativeqc_batch** batch) {
+  if (!artifact_path || !expression_identity ||
+      (ingredient_mask != 1 && ingredient_mask != 7 && ingredient_mask != 15)) {
+    if (batch) *batch = nullptr;
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  const UserPointArtifact point{artifact_path, expression_identity, ingredient_mask, cuda_path};
+  return prepare_batch(context, systems, system_count, descriptor, flags, {}, batch, nullptr,
+                       nullptr, nullptr, nullptr, nullptr, &point);
 }
 
 generativeqc_status generativeqc_batch_prepare_named_ks_v1(
@@ -458,19 +611,40 @@ generativeqc_status generativeqc_batch_prepare_named_ks_with_device_resources_v1
                        generativeqc::api::device_resource_owner(resources), batch, name);
 }
 
-/** Opt-in bridge for an energy fleet; the Python plan never supplies byte counts. */
+/** Opt-in bridge for a Direct CUDA KS fleet; Python never supplies byte counts. */
+static generativeqc_status prepare_cuda_ks_batch_with_host_device(
+    generativeqc_context* context, const generativeqc_system* const* systems,
+    std::uint32_t system_count, const generativeqc_method_descriptor* descriptor,
+    generativeqc_batch_flags flags, const generativeqc_device_resources* device,
+    const generativeqc_host_resources* host, std::uint64_t host_limit, bool forces,
+    generativeqc_batch** batch) {
+  if (batch) *batch = nullptr;
+  if (!device || !host || !host->ledger || !host_limit) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const auto& owner = generativeqc::api::device_resource_owner(device);
+  if (!owner) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const CudaKsHostAdmission admission{*host, host_limit, forces};
+  return prepare_batch(context, systems, system_count, descriptor, flags, owner, batch, nullptr,
+                       nullptr, nullptr, &admission);
+}
+
 GENERATIVEQC_API generativeqc_status generativeqc_internal_ks_batch_prepare_with_host_device_v1(
     generativeqc_context* context, const generativeqc_system* const* systems,
     std::uint32_t system_count, const generativeqc_method_descriptor* descriptor,
     generativeqc_batch_flags flags, const generativeqc_device_resources* device,
     const generativeqc_host_resources* host, std::uint64_t host_limit, generativeqc_batch** batch) {
-  if (batch) *batch = nullptr;
-  if (!device || !host || !host->ledger || !host_limit) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-  const auto& owner = generativeqc::api::device_resource_owner(device);
-  if (!owner) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-  const CudaKsHostAdmission admission{*host, host_limit};
-  return prepare_batch(context, systems, system_count, descriptor, flags, owner, batch, nullptr,
-                       nullptr, nullptr, &admission);
+  return prepare_cuda_ks_batch_with_host_device(context, systems, system_count, descriptor, flags,
+                                                device, host, host_limit, false, batch);
+}
+
+GENERATIVEQC_API generativeqc_status generativeqc_internal_ks_batch_prepare_with_host_device_v2(
+    generativeqc_context* context, const generativeqc_system* const* systems,
+    std::uint32_t system_count, const generativeqc_method_descriptor* descriptor,
+    generativeqc_batch_flags flags, const generativeqc_device_resources* device,
+    const generativeqc_host_resources* host, std::uint64_t host_limit, std::uint32_t forces,
+    generativeqc_batch** batch) {
+  if (forces > 1) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  return prepare_cuda_ks_batch_with_host_device(context, systems, system_count, descriptor, flags,
+                                                device, host, host_limit, forces != 0, batch);
 }
 
 generativeqc_status generativeqc_batch_get_device_resources(
@@ -494,6 +668,28 @@ void generativeqc_batch_destroy(generativeqc_batch* batch) {
 
 uint32_t generativeqc_batch_get_system_count(const generativeqc_batch* batch) {
   return batch == nullptr ? 0 : static_cast<std::uint32_t>(batch->plan->size());
+}
+
+generativeqc_status generativeqc_batch_get_item_failure_detail_v1(const generativeqc_batch* batch,
+                                                                  uint32_t index, char* detail,
+                                                                  size_t detail_capacity,
+                                                                  size_t* required_size) {
+  if (!batch || index >= batch->item_failure_details.size() || !required_size ||
+      (!detail && detail_capacity))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  *required_size = 0;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  const auto& message = batch->item_failure_details[index];
+  if (batch->plan->execution_lifecycle().state() !=
+          generativeqc::runtime::CompiledExecutionState::Warm ||
+      message.empty())
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  *required_size = message.size() + 1;
+  if (detail) {
+    if (detail_capacity < *required_size) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    std::memcpy(detail, message.c_str(), *required_size);
+  }
+  return GENERATIVEQC_STATUS_SUCCESS;
 }
 
 generativeqc_status generativeqc_batch_get_scf_diagnostic(const generativeqc_batch* batch,
@@ -1023,6 +1219,7 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
   // replay, so it belongs to the same serialized operation as execution.
   std::lock_guard<std::recursive_mutex> context_lock(batch->context->mutex);
   batch->context->last_detail.clear();
+  for (auto& detail : batch->item_failure_details) detail.clear();
   std::optional<generativeqc::runtime::DeviceResourceScope> resource_scope;
   generativeqc::api::PreparedPublication publication(*batch->plan);
   std::fill(batch->precision_work.begin(), batch->precision_work.end(), std::nullopt);
@@ -1089,8 +1286,8 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
     const bool compute_forces = std::any_of(results, results + result_count, [](const auto& item) {
       return item.forces != nullptr || item.force_count != 0;
     });
-    if (batch->cuda_ks_host_energy_only &&
-        (compute_forces || execution == BatchExecution::DenseHessianReference)) {
+    if (batch->cuda_ks_host_budgeted && ((compute_forces && !batch->cuda_ks_host_force_admitted) ||
+                                         execution == BatchExecution::DenseHessianReference)) {
       batch->context->last_detail = "derivative replay is outside the admitted CUDA KS host budget";
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     }
@@ -1174,6 +1371,8 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
       const bool valid_force_buffer =
           omit_forces || (output.forces != nullptr && output.force_count >= required_forces);
       output.status = valid_force_buffer ? item.status : GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      if (valid_force_buffer && item.status != GENERATIVEQC_STATUS_SUCCESS && !item.detail.empty())
+        batch->item_failure_details[i] = std::move(item.detail);
       if (output.status == GENERATIVEQC_STATUS_SUCCESS)
         batch->dispersion[i] = std::move(item.calculation.dispersion);
       if (output.status == GENERATIVEQC_STATUS_SUCCESS ||

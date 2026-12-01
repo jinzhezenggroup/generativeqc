@@ -5,12 +5,18 @@
 #include <limits>
 #include <stdexcept>
 
+#include "api/host_resources.hpp"
+#include "generativeqc/generativeqc.h"
 #include "scf/ks_host_resources.hpp"
 
 extern "C" int generativeqc_resource_ks_cpu_host_v1(const std::uint64_t*, std::size_t,
                                                     std::uint64_t*, std::size_t);
 extern "C" int generativeqc_resource_ks_cpu_fleet_v1(const std::uint64_t*, std::size_t,
                                                      std::uint64_t, std::uint64_t*, std::size_t);
+extern "C" int generativeqc_resource_ks_cpu_fleet_v2(const std::uint64_t*, std::size_t,
+                                                     std::uint64_t, std::uint64_t, std::uint32_t,
+                                                     std::uint32_t, std::uint64_t, std::uint64_t*,
+                                                     std::size_t);
 extern "C" int generativeqc_resource_ks_cpu_df_fleet_v1(const std::uint64_t*, std::size_t,
                                                         std::uint64_t, std::uint64_t*, std::size_t);
 extern "C" int generativeqc_resource_ks_cpu_df_force_fleet_v1(const std::uint64_t*, std::size_t,
@@ -24,10 +30,58 @@ extern "C" int generativeqc_resource_ks_cpu_packed_force_fleet_v1(const std::uin
                                                                   std::size_t);
 extern "C" int generativeqc_resource_ks_cpu_force_fleet_v1(const std::uint64_t*, std::size_t,
                                                            std::uint64_t*, std::size_t);
+extern "C" generativeqc_status generativeqc_resource_ks_gcp_cuda_v1(std::uint32_t, std::uint64_t*,
+                                                                    std::size_t);
 
 namespace {
 void require(bool condition, const char* message) {
   if (!condition) throw std::runtime_error(message);
+}
+
+void test_cuda_gcp_quote_bridge() {
+  constexpr std::uint64_t sentinel = 1123;
+  std::array<std::uint64_t, 2> quote{sentinel, sentinel};
+  require(generativeqc_resource_ks_gcp_cuda_v1(0, quote.data(), quote.size()) ==
+                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+              quote == std::array<std::uint64_t, 2>{sentinel, sentinel},
+          "invalid CUDA gCP shape published a quote");
+  constexpr std::uint32_t atoms = 3;
+  const auto status = generativeqc_resource_ks_gcp_cuda_v1(atoms, quote.data(), quote.size());
+#if GENERATIVEQC_HAS_CUDA
+  std::array<std::uint64_t, 2> larger{};
+  require(status == GENERATIVEQC_STATUS_SUCCESS &&
+              quote[0] == atoms * (sizeof(std::int32_t) + 6 * sizeof(double)) && quote[1] > 0 &&
+              generativeqc_resource_ks_gcp_cuda_v1(atoms + 1, larger.data(), larger.size()) ==
+                  GENERATIVEQC_STATUS_SUCCESS &&
+              larger[1] - quote[1] == 2 * sizeof(int) + 7 * sizeof(double),
+          "CUDA gCP quote does not cover the retained owner");
+#else
+  require(status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED &&
+              quote == std::array<std::uint64_t, 2>{sentinel, sentinel},
+          "CPU-only library published a CUDA gCP quote");
+#endif
+}
+
+void test_cpu_semilocal_xc_tile_capacity() {
+  using generativeqc::dft::host_xc_ao_tile_elements;
+  constexpr std::size_t aos = 14;
+  constexpr std::size_t grid_points = 73;
+  constexpr std::size_t tile_points = 19;
+  require(host_xc_ao_tile_elements(aos, tile_points, 0) == aos * tile_points &&
+              host_xc_ao_tile_elements(aos, tile_points, 1) == 4 * aos * tile_points &&
+              host_xc_ao_tile_elements(aos, tile_points, 2) == 10 * aos * tile_points,
+          "host semilocal value, gradient and Hessian AO tile sizes differ from allocation");
+  const auto gradient =
+      generativeqc::dft::cpu_stationary_xc_workspace_bytes(2, aos, grid_points, tile_points);
+  const auto shorter =
+      generativeqc::dft::cpu_stationary_xc_workspace_bytes(2, aos, grid_points, tile_points - 1);
+  require(gradient - shorter == 10 * aos * sizeof(double),
+          "reducing the stationary meta-GGA tile must change only the AO Hessian panel");
+  try {
+    (void)host_xc_ao_tile_elements(std::numeric_limits<std::size_t>::max(), 2, 1);
+    require(false, "overflowing host XC tile accepted");
+  } catch (const std::overflow_error&) {
+  }
 }
 
 void test_fleet_owner() {
@@ -104,7 +158,10 @@ void test_fleet_owner() {
 
 void test_fleet_bridge() {
   std::array<std::uint64_t, 34> shapes{};
-  const std::array<std::uint64_t, 17> first{2,  2, 2,   2, 6,   1, 0, 0, 6144,
+  constexpr std::uint64_t points = (1ULL << 20) + 1;
+  constexpr std::uint64_t cache_bytes = 32 * 2 * points;
+  constexpr std::uint64_t floor = 128ULL << 20;
+  const std::array<std::uint64_t, 17> first{2,  2, 2,   2, 6,   1, 0, 0, points,
                                             24, 8, 256, 8, 100, 1, 0, 0};
   std::copy(first.begin(), first.end(), shapes.begin());
   std::copy(first.begin(), first.end(), shapes.begin() + 17);
@@ -112,14 +169,14 @@ void test_fleet_bridge() {
   shapes[17 + 15] = 1;
   shapes[17 + 16] = 768;
   std::array<std::uint64_t, 47> values{};
-  require(generativeqc_resource_ks_cpu_fleet_v1(shapes.data(), shapes.size(), 1 << 20,
-                                                values.data(), values.size()) == 0,
+  require(generativeqc_resource_ks_cpu_fleet_v2(shapes.data(), shapes.size(), floor, 0, 0, 0,
+                                                cache_bytes, values.data(), values.size()) == 0,
           "ragged KS fleet bridge failed");
   for (std::size_t index = 0; index < 12; ++index)
     require(values[index] == values[15 + index] + values[31 + index],
             "ragged KS component total is incorrect");
-  require(values[12] == values[28] + values[44] && values[13] == 1 << 20 &&
-              values[14] == values[12] + values[13] && values[43] == 0,
+  require(values[12] == values[28] + values[44] && values[13] == floor &&
+              values[14] == values[12] + values[13] && values[27] == cache_bytes && values[43] == 0,
           "KS fleet floor, retained lifetime or UKS cache is incorrect");
   const auto preserves = [&] {
     return std::all_of(values.begin(), values.end(), [](auto value) { return value == 314159; });
@@ -152,10 +209,11 @@ void test_fleet_bridge() {
             "overlapping KS buffers were accepted or modified");
   std::array<std::uint64_t, 48> adjacent{};
   std::copy(first.begin(), first.end(), adjacent.begin());
-  require(generativeqc_resource_ks_cpu_fleet_v1(adjacent.data(), 17, 0, adjacent.data() + 17, 31) ==
-                  0 &&
+  require(generativeqc_resource_ks_cpu_fleet_v2(adjacent.data(), 17, 0, 0, 0, 0, cache_bytes - 1,
+                                                adjacent.data() + 17, 31) == 0 &&
+              adjacent[17 + 15 + 12] == 0 &&
               std::equal(first.begin(), first.end(), adjacent.begin()),
-          "disjoint adjacent KS buffers were rejected or input was modified");
+          "short AO allowance did not preserve streaming and disjoint storage");
   const auto huge_items = std::numeric_limits<std::size_t>::max() / 17;
   require(generativeqc_resource_ks_cpu_fleet_v1(shapes.data(), huge_items * 17, 0, values.data(),
                                                 15 + 16 * huge_items) != 0 &&
@@ -163,7 +221,7 @@ void test_fleet_bridge() {
           "overflowing KS byte ranges were accepted");
   constexpr auto maximum = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
   const auto retained = generativeqc::scf::cpu_ks_host_resources(
-      {2, 2, 2, 2, 6, 1, 0, 0, 6144, 24, 8, 256, 8, 100, true, false, 0})[13];
+      {2, 2, 2, 2, 6, 1, 0, 0, points, 24, 8, 256, 8, 100, true, false, 0})[13];
   std::array<std::uint64_t, 31> single{};
   require(generativeqc_resource_ks_cpu_fleet_v1(first.data(), 17, maximum - retained, single.data(),
                                                 single.size()) == 0 &&
@@ -314,6 +372,19 @@ void test_df_force_fleet_bridge() {
               force[13] == std::max(force[29], force[30]) && force[15 + 5] == energy[15 + 5] &&
               force[12] == energy[12] + 24 * 3,
           "DF forces did not price the metric response phase independently of the retained fit");
+  const auto all_electron = force;
+  shape[7] = 5;
+  require(generativeqc_resource_ecp_workspace_v1(shape[1], shape[2], shape[0], shape[4], shape[7],
+                                                 0, &shape[16]) == 0 &&
+              shape[16] > 0 && force_query() == 0 && force[29] == all_electron[29] + shape[16] &&
+              force[30] == all_electron[30],
+          "fitted ECP workspace must overlap setup but not streamed force replay");
+  --shape[16];
+  force.fill(9);
+  require(force_query() != 0 &&
+              std::all_of(force.begin(), force.end(), [](auto value) { return value == 9; }),
+          "short fitted ECP workspace published a capacity quote");
+  ++shape[16];
   force.fill(9);
   shape[21] = 4;
   require(force_query() != 0 &&
@@ -323,6 +394,8 @@ void test_df_force_fleet_bridge() {
 }  // namespace
 
 int main() {
+  test_cuda_gcp_quote_bridge();
+  test_cpu_semilocal_xc_tile_capacity();
   test_fleet_owner();
   test_fleet_bridge();
   test_df_fleet_bridge();

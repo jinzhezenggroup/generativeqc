@@ -482,6 +482,7 @@ def test_weight_fusion_orchestration_runs_without_a_device(
     owner = MagicMock()
     owner.__enter__.return_value = owner
     owner.phased_becke_supported = phase_case != "old-abi"
+    owner.supports_ordered_ao_tasks = False
     owner.borrowed_streams = set()
     owner.finish.return_value = {
         name: np.zeros((2, 3)) for name in runtime._SOURCE_NAMES
@@ -672,11 +673,16 @@ def test_weight_fusion_orchestration_runs_without_a_device(
         assert result.work["grid_point_h2d_bytes"] == 96
         assert result.work["grid_weight_h2d_bytes"] == 32
 
+    owner.nuclear.assert_not_called()
+    owner.nuclear_all.assert_called_once()
+    (charges,) = owner.nuclear_all.call_args.args
+    np.testing.assert_array_equal(charges, [1.0, 1.0])
+    assert charges.dtype == np.float64 and charges.flags.c_contiguous
+
     if native_required:
         owner.reset.assert_not_called()
         owner.reset_geometry.assert_called_once_with(1.0e-12)
         owner.integral_page.assert_not_called()
-        owner.nuclear.assert_called_once()
         owner.reduced.assert_called_once()
         assert result.work["stationary_task_executor"]["sources"] == ()
         if force_reduction == "combined":

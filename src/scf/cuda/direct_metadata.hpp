@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 
@@ -60,6 +61,9 @@ enum class DirectTileValidationError : std::uint32_t {
   tile_out_of_bounds = 4,
   ao_range_invalid = 5,
 };
+
+/** Lower bound on resident PSSS chunk width used to quote host task capacity. */
+inline constexpr std::size_t kMinimumResidentPsssKetChunk = 32;
 
 /** One static resident-bra task over a compact contiguous ket-pair chunk. */
 struct PsssResidentTask {

@@ -70,9 +70,11 @@ and empty occupied subspaces. The query uses one metadata counter per atom and
 linear work in atoms plus shells; it creates no scientific arrays or GPU state.
 The planner retains all cold seeds and the largest serialized preparation
 workspace alongside the target inventory. This is a conservative numeric bound,
-not a measurement of provider allocations or whole-process memory. A missing
-symbol keeps old-library portable sizing; a discovered query's rejection is an
-error and never triggers a portable retry.
+not a measurement of provider allocations or whole-process memory. MINAO uses
+the native `generativeqc_resource_minao_numeric_capacity_v1` query for the same
+purpose. For either seed provider, a missing or rejecting sizing query prevents
+planning against that loaded library. Portable bounds are reserved for
+library-free analysis, not for admission of a linked calculation.
 
 Explicit Direct FP64 CPU RHF/RKS plans in the CLI and Python share the native
 cold-start layout. The CLI queries the normalized system; Python passes the
@@ -99,6 +101,10 @@ an aggregate host shortage still rejects the plan. Older libraries missing
 `generativeqc_resource_preliminary_cpu_shape_v2` retain the split policy and
 capacity queries. This does not change the CLI's default core start or
 fitted/CUDA planning.
+
+Hückel uses the checked per-system estimate as its default local cap. An
+explicit smaller cap skips an oversized seed and removes its reservation;
+a whole-endpoint budget still needs to cover every admitted seed.
 
 With an already-loaded library exposing `generativeqc_resource_compose_v1`,
 runtime `plan_resources(..., library=library)`, calculator estimation and
@@ -180,6 +186,10 @@ topologies by orbital/electron/primitive compatibility, checks Cartesian,
 auxiliary and atom dimensions, and composes the existing source-upload, DIIS
 and tile-planner leaves. Python packs scalar metadata and renders labels;
 it does not choose tile capacities or recompute the fleet's numeric bounds.
+The CUDA HF DF `resources` plan is a host-only shape query, even in a CPU-only
+build; a feasible quote is not a statement about CUDA availability. Explicitly
+budgeted RHF uses checked indexing and phase capacities rather than a fixed AO
+ceiling. Large unbudgeted and large UHF requests remain outside this envelope.
 
 The owner preserves resident/recomputed alternatives, explicit packed and
 packed-single selection, occupied/automatic exchange reservations, requested
@@ -194,9 +204,9 @@ The private ABI validates a complete inventory before either sizing or full
 publication. Invalid schemas, topology, byte-domain overflow, overlapping
 input/output/error buffers and insufficient sub-budgets leave capacity output
 unchanged. It allocates linear topology/plan metadata, not scientific arrays,
-and neither probes nor initializes CUDA. Only a missing fleet symbol enables
-the isolated old-library Python compatibility composer; native refusal or
-malformed output never retries Python capacity arithmetic. These declared
+and neither probes nor initializes CUDA. A missing fleet symbol, native
+refusal or malformed output cannot admit a CUDA DF plan through Python
+capacity arithmetic. These declared
 bounds do not establish complete allocator/provider/lease/RSS authority or
 qualify a new scientific backend or property.
 
@@ -289,17 +299,29 @@ also retains incumbent admission; this is a bounded fallback under the same
 cap. It does not authorize an unbudgeted retry or expand supported properties.
 In particular, public CUDA DF KS forces remain unsupported.
 
-The Python adapter uses this public preparation and snapshot path whenever the
-matching native preparation symbol exists, without frontend observation/binding
-control. Only absence of that symbol selects the explicit old-library path;
-partial ABIs, refused creation/preparation, or inconsistent diagnostics never
-retry an unbudgeted path. CPU resource-aware preparation is unsupported rather
-than silently running without the requested device owner.
+The Python adapter requires this public preparation and snapshot path for
+budgeted CUDA calculations and batches, without frontend observation/binding
+control. A missing or incomplete ABI, refused creation/preparation, or
+inconsistent diagnostics fails without retrying with a private ledger or
+ordinary prepare. Standalone allocation instrumentation is not a prepared
+device owner. CPU resource-aware preparation is unsupported rather than silently
+running without a requested device owner.
 
 This establishes native ownership of the admitted numeric capacity, not complete
 provider-internal allocation coverage, global physical-memory authority, RSS
 measurement or a new force/HVP capability. The separate global planner and
 explicit allowances retain their existing scope.
+
+### Budgeted CPU semilocal curvature
+
+For a linked, ordinary Direct FP64 LDA, PBE or PBE-D3(BJ) RKS Hessian or HVP with
+`initial_guess=None` and a finite host limit, Python uses the same native
+prepared host lease as the installed CLI. The lease includes the live primal
+and the admitted derivative workspace, including retained D3(BJ) buffers when
+selected. The explicit frontend staging from
+the composed plan is withheld from the lease's cap. The default automatic
+initial guess and other unqualified providers retain their existing modeled
+plans; those plans do not imply a shared lease or a process RSS cap.
 
 ## CUDA KS to force handoff
 
@@ -388,17 +410,17 @@ selection and admission use the separately discovered native composition owner
 described above; prepared leases remain frontend-owned. Native fleet sizing is
 not complete endpoint/RSS allocation accounting.
 
-Direct CUDA RHF/UHF plans with a discovered
-`generativeqc_resource_hf_cuda_fleet_v1` obtain host bounds, retained device
+Direct CUDA RHF/UHF plans require
+`generativeqc_resource_hf_cuda_fleet_v1` for host bounds, retained device
 arenas and serialized retry composition from the same allocation-free C++ owner
 as the native CLI. The topology-aware allocator v2 and ECP queries remain the
 leaf authorities; composition never constructs a CUDA provider or context.
 Ragged fleets sum retained host/device capacities and preserve the conservative
 retry `max(arena) + max(ecp_workspace)`, including maxima from different items.
 The entire fleet is validated before publication, and homogeneous CLI batches
-apply multiplicity exactly once. Schedule identity names native fleet ownership;
-only an absent symbol permits portable compatibility. Native refusal, overflow
-or inconsistent publication never restarts Python arithmetic. This does not
+apply multiplicity exactly once. Schedule identity names native fleet ownership.
+A missing ABI, refusal, overflow or inconsistent publication never starts
+portable composition. This does not
 change density-fitted HF, scientific admission, prepared lease ownership or the
 exclusion of provider/allocator retention and complete simultaneously-live RSS.
 
@@ -443,6 +465,16 @@ and is available in CPU-only libraries. CUDA host bounds include independent
 solver, matrix and structured binding reservations; host-unfused XC matrices
 are retained, while setup and host XC tiles are serialized workspace. CUDA
 shapes do not inherit CPU integral fourth powers or through-g admission.
+
+The selected-inventory Direct CUDA KS host lease also authenticates the
+physical Direct LDA/PBE descriptor before copying topology. Energy plans retain
+energy-only semantics. A force plan additionally requires native prepared
+force support for every item, charges each force controller's native
+`CudaStationaryCapacity::ao_map_host_bytes`, and reserves the `3*Natom` double
+force output as serialized workspace. The force request uses an additive
+private prepare bridge; older libraries retain the energy-only bridge. Neither
+route admits Hessians, fitted providers, corrections, or Python compatibility
+force consumers.
 
 Python supplies its snapshot-grid and force-consumer retained allowances once
 per fleet; they coexist with every preparation and replay. The energy-only
@@ -538,7 +570,7 @@ remain available when the extra headroom does not fit or the protocol is absent.
 | --- | --- | --- |
 | CPU direct RHF/UHF | All fleet topology, warm densities and outputs | Largest serialized item: forward-mode Jet/recurrence arrays, Cartesian/public integral coexistence, SCF/DIIS/eigensolver matrices and forces |
 | CPU density fitting | Fleet state as above | Also includes the current implementation's four-center ERIs/derivatives, raw metric/three-center derivatives, transformed factors and analytic metric response |
-| Small CUDA direct RHF/UHF | Sum of every retained bucket arena | Exact production arena layout, plus a single-item arena for existing cold numerical recovery alongside warm caches; conservative host topology/staging bound |
+| CUDA direct RHF/UHF | Sum of the retained bucket arenas and declared provider allowances | Peak serialized setup or cold numerical retry, including ECP and seed staging; conservative host topology/staging bound |
 | Small CUDA density fitting | Sum of all bucket J/K caches and solver workspace allowances | Maximum serialized setup/force workspace, source metadata uploads and a cold numerical recovery reservation; native tile planner supplies actual tile dimensions |
 | CPU LDA/PBE RKS/UKS | All grids, packed bases, conventional integral providers, warm densities and diagnostic histories | Serialized value-only integral preparation and SCF/XC/DIIS workspace |
 | CUDA LDA/PBE RKS/UKS | Sum of every native stream's exact state/XC/direct-J arenas, host grids/bases and histories | Serialized host/one-electron setup; the replaced item's old owner retires before the new owner allocates |
@@ -552,10 +584,15 @@ their persistent states and workspaces are all included in the same plan.
 Geometry updates preserve resource topology identity when dimensions remain
 compatible; scientific warm-state and integral-cache invalidation still apply.
 
-HF CUDA direct inventory v1 supports at most 16 public AOs and DIIS history 64.
-CUDA DF additionally limits auxiliary AOs to 128. Larger shapes, missing native
-inventory queries and optional profiling/graph-eigensolver overrides report
-unsupported. Explicit auxiliary templates must be compatible across a fleet,
+The shape-only HF CUDA Direct inventory covers up to 16 public AOs and DIIS
+history 64. For larger Direct RHF/UHF fleets, `Calculator.estimate_resources`
+and `generativeqc resources` quote the prepared native bucket layout, including
+the live eigensolver workspace. This path needs a CUDA device; the standalone
+shape-only `estimate_hf_resources` remains device-free. The quote performs no
+SCF or force calculation and is not a guarantee of free device memory. Opaque
+provider retention beyond the declared allowance is excluded. Optional
+profiling or graph-eigensolver overrides are not covered. CUDA DF has its own
+tile and provider limits. Explicit auxiliary templates must be compatible across a fleet,
 matching the existing native batch contract. Response and correlated providers
 can implement `ResourceRequest`; these methods do not yet have execution
 adapters in this inventory.

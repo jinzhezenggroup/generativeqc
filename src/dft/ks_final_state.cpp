@@ -5,10 +5,14 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "dft/cosx_ks_model.hpp"
 #include "dft/global_hybrid_fock.hpp"
 #include "dft/host_range_program.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
 #include "dft/semilocal_family.hpp"
+#include "dft/xc_user_expression_ks_abi.hpp"
+#include "generated_m06_2x_stationary_host.hpp"
+#include "generated_mn15_stationary_host.hpp"
 #include "libxc_semilocal_cpu/generated_libxc_semilocal_registry.hpp"
 #include "r2scan_cuda_domain.hpp"
 #include "scf/mean_field.hpp"
@@ -31,6 +35,24 @@ bool finite(const auto& values) {
 bool valid_model(const KsFinalStateIdentity& identity) {
   const auto& model = identity.model;
   const auto& fock = identity.determinant.model;
+  const auto host_split_fraction = [&] {
+    using namespace generated;
+    if (fock.backend != scf::FockBackend::Cpu) return 0.0;
+    if (model.functional == m06_2x_stationary_code &&
+        model.scf_domain_version == m06_2x_stationary_program.domain_version)
+      return m06_2x_stationary_exchange;
+    if (model.functional == mn15_stationary_code &&
+        model.scf_domain_version == mn15_stationary_program.domain_version)
+      return mn15_stationary_exchange;
+    return 0.0;
+  }();
+  const bool host_split = host_split_fraction != 0.0;
+  if (host_split &&
+      (model.range_correction || model.nonlocal_correlation || model.nonlocal_grid ||
+       !fock.spec.exchange.present || fock.spec.exchange.omega != 0.0 ||
+       fock.spec.exchange.coefficient != -host_split_fraction / (model.spins == 1 ? 2.0 : 1.0) ||
+       model.semilocal_exchange_scale != 1.0 || model.semilocal_correlation_scale != 1.0))
+    return false;
   const auto* host_range = generated::host_range_point(model.functional);
   if (host_range) {
     const auto divisor = model.spins == 1 ? 2.0 : 1.0;
@@ -51,7 +73,7 @@ bool valid_model(const KsFinalStateIdentity& identity) {
       return false;
   }
 #if GENERATIVEQC_HAS_CUDA
-  const bool split_hybrid = generated::split_hybrid_registered(model.functional);
+  const bool split_hybrid = host_split || generated::split_hybrid_registered(model.functional);
   const auto variational_domain = cuda_split_hybrid_variational_domain(model.functional);
   const bool variational =
       variational_domain && model.scf_domain_version == variational_domain &&
@@ -59,13 +81,26 @@ bool valid_model(const KsFinalStateIdentity& identity) {
       cuda_split_hybrid_variational_model(model.functional, fock, model.spins, model.grid,
                                           model.semilocal_exchange_scale,
                                           model.semilocal_correlation_scale);
-  const auto split_domain = variational ? variational_domain : 4U;
+  const auto split_domain =
+      host_split ? model.scf_domain_version : (variational ? variational_domain : 4U);
 #else
-  const bool split_hybrid = false;
-  constexpr std::uint32_t split_domain = 4U;
+  const bool split_hybrid = host_split;
+  const auto split_domain = host_split ? model.scf_domain_version : 4U;
 #endif
   const auto automatic_entry = generated::automatic_libxc_entry(model.functional);
   const bool automatic_libxc = static_cast<bool>(automatic_entry);
+  const bool user_xc = model.functional == user_expression::kFunctionalCode;
+  if (user_xc) {
+    const auto& expression = model.user_expression_identity;
+    if (expression.size() != 64 ||
+        expression.find_first_not_of("0123456789abcdef") != std::string::npos ||
+        fock.spec.exchange.present ||
+        fock.spec.coulomb.approximation != scf::FockApproximation::Exact ||
+        model.range_correction || model.nonlocal_correlation || model.nonlocal_grid)
+      return false;
+  } else if (!model.user_expression_identity.empty()) {
+    return false;
+  }
   // Detached evidence cannot reopen a product rejected by live preparation.
   // This checks the determinant's occupations, not a display name or a zeroed
   // potential: empty-spin raw-work coefficients remain available to XC users.
@@ -90,13 +125,14 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                          restricted->domain_version == cpu.domain_version));
   }
 #endif
-  const auto* family_metadata = split_hybrid || automatic_libxc || host_range
+  const bool point_program = automatic_libxc || host_range || user_xc;
+  const auto* family_metadata = split_hybrid || point_program
                                     ? nullptr
                                     : semilocal_family_metadata_from_code(model.functional);
-  if (!split_hybrid && !automatic_libxc && !host_range && !family_metadata) return false;
-  const auto family = split_hybrid ? SemilocalFamily::R2scan
-                                   : (automatic_libxc || host_range ? SemilocalFamily::Lda
-                                                                    : family_metadata->family);
+  if (!split_hybrid && !point_program && !family_metadata) return false;
+  const auto family = split_hybrid
+                          ? SemilocalFamily::R2scan
+                          : (point_program ? SemilocalFamily::Lda : family_metadata->family);
   const bool scalable_semilocal =
       family_metadata && family_metadata->component_coefficients_are_native_scales;
   const bool wb97mv = family_metadata && family == SemilocalFamily::Wb97mv;
@@ -120,6 +156,14 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                                   model.semilocal_exchange_scale,
                                   model.semilocal_correlation_scale);
   const bool cuda_scaled_global_hybrid = scalable_semilocal && cuda_matched_global_hybrid;
+  const bool cuda_global_hybrid_cosx =
+      family_metadata && !model.range_correction && !model.nonlocal_correlation &&
+      cosx_ks_fock_matches(fock, family, model.spins, model.semilocal_exchange_scale,
+                           model.semilocal_correlation_scale) &&
+      fock.spec.derivative_order == 1 &&
+      fock.spec.coulomb.approximation == scf::FockApproximation::DensityFitted &&
+      fock.spec.exchange.cosx == public_cosx_v1_spec() && fock.screening_tolerance == 1e-12 &&
+      fock.metric_relative_threshold == 1e-10;
   // Ordinary semilocal K remains Direct-only; global hybrids, regardless of
   // whether their XC is GGA or meta-GGA, use the same exact/DF provider rule.
   const bool cuda_primary_exchange =
@@ -158,7 +202,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
            correction.screening_tolerance == fock.screening_tolerance;
   }();
   const std::uint32_t expected_domain_version =
-      host_range        ? host_range->program->domain_version
+      user_xc           ? user_expression::kDomainVersion
+      : host_range      ? host_range->program->domain_version
       : automatic_libxc ? automatic_entry.program->domain_version
       : split_hybrid    ? split_domain
       : (kCudaR2scanVariational && fock.backend == scf::FockBackend::Cuda &&
@@ -167,14 +212,15 @@ bool valid_model(const KsFinalStateIdentity& identity) {
           ? kCudaR2scanVariationalDomain
           : semilocal_family_domain_version(family);
   if (model.version != 1 || model.scf_domain_version != expected_domain_version ||
-      (split_hybrid && fock.backend != scf::FockBackend::Cuda) || !model.tile_points ||
-      !model.owner || (model.spins != 1 && model.spins != 2) ||
+      (split_hybrid && !host_split && fock.backend != scf::FockBackend::Cuda) ||
+      !model.tile_points || !model.owner || (model.spins != 1 && model.spins != 2) ||
       !((fock.backend == scf::FockBackend::Cpu && model.device == -1) ||
         (fock.backend == scf::FockBackend::Cuda && model.device >= 0)) ||
       identity.determinant.occupied.size() != model.spins ||
       (fock.spec.spin == scf::FockSpin::Restricted ? 1U : 2U) != model.spins ||
-      fock.precision != scf::FockPrecision::Float64 || fock.spec.derivative_order != 0 ||
-      !fock.spec.coulomb.present || fock.spec.coulomb.coefficient != 1.0 ||
+      fock.precision != scf::FockPrecision::Float64 ||
+      (fock.spec.derivative_order != 0 && !cuda_global_hybrid_cosx) || !fock.spec.coulomb.present ||
+      fock.spec.coulomb.coefficient != 1.0 ||
       (fock.spec.coulomb.approximation != scf::FockApproximation::Exact &&
        fock.spec.coulomb.approximation != scf::FockApproximation::DensityFitted) ||
       fock.spec.coulomb.op != scf::FockOperator::FullRange ||
@@ -187,7 +233,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
       (fock.spec.exchange.present &&
        (fock.spec.exchange.op != scf::FockOperator::FullRange ||
         (fock.spec.exchange.approximation != scf::FockApproximation::Exact &&
-         fock.spec.exchange.approximation != scf::FockApproximation::DensityFitted) ||
+         fock.spec.exchange.approximation != scf::FockApproximation::DensityFitted &&
+         !cuda_global_hybrid_cosx) ||
         fock.spec.exchange.coefficient >= 0)) ||
       (family_metadata && model.nonlocal_correlation &&
        !family_metadata->native_nonlocal_correlation && !revised) ||
@@ -199,20 +246,22 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                    model.nonlocal_density_domain != nlc::Vv10DensityDomain::MolecularV1 ||
                    model.grid.partition_iterations != 3 ||
                    (model.nonlocal_grid && model.nonlocal_grid->partition_iterations != 3))) ||
-      (!canonical_global_hybrid && !wb97mv && !host_range &&
-       (!scalable_semilocal || (fock.backend == scf::FockBackend::Cuda &&
-                                !cuda_scaled_global_hybrid && !cuda_range_exchange)) &&
+      (!canonical_global_hybrid && !host_split && !wb97mv && !host_range &&
+       (!scalable_semilocal ||
+        (fock.backend == scf::FockBackend::Cuda && !cuda_scaled_global_hybrid &&
+         !cuda_range_exchange && !cuda_global_hybrid_cosx)) &&
        (model.semilocal_exchange_scale != 1 || model.semilocal_correlation_scale != 1 ||
         (fock.spec.exchange.present && !cuda_primary_exchange && !cuda_range_exchange) ||
         (model.range_correction && !cuda_range_exchange))) ||
-      (canonical_global_hybrid &&
+      (canonical_global_hybrid && !host_split &&
        (model.semilocal_exchange_scale != hybrid.semilocal_exchange_scale ||
         model.semilocal_correlation_scale != hybrid.semilocal_correlation_scale ||
         (!cpu_composed_global_hybrid &&
          (!fock.spec.exchange.present ||
           fock.spec.exchange.coefficient !=
               -hybrid.exact_exchange / (model.spins == 1 ? 2.0 : 1.0))) ||
-        (fock.backend == scf::FockBackend::Cuda && !cuda_matched_global_hybrid))))
+        (fock.backend == scf::FockBackend::Cuda && !cuda_matched_global_hybrid &&
+         !cuda_global_hybrid_cosx))))
     return false;
   try {
     if (wb97mv) {
@@ -335,7 +384,8 @@ bool validate_ks_final_state(const KsFinalStateIdentity& current,
                              const scf::solver::FinalStateLimits& limits,
                              bool compute_weighted_density, VerifiedKsFinalState& output,
                              std::string& detail,
-                             const scf::solver::FinalStateOperations* operations) {
+                             const scf::solver::FinalStateOperations* operations,
+                             const scf::reference::Matrix* overlap_root) {
   output = {};
   detail.clear();
   if (physical.identity != current) {
@@ -382,9 +432,9 @@ bool validate_ks_final_state(const KsFinalStateIdentity& current,
                                             candidate.fock_density_generation,
                                             candidate.physical_origin, candidate.spins};
   scf::solver::FinalStateDiagnostic determinant;
-  if (!scf::solver::validate_final_state(current.determinant, overlap, hcore,
-                                         physical.components.nuclear, physical.density, fock,
-                                         orbitals, limits, determinant, detail, operations))
+  if (!scf::solver::validate_final_state(
+          current.determinant, overlap, hcore, physical.components.nuclear, physical.density, fock,
+          orbitals, limits, determinant, detail, operations, overlap_root))
     return false;
   determinant.energy = component_energy;
   determinant.energy_change = 0;

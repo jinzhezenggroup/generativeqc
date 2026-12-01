@@ -54,6 +54,11 @@ struct KsGrid {
  * cpu_df_host_bytes and cpu_df_host_properties optionally admit a named CPU
  * semilocal DF-J calculation against an effective modeled host limit. Pass
  * host_resources to additionally reserve from a shared cap.
+ * shell_eri_cache_bytes opts into screened CPU shell-direct values instead;
+ * it caps cached ERIs, cannot be combined with packed storage or host leases,
+ * and does not authorize new derivative properties.
+ * exchange_provider explicitly selects a versioned full-range K provider;
+ * COSX-v1 uses CUDA RI-J and a separate, fixed COSX grid for qualified global hybrids.
  * @outputs Returns one owned Calculation.
  * @lifetime All inputs are copied at preparation; context must outlive the calculation.
  * @errors Throws Error on unsupported methods, identity mismatch or native admission failure.
@@ -66,11 +71,21 @@ inline Calculation prepare_named_ks(
     std::uint64_t dispersion_bytes = 256ull << 20, const char* identity = nullptr,
     std::optional<KsGrid> nonlocal_grid = std::nullopt, std::uint64_t packed_eri_bytes = 0,
     std::uint64_t cpu_df_host_bytes = 0, generativeqc_property_flags cpu_df_host_properties = 0,
-    const generativeqc_host_resources* host_resources = nullptr) {
+    const generativeqc_host_resources* host_resources = nullptr,
+    std::uint64_t shell_eri_cache_bytes = 0,
+    generativeqc_ks_exchange_provider exchange_provider =
+        GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT) {
+  if (nonlocal_grid && exchange_provider != GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT)
+    throw std::invalid_argument("an explicit exchange provider cannot use a nonlocal grid");
   generativeqc_ks_nonlocal_grid_options extended{};
-  auto& options = extended.base.base;
-  options.struct_size = nonlocal_grid ? sizeof(extended) : sizeof(options);
+  generativeqc_ks_exchange_provider_options exchange{};
+  const bool explicit_exchange = exchange_provider != GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT;
+  auto& options = explicit_exchange ? exchange.base : extended.base.base;
+  options.struct_size = explicit_exchange ? sizeof(exchange)
+                        : nonlocal_grid   ? sizeof(extended)
+                                          : sizeof(options);
   options.abi_version = GENERATIVEQC_ABI_VERSION;
+  exchange.exchange_provider = exchange_provider;
   const auto apply_grid = [](generativeqc_ks_options& target, const KsGrid& source) {
     target.grid_version = source.version;
     target.radial_points = source.radial_points;
@@ -97,7 +112,7 @@ inline Calculation prepare_named_ks(
       sizeof(named),     GENERATIVEQC_ABI_VERSION, name.c_str(),
       identity,          dispersion_bytes,         packed_eri_bytes,
       cpu_df_host_bytes, cpu_df_host_properties,   0,
-      host_resources};
+      host_resources,    shell_eri_cache_bytes};
   return Calculation(context, system, method, named);
 }
 

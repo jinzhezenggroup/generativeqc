@@ -10,6 +10,43 @@ from . import _native
 from ._api_types import MethodCapabilities
 
 
+def resolve_canonical_id(library: Any, public_name: str) -> int | None:
+    """Resolve exact public method names through the already-selected library.
+
+    Python aliases and compiler-only compositions remain on their existing
+    resolvers. An installed registry miss for a packaged canonical name is an
+    incompatibility, not permission to retry the Python name table.
+    """
+    lookup = getattr(library, "generativeqc_method_from_name", None)
+    if lookup is None:
+        return None
+    name = public_name.lower()
+    try:
+        encoded_name = name.encode("ascii")
+    except UnicodeEncodeError:
+        return None
+    expected = _manifest.METHOD_NAME_TO_ID.get(name)
+    canonical = (
+        expected is not None and _manifest.METHOD_ID_TO_NAME.get(expected) == name
+    )
+    lookup.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int32)]
+    lookup.restype = ctypes.c_int
+    resolved = ctypes.c_int32()
+    status = lookup(encoded_name, ctypes.byref(resolved))
+    if status == _native.STATUS_INVALID_ARGUMENT:
+        if canonical:
+            raise RuntimeError(
+                "selected native method registry rejected a packaged canonical method"
+            )
+        return None
+    _native.check(library, status)
+    if expected is None or resolved.value != expected:
+        raise RuntimeError(
+            "selected native method registry disagrees with packaged method identity"
+        )
+    return resolved.value
+
+
 def capabilities(library: Any, public_name: str, method_id: int) -> MethodCapabilities:
     """Query one native carrier without discovering or loading another library.
 

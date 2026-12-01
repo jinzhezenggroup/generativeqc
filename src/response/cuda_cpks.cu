@@ -72,12 +72,11 @@ struct SolveAudit {
 constexpr unsigned resident_rows = 32;
 constexpr unsigned resident_warps = 8;
 constexpr unsigned resident_columns = 256;
-constexpr std::size_t resident_partial_cap = 8ULL << 20;
 
 struct Plan {
   std::size_t matrix{}, matrices{}, dimension{}, bytes{}, tensor_bytes{}, gmres_bytes{};
   std::size_t status{}, densities{}, induced{}, rhs{}, diagonal{}, solution{}, weights{};
-  std::size_t tensor{}, gmres{}, resident_partial{}, resident_tiles{};
+  std::size_t tensor{}, gmres{};
   SpinPlan spin[2]{};
 };
 
@@ -139,15 +138,6 @@ bool plan_workspace(const CudaCpksShape& shape, const CudaCpksOptions& options,
       plan.gmres_bytes > std::numeric_limits<std::size_t>::max() - sizeof(double) + 1 ||
       !reserve((plan.gmres_bytes + sizeof(double) - 1) / sizeof(double), plan.gmres))
     return false;
-  // Partition wide cached matvecs across reduction tiles to expose enough
-  // memory parallelism. A tight arena can still use the streaming matvec.
-  if (plan.dimension >= 2048 && elements <= options.max_workspace_bytes / sizeof(double)) {
-    const auto tiles = (plan.dimension - 1) / resident_columns + 1;
-    const auto budget = std::min(resident_partial_cap / sizeof(double),
-                                 options.max_workspace_bytes / sizeof(double) - elements);
-    if (tiles <= budget / plan.dimension && reserve(tiles * plan.dimension, plan.resident_partial))
-      plan.resident_tiles = tiles;
-  }
   plan.bytes = elements * sizeof(double);
   return plan.bytes <= options.max_workspace_bytes;
 }
@@ -322,15 +312,15 @@ __global__ void resident_action(const Storage* matrix, const double* input, doub
 
 template <typename Storage>
 __global__ void resident_partial_action(const Storage* matrix, const double* input, double* partial,
-                                        std::size_t dimension) {
+                                        std::size_t dimension, std::size_t columns_per_tile) {
   // A warp reads contiguous rows of each column. Other warps in the CTA
   // work on disjoint columns, avoiding a single long dependency chain.
   __shared__ double sums[resident_warps][resident_rows];
   const auto lane = threadIdx.x % resident_rows;
   const auto warp = threadIdx.x / resident_rows;
   const auto row = std::size_t{blockIdx.x} * resident_rows + lane;
-  const auto first = std::size_t{blockIdx.y} * resident_columns;
-  const auto last = min(first + resident_columns, dimension);
+  const auto first = std::size_t{blockIdx.y} * columns_per_tile;
+  const auto last = first + min(columns_per_tile, dimension - first);
   double value = 0;
   if (row < dimension) {
     for (auto column = first + warp; column < last; column += resident_warps)
@@ -346,11 +336,12 @@ __global__ void resident_partial_action(const Storage* matrix, const double* inp
 
 __global__ void finish_resident_action(const double* partial, double* output, std::size_t dimension,
                                        std::size_t tiles) {
-  const auto row = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x;
-  if (row >= dimension) return;
-  double value = 0;
-  for (std::size_t tile = 0; tile < tiles; ++tile) value += partial[tile * dimension + row];
-  output[row] = value;
+  for (std::size_t row = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x; row < dimension;
+       row += static_cast<std::size_t>(blockDim.x) * gridDim.x) {
+    double value = 0;
+    for (std::size_t tile = 0; tile < tiles; ++tile) value += partial[tile * dimension + row];
+    output[row] = value;
+  }
 }
 
 __global__ void compress_column(const double* input, float* output, std::size_t dimension) {
@@ -382,24 +373,36 @@ struct ResidentExecution {
   const void* matrix;
   CudaCpksResidentPrecision precision;
   double* partial;
-  std::size_t tiles;
+  std::size_t partial_elements;
 };
 cudaError_t apply_resident(void* context, const double* input, double* output,
                            std::size_t dimension, cudaStream_t stream) noexcept {
   auto& resident = *static_cast<ResidentExecution*>(context);
-  if (resident.tiles) {
+  // Widen the column tiles when scratch is tight rather than abandoning the
+  // parallel reduction. Each tile needs one partial per row and one grid-y slot.
+  constexpr std::size_t max_grid_y = 65535;
+  const auto tile_limit =
+      dimension >= 2048 ? std::min(resident.partial_elements / dimension, max_grid_y) : 0;
+  if (tile_limit >= 2) {
+    const auto columns_per_tile =
+        std::max<std::size_t>(resident_columns, (dimension - 1) / tile_limit + 1);
+    const auto tiles = (dimension - 1) / columns_per_tile + 1;
+    // The admitted square matrix fits in size_t bytes, so its row-block
+    // count fits the supported CUDA grid-x range.
     const dim3 grid(static_cast<unsigned>((dimension - 1) / resident_rows + 1),
-                    static_cast<unsigned>(resident.tiles));
+                    static_cast<unsigned>(tiles));
     if (resident.precision == CudaCpksResidentPrecision::fp32_proposal)
       resident_partial_action<<<grid, resident_rows * resident_warps, 0, stream>>>(
-          static_cast<const float*>(resident.matrix), input, resident.partial, dimension);
+          static_cast<const float*>(resident.matrix), input, resident.partial, dimension,
+          columns_per_tile);
     else
       resident_partial_action<<<grid, resident_rows * resident_warps, 0, stream>>>(
-          static_cast<const double*>(resident.matrix), input, resident.partial, dimension);
+          static_cast<const double*>(resident.matrix), input, resident.partial, dimension,
+          columns_per_tile);
     const auto error = cudaGetLastError();
     if (error != cudaSuccess) return error;
     finish_resident_action<<<maps::blocks(dimension), 128, 0, stream>>>(resident.partial, output,
-                                                                        dimension, resident.tiles);
+                                                                        dimension, tiles);
     return cudaGetLastError();
   }
   if (resident.precision == CudaCpksResidentPrecision::fp32_proposal)
@@ -461,7 +464,7 @@ __global__ void finish_dense(const CudaGmresDeviceReceipt* solver, const SolveAu
                                                               : CudaCpksStatus::numerical_failure;
     }
   }
-  if (!accepted) *column_status |= 1;
+  if (!accepted) *column_status |= cuda_cpks_dense_column_rejected;
 }
 
 struct DrainOnFailure {
@@ -800,9 +803,11 @@ cudaError_t solve_cuda_cpks(const CudaCpksShape& shape, const CudaCpksOptions& o
     cache.context_ = context;
     cache.ready_ = cached;
   }
+  // Generated maps use tensor scratch only before/after a resident solve. The
+  // physical operator and reconstruction reclaim it on the same stream, after
+  // the cached GMRES (or mixed-precision proposal) no longer needs its partials.
   ResidentExecution resident{cached ? operator_cache->values_ : nullptr, options.resident_precision,
-                             plan.resident_tiles ? base + plan.resident_partial : nullptr,
-                             plan.resident_tiles};
+                             base + plan.tensor, plan.tensor_bytes / sizeof(double)};
   auto strict = options.gmres;
   const double* seed = nullptr;
   if (cached && !mixed && !dense_replay && operator_cache->guess_) {

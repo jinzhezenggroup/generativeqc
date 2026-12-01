@@ -6,7 +6,7 @@ mantissa and an integer exponent replace an ordered sum of logarithms. Exact
 zeros remain separate, including the single-zero excluded-product derivative.
 
 Native source admits this representation only with ordinary phased storage,
-center geometry, at most 128 atoms, and no primitive-adjoint scratch alias.
+center geometry, signed exponent capacity, and no primitive-adjoint scratch alias.
 Field 7 holds absolute exponents before normalization and packed relative
 exponents until pair reverse finishes, so this lowering must not
 be combined with the normalized-adjoint lowering that borrows the same field.
@@ -25,7 +25,13 @@ _SCALED_SOURCE = r"""
 #endif
 namespace generativeqc_grid_scaled {
 using namespace generativeqc_grid_phased;
-constexpr size_t maximum_scaled_atoms = 128;
+// The least positive binary64 factor is 2^-1074. A row has at most
+// atoms - 1 factors; allow one more factor's range and one normalization bit
+// in signed arithmetic before retaining the relative exponent.
+constexpr int factor_exponent_cost =
+    std::numeric_limits<double>::digits - std::numeric_limits<double>::min_exponent;
+constexpr size_t maximum_scaled_atoms =
+    (std::numeric_limits<int>::max() - 1) / factor_exponent_cost;
 
 GENERATIVEQC_SCALED_HD inline std::uint64_t binary64_bits(double value) {
   static_assert(sizeof(double) == sizeof(std::uint64_t) &&
@@ -337,8 +343,8 @@ GENERATIVEQC_SCALED_HD bool scaled_pair_reverse_phase(Workspace work, size_t poi
 def emit_binary_scaled_becke() -> str:
     """Emit an isolated candidate after the canonical adjoint/phased helpers.
 
-    The 128-atom bound keeps every exponent exactly representable by both int
-    and the borrowed double panel, even for positive FP64 subnormal factors.
+    Admission keeps every exponent exactly representable by both int and the
+    borrowed double panel, even for positive FP64 subnormal factors.
     Ordered blocks amortize decomposition without reassociating multiplication;
     tiny factors flush the block and use per-factor decomposition to avoid
     intermediate underflow. Live encodings match the per-factor baseline;

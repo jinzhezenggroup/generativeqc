@@ -1233,7 +1233,7 @@
     "generativeqc::prepare_named_ks": {
       "kind": "cpp-operation",
       "header": "include/generativeqc/ks.hpp",
-      "signature_sha256": "e585e8406570174de6db55ab5e26c215e6a433c9348d1d0be57c44209355b57d",
+      "signature_sha256": "77fe5ae5b1092b2d79a8b6e85eb5d52f9acac93c35e06e3c4b7f80bf584042a3",
       "required_facets": [
         "behavior",
         "errors",
@@ -1446,6 +1446,21 @@
         "lifetime",
         "outputs",
         "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_batch_get_item_failure_detail_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "6106f57827146e95e63dca21dbf1a1c3b8a2bcf46ec4219faa59aef6bf5ac50e",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs"
       ],
       "fields": [],
       "field_declarations": []
@@ -3562,6 +3577,38 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_precision_audit_seed_action_query_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/precision_admission.h",
+      "signature_sha256": "052f5dc75c92df4b1dc138140b533900880a58c71780f0805c6d59812793fba7",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_precision_audit_seed_capture_query_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/precision_admission.h",
+      "signature_sha256": "2369d9bcb1f47d9bc0224886c5218f294250213e8a7a48a6cefc40c0857f70bf",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_precision_candidate_action_query_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/precision_admission.h",
@@ -4139,6 +4186,22 @@
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",
       "signature_sha256": "967dedde3cb69b184171cf3232649892335206a92c4815f72252c19ae1f627aa",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_r2scan3c_basis_record_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/method_catalog.h",
+      "signature_sha256": "da63cf54131c74fb57036fba71fe0524f603c4c598dcde234242a22eb70bf069",
       "required_facets": [
         "behavior",
         "errors",

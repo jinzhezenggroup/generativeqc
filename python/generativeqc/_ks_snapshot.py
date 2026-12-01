@@ -42,6 +42,9 @@ from generativeqc_compiler.xc.libxc_work import (
 from generativeqc_compiler.xc.spec import FunctionalSpec
 
 from . import _native
+from ._xc_user_ks import DOMAIN_VERSION as USER_XC_DOMAIN_VERSION
+from ._xc_user_ks import SCF_DOMAIN as USER_XC_SCF_DOMAIN
+from ._xc_user_ks import user_xc
 from .batch import PreparedBatch
 from .ks import (
     SPLIT_HYBRID_SCF_DOMAIN,
@@ -62,6 +65,16 @@ _SCF_DOMAIN_VERSION_BY_DOMAIN = {
 _META_GGA_CODES = frozenset(
     item["code"] for item in SEMILOCAL_FAMILIES if item["requires_tau"]
 )
+
+
+def _required_snapshot_proof(library: typing.Any, name: str) -> typing.Any:
+    """Require native provenance rather than reconstructing it from options."""
+    try:
+        return getattr(library, f"generativeqc_ks_snapshot_{name}_v1")
+    except AttributeError as error:
+        raise NotImplementedError(
+            f"native library lacks KS snapshot {name} proof"
+        ) from error
 
 
 def _integral_source_resources(
@@ -248,6 +261,7 @@ class NativeKsSnapshot:
     """Own one native snapshot and check its current batch before consumption."""
 
     __slots__ = (
+        "__weakref__",
         "_arrays",
         "_batch",
         "_density_fitting_requested",
@@ -255,6 +269,7 @@ class NativeKsSnapshot:
         "_identity",
         "_library",
         "_residual",
+        "_wire_ranged",
         "atomic_weights",
         "backend",
         "coefficients",
@@ -265,8 +280,11 @@ class NativeKsSnapshot:
         "functional_code",
         "grid",
         "grid_cache_work",
+        "grid_point_count",
         "grid_provenance",
         "grid_spec",
+        "grid_topology_identity",
+        "grid_wire_receipts",
         "hamiltonian",
         "metadata",
         "method_ir",
@@ -275,6 +293,7 @@ class NativeKsSnapshot:
         "nonlocal_density_policy",
         "nonlocal_grid",
         "nonlocal_grid_spec",
+        "nonlocal_point_count",
         "scf_domain",
         "stationarity_tolerance",
         "values",
@@ -301,11 +320,14 @@ class NativeKsSnapshot:
         index: typing.Any,
         *,
         allow_reference_domain: bool = False,
+        defer_cpu_grid_wire: bool = False,
     ) -> None:
         if not isinstance(batch, PreparedBatch):
             raise TypeError("stationary snapshot requires a native PreparedBatch")
         if type(index) is not int or not 0 <= index < batch.system_count:
             raise ValueError("stationary snapshot requires an in-range batch index")
+        if type(defer_cpu_grid_wire) is not bool:
+            raise TypeError("deferred CPU grid wire selection must be boolean")
         batch._ensure_open()
         self._batch = batch
         self._library = lib = batch._library
@@ -332,6 +354,17 @@ class NativeKsSnapshot:
             ct.POINTER(ct.c_double),
             ct.c_size_t,
         ]
+        copy_range = getattr(lib, "generativeqc_ks_snapshot_copy_range_v1", None)
+        if copy_range is not None:
+            copy_range.argtypes = [
+                ct.c_void_p,
+                ct.c_void_p,
+                ct.c_uint32,
+                ct.c_size_t,
+                ct.POINTER(ct.c_double),
+                ct.c_size_t,
+            ]
+            copy_range.restype = ct.c_int
         lib.generativeqc_ks_snapshot_destroy_v1.argtypes = [ct.c_void_p]
         lib.generativeqc_ks_snapshot_destroy_v1.restype = None
         metadata = (ct.c_uint64 * 16)()
@@ -344,24 +377,27 @@ class NativeKsSnapshot:
             )
             object.__setattr__(self, "_handle", handle.value)
             self.metadata = tuple(metadata)
-            tolerance = getattr(
-                lib, "generativeqc_ks_snapshot_stationarity_tolerance_v1", None
+            tolerance = _required_snapshot_proof(lib, "stationarity_tolerance")
+            allowance = ct.c_double()
+            tolerance.argtypes = [ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_double)]
+            tolerance.restype = ct.c_int
+            _native.check(
+                lib,
+                tolerance(batch._batch, self._handle, ct.byref(allowance)),
+                context=batch._context,
             )
-            allowance = ct.c_double(1e-8)
-            if tolerance is not None:
-                tolerance.argtypes = [ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_double)]
-                tolerance.restype = ct.c_int
-                _native.check(
-                    lib,
-                    tolerance(batch._batch, self._handle, ct.byref(allowance)),
-                    context=batch._context,
-                )
             if not np.isfinite(allowance.value) or not 0 < allowance.value <= 1e-4:
                 raise ValueError("invalid native stationary force allowance")
             self.stationarity_tolerance = allowance.value
             options = self._batch._calculator.ks_options
             functional_code = _native_semilocal_code(options.method_ir)
-            if options.scf_domain == HOST_RANGE_DOMAIN:
+            if user_xc(options.method_ir):
+                if not allow_reference_domain:
+                    raise NotImplementedError(
+                        "user XC snapshots are available for inspection only"
+                    )
+                expected_domain_version = USER_XC_DOMAIN_VERSION
+            elif options.scf_domain == HOST_RANGE_DOMAIN:
                 expected_domain_version = HOST_RANGE_DOMAIN_VERSION
             elif functional_code >= AUTOMATIC_FUNCTIONAL_CODE_BASE:
                 expected_domain_version = {
@@ -412,18 +448,24 @@ class NativeKsSnapshot:
                 )
                 != _native.DENSITY_FITTING_NONE
             )
-            values = np.empty(metadata[15], dtype=np.float64)
-            _native.check(
-                lib,
-                lib.generativeqc_ks_snapshot_copy_v1(
-                    batch._batch,
-                    self._handle,
-                    values.ctypes.data_as(ct.POINTER(ct.c_double)),
-                    values.size,
-                ),
-                context=batch._context,
+            self._wire_ranged = bool(
+                defer_cpu_grid_wire and cpu and copy_range is not None
             )
-            self.values = immutable(values)
+            if self._wire_ranged:
+                self.values = None
+            else:
+                values = np.empty(metadata[15], dtype=np.float64)
+                _native.check(
+                    lib,
+                    lib.generativeqc_ks_snapshot_copy_v1(
+                        batch._batch,
+                        self._handle,
+                        values.ctypes.data_as(ct.POINTER(ct.c_double)),
+                        values.size,
+                    ),
+                    context=batch._context,
+                )
+                self.values = immutable(values)
         except Exception:
             self.close()
             raise
@@ -438,27 +480,42 @@ class NativeKsSnapshot:
                 "stationary KS snapshot is stale or has no current native owner"
             )
 
+    def _copy_snapshot_range(self, region: int, offset: int, count: int) -> np.ndarray:
+        """Copy a bounded range while retaining the native owner/token proof."""
+        if not self._wire_ranged:
+            raise RuntimeError("ranged snapshot wire was not admitted")
+        if (
+            type(region) is not int
+            or region not in (0, 1)
+            or type(offset) is not int
+            or offset < 0
+            or type(count) is not int
+            or count < 0
+        ):
+            raise ValueError("invalid native snapshot wire range")
+        if count == 0:
+            return np.empty(0, dtype=np.float64)
+        values = np.empty(count, dtype=np.float64)
+        self.check_current()
+        _native.check(
+            self._library,
+            self._library.generativeqc_ks_snapshot_copy_range_v1(
+                self._batch._batch,
+                self._handle,
+                region,
+                offset,
+                values.ctypes.data_as(ct.POINTER(ct.c_double)),
+                count,
+            ),
+            context=self._batch._context,
+        )
+        self.check_current()
+        return values
+
     def fock_provider_proof(self) -> tuple[str, str | None, float]:
         """Read the live native J/K approximation instead of inferring it."""
         self.check_current()
-        binding = getattr(
-            self._library, "generativeqc_ks_snapshot_fock_provider_v1", None
-        )
-        if binding is None:
-            # Older exact-only libraries may omit native provider provenance.
-            # A requested fitted state must never acquire a guessed identity.
-            if (
-                getattr(
-                    self._batch._calculator,
-                    "_density_fitting_mode",
-                    _native.DENSITY_FITTING_NONE,
-                )
-                == _native.DENSITY_FITTING_NONE
-            ):
-                return "exact", ("exact" if self.coefficients[2] else None), 0.0
-            raise NotImplementedError(
-                "native library lacks density-fitted KS provider provenance"
-            )
+        binding = _required_snapshot_proof(self._library, "fock_provider")
         binding.argtypes = [
             ct.c_void_p,
             ct.c_void_p,
@@ -965,6 +1022,78 @@ class NativeKsSnapshot:
             and not self.range_density_fitted,
         )
 
+    def cpu_mixed_integral_derivatives(
+        self, atom_count: int, maximum_bytes: int, range_maximum_bytes: int
+    ) -> typing.Any:
+        """Consume CPU fitted-primary and exact LR from the live snapshot D."""
+        if (
+            not self.density_fitted
+            or self.backend != "cpu"
+            or self.range_density_fitted
+        ):
+            return None
+        if type(atom_count) is not int or atom_count != self.metadata[3]:
+            raise ValueError(
+                "mixed CPU stationary derivative atom count differs from snapshot"
+            )
+        if any(
+            type(value) is not int or value <= 0
+            for value in (maximum_bytes, range_maximum_bytes)
+        ):
+            raise ValueError(
+                "mixed CPU stationary derivative budgets must be positive integers"
+            )
+        self.check_current()
+        evaluate = getattr(
+            self._library,
+            "generativeqc_ks_snapshot_cpu_mixed_integral_gradient_v1",
+            None,
+        )
+        if evaluate is None:
+            return None
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        output = np.empty((5, atom_count, 3), dtype=np.float64)
+        usage = np.zeros(13, dtype=np.uint64)
+        status = evaluate(
+            self._batch._batch,
+            self._handle,
+            output.ctypes.data_as(ct.POINTER(ct.c_double)),
+            output.size,
+            maximum_bytes,
+            range_maximum_bytes,
+            usage.ctypes.data_as(ct.POINTER(ct.c_uint64)),
+            usage.size,
+        )
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        capacity, quartets, records, recurrence = map(int, usage[9:])
+        if not 0 < capacity <= range_maximum_bytes:
+            raise ArithmeticError("invalid mixed CPU stationary range receipt")
+        return (
+            immutable(output),
+            _integral_source_resources(
+                usage[:9], mixed_rsh_df=True, lazy_lr_device_owner=False
+            ),
+            {
+                "native_range_numeric_bytes": capacity,
+                "native_range_canonical_ao_quartets": quartets,
+                "native_range_primitive_records": records,
+                "native_range_recurrence_evaluations": recurrence,
+            },
+        )
+
     def cuda_integral_derivatives(
         self,
         atom_count: int,
@@ -1043,57 +1172,195 @@ class NativeKsSnapshot:
             lazy_lr_device_owner=range_exchange and not self.range_density_fitted,
         )
 
-    def _decode_nonlocal_grid(self, options: typing.Any) -> None:
-        """Authenticate the independent prescription and exact collocation source.
+    def cpu_nuclear_gradient(self, atom_count: int) -> np.ndarray | None:
+        """Return live +dE_nuclear/dR, or None for an older package."""
+        if type(atom_count) is not int or atom_count < 1:
+            raise ValueError("nuclear gradient atom count must be positive")
+        self.check_current()
+        evaluate = getattr(
+            self._library, "generativeqc_ks_snapshot_cpu_nuclear_gradient_v1", None
+        )
+        if evaluate is None:
+            return None
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        output = np.empty((atom_count, 3), dtype=np.float64)
+        _native.check(
+            self._library,
+            evaluate(
+                self._batch._batch,
+                self._handle,
+                output.ctypes.data_as(ct.POINTER(ct.c_double)),
+                output.size,
+            ),
+            context=self._batch._context,
+        )
+        self.check_current()
+        return output
 
-        A point-count collision is not equality. Legacy snapshots may retain
-        the primary grid only when the caller did not request a distinct rule.
-        """
+    def cpu_semilocal_compat_gradient(
+        self, tile_points: int, maximum_bytes: int
+    ) -> tuple[np.ndarray, int] | None:
+        """Read the live CPU semilocal AO, grid-translation and Becke blocks."""
+        evaluate = getattr(
+            self._library,
+            "generativeqc_ks_snapshot_cpu_semilocal_compat_gradient_v1",
+            None,
+        )
+        if evaluate is None:
+            return None
+        if type(tile_points) is not int or not 0 < tile_points <= 4096:
+            raise ValueError("invalid CPU semilocal derivative tile")
+        if type(maximum_bytes) is not int or not 0 < maximum_bytes <= 1 << 40:
+            raise ValueError("invalid CPU semilocal derivative budget")
+        self.check_current()
+        natom = self.metadata[3]
+        publication = 2 * 9 * natom * 8 + 8
+        if maximum_bytes <= publication:
+            raise MemoryError("CPU semilocal gradient exceeded its numeric stage")
+        output = np.empty((3, natom, 3), dtype=np.float64)
+        owned = ct.c_uint64()
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.POINTER(ct.c_uint64),
+        ]
+        evaluate.restype = ct.c_int
+        status = evaluate(
+            self._batch._batch,
+            self._handle,
+            tile_points,
+            output.ctypes.data_as(ct.POINTER(ct.c_double)),
+            output.size,
+            maximum_bytes - publication,
+            ct.byref(owned),
+        )
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        if status == _native.STATUS_OUT_OF_MEMORY:
+            raise MemoryError("CPU semilocal gradient exceeded its numeric stage")
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        if not output.nbytes <= owned.value <= maximum_bytes - publication:
+            raise ArithmeticError("invalid CPU semilocal gradient capacity receipt")
+        return immutable(output), owned.value + publication
+
+    def cpu_nonlocal_compat_gradient(
+        self, tile_points: int, maximum_bytes: int
+    ) -> tuple[np.ndarray, dict[str, int]] | None:
+        """Consume the live CPU VV10 AO, point-translation and Becke sources."""
+        evaluate = getattr(
+            self._library,
+            "generativeqc_ks_snapshot_cpu_nonlocal_compat_gradient_v1",
+            None,
+        )
+        if evaluate is None:
+            return None
+        if type(tile_points) is not int or not 0 < tile_points <= 1 << 32:
+            raise ValueError("invalid CPU nonlocal derivative tile")
+        if type(maximum_bytes) is not int or not 0 < maximum_bytes <= 1 << 40:
+            raise ValueError("invalid CPU nonlocal derivative budget")
+        self.check_current()
+        natom = self.metadata[3]
+        publication = 2 * 3 * natom * 3 * 8 + 2 * 8
+        if publication >= maximum_bytes:
+            raise MemoryError("CPU nonlocal gradient exceeded its numeric stage")
+        output = np.empty((3, natom, 3), dtype=np.float64)
+        usage = np.zeros(2, dtype=np.uint64)
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        status = evaluate(
+            self._batch._batch,
+            self._handle,
+            tile_points,
+            output.ctypes.data_as(ct.POINTER(ct.c_double)),
+            output.size,
+            maximum_bytes - publication,
+            usage.ctypes.data_as(ct.POINTER(ct.c_uint64)),
+            usage.size,
+        )
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        if status == _native.STATUS_OUT_OF_MEMORY:
+            raise MemoryError("CPU nonlocal gradient exceeded its numeric stage")
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        owned, pairs = map(int, usage)
+        if not output.nbytes <= owned <= maximum_bytes - publication:
+            raise ArithmeticError("invalid CPU nonlocal gradient capacity receipt")
+        return immutable(output), {
+            "nonlocal_native_numeric_bytes": owned + publication,
+            "nonlocal_native_pair_evaluations": pairs,
+        }
+
+    def _decode_nonlocal_grid(self, options: typing.Any) -> None:
+        """Read the native independent quadrature or its explicit absence."""
         from generativeqc_compiler.dft.grid import ExplicitGrid, GridSpec
 
+        from ._snapshot_grid_wire import NativeSnapshotGrid, native_grid_atomic_weights
+
         requested = options.nonlocal_grid or options.grid
-        binding = getattr(
-            self._library, "generativeqc_ks_snapshot_nonlocal_grid_v1", None
-        )
+        binding = _required_snapshot_proof(self._library, "nonlocal_grid")
         count = ct.c_size_t()
-        if binding is not None:
-            binding.argtypes = [
-                ct.c_void_p,
-                ct.c_void_p,
-                ct.POINTER(ct.c_double),
-                ct.c_size_t,
-                ct.POINTER(ct.c_size_t),
-            ]
-            binding.restype = ct.c_int
-            _native.check(
-                self._library,
-                binding(self._batch._batch, self._handle, None, 0, ct.byref(count)),
-            )
+        binding.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.POINTER(ct.c_size_t),
+        ]
+        binding.restype = ct.c_int
+        _native.check(
+            self._library,
+            binding(self._batch._batch, self._handle, None, 0, ct.byref(count)),
+        )
         if count.value == 0:
             if options.has_separate_nonlocal_grid:
                 raise ValueError(
                     "native snapshot omitted the requested independent VV10 grid"
                 )
             self.nonlocal_grid = self.grid
+            self.nonlocal_point_count = self.grid_point_count
             self.nonlocal_grid_spec = self.grid_spec
             self.nonlocal_atomic_weights = self.atomic_weights
             return
         if count.value < 126 or (count.value - 126) % 6:
             raise ValueError("native nonlocal grid wire length mismatch")
-        values = np.empty(count.value, dtype=np.float64)
-        _native.check(
-            self._library,
-            binding(
-                self._batch._batch,
-                self._handle,
-                values.ctypes.data_as(ct.POINTER(ct.c_double)),
-                count.value,
-                ct.byref(count),
-            ),
-        )
+        if self._wire_ranged:
+            values = self._copy_snapshot_range(1, 0, 126)
+        else:
+            values = np.empty(count.value, dtype=np.float64)
+            _native.check(
+                self._library,
+                binding(
+                    self._batch._batch,
+                    self._handle,
+                    values.ctypes.data_as(ct.POINTER(ct.c_double)),
+                    count.value,
+                    ct.byref(count),
+                ),
+            )
         points, version, radial, polar, azimuth, iterations, tolerance = values[:7]
         points = int(points)
-        if points <= 0 or len(values) != 126 + 6 * points:
+        if points <= 0 or count.value != 126 + 6 * points:
             raise ValueError("native nonlocal grid point count mismatch")
         actual_spec = GridSpec(
             version=int(version),
@@ -1124,20 +1391,40 @@ class NativeKsSnapshot:
         canonical_requested = _canonical_grid_spec(requested)
         if actual_spec != canonical_requested or actual_spec == self.grid_spec:
             raise ValueError("native nonlocal grid prescription mismatch")
-        coordinates = values[126 : 126 + 3 * points].reshape(points, 3)
-        weights = values[126 + 3 * points : 126 + 4 * points]
-        owners = values[126 + 4 * points : 126 + 5 * points]
-        if not np.all(owners == owners.astype(np.int64)):
-            raise ValueError("native nonlocal grid has nonintegral atom owners")
-        self.nonlocal_grid = ExplicitGrid(
-            coordinates,
-            weights,
-            tuple(map(int, owners)),
-            {"source": "native-ks-nonlocal-grid-v1"},
-        )
+        self.nonlocal_point_count = points
+        if self._wire_ranged:
+            self.nonlocal_grid = NativeSnapshotGrid(
+                self,
+                region=1,
+                point_offset=126,
+                weight_offset=126 + 3 * points,
+                owner_offset=126 + 4 * points,
+                point_count=points,
+                atom_count=self.metadata[3],
+                provenance={"source": "native-ks-nonlocal-grid-v1"},
+                owner=self.metadata[8],
+            )
+            self.nonlocal_atomic_weights = native_grid_atomic_weights(
+                self,
+                region=1,
+                offset=126 + 5 * points,
+                count=points,
+            )
+        else:
+            coordinates = values[126 : 126 + 3 * points].reshape(points, 3)
+            weights = values[126 + 3 * points : 126 + 4 * points]
+            owners = values[126 + 4 * points : 126 + 5 * points]
+            if not np.all(owners == owners.astype(np.int64)):
+                raise ValueError("native nonlocal grid has nonintegral atom owners")
+            self.nonlocal_grid = ExplicitGrid(
+                coordinates,
+                weights,
+                tuple(map(int, owners)),
+                {"source": "native-ks-nonlocal-grid-v1"},
+            )
+            self.nonlocal_atomic_weights = values[126 + 5 * points :].copy()
+            self.nonlocal_atomic_weights.flags.writeable = False
         self.nonlocal_grid_spec = actual_spec
-        self.nonlocal_atomic_weights = values[126 + 5 * points :].copy()
-        self.nonlocal_atomic_weights.flags.writeable = False
         self.check_current()
 
     def decode(self, basis: typing.Any, grid: typing.Any) -> typing.Any:
@@ -1148,7 +1435,9 @@ class NativeKsSnapshot:
             StationaryKsIdentity,
             native_ao_geometry_identity,
             xc_geometry_topology_identity,
+            xc_geometry_topology_identity_from_owner_chunks,
         )
+        from ._snapshot_grid_wire import NativeSnapshotGrid, native_grid_atomic_weights
 
         self.check_current()
         (
@@ -1170,11 +1459,16 @@ class NativeKsSnapshot:
             _,
         ) = self.metadata
         offset = 0
+        full_wire = self.values
 
         def take(shape: typing.Any) -> typing.Any:
             nonlocal offset
             count = int(np.prod(shape))
-            value = self.values[offset : offset + count].reshape(shape)
+            value = (
+                self._copy_snapshot_range(0, offset, count)
+                if full_wire is None
+                else full_wire[offset : offset + count]
+            ).reshape(shape)
             offset += count
             return value
 
@@ -1196,12 +1490,42 @@ class NativeKsSnapshot:
             )
             arrays[name] = take(shape)
         arrays["overlap"] = take((n, n))
-        packed, points, weights, owners = (
-            take((packed_count,)),
-            take((npoint, 3)),
-            take((npoint,)),
-            take((npoint,)),
-        )
+        packed = take((packed_count,))
+        self.grid_point_count = npoint
+        native_grid = None
+        cache_work = None
+        if self._wire_ranged:
+            grid_start = offset
+            cache = self._batch._snapshot_grid_cache
+            cache_work = {
+                "exact_grid_reused": False,
+                "retained_bytes": 0 if cache is None else cache.retained_bytes,
+                "budget_bytes": 0 if cache is None else cache.max_bytes,
+                "source_points_checked": npoint,
+                "full_grid_materialized": False,
+            }
+            native_grid = NativeSnapshotGrid(
+                self,
+                region=0,
+                point_offset=grid_start,
+                weight_offset=grid_start + 3 * npoint,
+                owner_offset=grid_start + 4 * npoint,
+                point_count=npoint,
+                atom_count=natom,
+                provenance={"source": "native-ks-snapshot-v1", "owner": owner},
+                owner=owner,
+                cache=cache,
+                cache_work=cache_work,
+                reference=grid,
+            )
+            offset += 5 * npoint
+            points = weights = owners = None
+        else:
+            points, weights, owners = (
+                take((npoint, 3)),
+                take((npoint,)),
+                take((npoint,)),
+            )
         if self.metadata[0] in (2, 3, 4, 5, 6, 7, 8, 9):
             from generativeqc_compiler.dft.grid import GridSpec, grid_policy_provenance
 
@@ -1232,7 +1556,16 @@ class NativeKsSnapshot:
                 ),
             )
             self.grid_provenance = grid_policy_provenance(self.grid_spec)
-            self.atomic_weights = take((npoint,))
+            if self._wire_ranged:
+                self.atomic_weights = native_grid_atomic_weights(
+                    self,
+                    region=0,
+                    offset=offset,
+                    count=npoint,
+                )
+                offset += npoint
+            else:
+                self.atomic_weights = take((npoint,))
         else:
             self.grid_spec = None  # CUDA v1 has no prescription suffix.
             self.grid_provenance = None
@@ -1272,11 +1605,8 @@ class NativeKsSnapshot:
             # Legacy CUDA v1/v3 do not carry Hamiltonian records. Only the
             # live native proof may promote them to all-electron; absence of
             # an ECP suffix alone is insufficient provenance for CPKS.
-            hamiltonian = "all-electron" if self.backend == "cpu" else "unbound"
-            proof = getattr(
-                self._library, "generativeqc_ks_snapshot_hamiltonian_v1", None
-            )
-            if self.backend == "cuda" and proof is not None:
+            if self.backend == "cuda":
+                proof = _required_snapshot_proof(self._library, "hamiltonian")
                 proof.argtypes = [ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_uint32)]
                 proof.restype = ct.c_int
                 kind = ct.c_uint32()
@@ -1284,9 +1614,11 @@ class NativeKsSnapshot:
                     self._library,
                     proof(self._batch._batch, self._handle, ct.byref(kind)),
                 )
-                if kind.value == 0:
-                    hamiltonian = "all-electron"
-            self.hamiltonian = hamiltonian
+                if kind.value != 0:
+                    raise ValueError(
+                        "native CUDA KS snapshot lacks matching ECP records"
+                    )
+            self.hamiltonian = "all-electron"
         self.coefficients = (
             tuple(take((3,))) if self.metadata[0] in (6, 7, 8, 9) else (1.0, 1.0, 0.0)
         )
@@ -1351,9 +1683,9 @@ class NativeKsSnapshot:
             object.__setattr__(
                 self, "nonlocal_density_policy", MOLECULAR_VV10_DENSITY_POLICY
             )
-        if offset != len(self.values):
+        if offset != self.metadata[15]:
             raise ValueError("native KS snapshot wire length mismatch")
-        if self.hamiltonian != "unbound" and not np.isclose(
+        if not np.isclose(
             arrays["occupations"].sum(),
             atoms[:, 0].sum() - sum(self.ecp_cores) - charge,
             atol=1e-10,
@@ -1372,36 +1704,63 @@ class NativeKsSnapshot:
             raise ValueError("native stationary basis/overlap source mismatch")
         cache = self._batch._snapshot_grid_cache
         reused = False
-        if grid is None:
-            if cache is None:
-                grid = ExplicitGrid(
-                    points,
-                    weights,
-                    tuple(map(int, owners)),
-                    {"source": "native-ks-snapshot-v1", "owner": owner},
+        if native_grid is not None:
+            if grid is None:
+                grid = native_grid
+            self.grid_topology_identity = (
+                xc_geometry_topology_identity_from_owner_chunks(
+                    basis, npoint, native_grid.iter_owner_chunks()
                 )
-            else:
-                grid, reused = cache.resolve(points, weights, owners, owner=owner)
-        if not all(
-            np.array_equal(a, b)
-            for a, b in (
-                (grid.points, points),
-                (grid.weights, weights),
-                (grid.owners, owners),
             )
-        ):
-            raise ValueError("native stationary grid source mismatch")
+            assert cache_work is not None
+            self.grid_cache_work = MappingProxyType(cache_work)
+            grid_wire_receipts = {"primary": native_grid.transfer_receipt}
+        else:
+            assert points is not None and weights is not None and owners is not None
+            if grid is None:
+                if cache is None:
+                    grid = ExplicitGrid(
+                        points,
+                        weights,
+                        tuple(map(int, owners)),
+                        {"source": "native-ks-snapshot-v1", "owner": owner},
+                    )
+                else:
+                    grid, reused = cache.resolve(points, weights, owners, owner=owner)
+            if not all(
+                np.array_equal(a, b)
+                for a, b in (
+                    (grid.points, points),
+                    (grid.weights, weights),
+                    (grid.owners, owners),
+                )
+            ):
+                raise ValueError("native stationary grid source mismatch")
+            self.grid_topology_identity = xc_geometry_topology_identity(basis, grid)
+            self.grid_cache_work = MappingProxyType(
+                {
+                    "exact_grid_reused": reused,
+                    "retained_bytes": 0 if cache is None else cache.retained_bytes,
+                    "budget_bytes": 0 if cache is None else cache.max_bytes,
+                    "source_points_checked": npoint,
+                    "full_grid_materialized": True,
+                }
+            )
+            grid_wire_receipts = {}
         self.grid = grid
         self._decode_nonlocal_grid(options)
-        self.grid_cache_work = MappingProxyType(
-            {
-                "exact_grid_reused": reused,
-                "retained_bytes": 0 if cache is None else cache.retained_bytes,
-                "budget_bytes": 0 if cache is None else cache.max_bytes,
-                "source_points_checked": npoint,
-            }
-        )
+        nonlocal_grid = self.nonlocal_grid
+        if (
+            isinstance(nonlocal_grid, NativeSnapshotGrid)
+            and nonlocal_grid is not self.grid
+        ):
+            grid_wire_receipts["nonlocal"] = nonlocal_grid.transfer_receipt
+        self.grid_wire_receipts = MappingProxyType(grid_wire_receipts)
         spec = self.functional
+        expression = user_xc(self.method_ir)
+        functional_identity = (
+            expression.expression.identity if expression else spec.identity
+        )
         composition_identity = (
             {
                 "method_ir": self.method_ir.identity,
@@ -1453,7 +1812,11 @@ class NativeKsSnapshot:
                 f"native-{self.backend}-{coulomb_approximation}-j-"
                 f"{exchange_approximation}-k-fp64"
             )
-        method = self._batch._calculator._method_name
+        method = (
+            f"user-xc:{self.method_ir.identifier}"
+            if expression
+            else self._batch._calculator._method_name
+        )
         provider_payload = {
             "provider": provider_name,
             "owner": owner,
@@ -1468,7 +1831,7 @@ class NativeKsSnapshot:
             model_identity=canonical_hash(
                 {
                     "native_owner": owner,
-                    "functional": spec.identity,
+                    "functional": functional_identity,
                     "scf_domain": self.scf_domain,
                     "grid": grid.identity,
                     **(
@@ -1498,8 +1861,8 @@ class NativeKsSnapshot:
                 }
             ),
             grid_identity=grid.identity,
-            topology_identity=xc_geometry_topology_identity(basis, grid),
-            functional_identity=spec.identity,
+            topology_identity=self.grid_topology_identity,
+            functional_identity=functional_identity,
             # The derivative bridge consumes this exact SCF point model;
             # interior-v1 remains a separate diagnostic contract.
             regularization_identity=canonical_hash({"scf_domain": self.scf_domain}),
@@ -1510,7 +1873,9 @@ class NativeKsSnapshot:
             fock_generation=density_generation,
             orbital_generation=orbital_generation,
             spin=self.method_ir.spin,
-            ingredients=spec.ingredients,
+            ingredients=expression.expression.ingredients
+            if expression
+            else spec.ingredients,
         )
         self._identity, self._arrays, self._residual = (
             identity,
@@ -1819,6 +2184,66 @@ class NativeKsSnapshot:
         observed["workspace_bound_bytes"] += input_bytes
         return immutable(output), observed
 
+    def cpu_ecp_stationary_gradient(
+        self, *, maximum_workspace_bytes: int, publication_budget_bytes: int
+    ) -> tuple[np.ndarray, dict[str, int]] | None:
+        """Return spin-summed ECP atom gradients without exporting AO panels."""
+        self.check_current()
+        evaluate = getattr(
+            self._library, "generativeqc_ks_snapshot_ecp_stationary_gradient_v1", None
+        )
+        if evaluate is None or self.backend != "cpu":
+            return None
+        aos, spins, atoms = self.metadata[1:4]
+        publication = 2 * 6 * atoms * 8 + 5 * 8
+        maximum_size = ct.c_size_t(-1).value
+        if not 0 < maximum_workspace_bytes <= maximum_size:
+            raise ValueError("invalid ECP workspace reservation")
+        if publication > publication_budget_bytes:
+            raise MemoryError("compact ECP exceeds its publication reservation")
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        output = np.empty((2, atoms, 3), dtype=np.float64)
+        receipt = (ct.c_uint64 * 5)()
+        status = evaluate(
+            self._batch._batch,
+            self._handle,
+            maximum_workspace_bytes,
+            output.ctypes.data_as(ct.POINTER(ct.c_double)),
+            output.size,
+            receipt,
+            len(receipt),
+        )
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        workspace, dense, published, reported_spins, provider = map(int, receipt)
+        if (
+            not output.nbytes <= workspace <= maximum_workspace_bytes
+            or published != output.size
+            or reported_spins != spins
+            or provider not in (1, 2)
+            or dense != (output.size * aos**2 if provider == 1 else 0)
+            or not np.isfinite(output).all()
+        ):
+            raise ArithmeticError("invalid compact CPU ECP gradient receipt")
+        return immutable(output), {
+            "ecp_native_provider_bound_bytes": workspace,
+            "ecp_native_publication_bound_bytes": publication,
+            "ecp_dense_derivative_elements": dense,
+            "ecp_gradient_copy_bytes": output.nbytes,
+            "ecp_native_provider_route": provider,
+        }
+
     def ecp_derivatives(self) -> typing.Any:
         """Backend-specific provider bound to this live owner's exact ECP model.
 
@@ -1858,6 +2283,10 @@ class NativeKsSnapshot:
 
     def require_derivative_domain(self) -> None:
         """Disallow the incumbent point and response recipes on reference exports."""
+        if self.scf_domain == USER_XC_SCF_DOMAIN:
+            raise NotImplementedError(
+                "user XC derivatives require the prepared native owner"
+            )
         if self.scf_domain == CUDA_R2SCAN_STATIONARY_DOMAIN:
             raise NotImplementedError(
                 "legacy KS derivatives cannot consume the CUDA r2SCAN variational domain"

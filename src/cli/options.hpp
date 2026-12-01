@@ -27,6 +27,7 @@ struct RunOptions {
   std::string auxiliary_basis_name;
   generativeqc_basis_representation representation{GENERATIVEQC_BASIS_CARTESIAN};
   generativeqc_density_fitting_mode density_fitting{GENERATIVEQC_DENSITY_FITTING_NONE};
+  generativeqc_ks_exchange_provider exchange_provider{GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT};
   generativeqc_backend backend{GENERATIVEQC_BACKEND_CPU_REFERENCE};
   int device_id{0};
   int charge{0};
@@ -65,6 +66,7 @@ struct RunOptions {
   std::optional<std::uint64_t> host_bytes, device_bytes, pinned_host_bytes;
   std::optional<std::uint64_t> owned_device_bytes;
   std::uint64_t cpu_packed_eri_bytes{0};
+  std::uint64_t cpu_shell_eri_cache_bytes{};
   std::uint64_t host_reserve_bytes{0}, device_reserve_bytes{0};
   double headroom_fraction{0};
   generativeqc_precision_mode precision{GENERATIVEQC_PRECISION_FP64};

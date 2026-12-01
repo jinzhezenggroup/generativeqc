@@ -29,6 +29,7 @@
 #include "scf/cuda/direct_jk_source_policy.hpp"
 #include "scf/cuda/direct_pair_cache.hpp"
 #include "scf/cuda/direct_response_pair_kernels.hpp"
+#include "scf/cuda/direct_response_row_capacity.hpp"
 #include "scf/cuda/metadata_upload.hpp"
 #include "scf/cuda/topology.hpp"
 #include "scf/cuda_direct_jk_device.hpp"
@@ -110,6 +111,42 @@ std::size_t direct_jk_sum(std::size_t first, std::size_t second) {
   if (!runtime::checked_add(first, second, result)) throw std::bad_alloc();
   return result;
 }
+
+/** Dense Cartesian canonical source retained concurrently with through-f J/K.
+ * CUB sort/scan storage is optional and must fit outside this inventory. */
+struct CanonicalCartesianStorage {
+  std::size_t elements, matrix_bytes, rectangular_elements, rectangular_bytes;
+  std::size_t shell_bytes, projection_span_bytes, extra_bytes, total_bytes;
+};
+
+CanonicalCartesianStorage canonical_cartesian_storage(std::size_t batch, std::size_t nao,
+                                                      std::size_t cart, std::size_t shells) {
+  const auto elements = direct_jk_product(batch, direct_jk_product(cart, cart));
+  const auto matrix_bytes = direct_jk_product(elements, sizeof(double));
+  const auto rectangular = direct_jk_product(batch, direct_jk_product(nao, cart));
+  const auto rectangular_bytes = direct_jk_product(rectangular, sizeof(double));
+  const auto shell_bytes = direct_jk_product(direct_jk_sum(shells, 1U), sizeof(std::int64_t));
+  const auto span_bytes = direct_jk_product(direct_jk_product(batch, direct_jk_sum(nao, cart)),
+                                            2U * sizeof(std::int32_t));
+  const auto metadata =
+      direct_jk_product(direct_jk_product(batch, cart), sizeof(std::int32_t) + 3U + sizeof(double));
+  auto extra = direct_jk_sum(matrix_bytes, direct_jk_sum(metadata, shell_bytes));
+  if (nao != cart) {
+    const auto public_bytes =
+        direct_jk_product(direct_jk_product(batch, nao), direct_jk_product(nao, sizeof(double)));
+    extra = direct_jk_sum(extra, direct_jk_product(public_bytes, 5U));
+    extra = direct_jk_sum(extra, direct_jk_product(rectangular_bytes, 3U));
+    extra = direct_jk_sum(extra, direct_jk_sum(span_bytes, batch));
+  }
+  const auto pairs =
+      direct_jk_product(batch, direct_jk_product(cart, direct_jk_sum(cart, 1U)) / 2U);
+  const auto total =
+      direct_jk_sum(extra, direct_jk_sum(direct_jk_product(matrix_bytes, 6U),
+                                         direct_jk_product(pairs, 2U * sizeof(std::int32_t))));
+  return {elements,    matrix_bytes, rectangular, rectangular_bytes,
+          shell_bytes, span_bytes,   extra,       total};
+}
+
 std::size_t canonical_bucket_values(std::size_t first, std::size_t second, bool same) {
   return same ? direct_jk_product(first, direct_jk_sum(first, 1)) / 2
               : direct_jk_product(first, second);
@@ -482,7 +519,7 @@ std::size_t cuda_direct_jk_device_bytes(std::size_t batch, std::size_t nao, std:
 std::size_t cuda_direct_coulomb_device_bytes(std::size_t batch, std::size_t nao, std::size_t atoms,
                                              std::size_t shells, std::size_t primitives,
                                              unsigned derivative_order, bool reserve_optional_md,
-                                             std::size_t cartesian_nao) {
+                                             std::size_t cartesian_nao, bool reserve_canonical) {
   auto bytes = cuda_direct_jk_device_bytes(batch, nao, atoms, shells, primitives, derivative_order);
   const auto add = [&](std::size_t n, std::size_t width) {
     bytes = runtime::size_add(bytes, runtime::size_mul(n, width));
@@ -530,6 +567,14 @@ std::size_t cuda_direct_coulomb_device_bytes(std::size_t batch, std::size_t nao,
     add(batch + 1, 2 * sizeof(std::int64_t));
     // The bounded force owner retains its cursor plus three qualification counters.
     add(1, sizeof(cuda_execution::GeneratedShellPairStream) + 4 * sizeof(unsigned long long));
+  }
+  if (reserve_canonical) {
+    // This source is separate from generated Coulomb/exchange even though
+    // both use the same Cartesian AO extent. Charge their simultaneous life.
+    add(canonical_cartesian_storage(batch, nao, cart, shells).total_bytes, 1U);
+    // Through-f also retains shell pair indices for its one-electron lease.
+    add(runtime::size_add(shells, 1U), sizeof(std::int64_t));
+    add(runtime::size_mul(shells, shells), 2U * sizeof(std::int32_t));
   }
   const char* disabled = std::getenv("GENERATIVEQC_DISABLE_MD_J");
   if (reserve_optional_md &&
@@ -788,6 +833,23 @@ static generativeqc_status create_cuda_direct_jk_plan_impl(
     // displacing the established full-range value/force provider.
     const bool through_f = std::any_of(host.shell_angular.begin(), host.shell_angular.end(),
                                        [](auto angular) { return angular == 3; });
+    const bool protect_through_f_derivative = !resident_source_only && through_f &&
+                                              derivative_order && host.nbf != host.direct_nbf &&
+                                              runtime::active_device_resource_ledger;
+    const auto through_f_derivative_headroom = [&] {
+      if (!protect_through_f_derivative) return std::size_t{0};
+      const auto generated_and_base = cuda_direct_coulomb_device_bytes(
+          systems.size(), host.nbf, host.atomic_numbers.size(), host.shell_atoms.size(),
+          host.primitive_exponents.size(), derivative_order);
+      // Only the generated owner and the borrowed one-electron shell indices
+      // are still to come. The generic base has already been charged.
+      const auto shell_offsets =
+          direct_jk_product(host.shell_ao_offsets.size(), sizeof(std::int64_t));
+      const auto shell_pairs =
+          direct_jk_product(host.shell_pair_first.size(), 2U * sizeof(std::int32_t));
+      return direct_jk_sum(generated_and_base - required,
+                           direct_jk_sum(shell_offsets, shell_pairs));
+    }();
     if (!resident_source_only && !through_f && budget > plan->device_bytes) {
       const auto optional_budget = budget - plan->device_bytes;
       // The bounded derivative program covers the complete shell domain even
@@ -811,36 +873,11 @@ static generativeqc_status create_cuda_direct_jk_plan_impl(
     std::size_t span_host_preparation_bytes = 0;
     std::size_t canonical_host_preparation_bytes = 0;
     const auto prepare_canonical = [&] {
-      const auto cart_elements =
-          direct_jk_product(systems.size(), direct_jk_product(host.direct_nbf, host.direct_nbf));
-      const auto cart_matrix_bytes = direct_jk_product(cart_elements, sizeof(double));
-      const auto rectangular_elements =
-          direct_jk_product(systems.size(), direct_jk_product(host.nbf, host.direct_nbf));
-      const auto rectangular_bytes = direct_jk_product(rectangular_elements, sizeof(double));
-      const auto cart_pairs = direct_jk_product(
-          systems.size(), direct_jk_product(host.direct_nbf, host.direct_nbf + 1U) / 2U);
-      const auto cart_metadata_bytes =
-          direct_jk_product(systems.size() * host.direct_nbf,
-                            sizeof(std::int32_t) + 3U * sizeof(std::uint8_t) + sizeof(double));
-      const auto cart_shell_bytes =
-          direct_jk_product(host.shell_direct_ao_offsets.size(), sizeof(std::int64_t));
-      const auto projection_span_bytes = direct_jk_product(
-          direct_jk_product(systems.size(), host.nbf + host.direct_nbf), 2U * sizeof(std::int32_t));
+      const auto cartesian = canonical_cartesian_storage(systems.size(), host.nbf, host.direct_nbf,
+                                                         host.shell_atoms.size());
+      const auto [cart_elements, cart_matrix_bytes, rectangular_elements, rectangular_bytes,
+                  cart_shell_bytes, projection_span_bytes, cart_extra, cart_optional] = cartesian;
       const bool needs_projection = host.nbf != host.direct_nbf;
-      const auto projection_bytes =
-          needs_projection
-              ? runtime::size_add(
-                    direct_jk_product(matrix_bytes, 5U),
-                    runtime::size_add(direct_jk_product(rectangular_bytes, 3U),
-                                      runtime::size_add(projection_span_bytes, systems.size())))
-              : 0U;
-      const auto cart_extra = runtime::size_add(
-          cart_matrix_bytes,
-          runtime::size_add(projection_bytes,
-                            runtime::size_add(cart_metadata_bytes, cart_shell_bytes)));
-      const auto cart_optional = runtime::size_add(
-          cart_extra, runtime::size_add(direct_jk_product(cart_pairs, 2U * sizeof(std::int32_t)),
-                                        direct_jk_product(cart_matrix_bytes, 6U)));
       plan->canonical_cartesian =
           cart_elements <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
           cart_optional <= budget - plan->device_bytes;
@@ -978,7 +1015,12 @@ static generativeqc_status create_cuda_direct_jk_plan_impl(
                 const auto offset_bytes = direct_jk_product(segment_offsets.size(), sizeof(int));
                 const auto span_bytes =
                     direct_jk_pair_layout_bytes(pairs_count, systems.size() * 7U, workspace_bytes);
-                if (span_bytes <= budget - plan->device_bytes) {
+                const auto remaining = budget - plan->device_bytes;
+                // CUB staging is not a substitute for the stationary force
+                // lease. Keep the dense canonical contraction if they cannot
+                // coexist within the provider's numeric cap.
+                if (through_f_derivative_headroom <= remaining &&
+                    span_bytes <= remaining - through_f_derivative_headroom) {
                   DirectJkDownloadFence sort_fence{plan->stream};
                   const auto* offsets =
                       static_cast<const int*>(upload(segment_offsets.data(), offset_bytes));
@@ -2540,18 +2582,20 @@ generativeqc_status prepare_cuda_direct_jk_resident_values(
     if (!certified_norms.empty()) {
       const auto order = plan->diagnostic.nbf;
       direct_jk_require(
-          order <= 256 && certified_norms.size() == order * order &&
+          certified_norms.size() == direct_jk_product(order, order) &&
               std::all_of(certified_norms.begin(), certified_norms.end(),
                           [](double norm) { return norm >= 0 && std::isfinite(norm); }),
           "invalid dense Coulomb response omission certificate");
       const auto certificate_bytes = certified_norms.size_bytes();
-      const auto pairs = order * (order + 1) / 2;
+      const auto pairs = canonical_bucket_values(order, order, true);
       // An unscreened sorted source is only a permutation. Verify that its
       // row prefix still describes the full canonical inventory.
-      const bool complete = required / sizeof(double) == pairs * (pairs + 1) / 2;
+      const bool complete =
+          required / sizeof(double) == canonical_bucket_values(pairs, pairs, true);
       if (plan->diagnostic.batch_size == 1 && plan->canonical_cartesian &&
           !plan->canonical_transform && complete && !screening &&
-          plan->canonical_batch.nbf == order && certificate_bytes <= maximum_bytes - required) {
+          std::cmp_equal(plan->canonical_batch.nbf, order) &&
+          certificate_bytes <= maximum_bytes - required) {
         const auto allocated = runtime::resource_cuda_malloc(
             reinterpret_cast<void**>(&lease.certificate), certificate_bytes);
         if (allocated == cudaErrorMemoryAllocation)
@@ -2561,7 +2605,7 @@ generativeqc_status prepare_cuda_direct_jk_resident_values(
       }
       if (lease.certificate) {
         bounds = lease.certificate;
-        screening = cuda_direct_response_zero_bound;
+        screening = direct_response_zero_bound(order);
         direct_jk_check(cudaMemcpyAsync(lease.certificate, certified_norms.data(),
                                         certified_norms.size_bytes(), cudaMemcpyHostToDevice,
                                         plan->stream));
@@ -2570,7 +2614,7 @@ generativeqc_status prepare_cuda_direct_jk_resident_values(
         // sorting pair norms makes the count O(P log P), not O(P²).
         std::vector<double> ordered_norms;
         try {
-          ordered_norms.reserve(order * (order + 1) / 2);
+          ordered_norms.reserve(pairs);
         } catch (const std::bad_alloc&) {
           bounds = plan->canonical_bounds;
           screening = plan->screening_tolerance;
@@ -2664,11 +2708,13 @@ generativeqc_status prepare_cuda_direct_jk_response_pairs(
       plan->resident_bucket_mask != (1U << 28) - 1 || !plan->resident_bucket_offsets.empty() ||
       plan->canonical_transform || plan->diagnostic.batch_size != 1 ||
       plan->canonical_batch.nbf != plan->batch.nbf || plan->screening_tolerance != 0.0 ||
-      plan->diagnostic.nbf < 32 || (include_exchange && plan->diagnostic.nbf > 96))
+      plan->diagnostic.nbf < 32)
     return GENERATIVEQC_STATUS_SUCCESS;
   return direct_jk_guard(plan, detail, [&] {
     const auto nao = plan->diagnostic.nbf;
     const auto pairs = direct_jk_product(nao, direct_jk_sum(nao, 1)) / 2;
+    // Exchange row construction uses one grid.y entry per output pair.
+    if (include_exchange && pairs > cuda_execution::exchange_pair_grid_y_limit) return;
     const auto stride = direct_jk_sum(pairs, 31) / 32 * 32;
     // This also bounds the odd exchange path for a fully asymmetric density.
     const auto work = direct_jk_product(direct_jk_product(pairs, pairs), include_exchange ? 3 : 1);
@@ -2728,6 +2774,129 @@ generativeqc_status prepare_cuda_direct_jk_response_pairs(
     plan->diagnostic.host_preparation_bytes += host_growth;
     bytes = required;
     product_bound = work;
+  });
+}
+
+generativeqc_status prepare_cuda_direct_jk_windowed_response_rows(
+    CudaDirectJkPlan* plan, std::size_t maximum_bytes, std::size_t maximum_products,
+    std::span<const double> certified_norms, std::size_t& bytes, std::size_t& product_bound,
+    std::string& detail) {
+  bytes = product_bound = 0;
+  detail.clear();
+  if (!plan || plan->resident_values || plan->resident_mixed_values ||
+      plan->resident_coulomb_pairs || plan->diagnostic.batch_size != 1 ||
+      !plan->canonical_cartesian || plan->canonical_transform || plan->screening_tolerance != 0 ||
+      certified_norms.empty())
+    return GENERATIVEQC_STATUS_SUCCESS;
+  DirectResponseRowCapacity capacity;
+  const auto order = plan->diagnostic.nbf;
+  if (!direct_response_row_capacity(order, maximum_bytes, maximum_products, capacity) ||
+      !std::cmp_equal(plan->canonical_batch.nbf, order) ||
+      cuda_direct_jk_resident_value_bytes(plan) != capacity.canonical_values * sizeof(double))
+    return GENERATIVEQC_STATUS_SUCCESS;
+  return direct_jk_guard(plan, detail, [&] {
+    int device = -1;
+    direct_jk_check(cudaGetDevice(&device));
+    direct_jk_require(device == plan->device_id, "windowed Direct response device mismatch");
+    direct_jk_require(certified_norms.size_bytes() == capacity.certificate_bytes &&
+                          std::all_of(certified_norms.begin(), certified_norms.end(),
+                                      [](double norm) { return norm >= 0 && std::isfinite(norm); }),
+                      "invalid windowed Coulomb response omission certificate");
+    const auto threshold = direct_response_zero_bound(order);
+    std::vector<double> ordered_norms;
+    ordered_norms.reserve(capacity.pairs);
+    for (std::size_t row = 0; row < order; ++row)
+      for (std::size_t column = 0; column <= row; ++column)
+        ordered_norms.push_back(certified_norms[row * order + column]);
+    std::sort(ordered_norms.begin(), ordered_norms.end());
+    std::size_t omitted{};
+    for (auto pair = ordered_norms.begin(); pair != ordered_norms.end(); ++pair)
+      omitted += std::partition_point(ordered_norms.begin(), pair + 1,
+                                      [&](double other) { return *pair * other < threshold; }) -
+                 ordered_norms.begin();
+    struct Lease {
+      cudaStream_t stream;
+      double *rows{}, *window{}, *certificate{};
+      ~Lease() {
+        if (rows || window || certificate) (void)cudaStreamSynchronize(stream);
+        for (auto* data : {rows, window, certificate})
+          if (data) (void)runtime::resource_cuda_free(data);
+      }
+    } lease{plan->stream};
+    auto allocate = [](double*& pointer, std::size_t size) {
+      const auto error = runtime::resource_cuda_malloc(reinterpret_cast<void**>(&pointer), size);
+      if (error == cudaErrorMemoryAllocation) {
+        const auto pending = cudaGetLastError();
+        if (pending != cudaErrorMemoryAllocation) direct_jk_check(pending);
+      }
+      direct_jk_check(error);
+    };
+    allocate(lease.rows, capacity.row_bytes);
+    allocate(lease.window, capacity.window_values * sizeof(double));
+    allocate(lease.certificate, capacity.certificate_bytes);
+    const auto total_bytes = direct_jk_sum(plan->device_bytes, capacity.row_bytes);
+    const auto diagnostic_bytes = direct_jk_sum(plan->diagnostic.device_bytes, capacity.row_bytes);
+    direct_jk_check(cudaMemcpyAsync(lease.certificate, certified_norms.data(),
+                                    capacity.certificate_bytes, cudaMemcpyHostToDevice,
+                                    plan->stream));
+    direct_jk_check(cudaMemsetAsync(plan->numerical_failure, 0, sizeof(int), plan->stream));
+    const auto& offsets = plan->canonical_pair_offsets[0];
+    std::size_t submitted{};
+    for (unsigned first = 0; first < 7; ++first)
+      for (unsigned second = 0; second <= first; ++second) {
+        const auto first_count = offsets[first + 1] - offsets[first];
+        const auto second_count = offsets[second + 1] - offsets[second];
+        const auto rows = direct_jk_pair_rows(plan, second, offsets[first]);
+        const auto work = direct_jk_resident_bucket_count(plan, 0, first, second);
+        for (std::size_t begin = 0; begin < work;) {
+          const auto count = std::min(work - begin, capacity.window_values);
+          // Certified omissions leave their tile-local entries untouched.
+          direct_jk_check(cudaMemsetAsync(lease.window, 0, count * sizeof(double), plan->stream));
+          launch_canonical_jk_kernel(
+              plan->stream, plan->canonical_batch, true, 0, first + second, plan->canonical_pairs,
+              rows, offsets[first], first_count, offsets[second], second_count, first == second,
+              false, true, false, DirectCoulombRange::Full, 0, threshold, lease.certificate,
+              nullptr, nullptr, nullptr, nullptr, lease.window, nullptr, nullptr, count, begin);
+          direct_jk_check(cudaGetLastError());
+          launch_independent_jk_finite_kernel(plan->stream, lease.window, count,
+                                              plan->numerical_failure);
+          launch_store_coulomb_pair_rows(plan->stream, plan->canonical_pairs, rows, offsets[first],
+                                         first_count, offsets[second], second_count,
+                                         first == second, count, lease.window, lease.rows,
+                                         capacity.stride, begin);
+          direct_jk_check(cudaGetLastError());
+          begin += count;
+          submitted += count;
+        }
+        if (work) direct_jk_check(cudaStreamSynchronize(plan->stream));
+      }
+    int failure{};
+    DirectJkDownloadFence fence{plan->stream};
+    direct_jk_check(cudaMemcpyAsync(&failure, plan->numerical_failure, sizeof(int),
+                                    cudaMemcpyDeviceToHost, plan->stream));
+    fence.complete();
+    direct_jk_require(submitted == capacity.canonical_values && omitted <= submitted,
+                      "windowed Coulomb response source inventory drift");
+    if (failure)
+      throw DirectJkFailure{GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
+                            "nonfinite windowed Coulomb response values"};
+    direct_jk_check(runtime::resource_cuda_free(lease.window));
+    lease.window = nullptr;
+    direct_jk_check(runtime::resource_cuda_free(lease.certificate));
+    lease.certificate = nullptr;
+    const auto old_capacity = plan->allocations.capacity();
+    plan->allocations.push_back(lease.rows);
+    const auto host_growth = (plan->allocations.capacity() - old_capacity) * sizeof(void*);
+    plan->diagnostic.host_bytes += host_growth;
+    plan->diagnostic.host_preparation_bytes += host_growth;
+    plan->resident_coulomb_pairs = std::exchange(lease.rows, nullptr);
+    plan->resident_pair_stride = capacity.stride;
+    plan->device_bytes = total_bytes;
+    plan->diagnostic.device_bytes = diagnostic_bytes;
+    plan->diagnostic.resident_values_submitted = submitted;
+    plan->diagnostic.resident_values_completed = submitted - omitted;
+    bytes = capacity.row_bytes;
+    product_bound = capacity.products;
   });
 }
 
