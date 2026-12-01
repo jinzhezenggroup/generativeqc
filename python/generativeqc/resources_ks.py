@@ -26,6 +26,7 @@ from generativeqc_compiler.common.resources import (
     byte_product,
     checked_bytes,
 )
+from generativeqc_compiler.method import SemilocalXCPrimitive
 
 from ._cpu_force_resources import CPU_FORCE_HOST_CAP
 from ._cuda_force_resources import ordinary_cuda_force_limits
@@ -1366,6 +1367,58 @@ def configure_native_cuda_stationary_batch(
         _native.check(library, limit(batch, index, inventory["stationary"][mode]))
 
 
+def _standalone_named_ks_options(
+    method: str, options: KsOptions | None, backend: str, library: typing.Any
+) -> KsOptions | None:
+    """Apply the selected library's graph and grid policy to a dry run.
+
+    No library means offline planning. A catalog miss is possible for custom
+    and dynamic Libxc models; errors from a selected catalog are not misses.
+    Explicit scientific overrides remain on the compiler validation path.
+    """
+    if (
+        not isinstance(method, str)
+        or not hasattr(library, "generativeqc_ks_catalog_lookup_v3")
+        or (
+            options is not None
+            and (
+                type(options) is not KsOptions
+                or options.functional is not None
+                or options.composition is not None
+                or options._method_ir is not None
+            )
+        )
+    ):
+        return None
+
+    from . import _native
+    from ._named_ks import (
+        resolve_named_model,
+        select_cuda_execution_policy,
+        select_execution_policy,
+    )
+
+    selector = method.lower()
+    if backend == "cuda":
+        native_backend = _native.BACKEND_CUDA
+        select_policy = select_cuda_execution_policy
+    else:
+        native_backend = _native.BACKEND_CPU_REFERENCE
+        select_policy = select_execution_policy
+    named = resolve_named_model(library, selector, native_backend)
+    if named is None:
+        return None
+    policy = select_policy(library, selector, named.graph.identity, options)
+    return resolve_ks_options(
+        method,
+        options,
+        _named_graph=named.graph,
+        _named_policy=policy,
+        # The quote keys capacity by graph semantics, not snapshot declaration.
+        _preserve_named_declaration=False,
+    )
+
+
 def ks_resource_request(
     systems: typing.Any,
     *,
@@ -1402,6 +1455,8 @@ def ks_resource_request(
     arrays for the whole fleet, independently of the composed host budget.
     This opt-in requires native named full-range CPU execution. Forces need
     the separate native force inventory and prepared derivative capability.
+    With a selected library, standalone named requests use its authenticated
+    graph and backend grid policy, without creating an execution context.
     """
     if type(include_forces) is not bool:
         raise TypeError("include_forces must be boolean")
@@ -1433,14 +1488,21 @@ def ks_resource_request(
         # exact selector. Reuse it for native metadata; changed options, aliases
         # and separately selected profiles take ordinary resolution. All shape,
         # precision, native-provider and capacity admission below still runs.
-        model = (
-            ks_options
-            if (backend == "cuda" or _fitted is not None)
-            and type(ks_options) is KsOptions
+        if (
+            type(ks_options) is KsOptions
             and ks_options._resolved_selector is not None
             and ks_options._resolved_selector == method
-            else resolve_ks_options(method, ks_options)
-        )
+            and (
+                backend == "cuda"
+                or _fitted is not None
+                or ks_options._named_has_nonlocal is not None
+            )
+        ):
+            model = ks_options
+        else:
+            model = _standalone_named_ks_options(method, ks_options, backend, library)
+            if model is None:
+                model = resolve_ks_options(method, ks_options)
     except (TypeError, ValueError, NotImplementedError) as error:
         raise NotImplementedError(
             "KS planning requires a compiler-resolved native KS execution plan"
@@ -1889,13 +1951,20 @@ def ks_resource_request(
             or (not automatic_cuda and _fitted is None and not _cuda_energy_only)
         )
     )
+    # Graph receipts canonicalize component order and may label the same
+    # functional differently. Bind capacity to scientific composition, not
+    # that presentation; keep the public options payload unchanged.
+    options_identity = model.to_payload()
+    options_identity["functional"] = SemilocalXCPrimitive(
+        model.functional
+    ).semantic_payload()["functional"]
     controls = {
         "diis_history": diis_history,
         "max_iterations": max_iterations,
         "energy_tolerance": energy_tolerance,
         "density_tolerance": density_tolerance,
         "screening_tolerance": screening_tolerance,
-        "ks_options": model.to_payload(),
+        "ks_options": options_identity,
         "outputs": "energy+forces"
         if cuda_force_inventory or cpu_forces or native_nonlocal_forces
         else "energy",

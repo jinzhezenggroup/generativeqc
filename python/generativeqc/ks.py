@@ -1290,6 +1290,7 @@ def resolve_ks_options(
     *,
     _named_graph: MethodIR | None = None,
     _named_policy: "NamedExecutionPolicy | None" = None,
+    _preserve_named_declaration: bool = True,
 ) -> typing.Any:
     """Validate a MethodIR-resolved model before resource/native allocation."""
     if isinstance(options, KsOptions):
@@ -1331,7 +1332,7 @@ def resolve_ks_options(
         if electronic_projection is not None:
             native_named_ir = electronic_projection
     if _named_graph is not None:
-        if _automatic_libxc_prefix(method) is None:
+        if _preserve_named_declaration and _automatic_libxc_prefix(method) is None:
             # Stable declarations preserve their published functional identity.
             # The native receipt still supplies and validates the scientific graph.
             expected = _named_functional(named_ir, named_ir.identifier)
