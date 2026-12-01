@@ -6,6 +6,7 @@
 #include <new>
 #include <stdexcept>
 
+#include "dft/dispersion/gcp_resources.hpp"
 #include "generated_d4_derivative.hpp"
 #if GENERATIVEQC_HAS_CUDA
 #include "dft/dispersion/d4_cuda.hpp"
@@ -126,13 +127,17 @@ D4ResourceUsage d4_resource_usage(generativeqc_backend backend, std::uint64_t sy
   throw std::bad_alloc();
 }
 
-D4ResourceUsage ks_d4_resource_usage(generativeqc_backend backend,
-                                     std::span<const std::uint32_t> atom_counts) {
+namespace {
+
+R2scan3cCorrectionResourceUsage ks_correction_fleet_usage(
+    generativeqc_backend backend, std::span<const std::uint32_t> atom_counts, bool composite) {
   if (atom_counts.empty() || atom_counts.size() > std::numeric_limits<std::uint32_t>::max())
     throw std::invalid_argument("invalid KS D4 fleet shape");
-  D4ResourceUsage total{};
+  R2scan3cCorrectionResourceUsage result{};
+  auto& total = result.d4;
   total.system_count = static_cast<std::uint32_t>(atom_counts.size());
-  std::uint64_t largest_owner = 0;
+  std::uint64_t largest_d4 = 0;
+  std::uint64_t largest_correction = 0;
   // KS owns one correction per item, so each has one EEQ workspace slot and
   // its own immutable tables. This is intentionally not the ragged schedule.
   for (const auto atoms : atom_counts) {
@@ -148,13 +153,34 @@ D4ResourceUsage ks_d4_resource_usage(generativeqc_backend backend,
     total.maximum_atoms = std::max(total.maximum_atoms, atoms);
     total.worker_blocks += item.worker_blocks;
     total.workspace_slots += item.workspace_slots;
-    largest_owner = std::max(largest_owner,
-                             item.plan_host_bytes + item.execution_host_bytes + item.device_bytes);
+    auto item_charge = item.plan_host_bytes + item.execution_host_bytes + item.device_bytes;
+    largest_d4 = std::max(largest_d4, item_charge);
+    if (composite) {
+      const auto gcp = r2scan3c_gcp_resource_usage(backend, atoms);
+      if (!add_bytes(result.gcp_host_bytes, gcp.host_bytes) ||
+          !add_bytes(result.gcp_device_bytes, gcp.device_bytes) ||
+          !add_bytes(item_charge, gcp.host_bytes) || !add_bytes(item_charge, gcp.device_bytes))
+        throw std::bad_alloc();
+    }
+    largest_correction = std::max(largest_correction, item_charge);
   }
-  if (largest_owner > std::numeric_limits<std::uint64_t>::max() / total.system_count)
+  if (largest_correction > std::numeric_limits<std::uint64_t>::max() / total.system_count)
     throw std::bad_alloc();
-  total.maximum_bytes = largest_owner * total.system_count;
-  return total;
+  total.maximum_bytes = largest_d4 * total.system_count;
+  result.minimum_maximum_bytes = largest_correction * total.system_count;
+  return result;
+}
+
+}  // namespace
+
+D4ResourceUsage ks_d4_resource_usage(generativeqc_backend backend,
+                                     std::span<const std::uint32_t> atom_counts) {
+  return ks_correction_fleet_usage(backend, atom_counts, false).d4;
+}
+
+R2scan3cCorrectionResourceUsage ks_r2scan3c_resource_usage(
+    generativeqc_backend backend, std::span<const std::uint32_t> atom_counts) {
+  return ks_correction_fleet_usage(backend, atom_counts, true);
 }
 
 std::unique_ptr<D4Plan> D4Plan::prepare(

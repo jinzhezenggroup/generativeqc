@@ -580,14 +580,22 @@ class PreparedBatch:
             else frozenset()
         )
         direct_host_correction = False
-        if host_resources is not None and dispersion_request is not None:
+        if dispersion_request is not None:
             from .resources_d4 import cpu_native_only_request
 
             direct_host_correction = cpu_native_only_request(dispersion_request)
 
+        bound_direct_3c = (
+            self.resource_plan is not None
+            and direct_host_correction
+            and not self._cpu_df_plan
+            and calculator._density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and calculator._cpu_r2scan3c_catalog_binding() is not None
+        )
+
         self._cpu_direct_host_force_plan = "forces" in direct_host_observables
         self._cpu_direct_host_plan = (
-            host_resources is not None
+            (host_resources is not None or bound_direct_3c)
             and self.resource_plan is not None
             and calculator._device_name == "cpu"
             and request.name == "ks"
@@ -608,6 +616,10 @@ class PreparedBatch:
         )
         if not self._cpu_direct_host_plan:
             self._cpu_direct_host_force_plan = False
+            if bound_direct_3c:
+                raise NotImplementedError(
+                    "bound CPU Direct 3c plans require the native host lease"
+                )
         if host_resources is not None and not (
             self._cpu_df_plan
             or host_hessian_budget
@@ -710,6 +722,22 @@ class PreparedBatch:
                 or self._cpu_df_plan
             ):
                 native_graph = calculator.method_ir
+            if self._cpu_df_plan:
+                import json
+
+                catalog_manifest = json.loads(request.identity.schedule).get(
+                    "cpu_df_catalog_manifest_identity"
+                )
+                if catalog_manifest is not None:
+                    catalog_binding = calculator._cpu_r2scan3c_catalog_binding()
+                    if (
+                        catalog_binding != (native_name, catalog_manifest)
+                        or native_graph is None
+                        or native_graph.manifest_identity != catalog_manifest
+                    ):
+                        raise ValueError(
+                            "CPU fitted 3c resource plan differs from the bound native catalog"
+                        )
             if native_name is not None and calculator._cuda_intrinsic_pbe_d4:
                 # Native catalog admission checks the electronic carrier and
                 # replaces the scientific terms with the certified full graph.
@@ -821,12 +849,23 @@ class PreparedBatch:
                 if native_name is not None:
                     from ._named_ks import prepare_named_batch
 
-                    borrow = (
-                        host_resources._borrow(self._library)
-                        if host_resources is not None
-                        else nullcontext()
+                    # The prepared lease owns the ledger after this local handle
+                    # closes. A caller-supplied shared pool is only borrowed.
+                    pool_scope = (
+                        HostResources(self.resource_plan.peak_bytes["host"])
+                        if bound_direct_3c
+                        and cpu_direct_host_budget
+                        and host_resources is None
+                        else nullcontext(host_resources)
                     )
-                    with borrow as shared:
+                    with (
+                        pool_scope as active_pool,
+                        (
+                            active_pool._borrow(self._library)
+                            if active_pool is not None
+                            else nullcontext()
+                        ) as shared,
+                    ):
                         return prepare_named_batch(
                             self._library,
                             self._context,

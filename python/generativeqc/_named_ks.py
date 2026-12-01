@@ -7,6 +7,7 @@ owner executes and combines all terms before publishing its result.
 from __future__ import annotations
 
 import ctypes as ct
+import json
 from dataclasses import dataclass
 from enum import IntEnum
 from functools import lru_cache
@@ -554,6 +555,41 @@ def cuda_r2scan3c_resource_graph(graph: Any, backend: str) -> bool:
     )
 
 
+def cpu_r2scan3c_host_program(library: Any, graph: Any) -> bytes | None:
+    """Select CPU 3c only from the exact native bound catalog manifest.
+
+    CPU resource accounting needs both the meta-GGA AO-cache control and
+    the composed D4/gCP inventory. Older identity-only catalog ABIs cannot
+    authenticate the basis provenance required by this prepared owner.
+    """
+    if (
+        graph is None
+        or graph.identifier != "R2SCAN-3c"
+        or graph.basis is None
+        or getattr(library, "generativeqc_ks_catalog_lookup_v3", None) is None
+        or not all(
+            hasattr(library, symbol)
+            for symbol in (
+                "generativeqc_ks_catalog_name_v1",
+                "generativeqc_batch_prepare_named_ks_v1",
+                "generativeqc_resource_ks_cpu_fleet_v2",
+                "generativeqc_resource_ks_r2scan3c_v1",
+            )
+        )
+    ):
+        return None
+    selector = "r2scan-3c-uks" if graph.spin == "polarized" else "r2scan-3c-rks"
+    if not matches_bound_catalog_manifest(
+        library,
+        graph,
+        selector,
+        _native.BACKEND_CPU_REFERENCE,
+        legacy_identifier="R2SCAN-3c",
+    ):
+        return None
+    return select_named_program(library, graph, _native.BACKEND_CPU_REFERENCE)
+
+
 def has_d4_correction(graph: Any) -> bool:
     """Identify D4 on a resolved graph, independently of its carrier name."""
     from generativeqc_compiler.method import D4Spec, DispersionCorrectionPrimitive
@@ -597,12 +633,32 @@ def select_resource_program(calculator: Any, electronic_request: Any) -> bytes |
         isinstance(node, GeometricCounterpoisePrimitive) for node in graph.primitives
     )
     library = calculator._library
-    if composite and not (
-        cuda_r2scan3c_resource_graph(graph, calculator._device_name)
-        and getattr(calculator, "_cuda_r2scan_stationary", False)
-        and hasattr(library, "generativeqc_resource_ks_gcp_cuda_v1")
-    ):
-        return None
+    if composite:
+        if calculator._device_name == "cuda":
+            if not (
+                cuda_r2scan3c_resource_graph(graph, "cuda")
+                and getattr(calculator, "_cuda_r2scan_stationary", False)
+                and hasattr(library, "generativeqc_resource_ks_r2scan3c_v1")
+            ):
+                return None
+        elif calculator._device_name == "cpu":
+            cpu_binding = calculator._cpu_r2scan3c_catalog_binding()
+            if cpu_binding is None:
+                return None
+            from .resources_ks import native_cpu_df_program
+
+            controls = json.loads(electronic_request.identity.schedule)
+            if calculator._density_fitting_mode == _native.DENSITY_FITTING_NONE:
+                selector = controls.get("cpu_direct_3c_named_program")
+                manifest = controls.get("cpu_direct_3c_catalog_manifest_identity")
+            else:
+                program = native_cpu_df_program(electronic_request)
+                selector = None if program is None else program.decode("ascii")
+                manifest = controls.get("cpu_df_catalog_manifest_identity")
+            if selector != cpu_binding[0].decode("ascii") or manifest != cpu_binding[1]:
+                return None
+        else:
+            return None
     corrections = [
         node.specification
         for node in graph.primitives
@@ -614,7 +670,10 @@ def select_resource_program(calculator: Any, electronic_request: Any) -> bytes |
     energy_only = electronic_request.identity.observables == ("energy",)
     if (
         calculator._precision_mode != _native.PRECISION_FP64
-        or not hasattr(library, f"generativeqc_ks_{family}_resource_query_v1")
+        or (
+            not composite
+            and not hasattr(library, f"generativeqc_ks_{family}_resource_query_v1")
+        )
         or (
             calculator._device_name == "cuda"
             and (

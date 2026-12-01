@@ -256,7 +256,7 @@ def test_direct_cpu_ks_host_admission_rejects_unlisted_method() -> None:
     ).require_feasible()
     with HostResources(plan.peak_bytes["host"]) as pool:
         with pytest.raises(
-            NotImplementedError, match="named all-electron Direct CPU LDA/PBE"
+            NotImplementedError, match="named all-electron Direct CPU KS"
         ):
             calculator.prepare_batch([H2], resource_plan=plan, host_resources=pool)
         assert pool.snapshot().owner_count == 0

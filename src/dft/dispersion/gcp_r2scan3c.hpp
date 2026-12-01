@@ -25,12 +25,6 @@
 
 namespace generativeqc::dft::dispersion {
 
-/** Host staging charged to the named composite correction, including its
- * coordinate and gradient vectors even for energy-only preparation. */
-inline constexpr std::size_t r2scan3c_gcp_host_bytes(std::size_t atoms) {
-  return atoms * (sizeof(std::int32_t) + 6 * sizeof(double));
-}
-
 enum class GCPStatus : std::int32_t {
   success = 0,
   invalid_argument = 1,

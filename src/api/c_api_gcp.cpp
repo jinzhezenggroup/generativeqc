@@ -6,7 +6,7 @@
 #include "generativeqc/generativeqc.h"
 
 #if GENERATIVEQC_HAS_CUDA
-#include "dft/dispersion/gcp_cuda.hpp"
+#include "dft/dispersion/gcp_resources.hpp"
 #endif
 
 namespace {
@@ -33,8 +33,7 @@ extern "C" {
 
 const char* generativeqc_r2scan3c_gcp_provider_identity(void) { return "r2scan3c-gcp-cpu-v1"; }
 
-/** Private shape-only query for one retained native CUDA gCP owner.
- * Hessian staging belongs to the response ledger, not this primal layout. */
+/** Shape-only quote for the retained CUDA gCP owner used in split planning. */
 GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_gcp_cuda_v1(std::uint32_t atoms,
                                                                           std::uint64_t* output,
                                                                           std::size_t count) {
@@ -42,10 +41,10 @@ GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_gcp_cuda_v1(std::u
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
 #if GENERATIVEQC_HAS_CUDA
   try {
-    using namespace generativeqc::dft::dispersion;
-    const auto device_bytes = GcpCudaPlan::numeric_bytes(atoms);
-    output[0] = r2scan3c_gcp_host_bytes(atoms);
-    output[1] = device_bytes;
+    const auto usage = generativeqc::dft::dispersion::r2scan3c_gcp_resource_usage(
+        GENERATIVEQC_BACKEND_CUDA, atoms);
+    output[0] = usage.host_bytes;
+    output[1] = usage.device_bytes;
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
     return generativeqc::api::map_exception();
