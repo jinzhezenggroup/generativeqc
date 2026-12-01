@@ -42,7 +42,7 @@ def inventory(
     )
 
 
-@pytest.mark.parametrize("n", [1, 2, 7, 16, 64, 512, 768])
+@pytest.mark.parametrize("n", [1, 2, 7, 16, 31, 32, 64, 512, 768])
 @pytest.mark.parametrize("offset", [-1, 0, 1])
 def test_cache_is_charged_up_to_but_not_above_native_cap(n: int, offset: int) -> None:
     cap = 64 * 1024 * 1024
@@ -51,9 +51,14 @@ def test_cache_is_charged_up_to_but_not_above_native_cap(n: int, offset: int) ->
     reference = inventory(n, points, requires_first_ao_derivatives=False)
     expected = points * n * 32 if points * n * 32 <= cap else 0
     assert cached["ao_grid_cache"] == expected
-    # GGA also retains the historical four-jet tile allowance independently.
-    tile_extra = 3 * 8 * min(points, 31) * n
-    assert cached["scf_workspace"] - reference["scf_workspace"] == expected + tile_extra
+    # The derivative jets and optional panel are tile-local, not part of the
+    # cache. These 31-point tiles all fit the panel budget when n >= 32.
+    tile_bytes = 8 * min(points, 31) * n
+    panel_bytes = tile_bytes if n >= 32 else 0
+    assert (
+        cached["scf_workspace"] - reference["scf_workspace"]
+        == expected + 3 * tile_bytes + panel_bytes
+    )
     assert cached["retained"] == reference["retained"]
     assert cached["setup_workspace"] == reference["setup_workspace"]
 

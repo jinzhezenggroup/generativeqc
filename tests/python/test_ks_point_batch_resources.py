@@ -60,6 +60,25 @@ def _generate_stationary_nlc_parameters(folder: Path) -> None:
     )
 
 
+def _generate_host_split_hybrid_programs(folder: Path) -> None:
+    """Use the same host split-hybrid identities as the final-state validator."""
+    for method, stem in (("M06-2X", "m06_2x"), ("MN15", "mn15")):
+        subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools/generate_xc_split_hybrid_stationary.py"),
+                "--method",
+                method,
+                "--output",
+                str(folder / f"generated_{stem}_stationary_host.hpp"),
+                "--value-only",
+                "--host",
+            ],
+            check=True,
+            timeout=60,
+        )
+
+
 H2 = [(1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7))]
 CONTROLS = ("GENERATIVEQC_CUDA_XC_BATCH_TILES", "GENERATIVEQC_CUDA_XC_BATCH_BYTES")
 

@@ -1940,8 +1940,7 @@ bool make_tridiagonal_provider_workspace(std::int32_t orbital_count, int reducti
                                          int apply_work_elements, void* storage,
                                          std::size_t storage_bytes,
                                          TridiagonalProviderWorkspace& output) noexcept {
-  if (orbital_count <= 0 || orbital_count > kGfn2TridiagonalMaximumOrbitals ||
-      reduction_work_elements < 0 || apply_work_elements < 0) {
+  if (orbital_count <= 0 || reduction_work_elements < 0 || apply_work_elements < 0) {
     return false;
   }
   const std::size_t n = static_cast<std::size_t>(orbital_count);
@@ -2233,8 +2232,7 @@ Gfn2EigensolverLaunchResult tridiagonal_symmetric_eigensolve(
     cusolverDnHandle_t solver, const Gfn2EigensolverBucket& submission, double* matrices,
     double* eigenvalues, const Gfn2EigensolverDeviceWorkspace& workspace, int* info,
     cudaStream_t stream) noexcept {
-  if (submission.orbital_count <= 0 || submission.orbital_count > kGfn2TridiagonalMaximumOrbitals ||
-      submission.system_count <= 0) {
+  if (submission.orbital_count <= 0 || submission.system_count <= 0) {
     return invalid_argument();
   }
   int reduction_work_elements = 0;
@@ -2318,9 +2316,16 @@ Gfn2EigensolverLaunchResult symmetric_eigensolve(
     double* matrices, double* eigenvalues, const Gfn2EigensolverOptions& options,
     const Gfn2EigensolverDeviceWorkspace& workspace, int* info, cudaStream_t stream) noexcept {
   if (vectors == CUSOLVER_EIG_MODE_VECTOR &&
-      gfn2_eigensolver_uses_tridiagonal(options, policy_bucket)) {
-    return tridiagonal_symmetric_eigensolve(solver, submission, matrices, eigenvalues, workspace,
-                                            info, stream);
+      gfn2_eigensolver_requests_tridiagonal(options, policy_bucket)) {
+    if (submission.orbital_count != policy_bucket.orbital_count) return invalid_argument();
+    if (gfn2_tridiagonal_fits_shared_memory(submission.orbital_count,
+                                           options.tridiagonal_shared_memory_bytes)) {
+      return tridiagonal_symmetric_eigensolve(solver, submission, matrices, eigenvalues, workspace,
+                                              info, stream);
+    }
+    if (options.strategy == Gfn2EigensolverStrategy::kTridiagonalBisection) {
+      return invalid_argument();
+    }
   }
   const bool jacobi_requested = gfn2_eigensolver_uses_jacobi(options, submission.orbital_count);
   if (jacobi_requested && submission.orbital_count > kGfn2JacobiProviderMaximumOrbitals) {
@@ -3143,11 +3148,25 @@ Gfn2EigensolverLaunchResult query_gfn2_jacobi_bucket_workspace_cuda(
   return launch_success();
 }
 
+Gfn2EigensolverLaunchResult query_gfn2_tridiagonal_shared_memory_cuda(
+    std::size_t& shared_memory_bytes) noexcept {
+  shared_memory_bytes = 0u;
+  cudaFuncAttributes attributes{};
+  const cudaError_t status = cudaFuncGetAttributes(&attributes, tridiagonal_inverse_iteration_kernel);
+  if (status != cudaSuccess) return cuda_failure(status);
+  if (attributes.maxDynamicSharedSizeBytes > 0) {
+    shared_memory_bytes = static_cast<std::size_t>(attributes.maxDynamicSharedSizeBytes);
+  }
+  return launch_success();
+}
+
 Gfn2EigensolverLaunchResult query_gfn2_tridiagonal_bucket_workspace_cuda(
-    cusolverDnHandle_t solver, const Gfn2EigensolverBucket& bucket, const double* device_matrix,
-    const double* device_eigenvalues, Gfn2EigensolverWorkspaceRequirements& requirements) noexcept {
-  if (solver == nullptr || bucket.orbital_count <= 0 ||
-      bucket.orbital_count > kGfn2TridiagonalMaximumOrbitals || bucket.system_count <= 0 ||
+    cusolverDnHandle_t solver, const Gfn2EigensolverBucket& bucket, std::size_t shared_memory_bytes,
+    const double* device_matrix, const double* device_eigenvalues,
+    Gfn2EigensolverWorkspaceRequirements& requirements) noexcept {
+  if (solver == nullptr || !gfn2_tridiagonal_fits_shared_memory(bucket.orbital_count,
+                                                                shared_memory_bytes) ||
+      bucket.system_count <= 0 ||
       !is_aligned(device_matrix, alignof(double)) ||
       !is_aligned(device_eigenvalues, alignof(double))) {
     return invalid_argument();

@@ -552,6 +552,7 @@ struct Owner {
   bool failed{}, topology_ready{}, becke_normalize_supported{}, becke_normalize_cooperative{},
       becke_binary_scaled_requested{};
   bool becke_analytic{true}, becke_analytic_automatic{true};
+  size_t becke_analytic_adjustment_bytes{};
   void *center_pairs{};
 };
 struct NativeOwner {
@@ -576,11 +577,19 @@ int cudaGetDeviceProperties(cudaDeviceProp *p, int) {
 struct cudaFuncAttributes {
   int maxThreadsPerBlock = 1024;
   size_t sharedSizeBytes = 0;
+  int maxDynamicSharedSizeBytes = 65536;
 };
 template <bool> void phased_becke_normalize_cooperative() {}
-cudaFuncAttributes plain_attributes, scaled_attributes;
+template <bool> void analytic_becke_products() {}
+template <bool> void analytic_becke_motion() {}
+cudaFuncAttributes plain_attributes, scaled_attributes, products_attributes, motion_attributes;
 int cudaFuncGetAttributes(cudaFuncAttributes *out, void (*kernel)()) {
-  *out = kernel == phased_becke_normalize_cooperative<true> ? scaled_attributes : plain_attributes;
+  if (kernel == analytic_becke_products<false>)
+    *out = products_attributes;
+  else if (kernel == analytic_becke_motion<false>)
+    *out = motion_attributes;
+  else
+    *out = kernel == phased_becke_normalize_cooperative<true> ? scaled_attributes : plain_attributes;
   return 0;
 }
 size_t blocks(size_t x, size_t n) { return (x + n - 1) / n; }
@@ -802,7 +811,9 @@ int main() {
   // Exercise the public configurator directly: native_create's preflight
   // would otherwise hide an omitted exact-budget check in this entry point.
   char error[256]{};
-  auto configure = [&](size_t count, size_t headroom, bool scaled, bool normalize, int status) {
+  auto configure = [&](size_t count, size_t headroom, bool scaled, bool normalize, int status,
+                       bool automatic = true, size_t threads_per_point = 1,
+                       size_t adjustment_bytes = 0) {
     Owner owner;
     owner.atoms = count;
     owner.points = owner.geometry_lanes = points;
@@ -810,18 +821,31 @@ int main() {
     owner.bytes = 4096;
     owner.byte_budget = owner.bytes + headroom;
     owner.becke_binary_scaled_requested = scaled;
+    owner.becke_analytic_automatic = automatic;
+    owner.becke_threads_per_point = threads_per_point;
     const auto requested = phased_allocation(count, points);
     assert(stationary_configure_phased_becke_v1(&owner, requested, error, sizeof(error)) == status);
     assert(owner.phased_bytes == (status == 0 ? requested : 0));
     assert(owner.bytes == 4096 + owner.phased_bytes);
     assert(owner.becke_normalize_supported == normalize);
     assert(owner.becke_normalize_cooperative == normalize);
+    if (!status) {
+      assert(owner.becke_analytic == (!automatic ||
+             (threads_per_point > 1 && count <= stationary_becke_normalize_max_atoms)));
+      assert(owner.becke_analytic_adjustment_bytes == adjustment_bytes);
+    }
   };
   constexpr size_t normalize_atoms = 96;
   const auto normalize_bytes = phased_allocation(normalize_atoms, points);
   configure(normalize_atoms, normalize_bytes - 1, false, false, 1);
   configure(normalize_atoms, normalize_bytes, false, true, 0);
   configure(atoms, phase, false, false, 0);
+  configure(atoms, phase, false, false, 0, true, 64);
+  const auto table_bytes = atoms * sizeof(double);
+  motion_attributes.maxDynamicSharedSizeBytes = table_bytes;
+  configure(atoms, phase, false, false, 0, false, 64, table_bytes);
+  --motion_attributes.maxDynamicSharedSizeBytes;
+  configure(atoms, phase, false, false, 0, false, 64);
   props.maxThreadsDim[1] = 31;
   configure(normalize_atoms, normalize_bytes, false, false, 0);
   props.maxThreadsDim[1] = 32;

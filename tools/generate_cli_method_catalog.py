@@ -198,13 +198,12 @@ def _admit(plan: Any) -> tuple[bool, bool, str, str]:
         return True, cuda, str(record["scf_domain"]), ""
 
     if _match_split(plan):
-        return False, True, "libxc-7.0/split-global-hybrid-v1", ""
+        return not plan.post_scf, True, "libxc-7.0/split-global-hybrid-v1", ""
     # The correction check above already admitted D3/D4 independently of SCF.
     if find_host_range_point(replace(plan, post_scf=())) is not None:
         return True, False, HOST_RANGE_DOMAIN, ""
     if (
         not plan.nonlocal_correlation
-        and not plan.post_scf
         and not plan.semilocal.functional.range_omega
         and len(plan.exchange) <= 1
         and all(

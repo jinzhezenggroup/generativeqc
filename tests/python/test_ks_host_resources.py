@@ -38,6 +38,8 @@ def phase_query(library: typing.Any) -> typing.Any:
         (7, 7, 1, (64 << 20) // 32 // 7, 256),
         (7, 7, 1, (64 << 20) // 32 // 7 + 1, 256),
         (500, 500, 0, 9216, 512),
+        (512, 512, 0, 9216, 1024),
+        (512, 512, 0, 9216, 1025),
     ),
 )
 def test_native_matches_independent_portable_lifetime_bound(
