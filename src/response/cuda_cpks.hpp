@@ -76,6 +76,9 @@ struct CudaCpksResult {
   bool converged() const noexcept { return status == CudaCpksStatus::converged; }
 };
 
+/** Assembly-only rejection marker; never a numerical RHS failure bit. */
+inline constexpr int cuda_cpks_dense_column_rejected = 1 << 30;
+
 /** Sticky receipt for one dense transaction. A caller zeroes this device
  * storage before submission and reads it once with the outer assembly audit. */
 struct CudaCpksDenseReceipt {

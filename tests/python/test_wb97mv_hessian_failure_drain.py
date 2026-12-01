@@ -19,6 +19,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 _RUNTIME = r"""
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -29,13 +30,19 @@ _RUNTIME = r"""
 #include <stdexcept>
 #include <vector>
 using cudaStream_t = void*;
+using cudaGraph_t = void*;
+using cudaGraphExec_t = void*;
 using cudaError_t = int;
 constexpr int cudaSuccess=0, cudaErrorInvalidResourceHandle=1, cudaErrorUnknown=2, cudaErrorInvalidValue=3;
 constexpr int cudaMemcpyDeviceToDevice=0, cudaMemcpyHostToDevice=1, cudaMemcpyDeviceToHost=2;
 // The queued CUDA double supplies the types for the real transaction flags.
 #include "dft/cuda_grid_geometry.hpp"
+#include "response/cuda_cpks.hpp"
 using generativeqc::dft::cuda_grid_cartesian_repair_exhausted;
 using generativeqc::dft::cuda_grid_geometry_invalid;
+using generativeqc::dft::cuda_grid_use_repair_placeholder;
+namespace response = generativeqc::response;
+response::CudaGmresReplay::~CudaGmresReplay() = default;
 namespace q {
 struct Task {const void* source; std::function<void()> run;};
 std::vector<Task> pending;
@@ -43,7 +50,8 @@ int calls=0, fail=0, fences=0, launches=0, fail_launch=0, late_staging=0;
 bool throw_compute=false, converge=true, reject=false;
 enum class DenseFault { repair, upstream_repair, invalid_geometry, submission_with_repair,
                         repeated_repair, mixed_repair, mixed_upstream_repair,
-                        separate_column_faults, upstream_with_bad_column };
+                        separate_column_faults, upstream_with_bad_column,
+                        upstream_with_nonfinite_input, upstream_with_nonfinite_column };
 struct DenseProbe {
   double* output{};
   DenseFault fault{};
@@ -96,20 +104,6 @@ using std::vector<T>::vector;
 namespace maps {unsigned blocks(std::size_t n){return unsigned(n);}}
 void unit(double* p,std::size_t n,std::size_t i){
 q::pending.push_back({nullptr,[=]{std::fill(p,p+n,0);p[i]=1;}});}
-namespace response {
-enum class CudaGmresStatus {running, converged};
-enum class CudaCpksStatus {running, converged, linear_solve_failed};
-enum class CudaCpksResidentPrecision {fp64};
-struct CudaGmresReceipt{
-int code{};std::size_t iterations{},restarts{};
-double rhs_norm{},residual_norm{},tolerance{};
-std::size_t operator_actions{},preconditioner_actions{};CudaGmresStatus status{};};
-struct CudaCpksDenseReceipt{
-std::size_t iterations{};CudaGmresReceipt last;
-CudaCpksStatus failure{};int upstream_flags{};};
-struct CudaCpksDenseReplay{
-CudaCpksDenseReceipt* receipt;int *column_status,*upstream_status;struct{} solver;};
-}
 struct DenseAssemblyAudit{
 std::size_t completed;int failed;response::CudaCpksDenseReceipt cpks;};
 void store_column(const double* p,std::size_t n,std::size_t i,const int* status,
@@ -125,7 +119,7 @@ struct CudaKsWb97mvHessianResult{
 CudaKsWb97mvHessianStatus status=CudaKsWb97mvHessianStatus::failed;
 const char* failure_check{};
 std::size_t completed_directions{};
-struct{response::CudaGmresReceipt gmres;response::CudaCpksStatus status{};}response;
+response::CudaCpksResult response;
 bool converged()const{return status==CudaKsWb97mvHessianStatus::converged;}};
 struct Atom{int atomic_number{1};std::array<double,3> position{};double ionic_charge()const{return 1;}};
 struct Primary{struct System{std::vector<Atom> atoms{Atom{},Atom{}};
@@ -200,7 +194,8 @@ const bool probing=dense&&q::dense.output;
 const auto fault=q::dense.fault;
 // Most cases leave a completed private first column; the separate-column cases
 // instead inject an independent geometry failure before the repair exhaustion.
-const bool bad_first=probing&&allow_cartesian_column&&column==0&&
+const bool first_column=probing&&allow_cartesian_column&&column==0;
+const bool bad_first=first_column&&
     (fault==q::DenseFault::separate_column_faults||fault==q::DenseFault::upstream_with_bad_column);
 const bool inject=probing&&column==1&&
     (allow_cartesian_column||fault==q::DenseFault::repeated_repair);
@@ -222,13 +217,25 @@ if(replay){
   const bool upstream=inject&&(fault==q::DenseFault::upstream_repair||
                                fault==q::DenseFault::mixed_upstream_repair||
                                fault==q::DenseFault::upstream_with_bad_column||
+                               fault==q::DenseFault::upstream_with_nonfinite_input||
+                               fault==q::DenseFault::upstream_with_nonfinite_column||
                                fault==q::DenseFault::submission_with_repair);
   q::pending.push_back({nullptr,[=]{
-    // In the upstream case only the CPKS receipt carries the detailed bit.
-    *status=(upstream?1:flags)|(q::converge?0:1);
-    audit->last.code=int(response::CudaGmresStatus::converged);
-    if(upstream)audit->upstream_flags|=flags;
-    if(upstream||!q::converge)audit->failure=response::CudaCpksStatus::linear_solve_failed;
+    *status=flags;
+    if(audit->failure==response::CudaCpksStatus::running){
+      audit->last.code=int(response::CudaGmresStatus::converged);
+      if(upstream||!q::converge){
+        // Model the grid-to-RHS producer and finite gate, then OR the same two
+        // status words as the real CPKS receipt (before setting its marker).
+        const double xc=upstream&&!cuda_grid_use_repair_placeholder(flags)?NAN:0.0;
+        const int detail=upstream?flags:0;
+        if(!std::isfinite(xc)||fault==q::DenseFault::upstream_with_nonfinite_input)*status=1;
+        audit->upstream_flags=*status|detail;
+        audit->failure=response::CudaCpksStatus::linear_solve_failed;
+      }
+    }
+    if(upstream||!q::converge)*status|=response::cuda_cpks_dense_column_rejected;
+    if(first_column&&fault==q::DenseFault::upstream_with_nonfinite_column)*status|=1;
   }});
   // A submission error takes precedence even if already queued work reports
   // exhaustion and both failures would otherwise return InvalidValue.
@@ -322,7 +329,9 @@ check_dense_retry(stream,true,q::DenseFault::submission_with_repair,1,false);
 check_dense_retry(stream,true,q::DenseFault::mixed_upstream_repair,1,false);
 check_dense_retry(stream,true,q::DenseFault::separate_column_faults,1,false,0);
 check_dense_retry(stream,true,q::DenseFault::upstream_with_bad_column,1,false,0);
-controls+=5;
+check_dense_retry(stream,true,q::DenseFault::upstream_with_nonfinite_input,1,false);
+check_dense_retry(stream,true,q::DenseFault::upstream_with_nonfinite_column,1,false,0);
+controls+=7;
 {
 q::reset();CudaKsWb97mvHessian owner;owner.impl_->stream=stream;
 double input[2]{1,2},output[4]{27,27,27,27};CudaKsWb97mvHessianResult result;

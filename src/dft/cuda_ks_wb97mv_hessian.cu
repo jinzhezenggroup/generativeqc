@@ -2258,10 +2258,10 @@ cudaError_t CudaKsWb97mvHessian::hessian_attempt(double* output, cudaStream_t st
         gmres.operator_actions = 2 * last.iterations;
         gmres.preconditioner_actions = last.iterations;
         if (columns.cpks.upstream_flags) {
-          // Deferred CPKS sets the generic bit in the column audit even when
-          // its only upstream failure was repair exhaustion. Retain any other
-          // audit bits, including failures from different columns.
-          const auto other_failures = columns.failed & ~(1 | cuda_grid_cartesian_repair_exhausted);
+          // Ignore only the assembly marker emitted by CPKS, not generic
+          // numerical failures in this receipt or another column.
+          const auto other_failures = columns.failed & ~(response::cuda_cpks_dense_column_rejected |
+                                                         cuda_grid_cartesian_repair_exhausted);
           const auto upstream_flags = columns.cpks.upstream_flags | other_failures;
           repair_exhausted =
               pending == cudaSuccess && upstream_flags == cuda_grid_cartesian_repair_exhausted;
