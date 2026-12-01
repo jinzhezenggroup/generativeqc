@@ -547,7 +547,11 @@ def test_cpu_ecp_work_rejects_before_compilation_and_recovers(
             kwargs["max_host_bytes"] = 256 << 20
         result = complete_rks_gradient_diagnostic(state, basis, **kwargs)
         limits = {
-            "max_primitive_records": result.work["primitive_records"],
+            # Prepared Direct reports fewer executed records, but admission
+            # still gates on the full legacy bound before consulting the quote.
+            "max_primitive_records": result.work.get(
+                "legacy_direct_primitive_record_bound", result.work["primitive_records"]
+            ),
             "max_grid_points": result.work["xc_points"],
             "max_grid_pair_visits": result.work["grid_pair_work_bound"],
             "max_ecp_pair_samples": result.work["ecp_quadrature_pair_samples"],
@@ -559,6 +563,9 @@ def test_cpu_ecp_work_rejects_before_compilation_and_recovers(
         with monkeypatch.context() as patch:
             patch.setattr(module, "_PrimitiveExecutor", forbidden)
             patch.setattr(NativeKsSnapshot, "ecp_derivatives", forbidden)
+            patch.setattr(
+                NativeKsSnapshot, "cpu_direct_integral_derivatives", forbidden
+            )
             for name, bound in limits.items():
                 with pytest.raises(ValueError, match="work budget"):
                     complete_rks_gradient_diagnostic(

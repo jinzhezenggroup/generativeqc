@@ -306,6 +306,10 @@ class CudaXcPlan {
   void prepare_point_batches(std::size_t requested_tiles, std::size_t device_budget,
                              bool compact = false, bool ragged = false);
   const CudaXcPointBatchPlan& point_batch_plan() const noexcept { return point_batch_plan_; }
+  /** Store selected FP64 AO panels on this immutable basis and quadrature.
+   * The supplied optional capacity covers the complete table. */
+  void prepare_resident_ao(std::size_t device_budget);
+  std::size_t resident_ao_bytes() const noexcept { return resident_ao_bytes_; }
   /** Setup-only provider preparation within an explicit additional allowance.
    * Zero retains the generated incumbent. The allowance is separate from the
    * numeric arena and covers opaque provider storage plus any compact-output
@@ -453,6 +457,8 @@ class CudaXcPlan {
   CudaXcPointBatchLauncher point_batch_launcher_{};
   CudaXcPointBatchPlan point_batch_plan_;
   double* point_batch_arena_{};
+  double* resident_ao_{};
+  std::size_t resident_ao_bytes_{};
   std::unique_ptr<tensor::PreparedSymmetricProduct> potential_binding_;
   // Fixed full/tail slots avoid storage proportional to dense grid size.
   std::array<CudaXcDensityBinding, 2> strict_density_, admitted_density_;
@@ -506,6 +512,9 @@ std::unique_ptr<tensor::PreparedPanelProduct> prepare_density_provider(
 void select_ao(const CudaXcLayout& layout, cudaStream_t stream, const double* basis,
                const double* points, std::size_t count, double cutoff, double* ao, double* work,
                int* error, unsigned* host_flags);
+void populate_selected_ao(const CudaXcLayout& layout, cudaStream_t stream, const double* basis,
+                          const double* points, const std::vector<std::size_t>& offsets,
+                          const std::size_t* ids, double* output, int* error);
 /** Discover a bounded chunk using the existing AO predicate. Scratch consists
  * of the dense AO/work panels and at most 3*tile_points offsets in point_totals.
  * The only host publication is tile_count absolute CSR offsets after one fence;
@@ -544,7 +553,8 @@ void enqueue(const CudaXcLayout& layout, CudaXcPointLauncher point_launcher, cud
              const tensor::PreparedSymmetricProduct* potential_binding = nullptr,
              const CudaXcPointBatchPlan& point_batch_plan = {},
              CudaXcPointBatchLauncher point_batch_launcher = nullptr,
-             double* point_batch_arena = nullptr, CudaXcOccupiedDensity occupied = {});
+             double* point_batch_arena = nullptr, CudaXcOccupiedDensity occupied = {},
+             const double* resident_ao = nullptr);
 void enqueue_nonlocal_potential(const CudaXcLayout& layout, cudaStream_t stream,
                                 const double* basis, const double* points,
                                 const double* effective_weights, const double* total_gradient,

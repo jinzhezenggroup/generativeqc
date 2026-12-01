@@ -1,0 +1,404 @@
+{
+  "schema": "rmd17-h100-qualification-v1",
+  "sources": {
+    "baseline": {
+      "source": {
+        "revision": "f990ad1a7b285d3dd8b76e555cdbcbb659e4d93f",
+        "native_source_identity": "98f3c8b1529777b767d3f9290aff01890786e8a5d4d17d5ad07a6e7729535831",
+        "source_archive_sha256": "bb63338d9ed625ddf40bc93aea5f2646a1ba056f18dcaf29c2a45d00e945cb03"
+      },
+      "library_sha256": "986e80cde1bc0ae9f014d7606d50311cfddbb10ba20371785edc84e34282848c",
+      "build_gpu": "NVIDIA H100 80GB HBM3, GPU-eb7a8ac4-e805-adec-0cda-fa1459de0b76, 9.0, 595.58.03, 700.00 W",
+      "cache": "sccache 0.16.0",
+      "cache_wrapped_commands": 638,
+      "configure": [
+        "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python",
+        "-m",
+        "cmake",
+        "-S",
+        "/tmp/gqc-rmd17-20261201-dev/source",
+        "-B",
+        "/tmp/gqc-rmd17-20261201-dev/build",
+        "-G",
+        "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_CXX_COMPILER=/usr/bin/g++-12",
+        "-DCMAKE_CUDA_COMPILER=/opt/generativeqc-reuse/cuda-12.9/bin/nvcc",
+        "-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12",
+        "-DCMAKE_CXX_COMPILER_LAUNCHER=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/sccache",
+        "-DCMAKE_CUDA_COMPILER_LAUNCHER=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/sccache",
+        "-DPython3_EXECUTABLE=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python",
+        "-DOpenBLAS_DIR=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/lib/python3.11/site-packages/scipy_openblas32/lib/cmake/openblas",
+        "-DGENERATIVEQC_CPU_LINALG_PROVIDER=openblas",
+        "-DCMAKE_CUDA_ARCHITECTURES=90",
+        "-DGENERATIVEQC_CUDA_ARCHITECTURES=90",
+        "-DGENERATIVEQC_ENABLE_CUDA=ON",
+        "-DGENERATIVEQC_ENABLE_AOT_SHELLS=ON",
+        "-DGENERATIVEQC_AOT_PROFILE=portable_cuda",
+        "-DGENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT=ON",
+        "-DGENERATIVEQC_ENABLE_NATIVE_STATIONARY_CUDA=ON",
+        "-DGENERATIVEQC_STATIONARY_AOT_PROFILES=pbe_rks;wb97mv_rks;wb97mv_uks",
+        "-DGENERATIVEQC_ENABLE_STATIONARY_CPU_FORCE_AOT=OFF",
+        "-DGENERATIVEQC_BUILD_TESTS=OFF",
+        "-DGENERATIVEQC_BUILD_CLI=OFF",
+        "-DGENERATIVEQC_CUDA_DIRECT_DEVICE_LINK=ON",
+        "-DGENERATIVEQC_CUDA_COMPILE_JOBS=8",
+        "-DGENERATIVEQC_AOT_COMPILE_JOBS=8",
+        "-DGENERATIVEQC_AOT_SHARDS=8"
+      ],
+      "stages": [
+        {
+          "name": "start-cache",
+          "seconds": 0.013869285583496094,
+          "returncode": 0
+        },
+        {
+          "name": "cache-before",
+          "seconds": 0.0039014816284179688,
+          "returncode": 0
+        },
+        {
+          "name": "configure",
+          "seconds": 7.935553789138794,
+          "returncode": 0
+        },
+        {
+          "name": "build",
+          "seconds": 2391.3074498176575,
+          "returncode": 0
+        },
+        {
+          "name": "aot-audit",
+          "seconds": 0.9819941520690918,
+          "returncode": 0
+        },
+        {
+          "name": "cache-after",
+          "seconds": 0.005231618881225586,
+          "returncode": 0
+        }
+      ],
+      "run": {
+        "start_unix": 1796129260.0807028,
+        "source_revision": "f990ad1a7b285d3dd8b76e555cdbcbb659e4d93f",
+        "block": "measure",
+        "selected": [
+          "aspirin",
+          "azobenzene"
+        ],
+        "protocol_hashes": {
+          "dft_stream.py": "273dbb5bcfd4918034bca71a2fa364476c89860e9c3cbb9a9a7ff8343aaf7d6a",
+          "run_streams.py": "f64a421fb54393dce1d3b658e20806ad5b248fcd0d1032a81c9e235d543fc047",
+          "gates-measure.json": "ac038cc2b88a79d973ffb6a62e689a22bf80f663e2e992c4f12f5964dee83e4c",
+          "bse_inputs.py": "f459cdd121ac7226f28de3b31b30f6c2c8ac90b40250da3243b526350f213b59"
+        },
+        "library_sha256": "986e80cde1bc0ae9f014d7606d50311cfddbb10ba20371785edc84e34282848c",
+        "native_source_identity": "98f3c8b1529777b767d3f9290aff01890786e8a5d4d17d5ad07a6e7729535831",
+        "gpu": "NVIDIA H100 80GB HBM3, GPU-ca7c7e84-8c9b-4e3b-cb6d-6ed8a6e1796d, 9.0, 595.58.03, 700.00 W",
+        "hostname": "job-f91ce59e-a74e-4965-9273-cff02f588d36-worker-0",
+        "ratios": {
+          "aspirin": {
+            "steady": 0.8982575097300988,
+            "end_to_end": 1.0337470644260995
+          },
+          "azobenzene": {
+            "steady": 0.7312571447988732,
+            "end_to_end": 0.8200893054393653
+          }
+        },
+        "status": "measured",
+        "end_unix": 1796129942.9411557
+      },
+      "runner_sha256": "df1364bd0842b7861cf984c8e8abee64f09047aea2510d32e734b177e1fbc548"
+    },
+    "candidate": {
+      "source": {
+        "revision": "867003a4f2526ef653ab5e2cdc71ad94c6ec2670",
+        "native_source_identity": "a2e927603d5712a3a7acc14103e8604e274230bc0d05885aae18877c76ca2170",
+        "source_archive_sha256": "725585619db9d5d250260d72a16def3470130c12a755563a018b8a0fa02660ba"
+      },
+      "library_sha256": "e2ed2a0d09667c8e545fd187d6adda4f93045845ff73f05274e2583d5cf8531f",
+      "build_gpu": "NVIDIA H100 80GB HBM3, GPU-0caa02d3-0749-e533-3f57-383d8f21af46, 9.0, 595.58.03, 700.00 W",
+      "cache": "sccache 0.16.0",
+      "cache_wrapped_commands": 638,
+      "configure": [
+        "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python",
+        "-m",
+        "cmake",
+        "-S",
+        "/tmp/gqc-rmd17-20261201-dev/source",
+        "-B",
+        "/tmp/gqc-rmd17-20261201-dev/build",
+        "-G",
+        "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_CXX_COMPILER=/usr/bin/g++-12",
+        "-DCMAKE_CUDA_COMPILER=/opt/generativeqc-reuse/cuda-12.9/bin/nvcc",
+        "-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12",
+        "-DCMAKE_CXX_COMPILER_LAUNCHER=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/sccache",
+        "-DCMAKE_CUDA_COMPILER_LAUNCHER=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/sccache",
+        "-DPython3_EXECUTABLE=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python",
+        "-DOpenBLAS_DIR=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/lib/python3.11/site-packages/scipy_openblas32/lib/cmake/openblas",
+        "-DGENERATIVEQC_CPU_LINALG_PROVIDER=openblas",
+        "-DCMAKE_CUDA_ARCHITECTURES=90",
+        "-DGENERATIVEQC_CUDA_ARCHITECTURES=90",
+        "-DGENERATIVEQC_ENABLE_CUDA=ON",
+        "-DGENERATIVEQC_ENABLE_AOT_SHELLS=ON",
+        "-DGENERATIVEQC_AOT_PROFILE=portable_cuda",
+        "-DGENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT=ON",
+        "-DGENERATIVEQC_ENABLE_NATIVE_STATIONARY_CUDA=ON",
+        "-DGENERATIVEQC_STATIONARY_AOT_PROFILES=pbe_rks;wb97mv_rks;wb97mv_uks",
+        "-DGENERATIVEQC_ENABLE_STATIONARY_CPU_FORCE_AOT=OFF",
+        "-DGENERATIVEQC_BUILD_TESTS=OFF",
+        "-DGENERATIVEQC_BUILD_CLI=OFF",
+        "-DGENERATIVEQC_CUDA_DIRECT_DEVICE_LINK=ON",
+        "-DGENERATIVEQC_CUDA_COMPILE_JOBS=8",
+        "-DGENERATIVEQC_AOT_COMPILE_JOBS=8",
+        "-DGENERATIVEQC_AOT_SHARDS=8"
+      ],
+      "stages": [
+        {
+          "name": "start-cache",
+          "seconds": 0.012618303298950195,
+          "returncode": 0
+        },
+        {
+          "name": "cache-before",
+          "seconds": 0.004170417785644531,
+          "returncode": 0
+        },
+        {
+          "name": "configure",
+          "seconds": 9.940298557281494,
+          "returncode": 0
+        },
+        {
+          "name": "build",
+          "seconds": 832.0708198547363,
+          "returncode": 0
+        },
+        {
+          "name": "aot-audit",
+          "seconds": 1.4640700817108154,
+          "returncode": 0
+        },
+        {
+          "name": "cache-after",
+          "seconds": 0.005064725875854492,
+          "returncode": 0
+        }
+      ],
+      "run": {
+        "start_unix": 1796129438.9880028,
+        "source_revision": "867003a4f2526ef653ab5e2cdc71ad94c6ec2670",
+        "block": "measure",
+        "selected": [
+          "aspirin",
+          "azobenzene",
+          "benzene",
+          "ethanol",
+          "malonaldehyde",
+          "naphthalene",
+          "paracetamol",
+          "salicylic",
+          "toluene",
+          "uracil"
+        ],
+        "protocol_hashes": {
+          "dft_stream.py": "273dbb5bcfd4918034bca71a2fa364476c89860e9c3cbb9a9a7ff8343aaf7d6a",
+          "run_streams.py": "f64a421fb54393dce1d3b658e20806ad5b248fcd0d1032a81c9e235d543fc047",
+          "gates-measure.json": "ac038cc2b88a79d973ffb6a62e689a22bf80f663e2e992c4f12f5964dee83e4c",
+          "bse_inputs.py": "f459cdd121ac7226f28de3b31b30f6c2c8ac90b40250da3243b526350f213b59"
+        },
+        "library_sha256": "e2ed2a0d09667c8e545fd187d6adda4f93045845ff73f05274e2583d5cf8531f",
+        "native_source_identity": "a2e927603d5712a3a7acc14103e8604e274230bc0d05885aae18877c76ca2170",
+        "gpu": "NVIDIA H100 80GB HBM3, GPU-0caa02d3-0749-e533-3f57-383d8f21af46, 9.0, 595.58.03, 700.00 W",
+        "hostname": "job-1b029612-a4cb-4413-83ba-1e7c1df98cd2-worker-0",
+        "ratios": {
+          "aspirin": {
+            "steady": 1.297276065870945,
+            "end_to_end": 1.402094138686404
+          },
+          "azobenzene": {
+            "steady": 1.1682980809705423,
+            "end_to_end": 1.257337047584662
+          },
+          "benzene": {
+            "steady": 1.5287082223417783,
+            "end_to_end": 1.9177105120528823
+          },
+          "ethanol": {
+            "steady": 2.5012303873521335,
+            "end_to_end": 2.9497859609624117
+          },
+          "malonaldehyde": {
+            "steady": 2.0149838610050934,
+            "end_to_end": 2.4667851910737446
+          },
+          "naphthalene": {
+            "steady": 1.659003937312684,
+            "end_to_end": 1.8604829787340174
+          },
+          "paracetamol": {
+            "steady": 1.6710272393748904,
+            "end_to_end": 1.867481965083304
+          },
+          "salicylic": {
+            "steady": 1.4465277621309764,
+            "end_to_end": 1.6152611441944804
+          },
+          "toluene": {
+            "steady": 1.4049707390568253,
+            "end_to_end": 1.6765910362390382
+          },
+          "uracil": {
+            "steady": 1.5979676532835638,
+            "end_to_end": 1.8064341209399783
+          }
+        },
+        "status": "measured",
+        "end_unix": 1796131237.3347895
+      },
+      "runner_sha256": "df1364bd0842b7861cf984c8e8abee64f09047aea2510d32e734b177e1fbc548"
+    },
+    "parent-control": {
+      "source": {
+        "revision": "f990ad1a7b285d3dd8b76e555cdbcbb659e4d93f",
+        "native_source_identity": "98f3c8b1529777b767d3f9290aff01890786e8a5d4d17d5ad07a6e7729535831",
+        "source_archive_sha256": "bb63338d9ed625ddf40bc93aea5f2646a1ba056f18dcaf29c2a45d00e945cb03"
+      },
+      "library_sha256": "986e80cde1bc0ae9f014d7606d50311cfddbb10ba20371785edc84e34282848c",
+      "build_gpu": "NVIDIA H100 80GB HBM3, GPU-eb7a8ac4-e805-adec-0cda-fa1459de0b76, 9.0, 595.58.03, 700.00 W",
+      "cache": "sccache 0.16.0",
+      "cache_wrapped_commands": 638,
+      "configure": [
+        "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python",
+        "-m",
+        "cmake",
+        "-S",
+        "/tmp/gqc-rmd17-20261201-dev/source",
+        "-B",
+        "/tmp/gqc-rmd17-20261201-dev/build",
+        "-G",
+        "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_CXX_COMPILER=/usr/bin/g++-12",
+        "-DCMAKE_CUDA_COMPILER=/opt/generativeqc-reuse/cuda-12.9/bin/nvcc",
+        "-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12",
+        "-DCMAKE_CXX_COMPILER_LAUNCHER=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/sccache",
+        "-DCMAKE_CUDA_COMPILER_LAUNCHER=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/sccache",
+        "-DPython3_EXECUTABLE=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python",
+        "-DOpenBLAS_DIR=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/lib/python3.11/site-packages/scipy_openblas32/lib/cmake/openblas",
+        "-DGENERATIVEQC_CPU_LINALG_PROVIDER=openblas",
+        "-DCMAKE_CUDA_ARCHITECTURES=90",
+        "-DGENERATIVEQC_CUDA_ARCHITECTURES=90",
+        "-DGENERATIVEQC_ENABLE_CUDA=ON",
+        "-DGENERATIVEQC_ENABLE_AOT_SHELLS=ON",
+        "-DGENERATIVEQC_AOT_PROFILE=portable_cuda",
+        "-DGENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT=ON",
+        "-DGENERATIVEQC_ENABLE_NATIVE_STATIONARY_CUDA=ON",
+        "-DGENERATIVEQC_STATIONARY_AOT_PROFILES=pbe_rks;wb97mv_rks;wb97mv_uks",
+        "-DGENERATIVEQC_ENABLE_STATIONARY_CPU_FORCE_AOT=OFF",
+        "-DGENERATIVEQC_BUILD_TESTS=OFF",
+        "-DGENERATIVEQC_BUILD_CLI=OFF",
+        "-DGENERATIVEQC_CUDA_DIRECT_DEVICE_LINK=ON",
+        "-DGENERATIVEQC_CUDA_COMPILE_JOBS=8",
+        "-DGENERATIVEQC_AOT_COMPILE_JOBS=8",
+        "-DGENERATIVEQC_AOT_SHARDS=8"
+      ],
+      "stages": [
+        {
+          "name": "start-cache",
+          "seconds": 0.013869285583496094,
+          "returncode": 0
+        },
+        {
+          "name": "cache-before",
+          "seconds": 0.0039014816284179688,
+          "returncode": 0
+        },
+        {
+          "name": "configure",
+          "seconds": 7.935553789138794,
+          "returncode": 0
+        },
+        {
+          "name": "build",
+          "seconds": 2391.3074498176575,
+          "returncode": 0
+        },
+        {
+          "name": "aot-audit",
+          "seconds": 0.9819941520690918,
+          "returncode": 0
+        },
+        {
+          "name": "cache-after",
+          "seconds": 0.005231618881225586,
+          "returncode": 0
+        }
+      ],
+      "run": {
+        "source_revision": "f990ad1a7b285d3dd8b76e555cdbcbb659e4d93f",
+        "native_source_identity": "98f3c8b1529777b767d3f9290aff01890786e8a5d4d17d5ad07a6e7729535831",
+        "library_sha256": "986e80cde1bc0ae9f014d7606d50311cfddbb10ba20371785edc84e34282848c",
+        "start_unix": 1796129807.7242904,
+        "gpu": "NVIDIA H100 80GB HBM3, GPU-eb7a8ac4-e805-adec-0cda-fa1459de0b76, 9.0, 595.58.03, 700.00 W",
+        "hostname": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "selected": [
+          "aspirin",
+          "azobenzene",
+          "benzene",
+          "ethanol",
+          "malonaldehyde",
+          "naphthalene",
+          "paracetamol",
+          "salicylic",
+          "toluene",
+          "uracil"
+        ],
+        "protocol_hashes": {
+          "dft_stream.py": "273dbb5bcfd4918034bca71a2fa364476c89860e9c3cbb9a9a7ff8343aaf7d6a",
+          "run_streams.py": "f64a421fb54393dce1d3b658e20806ad5b248fcd0d1032a81c9e235d543fc047",
+          "gates-measure.json": "ac038cc2b88a79d973ffb6a62e689a22bf80f663e2e992c4f12f5964dee83e4c",
+          "bse_inputs.py": "f459cdd121ac7226f28de3b31b30f6c2c8ac90b40250da3243b526350f213b59"
+        },
+        "preselected_parent_limits": {
+          "energy_eh": 1e-08,
+          "force_eh_bohr": 1e-06
+        },
+        "status": "measured",
+        "end_unix": 1796130644.5326378
+      },
+      "runner_sha256": "47a9baeca3f117f8f746ed5d8abbc5776ddac9faab5bbaa4bf7188962e4ea933"
+    }
+  },
+  "parallel_numerical_validation_sha256": "df893f019c23fe70dab2528dcd37bec5467c0444ab35c64796af0d575c3e1fa1",
+  "matched_parent_validation_sha256": "22f384cdfc4dcd1d78b5eb9cd428bf8765e92924666056a8bac1e73cff52c5ec",
+  "cuda_native_regressions": {
+    "point-batches": "CUDA XC point batches: independent E/V, ordered maps, tails and replay passed",
+    "ragged-batches": "CUDA XC ragged batches: independent E/V, cross-block maps and replay passed"
+  },
+  "cuda_native_regression_stages": [
+    {
+      "name": "configure-native",
+      "seconds": 4.253216505050659,
+      "returncode": 0
+    },
+    {
+      "name": "build-native",
+      "seconds": 94.45714259147644,
+      "returncode": 0
+    },
+    {
+      "name": "point-batches",
+      "seconds": 9.200087308883667,
+      "returncode": 0
+    },
+    {
+      "name": "ragged-batches",
+      "seconds": 149.25321173667908,
+      "returncode": 0
+    }
+  ]
+}
