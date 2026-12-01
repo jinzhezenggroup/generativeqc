@@ -100,8 +100,8 @@ bool valid_options(const Gfn2EigensolverOptions& options) noexcept {
 
 /* This version gate enables the Graph-capable production route, but it is not
  * a per-shape provider guarantee. CUDA 12.9 vector-mode XsyevBatched stops
- * being capturable above 512 orbitals, so kAuto diverts 513-1024-orbital
- * singletons to the device-only tridiagonal provider. Keep the decision
+ * being capturable above 512 orbitals; setup also checks whether the selected
+ * per-bucket providers can be captured. Keep the version decision
  * conservative for older or mismatched runtime libraries: callers can still
  * execute through the explicit uncaptured-segment contract instead of
  * discovering an unsupported provider call halfway through capture. */
@@ -453,6 +453,17 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::create(
     candidate->capture_mode = detect_provider_capture_mode(blas);
     candidate->buckets = topology.eigensolver_buckets();
     candidate->options = options;
+    candidate->options.tridiagonal_shared_memory_bytes = 0u;
+    if (std::any_of(candidate->buckets.begin(), candidate->buckets.end(), [&](const auto& bucket) {
+          return gfn2_eigensolver_requests_tridiagonal(options, bucket);
+        })) {
+      const auto capacity = query_gfn2_tridiagonal_shared_memory_cuda(
+          candidate->options.tridiagonal_shared_memory_bytes);
+      if (!capacity.success()) {
+        return cuda_failure(SetupError::kCudaError, SetupField::kWorkspaceQuery,
+                            capacity.cuda_status);
+      }
+    }
     candidate->batch_size = host_topology.batch_size;
     candidate->total_atoms = host_topology.total_atoms;
     candidate->total_shells = host_topology.total_shells;
@@ -493,6 +504,15 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::create(
         reinterpret_cast<double*>(query_bytes_base + query_orbital_offset);
     Gfn2EigensolverLaunchResult query_result{};
     for (const Gfn2EigensolverBucket& bucket : candidate->buckets) {
+      const bool requests_tridiagonal = gfn2_eigensolver_requests_tridiagonal(options, bucket);
+      const auto shared_memory_bytes = candidate->options.tridiagonal_shared_memory_bytes;
+      const bool fits_tridiagonal =
+          gfn2_tridiagonal_fits_shared_memory(bucket.orbital_count, shared_memory_bytes);
+      if (bucket.orbital_count >= kGfn2TridiagonalMinimumOrbitals &&
+          !(requests_tridiagonal && fits_tridiagonal)) {
+        // Don't attempt vector-mode XsyevBatched during SCC graph capture.
+        candidate->capture_mode = Gfn2SccIterationProviderCaptureMode::kUncapturedSegmentRequired;
+      }
       query_result = query_gfn2_eigensolver_bucket_workspace_cuda(solver, parameters, bucket,
                                                                   query_matrix, query_eigenvalues,
                                                                   candidate->requirements.provider);
@@ -509,9 +529,11 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::create(
       if (!query_result.success()) {
         break;
       }
-      if (gfn2_eigensolver_uses_tridiagonal(candidate->options, bucket)) {
+      if (requests_tridiagonal &&
+          (fits_tridiagonal || options.strategy == Gfn2EigensolverStrategy::kTridiagonalBisection)) {
         query_result = query_gfn2_tridiagonal_bucket_workspace_cuda(
-            solver, bucket, query_matrix, query_eigenvalues, candidate->requirements.provider);
+            solver, bucket, shared_memory_bytes, query_matrix, query_eigenvalues,
+            candidate->requirements.provider);
         if (!query_result.success()) {
           break;
         }
@@ -1126,6 +1148,8 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::refactor_overlap_impl
       binding.options.deterministic_debug == impl_->options.deterministic_debug &&
       binding.options.strategy == impl_->options.strategy &&
       binding.options.jacobi == impl_->options.jacobi &&
+      binding.options.tridiagonal_shared_memory_bytes ==
+          impl_->options.tridiagonal_shared_memory_bytes &&
       binding.overlap_input == expected_overlap &&
       binding.overlap_elements == impl_->total_matrices &&
       binding.setup_system_errors == expected_system_errors &&
