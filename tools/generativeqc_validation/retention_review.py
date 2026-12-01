@@ -9,10 +9,17 @@ from __future__ import annotations
 import gzip
 import json
 import lzma
+import re
 from collections import Counter
 from pathlib import PurePosixPath
 
-from .retention import RESULT_ROOT, classify, digest, safe_relative
+from .retention import POLICY_PATH, RESULT_ROOT, classify, digest, safe_relative
+
+PROFILER_MARKERS = {"launch_records", "traceEvents"}
+OWNER_APPROVAL_URL = re.compile(
+    r"https://github\.com/[^/\s]+/[^/\s]+/(?:issues|pull)/\d+"
+    r"#(?:issuecomment-|pullrequestreview-)\d+"
+)
 
 
 def _justified(path: str, data: bytes, policy: dict) -> bool:
@@ -27,43 +34,94 @@ def _justified(path: str, data: bytes, policy: dict) -> bool:
 
 
 def raw_json_markers(path: str, data: bytes) -> list[str]:
-    """Recognize full profiler row arrays, not arbitrary numerical arrays.
+    """Recognize known log/profiler envelopes, not arbitrary numerical arrays.
 
     These markers request a human storage decision; they do not mean the data
     lack scientific value. NPZ measurements and negative results are not banned.
     """
-    if path.endswith(".json.gz"):
+    if path.endswith((".json.gz", ".jsonl.gz")):
         try:
             data = gzip.decompress(data)
         except (OSError, EOFError):
             return []
-    elif path.endswith(".json.xz"):
+        path = path.removesuffix(".gz")
+    elif path.endswith((".json.xz", ".jsonl.xz")):
         try:
             data = lzma.decompress(data)
         except (lzma.LZMAError, EOFError):
             return []
-    elif not path.endswith(".json"):
+        path = path.removesuffix(".xz")
+    elif not path.endswith((".json", ".jsonl")):
         return []
-    try:
-        value = json.loads(data)
-    except (ValueError, UnicodeError, RecursionError):
-        return []
-    markers, pending = set(), [value]
+    markers: set[str] = set()
+    for record in data.splitlines() if path.endswith(".jsonl") else (data,):
+        try:
+            value = json.loads(record)
+        except (ValueError, UnicodeError, RecursionError):
+            # One torn journal row must not hide the other valid records.
+            continue
+        _collect_raw_json_markers(value, markers)
+    return sorted(markers)
+
+
+def _collect_raw_json_markers(value: object, markers: set[str]) -> None:
+    pending = [value]
     while pending:
         item = pending.pop()
         if isinstance(item, dict):
             for key, child in item.items():
+                if key in PROFILER_MARKERS and isinstance(child, list) and child:
+                    markers.add(key)
+                # The CRBH20 bypass stored whole process files by filename.
+                # Hashes, counts and structured failure diagnoses are not logs.
                 if (
-                    key in {"launch_records", "traceEvents"}
-                    and isinstance(child, list)
-                    and child
+                    key == "process_output"
+                    and isinstance(child, dict)
+                    and any(
+                        name.endswith(".txt") and isinstance(text, str) and text.strip()
+                        for name, text in child.items()
+                    )
                 ):
                     markers.add(key)
                 if isinstance(child, (list, dict)):
                     pending.append(child)
         elif isinstance(item, list):
             pending.extend(child for child in item if isinstance(child, (list, dict)))
-    return sorted(markers)
+
+
+def aggregate_budget_change_errors(
+    before: dict[str, bytes], policy: dict, *, results_changed: bool
+) -> list[str]:
+    """Keep cap increases out of evidence PRs and require a specific approval link."""
+    if POLICY_PATH not in before:
+        return []
+    previous = json.loads(before[POLICY_PATH]).get("benchmark_results_max_bytes")
+    current = policy.get("benchmark_results_max_bytes")
+    if previous is None or (type(current) is int and current <= previous):
+        return []
+    if current is None:
+        return ["benchmark_results_max_bytes cannot be removed"]
+    errors = []
+    if results_changed:
+        errors.append(
+            "benchmark_results_max_bytes increases require a separate policy PR "
+            "with no changes under benchmarks/results/"
+        )
+    approval = policy.get("benchmark_results_budget_approval")
+    if not (
+        isinstance(approval, dict)
+        and type(approval.get("previous_bytes")) is int
+        and approval["previous_bytes"] == previous
+        and type(approval.get("approved_bytes")) is int
+        and approval["approved_bytes"] == current
+        and isinstance(approval.get("owner_approval"), str)
+        and OWNER_APPROVAL_URL.fullmatch(approval["owner_approval"])
+    ):
+        errors.append(
+            "benchmark_results_max_bytes increases require a matching "
+            "benchmark_results_budget_approval with an explicit owner approval permalink"
+        )
+    return errors
 
 
 def review_changes(
@@ -86,11 +144,18 @@ def review_changes(
         justified = _justified(path, data, policy)
         exempt = justified and policy["exceptions"][path].get("review_change") is True
         markers = raw_json_markers(path, data)
-        if markers and not justified:
-            errors.append(
-                f"{path}: raw profiler arrays ({', '.join(markers)}); publish a "
-                "compact summary or justify these exact bytes in the retention policy"
-            )
+        if not justified:
+            profiler = PROFILER_MARKERS.intersection(markers)
+            if profiler:
+                errors.append(
+                    f"{path}: raw profiler arrays ({', '.join(sorted(profiler))}); "
+                    "publish a compact summary or justify these exact bytes in the retention policy"
+                )
+            if "process_output" in markers:
+                errors.append(
+                    f"{path}: raw process logs (process_output); keep full stdout/stderr "
+                    "in ignored run storage or justify these exact bytes in the retention policy"
+                )
         rows.append(
             {
                 "path": path,
@@ -114,6 +179,11 @@ def review_changes(
         for path, data in before.items()
         if path.startswith(RESULT_ROOT) and path not in after
     }
+    errors.extend(
+        aggregate_budget_change_errors(
+            before, policy, results_changed=bool(rows or removed)
+        )
+    )
     return {
         "schema": "generativeqc.evidence-change-review.v1",
         "changed_files": len(rows),

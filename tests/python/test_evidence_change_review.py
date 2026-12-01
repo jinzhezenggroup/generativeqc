@@ -8,7 +8,12 @@ import typing
 
 import pytest
 
-from tools.generativeqc_validation.retention import check, digest, tracked_blobs
+from tools.generativeqc_validation.retention import (
+    POLICY_PATH,
+    check,
+    digest,
+    tracked_blobs,
+)
 from tools.generativeqc_validation.retention_review import (
     campaign_inventory,
     raw_json_markers,
@@ -16,6 +21,69 @@ from tools.generativeqc_validation.retention_review import (
 )
 
 ROOT = "benchmarks/results/"
+
+
+def test_aggregate_budget_increase_requires_separate_approved_policy_change() -> None:
+    initial = {**policy(), "benchmark_results_max_bytes": 1024}
+    path = ROOT + "sample.json"
+    before = {POLICY_PATH: json.dumps(initial).encode(), path: b"{}"}
+    increased = {**initial, "benchmark_results_max_bytes": 2048}
+    errors = review_changes(before, before, increased)["errors"]
+    assert any("explicit owner approval" in error for error in errors)
+    approved = {
+        **increased,
+        "benchmark_results_budget_approval": {
+            "previous_bytes": 1024,
+            "approved_bytes": 2048,
+            "owner_approval": "https://github.com/example/project/issues/1#issuecomment-2",
+        },
+    }
+    assert review_changes(before, before, approved)["errors"] == []
+    for after in ({**before, path: b"[]"}, {POLICY_PATH: before[POLICY_PATH]}):
+        assert any(
+            "separate policy PR" in error
+            for error in review_changes(before, after, approved)["errors"]
+        )
+    assert review_changes(before, before, policy())["errors"] == [
+        "benchmark_results_max_bytes cannot be removed"
+    ]
+    assert (
+        review_changes(before, before, {**initial, "benchmark_results_max_bytes": 512})[
+            "errors"
+        ]
+        == []
+    )
+    wrong_amount = {**approved, "benchmark_results_max_bytes": 3072}
+    assert any(
+        "explicit owner approval" in error
+        for error in review_changes(before, before, wrong_amount)["errors"]
+    )
+
+
+@pytest.mark.parametrize("extension", [".json", ".jsonl"])
+@pytest.mark.parametrize("compression", ["plain", "gzip", "xz"])
+def test_embedded_process_logs_need_review(extension: str, compression: str) -> None:
+    path = ROOT + "renamed-summary" + extension
+    data = b'{"nested":{"process_output":{"process.txt":"stdout\\nstderr\\n"}}}'
+    if extension == ".jsonl":
+        data = b'{"status":"unfinished"}\n' + data + b'\n{"torn":'
+    if compression == "gzip":
+        path += ".gz"
+        data = gzip.compress(data, mtime=0)
+    elif compression == "xz":
+        path += ".xz"
+        data = lzma.compress(data)
+    report = review_changes({}, {path: data}, policy(1024))
+    assert any("raw process logs" in error for error in report["errors"])
+
+
+def test_structured_failure_and_scientific_array_are_not_raw_process_logs() -> None:
+    path = ROOT + "diagnostic.jsonl"
+    data = (
+        b'{"status":"timeout","returncode":-15,"error":"bounded failure"}\n'
+        b'{"forces":[[1.0,0.1,-1.0]],"process_output":{"watchdog_samples":3}}\n'
+    )
+    assert review_changes({}, {path: data}, policy(1024))["errors"] == []
 
 
 def policy(limit: typing.Any = 16, **exceptions: typing.Any) -> typing.Any:
