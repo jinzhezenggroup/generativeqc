@@ -1568,12 +1568,18 @@ class PreparedBatch:
             multiplicity=self._multiplicities[index],
         ) as basis:
             grid = calculator._ks_options.grid
+            atomic_numbers = tuple(atom.atomic_number for atom in atoms)
+            grid_points = grid.point_count(atomic_numbers)
+            if calculator._ks_options.has_separate_nonlocal_grid:
+                nonlocal_grid = calculator._ks_options.nonlocal_grid
+                assert nonlocal_grid is not None
+                grid_points += nonlocal_grid.point_count(atomic_numbers)
             cores, terms = (), ()
             if ecp_force:
                 cores, terms = resolve_ecp(calculator._basis, atoms)
             inventory = cpu_force_inventory(
                 basis,
-                grid_points=grid.point_count(a.atomic_number for a in atoms),
+                grid_points=grid_points,
                 ecp_terms=len(terms),
                 native_fitted_integrals=density_fitted_all_electron,
                 integral_terms=(
@@ -1605,7 +1611,11 @@ class PreparedBatch:
                 raise ValueError("CPU force additional-host byte budget exceeded")
             # Reject before exporting the live SCF/grid snapshot. The consumer
             # repeats admission using the actual exported shape and provider.
-            state = StationaryKsState.from_native(self, basis, index=index)
+            # Prepared XC leaves use the live native grid; only a declined
+            # leaf needs to materialize the bounded compatibility view.
+            state = StationaryKsState.from_native(
+                self, basis, index=index, defer_cpu_grid_wire=True
+            )
             try:
                 if state._source.backend != "cpu":
                     raise NotImplementedError(
