@@ -146,6 +146,22 @@ def test_prepared_cpu_direct_sources_are_bounded_and_match_reference(
             assert energy == pytest.approx(reference_energy, abs=2e-8)
             np.testing.assert_allclose(result.gradient, gradient, rtol=0, atol=1e-7)
 
+            if prepared_nuclear and not ecp:
+                baseline = complete_rks_gradient_diagnostic(
+                    state,
+                    basis,
+                    execution="native",
+                    component_execution="python",
+                    cache=tmp_path,
+                    max_host_bytes=256 << 20,
+                )
+                assert baseline.work["ordered_quartets"] > 0
+                assert baseline.work["primitive_records"] > 1
+                for name, component in result.components.items():
+                    np.testing.assert_allclose(
+                        baseline.components[name], component, rtol=0, atol=1e-10
+                    )
+
             batch.execute(strict=True, properties=("energy",))
             assert evaluate_raw(capacity) == _native.STATUS_INVALID_ARGUMENT
             np.testing.assert_array_equal(output, 31.0)

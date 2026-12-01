@@ -533,6 +533,7 @@ def complete_rks_gradient_diagnostic(
     method_ir = state._source.method_ir
     native_direct_candidate = (
         execution == "native"
+        and component_execution == "native"
         and not native_fitted_integrals
         and state._source.backend == "cpu"
         and not any(
