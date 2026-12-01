@@ -12,6 +12,7 @@
 
 #include "dft/ao_grid.hpp"
 #include "dft/cuda_cosx.hpp"
+#include "dft/cuda_grid_storage.hpp"
 #include "dft/grid_task_view.cuh"
 #include "generated_cosx_derivative_contractions.cuh"
 #include "generated_cosx_one_electron_derivatives.cuh"
@@ -63,16 +64,8 @@ std::size_t mul(std::size_t a, std::size_t b) {
 }
 
 std::size_t derivative_grid_bytes(const AoBasis& basis, std::size_t capacity) {
-  constexpr std::size_t jets = 4;
-  const std::size_t packed =
-      add(add(mul(3, basis.natom), mul(2, basis.nprimitive)), mul(16, basis.nao));
-  const std::size_t matrices = mul(2, mul(basis.nao, basis.nao));
-  const std::size_t tile = mul(capacity, basis.nao);
-  std::size_t elements = add(add(packed, matrices), add(mul(16, capacity), mul(jets + 8, tile)));
-  elements = add(elements, add(matrices, add(mul(4, mul(basis.nao, basis.nao)), basis.nao)));
-  const std::size_t numeric = mul(sizeof(double), elements);
-  const std::size_t error_offset = mul(add(numeric, 255) / 256, 256);
-  return add(add(error_offset, 256), 4U << 20);
+  // Order-one AO jets use the same arena authority as the bound grid provider.
+  return cuda_grid_storage(basis.packed.size(), basis.nao, capacity, 4, basis.nao).allocation_bytes;
 }
 
 class DeviceGuard {
