@@ -54,11 +54,15 @@ class CudaKsHostInventory {
       primitives = size_add(primitives, shell.primitives.size());
       angular = std::max(angular, std::size_t{shell.angular_momentum});
     }
-    if (angular > 2 || !system.ecp_terms.empty() ||
+    // Through-f is only a candidate for Direct E/F. The same representation-
+    // aware binding as the actual force below still has to accept the model.
+    const auto maximum_angular = forces_ ? 3U : 2U;
+    if (angular > maximum_angular || !system.ecp_terms.empty() ||
         std::any_of(system.atoms.begin(), system.atoms.end(),
                     [](const auto& atom) { return atom.ecp_core != 0; }))
-      throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                                 "CUDA KS host admission requires all-electron through-d shells");
+      throw methods::MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "CUDA KS host admission requires an admitted all-electron shell domain");
     const auto topology = size_add(size_mul(system.atoms.size(), sizeof(core::Atom)),
                                    size_add(size_mul(system.shells.size(), sizeof(core::Shell)),
                                             size_mul(primitives, sizeof(core::Primitive))));
@@ -76,7 +80,8 @@ class CudaKsHostInventory {
       dft::CudaStationaryCapacity stationary;
       std::string detail;
       const auto status = methods::detail::dft_cuda_stationary_capacity(
-          descriptor_, std::span<const std::uint64_t>(shape), stationary, detail, elements);
+          descriptor_, std::span<const std::uint64_t>(shape), stationary, detail, elements,
+          system.basis_representation);
       if (status != GENERATIVEQC_STATUS_SUCCESS)
         throw methods::MethodError(
             status, detail.empty() ? "CUDA KS force host inventory is unavailable" : detail);

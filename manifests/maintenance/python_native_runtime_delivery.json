@@ -97,13 +97,14 @@
       "python_roles": ["wrapper", "scientific-runtime"],
       "delivered_scope": [
         "Named and automatic Libxc CUDA force items with linked AOT/provider closure and positive native prepared admission execute the native stationary force owner. Automatic Libxc CUDA force refusal is explicit before replay and cannot select Python stationary/JIT compatibility.",
-        "Mixed named fleets use selective per-item native force execution when the installed ABI supplies it, rather than demoting qualified neighbors wholesale."
+        "Mixed named fleets use selective per-item native force execution when the installed ABI supplies it, rather than demoting qualified neighbors wholesale.",
+        "Strict FP64 all-electron Direct CUDA PBE RKS with spherical through-f shells uses the linked native stationary force owner. The layout-aware capacity query and native host lease keep other through-f profiles outside this admission."
       ],
       "retired_python_runtime": ["AO/Becke/XC/task scheduling and complete force assembly for positively admitted native CUDA force items."],
       "remaining_python_runtime": ["Named non-admitted compatibility contexts still use the Python _stationary_cuda source/grid/AO/force controller; older whole-fleet ABIs retain their separate compatibility behavior."],
       "remaining_acceptance": ["Compiled Libxc energy registrations are not all molecular-gradient qualifications. Remaining custom, unsupported, mixed-precision and other non-admitted contexts require independent native endpoint evidence; first derivatives do not admit HVP."],
       "source_anchors": ["python/generativeqc/batch.py", "python/generativeqc/_stationary_cuda.py", "src/api/c_api_batch.cpp", "src/methods/dft_method.cpp", "src/dft/native_stationary_runtime.cuh"],
-      "tests": ["tests/python/test_batch_properties.py", "tests/python/test_libxc_native_cuda_forces.py", "tests/python/test_libxc_automatic_forces.py"]
+      "tests": ["tests/python/test_batch_properties.py", "tests/python/test_libxc_native_cuda_forces.py", "tests/python/test_libxc_automatic_forces.py", "tests/python/test_native_pbe_f_stationary_cuda.py", "tests/python/test_native_cuda_force_resources.py", "tests/python/test_native_direct_cuda_ks_host_pool.py"]
     },
     {
       "id": "posthf-energy-force",

@@ -4,6 +4,7 @@
 #include <exception>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 
 #include "api/error.hpp"
@@ -349,7 +350,8 @@ generativeqc_status generativeqc_ks_stationary_cuda_model_available_v1(
 static generativeqc_status resource_ks_stationary_cuda(
     const generativeqc_method_descriptor* descriptor, const std::uint64_t* shape,
     std::size_t shape_count, std::uint64_t* values, std::size_t count,
-    std::span<const std::uint32_t> elements) {
+    std::span<const std::uint32_t> elements,
+    std::optional<generativeqc::core::BasisRepresentation> representation = std::nullopt) {
   if (!descriptor || !shape || shape_count != 7 || !values || count != 9)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (!generativeqc::api::valid_descriptor(descriptor) ||
@@ -360,8 +362,8 @@ static generativeqc_status resource_ks_stationary_cuda(
     generativeqc::dft::CudaStationaryCapacity capacity;
     std::string detail;
     const auto status = generativeqc::methods::detail::dft_cuda_stationary_capacity(
-        *descriptor, std::span<const std::uint64_t>(shape, shape_count), capacity, detail,
-        elements);
+        *descriptor, std::span<const std::uint64_t>(shape, shape_count), capacity, detail, elements,
+        representation);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     const auto snapshot = generativeqc::dft::cuda_stationary_capacity_values(capacity);
     std::copy(snapshot.begin(), snapshot.end(), values);
@@ -386,6 +388,19 @@ GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_stationary_cuda_v2
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   return resource_ks_stationary_cuda(descriptor, shape, shape_count, values, count,
                                      {elements, element_count});
+}
+
+/** A topology receipt for layout-bound profiles, still without CUDA or SCF. */
+GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_stationary_cuda_v3(
+    const generativeqc_method_descriptor* descriptor, const std::uint64_t* shape,
+    std::size_t shape_count, const std::uint32_t* elements, std::size_t element_count,
+    std::int32_t representation, std::uint64_t* values, std::size_t count) {
+  if (!shape || shape_count != 7 || !elements || !element_count || element_count != shape[0] ||
+      (representation != GENERATIVEQC_BASIS_CARTESIAN &&
+       representation != GENERATIVEQC_BASIS_SPHERICAL))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  return resource_ks_stationary_cuda(descriptor, shape, shape_count, values, count,
+                                     {elements, element_count}, representation);
 }
 
 /** Snapshot retained owners and reserve journal slots before a replay begins.
