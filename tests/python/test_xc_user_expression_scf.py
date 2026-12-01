@@ -92,6 +92,8 @@ def _independent_reference(
     molecule: Any,
     state: StationaryKsState,
     scale: float,
+    *,
+    ingredients: tuple[str, ...],
 ) -> tuple[Callable[..., tuple[float, np.ndarray, float]], np.ndarray]:
     """Use libcint, NumPy quadrature and hand derivatives rather than XC codegen."""
     from pyscf import dft, scf
@@ -99,7 +101,6 @@ def _independent_reference(
     restricted = state.identity.spin == "unpolarized"
     ao, *jets = dft.numint.eval_ao(molecule, state.grid.points, deriv=1)
     jets = np.array(jets)
-    ingredients = state.identity.ingredients
     weights = state.grid.weights
     overlap = molecule.intor("int1e_ovlp")
     hcore = scf.hf.get_hcore(molecule)
@@ -252,7 +253,10 @@ def test_native_user_xc_stationary_molecular_energy_and_forces(
                     batch, ao, allow_reference_domain=True
                 )
                 try:
-                    evaluate, overlap = _independent_reference(molecule, state, scale)
+                    assert state.identity.ingredients == ingredients
+                    evaluate, overlap = _independent_reference(
+                        molecule, state, scale, ingredients=ingredients
+                    )
                     np.testing.assert_allclose(
                         state.overlap, overlap, rtol=0, atol=2e-12
                     )
