@@ -3347,16 +3347,130 @@ class KsPreparedBatch final : public PreparedBatch,
     }
   }
 
+  bool audit_eligible(std::size_t index) const noexcept {
+    const bool unrestricted = ks_is_unrestricted(execution_plan_);
+    const auto& dispersion = execution_plan_.dispersion;
+    const bool supported_dispersion =
+        dispersion.kind == 0 ||
+        ((dispersion.kind == 1 || dispersion.kind == 2) && dispersion.s9 == 0.0 &&
+         dispersion.composite_profile == 0);
+    if (index >= systems_.size() || backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
+        !warm_enabled_ || execution_plan_.spin_channels != (unrestricted ? 2u : 1u) ||
+        execution_plan_.range_exchange || execution_plan_.nonlocal_correlation ||
+        execution_plan_.d4_correction || !supported_dispersion ||
+        execution_plan_.automatic_program ||
+        execution_plan_.automatic_restricted_program || execution_plan_.generated_split_hybrid ||
+        execution_plan_.full_range_exchange != 0.0 || execution_plan_.short_range_exchange != 0.0 ||
+        execution_plan_.long_range_exchange != 0.0 || execution_plan_.range_omega != 0.0 ||
+        (execution_plan_.semilocal_family != dft::SemilocalFamily::Lda &&
+         execution_plan_.semilocal_family != dft::SemilocalFamily::Pbe) ||
+        ks_xc_functional_code(execution_plan_) !=
+        dft::semilocal_family_code(execution_plan_.semilocal_family) ||
+        options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
+        options_.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
+        // Rebuild only deterministic native Hückel starts; never copy a candidate density.
+        (options_.preliminary_guess &&
+         options_.preliminary_guess->kind != scf::initial_guess::PreliminaryKind::Huckel) ||
+        options_.incremental_direct_jk || options_.incremental_direct_jk_auto || options_.hooks ||
+        options_.reference_provider_initialization ||
+        options_.reference_provider_initialization_intent ||
+        options_.reference_provider_initialization_owner || options_.nonlocal_grid_spec ||
+        options_.semilocal_exchange_scale != 1.0 ||
+        options_.semilocal_correlation_scale != 1.0 || !options_.resolved_fock_build ||
+        auxiliary_ || packed_eri_ || shell_eri_ || cold_damping_ ||
+        require_streamed_cpu_df_ ||
+        !(items_[index].prepared_properties & GENERATIVEQC_PROPERTY_FORCES))
+      return false;
+
+    const auto& strategy = *options_.resolved_fock_build;
+    const auto& spec = strategy.spec;
+    const auto& coulomb = spec.coulomb;
+    const auto spin = unrestricted ? scf::FockSpin::Unrestricted : scf::FockSpin::Restricted;
+    if (strategy.backend != scf::FockBackend::Cpu ||
+        strategy.precision != scf::FockPrecision::Float64 || spec.spin != spin ||
+        !coulomb.present || coulomb.coefficient != 1.0 || coulomb.op != scf::FockOperator::FullRange ||
+        coulomb.omega != 0.0 || coulomb.approximation != scf::FockApproximation::Exact ||
+        coulomb.cosx.version != 0 || spec.exchange.present)
+      return false;
+
+    const auto& system = systems_[index];
+    // The qualified open-shell seed is a doublet; higher multiplicities and
+    // broken-symmetry singlets retain the existing independent preparation.
+    return system.electron_count > 0 && system.multiplicity == (unrestricted ? 2u : 1u) &&
+           system.ecp_terms.empty() &&
+           std::ranges::all_of(system.atoms, [](const auto& atom) {
+             return atom.ecp_core == 0;
+           });
+  }
+
+  bool audit_fleet_eligible() const noexcept {
+    for (std::size_t index = 0; index < systems_.size(); ++index)
+      if (!audit_eligible(index)) return false;
+    return true;
+  }
+
   KsBatchReplay stage_replay() const {
-    return [capabilities = capabilities_, systems = systems_, execution = execution_plan_,
-            options = options_, grid = grid_spec_, backend = backend_, device = device_,
-            warm = warm_enabled_, auxiliary = auxiliary_,
-            packed_bytes = packed_eri_ ? packed_eri_->maximum_bytes : 0, cold = cold_damping_,
-            streamed = require_streamed_cpu_df_, shell_eri = shell_eri_] {
-      return std::make_unique<KsPreparedBatch>(capabilities, systems, execution, options, grid,
-                                               backend, device, warm, auxiliary, packed_bytes,
-                                               cold ? &*cold : nullptr, streamed, shell_eri);
+    struct RecipeInputs {
+      Capabilities capabilities;
+      std::vector<core::System> systems;
+      NativeKsExecutionPlan execution;
+      scf::ScfOptions options;
+      dft::GridSpec grid;
+      generativeqc_backend backend;
+      int device;
+      bool warm;
+      std::optional<core::System> auxiliary;
+      std::uint64_t packed_bytes;
+      std::optional<scf::RksColdFockDamping> cold;
+      bool streamed;
+      std::optional<scf::CpuShellEriPreparation> shell_eri;
     };
+    auto inputs = std::make_shared<const RecipeInputs>(RecipeInputs{
+        capabilities_, systems_, execution_plan_, options_, grid_spec_, backend_, device_,
+        warm_enabled_, auxiliary_, packed_eri_ ? packed_eri_->maximum_bytes : 0,
+        cold_damping_, require_streamed_cpu_df_, shell_eri_});
+
+    KsBatchReplay replay;
+    replay.prepare = [inputs] {
+      return std::make_unique<KsPreparedBatch>(
+          inputs->capabilities, inputs->systems, inputs->execution, inputs->options, inputs->grid,
+          inputs->backend, inputs->device, inputs->warm, inputs->auxiliary, inputs->packed_bytes,
+          inputs->cold ? &*inputs->cold : nullptr, inputs->streamed, inputs->shell_eri);
+    };
+    if (audit_fleet_eligible()) {
+      replay.prepare_auditor = [inputs](std::size_t index, std::uint32_t role,
+                                       std::span<const double> coordinates,
+                                       KsAuditControls& output) {
+        if (index >= inputs->systems.size() || role > 1)
+          throw std::invalid_argument("invalid native KS audit recipe request");
+        auto system = inputs->systems[index];
+        if (coordinates.size() != runtime::size_mul(system.atoms.size(), 3) ||
+            std::any_of(coordinates.begin(), coordinates.end(),
+                        [](double value) { return !std::isfinite(value); }))
+          throw std::invalid_argument("native KS audit coordinates are malformed");
+        for (std::size_t atom = 0; atom < system.atoms.size(); ++atom)
+          std::copy_n(coordinates.data() + 3 * atom, 3, system.atoms[atom].position.begin());
+
+        auto options = inputs->options;
+        constexpr std::array<double, 3> ceilings{1.0e-12, 1.0e-10, 1.0e-14};
+        double* controls[] = {&options.energy_tolerance, &options.density_tolerance,
+                              &options.screening_tolerance};
+        for (std::size_t control = 0; control < ceilings.size(); ++control) {
+          if (!std::isfinite(*controls[control]) || *controls[control] <= 0.0)
+            throw std::invalid_argument("native KS audit source controls are invalid");
+          *controls[control] = std::min(*controls[control], ceilings[control]);
+          if (role == 1) *controls[control] *= 0.1;
+        }
+        options.precision_mode = GENERATIVEQC_PRECISION_FP64;
+        output = {role, options.energy_tolerance, options.density_tolerance,
+                  options.screening_tolerance};
+        return std::make_unique<KsPreparedBatch>(
+            inputs->capabilities, std::vector<core::System>{std::move(system)},
+            inputs->execution, std::move(options), inputs->grid, inputs->backend, inputs->device,
+            true, std::nullopt, 0, nullptr, false, std::nullopt);
+      };
+    }
+    return replay;
   }
 
   generativeqc_status dispersion_diagnostic(std::size_t index,
@@ -4161,6 +4275,11 @@ std::size_t ks_batch_replay_bytes(const PreparedBatch& batch) noexcept {
 KsBatchReplay stage_ks_batch_replay(const PreparedBatch& batch) {
   const auto* ks = dynamic_cast<const KsPreparedBatch*>(&batch);
   return ks ? ks->stage_replay() : KsBatchReplay{};
+}
+
+bool ks_batch_audit_eligible(const PreparedBatch& batch, std::size_t index) noexcept {
+  const auto* ks = dynamic_cast<const KsPreparedBatch*>(&batch);
+  return ks && ks->audit_eligible(index);
 }
 
 Result adapt_dft_result(scf::ScfResult native, generativeqc_backend backend) {

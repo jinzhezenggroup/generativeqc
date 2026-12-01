@@ -635,6 +635,7 @@ class PreparedBatch:
         )
         self._context = ctypes.c_void_p()
         self._batch = ctypes.c_void_p()
+        self._owns_context = True
         auxiliary_handle = ctypes.c_void_p()
         self._shell_class_profiling = shell_class_profiling
         self._inactive_eigensolver_profiling = inactive_eigensolver_profiling
@@ -1060,6 +1061,73 @@ class PreparedBatch:
         """Return the number of systems in the open native batch."""
         self._ensure_open()
         return int(self._library.generativeqc_batch_get_system_count(self._batch))
+
+    @classmethod
+    def _from_native_precision_auditor(
+        cls,
+        source: PreparedBatch,
+        batch: ctypes.c_void_p,
+        index: int,
+        atoms: Sequence[Atom],
+        *,
+        audit_role: int,
+        audit_tolerances: tuple[float, float, float],
+    ) -> PreparedBatch:
+        """Wrap one native auditor while borrowing the candidate context.
+
+        The native recipe owns the method plan and moved geometry. This wrapper
+        supplies only the existing result translation and seed-history surface;
+        its close destroys the auditor batch but never the borrowed context.
+        """
+        if source._batch.value or not source._context.value or not batch.value:
+            raise ValueError(
+                "native auditor requires a suspended live candidate context"
+            )
+        if not 0 <= index < len(source._systems):
+            raise IndexError("native auditor item is outside the candidate fleet")
+        owner = cls.__new__(cls)
+        owner.__dict__.update(source.__dict__)
+        owner._batch = ctypes.c_void_p(batch.value)
+        owner._context = ctypes.c_void_p(source._context.value)
+        owner._owns_context = False
+        owner._native_context_borrow = source
+        owner._closed = False
+        owner._native_audit_seed_descriptor = (audit_role, audit_tolerances)
+        owner._systems = (tuple(atoms),)
+        owner._charges = (source._charges[index],)
+        owner._multiplicities = (source._multiplicities[index],)
+        owner._atom_counts = (len(atoms),)
+        owner._atomic_numbers = (tuple(atom.atomic_number for atom in atoms),)
+        owner._basis_metadata = (deepcopy(source._basis_metadata[index]),)
+        owner._warm_state = WarmStartState(
+            1, enabled=True, updates=source._warm_state.updates
+        )
+        owner.resource_plan = None
+        owner.resource_diagnostics = None
+        owner._resource_ledger = None
+        owner._resource_prepare = None
+        owner._resource_request_cache = None
+        owner._fixed_ks_resource_replay = None
+        owner._last_statuses = None
+        owner._planned_properties = frozenset(("energy", "forces"))
+        owner._packed_force_plan = False
+        owner._dense_force_plan = False
+        owner._cpu_df_plan = False
+        owner._cpu_df_force_plan = False
+        owner._cpu_direct_host_plan = False
+        owner._cpu_direct_host_force_plan = False
+        owner._cuda_ks_host_plan = False
+        owner._cuda_ks_host_force_plan = False
+        owner._cpu_native_energy_plan = False
+        owner._output_aware_cpu_forces = False
+        owner._host_hessian_workspace_bytes = None
+        owner._hessian_request = None
+        owner._native_dispersion = None
+        owner._intrinsic_dispersion_energy = False
+        owner._dispersion_batch = None
+        owner._stationary_cuda_execution = None
+        owner._snapshot_grid_cache = None
+        return owner
 
     @property
     def atomic_numbers(self) -> tuple[tuple[int, ...], ...]:
@@ -2632,7 +2700,8 @@ class PreparedBatch:
             self._library.generativeqc_batch_destroy(self._batch)
             self._batch = ctypes.c_void_p()
         if self._context.value:
-            self._library.generativeqc_context_destroy(self._context)
+            if self._owns_context:
+                self._library.generativeqc_context_destroy(self._context)
             self._context = ctypes.c_void_p()
         if self._resource_ledger is not None:
             self._resource_ledger.close()

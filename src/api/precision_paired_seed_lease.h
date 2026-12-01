@@ -26,6 +26,16 @@ typedef struct generativeqc_precision_seed_receipt_v1 {
   uint32_t identity_matches;
 } generativeqc_precision_seed_receipt_v1;
 
+typedef struct generativeqc_precision_audit_controls_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  uint32_t role;
+  uint32_t reserved;
+  double energy_tolerance;
+  double density_tolerance;
+  double screening_tolerance;
+} generativeqc_precision_audit_controls_v1;
+
 /* Private binding for the precision facade. Slot 0 is the candidate fleet;
  * slot 1+i is the ordinary auditor for item i. Fallback verification has no
  * slot. The caller serializes access and supplies a NUL-terminated identity
@@ -70,6 +80,17 @@ GENERATIVEQC_API generativeqc_status generativeqc_internal_precision_seed_histor
     generativeqc_precision_seed_history* history, generativeqc_context* context,
     const char* identity, uint32_t expected_present, uint32_t warm_updates,
     generativeqc_batch** batch);
+
+/* Build one independent FP64 KS auditor from the detached candidate recipe.
+ * The recipe identity is the one used to suspend that candidate. Coordinates
+ * are mandatory and become the reference geometry; no Python method plan is
+ * consulted. On failure both output descriptors are unchanged. */
+GENERATIVEQC_API generativeqc_status
+generativeqc_internal_precision_seed_history_prepare_auditor_v1(
+    generativeqc_precision_seed_history* history, generativeqc_context* context,
+    const char* candidate_identity, uint32_t index, uint32_t role,
+    const double* coordinates, uint64_t coordinate_count,
+    generativeqc_precision_audit_controls_v1* controls, generativeqc_batch** batch);
 
 /* Capture one independent auditor into its nonzero slot, then consume and
  * destroy its warm-enabled native batch. The paired lease preserves candidate

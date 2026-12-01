@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <mutex>
 #include <string_view>
 #include <utility>
@@ -126,7 +127,11 @@ struct PrecisionCandidateReplay {
   std::vector<uint32_t> atom_counts;
   std::vector<std::optional<generativeqc_property_flags>> properties;
   std::string identity;
-  generativeqc::methods::detail::KsBatchReplay prepare;
+  std::function<std::unique_ptr<generativeqc::methods::PreparedBatch>()> prepare;
+  std::function<std::unique_ptr<generativeqc::methods::PreparedBatch>(
+      std::size_t, std::uint32_t, std::span<const double>,
+      generativeqc::methods::detail::KsAuditControls&)>
+      prepare_auditor;
 };
 
 std::size_t candidate_replay_bytes(const generativeqc_batch* batch) noexcept {
@@ -262,7 +267,9 @@ generativeqc_status suspend_precision_seed_batch(generativeqc_precision_seed_his
       replay->properties.reserve(count);
       for (uint32_t index = 0; index < count; ++index)
         replay->properties.push_back(owner->plan->supported_properties(index));
-      replay->prepare = generativeqc::methods::detail::stage_ks_batch_replay(*owner->plan);
+      auto recipe = generativeqc::methods::detail::stage_ks_batch_replay(*owner->plan);
+      replay->prepare = std::move(recipe.prepare);
+      replay->prepare_auditor = std::move(recipe.prepare_auditor);
     }
     std::vector<generativeqc_ks_transport_diagnostic> staged_transport;
     if (transport) staged_transport.resize(count);
@@ -368,6 +375,80 @@ extern "C" generativeqc_status generativeqc_internal_precision_seed_history_resu
     status = history->value.restore_candidate_and_consume(owner.get(), identity, expected_present);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     history->replay.reset();
+    *batch = owner.release();
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&context->last_detail);
+  }
+}
+
+extern "C" generativeqc_status
+generativeqc_internal_precision_seed_history_prepare_auditor_v1(
+    generativeqc_precision_seed_history* history, generativeqc_context* context,
+    const char* candidate_identity, uint32_t index, uint32_t role,
+    const double* coordinates, uint64_t coordinate_count,
+    generativeqc_precision_audit_controls_v1* controls, generativeqc_batch** batch) {
+  if (!history || !context || !candidate_identity || !batch || *batch || !coordinates ||
+      !coordinate_count || !controls || role > GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_FALLBACK_VERIFICATION)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(controls)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+
+  try {
+    std::lock_guard<std::recursive_mutex> lock(context->mutex);
+    const auto& replay = history->replay;
+    if (!replay || !replay->prepare_auditor) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    if (replay->context != context || replay->identity != candidate_identity)
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    if (index >= replay->atom_counts.size()) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    const auto expected_coordinates =
+        static_cast<uint64_t>(replay->atom_counts[index]) * uint64_t{3};
+    if (coordinate_count != expected_coordinates ||
+        coordinate_count > SIZE_MAX / sizeof(double))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    if (!replay->properties[index] ||
+        !(*replay->properties[index] & GENERATIVEQC_PROPERTY_FORCES))
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    generativeqc::runtime::DeviceResourceScope resources(replay->ledger);
+    generativeqc::methods::detail::KsAuditControls staged_controls{};
+    auto staged_plan = replay->prepare_auditor(
+        index, role, std::span<const double>(coordinates, static_cast<std::size_t>(coordinate_count)),
+        staged_controls);
+    if (!staged_plan || staged_plan->size() != 1)
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    const auto staged_properties = staged_plan->supported_properties(0);
+    if (!staged_properties || !(*staged_properties & GENERATIVEQC_PROPERTY_FORCES))
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    if (staged_controls.role != role || !std::isfinite(staged_controls.energy_tolerance) ||
+        !std::isfinite(staged_controls.density_tolerance) ||
+        !std::isfinite(staged_controls.screening_tolerance) ||
+        staged_controls.energy_tolerance <= 0.0 || staged_controls.density_tolerance <= 0.0 ||
+        staged_controls.screening_tolerance <= 0.0)
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+
+    auto owner = std::make_unique<generativeqc_batch>();
+    owner->context = context;
+    owner->resource_ledger = replay->ledger;
+    owner->flags = replay->flags;
+    owner->atom_counts = {replay->atom_counts[index]};
+    owner->last_fock_builds.resize(1);
+    owner->precision.resize(1);
+    owner->incremental_direct_jk.resize(1);
+    owner->precision_work.resize(1);
+    owner->scf_diagnostics.resize(1);
+    owner->ks_diagnostics.resize(1);
+    owner->initial_guesses.resize(1);
+    owner->dispersion.resize(1);
+    owner->plan = std::move(staged_plan);
+
+    const generativeqc_precision_audit_controls_v1 staged_descriptor{
+        sizeof(generativeqc_precision_audit_controls_v1),
+        GENERATIVEQC_ABI_VERSION,
+        staged_controls.role,
+        0,
+        staged_controls.energy_tolerance,
+        staged_controls.density_tolerance,
+        staged_controls.screening_tolerance};
+    *controls = staged_descriptor;
     *batch = owner.release();
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
