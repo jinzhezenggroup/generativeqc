@@ -373,6 +373,8 @@ def test_incremental_campaigns_supplement_other_backends_and_deduplicate_counts(
     rendered = render(ledger, current["summary"])
     assert ledger["campaigns"][0]["native_library"]["sha256"] in rendered
     assert ledger["campaigns"][1]["native_library"]["sha256"] in rendered
+    assert "Qualified spin layouts" in rendered
+    assert "No energy or force endpoints" not in rendered
     gap = {
         "name": NAME,
         "backend": "cuda",
@@ -391,6 +393,22 @@ def test_incremental_campaigns_supplement_other_backends_and_deduplicate_counts(
     assert gap not in completed["blockers"]
     assert gap in completed["campaigns"][0]["blockers"]
     assert gap in incomplete["blockers"]
+
+
+def test_retained_qualification_page_does_not_report_selector_availability() -> None:
+    from tools.check_libxc_native_catalog import MANIFEST, render
+
+    manifest = catalog.load_json(MANIFEST)
+    report = catalog.load_json(ROOT / manifest["snapshot"])
+    previous = catalog.load_json(ROOT / manifest["previous"]["path"])
+    rendered = render(report, previous)
+
+    assert rendered == (ROOT / manifest["report"]).read_text(encoding="utf-8")
+    assert "[Public methods](../public_methods.md)" in rendered
+    assert "public DFT:" not in rendered
+    if not report["endpoints"]:
+        assert "No energy or force endpoints" in rendered
+        assert "Qualified spin layouts" not in rendered
 
 
 @pytest.mark.parametrize("field", ["spin", "grid", "coordinates", "product"])
