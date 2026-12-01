@@ -272,9 +272,13 @@ def endpoint(
             self.records += len(coordinates)
             pages.append((operator, coordinates.shape))
 
-        def nuclear(self, atom: int, other: int, charges: Any) -> None:
-            assert atom > other
-            self.records += 1
+        def nuclear_all(self, charges: Any) -> None:
+            charges = runtime._checked(charges, (basis.natom,))
+            np.testing.assert_array_equal(
+                charges, [atom.atomic_number for atom in basis.atoms]
+            )
+            count = len(charges)
+            self.records += count * (count - 1) // 2
 
         def flush(self) -> None:
             pass

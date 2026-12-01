@@ -149,13 +149,21 @@ def _evidence(name: typing.Any, payload: typing.Any) -> None:
 @pytest.mark.parametrize("molecule", ["h2", "water"])
 @pytest.mark.parametrize("method", ["lda-rks", "pbe-rks"])
 def test_complete_cuda_independent_analytic(
-    method: typing.Any, molecule: typing.Any, compiler: typing.Any
+    method: typing.Any,
+    molecule: typing.Any,
+    compiler: typing.Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from generativeqc._dft_gradient import StationaryKsState
+    from generativeqc._stationary_cuda import _CudaSources
     from generativeqc_compiler.common.provenance import file_hash
     from generativeqc_compiler.dft import NativeAO
     from test_dft_complete_cpu import ATOMS, independent_gradient
 
+    def forbidden_pair(*args: typing.Any) -> None:
+        pytest.fail("CUDA compatibility endpoint submitted a Python nuclear pair")
+
+    monkeypatch.setattr(_CudaSources, "nuclear", forbidden_pair)
     atoms = (
         ATOMS
         if molecule == "water"
