@@ -3281,6 +3281,22 @@ class Calculator:
             return self.method_ir
         return self._dispersion_method_ir
 
+    def _ordinary_cpu_direct_context(self) -> bool:
+        """Identify the all-electron FP64 Direct context before seed admission."""
+        return (
+            self._device_name == "cpu"
+            and self._density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and self._precision_mode == _native.PRECISION_FP64
+            and self._auxiliary_basis is None
+            and not self._cpu_packed_eri_maximum_bytes
+            and (
+                not isinstance(self._basis, BasisSet)
+                or not any(
+                    element.ecp_core_electrons for element in self._basis.elements
+                )
+            )
+        )
+
     def _direct_cpu_hybrid_energy_plan(self, options: typing.Any) -> bool:
         """Let an explicit request quote energy alone for native PBE0/B3LYP.
 
@@ -3291,19 +3307,9 @@ class Calculator:
         from ._named_ks import select_named_program
 
         return (
-            self._device_name == "cpu"
+            self._ordinary_cpu_direct_context()
             and self._method_name in ("pbe0-rks", "pbe0-uks", "b3lyp-rks", "b3lyp-uks")
-            and self._density_fitting_mode == _native.DENSITY_FITTING_NONE
-            and self._precision_mode == _native.PRECISION_FP64
-            and self._auxiliary_basis is None
-            and not self._cpu_packed_eri_maximum_bytes
             and self._resource_dispersion_graph() is None
-            and (
-                not isinstance(self._basis, BasisSet)
-                or not any(
-                    element.ecp_core_electrons for element in self._basis.elements
-                )
-            )
             and select_named_program(
                 self._library, options.method_ir, _native.BACKEND_CPU_REFERENCE
             )

@@ -265,7 +265,7 @@ class PreparedBatch:
             if not (
                 ks_export
                 and calculator._native_cpu_second_order
-                and _hessian_request is None
+                and (_hessian_request is None or resource_plan is not None)
                 and _cold_rks_fock is None
                 and not shell_class_profiling
                 and not inactive_eigensolver_profiling
@@ -530,7 +530,7 @@ class PreparedBatch:
                 resource_native_name is None
                 or self._cpu_df_plan
                 or any(
-                    component not in requests
+                    component not in requests and component != _hessian_request
                     for component in self.resource_plan.requests
                 )
             ):
