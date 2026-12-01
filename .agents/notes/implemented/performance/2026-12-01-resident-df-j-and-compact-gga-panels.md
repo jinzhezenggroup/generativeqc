@@ -35,3 +35,11 @@ took 2.450 and 2.603 seconds. With 2048 SCF points and 1024 force points,
 the same geometries took 2.306 and 2.444 seconds. All finished the four
 quality gates with identical iteration counts. Each steady mean excludes
 the first cold geometry according to the original stream protocol.
+
+On the matched 50-structure streams, the optimized H100 produced 1,781
+aspirin and 1,618 azobenzene labels per steady GPU-hour. GPU4PySCF 1.9.0
+on the same device produced 1,373 and 1,385. The optimized GQC peaks were
+6,421 and 7,021 MiB. On the fixed instrumented tuning geometries the resident
+jet buffers used 4,082,970,368 and 4,531,477,120 bytes respectively.
+The [H100 qualification](../../../../benchmarks/results/rmd17-h100-steady-20261201/README.md)
+records both timing regimes, the unmodified parent and the historical pilot.

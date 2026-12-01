@@ -1,0 +1,1104 @@
+{
+  "molecules": {
+    "aspirin": {
+      "gqc": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 2.016456591896713,
+          "all_p90": 2.1324336799792944,
+          "steady_p50": 2.016401636879891,
+          "steady_p90": 2.110945639759302,
+          "steady_mean": 2.021116840795671,
+          "first": 2.8293069736100733
+        },
+        "end_to_end_seconds": 114.63410462392494,
+        "labels_per_gpu_hour_end_to_end": 1570.21333738784,
+        "labels_per_gpu_hour_steady": 1781.193411155169,
+        "peak_mib": 6421,
+        "repeat_first": {
+          "energy_diff": 0.0,
+          "force_max_diff": 1.5987211554602254e-13,
+          "seconds": 2.028818018268794
+        },
+        "iterations_p50": 20.0,
+        "net_force_max": 2.1804780203638074e-12,
+        "net_torque_max": 4.310355440381719e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -0.00011604250475784283,
+          "energy_dev_max_eh": 4.112648596219515e-06,
+          "energy_dev_rms_eh": 1.7079872907686215e-06,
+          "force_dev_max_eh_bohr": 4.76254500062917e-05,
+          "force_dev_rms_eh_bohr": 8.72427845258057e-06
+        },
+        "settings": {
+          "method": "pbe-rks",
+          "policy": "standard",
+          "density_fitting": "cuda",
+          "grid": "treutler(5)",
+          "grid_points": 747034,
+          "versions": {
+            "cupy": "13.6.0"
+          }
+        }
+      },
+      "gpu4pyscf": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 2.6310065917205065,
+          "all_p90": 2.7633315608371047,
+          "steady_p50": 2.625110049266368,
+          "steady_p90": 2.759031525067985,
+          "steady_mean": 2.621946503892921,
+          "first": 21.181395487859845
+        },
+        "end_to_end_seconds": 160.72780618676916,
+        "labels_per_gpu_hour_end_to_end": 1119.9057852555775,
+        "labels_per_gpu_hour_steady": 1373.02572522167,
+        "peak_mib": 4045,
+        "repeat_first": {
+          "energy_diff": 2.7284841053187847e-12,
+          "force_max_diff": 3.126388037344441e-13,
+          "seconds": 2.740254817996174
+        },
+        "iterations_p50": 15.0,
+        "net_force_max": 9.246492460590616e-13,
+        "net_torque_max": 4.3290722748765e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -0.00011604257020508157,
+          "energy_dev_max_eh": 4.112656249617437e-06,
+          "energy_dev_rms_eh": 1.70799031958274e-06,
+          "force_dev_max_eh_bohr": 5.3188258353972784e-05,
+          "force_dev_rms_eh_bohr": 8.859770080532692e-06
+        },
+        "settings": {
+          "xc": "PBE",
+          "density_fit": "auxbasis from the same BSE snapshot",
+          "grids.level": 5,
+          "grid_response": true,
+          "versions": {
+            "gpu4pyscf": "1.9.0",
+            "pyscf": "2.14.0",
+            "cupy": "13.4.1",
+            "cuda_runtime": 12080
+          },
+          "conv_tol": 1e-09,
+          "conv_tol_grad": null,
+          "grid_points_first": 747264
+        }
+      },
+      "gqc_minus_gpu4pyscf": {
+        "n": 50,
+        "energy_abs_max": 2.4499513529008254e-10,
+        "energy_mean": -6.544723873957991e-11,
+        "force_abs_max": 5.757071799283864e-06,
+        "force_rms": 7.84405523733758e-07
+      }
+    },
+    "azobenzene": {
+      "gqc": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 2.225878729717806,
+          "all_p90": 2.37817445746623,
+          "steady_p50": 2.2254417911171913,
+          "steady_p90": 2.376585476938635,
+          "steady_mean": 2.225624979397624,
+          "first": 3.54414887400344
+        },
+        "end_to_end_seconds": 117.19828827120364,
+        "labels_per_gpu_hour_end_to_end": 1535.8586089881242,
+        "labels_per_gpu_hour_steady": 1617.523182622778,
+        "peak_mib": 7021,
+        "repeat_first": {
+          "energy_diff": 0.0,
+          "force_max_diff": 1.0302869668521453e-13,
+          "seconds": 2.0644965348765254
+        },
+        "iterations_p50": 19.0,
+        "net_force_max": 2.652628117161271e-12,
+        "net_torque_max": 2.572335385183505e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -0.0001125261398897237,
+          "energy_dev_max_eh": 2.6572970568850023e-06,
+          "energy_dev_rms_eh": 1.1173556032659496e-06,
+          "force_dev_max_eh_bohr": 2.9101012339849755e-05,
+          "force_dev_rms_eh_bohr": 4.864110743359299e-06
+        },
+        "settings": {
+          "method": "pbe-rks",
+          "policy": "standard",
+          "density_fitting": "cuda",
+          "grid": "treutler(5)",
+          "grid_points": 835364,
+          "versions": {
+            "cupy": "13.6.0"
+          }
+        }
+      },
+      "gpu4pyscf": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 2.598767322022468,
+          "all_p90": 2.6308087259996684,
+          "steady_p50": 2.596763538196683,
+          "steady_p90": 2.627423881087452,
+          "steady_mean": 2.6001933923903473,
+          "first": 18.02188440831378
+        },
+        "end_to_end_seconds": 147.35774975689128,
+        "labels_per_gpu_hour_end_to_end": 1221.5170243639132,
+        "labels_per_gpu_hour_steady": 1384.5124022450248,
+        "peak_mib": 4297,
+        "repeat_first": {
+          "energy_diff": 9.094947017729282e-13,
+          "force_max_diff": 2.575717417130363e-13,
+          "seconds": 2.7279287460260093
+        },
+        "iterations_p50": 13.0,
+        "net_force_max": 7.046030425783556e-13,
+        "net_torque_max": 2.4844789063456496e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -0.00011252619457536638,
+          "energy_dev_max_eh": 2.657318541423597e-06,
+          "energy_dev_rms_eh": 1.1173500802050123e-06,
+          "force_dev_max_eh_bohr": 2.927168711921481e-05,
+          "force_dev_rms_eh_bohr": 4.845618613664004e-06
+        },
+        "settings": {
+          "xc": "PBE",
+          "density_fit": "auxbasis from the same BSE snapshot",
+          "grids.level": 5,
+          "grid_response": true,
+          "versions": {
+            "gpu4pyscf": "1.9.0",
+            "pyscf": "2.14.0",
+            "cupy": "13.4.1",
+            "cuda_runtime": 12080
+          },
+          "conv_tol": 1e-09,
+          "conv_tol_grad": null,
+          "grid_points_first": 835584
+        }
+      },
+      "gqc_minus_gpu4pyscf": {
+        "n": 50,
+        "energy_abs_max": 2.6830093702301383e-10,
+        "energy_mean": -5.468564268085174e-11,
+        "force_abs_max": 3.2702792847061346e-06,
+        "force_rms": 4.819670838638229e-07
+      }
+    },
+    "benzene": {
+      "gqc": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 0.7986904054414481,
+          "all_p90": 0.8271418736781925,
+          "steady_p50": 0.798682888969779,
+          "steady_p90": 0.8270576897077262,
+          "steady_mean": 0.8028251633181104,
+          "first": 1.2789408080279827
+        },
+        "end_to_end_seconds": 43.345720504410565,
+        "labels_per_gpu_hour_end_to_end": 4152.659083880828,
+        "labels_per_gpu_hour_steady": 4484.16437910472,
+        "peak_mib": 1735,
+        "repeat_first": {
+          "energy_diff": 0.0,
+          "force_max_diff": 7.016609515630989e-14,
+          "seconds": 0.7941986150108278
+        },
+        "iterations_p50": 13.0,
+        "net_force_max": 7.274181257344026e-13,
+        "net_torque_max": 1.230717386125485e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -4.6627628680653285e-05,
+          "energy_dev_max_eh": 1.2564087478494944e-06,
+          "energy_dev_rms_eh": 5.469195862524831e-07,
+          "force_dev_max_eh_bohr": 1.7432342695973546e-05,
+          "force_dev_rms_eh_bohr": 3.831765420333546e-06
+        },
+        "settings": {
+          "method": "pbe-rks",
+          "policy": "standard",
+          "density_fitting": "cuda",
+          "grid": "treutler(5)",
+          "grid_points": 399108,
+          "versions": {
+            "cupy": "13.6.0"
+          }
+        }
+      },
+      "gpu4pyscf": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 1.216369281988591,
+          "all_p90": 1.2772749015595763,
+          "steady_p50": 1.2161535280756652,
+          "steady_p90": 1.2765387284569443,
+          "steady_mean": 1.2272854282672765,
+          "first": 17.05015908088535
+        },
+        "end_to_end_seconds": 83.12454386381432,
+        "labels_per_gpu_hour_end_to_end": 2165.425416287396,
+        "labels_per_gpu_hour_steady": 2933.3029767024964,
+        "peak_mib": 2641,
+        "repeat_first": {
+          "energy_diff": 1.7053025658242404e-13,
+          "force_max_diff": 6.750155989720952e-14,
+          "seconds": 1.2001180327497423
+        },
+        "iterations_p50": 10.0,
+        "net_force_max": 2.028377465990161e-13,
+        "net_torque_max": 1.234262172709194e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -4.662775906126626e-05,
+          "energy_dev_max_eh": 1.2564455437313876e-06,
+          "energy_dev_rms_eh": 5.469330476460542e-07,
+          "force_dev_max_eh_bohr": 1.7179743431801342e-05,
+          "force_dev_rms_eh_bohr": 3.842264199228523e-06
+        },
+        "settings": {
+          "xc": "PBE",
+          "density_fit": "auxbasis from the same BSE snapshot",
+          "grids.level": 5,
+          "grid_response": true,
+          "versions": {
+            "gpu4pyscf": "1.9.0",
+            "pyscf": "2.14.0",
+            "cupy": "13.4.1",
+            "cuda_runtime": 12080
+          },
+          "conv_tol": 1e-09,
+          "conv_tol_grad": null,
+          "grid_points_first": 399360
+        }
+      },
+      "gqc_minus_gpu4pyscf": {
+        "n": 50,
+        "energy_abs_max": 2.7546320779947564e-10,
+        "energy_mean": -1.3038061297265812e-10,
+        "force_abs_max": 2.804223293684238e-06,
+        "force_rms": 6.705141608787824e-07
+      }
+    },
+    "ethanol": {
+      "gqc": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 0.3832741160877049,
+          "all_p90": 0.40327705005183817,
+          "steady_p50": 0.38301567593589425,
+          "steady_p90": 0.401826021913439,
+          "steady_mean": 0.38558538675270215,
+          "first": 0.9640203197486699
+        },
+        "end_to_end_seconds": 22.861640681978315,
+        "labels_per_gpu_hour_end_to_end": 7873.450663665309,
+        "labels_per_gpu_hour_steady": 9336.453412610486,
+        "peak_mib": 1627,
+        "repeat_first": {
+          "energy_diff": 0.0,
+          "force_max_diff": 2.930988785010413e-14,
+          "seconds": 0.39971556700766087
+        },
+        "iterations_p50": 11.5,
+        "net_force_max": 2.2459811788166917e-13,
+        "net_torque_max": 6.9077436336204e-06,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -2.9189740278638964e-05,
+          "energy_dev_max_eh": 8.542719132265124e-07,
+          "energy_dev_rms_eh": 3.911688575161351e-07,
+          "force_dev_max_eh_bohr": 1.3493859188707649e-05,
+          "force_dev_rms_eh_bohr": 2.533983648643278e-06
+        },
+        "settings": {
+          "method": "pbe-rks",
+          "policy": "standard",
+          "density_fitting": "cuda",
+          "grid": "treutler(5)",
+          "grid_points": 270174,
+          "versions": {
+            "cupy": "13.6.0"
+          }
+        }
+      },
+      "gpu4pyscf": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 0.9458738071843982,
+          "all_p90": 0.9804387212265283,
+          "steady_p50": 0.9456935012713075,
+          "steady_p90": 0.9796088133007288,
+          "steady_mean": 0.9644378862647834,
+          "first": 16.812443495728076
+        },
+        "end_to_end_seconds": 67.43694672826678,
+        "labels_per_gpu_hour_end_to_end": 2669.1599891866317,
+        "labels_per_gpu_hour_steady": 3732.74427650557,
+        "peak_mib": 2501,
+        "repeat_first": {
+          "energy_diff": 5.684341886080802e-14,
+          "force_max_diff": 3.552713678800501e-14,
+          "seconds": 0.9428993528708816
+        },
+        "iterations_p50": 10.0,
+        "net_force_max": 1.1368683772161603e-13,
+        "net_torque_max": 6.159683476222172e-06,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -2.9189743518145406e-05,
+          "energy_dev_max_eh": 8.542606303763022e-07,
+          "energy_dev_rms_eh": 3.911674241862653e-07,
+          "force_dev_max_eh_bohr": 1.3515508288553793e-05,
+          "force_dev_rms_eh_bohr": 2.5228706823569348e-06
+        },
+        "settings": {
+          "xc": "PBE",
+          "density_fit": "auxbasis from the same BSE snapshot",
+          "grids.level": 5,
+          "grid_response": true,
+          "versions": {
+            "gpu4pyscf": "1.9.0",
+            "pyscf": "2.14.0",
+            "cupy": "13.4.1",
+            "cuda_runtime": 12080
+          },
+          "conv_tol": 1e-09,
+          "conv_tol_grad": null,
+          "grid_points_first": 270336
+        }
+      },
+      "gqc_minus_gpu4pyscf": {
+        "n": 50,
+        "energy_abs_max": 1.2826717465941329e-10,
+        "energy_mean": -3.239506440877449e-12,
+        "force_abs_max": 2.295250830286477e-06,
+        "force_rms": 3.356642517556061e-07
+      }
+    },
+    "malonaldehyde": {
+      "gqc": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 0.5703521978575736,
+          "all_p90": 0.6041929881088436,
+          "steady_p50": 0.5701040127314627,
+          "steady_p90": 0.6026416189968586,
+          "steady_mean": 0.5750165439153813,
+          "first": 1.0392067120410502
+        },
+        "end_to_end_seconds": 31.253741357009858,
+        "labels_per_gpu_hour_end_to_end": 5759.310475628162,
+        "labels_per_gpu_hour_steady": 6260.6894324935665,
+        "peak_mib": 1689,
+        "repeat_first": {
+          "energy_diff": 0.0,
+          "force_max_diff": 8.348877145181177e-14,
+          "seconds": 0.5682582268491387
+        },
+        "iterations_p50": 14.0,
+        "net_force_max": 5.299372052292028e-13,
+        "net_torque_max": 8.262273677121096e-06,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -4.6806114074797736e-05,
+          "energy_dev_max_eh": 3.4617639710177202e-06,
+          "energy_dev_rms_eh": 1.4390152912011847e-06,
+          "force_dev_max_eh_bohr": 4.451470014999771e-05,
+          "force_dev_rms_eh_bohr": 1.1861107430343483e-05
+        },
+        "settings": {
+          "method": "pbe-rks",
+          "policy": "standard",
+          "density_fitting": "cuda",
+          "grid": "treutler(5)",
+          "grid_points": 309050,
+          "versions": {
+            "cupy": "13.6.0"
+          }
+        }
+      },
+      "gpu4pyscf": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 1.1616737586446106,
+          "all_p90": 1.1945399932097645,
+          "steady_p50": 1.161239370238036,
+          "steady_p90": 1.1897198107093572,
+          "steady_mean": 1.1586490558004197,
+          "first": 16.493152105715126
+        },
+        "end_to_end_seconds": 77.09626634512097,
+        "labels_per_gpu_hour_end_to_end": 2334.7434127903302,
+        "labels_per_gpu_hour_steady": 3107.066787805771,
+        "peak_mib": 2527,
+        "repeat_first": {
+          "energy_diff": 1.1937117960769683e-12,
+          "force_max_diff": 9.592326932761353e-14,
+          "seconds": 1.178063963074237
+        },
+        "iterations_p50": 12.0,
+        "net_force_max": 2.740585536287199e-13,
+        "net_torque_max": 9.684764239594607e-06,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -4.680613593563976e-05,
+          "energy_dev_max_eh": 3.461788446657009e-06,
+          "energy_dev_rms_eh": 1.4390007193214976e-06,
+          "force_dev_max_eh_bohr": 4.465609631943736e-05,
+          "force_dev_rms_eh_bohr": 1.1969627557219173e-05
+        },
+        "settings": {
+          "xc": "PBE",
+          "density_fit": "auxbasis from the same BSE snapshot",
+          "grids.level": 5,
+          "grid_response": true,
+          "versions": {
+            "gpu4pyscf": "1.9.0",
+            "pyscf": "2.14.0",
+            "cupy": "13.4.1",
+            "cuda_runtime": 12080
+          },
+          "conv_tol": 1e-09,
+          "conv_tol_grad": null,
+          "grid_points_first": 309248
+        }
+      },
+      "gqc_minus_gpu4pyscf": {
+        "n": 50,
+        "energy_abs_max": 2.38344455283368e-10,
+        "energy_mean": -2.1860842025489545e-11,
+        "force_abs_max": 7.641981261130582e-06,
+        "force_rms": 8.716020245449989e-07
+      }
+    },
+    "naphthalene": {
+      "gqc": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 1.1120422165840864,
+          "all_p90": 1.166673202533275,
+          "steady_p50": 1.1109794531948864,
+          "steady_p90": 1.1646361442282795,
+          "steady_mean": 1.1227249023504555,
+          "first": 1.6279559759423137
+        },
+        "end_to_end_seconds": 59.91754883294925,
+        "labels_per_gpu_hour_end_to_end": 3004.1282313106944,
+        "labels_per_gpu_hour_steady": 3206.4845025377995,
+        "peak_mib": 5045,
+        "repeat_first": {
+          "energy_diff": 0.0,
+          "force_max_diff": 1.2079226507921703e-13,
+          "seconds": 1.1581103950738907
+        },
+        "iterations_p50": 15.0,
+        "net_force_max": 2.4321655800463304e-12,
+        "net_torque_max": 2.868582174420098e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -7.733356584708417e-05,
+          "energy_dev_max_eh": 2.6249334075600868e-06,
+          "energy_dev_rms_eh": 1.1204587300986236e-06,
+          "force_dev_max_eh_bohr": 1.7506276284190436e-05,
+          "force_dev_rms_eh_bohr": 4.3185781922040165e-06
+        },
+        "settings": {
+          "method": "pbe-rks",
+          "policy": "standard",
+          "density_fitting": "cuda",
+          "grid": "treutler(5)",
+          "grid_points": 618100,
+          "versions": {
+            "cupy": "13.6.0"
+          }
+        }
+      },
+      "gpu4pyscf": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 1.8786615424323827,
+          "all_p90": 1.917855624575168,
+          "steady_p50": 1.878246754873544,
+          "steady_p90": 1.9157560283318162,
+          "steady_mean": 1.8626050335184043,
+          "first": 17.21114286594093
+        },
+        "end_to_end_seconds": 111.47557973116636,
+        "labels_per_gpu_hour_end_to_end": 1614.7034214496716,
+        "labels_per_gpu_hour_steady": 1932.7769093374077,
+        "peak_mib": 2961,
+        "repeat_first": {
+          "energy_diff": -2.0463630789890885e-12,
+          "force_max_diff": 3.410605131648481e-13,
+          "seconds": 1.8848670721054077
+        },
+        "iterations_p50": 12.0,
+        "net_force_max": 7.218670106112768e-13,
+        "net_torque_max": 2.8527154715282665e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -7.73336317047324e-05,
+          "energy_dev_max_eh": 2.624966409712218e-06,
+          "energy_dev_rms_eh": 1.1204542044060632e-06,
+          "force_dev_max_eh_bohr": 1.7918975924652303e-05,
+          "force_dev_rms_eh_bohr": 4.328850828608419e-06
+        },
+        "settings": {
+          "xc": "PBE",
+          "density_fit": "auxbasis from the same BSE snapshot",
+          "grids.level": 5,
+          "grid_response": true,
+          "versions": {
+            "gpu4pyscf": "1.9.0",
+            "pyscf": "2.14.0",
+            "cupy": "13.4.1",
+            "cuda_runtime": 12080
+          },
+          "conv_tol": 1e-09,
+          "conv_tol_grad": null,
+          "grid_points_first": 618240
+        }
+      },
+      "gqc_minus_gpu4pyscf": {
+        "n": 50,
+        "energy_abs_max": 2.644924279593397e-10,
+        "energy_mean": -6.585764822375495e-11,
+        "force_abs_max": 3.192439406718428e-06,
+        "force_rms": 4.699696591802422e-07
+      }
+    },
+    "paracetamol": {
+      "gqc": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 1.446361274458468,
+          "all_p90": 1.4677618861198425,
+          "steady_p50": 1.4446586589328945,
+          "steady_p90": 1.4675101265311241,
+          "steady_mean": 1.42747330600966,
+          "first": 1.9588896199129522
+        },
+        "end_to_end_seconds": 74.22011986607686,
+        "labels_per_gpu_hour_end_to_end": 2425.218395292178,
+        "labels_per_gpu_hour_steady": 2521.9385783566013,
+        "peak_mib": 5491,
+        "repeat_first": {
+          "energy_diff": 0.0,
+          "force_max_diff": 6.039613253960852e-14,
+          "seconds": 1.443201226182282
+        },
+        "iterations_p50": 18.0,
+        "net_force_max": 1.8823276271007217e-12,
+        "net_torque_max": 1.8633643184801096e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -9.656753466060763e-05,
+          "energy_dev_max_eh": 3.70119707895355e-06,
+          "energy_dev_rms_eh": 1.4482468111040729e-06,
+          "force_dev_max_eh_bohr": 4.512252320214294e-05,
+          "force_dev_rms_eh_bohr": 6.375167520337515e-06
+        },
+        "settings": {
+          "method": "pbe-rks",
+          "policy": "standard",
+          "density_fitting": "cuda",
+          "grid": "treutler(5)",
+          "grid_points": 683754,
+          "versions": {
+            "cupy": "13.6.0"
+          }
+        }
+      },
+      "gpu4pyscf": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 2.394301638007164,
+          "all_p90": 2.4469267028849573,
+          "steady_p50": 2.3936099470593035,
+          "steady_p90": 2.443071516044438,
+          "steady_mean": 2.3853467778226705,
+          "first": 18.11331535782665
+        },
+        "end_to_end_seconds": 138.6047352962196,
+        "labels_per_gpu_hour_end_to_end": 1298.6569298322484,
+        "labels_per_gpu_hour_steady": 1509.2145232174826,
+        "peak_mib": 3617,
+        "repeat_first": {
+          "energy_diff": 4.547473508864641e-13,
+          "force_max_diff": 1.9539925233402755e-13,
+          "seconds": 2.392620253842324
+        },
+        "iterations_p50": 15.0,
+        "net_force_max": 5.529465774145592e-13,
+        "net_torque_max": 1.9177146369661613e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -9.656753980380017e-05,
+          "energy_dev_max_eh": 3.7011931271990718e-06,
+          "energy_dev_rms_eh": 1.4482524220206123e-06,
+          "force_dev_max_eh_bohr": 4.459089016161863e-05,
+          "force_dev_rms_eh_bohr": 6.405668346365458e-06
+        },
+        "settings": {
+          "xc": "PBE",
+          "density_fit": "auxbasis from the same BSE snapshot",
+          "grids.level": 5,
+          "grid_response": true,
+          "versions": {
+            "gpu4pyscf": "1.9.0",
+            "pyscf": "2.14.0",
+            "cupy": "13.4.1",
+            "cuda_runtime": 12080
+          },
+          "conv_tol": 1e-09,
+          "conv_tol_grad": null,
+          "grid_points_first": 683776
+        }
+      },
+      "gqc_minus_gpu4pyscf": {
+        "n": 50,
+        "energy_abs_max": 1.581383912707679e-10,
+        "energy_mean": -5.1431925385259094e-12,
+        "force_abs_max": 5.397200238066446e-06,
+        "force_rms": 4.832444202885999e-07
+      }
+    },
+    "salicylic": {
+      "gqc": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 1.378978259395808,
+          "all_p90": 1.4658539181575179,
+          "steady_p50": 1.37661168910563,
+          "steady_p90": 1.4621965353377164,
+          "steady_mean": 1.3870813682276224,
+          "first": 1.9168060077354312
+        },
+        "end_to_end_seconds": 73.43695534393191,
+        "labels_per_gpu_hour_end_to_end": 2451.082008465556,
+        "labels_per_gpu_hour_steady": 2595.377663099887,
+        "peak_mib": 4589,
+        "repeat_first": {
+          "energy_diff": 0.0,
+          "force_max_diff": 8.171241461241152e-14,
+          "seconds": 1.4258333868347108
+        },
+        "iterations_p50": 18.0,
+        "net_force_max": 1.6653831091950622e-12,
+        "net_torque_max": 2.9419441238826005e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -8.927155019364364e-05,
+          "energy_dev_max_eh": 3.225319317152754e-06,
+          "energy_dev_rms_eh": 1.179081591853999e-06,
+          "force_dev_max_eh_bohr": 4.005728646869905e-05,
+          "force_dev_rms_eh_bohr": 7.08347575052136e-06
+        },
+        "settings": {
+          "method": "pbe-rks",
+          "policy": "standard",
+          "density_fitting": "cuda",
+          "grid": "treutler(5)",
+          "grid_points": 571020,
+          "versions": {
+            "cupy": "13.6.0"
+          }
+        }
+      },
+      "gpu4pyscf": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 1.984573682071641,
+          "all_p90": 2.0914522147737444,
+          "steady_p50": 1.983706974890083,
+          "steady_p90": 2.0878305077552795,
+          "steady_mean": 2.006451707475876,
+          "first": 16.950660759117454
+        },
+        "end_to_end_seconds": 118.61986051499844,
+        "labels_per_gpu_hour_end_to_end": 1517.4524672218831,
+        "labels_per_gpu_hour_steady": 1794.2121340806227,
+        "peak_mib": 2919,
+        "repeat_first": {
+          "energy_diff": -4.547473508864641e-13,
+          "force_max_diff": 2.4513724383723456e-13,
+          "seconds": 1.8905051699839532
+        },
+        "iterations_p50": 14.0,
+        "net_force_max": 7.05990821359137e-13,
+        "net_torque_max": 2.915051295927784e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -8.927156313461638e-05,
+          "energy_dev_max_eh": 3.2252392054488214e-06,
+          "energy_dev_rms_eh": 1.1790678193717531e-06,
+          "force_dev_max_eh_bohr": 3.8927260710398814e-05,
+          "force_dev_rms_eh_bohr": 7.073830411215953e-06
+        },
+        "settings": {
+          "xc": "PBE",
+          "density_fit": "auxbasis from the same BSE snapshot",
+          "grids.level": 5,
+          "grid_response": true,
+          "versions": {
+            "gpu4pyscf": "1.9.0",
+            "pyscf": "2.14.0",
+            "cupy": "13.4.1",
+            "cuda_runtime": 12080
+          },
+          "conv_tol": 1e-09,
+          "conv_tol_grad": null,
+          "grid_points_first": 571136
+        }
+      },
+      "gqc_minus_gpu4pyscf": {
+        "n": 50,
+        "energy_abs_max": 2.0440893422346562e-10,
+        "energy_mean": -1.2940972737851552e-11,
+        "force_abs_max": 6.433026595864533e-06,
+        "force_rms": 5.220763743268488e-07
+      }
+    },
+    "toluene": {
+      "gqc": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 1.04554756404832,
+          "all_p90": 1.0813321522902697,
+          "steady_p50": 1.0435310383327305,
+          "steady_p90": 1.0782908914610743,
+          "steady_mean": 1.0445252768410256,
+          "first": 1.4738715011626482
+        },
+        "end_to_end_seconds": 55.17131082387641,
+        "labels_per_gpu_hour_end_to_end": 3262.5652229763887,
+        "labels_per_gpu_hour_steady": 3446.54177339541,
+        "peak_mib": 1869,
+        "repeat_first": {
+          "energy_diff": 0.0,
+          "force_max_diff": 4.973799150320701e-14,
+          "seconds": 0.9958203909918666
+        },
+        "iterations_p50": 14.0,
+        "net_force_max": 7.129852264142755e-13,
+        "net_torque_max": 1.8875521247814237e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -5.507804183480402e-05,
+          "energy_dev_max_eh": 1.5815819028830471e-06,
+          "energy_dev_rms_eh": 6.052310233001522e-07,
+          "force_dev_max_eh_bohr": 1.755352944902977e-05,
+          "force_dev_rms_eh_bohr": 3.7682487625200654e-06
+        },
+        "settings": {
+          "method": "pbe-rks",
+          "policy": "standard",
+          "density_fitting": "cuda",
+          "grid": "treutler(5)",
+          "grid_points": 489166,
+          "versions": {
+            "cupy": "13.6.0"
+          }
+        }
+      },
+      "gpu4pyscf": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 1.461406648857519,
+          "all_p90": 1.5114577763248236,
+          "steady_p50": 1.459986014291644,
+          "steady_p90": 1.500319047830999,
+          "steady_mean": 1.4675274501668707,
+          "first": 17.006135324016213
+        },
+        "end_to_end_seconds": 92.49972518486902,
+        "labels_per_gpu_hour_end_to_end": 1945.95172731869,
+        "labels_per_gpu_hour_steady": 2453.1057320874293,
+        "peak_mib": 2591,
+        "repeat_first": {
+          "energy_diff": -2.2737367544323206e-12,
+          "force_max_diff": 1.3589129821411916e-13,
+          "seconds": 1.459345436654985
+        },
+        "iterations_p50": 11.0,
+        "net_force_max": 4.013456234019941e-13,
+        "net_torque_max": 1.7951840022541535e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -5.507813283429641e-05,
+          "energy_dev_max_eh": 1.5815854908396459e-06,
+          "energy_dev_rms_eh": 6.052351522195985e-07,
+          "force_dev_max_eh_bohr": 1.7411552091388394e-05,
+          "force_dev_rms_eh_bohr": 3.796924811204626e-06
+        },
+        "settings": {
+          "xc": "PBE",
+          "density_fit": "auxbasis from the same BSE snapshot",
+          "grids.level": 5,
+          "grid_response": true,
+          "versions": {
+            "gpu4pyscf": "1.9.0",
+            "pyscf": "2.14.0",
+            "cupy": "13.4.1",
+            "cuda_runtime": 12080
+          },
+          "conv_tol": 1e-09,
+          "conv_tol_grad": null,
+          "grid_points_first": 489216
+        }
+      },
+      "gqc_minus_gpu4pyscf": {
+        "n": 50,
+        "energy_abs_max": 2.2743051886209287e-10,
+        "energy_mean": -9.099949238589034e-11,
+        "force_abs_max": 4.2377650144587165e-06,
+        "force_rms": 5.656722511667618e-07
+      }
+    },
+    "uracil": {
+      "gqc": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 1.0567045854404569,
+          "all_p90": 1.1045319189783185,
+          "steady_p50": 1.0562502299435437,
+          "steady_p90": 1.095942710340023,
+          "steady_mean": 1.0454534765865122,
+          "first": 1.5114775421097875
+        },
+        "end_to_end_seconds": 56.16068190801889,
+        "labels_per_gpu_hour_end_to_end": 3205.0892881750915,
+        "labels_per_gpu_hour_steady": 3443.4817814698777,
+        "peak_mib": 1829,
+        "repeat_first": {
+          "energy_diff": 0.0,
+          "force_max_diff": 1.1013412404281553e-13,
+          "seconds": 1.0312913190573454
+        },
+        "iterations_p50": 16.0,
+        "net_force_max": 1.5670242881071772e-12,
+        "net_torque_max": 1.0129182553185456e-05,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -7.444593187642567e-05,
+          "energy_dev_max_eh": 3.224062414801661e-06,
+          "energy_dev_rms_eh": 1.5970797849683652e-06,
+          "force_dev_max_eh_bohr": 4.899530836786903e-05,
+          "force_dev_rms_eh_bohr": 1.040868680025199e-05
+        },
+        "settings": {
+          "method": "pbe-rks",
+          "policy": "standard",
+          "density_fitting": "cuda",
+          "grid": "treutler(5)",
+          "grid_points": 436256,
+          "versions": {
+            "cupy": "13.6.0"
+          }
+        }
+      },
+      "gpu4pyscf": {
+        "chain": {
+          "sampled": 50,
+          "returned": 50,
+          "converged": 50,
+          "passed_qc": 50
+        },
+        "failures": [],
+        "oom_like": 0,
+        "seconds": {
+          "all_p50": 1.672015794320032,
+          "all_p90": 1.7201237320434302,
+          "steady_p50": 1.6718121147714555,
+          "steady_p90": 1.7124006868340076,
+          "steady_mean": 1.670600838598092,
+          "first": 16.94138969713822
+        },
+        "end_to_end_seconds": 101.45057205390185,
+        "labels_per_gpu_hour_end_to_end": 1774.2630362336838,
+        "labels_per_gpu_hour_steady": 2154.9133203003717,
+        "peak_mib": 2537,
+        "repeat_first": {
+          "energy_diff": -1.1368683772161603e-12,
+          "force_max_diff": 1.7053025658242404e-13,
+          "seconds": 1.6618466372601688
+        },
+        "iterations_p50": 15.0,
+        "net_force_max": 5.302147609853591e-13,
+        "net_torque_max": 9.28473173585076e-06,
+        "vs_labels": {
+          "n": 50,
+          "energy_offset_eh": -7.444598178381056e-05,
+          "energy_dev_max_eh": 3.224165698156864e-06,
+          "energy_dev_rms_eh": 1.5970836609613281e-06,
+          "force_dev_max_eh_bohr": 4.900851014362495e-05,
+          "force_dev_rms_eh_bohr": 1.0388903829753346e-05
+        },
+        "settings": {
+          "xc": "PBE",
+          "density_fit": "auxbasis from the same BSE snapshot",
+          "grids.level": 5,
+          "grid_response": true,
+          "versions": {
+            "gpu4pyscf": "1.9.0",
+            "pyscf": "2.14.0",
+            "cupy": "13.4.1",
+            "cuda_runtime": 12080
+          },
+          "conv_tol": 1e-09,
+          "conv_tol_grad": null,
+          "grid_points_first": 436480
+        }
+      },
+      "gqc_minus_gpu4pyscf": {
+        "n": 50,
+        "energy_abs_max": 2.1532287064474076e-10,
+        "energy_mean": -4.990738489141222e-11,
+        "force_abs_max": 8.337710749373173e-06,
+        "force_rms": 1.0270643438014287e-06
+      }
+    }
+  }
+}

@@ -1,0 +1,2431 @@
+{
+  "description": "Region times include trace instrumentation. Selection, timing and SHA-256 refer to executed source artifacts.",
+  "sources": {
+    "historical": "99443e1d8",
+    "baseline": "f990ad1a7",
+    "intermediate": "48ec430ac",
+    "candidate": "867003a4f"
+  },
+  "profiles": {
+    "historical": {
+      "aspirin": {
+        "gqc_library_sha256": "059e3f7cda8423a4872056612e816693f4a09a8bbe626e84f0309bafdd962588",
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "grid_points": 747034,
+        "records": [
+          {
+            "id": "rmd17:84668",
+            "seconds_with_tracing": 5.679998859999841,
+            "iterations": 21,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "5efb6dd345dbfc005dac4b9a9963bdd99b8d2cdee6fe0a108f9ce23fb82c0bae",
+            "progress_sha256": "bb273dbf77dfeca21452b0fca02cc4da00c0fc0f9e2f86d0f8202f7895b4897f",
+            "region_gpu_ms": {
+              "ks_iteration": 2763.810321,
+              "ks_xc": 2438.2689380000006,
+              "xc_ao": 451.3203845195965,
+              "xc_compact_density": 375.38230423209905,
+              "xc_compact_potential": 762.7582079030024,
+              "raw_three_center_generation": 558.1476853,
+              "resident_three_center_materialization": 563.304504,
+              "stationary_force": 1378.58496
+            },
+            "region_count": {
+              "ks_iteration": 21,
+              "ks_xc": 21,
+              "xc_ao": 15330,
+              "xc_compact_density": 1932,
+              "xc_compact_potential": 1932,
+              "raw_three_center_generation": 6,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 1302.039021,
+              "batch_execute": 4224.605904,
+              "df_plan_setup": 734.2101,
+              "cuda_xc_ao_discovery": 180.323762,
+              "stationary_force": 1378.615102
+            },
+            "materialization": {
+              "raw_tile_productions": 6,
+              "raw_value_bytes": 285847200,
+              "resident_transformed_bytes": 285847200,
+              "resident_whitening_factor_flops": 103619610000,
+              "resident_whitening_factor_gemms": 12,
+              "resident_whitening_factor_panels": 6,
+              "resident_whitening_projection_elements": 35730900,
+              "transformed_tile_productions": 6,
+              "transformed_value_bytes": 285847200
+            },
+            "xc_calls": 21,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                124667500,
+                124667500
+              ],
+              "xc_point_batch_tiles": [
+                8,
+                8
+              ],
+              "xc_point_batch_bytes": [
+                74660104,
+                74660104
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:79433",
+            "seconds_with_tracing": 3.8491641089999575,
+            "iterations": 20,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "dd0ae7f6224a70a1cd1cf5f42dd41ec96e2cebe5080ea8c299fa3696f11a9e6a",
+            "progress_sha256": "2b70b7b2f9845ad6989ccd3f23b76d372c0169dfb15f548c931b449d3ab41a29",
+            "region_gpu_ms": {
+              "ks_iteration": 2618.4032140000004,
+              "ks_xc": 2316.452416,
+              "xc_ao": 430.2566723838976,
+              "xc_compact_density": 355.73369589999965,
+              "xc_compact_potential": 730.804127682,
+              "raw_three_center_generation": 554.0247076,
+              "resident_three_center_materialization": 558.872681,
+              "stationary_force": 363.238953
+            },
+            "region_count": {
+              "ks_iteration": 20,
+              "ks_xc": 20,
+              "xc_ao": 14600,
+              "xc_compact_density": 1840,
+              "xc_compact_potential": 1840,
+              "raw_three_center_generation": 6,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 752.683353,
+              "batch_execute": 3061.642946,
+              "df_plan_setup": 570.236251,
+              "cuda_xc_ao_discovery": 69.883459,
+              "stationary_force": 363.268301
+            },
+            "materialization": {
+              "raw_tile_productions": 6,
+              "raw_value_bytes": 285847200,
+              "resident_transformed_bytes": 285847200,
+              "resident_whitening_factor_flops": 103619610000,
+              "resident_whitening_factor_gemms": 12,
+              "resident_whitening_factor_panels": 6,
+              "resident_whitening_projection_elements": 35730900,
+              "transformed_tile_productions": 6,
+              "transformed_value_bytes": 285847200
+            },
+            "xc_calls": 20,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                124801678,
+                124801678
+              ],
+              "xc_point_batch_tiles": [
+                8,
+                8
+              ],
+              "xc_point_batch_bytes": [
+                74660168,
+                74660168
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:85864",
+            "seconds_with_tracing": 3.866767761000119,
+            "iterations": 20,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "82885dab2f2ddaef7df9a1355975a67c6fdfd514a5b37f0e32c32c1e144cc621",
+            "progress_sha256": "5b9b966ab7b4538f5d12f840bf60c3d2b2395db37cbf43385e9fc45f944bad36",
+            "region_gpu_ms": {
+              "ks_iteration": 2644.170816,
+              "ks_xc": 2342.9248420000004,
+              "xc_ao": 432.86684822139557,
+              "xc_compact_density": 365.8447043152001,
+              "xc_compact_potential": 745.7261441040009,
+              "raw_three_center_generation": 553.5279018,
+              "resident_three_center_materialization": 558.432373,
+              "stationary_force": 362.183624
+            },
+            "region_count": {
+              "ks_iteration": 20,
+              "ks_xc": 20,
+              "xc_ao": 14600,
+              "xc_compact_density": 1840,
+              "xc_compact_potential": 1840,
+              "raw_three_center_generation": 6,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 751.369351,
+              "batch_execute": 3081.255373,
+              "df_plan_setup": 569.587893,
+              "cuda_xc_ao_discovery": 70.323829,
+              "stationary_force": 362.210311
+            },
+            "materialization": {
+              "raw_tile_productions": 6,
+              "raw_value_bytes": 285847200,
+              "resident_transformed_bytes": 285847200,
+              "resident_whitening_factor_flops": 103619610000,
+              "resident_whitening_factor_gemms": 12,
+              "resident_whitening_factor_panels": 6,
+              "resident_whitening_projection_elements": 35730900,
+              "transformed_tile_productions": 6,
+              "transformed_value_bytes": 285847200
+            },
+            "xc_calls": 20,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                127984652,
+                127984652
+              ],
+              "xc_point_batch_tiles": [
+                8,
+                8
+              ],
+              "xc_point_batch_bytes": [
+                74393592,
+                74393592
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:54144",
+            "seconds_with_tracing": 3.733916157000067,
+            "iterations": 19,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "331095c4605837127b4789cec141a3a369f7c8749582ffb07febe19129422e9a",
+            "progress_sha256": "44edac0d7cccbbd0f67890654fa018d6dd7e37367e4b6075b69b8dabf5e7042f",
+            "region_gpu_ms": {
+              "ks_iteration": 2503.8063030000003,
+              "ks_xc": 2219.33953,
+              "xc_ao": 410.50080023639686,
+              "xc_compact_density": 337.93305581690015,
+              "xc_compact_potential": 688.9233918819992,
+              "raw_three_center_generation": 553.9107209,
+              "resident_three_center_materialization": 558.52179,
+              "stationary_force": 362.687683
+            },
+            "region_count": {
+              "ks_iteration": 19,
+              "ks_xc": 19,
+              "xc_ao": 13870,
+              "xc_compact_density": 1748,
+              "xc_compact_potential": 1748,
+              "raw_three_center_generation": 6,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 753.552294,
+              "batch_execute": 2945.729512,
+              "df_plan_setup": 569.518864,
+              "cuda_xc_ao_discovery": 70.073988,
+              "stationary_force": 362.715069
+            },
+            "materialization": {
+              "raw_tile_productions": 6,
+              "raw_value_bytes": 285847200,
+              "resident_transformed_bytes": 285847200,
+              "resident_whitening_factor_flops": 103619610000,
+              "resident_whitening_factor_gemms": 12,
+              "resident_whitening_factor_panels": 6,
+              "resident_whitening_projection_elements": 35730900,
+              "transformed_tile_productions": 6,
+              "transformed_value_bytes": 285847200
+            },
+            "xc_calls": 19,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                124977112,
+                124977112
+              ],
+              "xc_point_batch_tiles": [
+                8,
+                8
+              ],
+              "xc_point_batch_bytes": [
+                74971072,
+                74971072
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      },
+      "azobenzene": {
+        "gqc_library_sha256": "059e3f7cda8423a4872056612e816693f4a09a8bbe626e84f0309bafdd962588",
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "grid_points": 835364,
+        "records": [
+          {
+            "id": "rmd17:27518",
+            "seconds_with_tracing": 4.858690631000172,
+            "iterations": 20,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "090dc4554c64038b47640f0e2772e597cd7ec2ca44c4b5b8ec6b791653248fc9",
+            "progress_sha256": "66ac97e1fe77d2f7606e4bf8b24ad574df8d3bb55e5da9235ba619db3ed5e406",
+            "region_gpu_ms": {
+              "ks_iteration": 2951.485901000001,
+              "ks_xc": 2584.013116,
+              "xc_ao": 465.3712963821982,
+              "xc_compact_density": 396.654784293001,
+              "xc_compact_potential": 823.5902400960008,
+              "raw_three_center_generation": 705.7671726,
+              "resident_three_center_materialization": 711.369141,
+              "stationary_force": 628.468994
+            },
+            "region_count": {
+              "ks_iteration": 20,
+              "ks_xc": 20,
+              "xc_ao": 16320,
+              "xc_compact_density": 2040,
+              "xc_compact_potential": 2040,
+              "raw_three_center_generation": 7,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 1144.427811,
+              "batch_execute": 3674.096755,
+              "df_plan_setup": 814.947618,
+              "cuda_xc_ao_discovery": 97.187959,
+              "stationary_force": 628.495566
+            },
+            "materialization": {
+              "raw_tile_productions": 7,
+              "raw_value_bytes": 385365888,
+              "resident_transformed_bytes": 385365888,
+              "resident_whitening_factor_flops": 153375623424,
+              "resident_whitening_factor_gemms": 14,
+              "resident_whitening_factor_panels": 7,
+              "resident_whitening_projection_elements": 48170736,
+              "transformed_tile_productions": 7,
+              "transformed_value_bytes": 385365888
+            },
+            "xc_calls": 20,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                140476920,
+                140476920
+              ],
+              "xc_point_batch_tiles": [
+                8,
+                8
+              ],
+              "xc_point_batch_bytes": [
+                77646304,
+                77646304
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:58049",
+            "seconds_with_tracing": 4.058580050000046,
+            "iterations": 18,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "a75cdcc98aae2892744a5c851bff50ac787a7717fdde3b1fb63570a77bd67ba7",
+            "progress_sha256": "0cb06dbf0587d60fe4b293a7095130d06f7342eb57afa618573e63b8be14a926",
+            "region_gpu_ms": {
+              "ks_iteration": 2604.004790999999,
+              "ks_xc": 2282.563102,
+              "xc_ao": 415.93507228879815,
+              "xc_compact_density": 351.80163207700025,
+              "xc_compact_potential": 729.860255620999,
+              "raw_three_center_generation": 700.3693805,
+              "resident_three_center_materialization": 705.349182,
+              "stationary_force": 415.269745
+            },
+            "region_count": {
+              "ks_iteration": 18,
+              "ks_xc": 18,
+              "xc_ao": 14688,
+              "xc_compact_density": 1836,
+              "xc_compact_potential": 1836,
+              "raw_three_center_generation": 7,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 914.762293,
+              "batch_execute": 3108.594565,
+              "df_plan_setup": 717.491909,
+              "cuda_xc_ao_discovery": 72.735772,
+              "stationary_force": 415.297486
+            },
+            "materialization": {
+              "raw_tile_productions": 7,
+              "raw_value_bytes": 385365888,
+              "resident_transformed_bytes": 385365888,
+              "resident_whitening_factor_flops": 153375623424,
+              "resident_whitening_factor_gemms": 14,
+              "resident_whitening_factor_panels": 7,
+              "resident_whitening_projection_elements": 48170736,
+              "transformed_tile_productions": 7,
+              "transformed_value_bytes": 385365888
+            },
+            "xc_calls": 18,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                138712204,
+                138712204
+              ],
+              "xc_point_batch_tiles": [
+                8,
+                8
+              ],
+              "xc_point_batch_bytes": [
+                78359984,
+                78359984
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:32742",
+            "seconds_with_tracing": 4.232275200999993,
+            "iterations": 19,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "df37a9837519cb38e91af1bd8eceb3f5755d4a28f66c21697dacfb629a29c58c",
+            "progress_sha256": "8cfbb75c415bafaeb2890fabbb65f752e3f3235e0931e0ccb6d2d28eb787bae4",
+            "region_gpu_ms": {
+              "ks_iteration": 2775.269561,
+              "ks_xc": 2431.99798,
+              "xc_ao": 438.72633642959687,
+              "xc_compact_density": 367.8575358889998,
+              "xc_compact_potential": 794.5265601150012,
+              "raw_three_center_generation": 699.8476532000001,
+              "resident_three_center_materialization": 705.290894,
+              "stationary_force": 416.546509
+            },
+            "region_count": {
+              "ks_iteration": 19,
+              "ks_xc": 19,
+              "xc_ao": 15504,
+              "xc_compact_density": 1938,
+              "xc_compact_potential": 1938,
+              "raw_three_center_generation": 7,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 913.330299,
+              "batch_execute": 3283.022456,
+              "df_plan_setup": 717.489314,
+              "cuda_xc_ao_discovery": 73.120043,
+              "stationary_force": 416.57312
+            },
+            "materialization": {
+              "raw_tile_productions": 7,
+              "raw_value_bytes": 385365888,
+              "resident_transformed_bytes": 385365888,
+              "resident_whitening_factor_flops": 153375623424,
+              "resident_whitening_factor_gemms": 14,
+              "resident_whitening_factor_panels": 7,
+              "resident_whitening_projection_elements": 48170736,
+              "transformed_tile_productions": 7,
+              "transformed_value_bytes": 385365888
+            },
+            "xc_calls": 19,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                137918308,
+                137918308
+              ],
+              "xc_point_batch_tiles": [
+                8,
+                8
+              ],
+              "xc_point_batch_bytes": [
+                78047608,
+                78047608
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "baseline": {
+      "aspirin": {
+        "gqc_library_sha256": "986e80cde1bc0ae9f014d7606d50311cfddbb10ba20371785edc84e34282848c",
+        "host": "job-f91ce59e-a74e-4965-9273-cff02f588d36-worker-0",
+        "grid_points": 747034,
+        "records": [
+          {
+            "id": "rmd17:84668",
+            "seconds_with_tracing": 4.483829778153449,
+            "iterations": 21,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "885a6921547f4e968ccaba9ff4e5fbbd66db32e8f3be5536c88742c6de044d2b",
+            "progress_sha256": "38506c75c728fcc5a5fefcb6cdeed2079a9cc0e3ac3279c537f87967a39da9f5",
+            "region_gpu_ms": {
+              "ks_iteration": 2718.3965739999994,
+              "ks_xc": 2391.5576069999997,
+              "xc_ao": 440.64259234739717,
+              "xc_compact_density": 377.40182404879897,
+              "xc_compact_potential": 765.3151356719993,
+              "raw_three_center_generation": 559.9443822,
+              "resident_three_center_materialization": 569.922852,
+              "stationary_force": 577.648438
+            },
+            "region_count": {
+              "ks_iteration": 21,
+              "ks_xc": 21,
+              "xc_ao": 15330,
+              "xc_compact_density": 1932,
+              "xc_compact_potential": 1932,
+              "raw_three_center_generation": 6,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 1050.241372,
+              "batch_execute": 3385.743894,
+              "df_plan_setup": 684.655547,
+              "cuda_xc_ao_discovery": 95.910276,
+              "stationary_force": 577.669715
+            },
+            "materialization": {
+              "raw_tile_productions": 6,
+              "raw_value_bytes": 285847200,
+              "resident_transformed_bytes": 285847200,
+              "resident_whitening_factor_flops": 103619610000,
+              "resident_whitening_factor_gemms": 12,
+              "resident_whitening_factor_panels": 6,
+              "resident_whitening_projection_elements": 35730900,
+              "transformed_tile_productions": 6,
+              "transformed_value_bytes": 285847200
+            },
+            "xc_calls": 21,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                124667500,
+                124667500
+              ],
+              "xc_point_batch_tiles": [
+                8,
+                8
+              ],
+              "xc_point_batch_bytes": [
+                74660104,
+                74660104
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:79433",
+            "seconds_with_tracing": 3.8139732349663973,
+            "iterations": 20,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "844fc48c836ab69d73a50a9f02eab76a9d56f2b9799649a6117cee89e1fd1648",
+            "progress_sha256": "dbc1f8a76baa0c2a3d931b374cd8b68cdda282808eb52331c7030c4ff915d1eb",
+            "region_gpu_ms": {
+              "ks_iteration": 2587.244216,
+              "ks_xc": 2281.763167,
+              "xc_ao": 421.98131242529547,
+              "xc_compact_density": 355.9327044107995,
+              "xc_compact_potential": 732.5125763309993,
+              "raw_three_center_generation": 555.7055668999999,
+              "resident_three_center_materialization": 560.259766,
+              "stationary_force": 364.851624
+            },
+            "region_count": {
+              "ks_iteration": 20,
+              "ks_xc": 20,
+              "xc_ao": 14600,
+              "xc_compact_density": 1840,
+              "xc_compact_potential": 1840,
+              "raw_three_center_generation": 6,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 747.26659,
+              "batch_execute": 3029.603294,
+              "df_plan_setup": 571.653042,
+              "cuda_xc_ao_discovery": 66.814082,
+              "stationary_force": 364.875109
+            },
+            "materialization": {
+              "raw_tile_productions": 6,
+              "raw_value_bytes": 285847200,
+              "resident_transformed_bytes": 285847200,
+              "resident_whitening_factor_flops": 103619610000,
+              "resident_whitening_factor_gemms": 12,
+              "resident_whitening_factor_panels": 6,
+              "resident_whitening_projection_elements": 35730900,
+              "transformed_tile_productions": 6,
+              "transformed_value_bytes": 285847200
+            },
+            "xc_calls": 20,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                124801678,
+                124801678
+              ],
+              "xc_point_batch_tiles": [
+                8,
+                8
+              ],
+              "xc_point_batch_bytes": [
+                74660168,
+                74660168
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:85864",
+            "seconds_with_tracing": 3.841121545061469,
+            "iterations": 20,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "9c1a03135f86fcc2ad75d63b8a310455f6e2c43191355d9b9540a145c771dcb1",
+            "progress_sha256": "a0d624021328a89782f50e7303a470db9f40edba59613f7924015f9fbe065cea",
+            "region_gpu_ms": {
+              "ks_iteration": 2621.861822,
+              "ks_xc": 2316.4718719999996,
+              "xc_ao": 427.1635522966959,
+              "xc_compact_density": 366.9408641474001,
+              "xc_compact_potential": 750.7799038800008,
+              "raw_three_center_generation": 555.4323843999999,
+              "resident_three_center_materialization": 560.029236,
+              "stationary_force": 365.843933
+            },
+            "region_count": {
+              "ks_iteration": 20,
+              "ks_xc": 20,
+              "xc_ao": 14600,
+              "xc_compact_density": 1840,
+              "xc_compact_potential": 1840,
+              "raw_three_center_generation": 6,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 743.727455,
+              "batch_execute": 3061.452486,
+              "df_plan_setup": 571.288955,
+              "cuda_xc_ao_discovery": 66.965595,
+              "stationary_force": 365.866438
+            },
+            "materialization": {
+              "raw_tile_productions": 6,
+              "raw_value_bytes": 285847200,
+              "resident_transformed_bytes": 285847200,
+              "resident_whitening_factor_flops": 103619610000,
+              "resident_whitening_factor_gemms": 12,
+              "resident_whitening_factor_panels": 6,
+              "resident_whitening_projection_elements": 35730900,
+              "transformed_tile_productions": 6,
+              "transformed_value_bytes": 285847200
+            },
+            "xc_calls": 20,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                127984652,
+                127984652
+              ],
+              "xc_point_batch_tiles": [
+                8,
+                8
+              ],
+              "xc_point_batch_bytes": [
+                74393592,
+                74393592
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:54144",
+            "seconds_with_tracing": 3.6729548797011375,
+            "iterations": 19,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "f44ab07a4f9371d8f1605e7549ab62af4a3e097c43c9f24a5d0151872bec1c2c",
+            "progress_sha256": "c2867ba6d1f51d8f98b02eea0c257820a7374bd379e6def939a1b4771471def2",
+            "region_gpu_ms": {
+              "ks_iteration": 2448.463384,
+              "ks_xc": 2160.429107,
+              "xc_ao": 403.59849630659625,
+              "xc_compact_density": 338.53132807000065,
+              "xc_compact_potential": 692.8457287050003,
+              "raw_three_center_generation": 556.1223492999999,
+              "resident_three_center_materialization": 560.704346,
+              "stationary_force": 366.024261
+            },
+            "region_count": {
+              "ks_iteration": 19,
+              "ks_xc": 19,
+              "xc_ao": 13870,
+              "xc_compact_density": 1748,
+              "xc_compact_potential": 1748,
+              "raw_three_center_generation": 6,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 742.870248,
+              "batch_execute": 2894.997159,
+              "df_plan_setup": 571.959071,
+              "cuda_xc_ao_discovery": 66.718929,
+              "stationary_force": 366.045813
+            },
+            "materialization": {
+              "raw_tile_productions": 6,
+              "raw_value_bytes": 285847200,
+              "resident_transformed_bytes": 285847200,
+              "resident_whitening_factor_flops": 103619610000,
+              "resident_whitening_factor_gemms": 12,
+              "resident_whitening_factor_panels": 6,
+              "resident_whitening_projection_elements": 35730900,
+              "transformed_tile_productions": 6,
+              "transformed_value_bytes": 285847200
+            },
+            "xc_calls": 19,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                124977112,
+                124977112
+              ],
+              "xc_point_batch_tiles": [
+                8,
+                8
+              ],
+              "xc_point_batch_bytes": [
+                74971072,
+                74971072
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      },
+      "azobenzene": {
+        "gqc_library_sha256": "986e80cde1bc0ae9f014d7606d50311cfddbb10ba20371785edc84e34282848c",
+        "host": "job-f91ce59e-a74e-4965-9273-cff02f588d36-worker-0",
+        "grid_points": 835364,
+        "records": [
+          {
+            "id": "rmd17:27518",
+            "seconds_with_tracing": 4.831010946072638,
+            "iterations": 20,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "3bbe7632cd7cafe246e03ba530bf784c16a31d1c90f1dc00e9e4087a6fff9962",
+            "progress_sha256": "48c8fe2322ad72739633a82e8543c35441abe5758014ef32dba19ef1d25ff2c1",
+            "region_gpu_ms": {
+              "ks_iteration": 2912.830782,
+              "ks_xc": 2541.852174,
+              "xc_ao": 470.5152323030927,
+              "xc_compact_density": 398.91628837900004,
+              "xc_compact_potential": 829.7337592530006,
+              "raw_three_center_generation": 708.1734704,
+              "resident_three_center_materialization": 713.874573,
+              "stationary_force": 645.330383
+            },
+            "region_count": {
+              "ks_iteration": 20,
+              "ks_xc": 20,
+              "xc_ao": 16320,
+              "xc_compact_density": 2040,
+              "xc_compact_potential": 2040,
+              "raw_three_center_generation": 7,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 1136.321054,
+              "batch_execute": 3653.43177,
+              "df_plan_setup": 817.292622,
+              "cuda_xc_ao_discovery": 93.491563,
+              "stationary_force": 645.350616
+            },
+            "materialization": {
+              "raw_tile_productions": 7,
+              "raw_value_bytes": 385365888,
+              "resident_transformed_bytes": 385365888,
+              "resident_whitening_factor_flops": 153375623424,
+              "resident_whitening_factor_gemms": 14,
+              "resident_whitening_factor_panels": 7,
+              "resident_whitening_projection_elements": 48170736,
+              "transformed_tile_productions": 7,
+              "transformed_value_bytes": 385365888
+            },
+            "xc_calls": 20,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                140476920,
+                140476920
+              ],
+              "xc_point_batch_tiles": [
+                8,
+                8
+              ],
+              "xc_point_batch_bytes": [
+                77646304,
+                77646304
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:58049",
+            "seconds_with_tracing": 4.045923464000225,
+            "iterations": 18,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "7115fe7a00431c21ae9bf9e02fa457d4d34e3a4319b55094cb9a18e38518410d",
+            "progress_sha256": "07fe173ebcb18913e294a3843f250666822300be6de5b24593ae05b0f6512da6",
+            "region_gpu_ms": {
+              "ks_iteration": 2578.30397,
+              "ks_xc": 2253.792771,
+              "xc_ao": 418.77203235349515,
+              "xc_compact_density": 357.3115839409995,
+              "xc_compact_potential": 734.9267190379995,
+              "raw_three_center_generation": 702.7288216999999,
+              "resident_three_center_materialization": 707.682068,
+              "stationary_force": 418.294312
+            },
+            "region_count": {
+              "ks_iteration": 18,
+              "ks_xc": 18,
+              "xc_ao": 14688,
+              "xc_compact_density": 1836,
+              "xc_compact_potential": 1836,
+              "raw_three_center_generation": 7,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 921.206308,
+              "batch_execute": 3086.901836,
+              "df_plan_setup": 720.131648,
+              "cuda_xc_ao_discovery": 73.611437,
+              "stationary_force": 418.315551
+            },
+            "materialization": {
+              "raw_tile_productions": 7,
+              "raw_value_bytes": 385365888,
+              "resident_transformed_bytes": 385365888,
+              "resident_whitening_factor_flops": 153375623424,
+              "resident_whitening_factor_gemms": 14,
+              "resident_whitening_factor_panels": 7,
+              "resident_whitening_projection_elements": 48170736,
+              "transformed_tile_productions": 7,
+              "transformed_value_bytes": 385365888
+            },
+            "xc_calls": 18,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                138712204,
+                138712204
+              ],
+              "xc_point_batch_tiles": [
+                8,
+                8
+              ],
+              "xc_point_batch_bytes": [
+                78359984,
+                78359984
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:32742",
+            "seconds_with_tracing": 4.2149230618961155,
+            "iterations": 19,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "1ea9a3114aaaab9a327d1b74ff33ecbb64bd0b38e35894922ee3edb390247943",
+            "progress_sha256": "40b7b14864f69be16d32e0311b74f71c92fdd75b740bb451ce35817e7bb1ee5b",
+            "region_gpu_ms": {
+              "ks_iteration": 2747.9781179999995,
+              "ks_xc": 2402.45813,
+              "xc_ao": 442.3793922751964,
+              "xc_compact_density": 369.51126376799954,
+              "xc_compact_potential": 799.4031996560002,
+              "raw_three_center_generation": 701.8549388,
+              "resident_three_center_materialization": 706.920044,
+              "stationary_force": 419.017517
+            },
+            "region_count": {
+              "ks_iteration": 19,
+              "ks_xc": 19,
+              "xc_ao": 15504,
+              "xc_compact_density": 1938,
+              "xc_compact_potential": 1938,
+              "raw_three_center_generation": 7,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 920.21527,
+              "batch_execute": 3256.869564,
+              "df_plan_setup": 719.401765,
+              "cuda_xc_ao_discovery": 73.686002,
+              "stationary_force": 419.038799
+            },
+            "materialization": {
+              "raw_tile_productions": 7,
+              "raw_value_bytes": 385365888,
+              "resident_transformed_bytes": 385365888,
+              "resident_whitening_factor_flops": 153375623424,
+              "resident_whitening_factor_gemms": 14,
+              "resident_whitening_factor_panels": 7,
+              "resident_whitening_projection_elements": 48170736,
+              "transformed_tile_productions": 7,
+              "transformed_value_bytes": 385365888
+            },
+            "xc_calls": 19,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                137918308,
+                137918308
+              ],
+              "xc_point_batch_tiles": [
+                8,
+                8
+              ],
+              "xc_point_batch_bytes": [
+                78047608,
+                78047608
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "intermediate": {
+      "aspirin": {
+        "gqc_library_sha256": "3d4659b2bf6d2d478e3f19257fda52dd1ef263cb52816b2fe29001f383a0516e",
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "grid_points": 747034,
+        "records": [
+          {
+            "id": "rmd17:84668",
+            "seconds_with_tracing": 3.524574973000199,
+            "iterations": 21,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "20c2e409e248057fc21a713d759774196919f5f3bf964743c78e532a8cd587ef",
+            "progress_sha256": "c4a4df851092042b90483d0edf20784157f51cee00bc3f0213fcc9c88785c987",
+            "region_gpu_ms": {
+              "ks_iteration": 2369.893433,
+              "ks_xc": 2042.7239758,
+              "xc_ao": 338.30422373009964,
+              "xc_compact_density": 383.2968641620005,
+              "xc_compact_potential": 718.2052797869993,
+              "raw_three_center_generation": 13.407871949999999,
+              "resident_three_center_materialization": 13.8005438,
+              "stationary_force": 571.965454
+            },
+            "region_count": {
+              "ks_iteration": 21,
+              "ks_xc": 21,
+              "xc_ao": 7665,
+              "xc_compact_density": 1911,
+              "xc_compact_potential": 1911,
+              "raw_three_center_generation": 3,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 438.864086,
+              "batch_execute": 3023.796137,
+              "df_plan_setup": 125.500092,
+              "cuda_xc_ao_discovery": 67.731494,
+              "stationary_force": 571.992731
+            },
+            "materialization": {
+              "packed_raw_generation_calls": 3,
+              "raw_hermite_values": 17945925,
+              "raw_tile_productions": 3,
+              "raw_value_bytes": 143567400,
+              "resident_raw_bytes": 143567400,
+              "resident_single_staging_pair_capacity": 8701,
+              "resident_transformed_bytes": 0,
+              "value_packed_pairs": 24753
+            },
+            "xc_calls": 21,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                127720148,
+                127720148
+              ],
+              "xc_point_batch_tiles": [
+                4,
+                4
+              ],
+              "xc_point_batch_bytes": [
+                73610944,
+                73610944
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:79433",
+            "seconds_with_tracing": 2.889322158000141,
+            "iterations": 20,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "3a3d0db34a89c0fee56bbe9a600d1582bdcf08618a249f8aee67a2e19b1acc45",
+            "progress_sha256": "d5340b823f675eed346b1e2a98e965980e91b5282e07600acda43dc2efde146e",
+            "region_gpu_ms": {
+              "ks_iteration": 2215.0725172,
+              "ks_xc": 1913.5236739999998,
+              "xc_ao": 319.56041602100055,
+              "xc_compact_density": 360.64243178400056,
+              "xc_compact_potential": 686.5877765120006,
+              "raw_three_center_generation": 11.80793596,
+              "resident_three_center_materialization": 12.1336317,
+              "stationary_force": 365.373657
+            },
+            "region_count": {
+              "ks_iteration": 20,
+              "ks_xc": 20,
+              "xc_ao": 7300,
+              "xc_compact_density": 1820,
+              "xc_compact_potential": 1820,
+              "raw_three_center_generation": 3,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 187.790348,
+              "batch_execute": 2663.156572,
+              "df_plan_setup": 23.326654,
+              "cuda_xc_ao_discovery": 42.090161,
+              "stationary_force": 365.402698
+            },
+            "materialization": {
+              "packed_raw_generation_calls": 3,
+              "raw_hermite_values": 17945925,
+              "raw_tile_productions": 3,
+              "raw_value_bytes": 143567400,
+              "resident_raw_bytes": 143567400,
+              "resident_single_staging_pair_capacity": 8701,
+              "resident_transformed_bytes": 0,
+              "value_packed_pairs": 24753
+            },
+            "xc_calls": 20,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                127592824,
+                127592824
+              ],
+              "xc_point_batch_tiles": [
+                4,
+                4
+              ],
+              "xc_point_batch_bytes": [
+                73440144,
+                73440144
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:85864",
+            "seconds_with_tracing": 2.894376260000172,
+            "iterations": 20,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "e307ff003412d789568b3738182ad11cc1f77d41cdc4ad9747f1a83d4c9b5f75",
+            "progress_sha256": "0a0c60d5c5612eaefe1ec43c116de7cc035bd7500a3d7420ffaa72d6f043d3bf",
+            "region_gpu_ms": {
+              "ks_iteration": 2235.240233,
+              "ks_xc": 1932.2893372000003,
+              "xc_ao": 324.1206399782015,
+              "xc_compact_density": 370.1456320939993,
+              "xc_compact_potential": 690.6226557069984,
+              "raw_three_center_generation": 11.81401586,
+              "resident_three_center_materialization": 12.138752,
+              "stationary_force": 365.542755
+            },
+            "region_count": {
+              "ks_iteration": 20,
+              "ks_xc": 20,
+              "xc_ao": 7300,
+              "xc_compact_density": 1820,
+              "xc_compact_potential": 1820,
+              "raw_three_center_generation": 3,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 180.849341,
+              "batch_execute": 2676.482844,
+              "df_plan_setup": 23.206942,
+              "cuda_xc_ao_discovery": 41.96317,
+              "stationary_force": 365.569208
+            },
+            "materialization": {
+              "packed_raw_generation_calls": 3,
+              "raw_hermite_values": 17945925,
+              "raw_tile_productions": 3,
+              "raw_value_bytes": 143567400,
+              "resident_raw_bytes": 143567400,
+              "resident_single_staging_pair_capacity": 8701,
+              "resident_transformed_bytes": 0,
+              "value_packed_pairs": 24753
+            },
+            "xc_calls": 20,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                130552844,
+                130552844
+              ],
+              "xc_point_batch_tiles": [
+                4,
+                4
+              ],
+              "xc_point_batch_bytes": [
+                73183992,
+                73183992
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:54144",
+            "seconds_with_tracing": 2.7622920630001317,
+            "iterations": 19,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "756c2716946ed75e85dfb9037c7cc465bf70c2b4cf2d5535822a09ab909f9ae9",
+            "progress_sha256": "d67eea30059030d674a01cccf1af8b05573fabf676bba4f526420c06bc4c3ec6",
+            "region_gpu_ms": {
+              "ks_iteration": 2097.911407,
+              "ks_xc": 1813.1581499000001,
+              "xc_ao": 304.95705603020036,
+              "xc_compact_density": 341.4151996449999,
+              "xc_compact_potential": 645.0570884229995,
+              "raw_three_center_generation": 11.818239689999999,
+              "resident_three_center_materialization": 12.1441603,
+              "stationary_force": 365.509308
+            },
+            "region_count": {
+              "ks_iteration": 19,
+              "ks_xc": 19,
+              "xc_ao": 6935,
+              "xc_compact_density": 1729,
+              "xc_compact_potential": 1729,
+              "raw_three_center_generation": 3,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 183.18112,
+              "batch_execute": 2542.99851,
+              "df_plan_setup": 23.17406,
+              "cuda_xc_ao_discovery": 42.099565,
+              "stationary_force": 365.535982
+            },
+            "materialization": {
+              "packed_raw_generation_calls": 3,
+              "raw_hermite_values": 17945925,
+              "raw_tile_productions": 3,
+              "raw_value_bytes": 143567400,
+              "resident_raw_bytes": 143567400,
+              "resident_single_staging_pair_capacity": 8701,
+              "resident_transformed_bytes": 0,
+              "value_packed_pairs": 24753
+            },
+            "xc_calls": 19,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                127579738,
+                127579738
+              ],
+              "xc_point_batch_tiles": [
+                4,
+                4
+              ],
+              "xc_point_batch_bytes": [
+                73696344,
+                73696344
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      },
+      "azobenzene": {
+        "gqc_library_sha256": "3d4659b2bf6d2d478e3f19257fda52dd1ef263cb52816b2fe29001f383a0516e",
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "grid_points": 835364,
+        "records": [
+          {
+            "id": "rmd17:27518",
+            "seconds_with_tracing": 3.7354098929999964,
+            "iterations": 20,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "77ae48c219e0896d9717708a6393c3e49da4601e0b5985e1cbf906ba7191a205",
+            "progress_sha256": "803780ddaf28c749463e2039167ed43df9a0611e6add5dab2be5ee21beabb3cd",
+            "region_gpu_ms": {
+              "ks_iteration": 2534.4043349999997,
+              "ks_xc": 2163.6736750000005,
+              "xc_ao": 357.15283184189894,
+              "xc_compact_density": 405.77177601599954,
+              "xc_compact_potential": 767.3496000679996,
+              "raw_three_center_generation": 16.622239891,
+              "resident_three_center_materialization": 17.0225601,
+              "stationary_force": 629.434143
+            },
+            "region_count": {
+              "ks_iteration": 20,
+              "ks_xc": 20,
+              "xc_ao": 8160,
+              "xc_compact_density": 2040,
+              "xc_compact_potential": 2040,
+              "raw_three_center_generation": 4,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 427.731587,
+              "batch_execute": 3260.387212,
+              "df_plan_setup": 120.037437,
+              "cuda_xc_ao_discovery": 68.364906,
+              "stationary_force": 629.46469
+            },
+            "materialization": {
+              "packed_raw_generation_calls": 4,
+              "raw_hermite_values": 24183276,
+              "raw_tile_productions": 4,
+              "raw_value_bytes": 193466208,
+              "resident_raw_bytes": 193466208,
+              "resident_single_staging_pair_capacity": 9731,
+              "resident_transformed_bytes": 0,
+              "value_packed_pairs": 30381
+            },
+            "xc_calls": 20,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                143584760,
+                143584760
+              ],
+              "xc_point_batch_tiles": [
+                4,
+                4
+              ],
+              "xc_point_batch_bytes": [
+                76861688,
+                76861688
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:58049",
+            "seconds_with_tracing": 2.9894132999997964,
+            "iterations": 18,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "1cce690b588fe62f2df1186d9277f5ddf7048ff96b0b7dad8cc603cb17fb433e",
+            "progress_sha256": "1be77f88f4f9da99ff4ce983c46e17e482647bcff4376fa962277384fae66adf",
+            "region_gpu_ms": {
+              "ks_iteration": 2225.531042,
+              "ks_xc": 1903.0932769999997,
+              "xc_ao": 318.9545917752998,
+              "xc_compact_density": 358.4672636439995,
+              "xc_compact_potential": 681.0702397159993,
+              "raw_three_center_generation": 14.949248199000001,
+              "resident_three_center_materialization": 15.3399677,
+              "stationary_force": 419.814941
+            },
+            "region_count": {
+              "ks_iteration": 18,
+              "ks_xc": 18,
+              "xc_ao": 7344,
+              "xc_compact_density": 1836,
+              "xc_compact_potential": 1836,
+              "raw_three_center_generation": 4,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 212.991845,
+              "batch_execute": 2737.221378,
+              "df_plan_setup": 27.481261,
+              "cuda_xc_ao_discovery": 47.560704,
+              "stationary_force": 419.843741
+            },
+            "materialization": {
+              "packed_raw_generation_calls": 4,
+              "raw_hermite_values": 24183276,
+              "raw_tile_productions": 4,
+              "raw_value_bytes": 193466208,
+              "resident_raw_bytes": 193466208,
+              "resident_single_staging_pair_capacity": 9731,
+              "resident_transformed_bytes": 0,
+              "value_packed_pairs": 30381
+            },
+            "xc_calls": 18,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                141608660,
+                141608660
+              ],
+              "xc_point_batch_tiles": [
+                4,
+                4
+              ],
+              "xc_point_batch_bytes": [
+                77802944,
+                77802944
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "id": "rmd17:32742",
+            "seconds_with_tracing": 3.122942279000199,
+            "iterations": 19,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "69f6e7cd1bf318c26fd2ea07eb5443569c853b9fa260c8f8843fe8cfc879c1e0",
+            "progress_sha256": "0fb8ab92b11c4b22333640d3f30a135faa63f6f81a20d0e3820f9e9fa94f0dd5",
+            "region_gpu_ms": {
+              "ks_iteration": 2361.560614,
+              "ks_xc": 2017.4778289999995,
+              "xc_ao": 333.4293760387993,
+              "xc_compact_density": 374.70947213099976,
+              "xc_compact_potential": 733.8033280939997,
+              "raw_three_center_generation": 14.978176364000001,
+              "resident_three_center_materialization": 15.3751678,
+              "stationary_force": 420.544098
+            },
+            "region_count": {
+              "ks_iteration": 19,
+              "ks_xc": 19,
+              "xc_ao": 7752,
+              "xc_compact_density": 1938,
+              "xc_compact_potential": 1938,
+              "raw_three_center_generation": 4,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 209.347793,
+              "batch_execute": 2874.450075,
+              "df_plan_setup": 27.440693,
+              "cuda_xc_ao_discovery": 47.527135,
+              "stationary_force": 420.573641
+            },
+            "materialization": {
+              "packed_raw_generation_calls": 4,
+              "raw_hermite_values": 24183276,
+              "raw_tile_productions": 4,
+              "raw_value_bytes": 193466208,
+              "resident_raw_bytes": 193466208,
+              "resident_single_staging_pair_capacity": 9731,
+              "resident_transformed_bytes": 0,
+              "value_packed_pairs": 30381
+            },
+            "xc_calls": 19,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                140902152,
+                140902152
+              ],
+              "xc_point_batch_tiles": [
+                4,
+                4
+              ],
+              "xc_point_batch_bytes": [
+                77289440,
+                77289440
+              ],
+              "xc_resident_ao_bytes": [
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "candidate": {
+      "aspirin": {
+        "gqc_library_sha256": "e2ed2a0d09667c8e545fd187d6adda4f93045845ff73f05274e2583d5cf8531f",
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "grid_points": 747034,
+        "records": [
+          {
+            "id": "rmd17:84668",
+            "seconds_with_tracing": 3.838395192000462,
+            "iterations": 21,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "55bc45625fe9632d49d6e3ce7973ce77cf5a06598c53f22fe79ab825e0403667",
+            "progress_sha256": "78666368d3cd0bcfe9b495d6f5ef72b47c4ab3dc1fab9fa59bd020be0b8ece46",
+            "region_gpu_ms": {
+              "ks_iteration": 1728.2950513,
+              "ks_xc": 1401.40242,
+              "xc_ao": 0,
+              "xc_compact_density": 384.6840641210002,
+              "xc_compact_potential": 721.3659518390012,
+              "raw_three_center_generation": 13.51689601,
+              "resident_three_center_materialization": 13.8942404,
+              "stationary_force": 1066.93628
+            },
+            "region_count": {
+              "ks_iteration": 21,
+              "ks_xc": 21,
+              "xc_ao": 0,
+              "xc_compact_density": 1911,
+              "xc_compact_potential": 1911,
+              "raw_three_center_generation": 3,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 771.698223,
+              "batch_execute": 2955.112887,
+              "df_plan_setup": 129.748683,
+              "cuda_xc_ao_discovery": 171.649582,
+              "stationary_force": 1066.969188
+            },
+            "materialization": {
+              "packed_raw_generation_calls": 3,
+              "raw_hermite_values": 17945925,
+              "raw_tile_productions": 3,
+              "raw_value_bytes": 143567400,
+              "resident_raw_bytes": 143567400,
+              "resident_single_staging_pair_capacity": 8701,
+              "resident_transformed_bytes": 0,
+              "value_packed_pairs": 24753
+            },
+            "xc_calls": 21,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                127720148,
+                127720148
+              ],
+              "xc_point_batch_tiles": [
+                4,
+                4
+              ],
+              "xc_point_batch_bytes": [
+                73610944,
+                73610944
+              ],
+              "xc_resident_ao_bytes": [
+                4087044736,
+                4087044736
+              ]
+            }
+          },
+          {
+            "id": "rmd17:79433",
+            "seconds_with_tracing": 2.321480921999864,
+            "iterations": 20,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "c11f09d415b4b45f249ea6b2dfbc49b178138218465d4776119acd72a328d37a",
+            "progress_sha256": "5f1343cc59c022f9f8a8f52be71785fad59e608d35114a3e7779e5f9b7de9db7",
+            "region_gpu_ms": {
+              "ks_iteration": 1632.3280943000002,
+              "ks_xc": 1330.0164565,
+              "xc_ao": 0,
+              "xc_compact_density": 362.703487809,
+              "xc_compact_potential": 686.2911043859997,
+              "raw_three_center_generation": 11.84844756,
+              "resident_three_center_materialization": 12.2196484,
+              "stationary_force": 368.537781
+            },
+            "region_count": {
+              "ks_iteration": 20,
+              "ks_xc": 20,
+              "xc_ao": 0,
+              "xc_compact_density": 1820,
+              "xc_compact_potential": 1820,
+              "raw_three_center_generation": 3,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 199.438421,
+              "batch_execute": 2081.050833,
+              "df_plan_setup": 23.705833,
+              "cuda_xc_ao_discovery": 42.621106,
+              "stationary_force": 368.565118
+            },
+            "materialization": {
+              "packed_raw_generation_calls": 3,
+              "raw_hermite_values": 17945925,
+              "raw_tile_productions": 3,
+              "raw_value_bytes": 143567400,
+              "resident_raw_bytes": 143567400,
+              "resident_single_staging_pair_capacity": 8701,
+              "resident_transformed_bytes": 0,
+              "value_packed_pairs": 24753
+            },
+            "xc_calls": 20,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                127592824,
+                127592824
+              ],
+              "xc_point_batch_tiles": [
+                4,
+                4
+              ],
+              "xc_point_batch_bytes": [
+                73440144,
+                73440144
+              ],
+              "xc_resident_ao_bytes": [
+                4082970368,
+                4082970368
+              ]
+            }
+          },
+          {
+            "id": "rmd17:85864",
+            "seconds_with_tracing": 2.315596182000263,
+            "iterations": 20,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "54e1e083930468dda68b55cd192b8be376213041581eeb3f90496acc940b43cc",
+            "progress_sha256": "f2cf767e1ecf78376cb90662453ce697131a4b1a26e4a41903b26deac18ba898",
+            "region_gpu_ms": {
+              "ks_iteration": 1637.8777008,
+              "ks_xc": 1335.2814710999999,
+              "xc_ao": 0,
+              "xc_compact_density": 371.82815991999985,
+              "xc_compact_potential": 693.4845763150004,
+              "raw_three_center_generation": 11.9142084,
+              "resident_three_center_materialization": 12.2415361,
+              "stationary_force": 367.669922
+            },
+            "region_count": {
+              "ks_iteration": 20,
+              "ks_xc": 20,
+              "xc_ao": 0,
+              "xc_compact_density": 1820,
+              "xc_compact_potential": 1820,
+              "raw_three_center_generation": 3,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 195.152223,
+              "batch_execute": 2081.222214,
+              "df_plan_setup": 23.319944,
+              "cuda_xc_ao_discovery": 42.027677,
+              "stationary_force": 367.699883
+            },
+            "materialization": {
+              "packed_raw_generation_calls": 3,
+              "raw_hermite_values": 17945925,
+              "raw_tile_productions": 3,
+              "raw_value_bytes": 143567400,
+              "resident_raw_bytes": 143567400,
+              "resident_single_staging_pair_capacity": 8701,
+              "resident_transformed_bytes": 0,
+              "value_packed_pairs": 24753
+            },
+            "xc_calls": 20,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                130552844,
+                130552844
+              ],
+              "xc_point_batch_tiles": [
+                4,
+                4
+              ],
+              "xc_point_batch_bytes": [
+                73183992,
+                73183992
+              ],
+              "xc_resident_ao_bytes": [
+                4177691008,
+                4177691008
+              ]
+            }
+          },
+          {
+            "id": "rmd17:54144",
+            "seconds_with_tracing": 2.222758462999991,
+            "iterations": 19,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "b424d2fc214d775e93435d67b5c2922a90bfdb9bd21b402a5956ac3ddc0b0748",
+            "progress_sha256": "0350084844dad19a2f950c8e2bdd363e795b06aa32d6501c73c803ea268cfe7f",
+            "region_gpu_ms": {
+              "ks_iteration": 1539.4838485,
+              "ks_xc": 1253.9202728,
+              "xc_ao": 0,
+              "xc_compact_density": 342.55091200499953,
+              "xc_compact_potential": 647.2085760999983,
+              "raw_three_center_generation": 11.899263860000001,
+              "resident_three_center_materialization": 12.2295675,
+              "stationary_force": 368.721069
+            },
+            "region_count": {
+              "ks_iteration": 19,
+              "ks_xc": 19,
+              "xc_ao": 0,
+              "xc_compact_density": 1729,
+              "xc_compact_potential": 1729,
+              "raw_three_center_generation": 3,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 195.477911,
+              "batch_execute": 1988.536948,
+              "df_plan_setup": 23.385721,
+              "cuda_xc_ao_discovery": 42.287278,
+              "stationary_force": 368.751073
+            },
+            "materialization": {
+              "packed_raw_generation_calls": 3,
+              "raw_hermite_values": 17945925,
+              "raw_tile_productions": 3,
+              "raw_value_bytes": 143567400,
+              "resident_raw_bytes": 143567400,
+              "resident_single_staging_pair_capacity": 8701,
+              "resident_transformed_bytes": 0,
+              "value_packed_pairs": 24753
+            },
+            "xc_calls": 19,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                127579738,
+                127579738
+              ],
+              "xc_point_batch_tiles": [
+                4,
+                4
+              ],
+              "xc_point_batch_bytes": [
+                73696344,
+                73696344
+              ],
+              "xc_resident_ao_bytes": [
+                4082551616,
+                4082551616
+              ]
+            }
+          }
+        ]
+      },
+      "azobenzene": {
+        "gqc_library_sha256": "e2ed2a0d09667c8e545fd187d6adda4f93045845ff73f05274e2583d5cf8531f",
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "grid_points": 835364,
+        "records": [
+          {
+            "id": "rmd17:27518",
+            "seconds_with_tracing": 3.0797069540003577,
+            "iterations": 20,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "8bf100dcf5cd535b9eaa18f4841ad3c3b3e60b89defc7cec4795961ee93d6c59",
+            "progress_sha256": "c3bada2bde3ee28baa028d025639608c07dc2f3bb96bf78b8f4f14b401c49a73",
+            "region_gpu_ms": {
+              "ks_iteration": 1849.9523695999999,
+              "ks_xc": 1479.4939269,
+              "xc_ao": 0,
+              "xc_compact_density": 407.06646344800043,
+              "xc_compact_potential": 770.882496401999,
+              "raw_three_center_generation": 16.783455840000002,
+              "resident_three_center_materialization": 17.2158089,
+              "stationary_force": 626.619324
+            },
+            "region_count": {
+              "ks_iteration": 20,
+              "ks_xc": 20,
+              "xc_ao": 0,
+              "xc_compact_density": 2040,
+              "xc_compact_potential": 2040,
+              "raw_three_center_generation": 4,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 458.384636,
+              "batch_execute": 2575.623672,
+              "df_plan_setup": 125.793034,
+              "cuda_xc_ao_discovery": 68.724557,
+              "stationary_force": 626.649161
+            },
+            "materialization": {
+              "packed_raw_generation_calls": 4,
+              "raw_hermite_values": 24183276,
+              "raw_tile_productions": 4,
+              "raw_value_bytes": 193466208,
+              "resident_raw_bytes": 193466208,
+              "resident_single_staging_pair_capacity": 9731,
+              "resident_transformed_bytes": 0,
+              "value_packed_pairs": 30381
+            },
+            "xc_calls": 20,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                143584760,
+                143584760
+              ],
+              "xc_point_batch_tiles": [
+                4,
+                4
+              ],
+              "xc_point_batch_bytes": [
+                76861688,
+                76861688
+              ],
+              "xc_resident_ao_bytes": [
+                4594712320,
+                4594712320
+              ]
+            }
+          },
+          {
+            "id": "rmd17:58049",
+            "seconds_with_tracing": 2.4161891189996823,
+            "iterations": 18,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "fa0fd229c98ee5362b6ae0a7a270b4023f19e7db702650594b417f5a4a9c5968",
+            "progress_sha256": "08cbaeb8b8b17ee2843bb03e273905e928a504fd358738dee8b1f951732d2206",
+            "region_gpu_ms": {
+              "ks_iteration": 1634.1525652,
+              "ks_xc": 1311.3124923999999,
+              "xc_ao": 0,
+              "xc_compact_density": 359.44348822900065,
+              "xc_compact_potential": 684.0278722690007,
+              "raw_three_center_generation": 14.965696215,
+              "resident_three_center_materialization": 15.356288,
+              "stationary_force": 423.352417
+            },
+            "region_count": {
+              "ks_iteration": 18,
+              "ks_xc": 18,
+              "xc_ao": 0,
+              "xc_compact_density": 1836,
+              "xc_compact_potential": 1836,
+              "raw_three_center_generation": 4,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 227.228928,
+              "batch_execute": 2148.720412,
+              "df_plan_setup": 27.46046,
+              "cuda_xc_ao_discovery": 47.45455,
+              "stationary_force": 423.386457
+            },
+            "materialization": {
+              "packed_raw_generation_calls": 4,
+              "raw_hermite_values": 24183276,
+              "raw_tile_productions": 4,
+              "raw_value_bytes": 193466208,
+              "resident_raw_bytes": 193466208,
+              "resident_single_staging_pair_capacity": 9731,
+              "resident_transformed_bytes": 0,
+              "value_packed_pairs": 30381
+            },
+            "xc_calls": 18,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                141608660,
+                141608660
+              ],
+              "xc_point_batch_tiles": [
+                4,
+                4
+              ],
+              "xc_point_batch_bytes": [
+                77802944,
+                77802944
+              ],
+              "xc_resident_ao_bytes": [
+                4531477120,
+                4531477120
+              ]
+            }
+          },
+          {
+            "id": "rmd17:32742",
+            "seconds_with_tracing": 2.529237085999739,
+            "iterations": 19,
+            "qc": {
+              "G1_converged": true,
+              "G2_finite": true,
+              "G3_net_force": true,
+              "G4_net_torque": true
+            },
+            "cuda_sha256": "966b30dd5922af15ac6bb3276b0316574a662cbb30a8b656d8882a77c99e8bbe",
+            "progress_sha256": "4958ec3eeea2678a3bd0472b05773eec2810cde56e344ba7157cd72c239b38e3",
+            "region_gpu_ms": {
+              "ks_iteration": 1741.1355437999998,
+              "ks_xc": 1396.9325635999999,
+              "xc_ao": 0,
+              "xc_compact_density": 376.2441278370006,
+              "xc_compact_potential": 737.4406718270005,
+              "raw_three_center_generation": 15.091423807999998,
+              "resident_three_center_materialization": 15.4807682,
+              "stationary_force": 426.75705
+            },
+            "region_count": {
+              "ks_iteration": 19,
+              "ks_xc": 19,
+              "xc_ao": 0,
+              "xc_compact_density": 1938,
+              "xc_compact_potential": 1938,
+              "raw_three_center_generation": 4,
+              "resident_three_center_materialization": 1,
+              "stationary_force": 1
+            },
+            "host_ms": {
+              "batch_prepare": 227.808332,
+              "batch_execute": 2260.544693,
+              "df_plan_setup": 27.599075,
+              "cuda_xc_ao_discovery": 47.52777,
+              "stationary_force": 426.785372
+            },
+            "materialization": {
+              "packed_raw_generation_calls": 4,
+              "raw_hermite_values": 24183276,
+              "raw_tile_productions": 4,
+              "raw_value_bytes": 193466208,
+              "resident_raw_bytes": 193466208,
+              "resident_single_staging_pair_capacity": 9731,
+              "resident_transformed_bytes": 0,
+              "value_packed_pairs": 30381
+            },
+            "xc_calls": 19,
+            "xc_counter_range": {
+              "xc_point_ao_visits": [
+                140902152,
+                140902152
+              ],
+              "xc_point_batch_tiles": [
+                4,
+                4
+              ],
+              "xc_point_batch_bytes": [
+                77289440,
+                77289440
+              ],
+              "xc_resident_ao_bytes": [
+                4508868864,
+                4508868864
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "tuning": {
+    "historical-default": {
+      "aspirin": {
+        "raw_sha256": "5f5e2f539ddae2c38135a6056fc9c7d9fe446c506c34059eb3dec615165fea29",
+        "summary_sha256": "ba101a5511dffc77a9ba65c9ae42856e83407456af7ba403c64addf8b98b3a3e",
+        "library_sha256": "059e3f7cda8423a4872056612e816693f4a09a8bbe626e84f0309bafdd962588",
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "steady_mean_seconds": 2.976646837666749,
+        "qc": {
+          "sampled": 4,
+          "returned": 4,
+          "converged": 4,
+          "passed_qc": 4
+        },
+        "ids": [
+          "rmd17:84668",
+          "rmd17:79433",
+          "rmd17:85864",
+          "rmd17:55141"
+        ],
+        "seconds": [
+          3.5021919880000496,
+          2.966818149000119,
+          2.9891383359999963,
+          2.9739840280001317
+        ],
+        "iterations": [
+          21,
+          20,
+          20,
+          20
+        ]
+      },
+      "azobenzene": {
+        "raw_sha256": "8206bdb82cf6a0435d598fbde293541152a879f2370f59e101ba90cfce4663c0",
+        "summary_sha256": "77b6ce542eef1c0e68125774cd6f2f8fbbca33fa7cbe375b1b16fcb5713340fa",
+        "library_sha256": "059e3f7cda8423a4872056612e816693f4a09a8bbe626e84f0309bafdd962588",
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "steady_mean_seconds": 3.283167063666648,
+        "qc": {
+          "sampled": 4,
+          "returned": 4,
+          "converged": 4,
+          "passed_qc": 4
+        },
+        "ids": [
+          "rmd17:27518",
+          "rmd17:58049",
+          "rmd17:32742",
+          "rmd17:63443"
+        ],
+        "seconds": [
+          4.06576883799994,
+          3.2376559419999467,
+          3.3550442650000605,
+          3.2568009839999377
+        ],
+        "iterations": [
+          20,
+          18,
+          19,
+          18
+        ]
+      }
+    },
+    "historical-gpu4pyscf": {
+      "aspirin": {
+        "raw_sha256": "74692650cdcd54c3c466d46b613b0b7c28dedf841fef41e52837878b55d29d20",
+        "summary_sha256": "dcd16eb0af6d21297992f41a384cb4ed39a3a692ea29e889437c3726aae1b49d",
+        "library_sha256": null,
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "steady_mean_seconds": 2.643344192000162,
+        "qc": {
+          "sampled": 4,
+          "returned": 4,
+          "converged": 4,
+          "passed_qc": 4
+        },
+        "ids": [
+          "rmd17:84668",
+          "rmd17:79433",
+          "rmd17:85864",
+          "rmd17:55141"
+        ],
+        "seconds": [
+          28.91835448899974,
+          2.6359746980001546,
+          2.7509568190002938,
+          2.543101059000037
+        ],
+        "iterations": [
+          15,
+          16,
+          16,
+          15
+        ]
+      },
+      "azobenzene": {
+        "raw_sha256": "b3274e83473539d9cee641271d3d82c3226c4462176950e8102d33068ba81a79",
+        "summary_sha256": "f2e3239cdd2ad29bab22cf8239fc823c6a99fbbaca2287f80bd44f34ddaf7b4f",
+        "library_sha256": null,
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "steady_mean_seconds": 2.503655204000097,
+        "qc": {
+          "sampled": 4,
+          "returned": 4,
+          "converged": 4,
+          "passed_qc": 4
+        },
+        "ids": [
+          "rmd17:27518",
+          "rmd17:58049",
+          "rmd17:32742",
+          "rmd17:63443"
+        ],
+        "seconds": [
+          17.91386033500021,
+          2.4907195599998886,
+          2.5362849910002296,
+          2.4839610610001728
+        ],
+        "iterations": [
+          13,
+          13,
+          13,
+          13
+        ]
+      }
+    },
+    "historical-packed": {
+      "aspirin": {
+        "raw_sha256": "1e1958b6150d2771f8a15863c8d5db1ff5bbb02a7354bbd6fa36df7e0de1b8c4",
+        "summary_sha256": "da666c1c003fb8122d5c9b2bf5bb451644a02340e6e12ca548ecd28e82449992",
+        "library_sha256": "059e3f7cda8423a4872056612e816693f4a09a8bbe626e84f0309bafdd962588",
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "steady_mean_seconds": 2.4496910503333615,
+        "qc": {
+          "sampled": 4,
+          "returned": 4,
+          "converged": 4,
+          "passed_qc": 4
+        },
+        "ids": [
+          "rmd17:84668",
+          "rmd17:79433",
+          "rmd17:85864",
+          "rmd17:55141"
+        ],
+        "seconds": [
+          2.9592301610000504,
+          2.4325941160000184,
+          2.4711037629999737,
+          2.445375272000092
+        ],
+        "iterations": [
+          21,
+          20,
+          20,
+          20
+        ]
+      },
+      "azobenzene": {
+        "raw_sha256": "21bedef2bc40b761bca373eb715abe78c334e954216057072e1c3b71af48537c",
+        "summary_sha256": "e3997acc7286825f5c23a06dbb251cc74a17e63faa9a9d7385c20c1766d55f0b",
+        "library_sha256": "059e3f7cda8423a4872056612e816693f4a09a8bbe626e84f0309bafdd962588",
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "steady_mean_seconds": 2.6031517580001187,
+        "qc": {
+          "sampled": 4,
+          "returned": 4,
+          "converged": 4,
+          "passed_qc": 4
+        },
+        "ids": [
+          "rmd17:27518",
+          "rmd17:58049",
+          "rmd17:32742",
+          "rmd17:63443"
+        ],
+        "seconds": [
+          3.230442997999944,
+          2.5583382150002763,
+          2.678097380000054,
+          2.5730196790000264
+        ],
+        "iterations": [
+          20,
+          18,
+          19,
+          18
+        ]
+      }
+    },
+    "historical-packed-2048": {
+      "aspirin": {
+        "raw_sha256": "351ca98cb82dd35003892fd021c36152ec2c2e42a374b41defd0f83744b42661",
+        "summary_sha256": "00c5a70bb46de6a3e616770639873836c0bc45ca388ea1bf9249717ea8db3f24",
+        "library_sha256": "059e3f7cda8423a4872056612e816693f4a09a8bbe626e84f0309bafdd962588",
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "steady_mean_seconds": 2.3060227176667163,
+        "qc": {
+          "sampled": 4,
+          "returned": 4,
+          "converged": 4,
+          "passed_qc": 4
+        },
+        "ids": [
+          "rmd17:84668",
+          "rmd17:79433",
+          "rmd17:85864",
+          "rmd17:55141"
+        ],
+        "seconds": [
+          2.8400311400000646,
+          2.3030369289999726,
+          2.3085759670002517,
+          2.306455256999925
+        ],
+        "iterations": [
+          21,
+          20,
+          20,
+          20
+        ]
+      },
+      "azobenzene": {
+        "raw_sha256": "13175c748f6875aed6af53d59f7b75a8d7bbb646622b3a94f695718c41fdac85",
+        "summary_sha256": "74cad67afa0922ff0933702d7f08c46c47366b1f42fd1fb90a6523f1aef92c83",
+        "library_sha256": "059e3f7cda8423a4872056612e816693f4a09a8bbe626e84f0309bafdd962588",
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "steady_mean_seconds": 2.4437302933332226,
+        "qc": {
+          "sampled": 4,
+          "returned": 4,
+          "converged": 4,
+          "passed_qc": 4
+        },
+        "ids": [
+          "rmd17:27518",
+          "rmd17:58049",
+          "rmd17:32742",
+          "rmd17:63443"
+        ],
+        "seconds": [
+          3.061418329999924,
+          2.402548924999792,
+          2.5068690749999405,
+          2.421772879999935
+        ],
+        "iterations": [
+          20,
+          18,
+          19,
+          18
+        ]
+      }
+    },
+    "intermediate-default": {
+      "aspirin": {
+        "raw_sha256": "5127a117facdb92afeb1c183d75163ee105b8c11a303c4a2dd1b9ba16f37d604",
+        "summary_sha256": "f56b40b154cfc1d55429297d1e4ee56bcee3debb5c90f6a0d40768bde0609c9c",
+        "library_sha256": "3d4659b2bf6d2d478e3f19257fda52dd1ef263cb52816b2fe29001f383a0516e",
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "steady_mean_seconds": 2.313565078800093,
+        "qc": {
+          "sampled": 6,
+          "returned": 6,
+          "converged": 6,
+          "passed_qc": 6
+        },
+        "ids": [
+          "rmd17:84668",
+          "rmd17:79433",
+          "rmd17:85864",
+          "rmd17:55141",
+          "rmd17:5243",
+          "rmd17:26217"
+        ],
+        "seconds": [
+          3.1005379299995184,
+          2.308624382000744,
+          2.3293570329997237,
+          2.3199265949997425,
+          2.3095198270002584,
+          2.3003975569999966
+        ],
+        "iterations": [
+          21,
+          20,
+          20,
+          20,
+          20,
+          20
+        ]
+      },
+      "azobenzene": {
+        "raw_sha256": "24a2c0a955c4ef90de5fa14537993217b3c972228f8e418e4829b9168db640f1",
+        "summary_sha256": "4f046ba0659dc144b4c3a5673de779dda0e9e7053c69498a98b55aaa62dc025e",
+        "library_sha256": "3d4659b2bf6d2d478e3f19257fda52dd1ef263cb52816b2fe29001f383a0516e",
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "steady_mean_seconds": 2.53106384119983,
+        "qc": {
+          "sampled": 6,
+          "returned": 6,
+          "converged": 6,
+          "passed_qc": 6
+        },
+        "ids": [
+          "rmd17:27518",
+          "rmd17:58049",
+          "rmd17:32742",
+          "rmd17:63443",
+          "rmd17:60503",
+          "rmd17:42147"
+        ],
+        "seconds": [
+          3.0770451339994906,
+          2.4150866869995298,
+          2.5185814169999503,
+          2.4363834389996555,
+          2.706104244999551,
+          2.579163418000462
+        ],
+        "iterations": [
+          20,
+          18,
+          19,
+          18,
+          21,
+          19
+        ]
+      }
+    },
+    "intermediate-gpu4pyscf": {
+      "aspirin": {
+        "raw_sha256": "1a69f0be4559b46cde1c083c563fba7ce0b320157626ccbd0fe37f672833a00a",
+        "summary_sha256": "584aef78be50d1165915db9b8f87e733e6bba2a4af62dae97e644050f4d08ed0",
+        "library_sha256": null,
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "steady_mean_seconds": 2.5420992999999728,
+        "qc": {
+          "sampled": 6,
+          "returned": 6,
+          "converged": 6,
+          "passed_qc": 6
+        },
+        "ids": [
+          "rmd17:84668",
+          "rmd17:79433",
+          "rmd17:85864",
+          "rmd17:55141",
+          "rmd17:5243",
+          "rmd17:26217"
+        ],
+        "seconds": [
+          17.81610471699969,
+          2.588656144000197,
+          2.6602718220001407,
+          2.484914721999303,
+          2.363393558000098,
+          2.6132602540001244
+        ],
+        "iterations": [
+          15,
+          16,
+          16,
+          15,
+          14,
+          16
+        ]
+      },
+      "azobenzene": {
+        "raw_sha256": "2594cd06cb8faacef30c36c5621670db1df0e7b686f3622390f69c7caa25f0b2",
+        "summary_sha256": "74793a04d73882befef91809436ef907edbd1377f2520537bcd120768faf4ccb",
+        "library_sha256": null,
+        "host": "gqc-omol25-diag-1129--9eadcf073422-ek3yz4dfqy",
+        "steady_mean_seconds": 2.5351548950002325,
+        "qc": {
+          "sampled": 6,
+          "returned": 6,
+          "converged": 6,
+          "passed_qc": 6
+        },
+        "ids": [
+          "rmd17:27518",
+          "rmd17:58049",
+          "rmd17:32742",
+          "rmd17:63443",
+          "rmd17:60503",
+          "rmd17:42147"
+        ],
+        "seconds": [
+          17.11605806099942,
+          2.5619250770005237,
+          2.550038145000144,
+          2.514160339999762,
+          2.508381418000681,
+          2.5412694950000514
+        ],
+        "iterations": [
+          13,
+          13,
+          13,
+          13,
+          13,
+          13
+        ]
+      }
+    }
+  }
+}
