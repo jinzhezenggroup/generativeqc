@@ -289,7 +289,6 @@ struct ActionCounts {
 // flag. The generated maps must never clear a previous Direct failure.
 constexpr unsigned status_count = 3;
 constexpr std::size_t minimum_windowed_direct_row_nao = 97;
-constexpr std::size_t transition_tile_points = 128;
 constexpr std::uint64_t transition_product_limit = 64ULL << 30;
 // A wide FP64 semilocal operator can reuse this projection across every
 // Cartesian solve; keep its one-time dense work independently bounded.
@@ -1408,8 +1407,7 @@ cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::Cuda
                      : axes == 5 && shape.nao > 64 ? wide_r2scan_transition_product_limit
                                                    : transition_product_limit;
   if (points > limit / products_per_point) return cudaSuccess;
-  const auto tile =
-      complete && shape.nao <= 128 ? transition_tile_points / 2 : transition_tile_points;
+  const auto tile = projection_capacity::transition_tile_points(complete, shape.nao);
   const auto occupied_tile = std::min(occupied, direct_occupied_tile);
   const auto tile_rotations = occupied_tile * (shape.nao - occupied);
   std::size_t coulomb_elements{};

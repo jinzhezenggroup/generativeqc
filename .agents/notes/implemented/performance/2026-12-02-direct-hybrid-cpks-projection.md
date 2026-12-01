@@ -27,6 +27,14 @@ range-separated, nonlocal, or unrestricted projection contracts. Cholesky
 proposal admission uses the existing work-to-RHS and workspace bounds, not an
 additional minimum dimension.
 
+When ordinary small column replay fits, skip complete Direct projection if
+even its XC tile-update count meets or exceeds the rotation span times nuclear
+RHS count. This is a conservative launch-work screen for cheap replay, not a
+timing model for other shapes. It does not suppress projection where that cheap
+fallback is unavailable. Reserve the Direct factor only with the retained
+complete builder; the correctness probe can bypass the screen, not the leases
+or physical audit.
+
 Exact directional XC repairs on uncached, nonzero-weight points are charged
 as correction points times rotations. For complete Direct projection the
 budget accounts for up to four fixed-grid point sweeps per nuclear RHS,

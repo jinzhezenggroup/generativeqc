@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "dft/cuda_ks_grid_reference.hpp"
+#include "dft/cuda_ks_projection_capacity.hpp"
 #include "dft/cuda_ks_wb97mv_hessian.hpp"
 #include "dft/cuda_ks_wb97mv_model.hpp"
 #include "dft/dispersion/d3_response.hpp"
@@ -391,12 +392,10 @@ struct CudaKsWb97mvHessian::Impl {
     return reinterpret_cast<Value*>(static_cast<char*>(arena) + offset);
   }
   double* vector(std::size_t source) { return at(vectors) + source * coordinates; }
-  void retain_cpks_factor() {
+  void retain_cpks_factor(bool projected_direct = false) {
     if (!operator_matrix ||
         options.cpks.resident_precision != response::CudaCpksResidentPrecision::fp64 ||
-        (!df_relaxation &&
-         !(mode == CudaKsWb97mvHessianMode::dense_only && induced.has_transition_builder() &&
-           induced.can_seed_direct_operator(cpks_reference.shape()))))
+        (!df_relaxation && !projected_direct))
       return;
     const auto shape = cpks_reference.shape();
     const auto dimension = shape.occupied[0] * (shape.nao - shape.occupied[0]);
@@ -1242,6 +1241,9 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
                 options.symmetry_absolute_tolerance >= 0 &&
                 options.symmetry_relative_tolerance >= 0,
             "invalid stationary Hessian options");
+    const bool force_direct_projection =
+        mode == CudaKsWb97mvHessianMode::dense_only_force_projection_for_testing;
+    if (force_direct_projection) mode = CudaKsWb97mvHessianMode::dense_only;
     const bool dense = mode != CudaKsWb97mvHessianMode::action_only;
     auto owner = std::make_unique<Impl>(batch, item, expected, options, mode);
     auto status = owner->grid_reference.prepare(detail);
@@ -1951,13 +1953,6 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       // otherwise pay for many more columns than it has useful repeated work.
       constexpr std::size_t small_operator_bytes = 128ULL << 10;
       const auto cpks_shape = owner->cpks_reference.shape();
-      direct_projection =
-          mode == CudaKsWb97mvHessianMode::dense_only &&
-          owner->options.cpks.resident_precision == response::CudaCpksResidentPrecision::fp64 &&
-          owner->induced.can_seed_direct_operator(cpks_shape);
-      const bool complete_projection =
-          owner->options.cpks.resident_precision == response::CudaCpksResidentPrecision::fp64 &&
-          (direct_projection || owner->induced.can_seed_fitted_operator(cpks_shape));
       constexpr std::size_t ordinary_operator_bytes = 512ULL << 10;
       // The explicit wide lease can amortize a fitted semilocal operator
       // across all columns without evicting the mandatory fitted sources.
@@ -1990,6 +1985,17 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
           (owner->options.cpks.gmres.max_iterations > build_actions_per_rhs &&
            (rotations == 0 || (rotations - 1) / build_actions_per_rhs < coordinates));
       replay_admitted = amortized && operator_bytes <= replay_bytes;
+      const bool fp64 =
+          owner->options.cpks.resident_precision == response::CudaCpksResidentPrecision::fp64;
+      direct_projection =
+          mode == CudaKsWb97mvHessianMode::dense_only && fp64 &&
+          owner->induced.can_seed_direct_operator(cpks_shape) &&
+          (force_direct_projection ||
+           projection_capacity::direct_projection_amortized(
+               shape.nao, shape.points, rotations, coordinates,
+               replay_admitted && operator_bytes <= small_operator_bytes));
+      const bool complete_projection =
+          fp64 && (direct_projection || owner->induced.can_seed_fitted_operator(cpks_shape));
       if (options.max_resident_cpks_bytes && eligible && (complete_projection || replay_admitted) &&
           operator_bytes && operator_bytes <= owner->remaining) {
         const auto allocation =
@@ -2120,7 +2126,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     // Direct already has a physical residual audit and can use the same
     // mixed-partial identity as DF. Keep factor admission ahead of this
     // optional table so it cannot displace the existing rotation solver.
-    if (!owner->has_df) owner->retain_cpks_factor();
+    if (!owner->has_df)
+      owner->retain_cpks_factor(direct_projection && owner->induced.has_transition_builder());
     const bool direct_relaxation = mode == CudaKsWb97mvHessianMode::dense_only &&
                                    owner->has_exact && !owner->has_ecp && !owner->fock.correction &&
                                    !owner->fock.primary->strategy().spec.exchange.present;

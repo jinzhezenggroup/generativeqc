@@ -85,7 +85,7 @@ inline bool canonical_source_limit = false;
 inline constexpr std::size_t mixed_exact_bytes = 2048;
 inline bool allow_mixed_exact = false;
 inline bool retain_df_tape = false;
-inline bool fitted_projection = false;
+inline bool fitted_projection = false, direct_projection = false;
 inline constexpr std::size_t df_tape_bytes = 256;
 inline constexpr std::size_t transition_workspace_bytes = 512;
 inline std::optional<std::size_t> live_bytes_at_transition_refusal;
@@ -283,8 +283,10 @@ cudaError_t CudaKsWb97mvResponse::retain_fixed_grid_points(std::size_t) noexcept
   return cudaSuccess;  // Decline optional residency without charging the mandatory budget.
 }
 cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::CudaCpksShape& shape,
-                                                            std::size_t lease, bool) noexcept {
-  if (!can_seed_fitted_operator(shape) || has_transition_builder()) return cudaSuccess;
+                                                            std::size_t lease,
+                                                            bool direct_projection) noexcept {
+  if ((!direct_projection && !can_seed_fitted_operator(shape)) || has_transition_builder())
+    return cudaSuccess;
   if (lease < stub::transition_workspace_bytes) {
     stub::live_bytes_at_transition_refusal = stub::live_bytes;
     return cudaSuccess;  // A refused optional lease is not a provider failure.
@@ -298,7 +300,7 @@ cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::Cuda
   return error;
 }
 bool CudaKsWb97mvResponse::can_seed_direct_operator(const response::CudaCpksShape&) const noexcept {
-  return false;
+  return !stub::df && stub::direct_projection;
 }
 bool CudaKsWb97mvResponse::can_seed_fitted_operator(const response::CudaCpksShape&) const noexcept {
   return stub::df && stub::fitted_projection;

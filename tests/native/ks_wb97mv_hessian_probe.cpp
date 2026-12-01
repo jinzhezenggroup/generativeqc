@@ -1229,8 +1229,10 @@ void run(bool unrestricted, const std::string& mode, bool full) {
   if (full) {
     const auto started = std::chrono::steady_clock::now();
     if (projected_cpks) {
-      const auto prepared =
-          dense_owner.prepare(*batch, 0, token, Mode::dense_only, options, detail);
+      const auto projection_mode = mode.find("-automatic-cpks") == std::string::npos
+                                       ? Mode::dense_only_force_projection_for_testing
+                                       : Mode::dense_only;
+      const auto prepared = dense_owner.prepare(*batch, 0, token, projection_mode, options, detail);
       require(prepared == GENERATIVEQC_STATUS_SUCCESS, detail);
       check(dense_owner.hessian(matrix, lease.stream, result));
     } else {
