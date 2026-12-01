@@ -576,7 +576,9 @@ def test_cuda_r2scan3c_spd_total_matches_independent_analytic_oracle(
     assert gcp_error < 2e-9
 
 
-def test_df_canonical_r2scan3c_cpu_force_composes_and_replays() -> None:
+def test_df_canonical_r2scan3c_cpu_force_composes_and_replays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """DF electronic force and external D4/gCP gradients each appear once."""
     controls = {
         "device": "cpu",
@@ -591,7 +593,13 @@ def test_df_canonical_r2scan3c_cpu_force_composes_and_replays() -> None:
     electronic = Calculator(
         method="r2scan-rks", basis=load_r2scan3c_basis(), **controls
     )
-    composite = Calculator(method="r2scan-3c-rks", **controls)
+
+    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> None:
+        pytest.fail("native fitted r2SCAN-3c rebuilt its compiler manifest")
+
+    with monkeypatch.context() as catalog_only:
+        catalog_only.setattr("generativeqc_compiler.method.resolve_method", forbidden)
+        composite = Calculator(method="r2scan-3c-rks", **controls)
     assert "forces" in electronic.capabilities.supported_properties
     assert "forces" in composite.capabilities.supported_properties
     assert composite._basis.identity == load_r2scan3c_basis().identity

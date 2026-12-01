@@ -43,6 +43,18 @@ struct generativeqc_ks_catalog_binding_v2 {
   int32_t facade_carrier;
 };
 
+struct generativeqc_ks_catalog_binding_v3 {
+  uint32_t struct_size, abi_version;
+  const char* identifier;
+  const char* identity;
+  uint32_t spin;
+  generativeqc_ks_catalog_correction_role correction_role;
+  int32_t facade_carrier;
+  const char* graph_data;
+  size_t graph_size;
+  const char* manifest_identity;
+};
+
 struct generativeqc_ks_catalog_execution_policy_result_v1 {
   uint32_t struct_size, abi_version;
   int32_t xc_level, vv10_level;
@@ -68,6 +80,12 @@ generativeqc_ks_catalog_lookup_v1(const char* name, size_t name_size, generative
 GENERATIVEQC_API generativeqc_status
 generativeqc_ks_catalog_lookup_v2(const char* name, size_t name_size, generativeqc_backend backend,
                                   generativeqc_ks_catalog_binding_v2* output);
+/** Like v2, with a versioned MethodIR construction record and manifest digest.
+ * All strings and the length-delimited graph borrow immutable library storage.
+ * This query performs no graph construction, setup or resource admission. */
+GENERATIVEQC_API generativeqc_status
+generativeqc_ks_catalog_lookup_v3(const char* name, size_t name_size, generativeqc_backend backend,
+                                  generativeqc_ks_catalog_binding_v3* output);
 /** Resolve omitted Python named-CPU grid prescriptions for the exact catalog
  * selector and identity. Version zero means implicit XC; otherwise the input
  * grid is not replaced, and explicit_level is used only for version 4.

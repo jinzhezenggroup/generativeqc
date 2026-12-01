@@ -157,6 +157,7 @@ def library() -> Any:
         ("lda-uks", "LDA_XC_PW", "polarized"),
         ("pbe-rks", "PBE", "unpolarized"),
         ("pbe-uks", "PBE", "polarized"),
+        ("libxc-rks:pbe0", "PBE0", "unpolarized"),
         ("r2scan-rks", "R2SCAN", "unpolarized"),
         ("r2scan-uks", "R2SCAN", "polarized"),
         ("pbe-d4-rks", "PBE-D4(BJ-EEQ-ATM)", "unpolarized"),
@@ -174,22 +175,27 @@ def test_cpu_constructor_binds_the_native_named_selector(
     identifier: str,
     spin: str,
 ) -> None:
-    from generativeqc import ks
+    from generativeqc import _named_ks, ks
+    from generativeqc_compiler import method
 
     original = ks._public_dft_binding
+    expected = resolve_method(identifier, spin=spin)
 
     def forbidden(requested: str) -> tuple[str, str]:
         assert requested != selector, "native selector retried Python alias discovery"
         return original(requested)
 
+    def forbidden_resolve(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("cold native constructor called the Python named method resolver")
+
     monkeypatch.setattr(ks, "_public_dft_binding", forbidden)
+    monkeypatch.setattr(method, "resolve_method", forbidden_resolve)
+    _named_ks._resolve_authenticated_catalog_graph.cache_clear()
     calculator = Calculator(
         method=selector.upper(), ks_options=KsOptions(grid=GridSpec(8, 4, 8))
     )
-    assert (
-        calculator.method_ir.identity == resolve_method(identifier, spin=spin).identity
-    )
-    assert calculator.method_ir.spin == spin
+    assert calculator.method_ir.identity == expected.identity
+    assert calculator.method_ir.manifest_identity == expected.manifest_identity
 
 
 @pytest.mark.parametrize("selector", ["pbeh-rks", "lda-rks", "pbe-rks", "r2scan-3c"])
@@ -198,16 +204,16 @@ def test_cpu_constructor_cannot_retry_a_native_identity_mismatch(
 ) -> None:
     from generativeqc import _named_ks
 
+    query = library.generativeqc_ks_catalog_lookup_v3
+
     def mismatched(*args: Any) -> int:
-        binding = ctypes.cast(args[-1], ctypes.POINTER(_named_ks._CatalogBindingV2))
-        binding.contents.identifier = b"PBE0"
+        status = query(*args)
+        binding = ctypes.cast(args[-1], ctypes.POINTER(_named_ks._CatalogBindingV3))
         binding.contents.identity = b"0" * 64
-        binding.contents.spin = 1
-        binding.contents.correction_role = _named_ks.CorrectionRole.NONE
-        return 0
+        return status
 
     monkeypatch.setattr(_native, "load_library", lambda **kwargs: library)
-    monkeypatch.setattr(library, "generativeqc_ks_catalog_lookup_v2", mismatched)
+    monkeypatch.setattr(library, "generativeqc_ks_catalog_lookup_v3", mismatched)
     with pytest.raises(RuntimeError, match="native KS catalog identity disagrees"):
         Calculator(method=selector)
 
@@ -224,6 +230,7 @@ def test_cpu_constructor_preserves_older_catalog_compatibility(
             if name in (
                 "generativeqc_ks_catalog_lookup_v1",
                 "generativeqc_ks_catalog_lookup_v2",
+                "generativeqc_ks_catalog_lookup_v3",
             ):
                 raise AttributeError(name)
             return getattr(library, name)
@@ -273,6 +280,44 @@ def test_native_named_identity_matches_catalog_without_compiler_resolution(
     )
 
 
+@pytest.mark.parametrize(
+    "backend", [_native.BACKEND_CPU_REFERENCE, _native.BACKEND_CUDA]
+)
+@pytest.mark.parametrize("spin", ["unpolarized", "polarized"])
+def test_fitted_3c_admission_requires_the_bound_catalog_manifest(
+    library: Any, monkeypatch: pytest.MonkeyPatch, backend: int, spin: str
+) -> None:
+    from generativeqc._named_ks import matches_bound_catalog_manifest
+
+    graph = resolve_method("R2SCAN-3c", spin=spin)
+    selector = "r2scan-3c-uks" if spin == "polarized" else "r2scan-3c-rks"
+    changed_manifest = SimpleNamespace(
+        identifier=graph.identifier,
+        spin=graph.spin,
+        identity=graph.identity,
+        manifest_identity="f" * 64,
+    )
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("advertised manifest protocol fell back to Python resolution")
+
+    def miss(*args: Any) -> int:
+        return _native.STATUS_SUCCESS
+
+    monkeypatch.setattr("generativeqc_compiler.method.resolve_method", forbidden)
+    for selected, candidate, expected in (
+        (library, graph, True),
+        (library, changed_manifest, False),
+        (SimpleNamespace(generativeqc_ks_catalog_lookup_v3=miss), graph, False),
+    ):
+        assert (
+            matches_bound_catalog_manifest(
+                selected, candidate, selector, backend, legacy_identifier="R2SCAN-3c"
+            )
+            is expected
+        )
+
+
 def test_native_named_identity_miss_is_final_but_missing_abi_is_legacy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -305,6 +350,107 @@ def test_native_named_identity_miss_is_final_but_missing_abi_is_legacy(
     )
 
 
+def _v3_only_catalog(selector: str, graph: Any) -> Any:
+    from generativeqc import _generated_methods, _named_ks
+    from generativeqc._named_ks import CorrectionRole
+    from generativeqc_compiler.method.named_ks_graph import encode_named_ks_graph
+
+    expected_selector = selector.encode("utf-8")
+    identifier = graph.identifier.encode("utf-8")
+    identity = graph.identity.encode("ascii")
+    manifest_identity = graph.manifest_identity.encode("ascii")
+    graph_bytes = encode_named_ks_graph(graph).encode("ascii")
+    graph_storage = ctypes.create_string_buffer(graph_bytes)
+    carrier = _generated_methods.METHOD_NAME_TO_ID[
+        "pbe-uks" if graph.spin == "polarized" else "pbe-rks"
+    ]
+
+    def lookup(name: bytes, size: int, _backend: int, output: Any) -> int:
+        if name[:size] != expected_selector:
+            return _native.STATUS_SUCCESS
+        binding = ctypes.cast(
+            output, ctypes.POINTER(_named_ks._CatalogBindingV3)
+        ).contents
+        binding.identifier = identifier
+        binding.identity = identity
+        binding.spin = 2 if graph.spin == "polarized" else 1
+        binding.correction_role = CorrectionRole.DETACHED
+        binding.facade_carrier = carrier
+        binding.graph_data = ctypes.addressof(graph_storage)
+        binding.graph_size = len(graph_bytes)
+        binding.manifest_identity = manifest_identity
+        return _native.STATUS_SUCCESS
+
+    return SimpleNamespace(generativeqc_ks_catalog_lookup_v3=lookup)
+
+
+def test_v3_only_catalog_remains_authoritative_for_python_consumers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from generativeqc._named_ks import (
+        CorrectionRole,
+        matches_catalog_method,
+        native_named_model_identity,
+        resolve_named_model,
+    )
+    from generativeqc_compiler import method
+
+    selector = "b3lyp-d3(bj)-rks"
+    graph = resolve_method("B3LYP-D3(BJ)")
+    library = _v3_only_catalog(selector, graph)
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("v3 catalog metadata fell back to compiler method discovery")
+
+    monkeypatch.setattr(method, "resolve_method", forbidden)
+    assert (
+        native_named_model_identity(library, selector, _native.BACKEND_CPU_REFERENCE)
+        == graph.identity
+    )
+    resolved = resolve_named_model(library, selector, _native.BACKEND_CPU_REFERENCE)
+    assert resolved is not None
+    assert resolved.graph.identity == graph.identity
+    assert resolved.graph.manifest_identity == graph.manifest_identity
+    assert resolved.correction_role is CorrectionRole.DETACHED
+    assert matches_catalog_method(
+        library,
+        graph,
+        selector,
+        _native.BACKEND_CPU_REFERENCE,
+        legacy_identifier="B3LYP",
+    )
+
+
+def test_v3_only_catalog_miss_is_final_for_identity_and_graph_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from generativeqc._named_ks import (
+        matches_catalog_method,
+        native_named_model_identity,
+    )
+    from generativeqc_compiler import method
+
+    def miss(_name: bytes, _size: int, _backend: int, _output: Any) -> int:
+        return _native.STATUS_SUCCESS
+
+    library = SimpleNamespace(generativeqc_ks_catalog_lookup_v3=miss)
+    graph = resolve_method("PBE")
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("v3 catalog miss fell back to compiler method discovery")
+
+    monkeypatch.setattr(method, "resolve_method", forbidden)
+    with pytest.raises(NotImplementedError, match="does not contain"):
+        native_named_model_identity(library, "pbe-rks", _native.BACKEND_CPU_REFERENCE)
+    assert not matches_catalog_method(
+        library,
+        graph,
+        "pbe-rks",
+        _native.BACKEND_CPU_REFERENCE,
+        legacy_identifier="PBE",
+    )
+
+
 @pytest.mark.parametrize("selector", ["b3lyp-d3(bj)-rks", "b3lyp-d4(bj-eeq-atm)-rks"])
 def test_current_named_correction_uses_catalog_not_compiler_carrier(
     library: Any, monkeypatch: pytest.MonkeyPatch, selector: str
@@ -317,7 +463,10 @@ def test_current_named_correction_uses_catalog_not_compiler_carrier(
 
     class V1Catalog:
         def __getattr__(self, name: str) -> Any:
-            if name == "generativeqc_ks_catalog_lookup_v2":
+            if name in (
+                "generativeqc_ks_catalog_lookup_v2",
+                "generativeqc_ks_catalog_lookup_v3",
+            ):
                 raise AttributeError(name)
             return getattr(library, name)
 
@@ -351,7 +500,7 @@ def test_bad_correction_role_cannot_retry_older_catalog(
     identifier = resolve_method("PBE").identity.encode("ascii")
 
     def bad_role(*args: Any) -> int:
-        binding = ctypes.cast(args[-1], ctypes.POINTER(_named_ks._CatalogBindingV2))
+        binding = ctypes.cast(args[-1], ctypes.POINTER(_named_ks._CatalogBindingV3))
         binding.contents.identifier = b"PBE"
         binding.contents.identity = identifier
         binding.contents.spin = 1
@@ -362,10 +511,77 @@ def test_bad_correction_role_cannot_retry_older_catalog(
         pytest.fail("malformed current receipt fell back to the v1 catalog")
 
     monkeypatch.setattr(_native, "load_library", lambda **kwargs: library)
-    monkeypatch.setattr(library, "generativeqc_ks_catalog_lookup_v2", bad_role)
+    monkeypatch.setattr(library, "generativeqc_ks_catalog_lookup_v3", bad_role)
+    monkeypatch.setattr(library, "generativeqc_ks_catalog_lookup_v2", forbidden)
     monkeypatch.setattr(library, "generativeqc_ks_catalog_lookup_v1", forbidden)
     with pytest.raises(RuntimeError, match="invalid native KS catalog correction role"):
         Calculator(method="pbe-rks")
+
+
+@pytest.mark.parametrize(
+    "failure", ["missing", "too_large", "wrong_manifest", "bad_version"]
+)
+def test_v3_graph_failure_cannot_retry_legacy_lookup(
+    library: Any, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from generativeqc import _named_ks
+    from generativeqc_compiler import method
+
+    query = library.generativeqc_ks_catalog_lookup_v3
+    wrong_graph = ctypes.create_string_buffer(b'[2,"dft-method-ir-v1",null,[]]')
+    cpu = _native.BACKEND_CPU_REFERENCE
+    assert _named_ks.resolve_named_model(library, "pbe-rks", cpu) is not None
+
+    def broken(*args: Any) -> int:
+        status = query(*args)
+        out = ctypes.cast(
+            args[-1], ctypes.POINTER(_named_ks._CatalogBindingV3)
+        ).contents
+        if failure == "missing":
+            out.graph_data = None
+        elif failure == "too_large":
+            out.graph_size = 1 << 30
+        elif failure == "wrong_manifest":
+            out.manifest_identity = b"0" * 64
+        else:
+            out.graph_data = ctypes.addressof(wrong_graph)
+            out.graph_size = len(wrong_graph.value)
+        return status
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("malformed native graph receipt triggered another lookup")
+
+    monkeypatch.setattr(method, "resolve_method", forbidden)
+    pretend = SimpleNamespace(
+        generativeqc_ks_catalog_lookup_v3=broken,
+        generativeqc_ks_catalog_lookup_v2=forbidden,
+    )
+    with pytest.raises(RuntimeError, match="graph receipt|manifest identity"):
+        _named_ks.resolve_named_model(pretend, "pbe-rks", cpu)
+
+
+def test_identity_only_and_legacy_v2_do_not_read_graph_receipt(
+    library: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from generativeqc import _named_ks
+
+    def forbidden(*_args: Any) -> None:
+        pytest.fail("identity-only discovery requested a graph receipt")
+
+    old_lookup = library.generativeqc_ks_catalog_lookup_v2
+    legacy = SimpleNamespace(generativeqc_ks_catalog_lookup_v2=old_lookup)
+    expected = resolve_method("PBE")
+    cpu = _native.BACKEND_CPU_REFERENCE
+    model = _named_ks.resolve_named_model(legacy, "pbe-rks", cpu)
+    assert (
+        model is not None
+        and model.graph.manifest_identity == expected.manifest_identity
+    )
+    monkeypatch.setattr(library, "generativeqc_ks_catalog_lookup_v3", forbidden)
+    assert (
+        _named_ks.native_named_model_identity(library, "pbe-rks", cpu)
+        == expected.identity
+    )
 
 
 def program(descriptor: Any) -> tuple:

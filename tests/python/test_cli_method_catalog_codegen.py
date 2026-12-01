@@ -28,6 +28,35 @@ class NativeMethodirProjectionTests(unittest.TestCase):
             self.assertNotEqual(corrected.identity, bare.identity)
             self.assertEqual(corrected.dispersion[0], 3)
 
+    def test_every_admitted_graph_preserves_both_identities(self) -> None:
+        from generativeqc_compiler.method.named_ks_graph import decode_named_ks_graph
+
+        transported_tags = set()
+        for row in rows():
+            with self.subTest(selector=row.name):
+                if not (row.cpu or row.cuda):
+                    self.assertEqual((row.graph, row.manifest_identity), ("", ""))
+                    continue
+                graph = decode_named_ks_graph(
+                    row.graph.encode("ascii"),
+                    identifier=row.source,
+                    spin="unpolarized" if row.spin == 1 else "polarized",
+                )
+                self.assertEqual(graph.identity, row.identity)
+                self.assertEqual(graph.manifest_identity, row.manifest_identity)
+                transported_tags.update(node.kind for node in graph.primitives)
+        self.assertEqual(
+            transported_tags,
+            {
+                "semilocal_xc",
+                "exact_exchange",
+                "range_separated_exchange",
+                "nonlocal_correlation",
+                "dispersion_correction",
+                "geometric_counterpoise",
+            },
+        )
+
     def test_b3lyp_bj_complete_native_program_uses_canonical_total_identity(
         self,
     ) -> None:
