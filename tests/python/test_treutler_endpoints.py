@@ -191,6 +191,61 @@ def test_direct_cpu_hybrid_host_lease_against_pyscf(
     np.testing.assert_allclose(actual.forces, expected_forces, atol=3e-7, rtol=0)
 
 
+@pytest.mark.parametrize("functional", ("PBE", "PBE0", "B3LYP"))
+@pytest.mark.parametrize("spin", (0, 1))
+def test_direct_cpu_d4_host_lease_against_separate_oracles(
+    functional: str, spin: int
+) -> None:
+    """Independent PySCF and dftd4 own the electronic and correction references."""
+    require_endpoint("cpu")
+    dftd4 = pytest.importorskip("dftd4.interface")
+    calculator = Calculator(
+        method=f"{functional.lower()}-d4-{'uks' if spin else 'rks'}",
+        basis="sto-3g",
+        basis_representation="spherical",
+        device="cpu",
+        density_fitting="none",
+        initial_guess=None,
+        max_iterations=100,
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+        screening_tolerance=1e-13,
+    )
+    properties = ("energy", "forces")
+    controls = {"charges": [spin], "multiplicities": [spin + 1]}
+    plan = calculator.estimate_resources(
+        [WATER], properties=properties, **controls
+    ).require_feasible()
+    with (
+        HostResources(plan.peak_bytes["host"]) as pool,
+        calculator.prepare_batch(
+            [WATER], resource_plan=plan, host_resources=pool, **controls
+        ) as batch,
+    ):
+        actual = batch.execute(properties=properties, strict=True).items[0]
+
+    electronic_energy, electronic_force = reference(
+        calculator, fitted=False, functional=functional, spin=spin
+    )
+    numbers = np.array([8, 1, 1], dtype=np.int32)
+    positions = np.array([position for _, position in WATER])
+    correction = dftd4.DispersionModel(numbers, positions, charge=float(spin))
+    damping = dftd4.DampingParam(method=functional.lower(), atm=True)
+    expected = correction.get_dispersion(damping, grad=True)
+    assert actual.converged
+    assert actual.dispersion is not None
+    assert actual.dispersion.energy == pytest.approx(expected["energy"], abs=2e-12)
+    np.testing.assert_allclose(
+        actual.dispersion.gradient, expected["gradient"], atol=3e-11, rtol=0
+    )
+    assert actual.energy == pytest.approx(
+        electronic_energy + expected["energy"], abs=2e-8
+    )
+    np.testing.assert_allclose(
+        actual.forces, electronic_force - expected["gradient"], atol=3e-7, rtol=0
+    )
+
+
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 @pytest.mark.parametrize("fitted", [False, True])
 @pytest.mark.parametrize(

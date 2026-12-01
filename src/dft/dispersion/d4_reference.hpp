@@ -24,8 +24,6 @@
 
 namespace generativeqc::dft::dispersion {
 
-// A deliberately bounded scalar baseline, not a promoted GPU schedule.
-inline constexpr int kD4MaximumAtoms = 256;
 // The seven per-atom fixed-charge weights use signed int offsets.
 inline constexpr int kD4IndexableAtoms = INT_MAX / 7;
 // The cooperative CUDA scheduler still uses uint32 ragged offsets and

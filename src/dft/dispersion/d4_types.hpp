@@ -2,6 +2,13 @@
 
 #include <cstdint>
 
+namespace generativeqc::dft::dispersion {
+
+// A deliberately bounded scalar baseline, not a promoted GPU schedule.
+inline constexpr int kD4MaximumAtoms = 256;
+
+}  // namespace generativeqc::dft::dispersion
+
 namespace generativeqc::dft::dispersion::data {
 
 struct D4ElementData {

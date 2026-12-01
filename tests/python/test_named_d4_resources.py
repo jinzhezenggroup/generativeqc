@@ -6,6 +6,7 @@ import ctypes as ct
 import json
 import os
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,9 @@ from generativeqc import (
     Calculator,
     D4CorrectionBatch,
     GridSpec,
+    HostResources,
     ResourceBudget,
+    ResourcePlan,
     _native,
     dispersion,
     resources_d4,
@@ -46,6 +49,22 @@ def calculator(device: str = "cpu", **kwargs: Any) -> Calculator:
         ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
         initial_guess=None,
         **kwargs,
+    )
+
+
+def mandatory_peak(quote: ResourcePlan, space: str) -> int:
+    """Find the hard budget floor without assuming the preferred caches fit."""
+    return min(
+        ResourcePlan(
+            ResourceBudget(),
+            quote.requests,
+            tuple(
+                (request.name, candidate.name)
+                for request, candidate in zip(quote.requests, combination, strict=True)
+            ),
+            "feasible",
+        ).peak_bytes[space]
+        for combination in product(*(request.candidates for request in quote.requests))
     )
 
 
@@ -525,28 +544,10 @@ def test_global_exact_and_below_capacity_gate(library: Any, device: str) -> None
         assert os.environ.get("SLURM_JOB_ID") or (
             os.environ.get("LSB_JOBID") and os.environ.get("CUDA_VISIBLE_DEVICES")
         ), "real GPU tests require a Slurm or LSF GPU allocation"
-    from itertools import product
-
-    from generativeqc import ResourcePlan
-
     calc = calculator(device)
     full = calc.estimate_resources(systems())
     space = "device" if device == "cuda" else "host"
-    # CUDA may drop optional electronic caches below the preferred plan's
-    # peak. Independently enumerate the declared alternatives to test the
-    # mandatory floor, without treating that valid fallback as a failure.
-    required = min(
-        ResourcePlan(
-            ResourceBudget(),
-            full.requests,
-            tuple(
-                (request.name, candidate.name)
-                for request, candidate in zip(full.requests, combination, strict=True)
-            ),
-            "feasible",
-        ).peak_bytes[space]
-        for combination in product(*(request.candidates for request in full.requests))
-    )
+    required = mandatory_peak(full, space)
     for delta in (-1, 0):
         plan = plan_resources(
             full.requests,
@@ -572,9 +573,19 @@ def test_global_exact_and_below_capacity_gate(library: Any, device: str) -> None
                 )
 
 
-def test_cpu_compatibility_gradient_owner_has_reserved_capacity(library: Any) -> None:
+def test_cpu_compatibility_gradient_owner_has_reserved_capacity(
+    library: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A native energy owner cannot hide the lifetime of an optional force peer."""
     calc = calculator()
+    request = calc._resource_request
+
+    def compatibility_request(*args: Any, **kwargs: Any) -> Any:
+        # An older ordinary plan without the native dense force inventory must
+        # still reserve its separate correction-gradient peer.
+        return request(*args, **{**kwargs, "_allow_native_dense_forces": False})
+
+    monkeypatch.setattr(calc, "_resource_request", compatibility_request)
     plan = calc.estimate_resources(systems())
     correction = next(r for r in plan.requests if r.name == "d4")
     allowance = next(
@@ -598,6 +609,80 @@ def test_cpu_compatibility_gradient_owner_has_reserved_capacity(library: Any) ->
                 np.testing.assert_allclose(
                     item.dispersion.gradient, component.gradient, atol=3e-13, rtol=0
                 )
+
+
+@pytest.mark.parametrize("model", ("pbe", "pbe0", "b3lyp"))
+@pytest.mark.parametrize("spin", ("rks", "uks"))
+@pytest.mark.parametrize("properties", (("energy",), ("energy", "forces")))
+def test_direct_cpu_d4_shared_lease_is_exact_and_fail_closed(
+    model: str, spin: str, properties: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both the retained KS owner and per-item D4 owner count against the pool."""
+    calc = Calculator(
+        method=f"{model}-d4-{spin}",
+        device="cpu",
+        initial_guess=None,
+        ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
+    )
+    inputs = {
+        "charges": [int(spin == "uks")] * 2,
+        "multiplicities": [1 + int(spin == "uks")] * 2,
+    }
+    items = systems()
+    quote = calc.estimate_resources(
+        items, properties=properties, **inputs
+    ).require_feasible()
+    floor = mandatory_peak(quote, "host")
+    plan = calc.estimate_resources(
+        items, properties=properties, budget=ResourceBudget(host_bytes=floor), **inputs
+    ).require_feasible()
+    assert (
+        calc.estimate_resources(
+            items,
+            properties=properties,
+            budget=ResourceBudget(host_bytes=floor - 1),
+            **inputs,
+        ).status
+        == "infeasible"
+    )
+    correction = next(r for r in plan.requests if r.name == "d4")
+    assert resources_d4.cpu_native_only_request(correction)
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("an admitted native D4 lease invoked the Python force peer")
+
+    with HostResources(floor - 1) as short:
+        before = short.snapshot()
+        with pytest.raises(MemoryError, match="shared host capacity exceeded"):
+            calc.prepare_batch(
+                items, resource_plan=plan, host_resources=short, **inputs
+            )
+        assert short.snapshot() == before
+    with HostResources(floor) as pool:
+        with calc.prepare_batch(
+            items, resource_plan=plan, host_resources=pool, **inputs
+        ) as batch:
+            live = pool.snapshot()
+            assert live.retained_bytes + live.workspace_bytes == floor
+            monkeypatch.setattr(batch, "_public_dft_cpu_force", forbidden)
+            monkeypatch.setattr(
+                batch._native_dispersion, "compatibility_owner", forbidden
+            )
+            first = batch.execute(properties=properties, strict=True)
+            second = batch.execute(strict=True)
+            for original, replay in zip(first.items, second.items, strict=True):
+                assert replay.dispersion is not None
+                assert replay.warm_start_used
+                assert replay.energy == pytest.approx(original.energy, abs=1e-9)
+                assert (replay.forces is not None) == ("forces" in properties)
+            if properties == ("energy",):
+                with pytest.raises(
+                    NotImplementedError,
+                    match="outside the admitted Direct CPU KS host budget",
+                ):
+                    batch.execute(properties=("energy", "forces"))
+            assert pool.snapshot() == live
+        assert pool.snapshot().owner_count == 0
 
 
 @pytest.mark.parametrize("properties", [("energy",), ("energy", "forces")])
@@ -665,9 +750,11 @@ def test_standalone_cuda_budget_preserves_bounded_worker_selection(
         )
 
 
-@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize(
+    "device,shared", [("cpu", False), ("cpu", True), ("cuda", False)]
+)
 def test_complete_budgeted_endpoint_against_independent_pyscf_and_d4(
-    library: Any, device: str
+    library: Any, device: str, shared: bool
 ) -> None:
     """Compare complete E/F to PySCF differences plus pinned dftd4 EEQ data.
 
@@ -702,7 +789,20 @@ def test_complete_budgeted_endpoint_against_independent_pyscf_and_d4(
     calc = calculator(
         device, resource_budget=ResourceBudget(host_bytes=2 << 30, device_bytes=2 << 30)
     )
-    result = calc.singlepoint(atoms, properties=("energy", "forces"))
+    properties = ("energy", "forces")
+    if shared:
+        plan = calc.estimate_resources(
+            [atoms], properties=properties
+        ).require_feasible()
+        with (
+            HostResources(plan.peak_bytes["host"]) as pool,
+            calc.prepare_batch(
+                [atoms], resource_plan=plan, host_resources=pool
+            ) as batch,
+        ):
+            result = batch.execute(properties=properties, strict=True).items[0]
+    else:
+        result = calc.singlepoint(atoms, properties=properties)
     labels = [
         f"{ELEMENTS[atom.atomic_number]}{index}" for index, atom in enumerate(atoms)
     ]
