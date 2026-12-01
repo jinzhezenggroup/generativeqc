@@ -63,52 +63,61 @@ inline std::size_t response_rhs_rank(const ResponseColumns& rhs) {
   using detail::response_checked_multiply;
   rhs.validate(rhs.rows);
   if (!rhs.columns) return 0;
+  const bool transpose = rhs.rows < rhs.columns;
+  const auto vectors = std::min(rhs.rows, rhs.columns);
+  const auto length = std::max(rhs.rows, rhs.columns);
   const auto element_count = response_checked_multiply(rhs.rows, rhs.columns);
   auto counter = std::make_shared<runtime::AllocationCounter>();
   runtime::TrackedVector<double> work(element_count, 0.0,
                                       runtime::TrackedAllocator<double>(counter));
   double scale = 0.0;
-  for (std::size_t column = 0; column < rhs.columns; ++column) {
-    for (std::size_t row = 0; row < rhs.rows; ++row) {
-      const auto value = rhs.at(row, column);
+  for (std::size_t vector = 0; vector < vectors; ++vector) {
+    for (std::size_t index = 0; index < length; ++index) {
+      const auto value = transpose ? rhs.at(vector, index) : rhs.at(index, vector);
       if (!std::isfinite(value)) throw std::invalid_argument("response RHS must be finite");
       scale = std::max(scale, std::abs(value));
-      work[column * rhs.rows + row] = value;
+      work[vector * length + index] = value;
     }
   }
   if (scale == 0.0) return 0;
-  for (auto& value : work) value /= scale;
+  // Leave norm headroom without unnecessarily scaling near-threshold values
+  // toward the subnormal range. The same power of two scales the tolerance.
+  constexpr auto safe_exponent = std::numeric_limits<double>::max_exponent / 2;
+  const auto shift = std::max(0, std::ilogb(scale) - safe_exponent);
+  if (shift)
+    for (auto& value : work) value = std::scalbn(value, -shift);
 
   constexpr double tolerance = 1e-12;
   const auto maximum_sweeps =
-      rhs.columns > 32 ? std::size_t{256} : std::max<std::size_t>(32, 8 * rhs.columns);
+      vectors > 32 ? std::size_t{256} : std::max<std::size_t>(32, 8 * vectors);
   for (std::size_t sweep = 0; sweep < maximum_sweeps; ++sweep) {
     bool rotated = false;
-    for (std::size_t first = 0; first < rhs.columns; ++first) {
-      for (std::size_t second = first + 1; second < rhs.columns; ++second) {
-        double alpha = 0.0;
-        double beta = 0.0;
+    for (std::size_t first = 0; first < vectors; ++first) {
+      for (std::size_t second = first + 1; second < vectors; ++second) {
+        const auto left = std::span<double>(work.data() + first * length, length);
+        const auto right = std::span<double>(work.data() + second * length, length);
+        const auto left_norm = stable_norm(left);
+        const auto right_norm = stable_norm(right);
+        if (left_norm == 0.0 || right_norm == 0.0) continue;
         double cross = 0.0;
-        const auto* left = work.data() + first * rhs.rows;
-        const auto* right = work.data() + second * rhs.rows;
-        for (std::size_t row = 0; row < rhs.rows; ++row) {
-          alpha = std::fma(left[row], left[row], alpha);
-          beta = std::fma(right[row], right[row], beta);
-          cross = std::fma(left[row], right[row], cross);
-        }
-        if (alpha == 0.0 || beta == 0.0 ||
-            std::abs(cross) <=
-                std::numeric_limits<double>::epsilon() * std::sqrt(alpha) * std::sqrt(beta))
-          continue;
-        const auto zeta = (beta - alpha) / (2.0 * cross);
-        const auto tangent = std::copysign(1.0, zeta) / (std::abs(zeta) + std::hypot(1.0, zeta));
-        const auto cosine = 1.0 / std::sqrt(1.0 + tangent * tangent);
-        const auto sine = cosine * tangent;
-        for (std::size_t row = 0; row < rhs.rows; ++row) {
-          const auto a = left[row];
-          const auto b = right[row];
-          work[first * rhs.rows + row] = cosine * a - sine * b;
-          work[second * rhs.rows + row] = sine * a + cosine * b;
+        for (std::size_t index = 0; index < length; ++index)
+          cross = std::fma(left[index] / left_norm, right[index] / right_norm, cross);
+        if (std::abs(cross) <= std::numeric_limits<double>::epsilon()) continue;
+
+        // Form the Jacobi rotation in units of the larger norm squared,
+        // without forming either squared norm or an unbounded zeta ratio.
+        const auto ratio = std::min(left_norm, right_norm) / std::max(left_norm, right_norm);
+        const auto diagonal_gap = (1.0 - ratio) * (1.0 + ratio);
+        const auto coupling = 2.0 * cross * ratio;
+        if (coupling == 0.0) continue;
+        const auto tangent = (right_norm >= left_norm ? coupling : -coupling) /
+                             (diagonal_gap + std::hypot(diagonal_gap, coupling));
+        const auto cosine = 1.0 / std::hypot(1.0, tangent);
+        for (std::size_t index = 0; index < length; ++index) {
+          const auto left_value = left[index];
+          const auto right_value = right[index];
+          left[index] = cosine * std::fma(-tangent, right_value, left_value);
+          right[index] = cosine * std::fma(tangent, left_value, right_value);
         }
         rotated = true;
       }
@@ -117,10 +126,10 @@ inline std::size_t response_rhs_rank(const ResponseColumns& rhs) {
     if (sweep + 1 == maximum_sweeps)
       throw std::runtime_error("native response RHS rank did not converge");
   }
-  const auto scaled_tolerance = tolerance / scale;
+  const auto scaled_tolerance = std::scalbn(tolerance, -shift);
   std::size_t rank = 0;
-  for (std::size_t column = 0; column < rhs.columns; ++column) {
-    const auto values = std::span<const double>(work.data() + column * rhs.rows, rhs.rows);
+  for (std::size_t vector = 0; vector < vectors; ++vector) {
+    const auto values = std::span<const double>(work.data() + vector * length, length);
     if (stable_norm(values) > scaled_tolerance) ++rank;
   }
   return rank;

@@ -14,6 +14,7 @@
 
 #include "response/native_gmres.hpp"
 #include "response/recycle.hpp"
+#include "response/recycled_sequence.hpp"
 #include "response/resident_krylov.hpp"
 #include "response/sequence.hpp"
 #include "response/solve.hpp"
@@ -1568,6 +1569,21 @@ void recycled_response_batch_contract() {
   require(rejected && actions == prior_actions,
           "an external guess entered the owned recycle schedule");
 }
+void recycled_rhs_rank_extremes() {
+  using generativeqc::response::response_rhs_rank;
+  const std::array<double, 6> wide{1e200, 0.0, 0.0, 0.0, 1.0, 1.0};
+  require(response_rhs_rank({wide, 2, 3, 0, 3, 1}) == 2,
+          "wide RHS rank counted duplicate small columns");
+  require(response_rhs_rank({wide, 3, 2, 0, 1, 3}) == 2, "transposing the RHS changed its rank");
+
+  const std::array<double, 9> square{1e300, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0};
+  require(response_rhs_rank({square, 3, 3, 0, 3, 1}) == 2,
+          "RHS rank lost the small-column Jacobi rotation");
+
+  const std::array<double, 9> threshold{1e300, 0.0, 0.0, 0.0, 2e-12, 0.0, 0.0, 0.0, 5e-13};
+  require(response_rhs_rank({threshold, 3, 3, 8, -3, -1}) == 2,
+          "RHS rank changed the absolute tolerance for a reversed view");
+}
 }  // namespace
 
 int main() {
@@ -1591,6 +1607,7 @@ int main() {
     response_batch_diagnostic_storage();
     response_sequence_contract();
     recycled_response_batch_contract();
+    recycled_rhs_rank_extremes();
     amortized_true_residuals();
     stable_norm_extremes();
     physical_hessian_diagonal_preconditioning();

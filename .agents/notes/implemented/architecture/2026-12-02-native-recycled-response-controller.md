@@ -43,6 +43,10 @@ path; once the symbol is selected, any native failure propagates without retry.
   remain separately accounted.
 - Reference/model validation runs at native sequence boundaries, including
   zero-action and workspace-refused requests.
+- The RHS rank diagnostic uses the shorter matrix axis for Jacobi sweeps and
+  keeps the absolute singular-value cutoff. Pair norms and normalized inner
+  products keep a large unrelated RHS from hiding dependent small columns by
+  underflow. Transposition does not change the workspace reservation.
 - Missing additive ABI is compatibility; a selected ABI's rejection is not a
   reason to retry Python numerical work.
 
