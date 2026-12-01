@@ -1558,7 +1558,7 @@ class PreparedBatch:
                 state._source.close()
 
     def _public_dft_cpu_force(self, index: typing.Any, atoms: typing.Any) -> typing.Any:
-        """Bounded CPU stationary force for qualified ECP or all-electron owners."""
+        """Evaluate the bounded CPU compatibility force for explicit diagnostics."""
         from generativeqc_compiler.dft import NativeAO
 
         from ._cpu_force_resources import (
@@ -2070,16 +2070,6 @@ class PreparedBatch:
                 "automatic CUDA forces require a packaged native stationary "
                 "profile and an admitted all-electron s/p FP64 context for every item"
             )
-        mixed_native_forces = any(native_dft_forces) and not all(native_dft_forces)
-        execute_native = self._library.generativeqc_batch_execute
-        if mixed_native_forces:
-            execute_native = getattr(
-                self._library, "generativeqc_ks_batch_execute_selected_forces_v1", None
-            )
-            if execute_native is None:
-                raise NotImplementedError(
-                    "native library lacks selective KS batch force execution"
-                )
         # Method-level metadata can be conservative (for example, an ECP
         # combination). Only the immutable prepared owner may add force support;
         # a method-level property alone cannot extend the native force domain.
@@ -2089,14 +2079,29 @@ class PreparedBatch:
             raise ValueError(
                 self._calculator._unsupported_properties_message(unsupported)
             )
+        # CPU force requests go to the prepared runtime, including refused
+        # items. Its per-slot status and source-complete publication must not
+        # be replaced by derivatives over a Python-exported final state.
+        cuda_compatibility = (
+            public_dft_forces and self._calculator._device_name == "cuda"
+        )
         compatibility_forces = tuple(
-            public_dft_forces and not native for native in native_dft_forces
+            cuda_compatibility and not native for native in native_dft_forces
         )
         if self._calculator._compiled_user_xc is not None and any(compatibility_forces):
             message = "prepared user XC item lacks native analytic forces"
             if self._calculator._device_name == "cuda":
                 message += "; CUDA requires a matching packaged stationary consumer and an admitted grid/basis"
             raise NotImplementedError(message)
+        execute_native = self._library.generativeqc_batch_execute
+        if any(compatibility_forces) and any(native_dft_forces):
+            execute_native = getattr(
+                self._library, "generativeqc_ks_batch_execute_selected_forces_v1", None
+            )
+            if execute_native is None:
+                raise NotImplementedError(
+                    "native library lacks selective KS batch force execution"
+                )
         native_compute_forces = tuple(
             compute_forces and not compatibility
             for compatibility in compatibility_forces
@@ -2362,12 +2367,7 @@ class PreparedBatch:
                         for atom, position in zip(atoms, xyz, strict=True)
                     )
                 try:
-                    consumer = (
-                        self._public_dft_cuda_force
-                        if self._calculator._device_name == "cuda"
-                        else self._public_dft_cpu_force
-                    )
-                    public_force, force_work = consumer(index, atoms)
+                    public_force, force_work = self._public_dft_cuda_force(index, atoms)
                     if self.resource_diagnostics is not None:
                         self.resource_diagnostics["generated_force"].append(
                             {"index": index, "work": force_work}

@@ -3777,7 +3777,7 @@ class KsPreparedBatch final : public PreparedBatch,
       force_unavailable |=
           wants_forces(i) && !(items_[i].prepared_properties & GENERATIVEQC_PROPERTY_FORCES);
     }
-    if (force_unavailable) {
+    if (force_unavailable && backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE) {
       const char* issue = execution_plan_.automatic_program ? "#1122"
                           : dft::semilocal_family_requires_tau(execution_plan_.semilocal_family)
                               ? "#164"
@@ -3808,6 +3808,13 @@ class KsPreparedBatch final : public PreparedBatch,
       try {
         auto target = geometry::bind_batch_item(systems_[i], coordinates, i, result, backend_, i);
         auto& item = items_[i];
+        // CPU forces cannot retry through a separate controller. Refuse this
+        // slot before rebuilding its owner or launching SCF; admit neighbors
+        // independently and leave the last good state available for replay.
+        if (backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE && wants_forces(i) &&
+            !(item.prepared_properties & GENERATIVEQC_PROPERTY_FORCES))
+          throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                            "native DFT analytic forces are unqualified for this prepared context");
         candidates[i].coordinates = geometry::coordinates(target);
         if (!item.plan || geometry::coordinates(item.plan->system()) != candidates[i].coordinates) {
           // Preserve the last GOOD seed before freeing its device owner. This
