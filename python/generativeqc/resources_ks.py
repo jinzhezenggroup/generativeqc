@@ -80,6 +80,22 @@ _CUDA_FITTED_NATIVE_FORCE_METHODS = frozenset(
     }
 )
 _CUDA_FITTED_ENERGY_METHODS = _CUDA_FITTED_METHODS | _CUDA_FITTED_NATIVE_FORCE_METHODS
+
+
+def _matches_cuda_fitted_provider_catalog(
+    library: typing.Any, graph: typing.Any, selector: str
+) -> bool:
+    """Use the selected CUDA catalog for provider identity, including misses."""
+    from . import _native
+    from ._named_ks import _has_named_catalog_lookup, matches_catalog_method
+
+    if _has_named_catalog_lookup(library):
+        return matches_catalog_method(
+            library, graph, selector, _native.BACKEND_CUDA, legacy_identifier=selector
+        )
+    return graph.identity == resolve_ks_method(selector)[0].identity
+
+
 _CUDA_STATIONARY_INVENTORY_KEYS = (
     "grid_numeric",
     "provider_allowance",
@@ -1581,11 +1597,11 @@ def ks_resource_request(
         # for B3LYP-D4). Match the resolved electronic graph for energy.
         canonical_fitted = (
             method in _CUDA_FITTED_ENERGY_METHODS
-            and model.method_ir.identity == resolve_ks_method(method)[0].identity
+            and _matches_cuda_fitted_provider_catalog(library, model.method_ir, method)
             if include_forces
             else any(
-                model.method_ir.identity == resolve_ks_method(name)[0].identity
-                for name in _CUDA_FITTED_ENERGY_METHODS
+                _matches_cuda_fitted_provider_catalog(library, model.method_ir, name)
+                for name in sorted(_CUDA_FITTED_ENERGY_METHODS)
             )
         )
         if (
@@ -1598,7 +1614,9 @@ def ks_resource_request(
             or _application_precision_budget is not None
             or (
                 cuda_nonlocal
-                and model.method_ir.identity != resolve_ks_method(method)[0].identity
+                and not _matches_cuda_fitted_provider_catalog(
+                    library, model.method_ir, method
+                )
             )
         ):
             raise NotImplementedError(
