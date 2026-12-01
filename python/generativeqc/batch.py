@@ -615,7 +615,7 @@ class PreparedBatch:
             or self._cuda_ks_host_plan
         ):
             raise NotImplementedError(
-                "shared host resources require a supported CPU KS, CPU Hessian, or Direct CUDA KS plan"
+                "shared host resources require a supported CPU KS, CPU Hessian, or CUDA KS energy/force plan"
             )
         self._model_signature = calculator._model_signature()
         fixed_cuda_d4 = (
@@ -761,7 +761,7 @@ class PreparedBatch:
 
                     if native_name is not None:
                         raise NotImplementedError(
-                            "shared CUDA KS host resources require a Direct LDA/PBE descriptor"
+                            "shared CUDA KS host resources do not admit named KS descriptors"
                         )
                     prepare_host_v2 = getattr(
                         self._library,

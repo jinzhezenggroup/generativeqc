@@ -290,3 +290,40 @@ def test_host_fleet_does_not_interpret_cuda_nonlocal_subbudget(
         )
         is None
     )
+
+
+def test_fitted_host_quote_uses_real_auxiliary_shape_and_selected_cap(
+    library: typing.Any,
+) -> None:
+    """Calibrate the Python quote against the linked native owner capacity."""
+    if not hasattr(library, "generativeqc_resource_prepared_df_fock_cuda_v1"):
+        pytest.skip("requires the CUDA fitted-Fock shape query")
+
+    def basis(nbf: int) -> dict:
+        return {
+            "nbf": nbf,
+            "cartesian_nbf": nbf,
+            "shells": nbf,
+            "primitives": nbf,
+            "maximum_angular": 0,
+        }
+
+    item = {
+        "atoms": 2,
+        "spins": 1,
+        "electrons": {"nalpha": 1},
+        "orbital": basis(2),
+        "auxiliary": basis(3),
+    }
+    explicit_cap = 4 << 20
+    small_auxiliary = resources_ks._native_fitted_fock_inventory(
+        library, item, memory_budget=explicit_cap, exchange=False
+    )
+    larger_auxiliary = dict(item, auxiliary=basis(6))
+    large = resources_ks._native_fitted_fock_inventory(
+        library, larger_auxiliary, memory_budget=explicit_cap, exchange=False
+    )
+    assert small_auxiliary.retained == large.retained == explicit_cap
+    assert small_auxiliary.initial_setup >= explicit_cap
+    assert large.initial_setup > small_auxiliary.initial_setup
+    assert large.host > small_auxiliary.host > 0

@@ -53,6 +53,8 @@
 #include "runtime/resource_usage.hpp"
 #include "scf/fock_precision.hpp"
 #include "scf/fock_prepared.hpp"
+#include "scf/df_fock_capacity.hpp"
+#include "scf/df_source_capacity.hpp"
 #include "scf/initial_guess/density.hpp"
 #include "scf/ks_device_resources.hpp"
 #include "scf/ks_direct_fock_host_capacity.hpp"
@@ -210,7 +212,7 @@ std::size_t ks_provider_bytes(const core::System& system, generativeqc_backend b
 /** An explicit DF envelope covers both independent radial owners. Zero keeps
  * automatic admission; never turn a small explicit half into that sentinel. */
 std::size_t ks_fitted_provider_budget(const scf::ScfOptions& options,
-                                      const NativeKsExecutionPlan& plan, bool long_range) {
+                                     const NativeKsExecutionPlan& plan, bool long_range) {
   return ks_fitted_radial_budget(options.density_fitting_memory_budget_bytes,
                                  plan.density_fitted_range_exchange &&
                                      options.resolved_fock_build->backend == scf::FockBackend::Cuda,
@@ -533,6 +535,18 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
  * and insufficient caps retain the incumbent admission path. This is a numeric
  * and declared-provider bound, not a CUDA-context/opaque-runtime measurement.
  */
+#if GENERATIVEQC_HAS_CUDA
+/** Use the same resolved full-range DF capacity for both resource ledgers. */
+scf::PreparedFockDeviceCapacity ks_fitted_provider_capacity(
+    const core::System& orbital, const core::System* auxiliary, const scf::ScfOptions& options,
+    const NativeKsExecutionPlan& plan) {
+  const auto& strategy = *options.resolved_fock_build;
+  return scf::prepared_fock_device_capacity(
+      orbital, auxiliary, strategy, ks_fitted_provider_budget(options, plan, false), 0, 1,
+      ks_fitted_projection_reservation(orbital, plan, strategy));
+}
+#endif
+
 std::unique_ptr<runtime::DeviceCapacityReservation> ks_device_capacity_reservation(
     const std::vector<core::System>& systems, const NativeKsExecutionPlan& execution_plan,
     const scf::ScfOptions& options, const dft::GridSpec& grid, generativeqc_backend backend,
@@ -607,11 +621,15 @@ std::unique_ptr<runtime::DeviceCapacityReservation> ks_device_capacity_reservati
                                 KsProviderPurpose::mandatory_scf)
             : 0;
     const auto aux = ks_auxiliary_for_system(system, auxiliary);
-    const auto fock = scf::prepared_fock_device_capacity(
-        system, aux ? &*aux : nullptr, strategy,
-        direct ? direct : ks_fitted_provider_budget(options, execution_plan, false), direct,
-        approximation == scf::FockApproximation::DensityFitted ? 1U : 0U,
-        ks_fitted_projection_reservation(system, execution_plan, strategy));
+    const auto fock = approximation == scf::FockApproximation::DensityFitted
+                          ? ks_fitted_provider_capacity(system, aux ? &*aux : nullptr, options,
+                                                       execution_plan)
+                          : scf::prepared_fock_device_capacity(
+                                system, aux ? &*aux : nullptr, strategy,
+                                direct ? direct
+                                       : ks_fitted_provider_budget(options, execution_plan, false),
+                                direct, 0U,
+                                ks_fitted_projection_reservation(system, execution_plan, strategy));
     const auto xc = dft::cuda_xc_layout_shape(
         atoms, primitives, n, points, ks_xc_functional_code(execution_plan),
         execution_plan.spin_channels == 2, options.xc_tile_points, false,
@@ -4378,6 +4396,36 @@ std::size_t ks_batch_replay_bytes(const PreparedBatch& batch) noexcept {
 KsBatchReplay stage_ks_batch_replay(const PreparedBatch& batch) {
   const auto* ks = dynamic_cast<const KsPreparedBatch*>(&batch);
   return ks ? ks->stage_replay() : KsBatchReplay{};
+}
+
+std::size_t cuda_ks_fitted_df_j_fock_host_capacity(const core::System& orbital,
+                                                   const core::System* auxiliary,
+                                                   const scf::ScfOptions& options,
+                                                   const NativeKsExecutionPlan& plan, bool forces) {
+#if GENERATIVEQC_HAS_CUDA
+  // Both semilocal models prepare the same full-range Coulomb provider with
+  // the first-order DF source retained, even in an energy-only batch.
+  const auto capacity = ks_fitted_provider_capacity(orbital, auxiliary, options, plan);
+  auto host_bytes = scf::prepared_df_fock_host_capacity(
+      scf::df_source_capacity::shape(orbital),
+      scf::df_source_capacity::shape(auxiliary ? *auxiliary : orbital),
+      capacity.retained_response_bytes);
+  if (forces) {
+    const auto shape = scf::df_source_capacity::shape(orbital);
+    host_bytes = runtime::size_add(
+        host_bytes, scf::cuda_ks_one_electron_capacity(shape.cartesian_aos, shape.atoms,
+                                                       shape.shells, shape.primitives));
+  }
+  return host_bytes;
+#else
+  (void)orbital;
+  (void)auxiliary;
+  (void)options;
+  (void)plan;
+  (void)forces;
+  throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                    "fitted CUDA host capacity requires a CUDA-enabled library");
+#endif
 }
 
 Result adapt_dft_result(scf::ScfResult native, generativeqc_backend backend) {
