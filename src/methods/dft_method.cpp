@@ -891,10 +891,18 @@ class KsPreparedState final : public KsSingleOwnerPort {
     }
     const bool composite = execution_plan_.range_exchange || execution_plan_.nonlocal_correlation;
     const bool host_range = dft::generated::host_range_point(execution_plan_.functional) != nullptr;
+    // The Direct FP64 owner already composes semilocal PBE and the prepared
+    // nonlocal gradient; retiring the Python route must not hide that capability.
+    const bool direct_pbe_nonlocal =
+        execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe &&
+        execution_plan_.nonlocal_correlation && !execution_plan_.range_exchange &&
+        !execution_plan_.automatic_program &&
+        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
+        options_.precision_mode == GENERATIVEQC_PRECISION_FP64;
     if ((execution_plan_.range_exchange &&
          (!scf::native_range_force_available || !range_strategy_)) ||
         (execution_plan_.nonlocal_correlation && !nonlocal_) ||
-        (composite && !host_range &&
+        (composite && !host_range && !direct_pbe_nonlocal &&
          !(execution_plan_.semilocal_family == dft::SemilocalFamily::Wb97mv &&
            execution_plan_.range_exchange && execution_plan_.nonlocal_correlation)))
       return false;

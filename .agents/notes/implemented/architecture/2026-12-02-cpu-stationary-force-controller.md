@@ -19,6 +19,11 @@ through the same batch scheduler. A native execution error is terminal and does
 not retry through Python. The private CPU compatibility consumer remains
 available only for explicit diagnostics and component-parity tests.
 
+Keep the existing PBE + VV10/rVV10 public force domain by admitting it in the
+CPU Direct FP64 prepared owner. That owner already composes the semilocal,
+nonlocal, and one-electron/ECP gradients. This does not admit fitted,
+automatic point-program, or range-exchange variants through the PBE exception.
+
 CUDA compatibility routing is unchanged: unqualified CUDA items may use the
 existing lease-backed adapter, and mixed native/compatibility fleets continue to
 use the selective-force entry point.
@@ -27,8 +32,8 @@ use the selective-force entry point.
 
 - Prepared native capability remains the authority; Python does not duplicate
   method, fitting, spin, ECP, or basis admission rules.
-- This routing change does not widen native force support or relax resource
-  budgets. Unsupported CPU contexts fail closed.
+- The routing change preserves previously qualified public force domains and
+  does not relax resource budgets. Unsupported CPU contexts fail closed.
 - A refused CPU item does not prevent an admitted neighbor from completing or
   corrupt the last successful state used by a later replay.
 - CUDA's selective routing and explicit compatibility adapter retain their
@@ -55,6 +60,10 @@ use the selective-force entry point.
   CUDA-only skips, including the corrected ECP diagnostic and CPU mixed-force
   routes. It reuses the hash-verified composed CPU library above, not a fresh
   A-only native link.
+- A fresh CPU build on the same stack passed the public PBE + VV10/rVV10
+  force comparisons against independently reconverged finite-difference
+  energies, including RKS, UKS, and ECP cases. The CUDA DF energy-only
+  promise probe also passed without a device or a force allocation.
 - Detailed logs and JUnit files are retained under the local
   `evidence/controller-retirement/` directory.
 
