@@ -165,6 +165,59 @@ def test_ecp_complete_cuda_gradient_analytic_fd_and_live_owner(
         np.testing.assert_allclose(replay.gradient, result.gradient, atol=1e-9, rtol=0)
 
 
+@pytest.mark.parametrize("spin", [0, 1])
+def test_cuda_ecp_grid_uses_live_density_with_fallback_integrals(
+    spin: int, compiler: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from generativeqc_compiler.dft.cuda import CudaGrid
+
+    atoms, record, _ = fixture(spin=spin, representation="cartesian")
+    calc = Calculator(
+        basis=record,
+        method="pbe-uks" if spin else "pbe-rks",
+        device="cuda",
+        ks_options=KsOptions(grid=GRID),
+        max_iterations=150,
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+    )
+    with (
+        calc.prepare_batch([atoms], charges=[spin], multiplicities=[spin + 1]) as batch,
+        NativeAO(atoms, basis=record, charge=spin, multiplicity=spin + 1) as basis,
+    ):
+        batch.execute(strict=True, properties=("energy",))
+        state = StationaryKsState.from_native(batch, basis)
+
+        def forbid_upload(*args: typing.Any) -> typing.NoReturn:
+            pytest.fail("selected resident AO-grid density retried through the host")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(CudaGrid, "set_density", forbid_upload)
+            resident = diagnostic(state, basis, compiler)
+
+            def reject_binding(*args: typing.Any, **kwargs: typing.Any) -> None:
+                raise RuntimeError("injected resident AO-grid density failure")
+
+            patch.setattr(CudaGrid, "set_density_device", reject_binding)
+            with pytest.raises(RuntimeError, match="injected resident AO-grid"):
+                diagnostic(state, basis, compiler)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                type(state._source), "cuda_resident_density", lambda self: None
+            )
+            host = diagnostic(state, basis, compiler)
+
+        assert resident.work["grid_density_source"] == "exact-final-scf-device-binding"
+        assert resident.work["grid_density_h2d_bytes"] == 0
+        assert host.work["grid_density_source"] == "host-snapshot-density"
+        assert host.work["grid_density_h2d_bytes"] == state.density.nbytes
+        assert resident.work["stationary_state_dw_upload_bytes"] == (
+            state.density.nbytes + state.weighted_density.nbytes
+        )
+        np.testing.assert_allclose(resident.gradient, host.gradient, atol=2e-11, rtol=0)
+
+
 def test_cuda_same_core_count_different_ecp_is_bound_to_actual_energy_owner() -> None:
     import json
 

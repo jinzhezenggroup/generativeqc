@@ -258,10 +258,15 @@ def test_resource_budget_automatically_composes_ks_and_d3_requests() -> None:
         assert batch.dispersion_diagnostic is not None
 
 
-def test_global_resource_budget_does_not_admit_composite_gcp_yet() -> None:
+def test_global_resource_budget_rejects_cpu_3c_with_preliminary_guess() -> None:
     graph = resolve_method("R2SCAN-3c", spin="unpolarized")
-    with pytest.raises(NotImplementedError, match="gCP"):
-        Calculator(method=graph, resource_budget=ResourceBudget())
+    with pytest.raises(NotImplementedError, match="explicit Hcore"):
+        Calculator(
+            method=graph,
+            device="cpu",
+            initial_guess="auto",
+            resource_budget=ResourceBudget(),
+        )
 
 
 def test_d3_local_memory_cap_participates_in_global_plan() -> None:
