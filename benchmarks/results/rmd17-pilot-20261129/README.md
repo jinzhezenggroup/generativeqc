@@ -195,12 +195,12 @@ successfully, with zero OOMs.
 | aspirin | 2.97 / 3.13 s · 1044 / 1067 · 2513 | 2.67 / 3.44 s · 1109 / 1285 · 3919 |
 | azobenzene | 3.36 / 3.57 s · 1041 / 1068 · 2803 | 2.59 / 3.25 s · 1128 / 1304 · 4205 |
 
-Median SCF iterations ranged from 11.5 to 20 for GenerativeQC and 10 to 15
-for GPU4PySCF. Over 500 common QC-passed structures, the maximum absolute
-differences were about 2.76e-10 Eh and 8.34e-6 Eh/Bohr. GenerativeQC delivered
-1.26× (paracetamol) to 2.82× (ethanol) GPU4PySCF's end-to-end throughput on
-eight molecules. GPU4PySCF led by 6% and 8% on aspirin and azobenzene,
-respectively. [v2 analysis](v2/measure-v2-analysis.json).
+Median SCF iterations: 11.5–20 (GenerativeQC), 10–15 (GPU4PySCF).
+Across 500 common QC-passed structures, maximum differences were about
+2.76e-10 Eh and 8.34e-6 Eh/Bohr. GenerativeQC led on eight molecules by
+1.26× (paracetamol) to 2.82× (ethanol) end to end; GPU4PySCF led by 6% on
+aspirin and 8% on azobenzene. See the [v2 analysis](v2/measure-v2-analysis.json)
+and [dataset projection](../../rmd17_dataset_projection.md).
 
 ## Deviations from the published labels
 
