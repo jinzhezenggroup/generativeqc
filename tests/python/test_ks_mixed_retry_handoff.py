@@ -41,9 +41,15 @@ def retry_probe(
         "if (options.xc_execution_schedule",
     )
     finish = cpp_function_definition(source, "finish_legacy")
-    start = finish.index("const bool occupied_stage =")
-    end = finish.index("if (occupied_stage) converged = false;", start)
-    occupied_handoff = finish[start:end]
+    stage_start = finish.index("const bool occupied_stage =")
+    stage_end = finish.index(";", stage_start) + 1
+    # The intervening root detection and stopping logic are not part of this
+    # handoff: this probe supplies their convergence and residual inputs.
+    handoff_start = finish.index("const MixedPrecisionWarmup occupied_warmup")
+    handoff_end = finish.index("if (occupied_stage) converged = false;", handoff_start)
+    occupied_handoff = (
+        finish[stage_start:stage_end] + "\n" + finish[handoff_start:handoff_end]
+    )
     enqueue = cpp_function_definition(source, "enqueue_legacy")
     history_retirement = enqueue[
         enqueue.index("if (experimental_mixed_history") : enqueue.index(
@@ -85,7 +91,9 @@ def retry_probe(
         + '\nthrow std::runtime_error("unexpected host route");\n}\n};\n'
         + MAIN
     )
-    native_cxx.build_executable([cpp], binary, compile_args=["-std=c++20", "-O0"])
+    native_cxx.build_executable(
+        [cpp], binary, compile_args=["-std=c++20", "-O0", f"-I{ROOT / 'src'}"]
+    )
     return binary
 
 
@@ -172,6 +180,7 @@ PREFIX = r"""
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include "scf/solver/occupation_policy.hpp"
 using cudaStream_t = void*;
 enum class CudaXcAoPrecision { Fp64 };
 @OCCUPIED_DENSITY@
@@ -237,6 +246,7 @@ struct Owner {
   bool pending_mixed_contractions{};
   bool pending_mixed_range_exchange{}, pending_mixed_nonlocal{};
   bool strict_refinement{}, phase_source_cold = true, stabilize_occupations = true;
+  generativeqc::scf::solver::OpenShellRootFollowing root_following;
   bool final_closure = true, is_active{}, occupied_fitted_factor_ready = true;
   bool pending_fitted_occupied = true, final_fitted_projection_ready = true;
   bool final_occupied_factor_ready = true;
@@ -318,13 +328,15 @@ int main(int argc, char** argv) {
   p.pending_occupied_xc = component == 7;
   p.nonlocal_seed_stage = stage == 0; p.nonlocal_frozen_stage = stage == 1;
   if (source) p.phase_source = std::make_unique<Source>(Source{source == 1});
+  require(p.root_following.observe(1, true, true, 0.01, 0.1, 0.0), "missing prior root state");
   require(p.retry() && p.is_active && !p.is_failed && p.strict_refinement, "strict retry was not selected");
   require(p.retirements == unsigned(source == 1) && p.preparations == 1, "source lifecycle changed");
   require(p.retries == 1 && p.output.precision.execution_retries == 1, "retry census changed");
   require(!p.history_count_data && !p.history_head_data, "nonlinear history survived");
   require(std::isinf(p.previous_energy) && p.previous_energy > 0 && p.previous_energy_correction == 0,
           "strict energy epoch retained an approximate baseline");
-  require(!p.pending_incremental_delta && !p.stabilize_occupations && !p.final_closure && !p.final_corrections,
+  require(!p.pending_incremental_delta && !p.stabilize_occupations && !p.root_following.active() &&
+              !p.final_closure && !p.final_corrections,
           "failed proposal state survived");
   require(p.density_value == 8.5 && p.output.iterations == 5 && p.output.fock_builds == 5,
           "retry changed density or invented completed work");
