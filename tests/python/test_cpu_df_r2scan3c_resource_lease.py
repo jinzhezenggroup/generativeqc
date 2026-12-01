@@ -1,6 +1,7 @@
 """Explicit CPU 3c plans bind one catalog and correction lease."""
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -11,10 +12,13 @@ from generativeqc import (
     HostResources,
     InitialGuessSpec,
     KsOptions,
+    Primitive,
     ResourceAllocationError,
     ResourceBudget,
+    Shell,
     _native,
 )
+from generativeqc.r2scan3c import load_r2scan3c_basis
 from generativeqc.resources_d4 import _r2scan3c_inventory
 
 _H2 = (("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7)))
@@ -168,6 +172,85 @@ def test_cpu_auto_fitted_3c_accepts_a_global_host_budget() -> None:
     assert actual.energy == expected.energy
     assert actual.forces is not None and expected.forces is not None
     np.testing.assert_array_equal(actual.forces, expected.forces)
+
+
+@pytest.mark.parametrize("provider", ("cpu", "none"))
+def test_cpu_3c_budget_accepts_an_explicit_canonical_graph(provider: str) -> None:
+    """A separately constructed canonical graph has the same lease as its selector."""
+    reference = _calculator(provider=provider)
+    properties = ("energy", "forces")
+    quote = reference.estimate_resources(
+        [_H2], properties=properties
+    ).require_feasible()
+    cap = ResourceBudget(host_bytes=quote.peak_bytes["host"])
+    graph = replace(reference.method_ir)
+    options = {
+        "device": "cpu",
+        "density_fitting": provider,
+        "initial_guess": None,
+        "basis": load_r2scan3c_basis(),
+        "resource_budget": cap,
+        "ks_options": KsOptions(grid=GridSpec(8, 4, 8)),
+    }
+    explicit = Calculator(method=graph, **options)
+    plan = explicit.estimate_resources([_H2], properties=properties).require_feasible()
+    assert plan.peak_bytes["host"] == quote.peak_bytes["host"]
+    with pytest.raises(NotImplementedError, match="canonical composite MethodIR"):
+        Calculator(method=replace(graph, identifier="custom-3c"), **options)
+
+
+def test_cpu_fitted_3c_accepts_auxiliary_shells() -> None:
+    """Explicit shell records have no element-level ECP metadata to inspect."""
+    calculator = Calculator(
+        method="r2scan-3c",
+        device="cpu",
+        density_fitting="cpu",
+        initial_guess=None,
+        auxiliary_basis=(
+            Shell(0, 0, (Primitive(0.8, 1.0),)),
+            Shell(1, 0, (Primitive(0.65, 1.0),)),
+        ),
+        ks_options=KsOptions(grid=GridSpec(8, 4, 8)),
+    )
+    properties = ("energy", "forces")
+    plan = calculator.estimate_resources(
+        [_H2], properties=properties
+    ).require_feasible()
+    with calculator.prepare_batch([_H2], resource_plan=plan) as batch:
+        result = batch.execute(strict=True, properties=properties).items[0]
+    assert result.converged and np.isfinite(result.energy)
+    assert result.forces is not None and np.isfinite(result.forces).all()
+
+
+def test_cpu_direct_3c_singlepoint_uses_the_requested_capacity() -> None:
+    """A budget for energy cannot be consumed by unrequested force scratch."""
+    reference = _calculator(provider="none")
+    energy = ("energy",)
+    forces = ("energy", "forces")
+    energy_quote = reference.estimate_resources(
+        [_H2], properties=energy
+    ).require_feasible()
+    force_quote = reference.estimate_resources(
+        [_H2], properties=forces
+    ).require_feasible()
+    assert energy_quote.peak_bytes["host"] < force_quote.peak_bytes["host"]
+    limited = _calculator(
+        provider="none",
+        resource_budget=ResourceBudget(host_bytes=energy_quote.peak_bytes["host"]),
+    )
+    result = limited.singlepoint(_H2, properties=energy)
+    assert result.converged and result.forces is None
+    with pytest.raises(MemoryError, match="no supported plan fits"):
+        limited.singlepoint(_H2, properties=forces)
+
+    force_limited = _calculator(
+        provider="none",
+        resource_budget=ResourceBudget(host_bytes=force_quote.peak_bytes["host"]),
+    )
+    with_forces = force_limited.singlepoint(_H2, properties=forces)
+    assert with_forces.converged
+    assert with_forces.energy == pytest.approx(result.energy, abs=1e-12)
+    assert with_forces.forces is not None and np.isfinite(with_forces.forces).all()
 
 
 def test_cpu_direct_3c_local_lease_preserves_moved_ragged_replay() -> None:

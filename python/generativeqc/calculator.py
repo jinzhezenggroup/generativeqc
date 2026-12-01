@@ -997,8 +997,6 @@ class Calculator:
                     or self._automatic_initial_guess
                     or self._initial_guess is not None
                     or str(precision).lower() != "fp64"
-                    or named_model is None
-                    or graph is not named_model.graph
                     or not fixed_method_basis
                     or graph.basis.ecp_core_electrons
                     or any(
@@ -1007,6 +1005,8 @@ class Calculator:
                     )
                 ):
                     return False
+                # Both a selector and an explicit MethodIR must match the
+                # native catalog by value, not by Python object identity.
                 return cpu_r2scan3c_host_program(selected_library, graph) is not None
 
             if (
@@ -3419,7 +3419,7 @@ class Calculator:
             or basis_binding.ecp_core_electrons
             or any(element.ecp_core_electrons for element in basis.elements)
             or (
-                self._auxiliary_basis is not None
+                isinstance(self._auxiliary_basis, BasisSet)
                 and any(
                     element.ecp_core_electrons
                     for element in self._auxiliary_basis.elements
@@ -4958,6 +4958,7 @@ class Calculator:
                     _native.DENSITY_FITTING_CPU_REFERENCE,
                     _native.DENSITY_FITTING_AUTO,
                 )
+                or self._cpu_r2scan3c_catalog_binding() is not None
             )
             and requested_properties <= {"energy", "forces"}
         )

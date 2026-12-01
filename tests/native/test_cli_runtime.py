@@ -1962,6 +1962,14 @@ class RuntimeTests(unittest.TestCase):
                                 )
 
     def test_named_d4_inventory_keeps_electronic_and_composite_boundaries(self) -> None:
+        default_3c = self.resources("--method", "r2scan-3c-rks")
+        self.assertEqual(default_3c.returncode, 0, default_3c.stderr)
+        plan = json.loads(default_3c.stdout)
+        self.assertEqual(plan["status"], "feasible")
+        self.assertEqual(
+            plan["correction_inventory"]["owner"], "native-ks-r2scan3c-layout-v1"
+        )
+
         for method, extra in (
             ("pbe0-d4(bj-eeq-atm)-rks", ("--backend", "cuda")),
             ("pbe0-d4(bj-eeq-atm)-rks", ("--density-fitting", "cpu")),
@@ -1975,7 +1983,7 @@ class RuntimeTests(unittest.TestCase):
                     "48",
                 ),
             ),
-            ("r2scan-3c-rks", ()),
+            ("r2scan-3c-rks", ("--cpu-packed-eri-budget-bytes", "48")),
             ("pbe-d4-rks", ()),
             ("pbe-d4(bj-eeq-atm)-rks", ("--backend", "cuda", "--forces")),
             ("pbe-d4(bj-eeq-atm)-rks", ("--density-fitting", "cpu")),
