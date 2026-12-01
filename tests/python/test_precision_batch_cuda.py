@@ -15,7 +15,7 @@ from generativeqc import (
     TargetAccuracy,
     TargetErrorBudget,
 )
-from generativeqc._precision_batch import _seed_capacity
+from generativeqc._warm_seed_native import seed_capacity
 from test_df_fast_public_cuda import auxiliary_bases
 from test_df_fast_public_cuda import options as fitted_options
 from test_hf_fast_cuda import oracle as hf_oracle
@@ -96,7 +96,7 @@ def test_hf_audit_seed_lease_respects_exact_native_capacity() -> None:
     )
     try:
         with calculator.prepare_batch([atoms]) as prepared:
-            capacity, _ = _seed_capacity(prepared._owner)
+            capacity, _ = seed_capacity(prepared._owner)
         assert capacity > 1
         with (
             calculator.prepare_batch(
