@@ -255,7 +255,7 @@ class _PrimitiveExecutor:
 
 
 class _NuclearExecutor(_PrimitiveExecutor):
-    """Fitted integrals need nuclear repulsion, not a full component dispatcher."""
+    """Supply only nuclear repulsion when prepared integrals own the other terms."""
 
     def __init__(
         self,
@@ -670,7 +670,7 @@ def complete_rks_gradient_diagnostic(
         else None
     )
     has_d_shell = any(shell.angular_momentum == 2 for shell in basis.shells)
-    if native_fitted_integrals:
+    if native_fitted_integrals or native_direct_integrals:
         native = (
             _NuclearExecutor(basis, cache, primitive_tile, compiler)
             if prepared_nuclear is None
