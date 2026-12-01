@@ -93,13 +93,15 @@ class CudaKsWb97mvResponse {
    * If row admission fails and exact replay was not admitted, this call returns
    * INVALID_ARGUMENT and invalidates the owner without performing the audit. */
   generativeqc_status retain_integrals(std::size_t maximum_additional_bytes, bool repeated_rhs,
-                                       std::string& detail, bool dense_only = false);
+                                       std::string& detail, bool dense_only = false,
+                                       bool project_direct = false);
   /** Spend only the remaining enclosing budget on fixed semilocal XC work. */
   cudaError_t retain_fixed_grid_points(std::size_t maximum_additional_bytes) noexcept;
   /** Bound the optional one-time RKS transition projection scratch and work. */
   cudaError_t retain_transition_builder(const response::CudaCpksShape& shape,
-                                        std::size_t maximum_additional_bytes) noexcept;
-  /** Check the finite arithmetic envelope of a complete pure RKS projection,
+                                        std::size_t maximum_additional_bytes,
+                                        bool direct_projection) noexcept;
+  /** Check the finite arithmetic envelope of a complete RKS projection,
    * before the enclosing owner sets aside a CPKS matrix. */
   bool can_seed_fitted_operator(const response::CudaCpksShape& shape) const noexcept;
   bool can_seed_direct_operator(const response::CudaCpksShape& shape) const noexcept;
