@@ -33,6 +33,7 @@ struct NativeKsExecutionPlan {
   dft::nlc::Vv10Parameters nonlocal_parameters{};
   std::uint64_t nonlocal_maximum_bytes{};
   bool range_exchange{};
+  bool cosx_v1{};
   /** Frozen per batch item before its first energy: Direct LR versus matched RI-K. */
   bool density_fitted_range_exchange{};
   /** Physical coefficient from the compiler-resolved full-range contribution. */

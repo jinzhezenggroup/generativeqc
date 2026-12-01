@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "dft/cosx_ks_model.hpp"
 #include "dft/global_hybrid_fock.hpp"
 #include "dft/host_range_program.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
@@ -155,6 +156,14 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                                   model.semilocal_exchange_scale,
                                   model.semilocal_correlation_scale);
   const bool cuda_scaled_global_hybrid = scalable_semilocal && cuda_matched_global_hybrid;
+  const bool cuda_global_hybrid_cosx =
+      family_metadata && !model.range_correction && !model.nonlocal_correlation &&
+      cosx_ks_fock_matches(fock, family, model.spins, model.semilocal_exchange_scale,
+                           model.semilocal_correlation_scale) &&
+      fock.spec.derivative_order == 1 &&
+      fock.spec.coulomb.approximation == scf::FockApproximation::DensityFitted &&
+      fock.spec.exchange.cosx == public_cosx_v1_spec() && fock.screening_tolerance == 1e-12 &&
+      fock.metric_relative_threshold == 1e-10;
   // Ordinary semilocal K remains Direct-only; global hybrids, regardless of
   // whether their XC is GGA or meta-GGA, use the same exact/DF provider rule.
   const bool cuda_primary_exchange =
@@ -209,8 +218,9 @@ bool valid_model(const KsFinalStateIdentity& identity) {
         (fock.backend == scf::FockBackend::Cuda && model.device >= 0)) ||
       identity.determinant.occupied.size() != model.spins ||
       (fock.spec.spin == scf::FockSpin::Restricted ? 1U : 2U) != model.spins ||
-      fock.precision != scf::FockPrecision::Float64 || fock.spec.derivative_order != 0 ||
-      !fock.spec.coulomb.present || fock.spec.coulomb.coefficient != 1.0 ||
+      fock.precision != scf::FockPrecision::Float64 ||
+      (fock.spec.derivative_order != 0 && !cuda_global_hybrid_cosx) || !fock.spec.coulomb.present ||
+      fock.spec.coulomb.coefficient != 1.0 ||
       (fock.spec.coulomb.approximation != scf::FockApproximation::Exact &&
        fock.spec.coulomb.approximation != scf::FockApproximation::DensityFitted) ||
       fock.spec.coulomb.op != scf::FockOperator::FullRange ||
@@ -223,7 +233,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
       (fock.spec.exchange.present &&
        (fock.spec.exchange.op != scf::FockOperator::FullRange ||
         (fock.spec.exchange.approximation != scf::FockApproximation::Exact &&
-         fock.spec.exchange.approximation != scf::FockApproximation::DensityFitted) ||
+         fock.spec.exchange.approximation != scf::FockApproximation::DensityFitted &&
+         !cuda_global_hybrid_cosx) ||
         fock.spec.exchange.coefficient >= 0)) ||
       (family_metadata && model.nonlocal_correlation &&
        !family_metadata->native_nonlocal_correlation && !revised) ||
@@ -236,8 +247,9 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                    model.grid.partition_iterations != 3 ||
                    (model.nonlocal_grid && model.nonlocal_grid->partition_iterations != 3))) ||
       (!canonical_global_hybrid && !host_split && !wb97mv && !host_range &&
-       (!scalable_semilocal || (fock.backend == scf::FockBackend::Cuda &&
-                                !cuda_scaled_global_hybrid && !cuda_range_exchange)) &&
+       (!scalable_semilocal ||
+        (fock.backend == scf::FockBackend::Cuda && !cuda_scaled_global_hybrid &&
+         !cuda_range_exchange && !cuda_global_hybrid_cosx)) &&
        (model.semilocal_exchange_scale != 1 || model.semilocal_correlation_scale != 1 ||
         (fock.spec.exchange.present && !cuda_primary_exchange && !cuda_range_exchange) ||
         (model.range_correction && !cuda_range_exchange))) ||
@@ -248,7 +260,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
          (!fock.spec.exchange.present ||
           fock.spec.exchange.coefficient !=
               -hybrid.exact_exchange / (model.spins == 1 ? 2.0 : 1.0))) ||
-        (fock.backend == scf::FockBackend::Cuda && !cuda_matched_global_hybrid))))
+        (fock.backend == scf::FockBackend::Cuda && !cuda_matched_global_hybrid &&
+         !cuda_global_hybrid_cosx))))
     return false;
   try {
     if (wb97mv) {

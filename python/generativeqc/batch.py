@@ -85,6 +85,7 @@ class BatchItemResult:
     # Physical commutator at the returned density; absent for unsupported methods.
     physical_residual_rms: float | None = None
     ks_diagnostic: KsDiagnostic | None = None
+    exchange_provider: str | None = None
     correlation: CorrelationResult | None = None
     cc_performance: CcPerformanceResult | None = None
     dispersion: object | None = None
@@ -2404,6 +2405,11 @@ class PreparedBatch:
                     bucket_id=output.bucket_id,
                     warm_start_used=bool(output.warm_start_used),
                     warm_start_fallback=bool(output.warm_start_fallback),
+                    exchange_provider=(
+                        self._calculator._ks_options.exchange_provider
+                        if succeeded and self._calculator._ks_options is not None
+                        else None
+                    ),
                     basis_metadata=deepcopy(self._basis_metadata[index]),
                     precision=precision,
                     incremental_direct_jk=self._calculator._incremental_direct_jk_diagnostic(
