@@ -126,6 +126,25 @@ def test_wrapper_borrows_components_in_plan_order(library: ct.CDLL) -> None:
     assert bound.tobytes() == expected.tobytes()
 
 
+def test_wrapper_rejects_unaligned_fp64_before_native_read(
+    library: ct.CDLL, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = StationaryGradientPlan(
+        resolve_method("PBE"), StationaryMeanField(SCF_POINT_MODEL)
+    )
+    sources = plan.validate_source_coverage()
+    unaligned = np.ndarray((1, 3), dtype=np.float64, buffer=bytearray(25), offset=1)
+    assert unaligned.flags.c_contiguous and not unaligned.flags.aligned
+    components = dict.fromkeys(sources, unaligned)
+
+    def forbidden_native_read(*_args: object) -> None:
+        pytest.fail("native reducer received an unaligned double pointer")
+
+    monkeypatch.setattr(library, REDUCE, forbidden_native_read)
+    with pytest.raises(ValueError, match="aligned"):
+        packaged_force_reduction(plan, components, 1, library, budget_bytes=1 << 20)
+
+
 def test_fitted_cpu_force_uses_packaged_sum(monkeypatch: pytest.MonkeyPatch) -> None:
     atoms = [("H", (0.13, 0.21, 0.0)), ("H", (0.0, 0.0, 1.5))]
     calculator = Calculator(
