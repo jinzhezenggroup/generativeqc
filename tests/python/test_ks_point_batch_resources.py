@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from _cpp_source_support import cpp_if_block
-from generativeqc import ResourceBudget, resources_ks
+from generativeqc import ResourceBudget, _native, resources_ks
 from generativeqc.ks import KsOptions
 from generativeqc.resources_native import NativeDeviceLedger
 from generativeqc_compiler.common.resources import plan_resources
@@ -581,7 +581,9 @@ extern "C" std::size_t md_capacity(void* handle,bool reserve) {
 def _request(
     native_probe: Any, monkeypatch: pytest.MonkeyPatch, count: int, **options: Any
 ) -> tuple[Any, Any]:
+    """Use the probe's CUDA leaves and the CPU build's device-free fleet ABI."""
     monkeypatch.setattr(resources_ks, "_cuda_library_identity", lambda _: {})
+    cpu_library = _native.load_library(device="cpu")
 
     def matrix(nao: int, output: Any) -> int:
         assert nao == 2
@@ -592,6 +594,12 @@ def _request(
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_ks_options_version=lambda: 1,
         generativeqc_resource_ks_matrix_provider_cuda_v1=matrix,
+        generativeqc_resource_ks_cuda_host_fleet_v1=(
+            cpu_library.generativeqc_resource_ks_cuda_host_fleet_v1
+        ),
+        generativeqc_resource_ks_cuda_fleet_v1=(
+            cpu_library.generativeqc_resource_ks_cuda_fleet_v1
+        ),
         **{
             name: getattr(native_probe, name)
             for name in (

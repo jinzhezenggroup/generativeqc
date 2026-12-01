@@ -28,11 +28,24 @@ HE = [(2, (0.0, 0.0, 0.0))]
 
 @pytest.fixture
 def planning_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """Double only allocation inventories and prepared capacity authentication."""
+    """Inject CUDA leaf quotes; compose fleets with the real no-device ABI."""
     monkeypatch.setattr(resources_ks, "_cuda_library_identity", lambda _: {})
+    native = _native.load_library(device="cpu")
 
     def state(*args: Any) -> int:
         args[-2][:] = (256, 512, 1024)
+        return _native.STATUS_SUCCESS
+
+    def rebuild_state(*args: Any) -> int:
+        output, count = args[-2:]
+        assert len(args) == 12 and count == 2
+        output[:] = (256, 512)
+        return _native.STATUS_SUCCESS
+
+    def nonlocal_state(*args: Any) -> int:
+        output, count = args[-2:]
+        assert len(args) == 13 and count == 4
+        output[:] = (256, 512, 128, 256)
         return _native.STATUS_SUCCESS
 
     def quadrature(atoms: int, points: int, output: Any) -> int:
@@ -99,15 +112,16 @@ def planning_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         return _native.STATUS_SUCCESS
 
     return SimpleNamespace(
-        generativeqc_resource_ks_cuda_force_limits_v1=(
-            _native.load_library(
-                device="cpu"
-            ).generativeqc_resource_ks_cuda_force_limits_v1
-        ),
+        generativeqc_resource_ks_cuda_force_limits_v1=native.generativeqc_resource_ks_cuda_force_limits_v1,
+        generativeqc_resource_ks_cuda_host_fleet_v1=native.generativeqc_resource_ks_cuda_host_fleet_v1,
+        generativeqc_resource_ks_cuda_fleet_v1=native.generativeqc_resource_ks_cuda_fleet_v1,
+        generativeqc_resource_ks_cuda_fleet_v2=native.generativeqc_resource_ks_cuda_fleet_v2,
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_ks_options_version=lambda: 1,
         generativeqc_resource_ks_cuda_v1=state,
         generativeqc_resource_ks_cuda_v2=state,
+        generativeqc_resource_ks_cuda_rebuild_v1=rebuild_state,
+        generativeqc_resource_ks_cuda_nonlocal_v1=nonlocal_state,
         generativeqc_resource_quadrature_cuda_v1=quadrature,
         generativeqc_resource_ks_matrix_provider_cuda_v1=matrix,
         generativeqc_resource_ks_stationary_cuda_v1=stationary,
@@ -288,6 +302,7 @@ def test_rvv10_force_budget_uses_ragged_native_receipts(
 ) -> None:
     """Budget canonical rVV10 force owners from their ordered native receipts."""
     fleet_calls: list[tuple[list[Any], Any]] = []
+    compose_fleet = resources_ks._native_cuda_fleet_inventory
 
     def fleet(
         library: Any,
@@ -296,30 +311,10 @@ def test_rvv10_force_budget_uses_ragged_native_receipts(
         *,
         fock: Any = None,
         **options: Any,
-    ) -> tuple[list[dict[str, int]], dict[str, int]]:
+    ) -> tuple[list[dict[str, int]], dict[str, int]] | None:
         assert all(item is not None for item in stationary)
         fleet_calls.append((stationary, fock))
-        device = [
-            {
-                "state": 1024,
-                "xc": 2048,
-                "coulomb": 4096 if fock is None else fock[index].retained,
-                "setup": 8192,
-                "quadrature_setup": 1024,
-                "matrix_provider": 512,
-                "nonlocal_host": 256,
-            }
-            for index, _ in enumerate(items)
-        ]
-        return device, {
-            "state": sum(item["state"] for item in device),
-            "xc": sum(item["xc"] for item in device),
-            "coulomb": sum(item["coulomb"] for item in device),
-            "matrix_provider": sum(item["matrix_provider"] for item in device),
-            "setup_extra": 1024,
-            "minimum": sum(item["minimum"] for item in stationary),
-            "cached": sum(item["cached"] for item in stationary),
-        }
+        return compose_fleet(library, items, stationary, fock=fock, **options)
 
     monkeypatch.setattr(resources_ks, "_native_cuda_fleet_inventory", fleet)
     radial_calls: list[tuple[int, str]] = []

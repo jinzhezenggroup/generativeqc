@@ -36,12 +36,18 @@ def _inventory_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     The CPU-only ABI intentionally rejects the CUDA Direct host-Fock query, so
     its shape-derived capacity is supplied alongside the CUDA allocator stubs.
     """
-    composition = _native.load_library(device="cpu").generativeqc_resource_compose_v1
+    cpu_library = _native.load_library(device="cpu")
     library = SimpleNamespace(
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_ks_options_version=lambda: 1,
-        generativeqc_resource_compose_v1=composition,
+        generativeqc_resource_compose_v1=cpu_library.generativeqc_resource_compose_v1,
         generativeqc_resource_ks_cuda_force_limits_v1=cuda_force_limits_query,
+        generativeqc_resource_ks_cuda_host_fleet_v1=(
+            cpu_library.generativeqc_resource_ks_cuda_host_fleet_v1
+        ),
+        generativeqc_resource_ks_cuda_fleet_v1=(
+            cpu_library.generativeqc_resource_ks_cuda_fleet_v1
+        ),
     )
     monkeypatch.setattr(resources_ks, "_cuda_library_identity", lambda _: {})
     monkeypatch.setattr(
@@ -54,17 +60,6 @@ def _inventory_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             "quadrature_setup": 24,
             "matrix_provider": 8,
             "ecp_workspace": 0,
-        },
-    )
-    monkeypatch.setattr(
-        resources_ks,
-        "_cuda_item_inventory",
-        lambda *args, **kwargs: {
-            "state": 8,
-            "xc": 8,
-            "coulomb": 8,
-            "setup": 24,
-            "matrix_provider": 8,
         },
     )
     monkeypatch.setattr(resources_ks, "_native_direct_host_fock", lambda *_args: 8)
@@ -95,7 +90,7 @@ def test_incremental_ks_exact_budget_is_unsupported_before_native_loading(
     assert ordinary.peak_bytes["device"] >= 512 << 20
     monkeypatch.setenv(selector, value)
     monkeypatch.setattr(_native, "load_library", _forbidden)
-    monkeypatch.setattr(resources_ks, "_cuda_item_inventory", _forbidden)
+    monkeypatch.setattr(resources_ks, "_cuda_leaf_inventory", _forbidden)
     incremental = estimate_ks_resources([H2, H2], budget=budget, **options)
     assert incremental.status == "unsupported"
     assert not incremental.requests[0].candidates

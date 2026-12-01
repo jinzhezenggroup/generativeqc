@@ -241,13 +241,13 @@ def _resource_basis_snapshot(
     return selected if selected is not None else _snapshot_basis(basis, representation)
 
 
-def _ecp_inventory_owner(library: typing.Any) -> str:
+def _ecp_inventory_owner(library: typing.Any, *, cuda: bool = False) -> str:
     """Identify ECP sizing separately from the enclosing HF/KS inventory."""
-    return (
-        "native-ecp-v1"
-        if getattr(library, "generativeqc_resource_ecp_workspace_v1", None) is not None
-        else "portable-metadata-v1"
-    )
+    if getattr(library, "generativeqc_resource_ecp_workspace_v1", None) is not None:
+        return "native-ecp-v1"
+    if cuda and library is not None:
+        return "unavailable"
+    return "portable-metadata-v1"
 
 
 def _ecp_workspace(
@@ -255,15 +255,21 @@ def _ecp_workspace(
 ) -> int:
     """Use the native ECP owner when already loaded, without probing a GPU.
 
-    Old/no-library dry runs retain the portable bound. A discovered query's
-    rejection is authoritative, not permission to retry Python sizing. Public
-    AOs select the CUDA radial tile; Cartesian AOs determine storage capacity.
+    Library-free metadata calls retain the portable bound. A selected CUDA
+    library without the query and any discovered query's rejection are
+    authoritative, not permission to retry Python sizing. Public AOs select
+    the CUDA radial tile; Cartesian AOs determine storage capacity.
     """
     orbital = item["orbital"]
     if not orbital.get("ecp_terms"):
         return 0
     query = getattr(library, "generativeqc_resource_ecp_workspace_v1", None)
     if query is None:
+        if cuda and library is not None:
+            raise NotImplementedError(
+                "selected CUDA library lacks the ECP workspace inventory "
+                "generativeqc_resource_ecp_workspace_v1"
+            )
         return _portable_ecp_workspace(item, cuda=cuda)
     dimensions = (
         orbital["nbf"],
@@ -836,7 +842,9 @@ def hf_resource_request(
     }
     has_ecp = any(item["orbital"].get("ecp_terms") for item in items)
     if has_ecp:
-        controls["ecp_inventory"] = _ecp_inventory_owner(library)
+        controls["ecp_inventory"] = _ecp_inventory_owner(
+            library, cuda=executed_backend == "cuda"
+        )
     if executed_backend == "cpu":
         cpu_inventory = (
             "portable-metadata-v1"
@@ -905,7 +913,7 @@ def hf_resource_request(
                 # identify a CUDA-linked library for scalar layout queries.
                 library = _native.load_library(device="cpu")
             if has_ecp:
-                controls["ecp_inventory"] = _ecp_inventory_owner(library)
+                controls["ecp_inventory"] = _ecp_inventory_owner(library, cuda=True)
             if (
                 not fitted
                 and getattr(library, "generativeqc_resource_hf_cuda_fleet_v1", None)

@@ -15,6 +15,7 @@ from generativeqc import ResourceBudget, resources_ks
 from generativeqc.resources_native import NativeDeviceLedger
 from generativeqc_compiler.common.resources import plan_resources
 from test_direct_jk_optional_allocation import STUBS
+from test_ks_active_ao_resources import _fleet_probe_library
 
 if TYPE_CHECKING:
     from conftest import NativeCxx
@@ -32,17 +33,16 @@ WATER = [
 @pytest.mark.parametrize("count", [1, 3])
 @pytest.mark.parametrize("bounded", [False, True])
 def test_public_md_default_preserves_normal_budget_and_future_owners(
-    native_probe: Any, monkeypatch: pytest.MonkeyPatch, count: int, bounded: bool
+    native_probe: Any,
+    policy_library: ctypes.CDLL,
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    bounded: bool,
 ) -> None:
     """Unset/opt-out requests share one incumbent allowance across rebuilds."""
-    _, library = point_budget._request(native_probe, monkeypatch, 1)
-
-    def matrix(nao: int, output: Any) -> int:
-        assert nao == 24
-        output._obj.value = 0
-        return 0
-
-    library.generativeqc_resource_ks_matrix_provider_cuda_v1 = matrix
+    library = _fleet_probe_library(
+        native_probe, policy_library, monkeypatch, expected_nao=24
+    )
 
     def request() -> Any:
         return resources_ks.ks_resource_request(

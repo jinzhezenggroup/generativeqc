@@ -19,6 +19,13 @@ def cpu_fleet_query() -> typing.Callable[..., int]:
     return _native.load_library(device="cpu").generativeqc_resource_ks_cpu_fleet_v1
 
 
+@pytest.fixture(scope="module")
+def cuda_host_fleet_query() -> typing.Callable[..., int]:
+    """Provide host sizing without needing a CUDA execution inventory."""
+    library = _native.load_library(device="cpu")
+    return library.generativeqc_resource_ks_cuda_host_fleet_v1
+
+
 @pytest.fixture(autouse=True)
 def no_native_library_loading(monkeypatch: pytest.MonkeyPatch) -> None:
     """Require all resource discovery to use the explicitly supplied library."""
@@ -299,13 +306,15 @@ def test_cuda_inventory_rejects_shape_overflow_before_native_query() -> None:
 
 @pytest.mark.parametrize("method", ["pbe0-rks", "b3lyp-rks"])
 def test_nondefault_cuda_composition_without_inventory_fails_closed(
-    method: str,
+    method: str, cuda_host_fleet_query: typing.Callable[..., int]
 ) -> None:
+    library = _abi_library()
+    library.generativeqc_resource_ks_cuda_host_fleet_v1 = cuda_host_fleet_query
     request = resources_ks.ks_resource_request(
         [ATOMS],
         method=method,
         backend="cuda",
-        library=_abi_library(),
+        library=library,
         ks_options=KsOptions(grid=GridSpec(24, 8, 16)),
     )
     assert not request.candidates

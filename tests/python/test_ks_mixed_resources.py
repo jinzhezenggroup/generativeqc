@@ -12,21 +12,30 @@ H2 = [(1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7))]
 
 
 def _inventory_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Compose stubbed device leaves with the GPU-independent native fleet ABI."""
+    cpu_library = _native.load_library(device="cpu")
     library = SimpleNamespace(
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_ks_options_version=lambda: 1,
         generativeqc_resource_ks_cuda_force_limits_v1=cuda_force_limits_query,
+        generativeqc_resource_ks_cuda_host_fleet_v1=(
+            cpu_library.generativeqc_resource_ks_cuda_host_fleet_v1
+        ),
+        generativeqc_resource_ks_cuda_fleet_v1=(
+            cpu_library.generativeqc_resource_ks_cuda_fleet_v1
+        ),
     )
     monkeypatch.setattr(resources_ks, "_cuda_library_identity", lambda _: {})
     monkeypatch.setattr(
         resources_ks,
-        "_cuda_item_inventory",
+        "_cuda_leaf_inventory",
         lambda *args, **kwargs: {
             "state": 8,
             "xc": 8,
             "coulomb": 8,
-            "setup": 24,
+            "quadrature_setup": 16,
             "matrix_provider": 0,
+            "ecp_workspace": 0,
         },
     )
     return library
@@ -60,13 +69,14 @@ def test_cuda_retained_force_owner_coexists_with_next_setup(
     mib = 1 << 20
     monkeypatch.setattr(
         resources_ks,
-        "_cuda_item_inventory",
+        "_cuda_leaf_inventory",
         lambda *args, **kwargs: {
             "state": 8 * mib,
             "xc": 8 * mib,
             "coulomb": 8 * mib,
-            "setup": 320 * mib,
+            "quadrature_setup": (320 - 8) * mib,
             "matrix_provider": 0,
+            "ecp_workspace": 0,
         },
     )
     request = resources_ks.ks_resource_request([H2], backend="cuda", library=library)
@@ -161,14 +171,14 @@ def test_cuda_retained_force_host_arena_is_not_merged_into_scf_workspace(
     from generativeqc_compiler.common.resources import ResourceBudget, plan_resources
 
     library = _inventory_library(monkeypatch)
-    original = resources_ks._item_host_inventory
+    original = resources_ks._native_host_fleet_inventory
     mib = 1 << 20
 
-    def inventory(*args: typing.Any, **kwargs: typing.Any) -> dict[str, int]:
-        row = original(*args, **kwargs)
-        return {**row, "setup_workspace": 320 * mib, "scf_workspace": 280 * mib}
+    def inventory(*args: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        """Make transient workspace exceed the retained force cap without a large system."""
+        return original(*args, **{**kwargs, "workspace_floor": 320 * mib})
 
-    monkeypatch.setattr(resources_ks, "_item_host_inventory", inventory)
+    monkeypatch.setattr(resources_ks, "_native_host_fleet_inventory", inventory)
     request = resources_ks.ks_resource_request([H2], backend="cuda", library=library)
     plan = plan_resources([request], ResourceBudget()).require_feasible()
     by_name = {estimate.name: estimate for estimate in plan.estimates}
@@ -215,10 +225,12 @@ def test_automatic_cuda_energy_does_not_reserve_unavailable_force_arenas(
     from generativeqc_compiler.common.resources import ResourceBudget, plan_resources
 
     library = _inventory_library(monkeypatch)
+    original = resources_ks._native_host_fleet_inventory
     allowances = []
 
-    def inventory(*args: typing.Any, **kwargs: typing.Any) -> None:
+    def inventory(*args: typing.Any, **kwargs: typing.Any) -> typing.Any:
         allowances.append(kwargs["retained_allowance"])
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(resources_ks, "_native_host_fleet_inventory", inventory)
     molecule = [(1, (float(i), 0.0, 0.0)) for i in range(atoms)]

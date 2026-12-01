@@ -420,15 +420,19 @@ def test_cache_candidates_remain_independent(
 
 
 def test_missing_symbol_does_not_query_leaves(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Missing optional composition is independent from execution support."""
+    """Selected-library absence fails before leaves or Python-side composition."""
 
     def forbidden(*args: Any, **options: Any) -> Any:
         raise AssertionError("missing bridge unexpectedly requested CUDA leaves")
 
     monkeypatch.setattr(resources_ks, "_cuda_leaf_inventory", forbidden)
-    assert (
+    with pytest.raises(NotImplementedError, match="selected library lacks"):
         resources_ks._native_cuda_fleet_inventory(
             SimpleNamespace(), [topology(2)], [None], device_fused_xc=True
+        )
+    assert (
+        resources_ks._native_cuda_fleet_inventory(
+            None, [topology(2)], [None], device_fused_xc=True
         )
         is None
     )
@@ -525,10 +529,10 @@ def test_stationary_candidates_admit_exact_signed_int64_peak(
         )
 
 
-def test_public_candidate_and_exact_budget_preserve_legacy_bounds(
+def test_public_candidate_and_exact_budget_require_native_fleet(
     library: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only leaf metadata is doubled; native fleet and public admission execute."""
+    """Selected CUDA libraries compose natively or return typed unsupported."""
     monkeypatch.setattr(resources_ks, "_cuda_library_identity", lambda _: {})
     monkeypatch.setattr(
         resources_ks, "_cuda_leaf_inventory", lambda _, item, **__: leaves(item)
@@ -549,42 +553,39 @@ def test_public_candidate_and_exact_budget_preserve_legacy_bounds(
     }
     native_library = SimpleNamespace(
         **common,
+        generativeqc_resource_ks_cuda_host_fleet_v1=library.generativeqc_resource_ks_cuda_host_fleet_v1,
         generativeqc_resource_ks_cuda_fleet_v1=library.generativeqc_resource_ks_cuda_fleet_v1,
     )
-    portable_library = SimpleNamespace(**common)
+    missing_device_fleet_library = SimpleNamespace(
+        **common,
+        generativeqc_resource_ks_cuda_host_fleet_v1=library.generativeqc_resource_ks_cuda_host_fleet_v1,
+    )
     systems = [[(1, (0, 0, -0.7)), (1, (0, 0, 0.7))], [(2, (0, 0, 0))]]
     native_request = resources_ks.ks_resource_request(
         systems, backend="cuda", library=native_library
     )
-    portable_request = resources_ks.ks_resource_request(
-        systems, backend="cuda", library=portable_library
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("selected CUDA fleet absence retried per-item composition")
+
+    monkeypatch.setattr(resources_ks, "_cuda_item_inventory", forbidden)
+    missing_device_fleet = resources_ks.ks_resource_request(
+        systems, backend="cuda", library=missing_device_fleet_library
     )
     assert native_request.unsupported_reason is None
-    assert portable_request.unsupported_reason is None
-    assert len(native_request.candidates) == len(portable_request.candidates) == 2
-    for native, portable in zip(
-        native_request.candidates, portable_request.candidates, strict=True
-    ):
-        assert native.estimates == portable.estimates
-        native_decisions = dict(native.decisions)
-        portable_decisions = dict(portable.decisions)
-        assert (
-            native_decisions.pop("cuda_fleet_composition") == "native-declared-capacity"
-        )
-        assert (
-            portable_decisions.pop("cuda_fleet_composition")
-            == "legacy-leaf-compatibility"
-        )
-        assert native_decisions == portable_decisions
+    assert len(native_request.candidates) == 2
+    assert not missing_device_fleet.candidates
+    assert "selected library lacks the CUDA KS fleet inventory" in (
+        missing_device_fleet.unsupported_reason
+    )
+    assert (
+        dict(native_request.candidates[0].decisions)["cuda_fleet_composition"]
+        == "native-declared-capacity"
+    )
     request = replace(native_request, candidates=(native_request.candidates[0],))
-    portable = replace(portable_request, candidates=(portable_request.candidates[0],))
     plan = plan_resources(
         (request,), ResourceBudget(), library=native_library
     ).require_feasible()
-    reference = plan_resources(
-        (portable,), ResourceBudget(), library=portable_library
-    ).require_feasible()
-    assert plan.peak_bytes == reference.peak_bytes
     exact = ResourceBudget(
         host_bytes=plan.peak_bytes["host"], device_bytes=plan.peak_bytes["device"]
     )

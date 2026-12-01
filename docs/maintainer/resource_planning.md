@@ -656,6 +656,17 @@ direct-J source size to that provider rather than inheriting its standalone
 default cap.
 The public method has one global budget and no separate XC or J user budget.
 
+For a selected CUDA library, the KS estimator requires native host-fleet
+composition and the matching native device-fleet composition ABI (v1, or v2
+when a prepared Fock owner is present). Missing composition returns an
+`unsupported` plan; the estimator does not retry per-item Python host/device
+capacity arithmetic. Native allocator leaves, fitted or Direct Fock envelopes,
+and the matrix-provider retention allowance remain separately represented in
+the plan. Library-free CPU metadata estimates retain their portable path.
+CUDA plans with ECP terms also require the native
+`generativeqc_resource_ecp_workspace_v1` query; a selected library without it
+is unsupported rather than falling back to Python ECP workspace arithmetic.
+
 KS binds its ledger during **preparation and execution**, retaining separate
 `preparation` and `observation` evidence. All scientific device allocations
 are charged before returning a prepared object. Replays retain charges and
