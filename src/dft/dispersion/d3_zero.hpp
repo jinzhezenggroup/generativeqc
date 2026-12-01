@@ -64,8 +64,9 @@ GENERATIVEQC_D3_ZERO_HD inline D3Status evaluate_d3_zero(std::size_t n, const st
                                                          double* energy, double* gradient) {
   using namespace d3_detail;
   using namespace d3_zero_detail;
-  if (!z || !xyz || !workspace || !energy || n == 0 || n > kD3MaximumAtomsPerSystem ||
-      workspace_elements < d3_zero_workspace_elements(n) || !valid_parameters(parameters))
+  const auto required = d3_zero_workspace_elements(n);
+  if (!z || !xyz || !workspace || !energy || !required || workspace_elements < required ||
+      !valid_parameters(parameters))
     return D3Status::invalid_argument;
   if (!tables.elements || !tables.pairs || !tables.reference_cn || !tables.reference_c6)
     return D3Status::invalid_argument;

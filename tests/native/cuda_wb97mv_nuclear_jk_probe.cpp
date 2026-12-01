@@ -495,9 +495,13 @@ void run(const char* source, const char* result, const std::string& cache_mode) 
     options.range_exchange = CudaWb97mvJkOptions::RangeExchange{radial[0], radial[1], radial[2]};
   }
   options.radial_tile = header[5];
-  if (cache_mode == "tiled") {
+  if (cache_mode == "tiled" || cache_mode == "canonical-replay") {
     options.max_groups = 16;
     options.source_tile = 1;
+  }
+  if (cache_mode == "canonical-replay") {
+    options.max_source_groups = 1;
+    options.replay_unscreened_sources = true;
   }
   if (cache_mode == "resident-cap-tiled" || cache_mode == "resident-cap-fallback") {
     options.max_resident_integral_bytes = 1;
@@ -906,7 +910,8 @@ int main(int argc, char** argv) {
                 mode == "resident-cap-fallback" || mode == "fresh-batch-budgeted" ||
                 mode == "fresh-retained" || mode == "fresh-streamed" || mode == "screened-table" ||
                 mode == "indexed-table" || mode == "wide-indexed-table" ||
-                mode == "segmented-table" || mode == "multi-right-table",
+                mode == "canonical-replay" || mode == "segmented-table" ||
+                mode == "multi-right-table",
             "invalid cache mode");
     run(argv[1], argv[2], mode);
     return 0;

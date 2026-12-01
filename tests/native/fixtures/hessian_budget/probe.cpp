@@ -117,6 +117,61 @@ int main() {
     stub::physical_device_bytes = static_cast<std::size_t>(-1);
     stub::allow_mixed_exact = false;
   }
+  {
+    dft::CudaKsWb97mvHessianOptions options;
+    const auto frozen_exact_cap = options.max_frozen_exact_bytes;
+    options.max_resident_cpks_bytes = 0;
+    options.max_frozen_exact_bytes = 0;
+    options.max_frozen_core_bytes = 0;
+    std::string detail;
+    const auto prepare_and_measure = [&] {
+      dft::CudaKsWb97mvHessian owner;
+      assert(owner.prepare(batch, 0, token, Mode::dense_only, options, detail) ==
+             GENERATIVEQC_STATUS_SUCCESS);
+      const auto work = owner.work();
+      assert(work.device_bytes == stub::live_bytes);
+      return work;
+    };
+    stub::largest_tracked_request = 0;
+    const auto replay = prepare_and_measure();
+    const auto replay_arena = stub::largest_tracked_request;
+    assert(replay_arena > 0 && stub::allocations.empty());
+    stub::moving_jacobian = true;
+    const auto retained = prepare_and_measure();
+    const auto larger_arena = stub::largest_tracked_request;
+    assert(larger_arena > replay_arena && stub::allocations.empty());
+    assert(retained.grid.workspace_bytes ==
+           replay.grid.workspace_bytes + stub::moving_jacobian_bytes);
+    assert(retained.device_bytes == replay.device_bytes + stub::moving_jacobian_bytes);
+
+    stub::largest_tracked_request = 0;
+    stub::physical_device_bytes = replay.device_bytes;
+    const auto fallback = prepare_and_measure();
+    assert(stub::largest_tracked_request == larger_arena);
+    assert(fallback.grid.workspace_bytes == replay.grid.workspace_bytes);
+    assert(fallback.device_bytes == replay.device_bytes);
+    assert(stub::live_bytes == 0 && stub::allocations.empty());
+
+    // When only the larger arena is refused, keep the mixed table and source.
+    options.max_frozen_exact_bytes = frozen_exact_cap;
+    stub::allow_mixed_exact = true;
+    stub::moving_jacobian = false;
+    stub::physical_device_bytes = static_cast<std::size_t>(-1);
+    const auto mixed_replay = prepare_and_measure();
+    assert(mixed_replay.frozen_exact_bytes && mixed_replay.exact.frozen_multi_right_bytes);
+    stub::moving_jacobian = true;
+    const auto mixed_retained = prepare_and_measure();
+    assert(mixed_retained.device_bytes == mixed_replay.device_bytes + stub::moving_jacobian_bytes);
+    stub::physical_device_bytes = mixed_replay.device_bytes;
+    const auto mixed_fallback = prepare_and_measure();
+    assert(mixed_fallback.device_bytes == mixed_replay.device_bytes);
+    assert(mixed_fallback.frozen_exact_bytes == mixed_replay.frozen_exact_bytes);
+    assert(mixed_fallback.exact.frozen_multi_right_bytes ==
+           mixed_replay.exact.frozen_multi_right_bytes);
+    assert(stub::live_bytes == 0 && stub::allocations.empty());
+    stub::allow_mixed_exact = stub::moving_jacobian = false;
+    stub::physical_device_bytes = static_cast<std::size_t>(-1);
+  }
   // Both raw providers may fit a tape individually while starving a later
   // mandatory provider. Drive the actual Hessian owner at its streamed bound.
   stub::df = stub::range_df = true;

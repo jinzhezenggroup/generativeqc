@@ -50,6 +50,13 @@ and phases leave the projected density unchanged. Matrix-only entry points
 validate the numerical state; the prepared interface additionally validates
 the nuclei, core treatment, electron count, spin and model provenance.
 
+The standalone `project_occupied` and `project_density` helpers take
+`maximum_host_bytes` (default 12 GiB) and check dense numeric workspace before
+FP64 staging or eigensolves. The quote covers both square metrics and the
+rectangular cross overlap. Without an explicit `ProjectionPolicy`, there is no
+fixed per-metric AO ceiling. The workspace budget excludes caller-owned inputs,
+Python/allocator overhead and provider-internal storage.
+
 `project_density` reconstructs occupied orbitals by diagonalizing
 `S_ss^(1/2) D_s S_ss^(1/2)` in the retained source metric space. Its eigenvalues
 must match the declared 0/2 or 0/1 occupations. Fractional occupations, wrong
@@ -57,10 +64,10 @@ electron counts, non-Hermitian densities and unsupported discarded metric
 components are rejected. No virtual orbitals are invented or transported, and
 correlated amplitudes are outside this interface.
 
-`ProjectionPolicy` defaults to a relative spectral threshold of `1e-10`, numerical
-validation tolerance `1e-7`, maximum projection residual `0.5` and 4096 AOs per
-matrix. Unbudgeted standalone calls use this default policy. Prepared fleet
-initialization instead uses its host budget by default and applies any AO limit
+Passing `ProjectionPolicy()` explicitly also limits each metric to 4096 AOs.
+The policy defaults to a relative spectral threshold of `1e-10`, numerical
+validation tolerance `1e-7` and maximum projection residual `0.5`. Prepared
+fleet initialization uses its host budget by default and applies any AO limit
 the caller explicitly supplies. Eigenvalues at or below the relative threshold
 times the largest value are discarded reproducibly. The projection residual is
 `sqrt(max(0, 1-lambda_min(G)))`: the worst occupied direction's lost norm before

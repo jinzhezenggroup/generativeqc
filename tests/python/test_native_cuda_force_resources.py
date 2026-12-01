@@ -18,6 +18,7 @@ from generativeqc import (
     _native,
     resources_ks,
 )
+from generativeqc.ks import native_ks_options
 from generativeqc.resources_native import NativeDeviceLedger
 from generativeqc_compiler.common.resources import plan_resources
 
@@ -620,6 +621,13 @@ def test_descriptor_capacity_matches_build_and_validates_abi() -> None:
     ]
     query.restype = ctypes.c_int
     descriptor = calculator._method_descriptor(systems=[H2])
+    # The host-only query interprets options as CUDA; the CPU calculator's
+    # serialized AO-cache extension is not valid for that backend.
+    descriptor.ks_options = ctypes.pointer(
+        native_ks_options(
+            calculator._ks_options, library=library, backend=_native.BACKEND_CUDA
+        )
+    )
     shape = (ctypes.c_uint64 * 7)(2, 2, 6, 2 * 24 * 12 * 24, 0, 0, 0)
     sentinel = [991] * 9
     output = (ctypes.c_uint64 * 9)(*sentinel)

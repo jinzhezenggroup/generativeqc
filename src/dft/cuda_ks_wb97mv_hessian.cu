@@ -1541,16 +1541,14 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       induced_options.grid.max_nuclear_affine_terms = owner->options.grid.max_nuclear_affine_terms;
     }
     if (owner->options.grid.wide_cartesian_grid && !owner->has_df && !owner->fock.correction) {
-      // The response owner admits against the unscreened Cartesian quartic,
-      // then audits each submitted action. The wide branch is already bounded
-      // to 256 AOs and has one direct Coulomb operator.
+      // The response owner admits against the unscreened Cartesian quartic
+      // or, for deferred pure Coulomb, against the resident pair products.
       induced_options.max_direct_eri_evaluations = 1ULL << 32;
       if (mode == CudaKsWb97mvHessianMode::dense_only && shape.spins == 1 &&
           !owner->fock.primary->strategy().spec.exchange.present &&
           induced_options.max_resident_integral_bytes) {
-        // Keep both the canonical exact values and their contiguous pair
-        // rows when the enclosing lease has slack. The 224-AO layout needs
-        // about 7 GiB; a 1 GiB cap instead repeats unscreened ERIs in CPKS.
+        // Budget the contiguous pair rows and their producer's temporary
+        // storage. A 1 GiB cap instead repeats unscreened ERIs in CPKS.
         // Actual admission still occurs after mandatory allocations.
         induced_options.max_resident_integral_bytes = 12ULL << 30;
         induced_options.max_device_bytes = 16ULL << 30;
@@ -1627,6 +1625,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     }
     // Reserve every mandatory consumer before optional integral residency.
     auto exact_options = options.exact;
+    exact_options.replay_unscreened_sources = mode == CudaKsWb97mvHessianMode::action_only;
     if (owner->options.grid.wide_cartesian_grid && !owner->has_df && !owner->fock.correction) {
       // Bound both the envelope census and the retained canonical windows.
       // This admits the wider topology without relaxing the omission ledger.
@@ -1736,7 +1735,6 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     if (dense && options.grid.replay_nuclear_maps) {
       owner->options.grid.max_nuclear_adjoint_bytes =
           std::max<std::size_t>(owner->options.grid.max_nuclear_adjoint_bytes, 64ULL << 20);
-      owner->options.grid.max_point_linearization_bytes = 16ULL << 20;
     }
     // All arena slots are 256-byte aligned. Do not let an optional payload
     // consume the alignment bytes needed by its enclosing reservation.
@@ -1770,15 +1768,41 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
             "one-electron preparation differs from its mandatory reservation");
     owner->charge(owner->one_electron.work().device_bytes - core_bytes);
     bool arena_host_oom{};
-    const auto arena_allocation =
-        runtime::resource_cuda_malloc(&owner->arena, owner->bytes, &arena_host_oom);
+    const auto allocate_arena = [&] {
+      if (dense && options.grid.replay_nuclear_maps) {
+        auto point_options = owner->options.grid;
+        // The moving cache is optional. Keep the already planned replay and
+        // one-electron batch, and quote only against the aligned capacity left.
+        const auto available_grid = owner->bytes - owner->grid_offset + owner->remaining;
+        point_options.max_workspace_bytes =
+            std::min(point_options.max_workspace_bytes, available_grid / 256 * 256);
+        point_options.max_point_linearization_bytes = point_options.max_workspace_bytes;
+        std::size_t point_grid_bytes{};
+        if (cuda_wb97mv_grid_workspace(shape, point_options, point_grid_bytes) == cudaSuccess &&
+            point_grid_bytes > owner->grid_bytes) {
+          Layout point_layout{owner->grid_offset};
+          point_layout.reserve(point_grid_bytes, 1);
+          const auto allocation =
+              runtime::resource_cuda_malloc(&owner->arena, point_layout.bytes, &arena_host_oom);
+          if (allocation == cudaSuccess) {
+            owner->charge(point_layout.bytes - owner->bytes);
+            owner->bytes = point_layout.bytes;
+            owner->grid_bytes = point_grid_bytes;
+            owner->options.grid = point_options;
+            return cudaSuccess;
+          }
+          if (allocation != cudaErrorMemoryAllocation || arena_host_oom) return allocation;
+          (void)cudaGetLastError();
+        }
+      }
+      return runtime::resource_cuda_malloc(&owner->arena, owner->bytes, &arena_host_oom);
+    };
+    const auto arena_allocation = allocate_arena();
     if (arena_allocation == cudaErrorMemoryAllocation && !arena_host_oom &&
         options.exact.max_frozen_multi_right_bytes && owner->frozen_exact &&
         owner->exact.work().frozen_multi_right_bytes) {
-      // The lease fit the mixed source and table, but the device could not
-      // back the complete owner. Drop both before replanning: their charge
-      // affected the grid layout and one-electron lease. Disabling mixed
-      // scratch bounds the retry and restores the incumbent table priority.
+      // Even the replay arena did not fit. Drop the mixed source and table
+      // before replanning: their charge affected the grid and one-electron leases.
       (void)cudaGetLastError();
       auto fallback = options;
       fallback.exact.max_frozen_multi_right_bytes = 0;

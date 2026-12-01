@@ -13,6 +13,7 @@
 #include "methods/df_ccsdt_force.hpp"
 #endif
 #include "methods/rccsd_method.hpp"
+#include "methods/uccsd_method.hpp"
 
 namespace generativeqc::methods::detail {
 namespace {
@@ -21,16 +22,22 @@ constexpr double kQualifiedMetricThreshold = 1e-10;
 
 void validate_descriptor(const generativeqc_method_descriptor& descriptor,
                          const runtime::ExecutionContext& execution) {
-  if (!execution.cuda_requested())
-    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                      "public DF-RCCSD(T) currently requires CUDA");
+  const bool host = execution.backend() == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
+                    descriptor.method == GENERATIVEQC_METHOD_DF_RCCSD_T;
+  if (!host && !execution.cuda_requested())
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "DF correlation backend unavailable");
   if (descriptor.density_fitting_auxiliary_basis == nullptr)
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                       "DF-RCCSD(T) requires an explicit auxiliary basis");
   const bool correlation_mp2 =
       descriptor.method == GENERATIVEQC_METHOD_MP2 &&
       descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CORRELATION_CUDA;
-  if (!correlation_mp2 && descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CUDA &&
+  if (host && descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+      descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_AUTO)
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "CPU DF-RCCSD(T) requires CPU or automatic density fitting");
+  if (!host && !correlation_mp2 &&
+      descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CUDA &&
       descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_AUTO &&
       descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_FULL_CUDA)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
@@ -198,6 +205,12 @@ std::unique_ptr<PreparedCalculation> prepare_df_rccsdt_calculation(
         auxiliary.atoms[atom].position != system.atoms[atom].position)
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "DF-RCCSD(T) auxiliary geometry differs from the orbital system");
+  if (!execution.cuda_requested()) {
+    if (correlation_convergence(descriptor).relaxed())
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "CPU DF-RCCSD(T) requires the strict convergence profile");
+    return prepare_uccsd_calculation(capabilities, context, system, descriptor, &auxiliary);
+  }
   return std::make_unique<DfRccsdtPrepared>(capabilities, std::move(execution), system,
                                             std::move(auxiliary), descriptor);
 }

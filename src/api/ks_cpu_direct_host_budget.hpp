@@ -68,6 +68,7 @@ class CpuKsDirectHostAdmission {
     diis_ = options.diis_history;
     iterations_ = options.max_iterations;
     tile_ = options.xc_tile_points;
+    ao_cache_bytes_ = options.cpu_rks_ao_cache_bytes;
     execution_ = scf::cpu_ks_host_execution(false, forces());
   }
 
@@ -93,7 +94,7 @@ class CpuKsDirectHostAdmission {
                                             first_ao_derivatives_,
                                             false,
                                             0};
-    fleet_.append(shape, 1, execution_);
+    fleet_.append(shape, 1, execution_, ao_cache_bytes_);
     if (fleet_.inventory()[14] > limit_)
       throw methods::MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                                  "native Direct CPU KS host capacity exceeds the local limit");
@@ -157,7 +158,7 @@ class CpuKsDirectHostAdmission {
   generativeqc_property_flags properties_;
   std::shared_ptr<runtime::HostResourceLedger> shared_;
   dft::GridSpec grid_;
-  std::uint64_t spins_{}, diis_{}, iterations_{}, tile_{};
+  std::uint64_t spins_{}, diis_{}, iterations_{}, tile_{}, ao_cache_bytes_{};
   bool first_ao_derivatives_{};
   scf::KsHostExecution execution_{scf::KsHostExecution::cpu};
   scf::CpuKsHostFleetResources fleet_;

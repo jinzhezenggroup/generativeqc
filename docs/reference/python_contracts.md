@@ -517,6 +517,11 @@ never manually extracts/reuses a capsule. A signature-verified legacy one-argume
 consumer is supported; otherwise `copy=False` is required. Imported storage can
 be shared with the producer: keep the protocol owners alive and do not race
 writes across consumers. Device relocation needs a separate explicit copy.
+`upload_cuda_dlpack` explicitly copies a same-device CUDA input into a named
+`PreparedResident` slot without host staging. The imported view and its
+readiness event are held until the resident copy completes; the resident owns
+its copy independently of the producer. See the
+[Array API guide](../user/experimental_array_api.md) for admission requirements.
 
 `MolecularModel` settings are immutable. Compiled source owners retain native method
 workspaces, not reusable energies for changed geometries. Eager molecular calls
@@ -832,6 +837,8 @@ coefficients and failed target occupation tests reject the entire proposal
 with `ProjectionRejected` or validation errors; missing orbitals are not
 invented. Raw overlap requires both calculators to use the same native library
 and admitted CPU overlap shells. Exceeding `maximum_bytes` raises `MemoryError`.
+The two standalone transport helpers separately enforce `maximum_host_bytes`
+for dense numeric workspace, also raising `MemoryError` if it is insufficient.
 Native failures propagate without returning a partial overlap matrix.
 Progressive callers may catch a rejected proposal and use their explicitly
 documented cold start; the algebra helper itself does not run that fallback.

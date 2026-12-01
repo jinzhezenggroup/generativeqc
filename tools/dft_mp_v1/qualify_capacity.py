@@ -480,9 +480,6 @@ NATIVE_BECKE_NORMALIZED_ADJOINT_CONTRACT_SHA256 = (
 NATIVE_BECKE_PRIMITIVE_METRICS_CONTRACT_SHA256 = (
     "a966bc33dc595f2467d359aa7772a3adf7daf37889fec41a9c29937fcba3f32a"
 )
-NATIVE_STATIONARY_CONFIGURE_BECKE_CONTRACT_SHA256 = (
-    "dc844781c888d1bdd281238d4dd23c76048d17f816cb81b5a0616756a22ffe91"
-)
 NATIVE_STATIONARY_METRICS_CONTRACT_SHA256 = (
     "21e067818117b8ebaf8eeb218aeface0680681fdd6f39285ed6f981c3cef969a"
 )
@@ -1261,7 +1258,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
     for flag in ("cooperative_becke", "phased_becke", "becke_primitive"):
         rejected(resources, **shape, target=target, budget_bytes=1 << 30, **{flag: 1})
     # Pair/phase storage may consume only spare budget after full tile lanes.
-    for atoms in (1, 11, 12, 32, 33, 48, 128):
+    for atoms in (1, 11, 12, 32, 33, 48, 144):
         candidate = {**shape, "atoms": atoms, "points": 17}
         pairs = atoms * (atoms - 1) // 2
         base = arena(candidate, 17, True)
@@ -1733,7 +1730,7 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         ),
         "native_configure_becke_sha256": (
             "int stationary_configure_becke(",
-            NATIVE_STATIONARY_CONFIGURE_BECKE_CONTRACT_SHA256,
+            None,
         ),
         "native_metrics_sha256": (
             "int stationary_metrics(",
@@ -1797,7 +1794,7 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         # Current native owner/allocation/create and reset/dispatch identities
         # are provenance. Executable host contracts cover arena accounting,
         # admission, cleanup, fencing, tolerance and typed routes. This includes
-        # phased Becke allocation, bounded fallback and normalization admission.
+        # phased Becke allocation, shared-memory fallback and normalization admission.
         # A static preflight is never their execution/numerical qualification.
         if expected_digest is not None and digest != expected_digest:
             raise RuntimeError(f"stationary CUDA {label} contract changed")

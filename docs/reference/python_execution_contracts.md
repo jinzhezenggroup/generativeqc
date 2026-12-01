@@ -214,11 +214,14 @@ prepared model identities raise before a result is published. Whole-call
 native/query failures raise just as in the single-point boundary. With
 `strict=False`, item failures are returned alongside successful neighbors;
 `status`, `status_message`, `failure_indices` and `succeeded` describe the result.
-A generated force failure preserves its exception type and detail in the
-item's status message. `strict=True` calls `raise_for_failures()` after replay
-and raises `RuntimeError` if any item failed, so that call returns no
-`BatchResult`. Strictness does not make the replay transactional: successful
-neighbors may already have updated warm-start state.
+For a native failure, `status_message` gives the generic status text and
+`status_detail` holds the item's native detail when available. `status_detail`
+is `None` for successful native items and when the library supplies no detail.
+External correction and generated force failures after a successful native replay
+keep their descriptions in `status_message`. `strict=True` calls
+`raise_for_failures()` after replay, which raises `RuntimeError` if any item
+failed and appends available detail in parentheses after each item's status
+message. Successful neighbors may already have updated warm-start state.
 
 Checkpoint load validates corruption before applying any seed. Exact restart
 is the default; `allow_warm` and non-strict compatibility behavior are described

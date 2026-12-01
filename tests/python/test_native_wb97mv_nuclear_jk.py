@@ -571,6 +571,15 @@ def test_native_jk_batched_sources_and_ordered_budget_fallback(
     fallback = receipts["resident-cap-fallback"]
     assert fallback["streaming_tiles"] == fallback["resident_bytes"] == 0
     assert fallback["components"] == receipts["streamed"]["components"]
+    if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1":
+        replayed, work = _native(
+            fixture, tmp_path, tile=tile, cache_mode="canonical-replay"
+        )
+        _qualify(fixture, replayed, "exact")
+        for field in ("streaming_tiles", "bytes", "source_groups", "components"):
+            assert work[field] == receipts["tiled"][field]
+        for actual, expected in zip(replayed, outputs["tiled"], strict=True):
+            np.testing.assert_array_equal(actual, expected)
 
 
 @pytest.mark.parametrize("spins", (1, 2))

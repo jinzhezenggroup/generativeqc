@@ -13,6 +13,9 @@
 
 namespace generativeqc::scf::cuda_execution {
 
+static_assert(kResidentPsssThreads >= kMinimumResidentPsssKetChunk,
+              "resident PSSS chunks must be wide enough for the host capacity quote");
+
 std::size_t checked_expanded_primitive_references(const std::vector<core::System>& systems) {
   std::size_t expanded_primitive_references = 0;
   for (const core::System& system : systems) {
