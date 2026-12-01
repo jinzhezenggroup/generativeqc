@@ -349,3 +349,8 @@ def pbe_d3_zero_spec() -> D3Spec:
 def pbe0_d3_zero_spec() -> D3Spec:
     """Audited PBE0-D3 zero-damping two-body parameters."""
     return _zero_spec("PBE0-D3(0)")
+
+
+def wb97x_d3_zero_spec() -> D3Spec:
+    """Lin et al. ωB97X-D3 zero-damping two-body parameters; no ATM."""
+    return _zero_spec("WB97X-D3(0)")
