@@ -236,9 +236,10 @@ upper bound on the failure rate is 0.60% per arm and 5.8% per molecule.
 | GenerativeQC | 445.9 | 2243 |
 | GPU4PySCF default | 506.3 | 1975 |
 
-GenerativeQC's projected throughput is 1.14× GPU4PySCF's (95% CI
-1.08–1.17, stratified paired bootstrap, 10,000 resamples). Aspirin and
-azobenzene account for 42% of the projected GenerativeQC time.
+GenerativeQC's projected throughput is 1.14× GPU4PySCF's (95% CI 1.08–1.17,
+stratified paired bootstrap with 10,000 resamples and measured process overhead
+held fixed). Aspirin and azobenzene account for 42% of the projected
+GenerativeQC time.
 
 Each ratio below is GenerativeQC throughput over GPU4PySCF throughput on the
 same 50 IDs. The confidence intervals use a paired bootstrap over structures

@@ -1,6 +1,6 @@
 {
  "schema": "rmd17-pilot-dataset-projection/1",
- "rule": "Project the v2 measure block to the whole rMD17 dataset (standard library only).\n\nUsage: python -I stream/dataset_projection.py <pilot_dir> <out.json>\n\nReads the published manifest-v1.json.xz and the measure stream bundles under <pilot_dir>.\nThe measure block is stratified by molecule. Each stratum m has N_m unique configurations\n(the manifest's unique_count) and 50 IDs drawn uniformly without replacement. The projected\ntime for one process per molecule on one H100 is\n\n    T = sum_m (N_m * steady_mean_m + overhead_m),\n\nwhere steady_mean_m is the mean per-structure time of production structures 2-50 and\noverhead_m is the process's end-to-end time minus the summed steady times (imports,\nconstruction, the cold first structure and inter-structure gaps). The dataset rate is\nsum_m N_m / T; per-molecule rates are never averaged. Confidence intervals use a\nstratified paired bootstrap over steady structures with a fixed seed.",
+ "rule": "Project the v2 measure block to the whole rMD17 dataset (standard library only).\n\nUsage: python -I stream/dataset_projection.py <pilot_dir> <out.json>\n\nRead the pilot manifest and measure streams. For each molecule m, the manifest gives\nN_m unique configurations and 50 IDs sampled uniformly without replacement. Project\none H100 process per molecule:\n\n    T = sum_m (N_m * steady_mean_m + overhead_m),\n\nSteady times come from production structures 2-50. Overhead is end-to-end time minus\ntheir sum (imports, construction, cold first structure and gaps). Throughput is\nsum_m N_m / T, not an average of rates. The fixed-seed stratified paired bootstrap\nresamples steady times and holds measured overhead fixed for the dataset interval.",
  "inputs": {
   "manifest-v1.json.xz": "78c5b8cac4aac59ed5dc010d741e1fd74ab02f4157d84e2a895490d031a0bb93",
   "v2/measure-v2/streams.json.xz": "9ab23b008e21c40b54c58ea986e154c6a327f5e707d16f7ef9afa0a34d3c4fde"
@@ -342,8 +342,8 @@
   },
   "gqc_over_gpu4pyscf": 1.1355425466655094,
   "gqc_over_gpu4pyscf_ci95": [
-   1.0756438496612262,
-   1.1731941583134677
+   1.075735641223328,
+   1.1732903249465145
   ],
   "gqc_time_share": {
    "aspirin": 0.2102337182992467,

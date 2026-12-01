@@ -2,18 +2,16 @@
 
 Usage: python -I stream/dataset_projection.py <pilot_dir> <out.json>
 
-Reads the published manifest-v1.json.xz and the measure stream bundles under <pilot_dir>.
-The measure block is stratified by molecule. Each stratum m has N_m unique configurations
-(the manifest's unique_count) and 50 IDs drawn uniformly without replacement. The projected
-time for one process per molecule on one H100 is
+Read the pilot manifest and measure streams. For each molecule m, the manifest gives
+N_m unique configurations and 50 IDs sampled uniformly without replacement. Project
+one H100 process per molecule:
 
     T = sum_m (N_m * steady_mean_m + overhead_m),
 
-where steady_mean_m is the mean per-structure time of production structures 2-50 and
-overhead_m is the process's end-to-end time minus the summed steady times (imports,
-construction, the cold first structure and inter-structure gaps). The dataset rate is
-sum_m N_m / T; per-molecule rates are never averaged. Confidence intervals use a
-stratified paired bootstrap over steady structures with a fixed seed.
+Steady times come from production structures 2-50. Overhead is end-to-end time minus
+their sum (imports, construction, cold first structure and gaps). Throughput is
+sum_m N_m / T, not an average of rates. The fixed-seed stratified paired bootstrap
+resamples steady times and holds measured overhead fixed for the dataset interval.
 """
 
 from __future__ import annotations
@@ -129,10 +127,12 @@ def main(root: str, output: str) -> None:
     for _ in range(BOOTSTRAP):
         total = {"gqc": 0.0, "gpu4pyscf": 0.0}
         for mol in molecules:
-            tg, tp = steady[mol, "gqc"], steady[mol, "gpu4pyscf"]
-            pick = [rng.randrange(len(tg)) for _ in tg]
-            total["gqc"] += sizes[mol] * statistics.fmean(tg[i] for i in pick)
-            total["gpu4pyscf"] += sizes[mol] * statistics.fmean(tp[i] for i in pick)
+            sample_count = len(steady[mol, "gqc"])
+            pick = [rng.randrange(sample_count) for _ in range(sample_count)]
+            for arm in ARMS:
+                timings = steady[mol, arm]
+                overhead = per_molecule[mol][arm]["process_overhead_seconds"]
+                total[arm] += sizes[mol] * statistics.fmean(timings[i] for i in pick) + overhead
         draws.append(total["gpu4pyscf"] / total["gqc"])
     whole["gqc_over_gpu4pyscf_ci95"] = interval(draws)
     gqc_seconds = {m: per_molecule[m]["gqc"]["projected_seconds"] for m in molecules}
