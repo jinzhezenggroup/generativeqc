@@ -26,10 +26,12 @@ def calculators(
     source_iterations: int = 20,
     method: str = "rhf",
     fitted: bool = False,
+    seedless: bool = False,
 ) -> tuple[Calculator, Calculator]:
     source = Calculator(
         basis="sto-3g",
         method=method,
+        initial_guess=None if seedless else "auto",
         max_iterations=source_iterations,
         energy_tolerance=1.0e-7,
         density_tolerance=1.0e-6,
@@ -38,6 +40,7 @@ def calculators(
         basis="def2-svp",
         method=method,
         density_fitting="cpu" if fitted else "none",
+        initial_guess=None if seedless else "auto",
         max_iterations=100,
         energy_tolerance=1.0e-12,
         density_tolerance=1.0e-10,
@@ -80,6 +83,11 @@ def test_typed_plan_reaches_exact_target_without_fabricating_accuracy(
         multiplicity=multiplicity,
     )
     assert run.target.converged and run.target.restart_origin == "basis_projection"
+    if method == "rhf" and hasattr(
+        target._library, "generativeqc_progressive_hf_run_v2"
+    ):
+        # The default RHF Hückel preparation keeps the Python cleanup path.
+        assert run.diagnostics["execution_owner"] == "native-v2-0"
     assert run.verification.target_established
     assert run.verification.status == "unverified"
     assert run.verification.accuracy_status == "unverified"
@@ -143,7 +151,7 @@ def test_native_schedule_target_energy_and_forces_against_pyscf(
     from generativeqc import _hf_plan_native
 
     monkeypatch.setattr(_hf_plan_native, "_compatibility_failures", forbidden_policy)
-    source, target = calculators(method=method, fitted=fitted)
+    source, target = calculators(method=method, fitted=fitted, seedless=True)
     problem = TargetProblem.from_calculator(
         target, ATOMS, charge=charge, multiplicity=multiplicity
     )
@@ -158,7 +166,12 @@ def test_native_schedule_target_energy_and_forces_against_pyscf(
     result = run_progressive_hf(
         plan, source, target, ATOMS, charge=charge, multiplicity=multiplicity
     )
-    assert result.diagnostics["execution_owner"] == "native-v1"
+    execution_owner = result.diagnostics["execution_owner"]
+    if hasattr(target._library, "generativeqc_progressive_hf_run_v2"):
+        expected_owner = "native-v2-1" if fitted else "native-v2-paired"
+    else:
+        expected_owner = "native-v1"
+    assert execution_owner == expected_owner
     assert result.verification.target_established
     molecule = pyscf.gto.M(
         atom=ATOMS,
@@ -203,32 +216,33 @@ def test_failed_source_falls_back_to_cold_exact_target() -> None:
     assert run.verification.target_established
 
 
-def test_missing_symbol_compatibility_preserves_complete_target() -> None:
-    """An old-library transport must preserve physical execution and work."""
-    import numpy as np
-
+def test_missing_execution_protocol_refuses_before_preparing_either_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     source, target = calculators()
     problem = TargetProblem.from_calculator(target, ATOMS)
     plan = make_deterministic_hf_plan(problem, source, target, ATOMS)
-    native = run_progressive_hf(plan, source, target, ATOMS)
     selected = target._library
 
     class OlderLibrary:
         def __getattr__(self, name: str) -> object:
-            if name == "generativeqc_progressive_hf_run_v1":
+            if name in {
+                "generativeqc_progressive_hf_run_v1",
+                "generativeqc_progressive_hf_run_v2",
+            }:
                 raise AttributeError(name)
             return getattr(selected, name)
 
-    target._library = OlderLibrary()
-    compatible = run_progressive_hf(plan, source, target, ATOMS)
-    assert compatible.diagnostics["execution_owner"] == "portable-compatibility"
-    assert compatible.target.energy == native.target.energy
-    np.testing.assert_array_equal(compatible.target.forces, native.target.forces)
-    np.testing.assert_array_equal(compatible.target_density, native.target_density)
-    assert compatible.verification == native.verification
-    assert [(item.iterations, item.fock_builds) for item in compatible.executions] == [
-        (item.iterations, item.fock_builds) for item in native.executions
-    ]
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("missing native scheduler opened a prepared context")
+
+    monkeypatch.setattr(target, "_library", OlderLibrary())
+    monkeypatch.setattr(source, "prepare_batch", forbidden)
+    monkeypatch.setattr(target, "prepare_batch", forbidden)
+    with pytest.raises(
+        RuntimeError, match="lacks the progressive HF execution protocol"
+    ):
+        run_progressive_hf(plan, source, target, ATOMS)
 
 
 def test_nonconverged_target_never_exports_density_or_audit() -> None:
