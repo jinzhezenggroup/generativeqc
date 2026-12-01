@@ -42,7 +42,8 @@ std::vector<Task> pending;
 int calls=0, fail=0, fences=0, launches=0, fail_launch=0, late_staging=0;
 bool throw_compute=false, converge=true, reject=false;
 enum class DenseFault { repair, upstream_repair, invalid_geometry, submission_with_repair,
-                        repeated_repair };
+                        repeated_repair, mixed_repair, mixed_upstream_repair,
+                        separate_column_faults, upstream_with_bad_column };
 struct DenseProbe {
   double* output{};
   DenseFault fault{};
@@ -197,11 +198,19 @@ if(q::throw_compute)throw std::runtime_error("child exception");
 auto e=cudaMemsetAsync(at(candidate),0,2*sizeof(double),stream);if(e)return e;
 const bool probing=dense&&q::dense.output;
 const auto fault=q::dense.fault;
-// Leave a completed private first column behind when the second fails.
+// Most cases leave a completed private first column; the separate-column cases
+// instead inject an independent geometry failure before the repair exhaustion.
+const bool bad_first=probing&&allow_cartesian_column&&column==0&&
+    (fault==q::DenseFault::separate_column_faults||fault==q::DenseFault::upstream_with_bad_column);
 const bool inject=probing&&column==1&&
     (allow_cartesian_column||fault==q::DenseFault::repeated_repair);
-const int flags=!inject?0:fault==q::DenseFault::invalid_geometry?
-    cuda_grid_geometry_invalid:cuda_grid_cartesian_repair_exhausted;
+int flags=bad_first?cuda_grid_geometry_invalid:0;
+if(inject){
+  flags=fault==q::DenseFault::invalid_geometry?cuda_grid_geometry_invalid:
+      cuda_grid_cartesian_repair_exhausted;
+  if(fault==q::DenseFault::mixed_repair||fault==q::DenseFault::mixed_upstream_repair)
+    flags|=cuda_grid_geometry_invalid;
+}
 if(probing){
   auto* values=at(candidate);
   const double value=allow_cartesian_column?q::cartesian_candidate:q::fallback_candidate;
@@ -211,6 +220,8 @@ if(replay){
   auto* status=replay->column_status;
   auto* audit=replay->receipt;
   const bool upstream=inject&&(fault==q::DenseFault::upstream_repair||
+                               fault==q::DenseFault::mixed_upstream_repair||
+                               fault==q::DenseFault::upstream_with_bad_column||
                                fault==q::DenseFault::submission_with_repair);
   q::pending.push_back({nullptr,[=]{
     // In the upstream case only the CPKS receipt carries the detailed bit.
@@ -225,7 +236,7 @@ if(replay){
   r.status=CudaKsWb97mvHessianStatus::converged;return 0;
 }
 if(flags){
-  if(repair_exhausted&&(flags&cuda_grid_cartesian_repair_exhausted))*repair_exhausted=true;
+  if(repair_exhausted&&flags==cuda_grid_cartesian_repair_exhausted)*repair_exhausted=true;
   return cudaErrorInvalidValue;
 }
 if(!q::converge){r.status=CudaKsWb97mvHessianStatus::response_not_converged;return 0;}
@@ -244,7 +255,7 @@ int hessian_attempt(double*,cudaStream_t,CudaKsWb97mvHessianResult&,bool,bool&)n
 
 _MAIN = r"""
 void check_dense_retry(cudaStream_t stream,bool deferred,q::DenseFault fault,
-                       unsigned expected_attempts,bool publishes){
+                       unsigned expected_attempts,bool publishes,unsigned completed=1){
   q::reset();
   CudaKsWb97mvHessian owner;
   owner.impl_->stream=stream;
@@ -265,7 +276,7 @@ void check_dense_retry(cudaStream_t stream,bool deferred,q::DenseFault fault,
   const auto& receipt=owner.impl_->receipt;
   q::require(q::dense.publication_queued==publishes&&receipt.published_hessians==unsigned(publishes),
              "dense attempt counted or queued an invalid publication");
-  q::require(result.completed_directions==(publishes?2:1)&&
+  q::require(result.completed_directions==(publishes?2:completed)&&
              receipt.completed_directions==result.completed_directions,
              "dense receipt did not count only terminal directions");
 }
@@ -303,11 +314,15 @@ for(bool deferred:{false,true}){
   check_dense_retry(stream,deferred,q::DenseFault::repair,2,true);
   check_dense_retry(stream,deferred,q::DenseFault::invalid_geometry,1,false);
   check_dense_retry(stream,deferred,q::DenseFault::repeated_repair,2,false);
-  controls+=3;
+  check_dense_retry(stream,deferred,q::DenseFault::mixed_repair,1,false);
+  controls+=4;
 }
 check_dense_retry(stream,true,q::DenseFault::upstream_repair,2,true);
 check_dense_retry(stream,true,q::DenseFault::submission_with_repair,1,false);
-controls+=2;
+check_dense_retry(stream,true,q::DenseFault::mixed_upstream_repair,1,false);
+check_dense_retry(stream,true,q::DenseFault::separate_column_faults,1,false,0);
+check_dense_retry(stream,true,q::DenseFault::upstream_with_bad_column,1,false,0);
+controls+=5;
 {
 q::reset();CudaKsWb97mvHessian owner;owner.impl_->stream=stream;
 double input[2]{1,2},output[4]{27,27,27,27};CudaKsWb97mvHessianResult result;
