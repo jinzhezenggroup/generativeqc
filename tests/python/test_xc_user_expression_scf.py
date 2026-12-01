@@ -11,7 +11,14 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, _native
+from generativeqc import (
+    BasisProvenance,
+    BasisSet,
+    BasisShell,
+    Calculator,
+    ElementBasis,
+    _native,
+)
 from generativeqc._basis_builtin import resolve_record
 from generativeqc._dft_gradient import StationaryKsState
 from generativeqc.automatic_artifacts import read_automatic_artifact_diagnostic
@@ -19,6 +26,7 @@ from generativeqc.extensions import xc
 from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
 from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.method.ks_execution import compile_ks_execution_plan
 
@@ -703,6 +711,138 @@ def _physical_fock(
             return state.fock.copy()
         finally:
             state._source.close()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("GENERATIVEQC_TEST_USER_XC_NVCC"),
+    reason="requires an explicitly allocated and qualified Slurm CUDA device",
+)
+@pytest.mark.parametrize(
+    "spin,charge,multiplicity,ingredients,formula",
+    [
+        ("unpolarized", 0, 1, ("rho",), FORMULA),
+        ("unpolarized", 0, 1, ("rho", "sigma"), FORMULA + SIGMA),
+        ("polarized", 1, 2, ("rho", "sigma", "tau"), FORMULA + SIGMA + TAU),
+    ],
+)
+def test_cuda_user_xc_cartesian_through_d(
+    compile_method: Callable[..., xc.CompiledExpressionMethod],
+    monkeypatch: pytest.MonkeyPatch,
+    spin: str,
+    charge: int,
+    multiplicity: int,
+    ingredients: tuple[str, ...],
+    formula: str,
+) -> None:
+    assert os.environ.get("SLURM_JOB_ID")
+    assert os.environ.get("SLURMD_NODENAME") in {
+        f"{prefix}{number}" for prefix in ("n", "node") for number in range(1, 6)
+    }
+    cpu_library = _cpu_reference_library()
+    monkeypatch.setenv("GENERATIVEQC_PROFILE", "off")
+    compiler = CudaCompilerAdapter(
+        Path(os.environ["GENERATIVEQC_TEST_USER_XC_NVCC"]),
+        cuda_target_info(os.environ["GENERATIVEQC_TEST_USER_XC_ARCH"]),
+    )
+    method = compile_method(
+        spin=spin, formula=formula, ingredients=ingredients, cuda_compiler=compiler
+    )
+    exponents = ("1.3", "0.8", "0.55")
+    basis = BasisSet(
+        "user-xc-cartesian-spd",
+        (
+            ElementBasis(
+                1,
+                tuple(
+                    BasisShell(angular, (exponent,), (("1.0",),))
+                    for angular, exponent in enumerate(exponents)
+                ),
+            ),
+        ),
+        BasisProvenance(
+            "inline all-electron s/p/d fixture",
+            "1",
+            "CC0-1.0",
+            canonical_hash(exponents),
+        ),
+    )
+    coordinates = np.array([(0.1, -0.2, -0.68), (0.4, 0.15, 0.78)])
+    direction = np.array([(-0.05, 0.11, -0.20), (0.10, -0.24, 0.31)])
+    atoms = [("H", position) for position in coordinates]
+    properties = ("energy", "forces")
+    cuda = Calculator(method=method, basis=basis, device="cuda", density_tolerance=1e-9)
+    with cuda.prepare_batch(
+        [atoms], charges=[charge], multiplicities=[multiplicity], warm_start=False
+    ) as batch:
+        for geometry in (coordinates, coordinates + 0.1 * direction):
+            result = batch.execute(
+                [geometry], properties=properties, strict=True
+            ).items[0]
+            assert result.converged and result.executed_backend == "cuda"
+            assert result.ks_diagnostic.physical_residual_max < 3e-8
+            receipt = read_automatic_artifact_diagnostic(batch)
+            assert receipt["force_profile"] == "user-expression"
+            assert receipt["force_schedule"] == "shared-staged"
+            assert receipt["force_artifact"] == receipt["force_executable_artifact"]
+            assert receipt["force_completed"]
+            moved_atoms = [("H", position) for position in geometry]
+            gpu_fock = _physical_fock(batch, cuda, moved_atoms, charge, multiplicity)
+            with monkeypatch.context() as environment:
+                if cpu_library is not None:
+                    environment.setenv("GENERATIVEQC_LIBRARY", cpu_library)
+                cpu = Calculator(method=method, basis=basis, density_tolerance=1e-9)
+                with cpu.prepare_batch(
+                    [moved_atoms],
+                    charges=[charge],
+                    multiplicities=[multiplicity],
+                    warm_start=False,
+                ) as reference:
+                    expected = reference.execute(
+                        properties=properties, strict=True
+                    ).items[0]
+                    cpu_fock = _physical_fock(
+                        reference, cpu, moved_atoms, charge, multiplicity
+                    )
+            assert result.energy == pytest.approx(expected.energy, abs=3e-9)
+            np.testing.assert_allclose(
+                result.forces, expected.forces, atol=7e-8, rtol=0
+            )
+            np.testing.assert_allclose(gpu_fock, cpu_fock, atol=3e-8, rtol=0)
+            step = 2e-4
+            high, low = (
+                batch.execute(
+                    [geometry + sign * step * direction],
+                    properties=("energy",),
+                    strict=True,
+                )
+                .items[0]
+                .energy
+                for sign in (1, -1)
+            )
+            assert np.sum(result.forces * direction) == pytest.approx(
+                -(high - low) / (2 * step), abs=7e-7
+            )
+    if spin == "unpolarized" and ingredients == ("rho",):
+        wrong_target = compile_method(
+            formula=formula,
+            cuda_compiler=CudaCompilerAdapter(compiler.nvcc, cuda_target_info("sm_90")),
+        )
+        with pytest.raises(RuntimeError, match="CUDA user XC point.*target mismatch"):
+            Calculator(method=wrong_target, basis=basis, device="cuda").prepare_batch(
+                [atoms]
+            )
+        spherical = Calculator(
+            method=method,
+            basis=replace(basis, representation="spherical"),
+            device="cuda",
+        )
+        with (
+            spherical.prepare_batch([atoms]) as batch,
+            pytest.raises(
+                NotImplementedError, match="matching packaged stationary consumer"
+            ),
+        ):
+            batch.execute(properties=properties, strict=True)
 
 
 @pytest.mark.parametrize(
