@@ -33,16 +33,15 @@ class CudaKsHostInventory {
     if ((plan.semilocal_family != dft::SemilocalFamily::Lda &&
          plan.semilocal_family != dft::SemilocalFamily::Pbe) ||
         plan.automatic_program || plan.generated_split_hybrid || plan.nonlocal_correlation ||
-        plan.d4_correction || plan.range_exchange || plan.cosx_v1 || plan.full_range_exchange != 0 ||
-        options.nonlocal_grid_spec ||
+        plan.d4_correction || plan.range_exchange || plan.cosx_v1 ||
+        plan.full_range_exchange != 0 || options.nonlocal_grid_spec ||
         (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE && !fitted_df_j_) ||
         options.precision_mode != GENERATIVEQC_PRECISION_FP64 || options.preliminary_guess ||
         options.incremental_direct_jk ||
         options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused)
-      throw methods::MethodError(
-          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-          "shared host resources require admitted Direct FP64 CUDA LDA/PBE "
-          "or fitted FP64 LDA/PBE RKS energy/force without a seed");
+      throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                                 "shared host resources require admitted Direct FP64 CUDA LDA/PBE "
+                                 "or fitted FP64 LDA/PBE RKS energy/force without a seed");
     options_ = std::move(options);
     spins_ = plan.spin_channels;
     first_derivatives_ = plan.semilocal_family == dft::SemilocalFamily::Pbe;
@@ -69,8 +68,7 @@ class CudaKsHostInventory {
       const auto& fitted_basis = auxiliary ? *auxiliary : system;
       std::size_t auxiliary_angular = 0;
       for (const auto& shell : fitted_basis.shells)
-        auxiliary_angular = std::max(auxiliary_angular,
-                                     std::size_t{shell.angular_momentum});
+        auxiliary_angular = std::max(auxiliary_angular, std::size_t{shell.angular_momentum});
       if (auxiliary_angular > 4 || !fitted_basis.ecp_terms.empty() ||
           std::any_of(fitted_basis.atoms.begin(), fitted_basis.atoms.end(),
                       [](const auto& atom) { return atom.ecp_core != 0; }))

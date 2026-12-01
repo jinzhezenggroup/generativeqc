@@ -294,9 +294,8 @@ bool cuda_ks_fitted_df_j_host_eligible(const generativeqc_method_descriptor& des
 
   const auto& strategy = *options.resolved_fock_build;
   const auto& spec = strategy.spec;
-  return strategy.backend == scf::FockBackend::Cuda &&
-         spec.spin == scf::FockSpin::Restricted && spec.derivative_order == 0 &&
-         spec.coulomb.present && spec.coulomb.coefficient == 1.0 &&
+  return strategy.backend == scf::FockBackend::Cuda && spec.spin == scf::FockSpin::Restricted &&
+         spec.derivative_order == 0 && spec.coulomb.present && spec.coulomb.coefficient == 1.0 &&
          spec.coulomb.op == scf::FockOperator::FullRange && spec.coulomb.omega == 0.0 &&
          spec.coulomb.approximation == scf::FockApproximation::DensityFitted &&
          spec.coulomb.cosx.version == 0 && !spec.exchange.present;

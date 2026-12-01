@@ -66,8 +66,8 @@ struct NativeKsExecutionPlan {
 bool ks_is_unrestricted(const NativeKsExecutionPlan& plan) noexcept;
 /** Narrow host-pool scope for strict FP64 LDA/PBE-RKS with fitted Coulomb only. */
 bool cuda_ks_fitted_df_j_host_eligible(const generativeqc_method_descriptor& descriptor,
-                                      const NativeKsExecutionPlan& plan,
-                                      const scf::ScfOptions& options) noexcept;
+                                       const NativeKsExecutionPlan& plan,
+                                       const scf::ScfOptions& options) noexcept;
 /** The unscaled PBE graph with a nonzero LR-minus-SR correction. */
 bool ks_is_range_pbe(const NativeKsExecutionPlan& plan, const scf::ScfOptions& options) noexcept;
 /** Initial WB97M-V LR transaction; geometry replay freezes the admitted branch. */

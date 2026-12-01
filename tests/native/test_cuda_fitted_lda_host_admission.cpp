@@ -116,8 +116,7 @@ void test_fail_closed_variants() {
   }
   {
     Fixture fixture;
-    fixture.options.resolved_fock_build->spec.coulomb.approximation =
-        scf::FockApproximation::Exact;
+    fixture.options.resolved_fock_build->spec.coulomb.approximation = scf::FockApproximation::Exact;
     require(!fixture.eligible(), "Direct Coulomb tuple entered fitted admission");
   }
 }
@@ -127,8 +126,7 @@ void require_direct_host_admission(const generativeqc_method_descriptor& descrip
   using namespace generativeqc;
 
   methods::detail::NativeKsExecutionPlan plan;
-  const auto options = methods::detail::dft_options(
-      descriptor, GENERATIVEQC_BACKEND_CUDA, plan);
+  const auto options = methods::detail::dft_options(descriptor, GENERATIVEQC_BACKEND_CUDA, plan);
   require(options.incremental_direct_jk_auto == automatic_incremental,
           "Direct method resolved a different automatic incremental J/K policy");
 
@@ -157,8 +155,8 @@ void test_direct_host_admission_does_not_expand_to_pbe0() {
   using namespace generativeqc;
   const std::array<generativeqc_ks_semilocal_component, 2> components{
       {{"GGA_X_PBE", 0.75}, {"GGA_C_PBE", 1.0}}};
-  const generativeqc_ks_exchange_term exchange{
-      GENERATIVEQC_KS_EXCHANGE_FULL_RANGE, 0.25, 0.0, -0.125};
+  const generativeqc_ks_exchange_term exchange{GENERATIVEQC_KS_EXCHANGE_FULL_RANGE, 0.25, 0.0,
+                                               -0.125};
   generativeqc_ks_options pbe0{};
   pbe0.struct_size = sizeof(pbe0);
   pbe0.abi_version = GENERATIVEQC_ABI_VERSION;

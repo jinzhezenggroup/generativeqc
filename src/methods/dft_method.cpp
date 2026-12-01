@@ -51,10 +51,10 @@
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/resource_ledger.hpp"
 #include "runtime/resource_usage.hpp"
-#include "scf/fock_precision.hpp"
-#include "scf/fock_prepared.hpp"
 #include "scf/df_fock_capacity.hpp"
 #include "scf/df_source_capacity.hpp"
+#include "scf/fock_precision.hpp"
+#include "scf/fock_prepared.hpp"
 #include "scf/initial_guess/density.hpp"
 #include "scf/ks_device_resources.hpp"
 #include "scf/ks_direct_fock_host_capacity.hpp"
@@ -212,7 +212,7 @@ std::size_t ks_provider_bytes(const core::System& system, generativeqc_backend b
 /** An explicit DF envelope covers both independent radial owners. Zero keeps
  * automatic admission; never turn a small explicit half into that sentinel. */
 std::size_t ks_fitted_provider_budget(const scf::ScfOptions& options,
-                                     const NativeKsExecutionPlan& plan, bool long_range) {
+                                      const NativeKsExecutionPlan& plan, bool long_range) {
   return ks_fitted_radial_budget(options.density_fitting_memory_budget_bytes,
                                  plan.density_fitted_range_exchange &&
                                      options.resolved_fock_build->backend == scf::FockBackend::Cuda,
@@ -537,9 +537,10 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
  */
 #if GENERATIVEQC_HAS_CUDA
 /** Use the same resolved full-range DF capacity for both resource ledgers. */
-scf::PreparedFockDeviceCapacity ks_fitted_provider_capacity(
-    const core::System& orbital, const core::System* auxiliary, const scf::ScfOptions& options,
-    const NativeKsExecutionPlan& plan) {
+scf::PreparedFockDeviceCapacity ks_fitted_provider_capacity(const core::System& orbital,
+                                                            const core::System* auxiliary,
+                                                            const scf::ScfOptions& options,
+                                                            const NativeKsExecutionPlan& plan) {
   const auto& strategy = *options.resolved_fock_build;
   return scf::prepared_fock_device_capacity(
       orbital, auxiliary, strategy, ks_fitted_provider_budget(options, plan, false), 0, 1,
@@ -621,15 +622,13 @@ std::unique_ptr<runtime::DeviceCapacityReservation> ks_device_capacity_reservati
                                 KsProviderPurpose::mandatory_scf)
             : 0;
     const auto aux = ks_auxiliary_for_system(system, auxiliary);
-    const auto fock = approximation == scf::FockApproximation::DensityFitted
-                          ? ks_fitted_provider_capacity(system, aux ? &*aux : nullptr, options,
-                                                       execution_plan)
-                          : scf::prepared_fock_device_capacity(
-                                system, aux ? &*aux : nullptr, strategy,
-                                direct ? direct
-                                       : ks_fitted_provider_budget(options, execution_plan, false),
-                                direct, 0U,
-                                ks_fitted_projection_reservation(system, execution_plan, strategy));
+    const auto fock =
+        approximation == scf::FockApproximation::DensityFitted
+            ? ks_fitted_provider_capacity(system, aux ? &*aux : nullptr, options, execution_plan)
+            : scf::prepared_fock_device_capacity(
+                  system, aux ? &*aux : nullptr, strategy,
+                  direct ? direct : ks_fitted_provider_budget(options, execution_plan, false),
+                  direct, 0U, ks_fitted_projection_reservation(system, execution_plan, strategy));
     const auto xc = dft::cuda_xc_layout_shape(
         atoms, primitives, n, points, ks_xc_functional_code(execution_plan),
         execution_plan.spin_channels == 2, options.xc_tile_points, false,
