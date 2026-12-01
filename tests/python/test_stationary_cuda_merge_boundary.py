@@ -483,6 +483,7 @@ def test_weight_fusion_orchestration_runs_without_a_device(
     owner = MagicMock()
     # These fixtures model the per-tile fallback, not the optional window ABI.
     owner.supports_resident_grid_chunk = False
+    owner.supports_resident_indexed_grid_chunk = False
     owner.__enter__.return_value = owner
     owner.phased_becke_supported = phase_case != "old-abi"
     owner.supports_ordered_ao_tasks = False

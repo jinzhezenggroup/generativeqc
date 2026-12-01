@@ -173,6 +173,62 @@ def test_native_csr_replay_has_no_host_label_inventory_or_transfer() -> None:
     assert sum(call[0] == "prepare" for call in grid.calls) == 1
 
 
+def test_stationary_window_keeps_tile_identity_and_warm_work() -> None:
+    grid = CsrGrid()
+    maps = ResidentDeviceAoMapOwner(
+        grid,
+        domain(),
+        cutoff=1e-16,
+        budget_bytes=512,
+        producer="exact-jets-native-bitmask",
+    )
+    binding = domain()
+    resident = SimpleNamespace(
+        device=binding.device,
+        points=binding.point_pointer,
+        point_count=binding.point_count,
+    )
+    assert maps.supports_stationary_window
+    for begin, count in ((1, 4), (0, 3), (4, 0), (8, 3)):
+        with (
+            pytest.raises(ValueError, match="stationary window"),
+            maps.stationary_window(grid, resident, begin, count),
+        ):
+            pytest.fail("invalid window leased map identity")
+    with maps.stationary_window(grid, resident, 4, 6) as identity:
+        assert identity == maps.identity.encode()
+        # Native receipt: one tile with three AOs plus an empty tail.
+        maps.record_stationary_window(6, (12, 36, 3, 0, 3, 1, 1))
+    assert maps.work["tile_count"] == 2
+    assert maps.work["point_ao_visits"] == 12
+    assert maps.work["point_ao_square_sum"] == 36
+    assert maps.work["dense_point_ao_square_sum"] == 600
+    assert maps.work["active_aos_min"] == 0
+    assert maps.work["active_aos_max"] == 3
+    assert maps.work["active_aos_sum"] == 3
+    assert maps.work["empty_tile_count"] == maps.work["map_compaction_launches"] == 1
+    assert maps.work["cache_hits"] == maps.work["host_ao_label_lookups"] == 0
+    maps.reset_work()
+    with maps.stationary_window(grid, resident, 0, 4):
+        maps.record_stationary_window(4, (40, 400, 10, 10, 10, 0, 0))
+    assert maps.work["cache_hits"] == 1
+    assert maps.work["discoveries"] == maps.work["map_compaction_launches"] == 0
+    resident.points += 24
+    with (
+        pytest.raises(ValueError, match="stationary window"),
+        maps.stationary_window(grid, resident, 4, 6),
+    ):
+        pytest.fail("stale point owner leased map identity")
+    resident.points -= 24
+    grid.geometry_generation += 1
+    with (
+        pytest.raises(ValueError, match="binding mismatch"),
+        maps.stationary_window(grid, resident, 4, 6),
+    ):
+        pytest.fail("stale geometry leased map identity")
+    assert [call[0] for call in grid.calls] == ["prepare"]
+
+
 @pytest.mark.parametrize("attribute", ["domain", "cutoff", "budget_bytes", "identity"])
 def test_native_domain_metadata_cannot_be_relabelled(attribute: str) -> None:
     maps = owner(CsrGrid())
