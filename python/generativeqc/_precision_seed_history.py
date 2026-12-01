@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes as ct
+import math
 from typing import Any
 
 from . import _native
@@ -23,6 +24,18 @@ class _Receipt(ct.Structure):
         ("total_numeric_bytes", ct.c_uint64),
         ("present", ct.c_uint32),
         ("identity_matches", ct.c_uint32),
+    ]
+
+
+class _AuditControls(ct.Structure):
+    _fields_ = [
+        ("struct_size", ct.c_uint32),
+        ("abi_version", ct.c_uint32),
+        ("role", ct.c_uint32),
+        ("reserved", ct.c_uint32),
+        ("energy_tolerance", ct.c_double),
+        ("density_tolerance", ct.c_double),
+        ("screening_tolerance", ct.c_double),
     ]
 
 
@@ -90,6 +103,18 @@ _AUDIT_SUSPEND = ct.CFUNCTYPE(
     ct.c_char_p,
     ct.c_uint64,
     ct.POINTER(_Receipt),
+)
+_PREPARE_AUDITOR = ct.CFUNCTYPE(
+    ct.c_int,
+    ct.c_void_p,
+    ct.c_void_p,
+    ct.c_char_p,
+    ct.c_uint32,
+    ct.c_uint32,
+    ct.POINTER(ct.c_double),
+    ct.c_uint64,
+    ct.POINTER(_AuditControls),
+    ct.POINTER(ct.c_void_p),
 )
 
 
@@ -360,6 +385,73 @@ class PairedSeedSnapshots:
                 "native precision auditor suspension did not consume its batch"
             )
         return receipt
+
+    def prepare_auditor(
+        self,
+        source: Any,
+        candidate_identity: bytes,
+        index: int,
+        role: AuditSeedRole,
+        coordinates: Any,
+    ) -> tuple[ct.c_void_p, _AuditControls] | None:
+        """Prepare an independent item from the retained native KS recipe.
+
+        NOT_IMPLEMENTED is the bounded non-admission signal; other native
+        failures remain visible and never fall back after partial preparation.
+        """
+        if not self._handle:
+            raise RuntimeError("native precision seed history is closed")
+        self.require(source._library)
+        prepare = bind(
+            source._library,
+            f"{_PREFIX}prepare_auditor_v1",
+            _PREPARE_AUDITOR,
+        )
+        if prepare is None:
+            return None
+        values = tuple(float(value) for value in coordinates)
+        if not values:
+            raise ValueError("native precision auditor requires coordinates")
+        storage = (ct.c_double * len(values))(*values)
+        controls = _AuditControls(
+            ct.sizeof(_AuditControls), _native.ABI_VERSION, int(role), 0, 0.0, 0.0, 0.0
+        )
+        batch = ct.c_void_p()
+        status = prepare(
+            self._handle,
+            source._context,
+            candidate_identity,
+            index,
+            int(role),
+            storage,
+            len(values),
+            ct.byref(controls),
+            ct.byref(batch),
+        )
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        if status == _native.STATUS_OUT_OF_MEMORY:
+            raise MemoryError("native precision auditor exceeds resource capacity")
+        _native.check(self._library, status, context=source._context)
+        if not batch.value:
+            raise RuntimeError("native precision auditor returned no prepared owner")
+        if (
+            controls.struct_size != ct.sizeof(_AuditControls)
+            or controls.abi_version != _native.ABI_VERSION
+            or controls.role != int(role)
+            or controls.reserved != 0
+            or not all(
+                math.isfinite(value) and value > 0.0
+                for value in (
+                    controls.energy_tolerance,
+                    controls.density_tolerance,
+                    controls.screening_tolerance,
+                )
+            )
+        ):
+            source._library.generativeqc_batch_destroy(batch)
+            raise RuntimeError("native precision auditor returned invalid controls")
+        return batch, controls
 
     def restore(self, slot: int, batch: Any, identity: bytes) -> None:
         self._call(2, slot, identity, batch)
