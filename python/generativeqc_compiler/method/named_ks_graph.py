@@ -8,7 +8,7 @@ the reconstructed graph against the catalog's semantic and manifest digests.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, is_dataclass
 from fractions import Fraction
 from typing import Any
 
@@ -87,6 +87,8 @@ def _fraction(value: object) -> Fraction:
 
 
 def _construct_record(cls: type, record: Any) -> Any:
+    if not is_dataclass(cls):
+        raise TypeError("native KS graph records require a dataclass constructor")
     if not isinstance(record, dict) or record.keys() != {f.name for f in fields(cls)}:
         raise ValueError(f"invalid native KS graph {cls.__name__} fields")
     if cls in (BasisBinding, GCPSpec):
