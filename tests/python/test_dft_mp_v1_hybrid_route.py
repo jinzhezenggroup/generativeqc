@@ -86,6 +86,7 @@ def _promoted(
     discovery_calls: list[dict] | None = None,
 ) -> bool:
     _, assignments, promotion = _nodes()
+    selected_device = "cpu" if blocked == "cpu" else device
     options = SimpleNamespace(
         xc_schedule="device_fused",
         method_ir=(
@@ -108,7 +109,12 @@ def _promoted(
         else None
     )
     owner = SimpleNamespace(
-        _device_name=device,
+        _device_name=selected_device,
+        _backend=(
+            _native.BACKEND_CPU_REFERENCE
+            if selected_device == "cpu"
+            else _native.BACKEND_CUDA
+        ),
         _library=SimpleNamespace(),
         _max_iterations=100,
         _diis_history=8,
@@ -169,9 +175,7 @@ def _promoted(
         "_native": _native,
         "_method_manifest": method_manifest,
     }
-    if blocked == "cpu":
-        owner._device_name = "cpu"
-    elif blocked == "missing-options":
+    if blocked == "missing-options":
         owner._ks_options = None
     elif blocked == "reference-xc":
         options.xc_schedule = "reference"
