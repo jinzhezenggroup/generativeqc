@@ -112,7 +112,9 @@ __device__ __forceinline__ void contract_shell_task(
       ++public_loads;
     } else {
       const auto offset = (ci - panel_begin) * o.nbf * o.nbf;
-      weight = weights[offset + ai * o.nbf + bi];
+      const bool swapped = A > B && pairs == DfDerivativePairs::full_transposed;
+      // The launched views are canonical, but the full adjoint is ordered.
+      weight = weights[offset + (swapped ? bi * o.nbf + ai : ai * o.nbf + bi)];
       ++public_loads;
       if (pairs == DfDerivativePairs::symmetric && sa != sb) {
         // Read both adjoints: exact also for nonsymmetric diagnostic weights.

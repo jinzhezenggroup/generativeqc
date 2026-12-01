@@ -54,6 +54,8 @@ namespace generativeqc::scf {struct DfShellDiagnostics {};}
     (directory / "generated_df_production.hpp").write_text(emit_policy())
     declarations = []
     for a, b, c in SUPPORTED_SHELL_CLASSES:
+        if a < b:
+            continue
         declarations.append(
             f"extern const DfShellDispatch df_shell_{a}{b}{c}{{panel<{a},{b},{c}>,group<{a},{b},{c}>,packets<{a},{b},{c}>}};"
         )
@@ -73,28 +75,38 @@ int cudaDeviceGetAttribute(int* value,cudaDeviceAttr kind,int) {
 namespace generativeqc::scf {
 template<unsigned A,unsigned B,unsigned C>
 int record(const DfShellLaunch& context) {
-  constexpr int code=20*A+5*B+C;
+  const bool reversed=context.pairs==DfDerivativePairs::full_transposed;
+  if(reversed && A==B) return 92;
+  const int code=reversed?20*B+5*A+C:20*A+5*B+C;
   calls[count][0]=code;calls[count][1]=context.variant;calls[count][2]=context.rys;++count;
   return code==fail_class?91:0;
 }
 template<unsigned A,unsigned B,unsigned C>
 int panel(DfShellBasisView,DfShellBasisView,const DfShellLaunch& c) {return record<A,B,C>(c);}
 template<unsigned A,unsigned B,unsigned C>
-int group(DfShellBasisView,DfShellBasisView,DfShellBasisView,bool,const DfShellLaunch& c) {return record<A,B,C>(c);}
+int group(DfShellBasisView first,DfShellBasisView second,DfShellBasisView aux,bool triangle,const DfShellLaunch& c) {
+  const bool reversed=c.pairs==DfDerivativePairs::full_transposed;
+  if(first.primitives!=(reversed?3:2) || second.primitives!=(reversed?2:3)
+      || aux.primitives!=5 || triangle) return 92;
+  return record<A,B,C>(c);
+}
 template<unsigned A,unsigned B,unsigned C>
 int packets(std::span<const DfShellBasisView>,std::span<const DfShellBasisView>,const DfShellLaunch& c) {return record<A,B,C>(c);}
 __DECLARATIONS__
 }
 int main(int argc,char** argv) {
-  if(argc!=8) return 2;
+  if(argc!=9) return 2;
   using namespace generativeqc::scf;
   int kind=std::atoi(argv[1]),full=std::atoi(argv[2]),variant=std::atoi(argv[3]);
   architecture=std::atoi(argv[4]);device_error=std::atoi(argv[5]);fail_class=std::atoi(argv[6]);
   bool empty=std::atoi(argv[7]);
+  const auto pairs=static_cast<DfDerivativePairs>(std::atoi(argv[8]));
   DfShellBasisView view{};int status;
-  if(kind==0) status=launch_df_shell_derivative_panel(view,view,nullptr,0,0,nullptr,nullptr,nullptr,nullptr,full,variant,DfDerivativePairs::full);
-  else if(kind==1) status=launch_df_shell_derivative_group(view,view,view,nullptr,0,0,nullptr,nullptr,nullptr,nullptr,full,variant,DfDerivativePairs::full,false);
-  else status=launch_df_shell_derivative_packets(std::span(&view,empty?0:1),std::span(&view,1),nullptr,0,0,nullptr,nullptr,nullptr,nullptr,full,variant,DfDerivativePairs::full);
+  if(kind==0) status=launch_df_shell_derivative_panel(view,view,nullptr,0,0,nullptr,nullptr,nullptr,nullptr,full,variant,pairs);
+  else if(kind==1) {
+    DfShellBasisView first{.primitives=2},second{.primitives=3},aux{.primitives=5};
+    status=launch_df_shell_derivative_group(first,second,aux,nullptr,0,0,nullptr,nullptr,nullptr,nullptr,full,variant,pairs,false);
+  } else status=launch_df_shell_derivative_packets(std::span(&view,empty?0:1),std::span(&view,1),nullptr,0,0,nullptr,nullptr,nullptr,nullptr,full,variant,pairs);
   std::printf("{\"status\":%d,\"calls\":[",status);
   for(int i=0;i<count;++i) std::printf("%s[%d,%d,%d]",i?",":"",calls[i][0],calls[i][1],calls[i][2]);
   std::printf("]}\n");
@@ -128,6 +140,7 @@ int main(int argc,char** argv) {
         empty: typing.Any = False,
         policy: typing.Any = "auto",
         schedule: typing.Any = None,
+        pairs: typing.Any = 0,
     ) -> typing.Any:
         env = dict(os.environ, GENERATIVEQC_DF_SHELL_POLICY=policy)
         env.pop("GENERATIVEQC_DF_SHELL_SCHEDULE", None)
@@ -138,7 +151,16 @@ int main(int argc,char** argv) {
                 str(executable),
                 *map(
                     str,
-                    (kind, int(full), variant, architecture, error, fail, int(empty)),
+                    (
+                        kind,
+                        int(full),
+                        variant,
+                        architecture,
+                        error,
+                        fail,
+                        int(empty),
+                        pairs,
+                    ),
                 ),
             ],
             check=True,
@@ -165,6 +187,20 @@ def test_dispatch_preserves_domains_order_and_explicit_schedules(
         if full or (max(a, b, c) <= 1 and a + b + c > 0)
     ]
     assert result == {"status": 0, "calls": [[code, variant, 0] for code in domain]}
+
+
+@pytest.mark.parametrize("kind", range(3))
+@pytest.mark.parametrize("pairs", [1, 2], ids=["symmetric", "packed"])
+def test_folded_dispatch_visits_one_orbital_order(
+    dispatcher: typing.Any, kind: int, pairs: int
+) -> None:
+    canonical = [
+        [20 * a + 5 * b + c, 0, 0] for a, b, c in SUPPORTED_SHELL_CLASSES if a >= b
+    ]
+    assert dispatcher(kind, pairs=pairs, policy="legacy") == {
+        "status": 0,
+        "calls": canonical,
+    }
 
 
 @pytest.mark.parametrize("kind", range(3))
@@ -279,6 +315,9 @@ def test_errors_stop_dispatch_and_invalid_variant_is_rejected(
     assert failed["status"] == 91
     codes = [20 * a + 5 * b + c for a, b, c in SUPPORTED_SHELL_CLASSES]
     assert [row[0] for row in failed["calls"]] == codes[: codes.index(21) + 1]
+    failed_reverse = dispatcher(kind, fail=6)
+    assert failed_reverse["status"] == 91
+    assert [row[0] for row in failed_reverse["calls"]] == codes[: codes.index(6) + 1]
     # Auxiliary-g failures stop at the same exact class, without aliasing through-f.
     failed_g = dispatcher(kind, fail=24)
     assert failed_g["status"] == 91

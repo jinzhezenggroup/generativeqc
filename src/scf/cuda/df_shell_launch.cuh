@@ -41,8 +41,10 @@ cudaError_t read_work(DfShellDiagnostics* diagnostics, unsigned rows, cudaStream
 
 template <unsigned A, unsigned B, unsigned C>
 void report_work(DfShellDiagnostics* diagnostics, unsigned row, std::size_t pa, std::size_t pb,
-                 std::size_t pc) {
+                 std::size_t pc, bool swapped) {
   if (!diagnostics) return;
+  const auto la = swapped ? B : A, lb = swapped ? A : B;
+  if (swapped) std::swap(pa, pb);
   std::array<unsigned long long, DfShellDiagnostics::metrics> totals{};
   for (unsigned shard = 0; shard < DfShellDiagnostics::shards; ++shard)
     for (unsigned metric = 0; metric < totals.size(); ++metric)
@@ -50,20 +52,21 @@ void report_work(DfShellDiagnostics* diagnostics, unsigned row, std::size_t pa, 
                                           shard * DfShellDiagnostics::metrics + metric];
   for (unsigned metric = 0; metric < totals.size(); ++metric) {
     char name[160];
-    std::snprintf(name, sizeof(name), "shell_%u%u%u_work_%s", A, B, C, df_shell_work_names[metric]);
+    std::snprintf(name, sizeof(name), "shell_%u%u%u_work_%s", la, lb, C,
+                  df_shell_work_names[metric]);
     runtime::cuda_trace::trace_counter(name, totals[metric]);
-    std::snprintf(name, sizeof(name), "shell_%u%u%u_p%zu_%zu_%zu_work_%s", A, B, C, pa, pb, pc,
+    std::snprintf(name, sizeof(name), "shell_%u%u%u_p%zu_%zu_%zu_work_%s", la, lb, C, pa, pb, pc,
                   df_shell_work_names[metric]);
     runtime::cuda_trace::trace_counter(name, totals[metric]);
   }
   if (diagnostics->observer)
-    diagnostics->observer(A, B, C, pa, pb, pc, totals, diagnostics->observer_context);
+    diagnostics->observer(la, lb, C, pa, pb, pc, totals, diagnostics->observer_context);
 }
 
 /** Resource values are maxima within an operation, not sums over its launches. */
 template <unsigned A, unsigned B, unsigned C, unsigned Variant, bool Rys = false,
           bool Screening = false, class Kernel>
-cudaError_t profile_resources(Kernel kernel) {
+cudaError_t profile_resources(Kernel kernel, bool swapped) {
   using Schedule = generated::Schedule<A, B, C, Variant>;
   cudaFuncAttributes attributes{};
   int blocks = 0, device = 0, maximum_threads = 0;
@@ -78,7 +81,8 @@ cudaError_t profile_resources(Kernel kernel) {
   if (error != cudaSuccess) return error;
   const auto resource = [&](const char* suffix, std::size_t value) {
     char name[96];
-    std::snprintf(name, sizeof(name), "shell_%u%u%u_%s", A, B, C, suffix);
+    std::snprintf(name, sizeof(name), "shell_%u%u%u_%s", swapped ? B : A, swapped ? A : B, C,
+                  suffix);
     runtime::cuda_trace::trace_maximum(name, value);
   };
   runtime::cuda_trace::trace_maximum("shell_resource_values_are_maxima", 1);
@@ -101,6 +105,7 @@ cudaError_t launch_packets(std::span<const DfShellBasisView> orbital,
                            DfDerivativePairs pairs, DfShellDiagnostics* diagnostics,
                            unsigned long long* precision_work = nullptr) {
   if (pairs != DfDerivativePairs::full && A < B) return cudaSuccess;
+  const bool swapped = pairs == DfDerivativePairs::full_transposed;
   using Schedule = generated::Schedule<A, B, C, Variant>;
   constexpr auto maximum = static_cast<std::size_t>(std::numeric_limits<int>::max());
   const char* trace = std::getenv("GENERATIVEQC_DF_TRACE");
@@ -124,11 +129,12 @@ cudaError_t launch_packets(std::span<const DfShellBasisView> orbital,
           "signature_packet_preparation_ns",
           std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - preparation).count());
       const auto error = profile_resources<A, B, C, Variant, Rys, Screening>(
-          shell_packet<A, B, C, Variant, Rys, Screening, Mixed>);
+          shell_packet<A, B, C, Variant, Rys, Screening, Mixed>, swapped);
       if (error != cudaSuccess) return error;
     }
     char name[64]{};
-    if (profiling) std::snprintf(name, sizeof(name), "shell_%u%u%u_packet", A, B, C);
+    if (profiling)
+      std::snprintf(name, sizeof(name), "shell_%u%u%u_packet", swapped ? B : A, swapped ? A : B, C);
     auto error = clear_work(diagnostics, packet.count, stream);
     if (error != cudaSuccess) return error;
     {
@@ -144,7 +150,7 @@ cudaError_t launch_packets(std::span<const DfShellBasisView> orbital,
     for (unsigned row = 0; diagnostics && row < packet.count; ++row) {
       const auto& slice = packet.slices[row];
       report_work<A, B, C>(diagnostics, row, slice.a_primitives, slice.b_primitives,
-                           slice.c_primitives);
+                           slice.c_primitives, swapped);
     }
     runtime::cuda_trace::trace_counter("three_center_signature_packet_launches", 1);
     runtime::cuda_trace::trace_counter("signature_packet_slices", packet.count);
@@ -154,12 +160,16 @@ cudaError_t launch_packets(std::span<const DfShellBasisView> orbital,
     if (profiling) preparation = Clock::now();
     return error;
   };
+  // Retain the original signature traversal, but put each slice's views and
+  // primitive lengths in the order required by the canonical kernel.
   for (std::size_t ga = 0; ga < orbital.size(); ++ga) {
-    const auto& first = orbital[ga];
-    if (!first.count[A]) continue;
+    if (!orbital[ga].count[swapped ? B : A]) continue;
     for (std::size_t gb = 0; gb < orbital.size(); ++gb) {
-      const auto& second = orbital[gb];
-      if (!second.count[B] || (pairs != DfDerivativePairs::full && A == B && ga < gb)) continue;
+      if (!orbital[gb].count[swapped ? A : B] ||
+          (pairs != DfDerivativePairs::full && A == B && ga < gb))
+        continue;
+      const auto& first = orbital[swapped ? gb : ga];
+      const auto& second = orbital[swapped ? ga : gb];
       const bool triangle = pairs != DfDerivativePairs::full && A == B && ga == gb;
       for (const auto& third : auxiliary) {
         if (!third.count[C]) continue;
@@ -181,8 +191,9 @@ cudaError_t launch_packets(std::span<const DfShellBasisView> orbital,
         packet.blocks += static_cast<unsigned>(blocks);
         if (profiling) {
           char name[128];
-          std::snprintf(name, sizeof(name), "shell_%u%u%u_p%zu_%zu_%zu", A, B, C, first.primitives,
-                        second.primitives, third.primitives);
+          std::snprintf(name, sizeof(name), "shell_%u%u%u_p%zu_%zu_%zu", swapped ? B : A,
+                        swapped ? A : B, C, orbital[ga].primitives, orbital[gb].primitives,
+                        third.primitives);
           runtime::cuda_trace::trace_counter(name, tasks);
         }
       }
@@ -205,6 +216,7 @@ cudaError_t launch_group(DfShellBasisView first, DfShellBasisView second, DfShel
                          DfShellDiagnostics* diagnostics,
                          unsigned long long* precision_work = nullptr) {
   if (!first.count[A] || !second.count[B] || !x.count[C]) return cudaSuccess;
+  const bool swapped = pairs == DfDerivativePairs::full_transposed;
   if (triangle &&
       (pairs == DfDerivativePairs::full || A != B || first.count[A] != second.count[B] ||
        first.shell_ids != second.shell_ids || first.begin[A] != second.begin[B]))
@@ -223,11 +235,12 @@ cudaError_t launch_group(DfShellBasisView first, DfShellBasisView second, DfShel
   char profile_name[128]{};
   const char* tracing = std::getenv("GENERATIVEQC_DF_TRACE");
   if (tracing && *tracing) {
-    std::snprintf(profile_name, sizeof(profile_name), "shell_%u%u%u_p%zu_%zu_%zu", A, B, C,
-                  first.primitives, second.primitives, x.primitives);
+    std::snprintf(profile_name, sizeof(profile_name), "shell_%u%u%u_p%zu_%zu_%zu", swapped ? B : A,
+                  swapped ? A : B, C, swapped ? second.primitives : first.primitives,
+                  swapped ? first.primitives : second.primitives, x.primitives);
     runtime::cuda_trace::trace_counter(profile_name, tasks);
     const auto error = profile_resources<A, B, C, Variant, Rys, Screening>(
-        shell_panel<A, B, C, Variant, Rys, Screening, Mixed>);
+        shell_panel<A, B, C, Variant, Rys, Screening, Mixed>, swapped);
     if (error != cudaSuccess) return error;
   }
   auto error = clear_work(diagnostics, 1, stream);
@@ -243,7 +256,8 @@ cudaError_t launch_group(DfShellBasisView first, DfShellBasisView second, DfShel
   profile.finish();
   if (error == cudaSuccess) error = read_work(diagnostics, 1, stream);
   if (error == cudaSuccess)
-    report_work<A, B, C>(diagnostics, 0, first.primitives, second.primitives, x.primitives);
+    report_work<A, B, C>(diagnostics, 0, first.primitives, second.primitives, x.primitives,
+                         swapped);
   return error;
 }
 

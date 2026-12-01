@@ -2,7 +2,9 @@
 
 Policy stays in the light host dispatcher. Each CUDA unit includes only its own
 class specializations, so adding an auxiliary-f implementation cannot invalidate
-all numerical objects. Execution templates remain native runtime-owned.
+all numerical objects. The registry retains the two logical orbital orders
+but they name one canonical CUDA unit. The native launcher handles the ordered
+adjoint and basis views; the compiler never folds or transposes the weights.
 """
 
 import typing
@@ -11,6 +13,10 @@ from .df_rys_shell import emit_df_rys_policy_cpp, emit_df_rys_shell_cuda
 from .df_shell_derivatives import (
     SUPPORTED_SHELL_CLASSES,
     emit_df_shell_derivatives_cuda,
+)
+
+_UNIT_CLASSES = tuple(
+    angular for angular in SUPPORTED_SHELL_CLASSES if angular[0] >= angular[1]
 )
 
 
@@ -22,7 +28,7 @@ def emit_df_shell_units() -> typing.Any:
         '#include "scf/cuda/df_shell_dispatch.cuh"',
         "namespace generativeqc::scf {",
     ]
-    for angular in SUPPORTED_SHELL_CLASSES:
+    for angular in _UNIT_CLASSES:
         name = "".join(map(str, angular))
         registry.append(f"extern const DfShellDispatch df_shell_{name};")
     registry += [
@@ -30,14 +36,15 @@ def emit_df_shell_units() -> typing.Any:
         "template<class Function> void for_each_class(Function function) {",
     ]
     for angular in SUPPORTED_SHELL_CLASSES:
-        name = "".join(map(str, angular))
+        first, second, aux = angular
+        name = f"{max(first, second)}{min(first, second)}{aux}"
         parameters = ",".join(map(str, angular))
         registry.append(
             f"  function.template operator()<{parameters}>(df_shell_{name});"
         )
     registry += ["}", "}", "} // namespace generativeqc::scf", ""]
     yield "generated_df_shell_dispatch.hpp", "\n".join(registry)
-    for angular in SUPPORTED_SHELL_CLASSES:
+    for angular in _UNIT_CLASSES:
         name = "".join(map(str, angular))
         parameters = ",".join(map(str, angular))
         polynomial = f"df_shell_polynomial_{name}.cuh"

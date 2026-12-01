@@ -29,13 +29,17 @@ The auxiliary derivative follows from translation of the two independent
 orbital centers. Exponents, normalization and external response weights remain
 fixed in this derivative.
 
-The per-class CUDA units share compiler algebra and native execution templates.
-Their host dispatch signature alone does not establish a common device ABI:
-ordered Cartesian components, raised-first-center cache layout, Boys domain,
-Rys eligibility, schedule and precision policy remain class inputs. Swapping
-orbital centers additionally requires weight-index permutation and derivative
-slot restoration. The [offline AOT census](build.md#compiler-cache-generated-shards-and-compile-units)
-reports these distinctions without changing shell admission or kernel routing.
+The compiler emits one CUDA unit per canonical angular class (`A >= B`),
+while the registry retains both logical orbital orders. For an ordered dense
+adjoint, the reverse class launches the canonical unit with swapped orbital
+views and reads `W[k,j,i]` instead of `W[k,i,j]` for canonical indices `(i,j,k)`.
+The derivatives scatter to the atoms belonging to those swapped views. This
+preserves distinct ordered weights and the original logical policy and work
+labels. Folded dense and packed adjoints only visit the canonical classes.
+Unrelated angular classes still have distinct Cartesian component order, cache
+layout, Boys domain, and lowering capabilities. See the
+[offline AOT census](build.md#compiler-cache-generated-shards-and-compile-units)
+for compile-unit analysis.
 
 The native runtime owns compact angular-class shell lists and AO offsets. It
 projects each shell block's public weights through the existing normalized

@@ -45,8 +45,10 @@ struct DfShellBasisView {
 /** Ordered dense reference, folded dense shell pairs, or folded packed AOs.
  * packed stores W_ii once and W_ij+W_ji at i*(i+1)/2+j (i>j), auxiliary-major.
  * It therefore includes the off-diagonal multiplicity before AO expansion.
+ * full_transposed is internal launch transport for the reverse dense order;
+ * callers select full and the ordered class dispatcher selects the transport.
  */
-enum class DfDerivativePairs { full, symmetric, packed };
+enum class DfDerivativePairs { full, symmetric, packed, full_transposed };
 
 /** Launch generated weighted derivatives on a complete auxiliary-major AO panel.
  * All pointers belong to the caller and remain live through its stream drain.
@@ -73,7 +75,8 @@ cudaError_t launch_df_shell_derivative_panel(
 
 /** Launch one primitive-signature shell-group product.
  * The first/second orbital views each contain exactly one angular/signature
- * slice; the auxiliary view may be clipped to one response panel. ``triangle``
+ * slice; folded callers provide the canonical angular order. The auxiliary
+ * view may be clipped to one response panel. ``triangle``
  * is valid only when both orbital views name the same shell slice. This keeps
  * compact subgroups homogeneous without materializing an O(N^3) task list.
  */
