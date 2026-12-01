@@ -640,7 +640,7 @@
       "STACK": 24
     }
   },
-  "manifest_sha256": "f1a7971dceaad2e90fc5ed81d91931c570edc494fa98d527bb404092d964151c",
+  "manifest_sha256": "0b8e367ec3387a07a15f6f922de3c7e9aa0019a9362e34e2fc78f581196a0890",
   "preprocessed_sha256": "f4d6c6f026d60a795b7dec4ddca14cf4c4cc83967bea71d893ae80498d38f417",
   "schema": "generativeqc.direct-jk-aot-resource-ledger",
   "schema_version": 1,
