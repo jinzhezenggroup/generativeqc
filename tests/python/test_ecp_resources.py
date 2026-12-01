@@ -319,6 +319,48 @@ def basis() -> BasisSet:
     )
 
 
+def test_cuda_ks_host_quote_requires_selected_ecp_workspace_inventory(
+    library: typing.Any, basis: BasisSet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CUDA host fleet composer cannot substitute for active ECP sizing."""
+    selected = SimpleNamespace(
+        generativeqc_resource_ks_cuda_host_fleet_v1=(
+            library.generativeqc_resource_ks_cuda_host_fleet_v1
+        ),
+        generativeqc_resource_ks_cuda_fleet_v1=(
+            library.generativeqc_resource_ks_cuda_fleet_v1
+        ),
+        generativeqc_resource_ks_cuda_force_limits_v1=(
+            library.generativeqc_resource_ks_cuda_force_limits_v1
+        ),
+    )
+
+    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+        pytest.fail(
+            "missing CUDA KS host ECP inventory reached fallback or device sizing"
+        )
+
+    monkeypatch.setattr(resources_hf, "_portable_ecp_workspace", forbidden)
+    monkeypatch.setattr(resources_ks, "_cuda_leaf_inventory", forbidden)
+    plan = estimate_ks_resources(
+        [
+            [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))],
+            [("Na", (0, 0, 0)), ("H", (0, 0, 3))],
+        ],
+        basis=basis,
+        method="pbe-rks",
+        backend="cuda",
+        library=selected,
+    )
+    assert plan.status == "unsupported"
+    request = plan.requests[0]
+    assert not request.candidates
+    assert request.unsupported_reason == (
+        "selected CUDA library lacks the ECP workspace inventory "
+        "generativeqc_resource_ecp_workspace_v1 required for the KS host quote"
+    )
+
+
 @pytest.mark.parametrize("missing_ecp", (False, True))
 def test_incomplete_cpu_ks_runtime_is_refused_before_preparation(
     library: typing.Any,

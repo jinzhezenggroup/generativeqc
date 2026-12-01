@@ -198,6 +198,7 @@ def _cpu_host_shape(
 
     Automatic CPU and numeric-budget owners retain the 256-point incumbent;
     the unpromised CUDA preparation policy cannot enlarge a quoted owner.
+    ECP sizing here is for the host; the CUDA device quote owns its radial tile.
     """
     orbital = item["orbital"]
     dimensions = (
@@ -319,10 +320,14 @@ def _native_host_fleet_inventory(
             )
         return None
     if (
-        not cuda
-        and any(item["orbital"].get("ecp_terms") for item in items)
+        any(item["orbital"].get("ecp_terms") for item in items)
         and getattr(library, "generativeqc_resource_ecp_workspace_v1", None) is None
     ):
+        if cuda:
+            raise _MissingCudaKsInventory(
+                "selected CUDA library lacks the ECP workspace inventory "
+                "generativeqc_resource_ecp_workspace_v1 required for the KS host quote"
+            )
         raise _MissingCpuKsInventory(
             "selected library lacks the CPU KS ECP workspace inventory "
             "generativeqc_resource_ecp_workspace_v1"
