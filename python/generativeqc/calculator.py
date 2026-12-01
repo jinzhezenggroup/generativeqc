@@ -77,6 +77,38 @@ def _scf_grid_fingerprint(grid: typing.Any) -> str:
     return digest.hexdigest()
 
 
+def _cuda_r2scan_stationary_catalog_matches(
+    library: typing.Any, graph: typing.Any, electronic: typing.Any
+) -> tuple[bool, bool]:
+    """Match canonical R2SCAN graphs by their selected CUDA catalog identity.
+
+    MethodIR identity hashes the full semantic payload, including spin and any
+    composite corrections. The RKS composite keeps its established unsuffixed
+    selector; libraries without a catalog retain the legacy resolver fallback.
+    """
+    from ._named_ks import matches_catalog_method
+
+    def matches(candidate: typing.Any, selector_root: str, legacy_name: str) -> bool:
+        if selector_root == "r2scan-3c":
+            selector = "r2scan-3c-uks" if candidate.spin == "polarized" else "r2scan-3c"
+        else:
+            spin_suffix = "uks" if candidate.spin == "polarized" else "rks"
+            selector = f"{selector_root}-{spin_suffix}"
+        return matches_catalog_method(
+            library,
+            candidate,
+            selector,
+            _native.BACKEND_CUDA,
+            legacy_identifier=legacy_name,
+        )
+
+    canonical_r2scan = matches(electronic, "r2scan", "R2SCAN")
+    canonical_composite = graph.identifier.casefold() == "r2scan-3c" and matches(
+        graph, "r2scan-3c", "R2SCAN-3c"
+    )
+    return canonical_r2scan, canonical_composite
+
+
 _METHODS = _method_manifest.METHOD_NAME_TO_ID
 _COMPOSITE_METHOD_ALIASES = _method_manifest.COMPOSITE_METHOD_ALIASES
 _HF_METHODS = _method_manifest.HF_METHOD_IDS
@@ -556,18 +588,15 @@ class Calculator:
                             "Calculator D3 execution does not accept a gCP primitive"
                         )
                 elif isinstance(correction, D4Spec):
-                    if gcp_nodes:
-                        expected = resolve_method(
-                            "R2SCAN-3c", spin=supplied_method_ir.spin
+                    # MethodIR seals this identifier to the canonical primitives
+                    # and basis; another manifest lookup cannot strengthen the gate.
+                    if gcp_nodes and (
+                        len(gcp_nodes) != 1
+                        or supplied_method_ir.identifier != "R2SCAN-3c"
+                    ):
+                        raise NotImplementedError(
+                            "Calculator D4+gCP execution requires the canonical composite MethodIR"
                         )
-                        if (
-                            len(gcp_nodes) != 1
-                            or supplied_method_ir.manifest_identity
-                            != expected.manifest_identity
-                        ):
-                            raise NotImplementedError(
-                                "Calculator D4+gCP execution requires the canonical composite MethodIR"
-                            )
                 else:
                     raise NotImplementedError(
                         "Calculator MethodIR execution does not support this correction family"
@@ -1649,21 +1678,43 @@ class Calculator:
                 and all(shell.angular_momentum <= 3 for shell in self._basis)
             )
         )
+        from ._named_ks import matches_catalog_method
         from .ks import (
-            composite_stationary_second_order_eligible,
             cuda_pbe_range_stationary_second_order_eligible,
             cuda_semilocal_stationary_second_order_eligible,
             full_range_stationary_second_order_eligible,
         )
 
+        graph = None if self._ks_options is None else self._ks_options.method_ir
+        spin_suffix = (
+            "uks" if graph is not None and graph.spin == "polarized" else "rks"
+        )
         native_cpu_b3lyp = (
             self._device_name == "cpu"
-            and self._ks_options is not None
-            and self._ks_options.method_ir.identity
-            == resolve_method("B3LYP", spin=self._ks_options.method_ir.spin).identity
+            and graph is not None
+            and (
+                matches_catalog_method(
+                    self._library,
+                    graph,
+                    f"b3lyp-{spin_suffix}",
+                    _native.BACKEND_CPU_REFERENCE,
+                    legacy_identifier="B3LYP",
+                )
+            )
         )
-        self._composite_rks_second_order = self._ks_options is not None and (
-            composite_stationary_second_order_eligible(self._ks_options.method_ir)
+        self._composite_rks_second_order = graph is not None and (
+            (
+                self._ks_options.has_nonlocal_correlation
+                and matches_catalog_method(
+                    self._library,
+                    graph,
+                    f"wb97m-v-{spin_suffix}",
+                    _native.BACKEND_CPU_REFERENCE
+                    if device == "cpu"
+                    else _native.BACKEND_CUDA,
+                    legacy_identifier="WB97M-V",
+                )
+            )
             or (
                 self._device_name == "cpu"
                 and (not basis_has_ecp or native_cpu_b3lyp)
@@ -1691,8 +1742,6 @@ class Calculator:
                 or self._ks_options.grid.partition_iterations == 3
             )
         ):
-            from generativeqc_compiler.method import resolve_method
-
             from ._named_ks import select_named_program
             from ._native_hessian import (
                 canonical_cuda_split_hybrid_domain,
@@ -1732,15 +1781,12 @@ class Calculator:
             ):
                 self._cuda_split_hybrid_stationary = (graph.identifier, split_domain)
             variational_available = has_cuda_r2scan_stationary_domain(self._library)
-            canonical_r2scan = variational_available and (
-                electronic.semantic_payload()
-                == resolve_method("R2SCAN", spin=electronic.spin).semantic_payload()
-            )
-            canonical_composite = (
-                variational_available
-                and graph.identifier.casefold() == "r2scan-3c"
-                and graph.semantic_payload()
-                == resolve_method("R2SCAN-3c", spin=graph.spin).semantic_payload()
+            canonical_r2scan, canonical_composite = (
+                _cuda_r2scan_stationary_catalog_matches(
+                    self._library, graph, electronic
+                )
+                if variational_available
+                else (False, False)
             )
             if self._dispersion_method_ir is not None and (
                 canonical_r2scan
@@ -1872,8 +1918,14 @@ class Calculator:
                 or native_cpu_exact_uks
                 or (
                     self._composite_rks_second_order
-                    and self._ks_options.method_ir.identity
-                    == resolve_method("PBE0").identity
+                    and graph.spin == "unpolarized"
+                    and matches_catalog_method(
+                        self._library,
+                        graph,
+                        "pbe0-rks",
+                        _native.BACKEND_CPU_REFERENCE,
+                        legacy_identifier="PBE0",
+                    )
                 )
             )
         ):
@@ -2074,10 +2126,12 @@ class Calculator:
             return True
         if graph.identifier != "R2SCAN-3c":
             return False
-        from generativeqc_compiler.method import resolve_method
+        from ._named_ks import matches_bound_catalog_manifest
 
-        canonical = resolve_method("R2SCAN-3c", spin=graph.spin)
-        return graph.manifest_identity == canonical.manifest_identity
+        selector = "r2scan-3c-uks" if graph.spin == "polarized" else "r2scan-3c-rks"
+        return matches_bound_catalog_manifest(
+            self._library, graph, selector, self._backend, legacy_identifier="R2SCAN-3c"
+        )
 
     def _default_properties(
         self, *, batch: bool = False, native_forces: bool = False
