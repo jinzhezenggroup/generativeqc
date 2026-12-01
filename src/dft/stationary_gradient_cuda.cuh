@@ -50,6 +50,7 @@ struct Owner {
   bool becke_binary_scaled_requested = false, becke_binary_scaled_automatic = true;
   // Forward-mode partition derivative without the phased pair panel.
   bool becke_analytic = true, becke_analytic_automatic = true;
+  size_t becke_analytic_adjustment_bytes{};
   double geometry_tolerance{};
   unsigned long long* becke_zero_seed_points{};
   bool becke_zero_seed_requested = true, becke_zero_seed_configured = false;
@@ -506,16 +507,16 @@ void launch_geometry(Owner& owner, cudaStream_t stream, generativeqc::dft::GridT
     // Normalization and owner folds use one warp per point.
     const unsigned point_blocks = blocks(32 * view.npoint, 128);
     phased.binary_scaled_products = false;
-    // Radii adjustments are tabled per atom block unless a block cannot hold
-    // every neighbor; that fallback evaluates each adjustment per pair.
-    const bool fallback = radii && na > stationary_becke_normalize_max_atoms;
+    const size_t adjustment_bytes = radii ? owner.becke_analytic_adjustment_bytes : 0;
+    // The table is independent of the fixed cooperative normalizer shape.
+    const bool fallback = radii && !adjustment_bytes;
     profile_record(owner, owner.becke_events[0], stream);
     phased_becke_atom<0><<<atom_blocks, 128, 0, stream>>>(phased);
     profile_record(owner, owner.becke_events[1], stream);
     if (fallback)
       analytic_becke_products<true><<<atom_blocks, 128, 0, stream>>>(phased);
     else
-      analytic_becke_products<false><<<atom_blocks, 128, 0, stream>>>(phased);
+      analytic_becke_products<false><<<atom_blocks, 128, adjustment_bytes, stream>>>(phased);
     profile_record(owner, owner.becke_events[2], stream);
     profile_record(owner, owner.becke_events[3], stream);
     analytic_becke_normalize<<<point_blocks, 128, 0, stream>>>(phased);
@@ -524,7 +525,7 @@ void launch_geometry(Owner& owner, cudaStream_t stream, generativeqc::dft::GridT
     if (fallback)
       analytic_becke_motion<true><<<atom_blocks, 128, 0, stream>>>(phased);
     else
-      analytic_becke_motion<false><<<atom_blocks, 128, 0, stream>>>(phased);
+      analytic_becke_motion<false><<<atom_blocks, 128, adjustment_bytes, stream>>>(phased);
     profile_record(owner, owner.becke_events[6], stream);
     analytic_becke_owner<<<point_blocks, 128, 0, stream>>>(phased);
     profile_record(owner, owner.becke_events[7], stream);
@@ -824,12 +825,27 @@ int stationary_configure_phased_becke_v1(void* pointer, size_t bytes, char* erro
       // Preserve the driver's type before crossing the stationary C ABI.
       throw DeviceRuntimeError(failure.what());
     }
-    // Widening inline cooperation does not qualify the analytic route that
-    // would evaluate radii adjustments per pair instead of tabling them.
-    // Keep the pair phases outside the table domain unless explicitly opted in.
+    // Keep automatic routing within the qualified domain; capacity only
+    // selects table residency for owners using the analytic route.
     if (owner->becke_analytic_automatic && (owner->becke_threads_per_point == 1 ||
                                             owner->atoms > stationary_becke_normalize_max_atoms))
       owner->becke_analytic = false;
+    if (owner->becke_analytic) {
+      const auto fits = [&](auto kernel, size_t requested) {
+        cudaFuncAttributes attributes{};
+        cuda_check(cudaFuncGetAttributes(&attributes, kernel));
+        return attributes.maxThreadsPerBlock >= 128 && attributes.maxDynamicSharedSizeBytes > 0 &&
+               requested <= size_t(attributes.maxDynamicSharedSizeBytes) &&
+               attributes.sharedSizeBytes <= size_t(property.sharedMemPerBlock) &&
+               requested <= size_t(property.sharedMemPerBlock) - attributes.sharedSizeBytes;
+      };
+      if (owner->atoms <= SIZE_MAX / sizeof(double)) {
+        const auto requested = owner->atoms * sizeof(double);
+        if (fits(analytic_becke_products<false>, requested) &&
+            fits(analytic_becke_motion<false>, requested))
+          owner->becke_analytic_adjustment_bytes = requested;
+      }
+    }
     auto input = phased_input(*owner, owner->points);
     phased_becke_indices<<<owner->atoms, 128, 0, owner->context.stream>>>(
         owner->atoms, const_cast<uint2*>(input.indices));
