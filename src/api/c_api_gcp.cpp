@@ -5,6 +5,10 @@
 #include "dft/dispersion/gcp_r2scan3c.hpp"
 #include "generativeqc/generativeqc.h"
 
+#if GENERATIVEQC_HAS_CUDA
+#include "dft/dispersion/gcp_resources.hpp"
+#endif
+
 namespace {
 
 generativeqc_status public_status(generativeqc::dft::dispersion::GCPStatus status) {
@@ -28,6 +32,27 @@ generativeqc_status public_status(generativeqc::dft::dispersion::GCPStatus statu
 extern "C" {
 
 const char* generativeqc_r2scan3c_gcp_provider_identity(void) { return "r2scan3c-gcp-cpu-v1"; }
+
+/** Shape-only quote for the retained CUDA gCP owner used in split planning. */
+GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_gcp_cuda_v1(std::uint32_t atoms,
+                                                                          std::uint64_t* output,
+                                                                          std::size_t count) {
+  if (!output || count != 2 || !atoms || atoms > INT_MAX / 3)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+#if GENERATIVEQC_HAS_CUDA
+  try {
+    const auto usage = generativeqc::dft::dispersion::r2scan3c_gcp_resource_usage(
+        GENERATIVEQC_BACKEND_CUDA, atoms);
+    output[0] = usage.host_bytes;
+    output[1] = usage.device_bytes;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception();
+  }
+#else
+  return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
+}
 
 generativeqc_status generativeqc_r2scan3c_gcp_evaluate(const int32_t* atomic_numbers,
                                                        uint32_t atom_count,
