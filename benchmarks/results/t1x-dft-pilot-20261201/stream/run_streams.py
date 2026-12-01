@@ -15,6 +15,8 @@ G4P_CONV is 'default' or 'CONV_TOL:CONV_TOL_GRAD' for the GPU4PySCF arms.
 RESIDUALS=1 adds the post-call GPU4PySCF residual diagnostics (tune only).
 WARMUP=1 computes each stream's uncounted warm-up structure first (measure).
 THREADS=<n> replaces the single math thread for every arm (thread check only).
+CACHE_ROOT=<dir> keeps one persistent cache directory per arm across streams,
+so every process after the first of an arm starts with warm kernel caches.
 """
 
 from __future__ import annotations
@@ -50,11 +52,14 @@ def main() -> int:
             if os.environ.get("THREADS"):
                 for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
                     env[key] = os.environ["THREADS"]
-            # Every arm starts from cold, empty per-process kernel caches.
-            env["CUPY_CACHE_DIR"] = str(out) + "-cupy-cache"
+            # Every arm starts from cold, empty per-process kernel caches, unless
+            # CACHE_ROOT asks for one persistent cache per arm (warm-cache start-up runs).
+            cache = (str(Path(os.environ["CACHE_ROOT"]) / arm.replace(":", "-")) if os.environ.get("CACHE_ROOT")
+                     else str(out))
+            env["CUPY_CACHE_DIR"] = cache + "-cupy-cache"
             if engine == "gqc":
-                env["GENERATIVEQC_STATIONARY_CACHE"] = str(out) + "-runtime-cache"
-                env["GENERATIVEQC_JIT_SCCACHE_ROOT"] = str(out) + "-jit-owners"
+                env["GENERATIVEQC_STATIONARY_CACHE"] = cache + "-runtime-cache"
+                env["GENERATIVEQC_JIT_SCCACHE_ROOT"] = cache + "-jit-owners"
             argv = [config["interpreters"][engine], "-B", "-u", str(HERE / "dft_stream.py"),
                     "--engine", engine, "--method", method, "--jk", jk,
                     "--geometries", str(inputs / "geometries.json"), "--stream", stream,
@@ -75,7 +80,9 @@ def main() -> int:
                 code = subprocess.call(argv, env=env, cwd=config["source"], stdout=log,
                                        stderr=subprocess.STDOUT)
             rows.append({"stream": stream, "arm": arm, "returncode": code,
-                         "wall_seconds": time.time() - tick, "start_unix": tick})
+                         "wall_seconds": time.time() - tick, "start_unix": tick,
+                         "cache": "persistent" if os.environ.get("CACHE_ROOT") else "empty",
+                         "arm_process_index": sum(1 for r in rows if r["arm"] == arm)})
             (out_root / "runs.json").write_text(json.dumps(rows, indent=1) + "\n")
             print("RUN", json.dumps(rows[-1]), flush=True)
     return 0

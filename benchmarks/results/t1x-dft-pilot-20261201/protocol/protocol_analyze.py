@@ -1,6 +1,6 @@
 """Compare protocol-variant records with the published Transition1x labels (run on qz CPU).
 
-Usage: python -I protocol_analyze.py LABELS.json RECORDS.jsonl[,MORE.jsonl] OUTPUT.json [REFERENCE_VARIANT]
+Usage: python -I protocol_analyze.py LABELS.json RECORDS.jsonl[,MORE.jsonl] OUTPUT.json [REFERENCE_VARIANT [GEOMETRIES.json]]
 
 Units. The labels were written by ASE 3.22.1 (``ase.units``, CODATA 2014) as
 ``E_h * Hartree`` in eV and ``-gradient * Hartree / Bohr`` in eV/Angstrom.
@@ -17,7 +17,11 @@ Per variant and stream, with d_i = label_i - computed_i:
   absolute and RMS).
 
 Variant-to-variant differences use the same statistics with the reference
-variant in place of the label. The output holds aggregates only.
+variant in place of the label. With GEOMETRIES.json the label-free invariance
+measures are added per variant: the largest net-force component and the
+largest net-torque component about the centroid (Eh/Bohr and Eh), which show
+how well each grid level keeps translational and rotational invariance. The
+output holds aggregates only.
 """
 
 from __future__ import annotations
@@ -73,8 +77,25 @@ def pooled(rows: list[dict]) -> dict:
     return out
 
 
-def main(labels_path: str, records_path: str, output: str, reference: str = "sph-direct-l3") -> None:
+ANGSTROM_PER_BOHR = 0.529177210903  # CODATA 2018, the factor the engines received coordinates with
+
+
+def invariance(samples: dict, geometry: dict) -> dict | None:
+    net_force, net_torque = [], []
+    for sid, row in samples.items():
+        if row["forces_hartree_per_bohr"] is None:
+            continue
+        f = np.asarray(row["forces_hartree_per_bohr"])
+        r = np.asarray(geometry["samples"][sid]) / ANGSTROM_PER_BOHR
+        net_force.append(float(np.abs(f.sum(axis=0)).max()))
+        net_torque.append(float(np.abs(np.cross(r - r.mean(axis=0), f).sum(axis=0)).max()))
+    return {"net_force": net_force, "net_torque": net_torque} if net_force else None
+
+
+def main(labels_path: str, records_path: str, output: str, reference: str = "sph-direct-l3",
+         geometries_path: str | None = None) -> None:
     labels = json.loads(Path(labels_path).read_text())
+    geometries = json.loads(Path(geometries_path).read_text()) if geometries_path else None
     by = defaultdict(lambda: defaultdict(dict))  # variant -> stream -> id -> row
     counts = defaultdict(lambda: defaultdict(int))
     for line in "\n".join(Path(p).read_text() for p in records_path.split(",")).splitlines():
@@ -87,10 +108,15 @@ def main(labels_path: str, records_path: str, output: str, reference: str = "sph
                      "source": "ase.units 3.22.1, CODATA 2014 constants and formulas"},
            "reference_variant": reference, "counts": {v: dict(c) for v, c in counts.items()},
            "label_dtypes": sorted({(s["energy_dtype"], s["forces_dtype"], s["positions_dtype"]) for s in labels.values()}),
-           "against_labels": {}, "against_reference": {}}
+           "against_labels": {}, "against_reference": {}, "invariance": {}}
     for variant, streams in by.items():
         rows_label, rows_ref, per_stream = [], [], {}
+        net_force, net_torque = [], []
         for stream, samples in streams.items():
+            found = invariance(samples, geometries[stream]) if geometries else None
+            if found:
+                net_force += found["net_force"]
+                net_torque += found["net_torque"]
             ids = list(samples)
             e = np.array([samples[i]["energy_hartree"] for i in ids])
             f = [samples[i]["forces_hartree_per_bohr"] for i in ids]
@@ -110,12 +136,18 @@ def main(labels_path: str, records_path: str, output: str, reference: str = "sph
                                         np.array([samples[i]["energy_hartree"] for i in common]),
                                         [samples[i]["forces_hartree_per_bohr"] for i in common]))
         out["against_labels"][variant] = {"pooled": pooled(rows_label), "per_stream": per_stream}
+        if net_force:
+            out["invariance"][variant] = {
+                "structures": len(net_force),
+                "net_force_max": max(net_force), "net_force_p50": float(np.median(net_force)),
+                "net_torque_max": max(net_torque), "net_torque_p50": float(np.median(net_torque)),
+                "net_torque_p99": float(np.quantile(net_torque, 0.99))}
         if rows_ref:
             out["against_reference"][variant] = pooled(rows_ref)
     Path(output).write_text(json.dumps(out, indent=1) + "\n")
     print(json.dumps({"units": out["units"], "counts": out["counts"], "label_dtypes": out["label_dtypes"],
                       "against_labels": {v: d["pooled"] for v, d in out["against_labels"].items()},
-                      "against_reference": out["against_reference"]}, indent=1))
+                      "against_reference": out["against_reference"], "invariance": out["invariance"]}, indent=1))
 
 
 if __name__ == "__main__":
