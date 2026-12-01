@@ -253,14 +253,31 @@ Prepared batch replay uses the same point program after geometry changes.
 
 The current molecular domain is POSIX CPU, binary64, Direct Coulomb,
 all-electron, and subject to the native grid, basis, convergence and stationary
-work bounds. Density fitting, mixed precision, preliminary SCF, extra
-exchange/dispersion, and second-order molecular response are not supported.
+work bounds. Density fitting, mixed precision, preliminary SCF, and extra
+exchange/dispersion are not supported by the Direct expression path.
 Nonfinite features/outputs and negative rho/tau fail without clipping or
 publishing successful results. There is no Python SCF callback, post-SCF
 substitution, or reference fallback. The explicit C++ compile needs the normal
 compiler cache and a trusted local cache directory; the artifact is native code.
 Preparation and execution never run the compiler. Built-in selectors keep their
 existing AOT path.
+
+For analytic molecular HVPs and dense Hessians, opt in with
+`xc.compile_expression_method(..., response_order=2)` and use the resulting
+method with `Calculator.hessian_vector_product` or `Calculator.hessian`.
+This requires an installed native CPU Hessian owner, an all-electron Direct
+FP64 RKS calculation and an original `("rho",)` expression in the bounded
+polynomial grammar. The compiler checks vacuum energy and finite derivative
+domains, including either spin at zero. No floor replaces a singular
+derivative. Nonpolynomial expressions, sigma/tau, UKS and CUDA are not admitted
+for molecular second order.
+
+The same explicitly compiled point artifact supplies the physical Fock and
+the second-order leaf. The native owner borrows this leaf from the accepted
+SCF generation and reuses the existing fixed-grid CPKS, moving-grid XC,
+Direct integral and nuclear sources. Dense Hessians assemble scalar columns
+from the same owner; there is no displaced production SCF or Python response
+fallback. Per-endpoint resource and convergence caps remain enforced.
 
 `method.method_ir` names the original expression, not a built-in functional;
 `calculator.ks_options.execution_plan` reports the user-expression lowerer.
