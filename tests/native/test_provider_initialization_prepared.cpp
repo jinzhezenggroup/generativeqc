@@ -120,7 +120,8 @@ extern "C" int generativeqc_resource_ecp_workspace_v1(std::size_t, std::size_t, 
 
 namespace generativeqc::scf {
 bool cpu_materialized_df_derivatives_requested() noexcept { std::abort(); }
-std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System&, bool, bool) {
+std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System&, bool, bool,
+                                                             bool) {
   std::abort();
 }
 namespace initial_guess {

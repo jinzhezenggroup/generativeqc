@@ -125,10 +125,22 @@ generativeqc_status generativeqc_ks_snapshot_cpu_nonlocal_compat_gradient_v1(
     double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* work,
     std::size_t work_count);
 
-/** Private CPU Direct compatibility publication. Returns five source-major
- * gradients: H' without residual ECP, Pulay, J, full-range K, and nuclei.
- * Receipt: numeric bytes, canonical shell quartets, primitive evaluations.
- * Both caller buffers remain untouched unless the live source succeeds. */
+/** Quote the live CPU Direct provider's owned source/weight capacity. This is
+ * not a recurrence-scratch or process-memory bound and does no integral work. */
+generativeqc_status generativeqc_ks_snapshot_cpu_direct_integral_gradient_capacity_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint64_t* bytes);
+/** Publish source-major [H' without residual ECP, Pulay, J, full-range K] from
+ * the exact prepared CPU Direct owner. ECP local/nonlocal components remain a
+ * separate diagnostic. Work is [owned numeric bytes, shell quartets, primitive
+ * evaluations, screened quartets]; bounds are omitted J/K bounds in Eh/Bohr.
+ * Owned bytes exclude recurrence scratch, allocator overhead and the retained
+ * SCF owner. Both caller buffers remain untouched on failure. */
+generativeqc_status generativeqc_ks_snapshot_cpu_direct_integral_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count, std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count,
+    double* omitted_bounds, std::size_t bound_count);
+/** Private density-fitted stationary integral publication. Returns four
+ * source-major [H', Pulay, J, K] blocks, with provider-specific scope in work. */
 generativeqc_status generativeqc_ks_snapshot_density_fitted_integral_gradient_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
     std::size_t count, std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count);

@@ -1565,7 +1565,9 @@ class PreparedBatch:
                     work["ecp_provider"] = "checked-native-cpu-two-grid-v1"
                 else:
                     work["hamiltonian_provider"] = "checked-native-cpu-all-electron-v1"
-                work["host_inventory"] = inventory
+                # The live source can add a route-specific reservation after
+                # snapshot binding; keep the inventory actually admitted.
+                work.setdefault("host_inventory", inventory)
                 return -np.asarray(result.gradient).copy(), work
             finally:
                 state._source.close()
