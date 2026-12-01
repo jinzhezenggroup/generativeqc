@@ -141,8 +141,8 @@ namespace generativeqc::dft {
 std::size_t grid_point_count(const core::System&, const GridSpec&) { std::abort(); }
 namespace dispersion {
 // This metadata-only probe must never size the real D4/gCP correction workspace.
-R2scan3cCorrectionResourceUsage ks_r2scan3c_resource_usage(
-    generativeqc_backend, std::span<const std::uint32_t>) {
+R2scan3cCorrectionResourceUsage ks_r2scan3c_resource_usage(generativeqc_backend,
+                                                           std::span<const std::uint32_t>) {
   std::abort();
 }
 }  // namespace dispersion
