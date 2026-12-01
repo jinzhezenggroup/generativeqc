@@ -317,6 +317,8 @@ def test_cuda_ecp_admission_failure_recovery_and_legacy_guard(
     with calc.prepare_batch([atoms]) as batch, NativeAO(atoms, basis=record) as basis:
         batch.execute(strict=True, properties=("energy",))
         state = StationaryKsState.from_native(batch, basis)
+        largest_quartet = max(len(shell.primitives) for shell in basis.shells) ** 4
+        assert largest_quartet > 1
 
         def forbidden(*args: typing.Any) -> None:
             pytest.fail("budget rejection occurred after ECP execution")
@@ -327,11 +329,14 @@ def test_cuda_ecp_admission_failure_recovery_and_legacy_guard(
             for kwargs in (
                 {"max_device_bytes": 1},
                 {"max_host_bytes": 1},
-                {"max_primitive_records": 1},
                 {"max_ecp_pair_samples": 1},
             ):
                 with pytest.raises(ValueError, match="budget"):
                     diagnostic(state, basis, compiler, **kwargs)
+            with pytest.raises(ValueError, match="descriptor exceeds primitive page"):
+                diagnostic(
+                    state, basis, compiler, max_primitive_records=largest_quartet - 1
+                )
             with pytest.raises(ValueError, match="max_primitive_records"):
                 diagnostic(state, basis, compiler, max_primitive_records=0)
 
@@ -346,7 +351,9 @@ def test_cuda_ecp_admission_failure_recovery_and_legacy_guard(
             with pytest.raises(RuntimeError, match="invalid compact CUDA ECP gradient"):
                 diagnostic(state, basis, compiler)
         # A selected provider may not fall back after a failure.
-        result = diagnostic(state, basis, compiler)
+        result = diagnostic(
+            state, basis, compiler, max_primitive_records=largest_quartet
+        )
         assert np.isfinite(result.gradient).all()
         with monkeypatch.context() as patch:
             patch.setattr(
