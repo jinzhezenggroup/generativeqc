@@ -4112,8 +4112,8 @@ class Calculator:
         shared derivative workspace for a linked Direct CPU KS fleet. This
         mode admits energy replay and Hessian-vector products, not forces.
         Admitted FP64 CUDA LDA/PBE plans with ``initial_guess=None`` can share
-        host capacity across prepared fleets. Direct plans remain energy-only;
-        fitted force replay requires an energy-and-forces plan and a linked
+        host capacity across prepared fleets. For both Direct and fitted plans,
+        force replay requires an energy-and-forces plan admitted by the linked
         stationary force provider.
         Qualified FP64 CPU Direct/DF r2SCAN-3c Hcore plans can share a complete
         KS plus D4/gCP host lease. Force replay requires an energy-and-forces

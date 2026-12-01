@@ -143,7 +143,7 @@ def test_fitted_rks_force_fleet_host_lease(
         systems, properties=properties
     ).require_feasible()
 
-    with HostResources(1 << 62) as probe:
+    with HostResources(plan.peak_bytes["host"]) as probe:
         with calculator.prepare_batch(
             systems, resource_plan=plan, host_resources=probe
         ):
