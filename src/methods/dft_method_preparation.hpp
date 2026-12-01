@@ -38,8 +38,8 @@ struct KsAuditControls {
 /** A detached, provider-free recipe shared by candidate replay and auditors. */
 struct KsBatchReplay {
   std::function<std::unique_ptr<PreparedBatch>()> prepare;
-  std::function<std::unique_ptr<PreparedBatch>(std::size_t, std::uint32_t,
-                                               std::span<const double>, KsAuditControls&)>
+  std::function<std::unique_ptr<PreparedBatch>(std::size_t, std::uint32_t, std::span<const double>,
+                                               KsAuditControls&)>
       prepare_auditor;
   explicit operator bool() const noexcept { return static_cast<bool>(prepare); }
 };

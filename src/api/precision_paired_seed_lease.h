@@ -88,9 +88,9 @@ GENERATIVEQC_API generativeqc_status generativeqc_internal_precision_seed_histor
 GENERATIVEQC_API generativeqc_status
 generativeqc_internal_precision_seed_history_prepare_auditor_v1(
     generativeqc_precision_seed_history* history, generativeqc_context* context,
-    const char* candidate_identity, uint32_t index, uint32_t role,
-    const double* coordinates, uint64_t coordinate_count,
-    generativeqc_precision_audit_controls_v1* controls, generativeqc_batch** batch);
+    const char* candidate_identity, uint32_t index, uint32_t role, const double* coordinates,
+    uint64_t coordinate_count, generativeqc_precision_audit_controls_v1* controls,
+    generativeqc_batch** batch);
 
 /* Capture one independent auditor into its nonzero slot, then consume and
  * destroy its warm-enabled native batch. The paired lease preserves candidate

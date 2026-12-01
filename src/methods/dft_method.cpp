@@ -3351,21 +3351,20 @@ class KsPreparedBatch final : public PreparedBatch,
     const bool unrestricted = ks_is_unrestricted(execution_plan_);
     const auto& dispersion = execution_plan_.dispersion;
     const bool supported_dispersion =
-        dispersion.kind == 0 ||
-        ((dispersion.kind == 1 || dispersion.kind == 2) && dispersion.s9 == 0.0 &&
-         dispersion.composite_profile == 0);
+        dispersion.kind == 0 || ((dispersion.kind == 1 || dispersion.kind == 2) &&
+                                 dispersion.s9 == 0.0 && dispersion.composite_profile == 0);
     if (index >= systems_.size() || backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
         !warm_enabled_ || execution_plan_.spin_channels != (unrestricted ? 2u : 1u) ||
         execution_plan_.range_exchange || execution_plan_.nonlocal_correlation ||
         execution_plan_.d4_correction || !supported_dispersion ||
-        execution_plan_.automatic_program ||
-        execution_plan_.automatic_restricted_program || execution_plan_.generated_split_hybrid ||
-        execution_plan_.full_range_exchange != 0.0 || execution_plan_.short_range_exchange != 0.0 ||
-        execution_plan_.long_range_exchange != 0.0 || execution_plan_.range_omega != 0.0 ||
+        execution_plan_.automatic_program || execution_plan_.automatic_restricted_program ||
+        execution_plan_.generated_split_hybrid || execution_plan_.full_range_exchange != 0.0 ||
+        execution_plan_.short_range_exchange != 0.0 || execution_plan_.long_range_exchange != 0.0 ||
+        execution_plan_.range_omega != 0.0 ||
         (execution_plan_.semilocal_family != dft::SemilocalFamily::Lda &&
          execution_plan_.semilocal_family != dft::SemilocalFamily::Pbe) ||
         ks_xc_functional_code(execution_plan_) !=
-        dft::semilocal_family_code(execution_plan_.semilocal_family) ||
+            dft::semilocal_family_code(execution_plan_.semilocal_family) ||
         options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
         options_.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
         // Rebuild only deterministic native Hückel starts; never copy a candidate density.
@@ -3375,9 +3374,8 @@ class KsPreparedBatch final : public PreparedBatch,
         options_.reference_provider_initialization ||
         options_.reference_provider_initialization_intent ||
         options_.reference_provider_initialization_owner || options_.nonlocal_grid_spec ||
-        options_.semilocal_exchange_scale != 1.0 ||
-        options_.semilocal_correlation_scale != 1.0 || !options_.resolved_fock_build ||
-        auxiliary_ || packed_eri_ || shell_eri_ || cold_damping_ ||
+        options_.semilocal_exchange_scale != 1.0 || options_.semilocal_correlation_scale != 1.0 ||
+        !options_.resolved_fock_build || auxiliary_ || packed_eri_ || shell_eri_ || cold_damping_ ||
         require_streamed_cpu_df_ ||
         !(items_[index].prepared_properties & GENERATIVEQC_PROPERTY_FORCES))
       return false;
@@ -3388,9 +3386,10 @@ class KsPreparedBatch final : public PreparedBatch,
     const auto spin = unrestricted ? scf::FockSpin::Unrestricted : scf::FockSpin::Restricted;
     if (strategy.backend != scf::FockBackend::Cpu ||
         strategy.precision != scf::FockPrecision::Float64 || spec.spin != spin ||
-        !coulomb.present || coulomb.coefficient != 1.0 || coulomb.op != scf::FockOperator::FullRange ||
-        coulomb.omega != 0.0 || coulomb.approximation != scf::FockApproximation::Exact ||
-        coulomb.cosx.version != 0 || spec.exchange.present)
+        !coulomb.present || coulomb.coefficient != 1.0 ||
+        coulomb.op != scf::FockOperator::FullRange || coulomb.omega != 0.0 ||
+        coulomb.approximation != scf::FockApproximation::Exact || coulomb.cosx.version != 0 ||
+        spec.exchange.present)
       return false;
 
     const auto& system = systems_[index];
@@ -3398,9 +3397,7 @@ class KsPreparedBatch final : public PreparedBatch,
     // broken-symmetry singlets retain the existing independent preparation.
     return system.electron_count > 0 && system.multiplicity == (unrestricted ? 2u : 1u) &&
            system.ecp_terms.empty() &&
-           std::ranges::all_of(system.atoms, [](const auto& atom) {
-             return atom.ecp_core == 0;
-           });
+           std::ranges::all_of(system.atoms, [](const auto& atom) { return atom.ecp_core == 0; });
   }
 
   bool audit_fleet_eligible() const noexcept {
@@ -3427,8 +3424,8 @@ class KsPreparedBatch final : public PreparedBatch,
     };
     auto inputs = std::make_shared<const RecipeInputs>(RecipeInputs{
         capabilities_, systems_, execution_plan_, options_, grid_spec_, backend_, device_,
-        warm_enabled_, auxiliary_, packed_eri_ ? packed_eri_->maximum_bytes : 0,
-        cold_damping_, require_streamed_cpu_df_, shell_eri_});
+        warm_enabled_, auxiliary_, packed_eri_ ? packed_eri_->maximum_bytes : 0, cold_damping_,
+        require_streamed_cpu_df_, shell_eri_});
 
     KsBatchReplay replay;
     replay.prepare = [inputs] {
@@ -3439,8 +3436,8 @@ class KsPreparedBatch final : public PreparedBatch,
     };
     if (audit_fleet_eligible()) {
       replay.prepare_auditor = [inputs](std::size_t index, std::uint32_t role,
-                                       std::span<const double> coordinates,
-                                       KsAuditControls& output) {
+                                        std::span<const double> coordinates,
+                                        KsAuditControls& output) {
         if (index >= inputs->systems.size() || role > 1)
           throw std::invalid_argument("invalid native KS audit recipe request");
         auto system = inputs->systems[index];
@@ -3465,9 +3462,9 @@ class KsPreparedBatch final : public PreparedBatch,
         output = {role, options.energy_tolerance, options.density_tolerance,
                   options.screening_tolerance};
         return std::make_unique<KsPreparedBatch>(
-            inputs->capabilities, std::vector<core::System>{std::move(system)},
-            inputs->execution, std::move(options), inputs->grid, inputs->backend, inputs->device,
-            true, std::nullopt, 0, nullptr, false, std::nullopt);
+            inputs->capabilities, std::vector<core::System>{std::move(system)}, inputs->execution,
+            std::move(options), inputs->grid, inputs->backend, inputs->device, true, std::nullopt,
+            0, nullptr, false, std::nullopt);
       };
     }
     return replay;

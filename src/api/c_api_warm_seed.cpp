@@ -382,14 +382,14 @@ extern "C" generativeqc_status generativeqc_internal_precision_seed_history_resu
   }
 }
 
-extern "C" generativeqc_status
-generativeqc_internal_precision_seed_history_prepare_auditor_v1(
+extern "C" generativeqc_status generativeqc_internal_precision_seed_history_prepare_auditor_v1(
     generativeqc_precision_seed_history* history, generativeqc_context* context,
-    const char* candidate_identity, uint32_t index, uint32_t role,
-    const double* coordinates, uint64_t coordinate_count,
-    generativeqc_precision_audit_controls_v1* controls, generativeqc_batch** batch) {
+    const char* candidate_identity, uint32_t index, uint32_t role, const double* coordinates,
+    uint64_t coordinate_count, generativeqc_precision_audit_controls_v1* controls,
+    generativeqc_batch** batch) {
   if (!history || !context || !candidate_identity || !batch || *batch || !coordinates ||
-      !coordinate_count || !controls || role > GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_FALLBACK_VERIFICATION)
+      !coordinate_count || !controls ||
+      role > GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_FALLBACK_VERIFICATION)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (!generativeqc::api::valid_descriptor(controls)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
 
@@ -402,19 +402,17 @@ generativeqc_internal_precision_seed_history_prepare_auditor_v1(
     if (index >= replay->atom_counts.size()) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     const auto expected_coordinates =
         static_cast<uint64_t>(replay->atom_counts[index]) * uint64_t{3};
-    if (coordinate_count != expected_coordinates ||
-        coordinate_count > SIZE_MAX / sizeof(double))
+    if (coordinate_count != expected_coordinates || coordinate_count > SIZE_MAX / sizeof(double))
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-    if (!replay->properties[index] ||
-        !(*replay->properties[index] & GENERATIVEQC_PROPERTY_FORCES))
+    if (!replay->properties[index] || !(*replay->properties[index] & GENERATIVEQC_PROPERTY_FORCES))
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     generativeqc::runtime::DeviceResourceScope resources(replay->ledger);
     generativeqc::methods::detail::KsAuditControls staged_controls{};
     auto staged_plan = replay->prepare_auditor(
-        index, role, std::span<const double>(coordinates, static_cast<std::size_t>(coordinate_count)),
+        index, role,
+        std::span<const double>(coordinates, static_cast<std::size_t>(coordinate_count)),
         staged_controls);
-    if (!staged_plan || staged_plan->size() != 1)
-      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    if (!staged_plan || staged_plan->size() != 1) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     const auto staged_properties = staged_plan->supported_properties(0);
     if (!staged_properties || !(*staged_properties & GENERATIVEQC_PROPERTY_FORCES))
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
