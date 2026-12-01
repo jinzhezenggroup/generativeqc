@@ -48,8 +48,10 @@ struct CpuStationaryIntegralGradient {
 /** Exhaustive is the reference for validating the bounded Direct shortcut. */
 enum class CpuStationaryForceScreening { Conservative, Exhaustive };
 
-/** Consume prepared full-range Fock exchange weights, never a named method selector.
- * The prepared calculation independently verifies physical/capability admission. */
+/** In a range-separated source decomposition, exchange is supplied by the
+ * separate SR/LR leaves, rather than by the primary Fock's full-range term. */
+enum class CpuStationaryForceExchange { PreparedFullRange, SeparateRangeSources };
+
 /** Consume occupation-weighted RKS D/W or separately occupied UKS alpha/beta
  * D/W using the prepared exact provider's
  * immutable system and compiler-emitted stationary AD weights. The method owner
@@ -68,7 +70,8 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     std::span<const double> weighted_density, std::size_t maximum_numeric_bytes,
     std::span<const double> beta_density = {}, std::span<const double> beta_weighted_density = {},
     CpuStationaryForceScreening screening = CpuStationaryForceScreening::Conservative,
-    bool include_ecp_residual = true);
+    bool include_ecp_residual = true,
+    CpuStationaryForceExchange exchange = CpuStationaryForceExchange::PreparedFullRange);
 
 /** CPU exact-LR cotangent for a prepared Direct or fitted primary. The
  * resolved Fock coefficient already incorporates the spin convention.

@@ -140,13 +140,20 @@ generativeqc_status borrow_cpu_direct_range_owner(generativeqc_batch& batch,
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
+generativeqc::scf::CpuStationaryForceExchange cpu_direct_integral_exchange(
+    const generativeqc_ks_snapshot& snapshot) {
+  using Exchange = generativeqc::scf::CpuStationaryForceExchange;
+  // The SCF primary full-range K is part of the SR/LR decomposition, not
+  // another physical source to add on top of the separate SR/LR gradients.
+  return snapshot.token.identity.model.range_correction ? Exchange::SeparateRangeSources
+                                                        : Exchange::PreparedFullRange;
+}
+
 generativeqc_status borrow_cpu_direct_integral_owner(
     generativeqc_batch& batch, const generativeqc_ks_snapshot& snapshot,
     generativeqc::methods::detail::KsHostDerivativeSources& sources, std::string& detail) {
   using namespace generativeqc;
-  if (snapshot.token.identity.determinant.model.backend != scf::FockBackend::Cpu ||
-      snapshot.token.identity.model.range_correction ||
-      snapshot.token.identity.model.nonlocal_correlation)
+  if (snapshot.token.identity.determinant.model.backend != scf::FockBackend::Cpu)
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   auto status = methods::detail::borrow_dft_host_derivative_sources(
       *batch.plan, snapshot.index, snapshot.token, sources, detail);
@@ -160,6 +167,9 @@ generativeqc_status borrow_cpu_direct_integral_owner(
                              term.op == scf::FockOperator::FullRange && term.omega == 0.0);
   };
   const auto spins = snapshot.token.identity.model.spins;
+  const bool hybrid =
+      strategy.spec.exchange.present &&
+      cpu_direct_integral_exchange(snapshot) == scf::CpuStationaryForceExchange::PreparedFullRange;
   if (strategy.backend != scf::FockBackend::Cpu || strategy.spec.derivative_order != 0 ||
       !strategy.spec.coulomb.present || strategy.spec.coulomb.coefficient != 1.0 ||
       !exact_full_range(strategy.spec.coulomb) || !exact_full_range(strategy.spec.exchange) ||
@@ -168,8 +178,7 @@ generativeqc_status borrow_cpu_direct_integral_owner(
       (spins != 1 && spins != 2) ||
       spins != (strategy.spec.spin == scf::FockSpin::Restricted ? 1U : 2U) ||
       !integrals::has_packaged_cpu_eri_shell_derivatives() ||
-      !scf::cpu_stationary_direct_force_work_admitted(*sources.system,
-                                                      strategy.spec.exchange.present, 0, 1))
+      !scf::cpu_stationary_direct_force_work_admitted(*sources.system, hybrid, 0, 1))
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   if (snapshot.stationary_density.size() != spins ||
       snapshot.stationary_weighted_density.size() != spins)
@@ -1659,8 +1668,11 @@ generativeqc_status generativeqc_ks_snapshot_cpu_direct_integral_gradient_capaci
     status = borrow_cpu_direct_integral_owner(*batch, *snapshot, sources, detail);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     const auto& spec = sources.fock->strategy().spec;
+    const bool hybrid = spec.exchange.present &&
+                        cpu_direct_integral_exchange(*snapshot) ==
+                            generativeqc::scf::CpuStationaryForceExchange::PreparedFullRange;
     const auto capacity = generativeqc::scf::cpu_stationary_direct_integral_gradient_capacity(
-        *sources.system, spec.exchange.present, snapshot->token.identity.model.spins == 2, false);
+        *sources.system, hybrid, snapshot->token.identity.model.spins == 2, false);
     status = check_current(*batch, *snapshot);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     *bytes = capacity;
@@ -1695,7 +1707,8 @@ generativeqc_status generativeqc_ks_snapshot_cpu_direct_integral_gradient_v1(
         maximum_bytes,
         spins == 2 ? std::span<const double>(snapshot->stationary_density[1]) : empty,
         spins == 2 ? std::span<const double>(snapshot->stationary_weighted_density[1]) : empty,
-        generativeqc::scf::CpuStationaryForceScreening::Conservative, false);
+        generativeqc::scf::CpuStationaryForceScreening::Conservative, false,
+        cpu_direct_integral_exchange(*snapshot));
     if (candidate.sources.size() != count || candidate.numeric_capacity > maximum_bytes ||
         !std::ranges::all_of(candidate.sources, [](double value) { return std::isfinite(value); }))
       return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
