@@ -229,7 +229,7 @@ def _ordinary_grid(source: str, trial: CudaScheduleTrial) -> str:
     requested_caps = (trial.device_budget_mib, trial.host_budget_mib)
     policy_call = ast.parse(
         "ordinary_cuda_force_limits(basis.natom, density_fitted=density_fitted, "
-        "hamiltonian=source.hamiltonian)",
+        "hamiltonian=source.hamiltonian, library=self._library)",
         mode="eval",
     ).body
     if ast.dump(budget.value) == ast.dump(policy_call):

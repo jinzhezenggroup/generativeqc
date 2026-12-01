@@ -3,6 +3,9 @@
 Status: implemented
 Date: 2026-11-11
 
+[The explicit-grid decision](2026-11-29-ks-explicit-grid-orbital-stopping.md)
+supersedes the grid admission below.
+
 ## Problem
 
 The force-stationarity repair in #3060 made a default full-range force request

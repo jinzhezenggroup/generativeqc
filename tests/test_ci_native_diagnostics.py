@@ -284,6 +284,9 @@ def test_workflow_keeps_diagnostics_in_failure_artifacts() -> None:
     preparation = source.split("      - name: Prepare bounded native diagnostics\n", 1)[
         1
     ].split("      - name:", 1)[0]
+    self_test = source.split("      - name: Test native diagnostics once\n", 1)[
+        1
+    ].split("      - name:", 1)[0]
     spec = importlib.util.spec_from_file_location(
         "ci_scope_workflow_contracts", ROOT / "tests/python/test_ci_prose_workflow.py"
     )
@@ -306,24 +309,21 @@ def test_workflow_keeps_diagnostics_in_failure_artifacts() -> None:
             ("success", ""),
             ("failure", "prose"),
         ):
-            expected = shard in {"core-a", "core-b", "core-c"} and not (
-                outcome == "success" and scope == "prose"
+            full = not (outcome == "success" and scope == "prose")
+            context = {
+                "matrix.shard": shard,
+                "steps.prose_scope.outcome": outcome,
+                "steps.prose_scope.outputs.scope": scope,
+            }
+            assert admission.selected(preparation, context) == (
+                full and shard in {"core-a", "core-b", "core-c"}
             )
-            assert (
-                admission.selected(
-                    preparation,
-                    {
-                        "matrix.shard": shard,
-                        "steps.prose_scope.outcome": outcome,
-                        "steps.prose_scope.outputs.scope": scope,
-                    },
-                )
-                == expected
+            assert admission.selected(self_test, context) == (
+                full and shard == "core-a"
             )
     assert "ccache --version" in preparation
     assert (
-        ".venv/bin/python -m pytest tests/test_ci_native_diagnostics.py -q"
-        in preparation
+        ".venv/bin/python -m pytest tests/test_ci_native_diagnostics.py -q" in self_test
     )
     assert '"${diagnostic_args[@]}"' in source
     wheels = (ROOT / ".github/workflows/wheels.yml").read_text()
@@ -718,8 +718,10 @@ def test_safe_workflow_preserves_threshold_coverage_and_limits() -> None:
     assert "failure() || cancelled()" in preservation
     assert "timeout-minutes: 2" in preservation
     assert "continue-on-error: true" in preservation
-    assert "path: .artifacts/" in preservation and "retention-days: 14" in preservation
-    assert ".venv/bin/python -m pytest tests/test_ci_native_diagnostics.py -q" in source
+    upload_paths = {line.strip() for line in preservation.splitlines()}
+    assert ".artifacts/" in upload_paths
+    assert "!.artifacts/pytest-${{ matrix.shard }}.xml" in upload_paths
+    assert "retention-days: 14" in preservation
 
 
 def test_safe_watchdog_reports_delay_for_gil_held_native_call(tmp_path: Path) -> None:

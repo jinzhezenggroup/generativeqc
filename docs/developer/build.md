@@ -131,9 +131,10 @@ kernels. The release preset keeps split compilation disabled by default.
 
 Linux NVIDIA builds default to `GENERATIVEQC_PRUNE_CUDA_ARCHIVES=ON`.
 The private Direct, GFN2 and native stationary archives first complete their own
-device links. Standalone stationary AOT libraries use the same device-closed
-archive ownership before their final shared-library link, retaining their public
-filenames, entry points and artifact manifests.
+device links. The Python stationary-force bundle uses the same device-closed
+archive ownership before linking `libgenerativeqc_stationary_force.so`. It links
+the shared s/p and s/p/d primitive inventories once each. Individual profile
+and domain manifests bind the shared binary hash to distinct force entry points.
 `nvprune` then creates separate host-link copies without the resolved relocatable
 device inputs, preserving all requested executable cubins, PTX and registration
 wrappers. Original archives remain available for device linking and incremental

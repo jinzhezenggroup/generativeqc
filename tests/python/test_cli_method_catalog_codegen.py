@@ -15,6 +15,19 @@ from generate_cli_method_catalog import render, rows
 
 
 class NativeMethodirProjectionTests(unittest.TestCase):
+    def test_cam_d4_catalog_keeps_range_and_correction(self) -> None:
+        table = {row.name: row for row in rows()}
+        for suffix in ("rks", "uks"):
+            bare = table[f"cam-b3lyp-{suffix}"]
+            corrected = table[f"cam-b3lyp-d4(bj-eeq-atm)-{suffix}"]
+            self.assertTrue(corrected.cpu)
+            self.assertFalse(corrected.cuda)
+            self.assertEqual(corrected.domain, bare.domain)
+            self.assertEqual(corrected.components, bare.components)
+            self.assertEqual(corrected.exchange, bare.exchange)
+            self.assertNotEqual(corrected.identity, bare.identity)
+            self.assertEqual(corrected.dispersion[0], 3)
+
     def test_b3lyp_bj_complete_native_program_uses_canonical_total_identity(
         self,
     ) -> None:
@@ -163,19 +176,8 @@ class NativeMethodirProjectionTests(unittest.TestCase):
                         },
                     )
                     self.assertEqual(row.exchange, ((1, 0.2, 0.0),))
-
-    def test_signed_hybrids_keep_the_subtracted_component(self) -> None:
-        table = {row.name: row for row in rows()}
-        for suffix in ("rks", "uks"):
-            for method, component, weight, exchange in (
-                ("b3lyp-mcm1", "LDA_C_VWN_RPA", -0.1779, 0.1986),
-                ("b3p86-nwchem", "LDA_C_PZ", -0.81, 0.20),
-            ):
-                with self.subTest(method=method, spin=suffix):
-                    row = table[f"{method}-{suffix}"]
-                    self.assertTrue(row.cpu)
-                    self.assertEqual(dict(row.components)[component], weight)
-                    self.assertEqual(row.exchange, ((1, exchange, 0.0),))
+            for method in ("b3lyp-mcm1", "b3p86-nwchem"):
+                self.assertFalse(table[f"{method}-{suffix}"].cpu)
 
     def test_render_is_deterministic_and_complete(self) -> None:
         catalog = rows()

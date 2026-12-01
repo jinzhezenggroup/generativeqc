@@ -26,7 +26,8 @@ def _translation_unit(source: str) -> str:
         "namespace generativeqc_grid_geometry_ad { "
         "struct Jet { double value, left, right, mixed; }; }",
     )
-    start = source.index("cudaError_t cuda_grid_geometry_workspace(")
+    # Keep the production extent query alongside the workspace it guards.
+    start = source.index("bool cuda_grid_tiled_cartesian_atom_extent(")
     workspace = source[
         start : source.index(
             "cudaError_t CudaGridGeometryResponse::authenticate(", start
@@ -39,8 +40,41 @@ def _translation_unit(source: str) -> str:
         + workspace
         + "}\n"
         + r"""
-int main() {
+#include "dft/cuda_ks_wb97mv_hessian.hpp"
+
+void check_dense_hessian_geometry() {
   using namespace generativeqc::dft;
+  // Spherical 6-31G* on five heavy atoms and three hydrogen atoms.
+  const CudaGridGeometryShape shape{8, 87, 76, 99'366, 0, 197};
+  CudaKsWb97mvHessianOptions ordinary;
+  ordinary.grid.max_workspace_bytes = ordinary.geometry.max_workspace_bytes = 32ULL << 30;
+  ordinary.exact.max_workspace_bytes = 16ULL << 30;
+  configure_wide_dense_cuda_hessian(ordinary);  // The aggregate lease is still too small.
+  configure_factored_dense_cuda_hessian(ordinary);
+  std::size_t bytes{};
+  assert(cuda_grid_geometry_workspace(shape, ordinary.geometry, bytes) == cudaErrorInvalidValue);
+  assert(bytes == 0);
+
+  auto leased = ordinary;
+  leased.max_device_bytes = 20ULL << 30;
+  configure_wide_dense_cuda_hessian(leased);
+  configure_factored_dense_cuda_hessian(leased);
+  std::size_t minimum{};
+  assert(cuda_grid_geometry_workspace(shape, leased.geometry, bytes, &minimum) == cudaSuccess);
+  assert(minimum && minimum <= bytes && bytes <= leased.geometry.max_workspace_bytes);
+
+  auto short_arena = leased.geometry;
+  short_arena.max_workspace_bytes = minimum - 1;
+  assert(cuda_grid_geometry_workspace(shape, short_arena, bytes) == cudaErrorInvalidValue);
+  assert(bytes == 0);
+}
+
+int main() {
+  check_dense_hessian_geometry();
+  using namespace generativeqc::dft;
+  assert(!cuda_grid_tiled_cartesian_atom_extent(0));
+  assert(cuda_grid_tiled_cartesian_atom_extent(97));
+  assert(!cuda_grid_tiled_cartesian_atom_extent(SIZE_MAX));
   CudaGridGeometryOptions options;
   CudaGridGeometryShape shape{2, 4, 2, 8, 0, 4};
   options.max_ao_primitive_terms = 20 * shape.points * shape.ao_primitive_terms;
@@ -84,6 +118,7 @@ def test_ao_incidence_bound_and_nonuniform_grid_compose(
             "-O0",
             f"-I{ROOT / 'tests/native/fixtures/hessian_budget'}",
             f"-I{ROOT / 'src'}",
+            f"-I{ROOT / 'include'}",
         ),
     )
     result = subprocess.run(

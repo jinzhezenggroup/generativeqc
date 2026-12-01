@@ -50,7 +50,9 @@ def registrations() -> dict:
         components = tuple(
             sorted((key, str(value)) for key, value in terms.items() if value)
         )
-        if not components or any(key not in supported for key, _ in components):
+        if not components or any(
+            key not in supported or Fraction(value) < 0 for key, value in components
+        ):
             continue
         if len(components) == 1 and components[0][1] == "1" and not spec.exact_exchange:
             continue

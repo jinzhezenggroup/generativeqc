@@ -125,7 +125,9 @@ def _certify(model: typing.Any, policy: SpinRootPolicy, work: _Work) -> _RealSpe
     """Rebuild the physical nonlinear Fock, then qualify H=2*A, never Fxc[D]."""
     reference = model.reference
     n = model.operator.dimension
-    if reference.overlap.shape[0] > policy.maximum_ao or n > policy.maximum_dimension:
+    if (
+        policy.maximum_ao is not None and reference.overlap.shape[0] > policy.maximum_ao
+    ) or (policy.maximum_dimension is not None and n > policy.maximum_dimension):
         raise SpinRootUnqualified("complete spin domain exceeds policy")
     workspace = (
         8 * (12 * n * n + 20 * n) + reference.numeric_bytes + model.workspace_bytes
@@ -234,7 +236,10 @@ def _recover_spin_root(
     if (
         type(retained_numeric_bytes) is not int
         or retained_numeric_bytes < 0
-        or reference.overlap.shape[0] > policy.maximum_ao
+        or (
+            policy.maximum_ao is not None
+            and reference.overlap.shape[0] > policy.maximum_ao
+        )
         or reserved + retained_numeric_bytes > policy.memory_budget_bytes
     ):
         raise SpinRootUnqualified(

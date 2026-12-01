@@ -107,6 +107,7 @@ generativeqc_status generativeqc_d4_batch_prepare(generativeqc_context* context,
     }
 
     std::uint64_t total_atoms = 0;
+    std::uint64_t maximum_atoms = 0;
     for (std::uint32_t system = 0; system < system_count; ++system) {
       const auto& input = systems[system];
       if (!generativeqc::api::valid_descriptor(&input)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
@@ -116,17 +117,27 @@ generativeqc_status generativeqc_d4_batch_prepare(generativeqc_context* context,
             "D4 systems require nonempty atomic numbers/coordinates and finite charge";
         return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
       }
-      if (input.atom_count >
-          static_cast<std::uint32_t>(generativeqc::dft::dispersion::kD4MaximumAtoms)) {
-        context->last_detail = "D4 system exceeds the production per-system atom bound";
+      if (!generativeqc::dft::dispersion::d4_runtime_atom_count_indexable(
+              context->state.executed_backend, input.atom_count)) {
+        context->last_detail = "D4 system exceeds the provider's atom indexing or workspace range";
         return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
       }
       total_atoms += input.atom_count;
+      maximum_atoms = std::max(maximum_atoms, static_cast<std::uint64_t>(input.atom_count));
       if (total_atoms > std::numeric_limits<std::uint32_t>::max() ||
           total_atoms > std::numeric_limits<std::size_t>::max() / 3u) {
         context->last_detail = "D4 ragged fleet exceeds the public offset domain";
         return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
       }
+    }
+    // Admit the complete layout before copying potentially large caller-owned inputs.
+    try {
+      (void)generativeqc::dft::dispersion::d4_resource_usage(context->state.executed_backend,
+                                                             system_count, total_atoms,
+                                                             maximum_atoms, model->maximum_bytes);
+    } catch (const std::bad_alloc&) {
+      context->last_detail = "D4 owner exceeds maximum_bytes";
+      return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
     }
     std::vector<std::uint32_t> offsets;
     std::vector<std::int32_t> atomic_numbers;

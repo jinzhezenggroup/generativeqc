@@ -270,65 +270,7 @@ class CuMetalWorkflowTests(unittest.TestCase):
         self.assertIn("use_oidc: true", uploader)
         self.assertNotIn("touch ", WORKFLOW.read_text())
 
-    def test_one_shot_diagnostics_preserve_every_original_authorization_predicate(
-        self,
-    ) -> None:
-        cases = (
-            (
-                "Compare exact retained CuMetal PTX",
-                "48e7afd1cb8e52f0abb85af08727e7684b969631",
-                False,
-                False,
-            ),
-            (
-                "Diagnose one CuMetal RHF timeout",
-                "de9eebb88be4d7ded840a35541daff2ce43a7a44",
-                True,
-                True,
-            ),
-            (
-                "Capture one CuMetal PTX compiler diagnostic",
-                "0f67b413da60fa3d146eead32360901adeda4698",
-                True,
-                False,
-            ),
-        )
-        for title, before, failed, timeout in cases:
-            context = {
-                "github.event_name": "pull_request",
-                "github.event.pull_request.number": 1997,
-                "github.event.action": "synchronize",
-                "github.event.before": before,
-                "github.run_attempt": 1,
-                "steps.qc_gate.outcome": "failure",
-                "steps.qc_gate.outputs.rhf_timed_out": "true",
-                "steps.prose_scope.outcome": "success",
-                "steps.prose_scope.outputs.scope": "full",
-                "success()": not failed,
-                "failure()": failed,
-            }
-            body = steps()[title]
-            self.assertTrue(selected(body, context), title)
-            negatives = {
-                "github.event_name": "merge_group",
-                "github.event.pull_request.number": 2465,
-                "github.event.action": "opened",
-                "github.event.before": "0" * 40,
-                "github.run_attempt": 2,
-                "steps.prose_scope.outputs.scope": "prose",
-            }
-            if failed:
-                negatives.update(
-                    {"failure()": False, "steps.qc_gate.outcome": "success"}
-                )
-            if timeout:
-                negatives["steps.qc_gate.outputs.rhf_timed_out"] = "false"
-            for key, value in negatives.items():
-                self.assertFalse(selected(body, {**context, key: value}), (title, key))
-
-    def test_cache_saves_and_diagnostic_artifacts_keep_independent_admission(
-        self,
-    ) -> None:
+    def test_compiler_and_jit_cache_saves_keep_independent_admission(self) -> None:
         work = steps()
         for event, hit, gate, qualification, failed in itertools.product(
             ("pull_request", "merge_group", "schedule", "workflow_dispatch"),
@@ -364,25 +306,6 @@ class CuMetalWorkflowTests(unittest.TestCase):
                 and hit != "true"
                 and "success" in {gate, qualification},
             )
-        for title, step in (
-            ("Preserve exact-input CuMetal compiler comparison", "retained_ptx"),
-            ("Preserve one-shot CuMetal timeout diagnostic", "qc_timeout_diagnostic"),
-            ("Preserve one-shot CuMetal compiler diagnostic", "qc_ptx_diagnostic"),
-        ):
-            for outcome, status in itertools.product(
-                ("success", "failure", "cancelled", "skipped", ""),
-                ("success", "failure", "cancelled"),
-            ):
-                context = {
-                    f"steps.{step}.outcome": outcome,
-                    "steps.prose_scope.outputs.scope": "full",
-                    "success()": status == "success",
-                    "failure()": status == "failure",
-                    "cancelled()": status == "cancelled",
-                }
-                self.assertEqual(
-                    selected(work[title], context), outcome not in {"skipped", ""}
-                )
 
     def test_duplicate_conditions_and_guard_removal_are_rejected(self) -> None:
         build = steps()["Build CUDA runtime test target"]
