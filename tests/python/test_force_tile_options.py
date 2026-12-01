@@ -8,13 +8,13 @@ from generativeqc import GridSpec, KsOptions, _native
 from generativeqc.ks import native_ks_options, resolve_ks_options
 
 
-@pytest.mark.parametrize("value", [0, -1, 4097, True, 2.0, "1024"])
+@pytest.mark.parametrize("value", [0, -1, 2**31, True, 2.0, "1024"])
 def test_force_tile_rejects_invalid_bounds(value: object) -> None:
     with pytest.raises(ValueError, match="force_tile_points"):
         KsOptions(force_tile_points=value)
 
 
-@pytest.mark.parametrize("tile", [1, 1024, 4096])
+@pytest.mark.parametrize("tile", [1, 1024, 8192])
 @pytest.mark.parametrize("precision", [None, (1e-7, 2e-7, 3e-7)])
 @pytest.mark.parametrize("separate_grid", [False, True])
 def test_force_tile_transport_preserves_scf_and_scientific_controls(

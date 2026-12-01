@@ -81,11 +81,15 @@ closed instead of falling back.
 
 The Python batch interface also accepts a shared `HostResources` pool for
 all-electron Direct FP64 CUDA LDA/PBE RKS and UKS with through-d shells,
-device-fused XC and `initial_guess=None`. Use an explicit
-`properties=("energy",)` resource plan and pass it to `prepare_batch` with
-the pool. The native owner checks host capacity before copying batch topology
-or creating device providers. A pooled batch defaults to energy-only replay;
-the lease does not admit forces, Hessians, fitted Fock, or corrections.
+device-fused XC and `initial_guess=None`. Use an explicit resource plan for
+`properties=("energy",)` or `properties=("energy", "forces")` and pass it to
+`prepare_batch` with the pool. Force plans require native analytic-force
+support for every prepared system; an energy-only plan cannot be upgraded to
+forces. Force-capable leases charge the native Direct Fock host envelope, the
+native stationary AO-map host capacity, and the aggregate force-output extent.
+The native owner checks host capacity before copying batch topology or creating
+device providers. Hessians, fitted Fock, corrections, response, and compatibility
+Python force evaluation are outside this lease.
 
 Budgeted all-electron FP64 CUDA ωB97M-V forces require a native stationary
 capacity receipt for every item. Direct and CUDA density-fitted full-range
@@ -159,6 +163,10 @@ and 2 use rational-Legendre radial and Legendre-trapezoid angular rules, with
 an equal-radius Becke partition; version 3 adds `radial-v1` angular pruning.
 Their element radii scale radial points and Jacobians. These legacy grids
 remain available for reproducibility and elements outside the new table.
+Both unpruned and pruned grids support the same radial and polar Legendre
+orders (1–512). Azimuth rings require at least three points and must fit the
+descriptor's `uint32_t` field. Larger grids still have to fit the full point
+count and resource budgets; pruning does not silently clip either axis.
 
 The native descriptor layout is unchanged. Version 4 stores level in
 `radial_points` and requires both angular fields to be zero. A null radius
@@ -307,8 +315,10 @@ requiring at least 512 AOs, 524288 grid points and 1 GiB free device memory:
 density-fitted owners use 512 SCF points and Direct owners 1024. Other nonlocal
 owners, including low-rate FP64 devices, retain 256.
 
-`force_tile_points` independently bounds CUDA stationary-force batches (1..4096
-points). When omitted, an explicit SCF tile is inherited. With automatic SCF,
+`force_tile_points` independently bounds CUDA stationary-force batches. An
+explicit bound is a positive signed 32-bit point count, subject to the force
+owner's working-storage and work limits. When omitted, an explicit SCF tile is
+inherited. With automatic SCF,
 ordinary CUDA semilocal XC also defaults to 1024 force points, so a bare call
 uses the same two-consumer schedule as an explicit 1024-point SCF tile.
 Nonlocal large strict-FP64, gradient-dependent RKS owners, both Direct and

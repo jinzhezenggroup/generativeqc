@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from test_ci_prose_workflow import expression
+from test_ci_prose_workflow import condition, expression
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -105,6 +105,7 @@ def test_required_merge_group_jobs_use_the_liveness_gate() -> None:
             "cuda-compile",
             "cuda-resources",
             "cuda-direct-aot",
+            "python-native",
             "python",
         ),
         "cumetal-cuda.yml": ("cuda-tests",),
@@ -119,11 +120,19 @@ def test_required_merge_group_jobs_use_the_liveness_gate() -> None:
         for job in jobs:
             section = _job(source, job)
             job_header = section.split("\n    steps:\n", 1)[0]
-            assert "needs: merge_queue_liveness" in job_header
-            assert (
-                "if: needs.merge_queue_liveness.outputs.active != 'false'" in job_header
+            needs = re.search(
+                r"^    needs:(.*(?:\n      - [^\n]+)*)", job_header, re.MULTILINE
             )
-            assert "always()" not in job_header
+            assert needs and "merge_queue_liveness" in re.findall(r"[\w-]+", needs[1])
+            admission = condition(job_header, indent=4)
+            for output, admitted in (("false", False), ("true", True), ("", True)):
+                context = {
+                    "github.event_name": "merge_group",
+                    "needs.merge_queue_liveness.outputs.active": output,
+                }
+                active = bool(expression(admission, context))
+                assert active is admitted, (filename, job, output)
+            assert "always()" not in admission
 
 
 def test_merge_group_concurrency_preserves_running_same_ref_runs() -> None:

@@ -30,8 +30,8 @@ class InitialGuessSpec:
     guess; a failed seeded target gets one core retry. Allocation failures
     propagate. This is not an automatic profitability or ground-state claim.
 
-    With no explicit cap, Hückel reserves its checked shape-dependent numeric
-    bound; other providers default to 256 MiB. This excludes allocator/object/
+    With no explicit cap, MINAO and Hückel reserve their checked shape-dependent
+    numeric bounds; HF and LDA default to 256 MiB. This excludes allocator/object/
     runtime overhead and the target owner. ResourceBudget composes both host
     inventories.
     """
@@ -59,7 +59,7 @@ class InitialGuessSpec:
                 raise ValueError(f"{name} must be an integer in [{low}, {high}]")
         cap = self.maximum_numeric_bytes
         if cap is None:
-            if self.kind != "huckel":
+            if self.kind in ("hf", "lda"):
                 object.__setattr__(self, "maximum_numeric_bytes", 256 << 20)
         elif type(cap) is not int or not 1 <= cap < 2**63:
             raise ValueError(
@@ -128,7 +128,7 @@ class InitialGuessSpec:
         )
 
     def _numeric_byte_limit(self, required: int) -> int:
-        """Zero encodes default Hückel admission in the descriptor only."""
+        """Zero in the descriptor defers the MINAO/Hückel default to topology."""
         return (
             required
             if self.maximum_numeric_bytes is None
@@ -990,9 +990,11 @@ def with_initial_guess_resources(
             # The same complete preparation bound is used by native admission.
             # One output matrix is retained separately for every batch member;
             # preparation is serialized, so only the largest remainder is live.
-            workspace = _minao_numeric_capacity(n, numbers, calculator._library) - seed
+            capacity = _minao_numeric_capacity(n, numbers, calculator._library)
+            if capacity > policy._numeric_byte_limit(capacity):
+                continue
             retained = checked_bytes(retained + seed)
-            largest_workspace = max(largest_workspace, workspace)
+            largest_workspace = max(largest_workspace, capacity - seed)
         if automatic_cpu:
             schedule["initial_guess_execution"] = "native-auto-cpu-v1"
             schedule["initial_guess_resolved_kinds"] = resolved_kinds

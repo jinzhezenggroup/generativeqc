@@ -187,6 +187,7 @@ struct PreparedFockPlan::Impl {
   FockPreparationDiagnostic diagnostic;
   integrals::IntegralData exact;
   std::optional<integrals::PackedSphericalEri> packed_eri;
+  std::optional<integrals::CoulombShellStream> shell_eri;
   std::vector<double> range_eri;
   FockOperator range_operator{FockOperator::FullRange};
   double range_omega{};
@@ -256,13 +257,25 @@ struct PreparedFockPlan::Impl {
        std::size_t budget, unsigned retained_direct_derivative_order,
        unsigned retained_fitted_derivative_order_input,
        FockOccupiedProjectionReservation projection_reservation_input,
-       std::optional<CpuPackedEriPreparation> packed_request)
+       std::optional<CpuPackedEriPreparation> packed_request,
+       std::optional<CpuShellEriPreparation> shell_request)
       : orbital(system),
         device_id(strategy.backend == FockBackend::Cuda ? device : -1),
         requested_budget(strategy.backend == FockBackend::Cuda ? budget : 0),
         retained_fitted_derivative_order(retained_fitted_derivative_order_input),
         projection_reservation(projection_reservation_input) {
     validate_resolved_fock_build(strategy);
+    if (shell_request) {
+      const auto full_range_exact = [](const FockTermSpec& term) {
+        return !term.present || (term.approximation == FockApproximation::Exact &&
+                                 term.op == FockOperator::FullRange);
+      };
+      if (packed_request || strategy.backend != FockBackend::Cpu ||
+          strategy.spec.derivative_order || retained_direct_derivative_order ||
+          retained_fitted_derivative_order || !has_full_range_exact_values(strategy.spec) ||
+          !full_range_exact(strategy.spec.coulomb) || !full_range_exact(strategy.spec.exchange))
+        throw std::invalid_argument("shell ERI preparation requires full-range exact CPU values");
+    }
     if (packed_request) {
       validate_packed_eri_request(strategy, *packed_request);
       if (retained_direct_derivative_order || retained_fitted_derivative_order)
@@ -334,7 +347,12 @@ struct PreparedFockPlan::Impl {
         runtime::df_progress::number("packed_eri_streamed_reduction",
                                      contraction == PackedEriContraction::Streamed ? 1 : 0);
       }
-      auto ints = integrals::build_integrals(system, derivatives, full_exact && !packed_eri);
+      if (shell_request) {
+        shell_eri.emplace(system, 1e-12, shell_request->maximum_cache_bytes);
+        runtime::df_progress::number("shell_eri_retained_bytes", shell_eri->capacity_bytes());
+      }
+      auto ints =
+          integrals::build_integrals(system, derivatives, full_exact && !packed_eri && !shell_eri);
       if (range_exact) {
         range_operator = strategy.spec.exchange.op;
         range_omega = strategy.spec.exchange.omega;
@@ -368,7 +386,7 @@ struct PreparedFockPlan::Impl {
         return term.approximation == FockApproximation::Exact
                    ? CpuFockProviderView(data, range_exact ? &range_eri : nullptr, range_operator,
                                          range_omega, packed_eri ? &*packed_eri : nullptr,
-                                         contraction)
+                                         contraction, shell_eri ? &*shell_eri : nullptr)
                    : CpuFockProviderView(*fitted);
       };
       cpu_view.emplace(strategy, data.nbf, data.ncoord, provider(strategy.spec.coulomb),
@@ -471,7 +489,7 @@ struct PreparedFockPlan::Impl {
         prefer_md_streamed = md_bytes && static_cast<long double>(md_bytes) * 4 < raw_bytes;
       }
 #endif
-      const auto plan_values = [&](std::size_t n, std::size_t a, std::size_t fixed) {
+      const auto plan_conservative_values = [&](std::size_t n, std::size_t a, std::size_t fixed) {
         if (prefer_md_streamed)
           return plan_streamed_density_fitting_tiles(n, a, plan_budget, fixed);
         // Packed-raw is not an admitted borrowed-response consumer and does
@@ -506,6 +524,30 @@ struct PreparedFockPlan::Impl {
           }
         }
         return tiles;
+      };
+      // Only a rejected automatic pure-J owner needs a live query. Leave
+      // portable inventory, explicit storage contracts and the response
+      // allowance unchanged. The selected quote remains bound at setup.
+      std::optional<std::size_t> metric_workspace;
+      const auto plan_values = [&](std::size_t n, std::size_t a, std::size_t fixed) {
+#if GENERATIVEQC_HAS_CUDA
+        if (metric_workspace)
+          return plan_quoted_streamed_density_fitting_tiles(n, a, plan_budget, fixed,
+                                                            *metric_workspace);
+        try {
+          return plan_conservative_values(n, a, fixed);
+        } catch (const DensityFittingBudgetError&) {
+          if (!coulomb_only_packing ||
+              diagnostic.variant.df_pair_storage_request != DfPairStorageRequest::Automatic)
+            throw;
+          metric_workspace = quote_cuda_df_metric_workspace(device, a);
+          if (!metric_workspace || *metric_workspace >= df_eigen_workspace_allowance(a)) throw;
+          return plan_quoted_streamed_density_fitting_tiles(n, a, plan_budget, fixed,
+                                                            *metric_workspace);
+        }
+#else
+        return plan_conservative_values(n, a, fixed);
+#endif
       };
       // Reuse the existing tile planner before and after source metadata is
       // known. Value/response ownership comes from the shared DF resource policy.
@@ -604,12 +646,17 @@ struct PreparedFockPlan::Impl {
         const auto reserve = cuda_df_md_coulomb_reservation(system, *auxiliary, plan_budget);
         if (reserve && reserve < plan_budget) {
           try {
-            tiles = prefer_md_streamed
-                        ? plan_streamed_density_fitting_tiles(nbf, naux, plan_budget - reserve,
-                                                              metadata_bytes)
-                        : plan_requested_density_fitting_tiles(
-                              diagnostic.variant.df_pair_storage_request, 1, nbf, naux, nbf, 0,
-                              plan_budget - reserve, metadata_bytes, true, 0, true);
+            if (metric_workspace) {
+              tiles = plan_quoted_streamed_density_fitting_tiles(nbf, naux, plan_budget - reserve,
+                                                                 metadata_bytes, *metric_workspace);
+            } else {
+              tiles = prefer_md_streamed
+                          ? plan_streamed_density_fitting_tiles(nbf, naux, plan_budget - reserve,
+                                                                metadata_bytes)
+                          : plan_requested_density_fitting_tiles(
+                                diagnostic.variant.df_pair_storage_request, 1, nbf, naux, nbf, 0,
+                                plan_budget - reserve, metadata_bytes, true, 0, true);
+            }
           } catch (const DensityFittingBudgetError&) {
             // The ordinary plan already fits. Optional owner storage must not
             // turn a supported low-memory calculation into a preparation error.
@@ -631,6 +678,8 @@ struct PreparedFockPlan::Impl {
       runtime::df_progress::number("resolved_response_budget_bytes", resolved.response_bytes);
       runtime::df_progress::number("observed_free_device_bytes", resolved.observed_free_bytes);
       runtime::df_progress::number("value_peak_bytes", tiles.peak_workspace_bytes);
+      if (metric_workspace)
+        runtime::df_progress::number("quoted_metric_workspace_bytes", *metric_workspace);
 #if GENERATIVEQC_HAS_CUDA
       runtime::df_progress::number("optional_value_ceiling_bytes", optional_ceiling);
       runtime::df_progress::number("optional_source_rebalanced", rebalanced_source);
@@ -657,7 +706,7 @@ struct PreparedFockPlan::Impl {
       checked(create_cuda_density_fitting_jk_plan_from_source(
                   device, &raw_source, 1, nbf, naux, metrics, strategy.metric_relative_threshold,
                   tiles.auxiliary_tile, tiles.ao_pair_tile, &raw_plan, diagnostic.fitted, detail,
-                  tiles.stores_full_three_center, tiles.value_storage),
+                  tiles.stores_full_three_center, tiles.value_storage, 0, metric_workspace),
               detail);
       cuda_df.reset(raw_plan);
 #if GENERATIVEQC_HAS_CUDA
@@ -707,10 +756,11 @@ PreparedFockPlan::PreparedFockPlan(const core::System& system, const core::Syste
                                    unsigned retained_direct_derivative_order,
                                    unsigned retained_fitted_derivative_order,
                                    FockOccupiedProjectionReservation projection_reservation,
-                                   std::optional<CpuPackedEriPreparation> packed_eri)
+                                   std::optional<CpuPackedEriPreparation> packed_eri,
+                                   std::optional<CpuShellEriPreparation> shell_eri)
     : impl_(std::make_unique<Impl>(
           system, auxiliary, strategy, device, budget, retained_direct_derivative_order,
-          retained_fitted_derivative_order, projection_reservation, packed_eri)) {}
+          retained_fitted_derivative_order, projection_reservation, packed_eri, shell_eri)) {}
 PreparedFockPlan::~PreparedFockPlan() = default;
 PreparedFockPlan::PreparedFockPlan(const core::System& system, integrals::IntegralData values,
                                    FockSpin spin, FockBackend backend, int device,
@@ -797,8 +847,10 @@ std::size_t PreparedFockPlan::cpu_observation_capacity() const noexcept {
                                  data.hcore_derivative, data.eri_derivative,
                                  data.nuclear_repulsion_derivative, impl_->range_eri),
       impl_->overlap_cache.numeric_capacity_bytes());
-  const auto orbital = runtime::add_capacity(
-      orbital_without_packed, impl_->packed_eri ? impl_->packed_eri->capacity_bytes() : 0);
+  const auto orbital = runtime::add_capacity(orbital_without_packed,
+                                             impl_->packed_eri ? impl_->packed_eri->capacity_bytes()
+                                             : impl_->shell_eri ? impl_->shell_eri->capacity_bytes()
+                                                                : 0);
   return fitted ? runtime::add_capacity(
                       orbital,
                       runtime::vector_capacities(

@@ -9,6 +9,41 @@ from test_r1_native_forces import forbid_python_force
 from test_treutler_endpoints import WATER, reference, require_endpoint
 
 
+@pytest.mark.parametrize(
+    ("name", "libxc_id"), (("B3LYP3", 394), ("B3LYP5", 475), ("MB3LYP-RC04", 437))
+)
+@pytest.mark.parametrize("spin", (0, 1))
+def test_slater_exchange_hybrids_match_libxc_molecular_energy(
+    name: str, libxc_id: int, spin: int
+) -> None:
+    """Use Libxc registration IDs to avoid substituting a B3LYP alias."""
+    require_endpoint("cpu")
+    calculator = Calculator(
+        method=f"{name}-{'uks' if spin else 'rks'}",
+        basis="sto-3g",
+        basis_representation="spherical",
+        device="cpu",
+        precision="fp64",
+        initial_guess=None,
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+        ks_options=KsOptions(grid=GridSpec.treutler(0)),
+    )
+    result = calculator.singlepoint(
+        WATER, charge=spin, multiplicity=spin + 1, properties=("energy",)
+    )
+    energy, _ = reference(
+        calculator,
+        fitted=False,
+        functional=str(libxc_id),
+        spin=spin,
+        forces=False,
+        grid_level=0,
+    )
+    assert result.converged
+    assert abs(result.energy - energy) < 2e-8
+
+
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
 @pytest.mark.parametrize("name", ("RSCAN0", "R2SCAN0"))
 @pytest.mark.parametrize("spin", (0, 1))

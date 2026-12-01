@@ -89,6 +89,7 @@ void check_compact_preliminary_inventory() {
     auto policy = *preliminary_options(&descriptor);
     const auto native = cpu_direct_preliminary_inventory(system, policy, false);
     const bool huckel = kind == GENERATIVEQC_INITIAL_GUESS_HUCKEL;
+    const bool topology_budget = huckel || kind == GENERATIVEQC_INITIAL_GUESS_MINAO;
     const auto query = [&](const auto& shape) {
       return generativeqc_resource_preliminary_cpu_shape_v1(
           &descriptor, shape.data(), shape.size(), elements.data(), elements.size(),
@@ -99,7 +100,7 @@ void check_compact_preliminary_inventory() {
                 result[1] == native.maximum_numeric_bytes && result[2] == native.seed_bytes &&
                 result[3] == native.workspace_bytes && result[4] == 0,
             "compact and normalized CPU preliminary inventories disagree");
-    require(result[1] == (huckel ? result[0] : 256U << 20),
+    require(result[1] == (topology_budget ? result[0] : 256U << 20),
             "zero descriptor cap did not resolve to the provider default");
     descriptor.maximum_numeric_bytes = native.required_numeric_bytes - 1;
     require(query(topology) == 0 && result[0] == native.required_numeric_bytes &&

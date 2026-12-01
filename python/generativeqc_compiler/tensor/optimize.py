@@ -680,6 +680,10 @@ def prepare_for_backend(
     )
     if not allow_cpu_where and any(node.op == "where" for node in prepared.live_nodes):
         raise ValueError(f"{backend} TensorIR lowering does not support where")
+    if backend not in ("cpu", "cuda") and any(
+        node.op == "concat" for node in prepared.live_nodes
+    ):
+        raise ValueError(f"{backend} TensorIR lowering does not support concat")
     if not allow_cpu_boolean and any(
         node.spec.dtype == "bool"
         or node.op

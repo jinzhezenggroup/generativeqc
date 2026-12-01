@@ -67,8 +67,17 @@ void operator delete[](void* p, std::size_t) noexcept { allocation_probe::releas
 
 using cudaError_t = int;
 using cudaStream_t = void*;
-constexpr int cudaSuccess = 0, cudaStreamNonBlocking = 1, cudaMemcpyHostToDevice = 1;
-namespace fake_cuda { unsigned allocations = 0, streams = 0; }
+constexpr int cudaSuccess = 0, cudaErrorMemoryAllocation = 2;
+constexpr int cudaStreamNonBlocking = 1, cudaMemcpyHostToDevice = 1;
+namespace fake_cuda {
+unsigned allocations = 0, streams = 0;
+cudaError_t last_error = cudaSuccess;
+}
+cudaError_t cudaGetLastError() {
+  const auto status = fake_cuda::last_error;
+  fake_cuda::last_error = cudaSuccess;
+  return status;
+}
 int cudaGetDevice(int* device) { *device = 0; return cudaSuccess; }
 int cudaSetDevice(int) { return cudaSuccess; }
 int cudaStreamCreateWithFlags(cudaStream_t* stream, unsigned) {
@@ -93,10 +102,15 @@ namespace generativeqc::runtime {
 namespace cuda_trace {
 void trace_counter(const char*, std::size_t) {}
 }
-int resource_cuda_malloc(void** out, std::size_t bytes) {
+int resource_cuda_malloc(void** out, std::size_t bytes, bool* host_oom = nullptr) {
+  // This double models device storage, not the runtime's host allocation ledger.
+  if (host_oom) *host_oom = false;
   auto* p = static_cast<allocation_probe::Header*>(
       std::malloc(sizeof(allocation_probe::Header) + bytes));
-  if (!p) return 1;
+  if (!p) {
+    fake_cuda::last_error = cudaErrorMemoryAllocation;
+    return cudaErrorMemoryAllocation;
+  }
   *p = {bytes, false};
   *out = p + 1;
   ++fake_cuda::allocations;

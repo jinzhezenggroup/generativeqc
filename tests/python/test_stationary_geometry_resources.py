@@ -34,7 +34,7 @@ SHAPE = {
 
 
 @pytest.mark.parametrize("architecture", ["sm_80", "sm_89", "sm_90", "sm_120"])
-@pytest.mark.parametrize("atoms", [1, 3, 6, 11, 12, 24, 32, 33, 48, 96, 128])
+@pytest.mark.parametrize("atoms", [1, 3, 6, 11, 12, 24, 32, 33, 144, 240, 300])
 def test_automatic_cooperation_follows_resource_caps_and_shape(
     architecture: str, atoms: int
 ) -> None:
@@ -46,8 +46,14 @@ def test_automatic_cooperation_follows_resource_caps_and_shape(
     generic = plan_stationary_cuda_resources(
         **shape, target=target, budget_bytes=1 << 30, cooperative_becke=False
     )
+    # At 240 and 300 atoms a 48 KiB block fits only three and two rows.
+    expected_rows = {144: 4, 240: 3, 300: 2}
+    rows = expected_rows.get(atoms, 4)
+    pairs = atoms * (atoms - 1) // 2
+    states = pairs if atoms <= 32 else rows * (2 * atoms - rows - 1) // 2
     expected_threads = BECKE_COOPERATIVE_THREADS if atoms >= 12 else 1
     assert automatic.becke_threads_per_point == expected_threads
+    assert automatic.becke_shared_bytes == (16 + 64 * states if atoms >= 12 else 0)
     assert generic.becke_threads_per_point == 1
     assert automatic.allocation_bytes == generic.allocation_bytes
     assert automatic.geometry_lanes == generic.geometry_lanes
@@ -64,7 +70,7 @@ def test_automatic_cooperation_follows_resource_caps_and_shape(
 
 def test_geometry_schedule_is_bounded_by_points_scratch_budget_and_target() -> None:
     for atoms in (1, 3, 12, 128):
-        for points in (1, 17, 32, 33, 255, 256, 257, 2048, 4096):
+        for points in (1, 17, 32, 33, 255, 256, 257, 2048, 8192):
             shape = {**SHAPE, "atoms": atoms, "points": points}
             full = plan_stationary_cuda_resources(
                 **shape, target=TARGET, budget_bytes=1 << 30
@@ -135,7 +141,7 @@ def assert_native_allocation_contract(
         (96, 768, 704),
         (129, 2049, 16385),
     ):
-        for points in (1, 17, 256, 4096):
+        for points in (1, 17, 256, 8192):
             shape = {
                 **SHAPE,
                 "atoms": atoms,
@@ -178,7 +184,7 @@ for (auto shape : {std::array<size_t,7>{129,96,240,256,256,2,256},
   const size_t expected=8*(2*primitives+4*n+22*256+(5+18*256+3*8)*na+1+3*256+4*n*n)+256;
   if(allocation(na,n,primitives,256,256,2,256)!=expected) return 5;
 }
-for (auto shape : {std::array<size_t,7>{12,96,240,4097,256,2,256}, {12,96,240,256,4097,2,256},
+for (auto shape : {std::array<size_t,7>{12,96,240,size_t(1)<<31,256,2,256}, {12,96,240,256,4097,2,256},
                    {12,96,240,256,256,1,256}, {12,96,240,256,256,2,257}}) {
   try { allocation(shape[0],shape[1],shape[2],shape[3],shape[4],shape[5],shape[6]); return 4; }
   catch (const std::invalid_argument&) {}
@@ -437,8 +443,8 @@ int main() {
       owner.adjusted_partition=adjusted;owner.becke_binary_scaled_requested=requested;
       owner.becke_binary_scaled_automatic=automatic;owner.becke_analytic=analytic;
       // Analytic lanes replace the pair route that binary scaling lowers.
-      const bool expected=atoms>0 && atoms<=128 && phase && center && !primitive &&
-                          !adjusted && requested && (!automatic || atoms>=96) && !analytic;
+      const bool expected=atoms>0 && phase && center && !primitive && !adjusted && requested &&
+                          (!automatic || (atoms>=96 && atoms<=128)) && !analytic;
       if(owner.binary_scaled_becke_active()!=expected) return 32;
       if(owner.analytic_becke_active()!=(phase && analytic && !primitive)) return 38;
       if(owner.analytic_becke_active(true)) return 39;

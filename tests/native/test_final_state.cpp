@@ -306,6 +306,46 @@ void explicit_stationarity_budget() {
   fixture.limits.stationarity_tolerance = 1e-10;
   require(!accept_final_state_products(fixture.id, 2, fixture.limits, legacy, detail),
           "explicit physical allowance failed to constrain canonical density");
+  require(
+      detail == "final state failed: maximum_density_error 1e-09 > 1e-10 (requested canonicality)",
+      detail.c_str());
+}
+
+void final_state_failure_details() {
+  Fixture fixture;
+  FinalStateDiagnostic diagnostic;
+  std::string detail;
+  require(validate_final_state(fixture.id, fixture.s, fixture.h, fixture.nuclear, fixture.d,
+                               fixture.f, fixture.c, fixture.limits, diagnostic, detail, backend),
+          "analytic final state failed before failure detail testing");
+  fixture.limits.density_tolerance = 4e-8;
+  fixture.limits.stationarity_tolerance = 2e-8;
+  fixture.limits.require_canonicality = true;
+  auto invalid = diagnostic;
+  invalid.energy = std::numeric_limits<double>::infinity();
+  invalid.maximum_commutator = 3e-8;
+  invalid.density_rms = 4e-8;
+  invalid.maximum_trace_error = 5e-8;
+  invalid.maximum_idempotency_error = 6e-8;
+  invalid.maximum_density_error = 7e-8;
+  invalid.maximum_canonical_error = 3.2e-8;
+  require(!accept_final_state_products(fixture.id, 2, fixture.limits, invalid, detail),
+          "invalid final state was accepted");
+  require(detail ==
+              "final state failed: energy inf (must be finite); maximum_commutator 3e-08 > 2e-08; "
+              "density_rms 4e-08 > 2e-08; maximum_trace_error 5e-08 > 1e-08; "
+              "maximum_idempotency_error 6e-08 > 1e-08; "
+              "maximum_density_error 7e-08 > 2e-08 (requested canonicality); "
+              "maximum_canonical_error 3.2e-08 > 1e-08 (requested canonicality)",
+          detail.c_str());
+
+  diagnostic.maximum_density_error = invalid.maximum_density_error;
+  diagnostic.maximum_canonical_error = invalid.maximum_canonical_error;
+  diagnostic.maximum_trace_error = invalid.maximum_trace_error;
+  fixture.limits.require_canonicality = false;
+  require(!accept_final_state_products(fixture.id, 2, fixture.limits, diagnostic, detail),
+          "invalid trace was accepted without canonicality requested");
+  require(detail == "final state failed: maximum_trace_error 5e-08 > 1e-08", detail.c_str());
 }
 
 void canonical_density_lowdin_metric(
@@ -770,6 +810,7 @@ int main() {
 #else
     canonical_density_lowdin_metric();
 #endif
+    final_state_failure_details();
     malformed_states_and_strict_gates();
     degenerate_gauge();
     malformed_candidates_and_provider_dimensions();
