@@ -482,6 +482,7 @@ def test_weight_fusion_orchestration_runs_without_a_device(
     owner = MagicMock()
     owner.__enter__.return_value = owner
     owner.phased_becke_supported = phase_case != "old-abi"
+    owner.supports_ordered_ao_tasks = False
     owner.borrowed_streams = set()
     owner.finish.return_value = {
         name: np.zeros((2, 3)) for name in runtime._SOURCE_NAMES

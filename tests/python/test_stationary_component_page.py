@@ -1,7 +1,9 @@
 """Device-free equivalence gates for bounded spherical derivative task packing."""
 
+import ctypes as ct
 import typing
 from itertools import product
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -59,6 +61,40 @@ def _owner(capacity: int, work_budget: int) -> typing.Any:
 
     owner.flush = flush
     return owner
+
+
+def test_native_ao_task_borrow_converts_ionic_charges() -> None:
+    from generativeqc._stationary_cuda import (
+        _BoundedStationaryTaskExecutor,
+        _OrderedAoTaskInput,
+    )
+    from generativeqc_compiler.common.runtime_domain import RuntimeTaskDomain
+
+    owner = _owner(7, 81)
+    domain = RuntimeTaskDomain.rectangular((owner.nao, owner.nao))
+    executor = _BoundedStationaryTaskExecutor(
+        fixed_capacity=2, resident_capacity=7, page_capacity=7
+    )
+    owner.ao_ranges = np.ascontiguousarray(owner.aos[:, 1:3], dtype=np.int64)
+    owner.natom = 2
+    owner.timeline = None
+    owner.handle = ct.c_void_p()
+    owner.primitive_pages = owner.primitive_page_peak_records = 0
+    owner.library = SimpleNamespace(stationary_ordered_ao_tasks_v1=SimpleNamespace())
+
+    def submit(*args: typing.Any) -> None:
+        binding = ct.cast(args[4], ct.POINTER(_OrderedAoTaskInput)).contents
+        assert binding.ionic_charges[:2] == [11.0, 1.0]
+        receipt = args[-2]
+        receipt[:] = (4, 9, 75, 192)
+
+    owner._call = submit
+    execution = owner.ordered_ao_tasks(
+        0, "kinetic", domain, executor, ionic_charges=np.asarray([11, 1])
+    )
+    assert execution.producer_pages == 4
+    assert owner.primitive_pages == 9
+    assert owner.primitive_page_peak_records == 75
 
 
 @pytest.mark.parametrize(
