@@ -1120,6 +1120,17 @@ class NativeKsSnapshot:
             and not self.range_density_fitted,
         )
 
+    @property
+    def has_cuda_ecp_integral_complement(self) -> bool:
+        """Whether the package exports the separate Direct ECP complement."""
+        return callable(
+            getattr(
+                self._library,
+                "generativeqc_ks_snapshot_cuda_ecp_integral_complement_v1",
+                None,
+            )
+        )
+
     def cpu_mixed_integral_derivatives(
         self, atom_count: int, maximum_bytes: int, range_maximum_bytes: int
     ) -> typing.Any:
@@ -1199,6 +1210,7 @@ class NativeKsSnapshot:
         *,
         range_exchange: bool,
         combined_two_electron: bool = False,
+        separate_ecp: bool = False,
     ) -> typing.Any:
         """Execute prepared stationary integral sources under the live token.
 
@@ -1208,6 +1220,8 @@ class NativeKsSnapshot:
         Pulay, and total two-electron derivatives. The ordinary v1 export keeps
         independent J/K channels. Missing optional bridges return ``None`` so
         the caller can select a complete bounded owner supported by that library.
+        ``separate_ecp`` selects only effective-charge Hcore, Pulay and J/K;
+        the caller must publish the local and nonlocal ECP rows independently.
         """
         if self.backend != "cuda":
             return None
@@ -1223,10 +1237,21 @@ class NativeKsSnapshot:
             raise ValueError(
                 "combined two-electron derivative requires full-range sources"
             )
+        if type(separate_ecp) is not bool:
+            raise TypeError("separate_ecp must be bool")
+        if separate_ecp and (
+            range_exchange
+            or combined_two_electron
+            or self.density_fitted
+            or self.hamiltonian != "scalar-semilocal-ecp"
+        ):
+            raise ValueError("separate ECP requires the full-range Direct ECP owner")
         self.check_current()
         evaluate = getattr(
             self._library,
-            "generativeqc_ks_snapshot_cuda_integral_gradient_v2"
+            "generativeqc_ks_snapshot_cuda_ecp_integral_complement_v1"
+            if separate_ecp
+            else "generativeqc_ks_snapshot_cuda_integral_gradient_v2"
             if combined_two_electron
             else "generativeqc_ks_snapshot_cuda_integral_gradient_v1",
             None,
