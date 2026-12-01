@@ -32,8 +32,37 @@ def topology(aos: int, cartesian: int, spins: int) -> dict[str, typing.Any]:
     }
 
 
+def reference_item_inventory(
+    item: dict[str, typing.Any], capacity: dict[str, int]
+) -> dict[str, int]:
+    """Independent legacy count of simultaneous numeric and topology bounds."""
+    orbital = item["orbital"]
+    pairs = orbital["shells"] * (orbital["shells"] + 1) // 2
+    metadata = 2048 * (
+        1
+        + item["atoms"]
+        + orbital["shells"]
+        + orbital["primitives"]
+        + orbital["nbf"]
+        + orbital["cartesian_nbf"]
+        + pairs
+        + pairs * pairs
+    )
+    return {
+        "arena": capacity["arena"],
+        "host": (
+            4 * capacity["host_staging"]
+            + metadata
+            + 8 * item["spins"] * orbital["nbf"] ** 2 * 64
+            + 8 * 3 * item["atoms"] * 16
+            + capacity["ecp_workspace"]
+        ),
+        "ecp_workspace": capacity["ecp_workspace"],
+    }
+
+
 def layout_library(library: typing.Any = None) -> typing.Any:
-    """Stub the GPU allocator but use native plan composition in both arms."""
+    """Stub only the GPU allocator on the selected native library."""
 
     def layout(*args: typing.Any) -> int:
         aos, history, spins = args[0], args[6], args[7]
@@ -60,7 +89,6 @@ def layout_library(library: typing.Any = None) -> typing.Any:
 @pytest.mark.parametrize("ecp", (False, True))
 def test_compiled_ragged_fleet_matches_independent_compatibility_bound(
     library: typing.Any,
-    monkeypatch: pytest.MonkeyPatch,
     spins: int,
     aos: int,
     cartesian: int,
@@ -73,14 +101,9 @@ def test_compiled_ragged_fleet_matches_independent_compatibility_bound(
         {"arena": 1024, "host_staging": 512, "ecp_workspace": 16384 if ecp else 0},
     )
     expected = tuple(
-        resources_hf._portable_small_cuda_item_inventory(item, capacity)
+        reference_item_inventory(item, capacity)
         for item, capacity in zip(items, capacities, strict=True)
     )
-
-    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
-        pytest.fail("selected native fleet retried portable capacity arithmetic")
-
-    monkeypatch.setattr(resources_hf, "_portable_small_cuda_item_inventory", forbidden)
     actual, resident, retry, host = resources_hf._native_cuda_fleet_inventory(
         library, items, capacities
     )
@@ -100,7 +123,6 @@ def test_compiled_ragged_fleet_matches_independent_compatibility_bound(
 @pytest.mark.parametrize("representation", ("cartesian", "spherical"))
 def test_estimator_uses_compiled_fleet_without_portable_math(
     library: typing.Any,
-    monkeypatch: pytest.MonkeyPatch,
     method: str,
     history: int,
     representation: str,
@@ -111,23 +133,25 @@ def test_estimator_uses_compiled_fleet_without_portable_math(
         "diis_history": history,
         "basis_representation": representation,
     }
-    expected = estimate_hf_resources(
-        [H2, WATER, H2], library=layout_library(), **options
+    selected = layout_library(library)
+    missing = layout_library()
+    rejected = estimate_hf_resources([H2, WATER, H2], library=missing, **options)
+    assert rejected.status == "unsupported"
+    assert "native CUDA HF fleet inventory is required" in rejected.diagnostic
+    plan = estimate_hf_resources(
+        [H2, WATER, H2], library=selected, **options
     ).require_feasible()
-
-    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
-        pytest.fail("native estimator evaluated the compatibility host polynomial")
-
-    monkeypatch.setattr(resources_hf, "_portable_small_cuda_item_inventory", forbidden)
-    actual = estimate_hf_resources(
-        [H2, WATER, H2], library=layout_library(library), **options
-    ).require_feasible()
-    assert actual.peak_bytes == expected.peak_bytes
-    assert actual.resident_bytes == expected.resident_bytes
-    assert actual.requests[0].candidates == expected.requests[0].candidates
-    schedule = json.loads(actual.requests[0].identity.schedule)
-    assert schedule.pop("cuda_hf_fleet_composition") == "native-declared-capacity"
-    assert schedule == json.loads(expected.requests[0].identity.schedule)
+    request = plan.requests[0]
+    quote = request.candidates[0]
+    items = json.loads(dict(quote.decisions)["item_inventory"])
+    assert len(items) == 3
+    assert plan.peak_bytes["host"] == sum(item["host"] for item in items)
+    assert plan.peak_bytes["device"] == sum(item["arena"] for item in items) + max(
+        item["arena"] for item in items
+    )
+    assert json.loads(request.identity.schedule)["cuda_hf_fleet_composition"] == (
+        "native-declared-capacity"
+    )
 
 
 @pytest.mark.parametrize("space", ("host", "device"))
@@ -151,7 +175,7 @@ def test_compiled_inventory_preserves_exact_and_one_byte_short_admission(
 
 @pytest.mark.parametrize("failure", ("refusal", "peak", "item"))
 def test_discovered_failure_is_authoritative_not_a_compatibility_retry(
-    library: typing.Any, monkeypatch: pytest.MonkeyPatch, failure: str
+    library: typing.Any, failure: str
 ) -> None:
     actual = library.generativeqc_resource_hf_cuda_fleet_v1
     selected = layout_library(library)
@@ -168,10 +192,6 @@ def test_discovered_failure_is_authoritative_not_a_compatibility_retry(
             values[5] = 0
         return 0
 
-    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
-        pytest.fail("native failure silently restarted portable sizing")
-
     selected.generativeqc_resource_hf_cuda_fleet_v1 = damaged
-    monkeypatch.setattr(resources_hf, "_portable_small_cuda_item_inventory", forbidden)
     with pytest.raises(ValueError, match="native CUDA HF fleet inventory"):
         estimate_hf_resources([H2, WATER], backend="cuda", library=selected)

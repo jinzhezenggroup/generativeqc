@@ -9,14 +9,17 @@
 #include "api/error.hpp"
 #include "api/handles.hpp"
 #include "api/host_resources.hpp"
+#include "api/ks_correction_resources.h"
 #include "api/ks_cpu_df_host_budget.hpp"
 #include "dft/cuda_stationary_capacity.hpp"
 #include "dft/dispersion/d3_runtime.hpp"
+#include "dft/dispersion/d4_resources.hpp"
 #include "dft/dispersion/d4_runtime.hpp"
 #include "dft/grid.hpp"
 #include "dft/scf_diagnostic.hpp"
 #include "generated_ecp_ao.cuh"
 #include "integrals/s_integrals.hpp"
+#include "methods/batch_capabilities.hpp"
 #include "methods/dft_method.hpp"
 #include "methods/dft_method_preparation.hpp"
 #include "methods/method.hpp"
@@ -30,6 +33,7 @@
 #include "scf/cuda_batch.hpp"
 #include "scf/density_fitting.hpp"
 #include "scf/df_fock_capacity.hpp"
+#include "scf/fleet.hpp"
 #include "scf/hf_cuda_resources.hpp"
 #include "scf/hf_df_resources.hpp"
 #include "scf/hf_host_resources.hpp"
@@ -113,6 +117,29 @@ generativeqc_status generativeqc_ks_d4_resource_query_v1(
     candidate.worker_blocks = r.worker_blocks;
     candidate.workspace_slots = r.workspace_slots;
     *output = candidate;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(nullptr);
+  }
+}
+
+generativeqc_status generativeqc_resource_ks_r2scan3c_v1(generativeqc_backend backend,
+                                                         const std::uint32_t* atom_counts,
+                                                         std::uint32_t system_count,
+                                                         std::uint64_t* output, std::size_t count) {
+  if (!atom_counts || !system_count || !output || count != 8)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+#if !GENERATIVEQC_HAS_CUDA
+  if (backend == GENERATIVEQC_BACKEND_CUDA) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
+  try {
+    const auto layout = generativeqc::dft::dispersion::ks_r2scan3c_resource_usage(
+        backend, std::span(atom_counts, system_count));
+    const std::array<std::uint64_t, 8> result{
+        layout.d4.plan_host_bytes, layout.d4.execution_host_bytes, layout.d4.device_bytes,
+        layout.d4.table_bytes,     layout.d4.workspace_bytes,      layout.gcp_host_bytes,
+        layout.gcp_device_bytes,   layout.minimum_maximum_bytes};
+    std::ranges::copy(result, output);
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
     return generativeqc::api::map_exception(nullptr);
@@ -1626,6 +1653,35 @@ int generativeqc_resource_hf_cuda_fleet_v1(const std::uint64_t* shapes, std::siz
     return 0;
   } catch (...) {
     return -1;
+  }
+}
+
+/** Quote a cold Direct CUDA HF fleet at its prepared topology. This can query
+ * the live solver; never run it inside a leased execution, mutate the owner,
+ * or publish a partial inventory. Opaque allowances are reported separately. */
+GENERATIVEQC_API generativeqc_status generativeqc_resource_hf_cuda_prepared_quote_v1(
+    const generativeqc_batch* batch, unsigned forces, std::uint64_t* output, std::size_t count) {
+  if (!batch || !batch->context || !batch->plan || forces > 1 || !output || count != 7)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  try {
+    using namespace generativeqc;
+    std::lock_guard lock(batch->context->mutex);
+    const auto& lifecycle = batch->plan->execution_lifecycle();
+    if (lifecycle.running() || lifecycle.closed() || runtime::active_device_resource_ledger)
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    const auto* owner = dynamic_cast<const methods::BatchHfProjection*>(batch->plan.get());
+    if (!owner) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    scf::CudaDirectHfCapacity quote;
+    const auto status = owner->projection_fleet().quote_cuda_direct_resources(
+        forces != 0, std::nullopt, std::nullopt, quote);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    const std::array result{quote.resident_host, quote.resident_device, quote.resident_allowance,
+                            quote.retry_host,    quote.retry_device,    quote.host_peak,
+                            quote.device_peak};
+    std::copy(result.begin(), result.end(), output);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(nullptr);
   }
 }
 

@@ -3484,6 +3484,67 @@ class Calculator:
             )
         )
 
+    def _quote_cuda_direct_hf_fleet(
+        self, systems: typing.Any, charges: typing.Any, multiplicities: typing.Any
+    ) -> tuple[int, ...]:
+        """Quote the same cold native HF topology without retaining a second fleet."""
+        library = self._library
+        query = library.generativeqc_resource_hf_cuda_prepared_quote_v1
+        query.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint,
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.c_size_t,
+        ]
+        query.restype = ctypes.c_int
+        count = len(systems)
+        charges = (0,) * count if charges is None else charges
+        multiplicities = (1,) * count if multiplicities is None else multiplicities
+        context = ctypes.c_void_p()
+        batch = ctypes.c_void_p()
+        handles = []
+        try:
+            _native.check(
+                library,
+                library.generativeqc_context_create(
+                    ctypes.byref(self._context_descriptor()), ctypes.byref(context)
+                ),
+            )
+            for atoms, charge, multiplicity in zip(
+                systems, charges, multiplicities, strict=True
+            ):
+                handles.append(
+                    self._create_native_system(context, atoms, charge, multiplicity)
+                )
+            handle_array = (ctypes.c_void_p * count)(
+                *(handle.value for handle in handles)
+            )
+            method = self._method_descriptor(systems=systems)
+            _native.check(
+                library,
+                library.generativeqc_batch_prepare(
+                    context,
+                    handle_array,
+                    count,
+                    ctypes.cast(
+                        ctypes.byref(method), ctypes.POINTER(_native.MethodDescriptor)
+                    ),
+                    _native.BATCH_ENABLE_WARM_STARTS,
+                    ctypes.byref(batch),
+                ),
+                context=context,
+            )
+            output = (ctypes.c_uint64 * 7)()
+            _native.check(library, query(batch, 1, output, len(output)))
+            return tuple(output)
+        finally:
+            if batch.value:
+                library.generativeqc_batch_destroy(batch)
+            for handle in handles:
+                library.generativeqc_system_destroy(handle)
+            if context.value:
+                library.generativeqc_context_destroy(context)
+
     def _base_resource_request(
         self,
         systems: typing.Any,
@@ -3696,6 +3757,17 @@ class Calculator:
             density_fitting_memory_budget_bytes=self._density_fitting_memory_budget_bytes,
             device_id=self._device_id,
             library=self._library,
+            _prepared_cuda_quote=(
+                lambda: self._quote_cuda_direct_hf_fleet(
+                    systems, charges, multiplicities
+                )
+            )
+            if self._device_name == "cuda"
+            and self._density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and hasattr(
+                self._library, "generativeqc_resource_hf_cuda_prepared_quote_v1"
+            )
+            else None,
         )
         if request.identity.backend == "cpu":
             query = getattr(

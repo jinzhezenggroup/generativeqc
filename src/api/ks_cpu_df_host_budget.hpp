@@ -17,6 +17,7 @@
 #include "runtime/bounded_workspace.hpp"
 #include "scf/density_fitting.hpp"
 #include "scf/ks_host_resources.hpp"
+#include "scf/preliminary_guess.hpp"
 #include "scf/rks_cold_fock.hpp"
 #include "scf/stationary_integral_gradient.hpp"
 
@@ -91,11 +92,21 @@ class CpuKsHostAdmission {
     auto options = methods::detail::dft_options(method, backend, plan);
     if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
         options.precision_mode != GENERATIVEQC_PRECISION_FP64 || options.incremental_direct_jk ||
-        options.preliminary_guess || plan.nonlocal_correlation)
+        plan.nonlocal_correlation)
       throw methods::MethodError(
           GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
           "CPU Direct Hessian host admission excludes approximate, nonlocal, "
-          "incremental and preliminary SCF providers");
+          "and incremental SCF providers");
+    if (options.preliminary_guess) {
+      // Extend only the default restricted semilocal energy prefix. Explicit
+      // seeds, hybrids, and saddle/force reservations keep their old contract.
+      if (!options.preliminary_guess->automatic_cpu || plan.spin_channels != 1 ||
+          named.program->exchange_count || packed_ || reserve_forces || reserve_seed_restore_)
+        throw methods::MethodError(
+            GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+            "CPU Direct Hessian host admission does not cover this seed policy");
+      automatic_guess_ = options;
+    }
     grid_ = methods::detail::ks_grid_options(method, options, plan);
     first_ao_derivatives_ = plan.semilocal_family != dft::SemilocalFamily::Lda;
     spins_ = plan.spin_channels;
@@ -161,11 +172,12 @@ class CpuKsHostAdmission {
                    tile_, diis_, iterations_, first_ao_derivatives_, false, ecp_workspace, fit},
                   1, scf::cpu_ks_host_execution(packed_, forces()), ao_cache_bytes_);
     if (direct_d3_) append_direct_d3(system);
+    if (automatic_guess_) append_automatic_guess(system);
     if (reserve_seed_restore_)
       seed_restore_workspace_ = cpu_seed_restore_bytes(system, orbital.aos, ecp_workspace);
     if (cold_damping)
-      damping_workspace_ =
-          std::max(damping_workspace_, cold_damping->proposal_bytes(orbital.aos, iterations_));
+      damping_workspace_ = std::max<std::uint64_t>(
+          damping_workspace_, cold_damping->proposal_bytes(orbital.aos, iterations_));
     if (correction_cap_) {
       if (system.atoms.size() > std::numeric_limits<std::uint32_t>::max())
         throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
@@ -227,6 +239,21 @@ class CpuKsHostAdmission {
   }
 
  private:
+  /** Authenticate the same per-item automatic decision as prepared execution.
+   * Keep the fleet seed sum and largest serial preparation scratch separate,
+   * matching the facade's conservative primal-overlapped cold-start quote.
+   */
+  void append_automatic_guess(const core::System& system) {
+    auto options = *automatic_guess_;
+    scf::initial_guess::resolve_automatic_preliminary_guess(system, *options.resolved_fock_build,
+                                                            options);
+    if (!options.preliminary_guess) return;
+    const auto guess = scf::initial_guess::cpu_direct_preliminary_inventory(
+        system, *options.preliminary_guess, false);
+    fleet_.add_retained(guess.seed_bytes);
+    preliminary_workspace_ = std::max(preliminary_workspace_, guess.workspace_bytes);
+  }
+
   /** Single cold-prepared CPU batch. Restore copies the seed
    * candidate into the batch and validates it on its original geometry. The
    * copy with restored coordinates and RawSource's copy/expansion coexist
@@ -260,7 +287,8 @@ class CpuKsHostAdmission {
   std::uint64_t workspace_bytes(std::uint64_t primal) const {
     // The previous damped proposal stays live during SCF, but not during
     // source-metric seed validation or after the cold prefix completes.
-    const auto primal_peak = runtime::size_add(primal, damping_workspace_);
+    const auto primal_peak =
+        runtime::size_add(primal, std::max(damping_workspace_, preliminary_workspace_));
     return runtime::size_add(std::max(primal_peak, seed_restore_workspace_), derivative_workspace_);
   }
 
@@ -297,7 +325,8 @@ class CpuKsHostAdmission {
   bool first_ao_derivatives_{};
   bool force_has_exact_exchange_{};
   std::size_t seed_restore_workspace_{};
-  std::size_t damping_workspace_{};
+  std::uint64_t damping_workspace_{}, preliminary_workspace_{};
+  std::optional<scf::ScfOptions> automatic_guess_;
   std::optional<std::uint64_t> correction_cap_;
   std::vector<std::uint32_t> correction_atoms_;
   scf::CpuKsHostFleetResources fleet_;

@@ -2,8 +2,6 @@
 #include <cstdint>
 
 #include "api/error.hpp"
-#include "api/ks_correction_resources.h"
-#include "dft/dispersion/d4_resources.hpp"
 #include "dft/dispersion/gcp_r2scan3c.hpp"
 #include "generativeqc/generativeqc.h"
 
@@ -30,31 +28,6 @@ generativeqc_status public_status(generativeqc::dft::dispersion::GCPStatus statu
 extern "C" {
 
 const char* generativeqc_r2scan3c_gcp_provider_identity(void) { return "r2scan3c-gcp-cpu-v1"; }
-
-GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_r2scan3c_v1(
-    generativeqc_backend backend, const std::uint32_t* atom_counts, std::uint32_t system_count,
-    std::uint64_t* output, std::size_t count) {
-  if (!atom_counts || !system_count || !output || count != 8)
-    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-#if !GENERATIVEQC_HAS_CUDA
-  if (backend == GENERATIVEQC_BACKEND_CUDA) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
-#endif
-  try {
-    const auto layout = generativeqc::dft::dispersion::ks_r2scan3c_resource_usage(
-        backend, std::span(atom_counts, system_count));
-    output[0] = layout.d4.plan_host_bytes;
-    output[1] = layout.d4.execution_host_bytes;
-    output[2] = layout.d4.device_bytes;
-    output[3] = layout.d4.table_bytes;
-    output[4] = layout.d4.workspace_bytes;
-    output[5] = layout.gcp_host_bytes;
-    output[6] = layout.gcp_device_bytes;
-    output[7] = layout.minimum_maximum_bytes;
-    return GENERATIVEQC_STATUS_SUCCESS;
-  } catch (...) {
-    return generativeqc::api::map_exception();
-  }
-}
 
 generativeqc_status generativeqc_r2scan3c_gcp_evaluate(const int32_t* atomic_numbers,
                                                        uint32_t atom_count,
