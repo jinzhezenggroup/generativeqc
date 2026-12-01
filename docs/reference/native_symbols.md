@@ -56,6 +56,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_response_publish_v1](#native-c-generativeqc-response-publish-v1)
 - [generativeqc_response_sequence_workspace_v1](#native-c-generativeqc-response-sequence-workspace-v1)
 - [generativeqc_response_sequence_solve_v1](#native-c-generativeqc-response-sequence-solve-v1)
+- [generativeqc_response_recycled_sequence_solve_v1](#native-c-generativeqc-response-recycled-sequence-solve-v1)
 - [generativeqc_method_available](#native-c-generativeqc-method-available)
 - [generativeqc_method_from_name](#native-c-generativeqc-method-from-name)
 - [generativeqc_method_get_name](#native-c-generativeqc-method-get-name)
@@ -1454,6 +1455,41 @@ failure returns OUT_OF_MEMORY. Never retries another solver on error.
 
 **Units.** FP64 vector units belong to the method; storage bounds are numeric bytes, not a
 complete callback/provider/publisher physical allocation receipt.
+
+(native-c-generativeqc-response-recycled-sequence-solve-v1)=
+## generativeqc_response_recycled_sequence_solve_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_response_recycled_sequence_solve_v1 ( const generativeqc_response_recycled_sequence_descriptor_v1 * descriptor , generativeqc_response_recycled_sequence_summary_v1 * summary ) ;
+```
+
+**Behavior.** Run independent RHS GMRES requests in order, carrying a bounded native recycle
+space between converged solves. Rank diagnostics, admission, projection, replacement and
+the per-RHS controller loop stay inside the response owner; physical actions remain the
+caller's nonsymmetric method callbacks and every solve accepts only a fresh true residual.
+
+**Inputs.** Full-size current-ABI descriptor and initialized summary. RHS is finite FP64 storage
+matching dimension x request count. max_numeric_bytes bounds the response-side workspace
+after the caller has accounted for its retained RHS allocation. The nested GMRES workspace
+remains an independent per-solve cap. The validate callback is run before numeric work and
+at request/publication boundaries.
+
+**Outputs.** Publishes each result in order and writes the summary on API success only. Capacity
+refusal returns allocation-free WORKSPACE_LIMIT diagnostics, preserving any admitted prefix.
+Per-request recycle-count/workspace/time arrays are caller-owned diagnostics.
+
+**Lifetime.** Borrows arrays and callbacks synchronously. Result views expire when publish
+returns; the native recycle space and all staging are destroyed before this function exits.
+Earlier callback side effects are not rolled back on later callback failure.
+
+**Errors.** Invalid shapes/strides/options return INVALID_ARGUMENT; bad headers return
+ABI_MISMATCH; callback statuses propagate; allocation failures return OUT_OF_MEMORY. A
+failed selected native call never retries a Python controller.
+
+**Execution.** Synchronous CPU response control. No method symmetry, physical operator, CUDA
+execution or complete endpoint allocation is inferred by this generic controller.
 
 (native-c-generativeqc-method-available)=
 ## generativeqc_method_available

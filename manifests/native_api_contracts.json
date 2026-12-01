@@ -3903,6 +3903,21 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_response_recycled_sequence_solve_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "75c25b162ab951df5ebdaaaf1bc9924c41da9c7c388df3e5db0df66158362f23",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_response_result_destroy": {
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",

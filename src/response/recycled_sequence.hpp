@@ -1,0 +1,266 @@
+#pragma once
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+#include "response/recycle.hpp"
+#include "response/sequence.hpp"
+
+namespace generativeqc::response {
+
+struct RecycledResponseSequencePlan {
+  GmresPlan solve_plan;
+  ResponseRecycleCapacity recycle_capacity;
+  std::size_t request_count{}, rank_workspace_bytes{}, staging_bytes{};
+  std::size_t max_numeric_bytes{};
+};
+
+struct RecycledResponseSequenceResult {
+  std::size_t published_count{}, converged_count{}, operator_actions{};
+  std::size_t preconditioner_actions{}, rhs_rank{}, peak_workspace_bytes{};
+  std::size_t retained_solution_basis_bytes{}, rank_workspace_bytes{}, staging_peak_bytes{};
+  bool workspace_limited{}, rank_deficient_rhs{};
+};
+
+using RecycledResponsePublisher =
+    std::function<void(std::size_t, const GmresResult&, std::size_t, std::size_t, double)>;
+
+inline std::size_t response_rhs_rank_workspace_bytes(std::size_t dimension,
+                                                     std::size_t request_count) {
+  using detail::response_checked_add;
+  using detail::response_checked_multiply;
+  const auto rank = std::min(dimension, request_count);
+  const auto panel =
+      response_checked_multiply(4, response_checked_multiply(dimension, request_count));
+  const auto projected = response_checked_multiply(8, response_checked_multiply(rank, rank));
+  return response_checked_multiply(response_checked_add(panel, projected), sizeof(double));
+}
+
+inline RecycledResponseSequencePlan prepare_recycled_response_sequence(
+    std::size_t dimension, const GmresOptions& options, std::size_t request_count,
+    std::size_t max_numeric_bytes) {
+  auto solve_options = options;
+  solve_options.collect_basis = true;
+  const auto solve_plan = prepare_gmres(dimension, solve_options);
+  const auto recycle_capacity = response_recycle_capacity(dimension, 8, 8U << 20);
+  const auto rank_workspace =
+      request_count ? response_rhs_rank_workspace_bytes(dimension, request_count) : 0;
+  const auto staging =
+      request_count ? detail::response_checked_multiply(dimension, sizeof(double)) : 0;
+  return {solve_plan, recycle_capacity, request_count, rank_workspace, staging, max_numeric_bytes};
+}
+
+inline std::size_t response_rhs_rank(const ResponseColumns& rhs) {
+  using detail::response_checked_multiply;
+  rhs.validate(rhs.rows);
+  if (!rhs.columns) return 0;
+  const auto element_count = response_checked_multiply(rhs.rows, rhs.columns);
+  auto counter = std::make_shared<runtime::AllocationCounter>();
+  runtime::TrackedVector<double> work(element_count, 0.0,
+                                      runtime::TrackedAllocator<double>(counter));
+  double scale = 0.0;
+  for (std::size_t column = 0; column < rhs.columns; ++column) {
+    for (std::size_t row = 0; row < rhs.rows; ++row) {
+      const auto value = rhs.at(row, column);
+      if (!std::isfinite(value)) throw std::invalid_argument("response RHS must be finite");
+      scale = std::max(scale, std::abs(value));
+      work[column * rhs.rows + row] = value;
+    }
+  }
+  if (scale == 0.0) return 0;
+  for (auto& value : work) value /= scale;
+
+  constexpr double tolerance = 1e-12;
+  const auto maximum_sweeps =
+      rhs.columns > 32 ? std::size_t{256} : std::max<std::size_t>(32, 8 * rhs.columns);
+  for (std::size_t sweep = 0; sweep < maximum_sweeps; ++sweep) {
+    bool rotated = false;
+    for (std::size_t first = 0; first < rhs.columns; ++first) {
+      for (std::size_t second = first + 1; second < rhs.columns; ++second) {
+        double alpha = 0.0;
+        double beta = 0.0;
+        double cross = 0.0;
+        const auto* left = work.data() + first * rhs.rows;
+        const auto* right = work.data() + second * rhs.rows;
+        for (std::size_t row = 0; row < rhs.rows; ++row) {
+          alpha = std::fma(left[row], left[row], alpha);
+          beta = std::fma(right[row], right[row], beta);
+          cross = std::fma(left[row], right[row], cross);
+        }
+        if (alpha == 0.0 || beta == 0.0 ||
+            std::abs(cross) <=
+                std::numeric_limits<double>::epsilon() * std::sqrt(alpha) * std::sqrt(beta))
+          continue;
+        const auto zeta = (beta - alpha) / (2.0 * cross);
+        const auto tangent = std::copysign(1.0, zeta) / (std::abs(zeta) + std::hypot(1.0, zeta));
+        const auto cosine = 1.0 / std::sqrt(1.0 + tangent * tangent);
+        const auto sine = cosine * tangent;
+        for (std::size_t row = 0; row < rhs.rows; ++row) {
+          const auto a = left[row];
+          const auto b = right[row];
+          work[first * rhs.rows + row] = cosine * a - sine * b;
+          work[second * rhs.rows + row] = sine * a + cosine * b;
+        }
+        rotated = true;
+      }
+    }
+    if (!rotated) break;
+    if (sweep + 1 == maximum_sweeps)
+      throw std::runtime_error("native response RHS rank did not converge");
+  }
+  const auto scaled_tolerance = tolerance / scale;
+  std::size_t rank = 0;
+  for (std::size_t column = 0; column < rhs.columns; ++column) {
+    const auto values = std::span<const double>(work.data() + column * rhs.rows, rhs.rows);
+    if (stable_norm(values) > scaled_tolerance) ++rank;
+  }
+  return rank;
+}
+
+inline RecycledResponseSequenceResult solve_recycled_response_sequence(
+    const RecycledResponseSequencePlan& plan, const LinearResponseProblem& problem,
+    const ResponseColumns& rhs, const RecycledResponsePublisher& publish,
+    const LinearOperator& precondition = {}, const ResponseValidator& validate = {},
+    std::span<std::uint64_t> recycled_vector_counts = {},
+    std::span<std::uint64_t> workspace_bytes = {}, std::span<double> recycling_seconds = {},
+    bool publish_basis = false) {
+  const auto expected = prepare_recycled_response_sequence(
+      problem.dimension(), plan.solve_plan.options, plan.request_count, plan.max_numeric_bytes);
+  rhs.validate(problem.dimension());
+  if (plan.solve_plan.dimension != expected.solve_plan.dimension ||
+      plan.solve_plan.restart != expected.solve_plan.restart ||
+      plan.solve_plan.workspace_bytes != expected.solve_plan.workspace_bytes ||
+      plan.rank_workspace_bytes != expected.rank_workspace_bytes ||
+      plan.staging_bytes != expected.staging_bytes || rhs.columns != plan.request_count)
+    throw std::invalid_argument("recycled response sequence plan does not match its inputs");
+  if (plan.request_count && (!publish || recycled_vector_counts.size() != plan.request_count ||
+                             workspace_bytes.size() != plan.request_count ||
+                             recycling_seconds.size() != plan.request_count))
+    throw std::invalid_argument("recycled response publication metadata has the wrong size");
+
+  RecycledResponseSequenceResult result;
+  const auto check = [&] {
+    if (validate) validate();
+  };
+  if (!plan.request_count) {
+    check();
+    return result;
+  }
+  check();
+  result.rank_workspace_bytes = plan.rank_workspace_bytes;
+  result.peak_workspace_bytes = plan.rank_workspace_bytes;
+  if (plan.rank_workspace_bytes > plan.max_numeric_bytes) {
+    result.workspace_limited = true;
+    GmresResult refused;
+    refused.status = GmresStatus::workspace_limit;
+    refused.residual_norm = refused.relative_residual = std::numeric_limits<double>::infinity();
+    refused.workspace_bytes = plan.rank_workspace_bytes;
+    for (std::size_t index = 0; index < plan.request_count; ++index) {
+      check();
+      recycled_vector_counts[index] = 0;
+      workspace_bytes[index] = plan.rank_workspace_bytes;
+      recycling_seconds[index] = 0.0;
+      publish(index, refused, 0, plan.rank_workspace_bytes, 0.0);
+      ++result.published_count;
+      check();
+    }
+    return result;
+  }
+  result.rhs_rank = response_rhs_rank(rhs);
+  result.rank_deficient_rhs = result.rhs_rank < plan.request_count;
+
+  ResponseRecycleSpace recycle(problem.dimension(), 8, 8U << 20);
+  auto staging_counter = std::make_shared<runtime::AllocationCounter>();
+  runtime::TrackedVector<double> staging(runtime::TrackedAllocator<double>{staging_counter});
+  result.staging_peak_bytes = plan.staging_bytes;
+  for (std::size_t column = 0; column < plan.request_count; ++column) {
+    check();
+    const auto recycled_count = recycle.vector_count();
+    const auto reservation = detail::response_checked_add(
+        recycle.storage_bytes(),
+        detail::response_checked_add(plan.recycle_capacity.projection_workspace_bytes,
+                                     plan.recycle_capacity.update_workspace_bytes));
+    const auto retained = result.retained_solution_basis_bytes;
+    const auto required = detail::response_checked_add(
+        detail::response_checked_add(retained, plan.staging_bytes),
+        detail::response_checked_add(reservation, plan.solve_plan.workspace_bytes));
+    result.peak_workspace_bytes = std::max(result.peak_workspace_bytes, required);
+    const auto available =
+        std::min(plan.max_numeric_bytes, plan.solve_plan.options.max_workspace_bytes);
+    if (required > available) {
+      result.workspace_limited = true;
+      GmresResult refused;
+      refused.status = GmresStatus::workspace_limit;
+      refused.residual_norm = refused.relative_residual = std::numeric_limits<double>::infinity();
+      refused.workspace_bytes = detail::response_checked_add(
+          plan.staging_bytes,
+          detail::response_checked_add(reservation, plan.solve_plan.workspace_bytes));
+      for (; column < plan.request_count; ++column) {
+        check();
+        recycled_vector_counts[column] = recycled_count;
+        workspace_bytes[column] = refused.workspace_bytes;
+        recycling_seconds[column] = 0.0;
+        publish(column, refused, recycled_count, refused.workspace_bytes, 0.0);
+        ++result.published_count;
+        check();
+      }
+      break;
+    }
+
+    if (staging.empty()) staging.assign(problem.dimension(), 0.0);
+    for (std::size_t row = 0; row < problem.dimension(); ++row) staging[row] = rhs.at(row, column);
+    const auto recycle_started = std::chrono::steady_clock::now();
+    auto guess = recycle.project(recycle.generation(), {staging, problem.dimension(), 1, 0, 1, 0},
+                                 plan.recycle_capacity.projection_workspace_bytes);
+    double recycling_time =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - recycle_started).count();
+    check();
+
+    auto solve_options = plan.solve_plan.options;
+    solve_options.max_workspace_bytes = available - retained - plan.staging_bytes - reservation;
+    const auto solve_plan = prepare_response(problem, solve_options);
+    const ResponseSolveRequest request{staging, guess, {}, precondition};
+    auto solved = solve_response(solve_plan, problem, request);
+    result.operator_actions += solved.operator_actions;
+    result.preconditioner_actions += solved.preconditioner_actions;
+    result.converged_count += solved.converged();
+    check();
+    if (solved.converged()) {
+      const auto update_started = std::chrono::steady_clock::now();
+      recycle.update(recycle.generation(), {solved.solution, problem.dimension(), 1, 0, 1, 0},
+                     {solved.basis, problem.dimension(), solved.basis_columns, 0, 1,
+                      static_cast<std::int64_t>(problem.dimension())},
+                     8, 8U << 20, plan.recycle_capacity.update_workspace_bytes);
+      recycling_time +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - update_started).count();
+    }
+    if (!publish_basis) {
+      runtime::TrackedVector<double>{}.swap(solved.basis);
+      solved.basis_columns = 0;
+    }
+    const auto published_bytes = detail::response_checked_multiply(
+        detail::response_checked_add(solved.solution.size(), solved.basis.size()), sizeof(double));
+    result.retained_solution_basis_bytes =
+        detail::response_checked_add(result.retained_solution_basis_bytes, published_bytes);
+    const auto per_request_workspace = detail::response_checked_add(
+        plan.staging_bytes, detail::response_checked_add(reservation, solve_plan.workspace_bytes));
+    recycled_vector_counts[column] = recycled_count;
+    workspace_bytes[column] = per_request_workspace;
+    recycling_seconds[column] = recycling_time;
+    publish(column, solved, recycled_count, per_request_workspace, recycling_time);
+    ++result.published_count;
+    check();
+  }
+  return result;
+}
+
+}  // namespace generativeqc::response

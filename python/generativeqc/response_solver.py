@@ -373,7 +373,7 @@ class DiagonalPreconditioner:
 def _native_host_eligible(
     operator: typing.Any, preconditioner: typing.Any, *, has_consumer: bool = False
 ) -> bool:
-    """Keep single and sequential native CPU admission on the same residency policy."""
+    """Apply one residency policy to native single- and multi-RHS CPU admission."""
     return (
         getattr(operator, "_krylov_engine", None) is None
         and operator.dimension > 0
@@ -1798,33 +1798,11 @@ def _solve_many_impl(
         )
     else:
         use_recycle = strategy == "recycled"
-        if use_recycle and recycle is None:
-            recycle = KrylovRecycleSpace(operator.problem)
-        # Rank diagnostics use a value-only SVD. Reserve its input/workspace
-        # separately; it is released before the first Krylov solve starts.
         n, nrhs = values.shape
-        rank_workspace = 8 * (4 * n * nrhs + 8 * min(n, nrhs) ** 2)
-        if use_recycle:
-            recycle.assert_compatible(operator.problem)
-            rank_workspace += recycle.storage_bytes
-        if rank_workspace > available:
-            answer = MultiRHSResult(
-                _workspace_failure(n, nrhs, input_bytes + rank_workspace),
-                strategy,
-                time.perf_counter() - started,
-                0,
-                input_bytes + rank_workspace,
-                0,
-                False,
-            )
-            if raise_on_failure:
-                answer.require_converged()
-            return answer
-        rank = int(np.linalg.matrix_rank(values, tol=1e-12)) if nrhs else 0
-        peak = input_bytes + rank_workspace
-        native_sequence = None
+        native_recycled_sequence = None
         if (
-            strategy == "sequential"
+            use_recycle
+            and recycle is None
             and _native_host_eligible(
                 operator,
                 preconditioner,
@@ -1832,68 +1810,142 @@ def _solve_many_impl(
             )
             and values.dtype == np.float64
             and values.flags.aligned
-            and values.strides[0] > 0
-            and values.strides[1] >= 0
-            and all(stride % values.itemsize == 0 for stride in values.strides)
+            and values.flags.c_contiguous
         ):
             from . import _native
 
-            native_sequence = _native.optional_response_sequence_library()
-        if native_sequence is not None:
-            from ._response_native import solve_sequence
+            native_recycled_sequence = (
+                _native.optional_response_recycled_sequence_library()
+            )
+        if native_recycled_sequence is not None:
+            from ._response_native import solve_recycled_sequence
 
-            results, actions, sequence_peak = solve_sequence(
-                native_sequence,
+            native_options = replace(options, max_workspace_bytes=available)
+            results, summary = solve_recycled_sequence(
+                native_recycled_sequence,
                 operator,
                 values,
-                replace(options, max_workspace_bytes=available),
+                native_options,
                 preconditioner=preconditioner,
                 collect_basis=collect_basis,
             )
-            peak = max(peak, input_bytes + sequence_peak)
+            answer = MultiRHSResult(
+                tuple(results),
+                strategy,
+                time.perf_counter() - started,
+                summary.operator_actions,
+                input_bytes + summary.peak_workspace_bytes,
+                summary.rhs_rank,
+                bool(summary.rank_deficient_rhs),
+                dimension=n,
+            )
         else:
-            results = []
-            actions = 0
-            retained_results = 0
-            for column in range(values.shape[1]):
-                # Compatibility/resident schedules keep their current per-solve
-                # reservations; native sequential requests do not enter this loop.
-                retained = input_bytes + retained_results
-                remaining = options.max_workspace_bytes - retained
-                if remaining <= 0:
-                    results.extend(
-                        _workspace_failure(
-                            values.shape[0], values.shape[1] - column, retained
-                        )
-                    )
-                    peak = max(peak, retained)
-                    break
-                result = solve(
+            # Rank diagnostics use a value-only SVD. Reserve its input/workspace
+            # separately; it is released before the first Krylov solve starts.
+            rank_workspace = 8 * (4 * n * nrhs + 8 * min(n, nrhs) ** 2)
+            if use_recycle and recycle is not None:
+                recycle.assert_compatible(operator.problem)
+                rank_workspace += recycle.storage_bytes
+            if rank_workspace > available:
+                answer = MultiRHSResult(
+                    _workspace_failure(n, nrhs, input_bytes + rank_workspace),
+                    strategy,
+                    time.perf_counter() - started,
+                    0,
+                    input_bytes + rank_workspace,
+                    0,
+                    False,
+                )
+                if raise_on_failure:
+                    answer.require_converged()
+                return answer
+            rank = int(np.linalg.matrix_rank(values, tol=1e-12)) if nrhs else 0
+            peak = input_bytes + rank_workspace
+            native_sequence = None
+            if (
+                strategy == "sequential"
+                and _native_host_eligible(
                     operator,
-                    values[:, column],
-                    options=replace(options, max_workspace_bytes=remaining),
-                    recycle=recycle if use_recycle else None,
+                    preconditioner,
+                    has_consumer=any(consumer is not None for consumer in consumers),
+                )
+                and values.dtype == np.float64
+                and values.flags.aligned
+                and values.strides[0] > 0
+                and values.strides[1] >= 0
+                and all(stride % values.itemsize == 0 for stride in values.strides)
+            ):
+                from . import _native
+
+                native_sequence = _native.optional_response_sequence_library()
+            if native_sequence is not None:
+                from ._response_native import solve_sequence
+
+                results, actions, sequence_peak = solve_sequence(
+                    native_sequence,
+                    operator,
+                    values,
+                    replace(options, max_workspace_bytes=available),
                     preconditioner=preconditioner,
                     collect_basis=collect_basis,
-                    solution_consumer=consumers[column],
                 )
-                peak = max(peak, retained + result.workspace_bytes)
-                results.append(result)
-                actions += result.operator_actions
-                if result.reason == "workspace_limit":
-                    # A refused tail shares one immutable diagnostic vector.
-                    results.extend([result] * (values.shape[1] - column - 1))
-                    break
-                retained_results += result.solution.nbytes + result.basis.nbytes
-        answer = MultiRHSResult(
-            tuple(results),
-            strategy,
-            time.perf_counter() - started,
-            actions,
-            peak,
-            rank,
-            rank < values.shape[1],
-        )
+                peak = max(peak, input_bytes + sequence_peak)
+            else:
+                owned_recycle = use_recycle and recycle is None
+                if owned_recycle:
+                    engine = getattr(operator, "_krylov_engine", None)
+                    recycle = KrylovRecycleSpace(
+                        operator.problem,
+                        vector_engine=engine
+                        if getattr(engine, "resident", False)
+                        else None,
+                    )
+                try:
+                    results = []
+                    actions = 0
+                    retained_results = 0
+                    for column in range(values.shape[1]):
+                        # Compatibility/resident schedules keep their current per-solve
+                        # reservations; native controllers own admitted host schedules.
+                        retained = input_bytes + retained_results
+                        remaining = options.max_workspace_bytes - retained
+                        if remaining <= 0:
+                            results.extend(
+                                _workspace_failure(
+                                    values.shape[0], values.shape[1] - column, retained
+                                )
+                            )
+                            peak = max(peak, retained)
+                            break
+                        result = solve(
+                            operator,
+                            values[:, column],
+                            options=replace(options, max_workspace_bytes=remaining),
+                            recycle=recycle if use_recycle else None,
+                            preconditioner=preconditioner,
+                            collect_basis=collect_basis,
+                            solution_consumer=consumers[column],
+                        )
+                        peak = max(peak, retained + result.workspace_bytes)
+                        results.append(result)
+                        actions += result.operator_actions
+                        if result.reason == "workspace_limit":
+                            # A refused tail shares one immutable diagnostic vector.
+                            results.extend([result] * (values.shape[1] - column - 1))
+                            break
+                        retained_results += result.solution.nbytes + result.basis.nbytes
+                finally:
+                    if owned_recycle:
+                        recycle.close()
+            answer = MultiRHSResult(
+                tuple(results),
+                strategy,
+                time.perf_counter() - started,
+                actions,
+                peak,
+                rank,
+                rank < values.shape[1],
+            )
     if raise_on_failure:
         answer.require_converged()
     validate_current()
@@ -1919,25 +1971,14 @@ def solve_many(
     spaces retain their existing host/resident ownership. ``collect_basis``
     controls final diagnostics, independently of resident recycle updates.
     """
-    owned_recycle = strategy == "recycled" and recycle is None
-    if owned_recycle:
-        engine = getattr(operator, "_krylov_engine", None)
-        recycle = KrylovRecycleSpace(
-            operator.problem,
-            vector_engine=engine if getattr(engine, "resident", False) else None,
-        )
-    try:
-        return _solve_many_impl(
-            operator,
-            rhs,
-            strategy=strategy,
-            options=options,
-            recycle=recycle,
-            preconditioner=preconditioner,
-            raise_on_failure=raise_on_failure,
-            collect_basis=collect_basis,
-            solution_consumers=solution_consumers,
-        )
-    finally:
-        if owned_recycle:
-            recycle.close()
+    return _solve_many_impl(
+        operator,
+        rhs,
+        strategy=strategy,
+        options=options,
+        recycle=recycle,
+        preconditioner=preconditioner,
+        raise_on_failure=raise_on_failure,
+        collect_basis=collect_basis,
+        solution_consumers=solution_consumers,
+    )
