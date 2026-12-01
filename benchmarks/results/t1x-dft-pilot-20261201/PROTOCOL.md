@@ -55,9 +55,9 @@ computed (`protocol/protocol_g4p.py`, `protocol/protocol_analyze.py`,
   from the labels cannot choose between the two arms.
 - PySCF's built-in 6-31G* gives the same results as the BSE snapshot to
   1.6e-8 Eh (offset-removed) and 1.5e-7 Eh/Bohr.
-- Fitted J with exact K (`density_fit(only_dfj=True)`) raised
-  `AttributeError: 'Mole' object has no attribute 'shape'` on all 95
-  structures in GPU4PySCF 1.9.0 and gives no evidence.
+- Fitted J with exact K: the `density_fit(only_dfj=True)` path of GPU4PySCF
+  1.9.0 raised `AttributeError: 'Mole' object has no attribute 'shape'` on
+  all 95 structures. It is not used as evidence and was not pursued.
 - The remaining deviation, about 3e-5 Eh and 8e-5 Eh/Bohr RMS, is 19 and 6.5
   times the rMD17 values. The label protocol (RIJCOSX and ORCA's default
   grids) is not reproduced by either engine, so the paper states the
@@ -105,25 +105,29 @@ for each Coulomb build and XC integration (`protocol/g4p_direct_profile.py`;
 the profile shared the GPU with another process, and the timed B3LYP streams
 give about 0.6 s per SCF cycle). A Direct ratio is quoted with this sentence.
 
+Grid level: level 3 is the primary condition and level 5 a second condition
+fixed in advance. Both are run in full on the measure block with the same
+arms, and the throughput ratios and the differences between the engines are
+reported side by side. The choice uses two criteria that do not involve
+speed, evaluated with GPU4PySCF 1.9.0 ωB97X, exact J/K, `conv_tol = 1e-10`,
+on 95 tune structures (`protocol/records-v1/g4p-all-analysis.json`):
+
+| | Level 3 | Level 5 |
+| --- | --- | --- |
+| Offset-removed energy deviation from labels, RMS / max (Eh) | 3.2e-5 / 1.05e-4 | 3.6e-5 / 9.1e-5 |
+| Force deviation from labels, RMS / max (Eh/Bohr) | 7.9e-5 / 4.0e-4 | 8.9e-5 / 6.5e-4 |
+| Net torque, median / 99th percentile / max (Eh) | 3.1e-4 / 8.8e-4 / 9.5e-4 | 2.0e-5 / 1.1e-4 / 1.7e-4 |
+
+The two levels differ from each other by 4.1e-5 Eh/Bohr RMS and 5.5e-4
+maximum in the forces. The criteria point in opposite directions: level 3 is
+no farther from the published labels than level 5, and level 5 is closer to
+rotational invariance. Reproducing the dataset takes precedence, so level 3
+is primary. Each level has its own gates, set from its own net-torque
+distribution and frozen together before the first measure process.
+
 **Open**, each chosen on the tune block and recorded here with its evidence
 before the measure block:
 
-- Grid level, by two criteria that do not involve speed: the deviation from
-  the published labels at levels 3 and 5, and rotational invariance (the net
-  torque about the centroid). Both engines use the same level, and the gates
-  are set for that level. Evidence so far, GPU4PySCF 1.9.0 ωB97X with exact
-  J/K at `conv_tol = 1e-10` on 95 tune structures
-  (`protocol/records-v1/g4p-all-analysis.json`):
-
-  | | Level 3 | Level 5 |
-  | --- | --- | --- |
-  | Offset-removed energy deviation from labels, RMS / max (Eh) | 3.2e-5 / 1.05e-4 | 3.6e-5 / 9.1e-5 |
-  | Force deviation from labels, RMS / max (Eh/Bohr) | 7.9e-5 / 4.0e-4 | 8.9e-5 / 6.5e-4 |
-  | Net torque, median / 99th percentile / max (Eh) | 3.1e-4 / 8.8e-4 / 9.5e-4 | 2.0e-5 / 1.1e-4 / 1.7e-4 |
-
-  The two levels differ from each other by 4.1e-5 Eh/Bohr RMS and 5.5e-4
-  maximum in the forces. Level 5 is not closer to the labels; it is closer
-  to rotational invariance. The choice is still open.
 - Stopping thresholds, with a residual alignment check as in the rMD17 v2
   supplement (final AO commutator and orbital-gradient norms of both engines
   on the tune block). The two defaults are nominally the same rule:
@@ -170,7 +174,8 @@ label counts when all four pass. A failed or unconverged attempt keeps its
 time and is not recomputed with other settings.
 
 **Open**: G3 and G4 thresholds, set from the tune block (which includes
-separated-fragment products) and frozen in `stream/gates-measure.json`.
+separated-fragment products) separately for grid levels 3 and 5 and frozen in
+`stream/gates-measure-l3.json` and `stream/gates-measure-l5.json`.
 
 ## Estimates (`stream/stream_analyze.py`)
 
