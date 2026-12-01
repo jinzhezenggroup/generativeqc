@@ -1754,6 +1754,71 @@ class _CudaSources:
             raise ValueError(f"{label} device pointer is null")
         return pointer
 
+    @property
+    def supports_resident_grid_chunk(self) -> bool:
+        """A strict dense window can use the private native runner."""
+        return (
+            not self.profile_device
+            and not self.fp32_geometry_requested
+            and hasattr(self.library, "stationary_geometry_resident_chunk_v1")
+        )
+
+    def geometry_resident_grid_chunk(
+        self,
+        grid: typing.Any,
+        resident: typing.Any,
+        begin: int,
+        count: int,
+        points_per_atom: int,
+        ingredients: typing.Any,
+        functional: int,
+    ) -> None:
+        """Submit one admitted device window, borrowing neither view on return."""
+        if grid.device_id != self.device or resident.device != self.device:
+            raise ValueError("stationary/grid current owner device mismatch")
+        submit = self.library.stationary_geometry_resident_chunk_v1
+        submit.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            _DOUBLE,
+            _DOUBLE,
+            _DOUBLE,
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.c_uint,
+            ct.c_int,
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_size_t),
+            ct.POINTER(ct.c_char),
+            ct.c_size_t,
+        ]
+        submit.restype = ct.c_int
+        stream = ct.c_size_t()
+        with grid._borrow_dense_stationary_runner(ingredients) as (handle, functions):
+            self._call(
+                "stationary_geometry_resident_chunk_v1",
+                self.handle,
+                handle,
+                ct.cast(resident.points, _DOUBLE),
+                ct.cast(resident.weights, _DOUBLE),
+                ct.cast(resident.atomic_weights, _DOUBLE),
+                begin,
+                count,
+                grid.plan.tile_points,
+                points_per_atom,
+                _stationary_density_jet_count(functional),
+                int(self.restricted_point_requested),
+                *functions,
+                ct.byref(stream),
+            )
+        if not stream.value:
+            raise RuntimeError("stationary native grid window returned no stream")
+        self.borrowed_streams.add(stream.value)
+
     def geometry_molecular_resident_weights(
         self,
         task: typing.Any,
@@ -4215,7 +4280,27 @@ def _complete_rks_cuda_gradient_diagnostic(
             producer=resident_ao_producer,
             max_active_fraction=resident_ao_max_active_fraction,
         )
+        resident_grid_chunk = (
+            resident_grid is not None
+            and ao_maps is None
+            and getattr(sources, "supports_resident_grid_chunk", False)
+            and getattr(ao, "_supports_dense_stationary_runner", False)
+        )
         for chunk_begin, chunk_end in grid_work.chunks():
+            if resident_grid_chunk:
+                with timeline.phase("xc_geometry_enqueue"):
+                    sources.geometry_resident_grid_chunk(
+                        ao,
+                        resident_grid,
+                        chunk_begin,
+                        chunk_end - chunk_begin,
+                        points_per_atom,
+                        ingredients,
+                        functional,
+                    )
+                with timeline.phase("xc_geometry_drain"):
+                    sources.drain_geometry()
+                continue
             with timeline.phase("xc_geometry_enqueue"):
                 for begin in range(chunk_begin, chunk_end, tile_points):
                     end = min(begin + tile_points, chunk_end)
@@ -4460,6 +4545,9 @@ def _complete_rks_cuda_gradient_diagnostic(
         ecp_ordered_pairs=2 * n * n if ecp else 0,
         ecp_quadrature_pair_samples=ecp_pair_samples,
         ecp_pair_sample_budget=max_ecp_pair_samples,
+        grid_tile_submit_owner=(
+            "native-resident-window" if resident_grid_chunk else "python-per-tile"
+        ),
         grid_work_plan={
             "schema": "generativeqc.stationary-grid-work.v1",
             **asdict(grid_work),
