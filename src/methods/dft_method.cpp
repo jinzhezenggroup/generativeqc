@@ -1138,7 +1138,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
     spins.reserve(current.identity.model.spins);
     for (std::size_t spin = 0; spin < cpu_physical_->fock.size(); ++spin) {
       auto frame = scf::reference::generalized_eigen(cpu_physical_->fock[spin], x, ints.nbf);
-      if (cpu_occupation_stabilized_)
+      if (cpu_physical_->root_followed)
         frame = scf::solver::follow_occupied_root(std::move(frame), cpu_physical_->density[spin],
                                                   ints.overlap,
                                                   current.identity.determinant.occupied[spin]);
@@ -3241,12 +3241,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
                                     std::move(focks),
                                     native.dft_diagnostic.components,
                                     native.energy,
-                                    native.dft_diagnostic.physical_residual};
+                                    native.dft_diagnostic.physical_residual,
+                                    native.dft_diagnostic.root_followed};
       cpu_physical_ = std::move(physical);
-      cpu_occupation_stabilized_ =
-          spins == 2 &&
-          std::any_of(native.dft_diagnostic.history.begin(), native.dft_diagnostic.history.end(),
-                      [](const auto& iteration) { return iteration.occupation_stabilized; });
       if (seed && spins == 2) {
         // A warm UKS proposal may pass the SCF step gate while its latest
         // physical F[D] frame still fails the stricter derivative export.
@@ -3470,7 +3467,6 @@ class KsPreparedState final : public KsSingleOwnerPort {
   const std::uint64_t cpu_owner_{next_cpu_ks_owner()};
   std::uint64_t cpu_epoch_{};
   std::optional<dft::KsPhysicalState> cpu_physical_;
-  bool cpu_occupation_stabilized_{};
   std::unique_ptr<dft::dispersion::D4Plan> d4_;
 #if GENERATIVEQC_HAS_CUDA
   std::unique_ptr<dft::dispersion::GcpCudaPlan> gcp_cuda_;

@@ -5419,6 +5419,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     physical.components = output.dft_diagnostic.components;
     physical.reported_energy = output.energy;
     physical.physical_residual = output.dft_diagnostic.physical_residual;
+    physical.root_followed = root_following.active();
     candidate.fock_density_generation = final_generation;
     physical.density.resize(spins);
     physical.fock.resize(spins);

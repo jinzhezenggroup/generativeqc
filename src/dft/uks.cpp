@@ -635,6 +635,7 @@ ScfResult run_uks_impl(
     diis.clear();
   }
   result.density = concatenate(alpha, beta);
+  diagnostic.root_followed = root_following.active();
   runtime::df_progress::number("terminal_iterations", result.iterations);
   runtime::df_progress::number("terminal_fock_builds", result.fock_builds);
   runtime::df_progress::number("terminal_converged", result.converged);

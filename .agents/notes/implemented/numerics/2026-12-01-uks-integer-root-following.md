@@ -22,8 +22,9 @@ projector, `c^T S D S c`. Use the same selection on the *unshifted*,
 unextrapolated physical Fock in final closure and when preparing the final
 orbital frame. Keep pairs of physical eigenvalues and eigenvectors intact;
 each spin lists occupied columns first and keeps energy order within each
-block. Never require Aufbau ordering across those two blocks in the UKS
-validator. The numerical zero-gap OH gauge and the ordinary HF validator
+block. Waive Aufbau ordering across those two blocks only when the solve
+actually followed a root. Shifted proposals alone do not authorize that
+exception. The numerical zero-gap OH gauge and the ordinary HF validator
 retain their previous rules.
 
 ## Invariants
