@@ -316,7 +316,8 @@ struct StubKsPlan {
   Options options_;
   std::vector<double> warm_{1};
   // DFT_POLICY
-  Native run_cpu(const std::vector<double>* initial_density, bool reuse_warm,
+  void invalidate_final_state() { std::abort(); }
+  Native run_host(const std::vector<double>* initial_density, bool reuse_warm,
              bool update_warm, bool allow_preliminary,
              const scf::RksColdFockDamping* cold_damping) {
     // DFT_OPTIONS
@@ -338,6 +339,7 @@ struct KsItem {
 };
 Item run_dft(bool resident, bool cold) {
   Options options_(shared_policy_enabled);
+  const struct { bool cosx_v1{}; } execution_plan_;
   bool warm_enabled_ = true, warm_updates_ = true;
   const std::optional<scf::RksColdFockDamping> cold_damping_{{2, 0.2}};
   std::vector<KsItem> items_(1);

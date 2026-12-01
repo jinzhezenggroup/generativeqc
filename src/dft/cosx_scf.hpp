@@ -5,6 +5,7 @@
 
 #include "dft/ao_grid.hpp"
 #include "dft/cosx_fock_provider.hpp"
+#include "dft/semilocal_family.hpp"
 #include "scf/types.hpp"
 
 namespace generativeqc::dft {
@@ -21,16 +22,17 @@ scf::ScfResult run_cosx_uhf(PreparedCosxFockPlan& plan, const scf::ScfOptions& o
 
 namespace generativeqc::scf {
 
-/** Internal host-controlled PBE0 RKS over explicit RI/direct-J + COSX-K.
- * Public/AUTO provider selection remains unchanged. */
-ScfResult run_pbe0_cosx_rks(dft::PreparedCosxFockPlan& plan, const dft::AoBasis& basis,
-                            const dft::MolecularGrid& grid, const ScfOptions& options,
-                            const std::vector<double>* initial_density = nullptr);
+/** Host-controlled RKS with the family's native XC and a matched full-range COSX K. */
+ScfResult run_global_hybrid_cosx_rks(dft::PreparedCosxFockPlan& plan, const dft::AoBasis& basis,
+                                     const dft::MolecularGrid& grid, const ScfOptions& options,
+                                     dft::SemilocalFamily family,
+                                     const std::vector<double>* initial_density = nullptr);
 
-/** Spin-polarized counterpart of run_pbe0_cosx_rks. */
-ScfResult run_pbe0_cosx_uks(dft::PreparedCosxFockPlan& plan, const dft::AoBasis& basis,
-                            const dft::MolecularGrid& grid, const ScfOptions& options,
-                            const std::vector<double>* initial_density = nullptr);
+/** Spin-polarized counterpart of run_global_hybrid_cosx_rks. */
+ScfResult run_global_hybrid_cosx_uks(dft::PreparedCosxFockPlan& plan, const dft::AoBasis& basis,
+                                     const dft::MolecularGrid& grid, const ScfOptions& options,
+                                     dft::SemilocalFamily family,
+                                     const std::vector<double>* initial_density = nullptr);
 
 }  // namespace generativeqc::scf
 

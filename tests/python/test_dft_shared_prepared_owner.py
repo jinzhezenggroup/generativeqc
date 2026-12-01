@@ -39,6 +39,7 @@ def test_singlepoint_dft_uses_one_prepared_route(
         ks_diagnostic=None,
         initial_guess=None,
         dispersion=None,
+        exchange_provider=None,
     )
 
     class Batch:

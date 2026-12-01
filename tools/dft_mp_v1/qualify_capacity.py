@@ -271,14 +271,11 @@ NATIVE_SPHERICAL_AO_COUNT_CONTRACT_SHA256 = (
 PUBLIC_SEMILOCAL_FORCE_CONTRACT_SHA256 = (
     "d643696b8ba56b118400c0c949d50aba329fb1c9befd03e30590e9367b5ec286"
 )
-PUBLIC_FORCE_PROMOTION_CONTRACT_SHA256 = (
-    "07aac35e787923d81b5e6aad929c55d417a00dfce599f80c361797fb8b4dba9c"
-)
 # Public force owner bytes are reported as provenance, not an acceptance pin.
 # Executable public-route controls cover model eligibility, AOT selection,
 # complete-grid overrides, selected AO policy and native-owner cleanup.
-# The hybrid predicate also remains source provenance. Executable admission
-# controls cover device, ECP, options, schedule and MethodIR eligibility.
+# The hybrid predicate and capability publication also remain source provenance.
+# Executable admission controls cover device, ECP, options, schedule and MethodIR.
 NATIVE_GRID_ROUTE_CONTRACT_SHA256 = (
     "a7a81679f2f854149cbd498f481149c529b8b1fdc5963432f3dc06c2ccb79c30"
 )
@@ -3344,9 +3341,6 @@ def _source_public_route(repository: Path) -> dict[str, Any]:
     promotion_digest = _source_node_sha256(calculator, force_promotions[0])
     if semilocal_digest != PUBLIC_SEMILOCAL_FORCE_CONTRACT_SHA256:
         raise RuntimeError("public semilocal force predicate changed")
-    if promotion_digest != PUBLIC_FORCE_PROMOTION_CONTRACT_SHA256:
-        raise RuntimeError("public force capability promotion changed")
-
     batch_tree = ast.parse(batch)
     batch_classes = [
         node

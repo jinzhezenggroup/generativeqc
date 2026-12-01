@@ -387,6 +387,15 @@ class RksColdFockOptions(ctypes.Structure):
     ]
 
 
+class ExchangeProviderKsOptionsDescriptor(KsOptionsDescriptor):
+    """Mirror the public size-tagged generativeqc_ks_exchange_provider_options."""
+
+    _fields_ = [
+        ("exchange_provider", ctypes.c_int32),
+        ("exchange_provider_reserved", ctypes.c_uint32),
+    ]
+
+
 class ApplicationPrecisionKsOptionsDescriptor(KsOptionsDescriptor):
     """Mirror the public size-tagged generativeqc_ks_precision_options."""
 

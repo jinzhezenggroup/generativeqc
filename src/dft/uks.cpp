@@ -8,6 +8,7 @@
 
 #include "dft/ao_grid.hpp"
 #if GENERATIVEQC_HAS_CUDA
+#include "dft/cosx_ks_model.hpp"
 #include "dft/cosx_scf.hpp"
 #endif
 #include "dft/grid.hpp"
@@ -231,7 +232,9 @@ ScfResult run_uks_impl(
       strategy.backend == FockBackend::Cuda && strategy.spec.exchange.present &&
       strategy.spec.exchange.op == FockOperator::FullRange && strategy.spec.exchange.omega == 0.0 &&
       strategy.spec.exchange.approximation == FockApproximation::SeminumericalCosx;
-  if (strategy.spec.spin != FockSpin::Unrestricted || strategy.spec.derivative_order != 0 ||
+  if (strategy.spec.spin != FockSpin::Unrestricted ||
+      (strategy.spec.derivative_order != 0 &&
+       !(cosx_primary && strategy.spec.derivative_order == 1)) ||
       !strategy.spec.coulomb.present || strategy.spec.coulomb.coefficient != 1.0 ||
       (!ordinary_primary && !cosx_primary))
     throw std::invalid_argument(
@@ -652,27 +655,25 @@ ScfResult run_pbe_uks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
 }
 
 #if GENERATIVEQC_HAS_CUDA
-ScfResult run_pbe0_cosx_uks(dft::PreparedCosxFockPlan& plan, const dft::AoBasis& basis,
-                            const dft::MolecularGrid& grid, const ScfOptions& options,
-                            const std::vector<double>* initial_density) {
-  const auto& strategy = plan.strategy();
-  const bool pbe0_exchange =
-      strategy.backend == FockBackend::Cuda && strategy.spec.spin == FockSpin::Unrestricted &&
-      strategy.spec.derivative_order == 0 && strategy.spec.coulomb.present &&
-      strategy.spec.coulomb.coefficient == 1.0 && strategy.spec.exchange.present &&
-      strategy.spec.exchange.op == FockOperator::FullRange && strategy.spec.exchange.omega == 0.0 &&
-      strategy.spec.exchange.approximation == FockApproximation::SeminumericalCosx;
-  // The prepared spin-resolved Fock coefficient, not a named hybrid, owns a.
-  const double exact_exchange_fraction = -strategy.spec.exchange.coefficient;
-  if (!pbe0_exchange || !std::isfinite(exact_exchange_fraction) || exact_exchange_fraction <= 0.0 ||
-      exact_exchange_fraction > 1.0 ||
-      options.semilocal_exchange_scale != 1.0 - exact_exchange_fraction ||
-      options.semilocal_correlation_scale != 1.0)
-    throw std::invalid_argument(
-        "COSX UKS requires physical full-range exchange and complementary PBE scales");
-  return run_uks_impl(plan, nullptr, basis, grid, options,
-                      SpinXcEvaluator(evaluate_pbe_xc_uks, dft::SemilocalFamily::Pbe), "PBE0-COSX",
-                      initial_density, nullptr);
+ScfResult run_global_hybrid_cosx_uks(dft::PreparedCosxFockPlan& plan, const dft::AoBasis& basis,
+                                     const dft::MolecularGrid& grid, const ScfOptions& options,
+                                     dft::SemilocalFamily family,
+                                     const std::vector<double>* initial_density) {
+  if (!dft::cosx_ks_fock_matches(plan.strategy(), family, 2, options.semilocal_exchange_scale,
+                                 options.semilocal_correlation_scale))
+    throw std::invalid_argument("COSX UKS Fock strategy does not match the XC composition");
+  switch (family) {
+    case dft::SemilocalFamily::Pbe:
+      return run_uks_impl(plan, nullptr, basis, grid, options,
+                          SpinXcEvaluator(evaluate_pbe_xc_uks, family), "PBE0-COSX",
+                          initial_density, nullptr);
+    case dft::SemilocalFamily::B3lyp:
+      return run_uks_impl(plan, nullptr, basis, grid, options,
+                          SpinXcEvaluator(evaluate_b3lyp_xc_uks, family), "B3LYP-COSX",
+                          initial_density, nullptr);
+    default:
+      throw std::logic_error("no native COSX UKS XC binding for this family");
+  }
 }
 
 #endif

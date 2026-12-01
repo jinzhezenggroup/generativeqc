@@ -45,13 +45,19 @@ def test_molecular_cosx_diagnostic_accounts_for_all_device_buffers(
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
+#include <vector>
+#include "dft/cuda_grid_storage.hpp"
 #include "dft/grid.hpp"
 #include "tensor/contraction_sites.hpp"
 namespace tensor = generativeqc::tensor;
+using generativeqc::dft::cuda_grid_storage;
 using GridOwner = std::remove_cvref_t<decltype(
     std::declval<const generativeqc::dft::MolecularGrid&>().owners())>::value_type;
 struct System { std::size_t natom=3, nprimitive=8, nao=5; };
-struct AoBasis : System { explicit AoBasis(const System& s) : System(s) {} };
+struct AoBasis : System {
+  std::vector<double> packed;
+  explicit AoBasis(const System& system) : System(system), packed(system.nprimitive) {}
+};
 struct MolecularGrid {
   System value;
   const System& system() const { return value; }

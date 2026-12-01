@@ -41,6 +41,8 @@ class PreparedCosxFockPlan {
   const scf::ResolvedFockBuild& strategy() const noexcept;
   const core::System& system() const noexcept;
   const integrals::IntegralData& one_electron() const noexcept;
+  /** Same RI-J owner used by COSX SCF and its stationary response. */
+  const scf::PreparedFockPlan& coulomb_plan() const noexcept;
   /** Exact orbital-system identity used by shared host-controlled KS consumers. */
   bool matches_system(const core::System& system) const noexcept;
   /** Host numerical buffers retained by the Coulomb owner and dedicated COSX grid. */

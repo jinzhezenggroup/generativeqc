@@ -77,6 +77,28 @@ class RuntimeTests(unittest.TestCase):
             *arguments,
         )
 
+    def test_cpu_host_lease_cannot_ignore_explicit_cosx_provider(self) -> None:
+        result = self.cli(
+            "run",
+            str(SOURCE / "tests/data/h2_bohr.xyz"),
+            "--units",
+            "bohr",
+            "--method",
+            "pbe0-rks",
+            "--backend",
+            "cpu",
+            "--host-bytes",
+            "1000000000",
+            "--exchange-provider",
+            "cosx-v1",
+            "--json",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(
+            "--exchange-provider cosx-v1 requires a named CUDA KS", result.stderr
+        )
+
     def test_builtin_basis_aliases_share_cli_topology_identity(self) -> None:
         alias = self.resources("--basis", "STO_3G")
         canonical = self.resources("--basis", "sto-3g")

@@ -9,6 +9,54 @@ choose an appropriate fitting basis for scientific production calculations.
 For the explicit mode and auxiliary-basis requirements of CPU PBE with scalar
 ECPs, see [public CPU semilocal ECP forces](ecp.md#public-cpu-semilocal-ecp-forces).
 
+## Explicit COSX exchange for global hybrids
+
+`KsOptions(exchange_provider="cosx-v1")` selects RI-J plus seminumerical
+full-range K for `pbe0-rks`, `pbe0-uks`, `b3lyp-rks` or `b3lyp-uks`. It
+changes the exchange approximation, not the functional's coefficients or
+MethodIR identity. Omitting it preserves the ordinary exact or fitted K
+provider. Neither fitting `auto` nor any other default selects COSX.
+
+```python
+from generativeqc import Calculator, KsOptions
+
+calculator = Calculator(
+    method="pbe0-rks", device="cuda", precision="fp64", basis="sto-3g",
+    density_fitting="cuda", auxiliary_basis="sto-3g",
+    ks_options=KsOptions(exchange_provider="cosx-v1"),
+)
+result = calculator.singlepoint(
+    [("H", (0, 0, 0)), ("H", (0, 0, 1.45))], properties=("energy", "forces")
+)
+assert result.exchange_provider == "cosx-v1"
+```
+
+The equivalent CLI option is `generativeqc run h2.xyz --method pbe0-rks
+--backend cuda --basis sto-3g --density-fitting cuda --auxiliary-basis sto-3g
+--exchange-provider cosx-v1 --forces --json`. C++ callers pass
+`GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1` to `prepare_named_ks`; the C API
+uses the size-tagged `generativeqc_ks_exchange_provider_options` descriptor.
+
+This first version is limited to energy and first nuclear derivatives for one
+uncorrected all-electron system (up to 16 atoms, orbital/auxiliary s or p shells,
+and up to 64 orbital and 128 auxiliary AOs). It requires CUDA FP64 and an
+explicit CUDA RI-J auxiliary basis whose metric supports analytic response.
+The distinct COSX K grid is reference-v1, 6 radial × 4 polar × 8 azimuth
+nodes per atom, unit radii, 3 Becke iterations and a `1e-12` Bohr coincidence
+tolerance. K is symmetrized, overlap-unfitted and unscreened. The RI-J relative
+metric cutoff is `1e-10`; the native integral screening control is `1e-12`.
+The separately configured XC grid accepts Treutler levels 0–3 or the
+reference grid up to 32 × 16 × 32 nodes per atom, with 3 Becke iterations.
+
+Native host SCF control and functional-specific XC are paired with CUDA RI-J/COSX value and
+response providers; the one-electron/Pulay and nuclear force assembly is
+native host work. This is not a fully resident CUDA path. Energy and analytic
+forces use the same prepared model, including on warm and moved replay.
+Cold starts use Hcore; explicit preliminary SCF guesses are not admitted.
+`density_fitting_memory_budget_bytes` bounds the combined COSX and RI-J
+device workspace (default 256 MiB). Shared device budgets, mixed precision,
+range separation, ECPs and higher derivatives are not qualified.
+
 CUDA HF/KS accepts orbital shells through f and full-range SCF fitting
 auxiliaries through h (`l=5`) for energies and first nuclear derivatives,
 including the complete Se/Br `def2-universal-JKFIT` spaces. Auxiliary-center

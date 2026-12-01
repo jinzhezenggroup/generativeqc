@@ -220,6 +220,10 @@ PreparedCosxFockPlan::~PreparedCosxFockPlan() = default;
 const scf::ResolvedFockBuild& PreparedCosxFockPlan::strategy() const noexcept {
   return impl_->strategy;
 }
+
+const scf::PreparedFockPlan& PreparedCosxFockPlan::coulomb_plan() const noexcept {
+  return *impl_->coulomb;
+}
 const core::System& PreparedCosxFockPlan::system() const noexcept { return impl_->orbital; }
 const integrals::IntegralData& PreparedCosxFockPlan::one_electron() const noexcept {
   return impl_->coulomb->one_electron();

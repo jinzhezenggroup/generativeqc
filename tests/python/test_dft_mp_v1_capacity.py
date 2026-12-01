@@ -122,6 +122,14 @@ def current_python_owner_identity(
     return qualify_capacity._source_node_sha256(source, node)
 
 
+def current_force_promotion_identity() -> str:
+    """Bind the force capability receipt to the live publication statement."""
+    import test_dft_mp_v1_hybrid_route as route
+
+    source, _, publication = route._nodes()
+    return qualify_capacity._source_node_sha256(source, publication)
+
+
 def report(*, aot_directory: Path | None = None) -> dict:
     return qualify_capacity._build_report(
         ROOT,
@@ -494,9 +502,7 @@ def test_frozen_capacity_report_uses_actual_basis_and_grid_identities() -> None:
             owner="Calculator",
             assignment="cuda_hybrid_force",
         ),
-        "force_capability_promotion_sha256": (
-            "07aac35e787923d81b5e6aad929c55d417a00dfce599f80c361797fb8b4dba9c"
-        ),
+        "force_capability_promotion_sha256": current_force_promotion_identity(),
         "cuda_force_method_sha256": current_python_owner_identity(
             "python/generativeqc/batch.py",
             "_public_dft_cuda_force",
@@ -2714,18 +2720,27 @@ def test_public_capability_fails_closed_when_complete_predicate_moves(
         qualify_capacity._source_public_route(tmp_path)
 
 
-def test_public_capability_fails_closed_when_promotion_condition_moves(
-    tmp_path: Path,
+def test_force_promotion_reports_provenance_and_checks_published_capability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import test_dft_mp_v1_hybrid_route as route
+
     copy_contract_files(tmp_path, PUBLIC_ROUTE_FILES)
+    before = qualify_capacity._source_public_route(tmp_path)
+    monkeypatch.setattr(route, "ROOT", tmp_path)
+    assert route._promoted(precision=route._native.PRECISION_FP64, method="PBE0")
     target = tmp_path / "python/generativeqc/calculator.py"
     source = target.read_text(encoding="utf-8")
     old = "and self._method in _method_manifest.NATIVE_DFT_METHOD_IDS"
     assert old in source
     target.write_text(source.replace(old, "and False", 1), encoding="utf-8")
 
-    with pytest.raises(RuntimeError, match="force capability promotion changed"):
-        qualify_capacity._source_public_route(tmp_path)
+    after = qualify_capacity._source_public_route(tmp_path)
+    assert before.pop("force_capability_promotion_sha256") != after.pop(
+        "force_capability_promotion_sha256"
+    )
+    assert before == after
+    assert not route._promoted(precision=route._native.PRECISION_FP64, method="PBE0")
 
 
 def test_prepared_aot_route_fails_closed_when_selection_moves(
@@ -3064,12 +3079,13 @@ auto checked_precision_mode(const generativeqc_method_descriptor& d) { return d.
         + "\n}\n"
         + reader
         + r"""
-void admit(const generativeqc_method_descriptor& descriptor, scf::ScfOptions& options,
-           generativeqc_backend backend) {
+bool admit(const generativeqc_method_descriptor& descriptor, scf::ScfOptions& options,
+           generativeqc_backend backend = GENERATIVEQC_BACKEND_CPU_REFERENCE) {
  const auto* ks_input=descriptor.ks_options;
+ bool cosx_v1=false;
 """
         + admission
-        + "}\n"
+        + "return cosx_v1; }\n"
         + r"""
 int main() {
  static_assert(sizeof(generativeqc_ks_options)==168);
@@ -3087,7 +3103,7 @@ int main() {
  auto read=[&](const generativeqc_ks_options* input) {
   descriptor.ks_options=input;
   scf::ScfOptions options;
-  admit(descriptor,options,GENERATIVEQC_BACKEND_CPU_REFERENCE);
+  assert(!admit(descriptor,options,GENERATIVEQC_BACKEND_CPU_REFERENCE));
   return std::make_pair(ks_grid_options(descriptor,options,plan),options);
  };
  const auto legacy=read(&primary);
@@ -3173,6 +3189,16 @@ int main() {
   plan.nonlocal_correlation=true;
  }
  assert(rejected==19);
+ generativeqc_ks_exchange_provider_options exchange{primary,GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT,0};
+ exchange.base.struct_size=sizeof(exchange);descriptor.ks_options=&exchange.base;
+ scf::ScfOptions exchange_options;
+ assert(!admit(descriptor,exchange_options));
+ exchange.exchange_provider=GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1;
+ assert(admit(descriptor,exchange_options));
+ exchange.reserved=1;
+ try {admit(descriptor,exchange_options);assert(false);}catch(const MethodError& e){assert(e.status==GENERATIVEQC_STATUS_INVALID_ARGUMENT);}
+ exchange.reserved=0;exchange.exchange_provider=99;
+ try {admit(descriptor,exchange_options);assert(false);}catch(const MethodError& e){assert(e.status==GENERATIVEQC_STATUS_INVALID_ARGUMENT);}
  precision.energy=-1;try {read(&precision.base);assert(false);}catch(const MethodError& e){assert(e.status==GENERATIVEQC_STATUS_INVALID_ARGUMENT);}
  std::cout<<"PASS real-header legacy168/192/private208, automatic and explicit tiles, copied prescription, normalized equality, 19 invalid/unsupported controls, negative precision budget\n";
 }
