@@ -222,6 +222,7 @@ class Result:
     physical_residual_rms: float | None = None
     ks_diagnostic: KsDiagnostic | None = None
     ks_transport_diagnostic: KsTransportDiagnostic | None = None
+    exchange_provider: str | None = None
     dispersion: object | None = None
     initial_guess: dict | None = None
     precision_validation: PrecisionValidation | None = None

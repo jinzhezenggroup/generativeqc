@@ -20,7 +20,7 @@
 
 namespace generativeqc::api {
 
-/** Native admission for ordinary Direct CPU LDA/PBE and PBE0/B3LYP batches.
+/** Native admission for qualified all-electron Direct CPU named KS batches.
  * The direct primal and optional analytic-force layouts come from the shared
  * KS fleet inventory; Hessian response storage is intentionally not part of
  * this lease. The prepared plan must independently authenticate force support.
@@ -43,20 +43,20 @@ class CpuKsDirectHostAdmission {
         program ? methods::named_ks::cpu_df_energy_program(program->identity) : nullptr;
     const auto& method = named.method.base;
     const bool full_range_hybrid = program && matches_full_range_hybrid(*program);
+    r2scan3c_ = program && methods::named_ks::cpu_r2scan3c_host_program(program->identity);
     const bool native_d4 = program && matches_d4(*program);
     const bool semilocal =
         direct_program && program->spin == direct_program->spin && !program->exchange_count;
     if (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE || !program ||
-        (!semilocal && !full_range_hybrid && !native_d4) ||
-        (program->dispersion.kind && !native_d4) || program->nonlocal.variant ||
+        (!semilocal && !full_range_hybrid && !native_d4 && !r2scan3c_) ||
+        (program->dispersion.kind && !native_d4 && !r2scan3c_) || program->nonlocal.variant ||
         named.selection.cpu_packed_eri_maximum_bytes || named.selection.cpu_df_host_maximum_bytes ||
         named.selection.cpu_df_host_properties || named.selection.host_resources ||
         method.density_fitting_auxiliary_basis ||
         (method.initial_guess && method.initial_guess->kind))
       throw methods::MethodError(
           GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-          "shared host lease requires named all-electron Direct CPU LDA/PBE or PBE0/B3LYP, "
-          "with ordinary named D4 where supported");
+          "shared host lease requires qualified named all-electron Direct CPU KS");
 
     methods::detail::NativeKsExecutionPlan plan;
     auto options = methods::detail::dft_options(method, backend, plan);
@@ -74,9 +74,10 @@ class CpuKsDirectHostAdmission {
     diis_ = options.diis_history;
     iterations_ = options.max_iterations;
     tile_ = options.xc_tile_points;
-    ao_cache_bytes_ = options.cpu_rks_ao_cache_bytes;
+    // Meta-GGA uses the tiled tau path, not the legacy restricted GGA cache.
+    ao_cache_bytes_ = r2scan3c_ ? 0 : options.cpu_rks_ao_cache_bytes;
     execution_ = scf::cpu_ks_host_execution(false, forces());
-    if (native_d4) correction_cap_ = named.selection.dispersion_maximum_bytes;
+    if (native_d4 || r2scan3c_) correction_cap_ = named.selection.dispersion_maximum_bytes;
   }
 
   void append(const core::System& system) {
@@ -123,15 +124,20 @@ class CpuKsDirectHostAdmission {
     const auto inventory = fleet_.inventory();
     auto retained = inventory[12];
     if (correction_cap_) {
-      const auto correction = dft::dispersion::ks_d4_resource_usage(
-          GENERATIVEQC_BACKEND_CPU_REFERENCE, correction_atoms_);
-      if (correction.maximum_bytes > *correction_cap_)
+      constexpr auto backend = GENERATIVEQC_BACKEND_CPU_REFERENCE;
+      const auto correction = [&] {
+        if (r2scan3c_)
+          return dft::dispersion::ks_r2scan3c_resource_usage(backend, correction_atoms_);
+        const auto d4 = dft::dispersion::ks_d4_resource_usage(backend, correction_atoms_);
+        return dft::dispersion::R2scan3cCorrectionResourceUsage{d4, 0, 0, d4.maximum_bytes};
+      }();
+      if (correction.minimum_maximum_bytes > *correction_cap_)
         throw methods::MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
-                                   "Direct CPU D4 fleet exceeds its equal-share correction cap");
-      // D4 keeps one correction and its execution envelope per prepared item.
-      // These bytes remain leased even when another batch is using KS scratch.
-      retained = runtime::size_add(retained, correction.plan_host_bytes);
-      retained = runtime::size_add(retained, correction.execution_host_bytes);
+                                   "Direct CPU KS fleet exceeds its equal-share correction cap");
+      // The prepared correction owners remain live while another batch uses KS scratch.
+      retained = runtime::size_add(retained, correction.d4.plan_host_bytes);
+      retained = runtime::size_add(retained, correction.d4.execution_host_bytes);
+      retained = runtime::size_add(retained, correction.gcp_host_bytes);
     }
     if (runtime::size_add(retained, inventory[13]) > limit_)
       throw methods::MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
@@ -201,7 +207,7 @@ class CpuKsDirectHostAdmission {
   std::vector<std::uint32_t> correction_atoms_;
   dft::GridSpec grid_;
   std::uint64_t spins_{}, diis_{}, iterations_{}, tile_{}, ao_cache_bytes_{};
-  bool first_ao_derivatives_{};
+  bool first_ao_derivatives_{}, r2scan3c_{};
   scf::KsHostExecution execution_{scf::KsHostExecution::cpu};
   scf::CpuKsHostFleetResources fleet_;
 };

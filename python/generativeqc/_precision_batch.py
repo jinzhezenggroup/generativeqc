@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from contextlib import ExitStack, suppress
 from copy import deepcopy
-from dataclasses import replace
+from ctypes import sizeof
+from dataclasses import dataclass, replace
 from time import perf_counter
 from typing import Any, Self
 
@@ -12,6 +13,7 @@ import numpy as np
 
 from . import _native
 from ._api_types import Atom
+from ._named_ks import NativeKsDispersion
 from ._observable_comparison import require_observable_comparison
 from ._precision_candidate import require_candidate_classification
 from ._precision_execution import (
@@ -33,8 +35,9 @@ from ._precision_seed_lease import (
     require_precision_seed_lease_policy,
 )
 from ._warm_seed_native import require_seed_protocol, seed_capacity
-from .batch import BatchResult
+from .batch import BatchResult, PreparedBatch
 from .checkpoint import _resource_check
+from .ks_diagnostics import KsTransportDiagnostic
 from .precision_policy import (
     PrecisionBudgetError,
     PrecisionSolve,
@@ -46,9 +49,15 @@ from .profiles import canonical_hash
 
 def _seed_identity(batch: Any) -> bytes:
     """Bind the actual prepared solver and ordered topology, not audit equivalence."""
+    audit = getattr(batch, "_native_audit_seed_descriptor", None)
+    solver_identity = (
+        batch._calculator._model_signature()
+        if audit is None
+        else ("native-strict-audit-v1", batch._model_signature, audit)
+    )
     return canonical_hash(
         [
-            batch._calculator._model_signature(),
+            solver_identity,
             [
                 [(atom.atomic_number, atom.position) for atom in atoms]
                 for atoms in batch._systems
@@ -59,6 +68,37 @@ def _seed_identity(batch: Any) -> bytes:
     ).encode("ascii")
 
 
+def _native_suspend_admitted(batch: Any) -> bool:
+    """Allow a CPU D3 receipt, but never suspend across a live numeric sidecar.
+
+    The receipt holds the Python batch, not a native pointer. Its queries use
+    the newly published batch handle after replay, while the suspended shell
+    is private. Compatibility correction owners still require Python cleanup.
+    """
+    if not (
+        isinstance(batch, PreparedBatch)
+        and batch._warm_state.enabled
+        and batch._snapshot_grid_cache is None
+        and batch._dispersion_batch is None
+        and batch._stationary_cuda_execution is None
+    ):
+        return False
+    receipt = batch._native_dispersion
+    return receipt is None or (
+        batch._calculator._device_name == "cpu"
+        and type(receipt) is NativeKsDispersion
+        and receipt.batch is batch
+        and not receipt.d4
+        and receipt.gcp is None
+    )
+
+
+@dataclass(frozen=True)
+class _NativeAuditReference:
+    owner: PreparedBatch
+    tolerances: tuple[float, float, float]
+
+
 class _SeedHistory:
     """Account for Python metadata/host scratch, not native snapshots or identity."""
 
@@ -67,21 +107,28 @@ class _SeedHistory:
         self.metadata: list[Any] = [None] * (count + 1)
         self.host_bytes = [0] * (count + 1)
         self.candidate_host_bound = 0
+        self.replay_bytes = 0
 
-    def capture(self, slot: int, batch: Any, *, candidate_plan: Any = None) -> None:
-        if not batch._warm_state.enabled:
-            return
+    def _stage_capture(
+        self, slot: int, batch: Any, candidate_plan: Any, *, replay_bytes: int = 0
+    ) -> tuple:
+        """Prepare all facade-owned copies before touching the native history."""
         bound, largest = seed_capacity(batch)
         # The checkpoint envelope includes validation scratch and a fixed
         # bookkeeping allowance. Also reserve per item for the Python metadata
         # and its transient deepcopy, independently of the numeric seed cap.
         metadata_bytes = 4096 * batch.system_count
-        host_bound = metadata_bytes + _resource_check(
-            batch,
-            bound,
-            largest,
-            additional_host_bytes=metadata_bytes
-            + (sum(self.host_bytes) if slot == 0 else 0),
+        host_bound = (
+            metadata_bytes
+            + replay_bytes
+            + _resource_check(
+                batch,
+                bound,
+                largest,
+                additional_host_bytes=metadata_bytes
+                + replay_bytes
+                + (sum(self.host_bytes) if slot == 0 else 0),
+            )
         )
         if slot != 0 and candidate_plan is not None:
             limit = candidate_plan.budget.limits().get("host", UINT64_MAX)
@@ -96,12 +143,73 @@ class _SeedHistory:
                 )
         # An audit owner is already admitted with all retained histories in its
         # host reserve. Candidate capture accounts for them explicitly above.
-        metadata = deepcopy(batch._warm_state)
-        self.snapshots.capture(slot, batch, _seed_identity(batch), bound)
+        return deepcopy(batch._warm_state), host_bound, _seed_identity(batch), bound
+
+    def _publish_capture(self, slot: int, metadata: Any, host_bound: int) -> None:
         self.metadata[slot] = metadata
         self.host_bytes[slot] = host_bound
         if slot == 0:
             self.candidate_host_bound = host_bound
+
+    def capture(self, slot: int, batch: Any, *, candidate_plan: Any = None) -> None:
+        if not batch._warm_state.enabled:
+            return
+        metadata, host_bound, identity, bound = self._stage_capture(
+            slot, batch, candidate_plan
+        )
+        self.snapshots.capture(slot, batch, identity, bound)
+        self._publish_capture(slot, metadata, host_bound)
+
+    def suspend(
+        self, batch: PreparedBatch, replay_bytes: int = 0
+    ) -> tuple[KsTransportDiagnostic | None, ...]:
+        """Publish facade metadata only after the native candidate retires."""
+        try:
+            metadata, host_bound, identity, bound = self._stage_capture(
+                0, batch, None, replay_bytes=replay_bytes
+            )
+        except MemoryError:
+            if not replay_bytes:
+                raise
+            # The existing nonoverlapping replay is still admitted without a
+            # detached recipe when there is no headroom to retain one.
+            replay_bytes = 0
+            metadata, host_bound, identity, bound = self._stage_capture(0, batch, None)
+        transport = self.snapshots.suspend(
+            batch, identity, bound, replay_bytes=replay_bytes
+        )
+        self.replay_bytes = replay_bytes
+        self._publish_capture(0, metadata, host_bound)
+        diagnostics = []
+        for record in transport:
+            if record.abi_version == 0 and record.struct_size == 0:
+                diagnostics.append(None)
+                continue
+            if (
+                record.abi_version != _native.ABI_VERSION
+                or record.struct_size != sizeof(record)
+            ):
+                raise RuntimeError("invalid native precision suspension transport")
+            diagnostics.append(
+                KsTransportDiagnostic(
+                    **{
+                        field: getattr(record, field)
+                        for field, _ in record._fields_
+                        if field not in ("struct_size", "abi_version")
+                    }
+                )
+            )
+        return tuple(diagnostics)
+
+    def suspend_audit(
+        self, slot: int, batch: PreparedBatch, *, candidate_plan: Any = None
+    ) -> None:
+        """Retire an audit batch only after native capture and facade staging succeed."""
+        metadata, host_bound, identity, bound = self._stage_capture(
+            slot, batch, candidate_plan
+        )
+        self.snapshots.suspend_audit(slot, batch, identity, bound)
+        self._publish_capture(slot, metadata, host_bound)
 
     def restore(
         self, slot: int, batch: Any, *, updates: bool, identity: bytes | None = None
@@ -129,10 +237,52 @@ class _SeedHistory:
         batch._warm_state = metadata
         batch._warm_state.updates = updates
 
+    def restore_candidate_and_consume(self, batch: Any, *, updates: bool) -> None:
+        """Restore candidate slot 0 and retire it in one native operation."""
+        plan = batch.resource_plan
+        if plan is not None:
+            limit = plan.budget.limits().get("host")
+            if (
+                limit is not None
+                and plan.peak_bytes.get("host", 0) + sum(self.host_bytes) > limit
+            ):
+                raise MemoryError(
+                    "precision seed restore exceeds current host headroom"
+                )
+
+        metadata = deepcopy(self.metadata[0])
+        expected_present = metadata is not None
+        if expected_present:
+            if not batch._warm_state.enabled:
+                raise RuntimeError("candidate seed history requires warm starts")
+            metadata.updates = updates
+
+        if self.replay_bytes:
+            self.snapshots.resume(
+                batch, _seed_identity(batch), present=expected_present, updates=updates
+            )
+            self.replay_bytes = 0
+            if not expected_present:
+                batch._warm_state.updates = updates
+        else:
+            batch.set_warm_start_updates(updates)
+            if batch._warm_state.enabled:
+                self.snapshots.restore_candidate_and_consume(
+                    batch, _seed_identity(batch), expected_present=expected_present
+                )
+
+        if metadata is not None:
+            batch._warm_state = metadata
+        self.metadata[0] = None
+        self.host_bytes[0] = 0
+        self.candidate_host_bound = 0
+
     def drop(self, slot: int) -> None:
         self.snapshots.drop(slot)
         self.metadata[slot] = None
-        self.host_bytes[slot] = 0
+        self.host_bytes[slot] = self.replay_bytes if slot == 0 else 0
+        if slot == 0:
+            self.candidate_host_bound = self.replay_bytes
 
     def drop_audits(self) -> None:
         for slot in range(1, len(self.metadata)):
@@ -162,6 +312,7 @@ class PreparedPrecisionBatch:
         self._facade = facade
         self._closed = False
         self._owner = None
+        self._replay_owner = None
         self._history = None
         self._updates = True
         self._calculator, self._precision, self._reasons = facade._candidate_for(
@@ -280,19 +431,62 @@ class PreparedPrecisionBatch:
                 limit,
             ):
                 self._history.drop_audits()
+        if self._replay_owner is not None:
+            owner = self._replay_owner
+            self._history.restore_candidate_and_consume(owner, updates=self._updates)
+            self._owner = owner
+            self._replay_owner = None
+            return
         owner = self._calculator.prepare_batch(self._systems, **self._options)
         try:
             require_seed_protocol(owner._library)
             self._history.snapshots.require(owner._library)
-            if self._history.snapshots.query(0).present:
-                self._history.restore(0, owner, updates=self._updates)
+            if owner._warm_state.enabled:
+                self._history.restore_candidate_and_consume(
+                    owner, updates=self._updates
+                )
             else:
                 owner.set_warm_start_updates(self._updates)
         except BaseException:
             owner.close()
             raise
         self._owner = owner
-        self._history.drop(0)
+
+    def _suspend_candidate(self) -> None:
+        """Retire a captured candidate before an independent auditor is prepared."""
+        owner = self._owner
+        native = _native_suspend_admitted(owner)
+        replay_bytes = self._history.snapshots.replay_bytes(owner) if native else 0
+        try:
+            if native:
+                self._transport = self._history.suspend(owner, replay_bytes)
+            else:
+                self._history.capture(0, owner)
+                self._transport = owner.ks_transport_diagnostics
+        except BaseException:
+            if native and not owner._batch.value:
+                # A malformed receipt must not leave a retired owner reachable.
+                self._owner = None
+                with suppress(Exception):
+                    owner.close()
+                if replay_bytes:
+                    # Never keep a recipe borrowing a now-destroyed context.
+                    with suppress(Exception):
+                        self.close()
+            else:
+                # Even a failed capture can materialize resident densities.
+                with suppress(Exception):
+                    self._transport = owner.ks_transport_diagnostics
+            raise
+        if native:
+            self._owner = None
+        if self._history.replay_bytes:
+            # The Python shell retains only metadata, context and ledger. It
+            # must not close those while the native recipe is replayable.
+            self._replay_owner = owner
+            return
+        owner.close()
+        self._owner = None
 
     def _candidate_model(self, index: int, atoms: tuple[Atom, ...]) -> str:
         """Reuse only geometry-bound provenance under the checked model signature.
@@ -311,6 +505,123 @@ class PreparedPrecisionBatch:
         )
         self._model_cache[index] = (atoms, identity)
         return identity
+
+    def _prepare_native_auditor(
+        self,
+        index: int,
+        atoms: tuple[Atom, ...],
+        requested: frozenset[str],
+        *,
+        tighter: bool,
+    ) -> _NativeAuditReference | None:
+        """Use only a frozen native recipe for the narrow CPU Direct KS lane."""
+        source = self._replay_owner
+        if (
+            source is None
+            or not self._history.replay_bytes
+            or not _native_suspend_admitted(source)
+            or source._calculator._device_name != "cpu"
+            or source._calculator._precision_mode != _native.PRECISION_FP64
+            or "forces" not in requested
+            or (
+                source.resource_plan is None
+                and source._calculator._resource_budget is not None
+            )
+        ):
+            return None
+        retained_host = sum(self._history.host_bytes)
+        if source.resource_plan is not None:
+            ks_request = next(
+                (
+                    request
+                    for request in source.resource_plan.requests
+                    if request.name == "ks"
+                ),
+                None,
+            )
+            if (
+                ks_request is None
+                or "forces" not in ks_request.identity.observables
+                or any(
+                    request.name != "ks" for request in source.resource_plan.requests
+                )
+            ):
+                return None
+            host_limit = source.resource_plan.budget.limits().get("host", UINT64_MAX)
+            if (
+                source.resource_plan.peak_bytes.get("host", 0) + retained_host
+                > host_limit
+            ):
+                raise MemoryError(
+                    "native precision auditor exceeds current host headroom"
+                )
+
+        expected = self._facade._reference_tolerances(tighter=tighter)
+        expected_controls = (
+            expected["energy_tolerance"],
+            expected["density_tolerance"],
+            expected["screening_tolerance"],
+        )
+        role = AuditSeedRole.FALLBACK_VERIFICATION if tighter else AuditSeedRole.AUDIT
+        candidate_identity = _seed_identity(source)
+        coordinates = tuple(value for atom in atoms for value in atom.position)
+        prepared = self._history.snapshots.prepare_auditor(
+            source, candidate_identity, index, role, coordinates
+        )
+        if prepared is None:
+            return None
+        native_batch, controls = prepared
+        native_controls = (
+            controls.energy_tolerance,
+            controls.density_tolerance,
+            controls.screening_tolerance,
+        )
+        if controls.role != int(role) or native_controls != expected_controls:
+            source._library.generativeqc_batch_destroy(native_batch)
+            raise RuntimeError(
+                "native precision auditor controls differ from the facade"
+            )
+
+        owner = None
+        try:
+            owner = PreparedBatch._from_native_precision_auditor(
+                source,
+                native_batch,
+                index,
+                atoms,
+                audit_role=int(role),
+                audit_tolerances=native_controls,
+            )
+            native_batch.value = None
+            if not owner._native_dft_force_eligible(0):
+                owner.close()
+                return None
+            if source._native_dispersion is not None:
+                receipt = source._native_dispersion
+                if (
+                    type(receipt) is not NativeKsDispersion
+                    or receipt.d4
+                    or receipt.gcp is not None
+                ):
+                    owner.close()
+                    raise RuntimeError(
+                        "native precision auditor received an unsupported correction receipt"
+                    )
+                # The wrapper shallow-copies the candidate facade. Bind the
+                # geometry-only receipt to this independently prepared batch,
+                # not to the candidate handle consumed during suspension.
+                owner._native_dispersion = NativeKsDispersion(owner, receipt.graph)
+                # The native replay already includes D3 in both observables.
+                # The facade receipt only exposes the correction diagnostics.
+                owner._intrinsic_dispersion_energy = True
+        except BaseException:
+            if owner is not None:
+                with suppress(Exception):
+                    owner.close()
+            elif native_batch.value:
+                source._library.generativeqc_batch_destroy(native_batch)
+            raise
+        return _NativeAuditReference(owner, native_controls)
 
     def _validate_item(
         self,
@@ -338,7 +649,12 @@ class PreparedPrecisionBatch:
             audit_calls.append(attempt)
             audit_started = perf_counter()
             try:
-                return reference_factory(tighter=tighter)
+                return reference_factory(
+                    tighter=tighter,
+                    index=index,
+                    atoms=atoms,
+                    requested=requested,
+                )
             except BaseException as error:
                 attempt["error"] = f"{type(error).__name__}: {error}"
                 attempt["seconds"] = perf_counter() - audit_started
@@ -381,11 +697,24 @@ class PreparedPrecisionBatch:
                 )
             else:
                 try:
+                    native_reference = (
+                        calculator
+                        if isinstance(calculator, _NativeAuditReference)
+                        else None
+                    )
+                    audit_calculator = (
+                        native_reference.owner._calculator
+                        if native_reference is not None
+                        else calculator
+                    )
                     with ExitStack() as cleanup:
-                        cleanup.callback(calculator.clear_cache)
-                        if (
+                        if native_reference is None:
+                            cleanup.callback(audit_calculator.clear_cache)
+                        else:
+                            cleanup.callback(native_reference.owner.close)
+                        if native_reference is None and (
                             _model_identity(
-                                calculator,
+                                audit_calculator,
                                 atoms,
                                 self._charges[index],
                                 self._multiplicities[index],
@@ -395,73 +724,90 @@ class PreparedPrecisionBatch:
                             raise ValueError(
                                 "precision audit cannot change the scientific model"
                             )
-                        require_seed_protocol(calculator._library)
-                        require_precision_audit_seed_capture(calculator._library)
-                        with calculator.prepare_batch(
-                            [atoms],
-                            charges=[self._charges[index]],
-                            multiplicities=[self._multiplicities[index]],
-                            warm_start=self._options.get("warm_start", True),
-                        ) as owner:
-                            require_seed_protocol(owner._library)
-                            self._history.snapshots.require(owner._library)
-                            slot = index + 1
-                            audit_role = (
-                                AuditSeedRole.AUDIT
-                                if role == "fp64_audit"
-                                else AuditSeedRole.FALLBACK_VERIFICATION
+                        require_seed_protocol(audit_calculator._library)
+                        require_precision_audit_seed_capture(audit_calculator._library)
+                        if native_reference is None:
+                            owner = audit_calculator.prepare_batch(
+                                [atoms],
+                                charges=[self._charges[index]],
+                                multiplicities=[self._multiplicities[index]],
+                                warm_start=self._options.get("warm_start", True),
                             )
-                            identity = _seed_identity(owner)
-                            seed_action = self._history.snapshots.audit_action(
-                                slot, audit_role, identity
+                            cleanup.enter_context(owner)
+                        else:
+                            owner = native_reference.owner
+                        require_seed_protocol(owner._library)
+                        self._history.snapshots.require(owner._library)
+                        slot = index + 1
+                        audit_role = (
+                            AuditSeedRole.AUDIT
+                            if role == "fp64_audit"
+                            else AuditSeedRole.FALLBACK_VERIFICATION
+                        )
+                        identity = _seed_identity(owner)
+                        seed_action = self._history.snapshots.audit_action(
+                            slot, audit_role, identity
+                        )
+                        if seed_action == AuditSeedAction.RESTORE:
+                            self._history.restore(
+                                slot,
+                                owner,
+                                updates=self._updates,
+                                identity=identity,
                             )
-                            if seed_action == AuditSeedAction.RESTORE:
-                                self._history.restore(
-                                    slot,
-                                    owner,
-                                    updates=self._updates,
-                                    identity=identity,
-                                )
-                            else:
-                                owner.set_warm_start_updates(self._updates)
-                            observed = owner.execute(
-                                strict=False, properties=requested
-                            ).items[0]
-                            attempt.update(
-                                status=observed.status,
-                                fock_builds=observed.fock_builds,
-                                iterations=observed.iterations,
-                                warm_start_used=observed.warm_start_used,
-                            )
-                            if not observed.succeeded:
-                                raise RuntimeError(observed.status_message)
-                            observed = replace(observed, index=index)
-                            record = _solve_record(
-                                calculator,
-                                observed,
-                                role=role,
-                                precision=precision,
-                                seconds=None,
-                                requested=requested,
-                                atom_count=len(atoms),
-                                backend=backend,
-                            )
-                            capture_action = decide_precision_audit_seed_capture(
-                                calculator._library,
-                                audit_role,
-                                audit_succeeded=observed.succeeded,
-                                warm_start_updates=self._updates,
-                            )
-                            if capture_action == AuditSeedCapture.RETAIN:
-                                # A stale identity runs cold, but the old slot
-                                # stays valid until replacement is committed.
-                                # Refusing cache retention cannot fail the solve.
-                                try:
-                                    self._history.capture(
-                                        slot, owner, candidate_plan=self.resource_plan
+                        else:
+                            owner.set_warm_start_updates(self._updates)
+                        observed = owner.execute(
+                            strict=False, properties=requested
+                        ).items[0]
+                        attempt.update(
+                            status=observed.status,
+                            fock_builds=observed.fock_builds,
+                            iterations=observed.iterations,
+                            warm_start_used=observed.warm_start_used,
+                        )
+                        if not observed.succeeded:
+                            raise RuntimeError(observed.status_message)
+                        observed = replace(observed, index=index)
+                        record = _solve_record(
+                            audit_calculator,
+                            observed,
+                            role=role,
+                            precision=precision,
+                            seconds=None,
+                            requested=requested,
+                            atom_count=len(atoms),
+                            backend=backend,
+                            native_tolerances=(
+                                None
+                                if native_reference is None
+                                else native_reference.tolerances
+                            ),
+                        )
+                        capture_action = decide_precision_audit_seed_capture(
+                            audit_calculator._library,
+                            audit_role,
+                            audit_succeeded=observed.succeeded,
+                            warm_start_updates=self._updates,
+                        )
+                        if capture_action == AuditSeedCapture.RETAIN:
+                            # A stale identity runs cold, but the old slot stays
+                            # valid until replacement is committed.
+                            try:
+                                if _native_suspend_admitted(owner):
+                                    self._history.suspend_audit(
+                                        slot,
+                                        owner,
+                                        candidate_plan=self.resource_plan,
                                     )
-                                except (MemoryError, NotImplementedError):
-                                    pass
+                                else:
+                                    self._history.capture(
+                                        slot,
+                                        owner,
+                                        candidate_plan=self.resource_plan,
+                                    )
+                            except (MemoryError, NotImplementedError):
+                                pass
                     attempt["completed"] = True
                 except BaseException as error:
                     attempt["error"] = f"{type(error).__name__}: {error}"
@@ -562,6 +908,8 @@ class PreparedPrecisionBatch:
             require_candidate_classification(self._calculator._library)
             require_seed_protocol(self._calculator._library)
             self._history.snapshots.require(self._calculator._library)
+            if self._options.get("warm_start", True):
+                self._history.snapshots.require_audit_suspend(self._calculator._library)
             if self._owner is not None:
                 require_seed_protocol(self._owner._library)
             started = perf_counter()
@@ -585,6 +933,8 @@ class PreparedPrecisionBatch:
                     if value is not None:
                         value.setflags(write=False)
             self._resume()
+            if _native_suspend_admitted(self._owner):
+                self._history.snapshots.require_suspend(self._owner._library)
             resume_seconds = perf_counter() - started
             candidate_started = perf_counter()
             candidate = self._owner.execute(
@@ -603,7 +953,13 @@ class PreparedPrecisionBatch:
             suspension_error = None
             audit_calls = []
 
-            def reference_factory(*, tighter: bool = False) -> Any:
+            def reference_factory(
+                *,
+                tighter: bool = False,
+                index: int | None = None,
+                atoms: Any = None,
+                requested: frozenset[str] | None = None,
+            ) -> Any:
                 nonlocal suspension_seconds, suspension_error
                 if suspension_error is not None:
                     raise suspension_error
@@ -613,25 +969,18 @@ class PreparedPrecisionBatch:
                         # A failed refresh must not expose a stale pre-export
                         # snapshot as the candidate's final movement total.
                         self._transport = (None,) * self.system_count
-                        try:
-                            self._history.capture(0, self._owner)
-                        except BaseException:
-                            # Even a partial export can materialize resident
-                            # densities. Preserve that movement without hiding
-                            # the original staging failure if its query fails.
-                            with suppress(Exception):
-                                self._transport = self._owner.ks_transport_diagnostics
-                            raise
-                        # Exporting warm states may itself perform D2H work.
-                        # Capture it before destroying the only native owner.
-                        self._transport = self._owner.ks_transport_diagnostics
-                        self._owner.close()
-                        self._owner = None
+                        self._suspend_candidate()
                     except BaseException as error:
                         suspension_error = error
                         raise
                     finally:
                         suspension_seconds += perf_counter() - began
+                if index is not None and atoms is not None and requested is not None:
+                    native = self._prepare_native_auditor(
+                        index, atoms, requested, tighter=tighter
+                    )
+                    if native is not None:
+                        return native
                 return self._facade._reference(
                     tighter=tighter,
                     _host_reservation=(
@@ -702,6 +1051,8 @@ class PreparedPrecisionBatch:
             self._ensure_open()
             if self._owner is not None:
                 self._owner.clear_warm_starts()
+            if self._replay_owner is not None:
+                self._replay_owner._warm_state.clear()
             self._history.drop(0)
             self._history.drop_audits()
 
@@ -716,6 +1067,9 @@ class PreparedPrecisionBatch:
                 if self._history is not None:
                     self._history.snapshots.close()
                     self._history = None
+                if self._replay_owner is not None:
+                    self._replay_owner.close()
+                    self._replay_owner = None
                 self._closed = True
                 self._model_cache.clear()
 

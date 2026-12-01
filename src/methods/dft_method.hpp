@@ -224,8 +224,6 @@ generativeqc_status dft_cpu_nonlocal_compat_gradient_cached(
     std::vector<double>& output, std::size_t maximum_bytes, std::array<std::uint64_t, 2>& work,
     std::string& detail);
 
-/** Token-checked exact CPU compatibility sources: [H, Pulay, J, K, nuclear].
- * H excludes residual ECP, which the caller accounts for as separate parts.
 /** Token-checked density-fitted stationary integral sources for CPU or CUDA.
  * Output is source-major [hcore, overlap/Pulay, J_DF, K_DF], each block
  * containing 3*Natom values. D/W must be the already validated snapshot frame. */
@@ -370,7 +368,8 @@ std::unique_ptr<PreparedBatch> prepare_composed_dft_batch(
     const Capabilities&, core::ContextState&, std::vector<core::System>,
     const generativeqc_method_descriptor&, generativeqc_batch_flags, const core::System*,
     const named_ks::Dispersion*, std::uint64_t maximum_bytes, std::uint64_t cpu_packed_eri_bytes,
-    const scf::RksColdFockDamping* cold_damping, std::uint64_t cpu_shell_eri_cache_bytes);
+    const scf::RksColdFockDamping* cold_damping, std::uint64_t cpu_shell_eri_cache_bytes,
+    std::shared_ptr<const dft::SemilocalPointProgram> user_point = {});
 
 }  // namespace generativeqc::methods::detail
 

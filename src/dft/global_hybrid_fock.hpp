@@ -9,14 +9,15 @@ namespace generativeqc::dft {
 constexpr bool global_hybrid_coefficients_match(const scf::FockBuildSpec& spec,
                                                 std::uint32_t functional, std::uint32_t spins,
                                                 double semilocal_exchange_scale,
-                                                double semilocal_correlation_scale) noexcept {
+                                                double semilocal_correlation_scale,
+                                                std::uint32_t derivative_order = 0) noexcept {
   const auto composition = global_hybrid_composition(functional);
   if (!composition.present || spins < 1U || spins > 2U ||
       spec.spin != (spins == 1 ? scf::FockSpin::Restricted : scf::FockSpin::Unrestricted) ||
-      spec.derivative_order != 0 || !spec.coulomb.present || spec.coulomb.coefficient != 1.0 ||
-      spec.coulomb.op != scf::FockOperator::FullRange || spec.coulomb.omega != 0.0 ||
-      !spec.exchange.present || spec.exchange.op != scf::FockOperator::FullRange ||
-      spec.exchange.omega != 0.0 ||
+      spec.derivative_order != derivative_order || !spec.coulomb.present ||
+      spec.coulomb.coefficient != 1.0 || spec.coulomb.op != scf::FockOperator::FullRange ||
+      spec.coulomb.omega != 0.0 || !spec.exchange.present ||
+      spec.exchange.op != scf::FockOperator::FullRange || spec.exchange.omega != 0.0 ||
       semilocal_exchange_scale != composition.semilocal_exchange_scale ||
       semilocal_correlation_scale != composition.semilocal_correlation_scale)
     return false;
