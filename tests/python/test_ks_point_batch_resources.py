@@ -174,7 +174,10 @@ void direct_jk_require(bool yes,const char* message) {
 }
 std::size_t direct_jk_product(std::size_t a,std::size_t b) { return runtime::size_mul(a,b); }
 """
+    source += _definition(direct, "struct CanonicalCartesianStorage") + ";\n"
     for signature in (
+        "std::size_t direct_jk_sum(",
+        "CanonicalCartesianStorage canonical_cartesian_storage(",
         "bool direct_coulomb_optional_authorized(",
         "std::size_t cuda_direct_jk_device_bytes(",
         "std::size_t cuda_direct_coulomb_device_bytes(",
