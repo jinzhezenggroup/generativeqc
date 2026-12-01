@@ -18,7 +18,7 @@ from hashlib import sha256
 import numpy as np
 
 from . import _native
-from ._progressive_native import HFEvent, run_hf_schedule
+from ._progressive_native import HFEvent, HFOperationResult, run_hf_schedule
 from .accuracy import AccuracyAssessment, ErrorEvidence, ResolvedModel, TargetAccuracy
 from .calculator import Atom
 from .fock import FockBuildSpec, FockPlan
@@ -1129,7 +1129,7 @@ def run_progressive_hf(
     target_seconds = projection_seconds = verification_seconds = 0.0
     source_cleanup_seconds = target_cleanup_seconds = 0.0
 
-    def operation(event: HFEvent, failure_info: tuple) -> int:
+    def operation(event: HFEvent, failure_info: tuple) -> int | HFOperationResult:
         """Marshal one native-directed operation without owning stage policy."""
         nonlocal \
             source_owner, \
@@ -1147,11 +1147,20 @@ def run_progressive_hf(
             target_density
         nonlocal physical_audit, physical_audit_error, physical_audit_budget_exhausted
         operation_started = time.perf_counter()
+        native_owner_transfer = None
         if event == HFEvent.PREPARE_SOURCE:
             source_owner = source_calculator.prepare_batch(
                 [atoms], charges=[charge], multiplicities=[multiplicity]
             )
             source_batch = source_owner.__enter__()
+            transfer = getattr(
+                source_batch, "_progressive_native_handle_transfer", None
+            )
+            native_owner_transfer = (
+                transfer(scheduler_library=target_calculator._library)
+                if callable(transfer)
+                else None
+            )
             source_setup_seconds = time.perf_counter() - operation_started
         elif event == HFEvent.EXECUTE_SOURCE:
             source_result = source_batch.execute(
@@ -1167,6 +1176,14 @@ def run_progressive_hf(
                 [atoms], charges=[charge], multiplicities=[multiplicity]
             )
             target_batch = target_owner.__enter__()
+            transfer = getattr(
+                target_batch, "_progressive_native_handle_transfer", None
+            )
+            native_owner_transfer = (
+                transfer(scheduler_library=target_calculator._library)
+                if callable(transfer)
+                else None
+            )
             target_setup_seconds = time.perf_counter() - operation_started
         elif event == HFEvent.PROJECT:
             try:
@@ -1253,9 +1270,13 @@ def run_progressive_hf(
             verification_seconds = time.perf_counter() - operation_started
         else:
             raise ValueError("unknown native progressive HF operation")
+        if native_owner_transfer is not None:
+            return HFOperationResult(native_owner=native_owner_transfer)
         return 0
 
-    def guarded_operation(event: HFEvent, failure_info: tuple) -> int:
+    def guarded_operation(
+        event: HFEvent, failure_info: tuple
+    ) -> int | HFOperationResult:
         """Close an acquired owner if its preparation callback cannot complete."""
         try:
             return operation(event, failure_info)

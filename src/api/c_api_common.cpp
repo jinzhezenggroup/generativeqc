@@ -18,6 +18,17 @@ generativeqc_progressive_hf_run_v1(generativeqc::scf::ProgressiveHFCallback call
   return generativeqc::scf::run_progressive_hf(callback, state, receipt);
 }
 
+/** V2 adopts explicitly offered prepared HF handles for this synchronous call. */
+GENERATIVEQC_API generativeqc_status
+generativeqc_progressive_hf_run_v2(generativeqc::scf::ProgressiveHFCallbackV2 callback, void* state,
+                                   uint64_t* receipt, size_t count) {
+  if (count != 2) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const generativeqc::scf::ProgressiveHFHandleDeleters deleters{
+      nullptr, [](void*, generativeqc_batch* batch) noexcept { generativeqc_batch_destroy(batch); },
+      [](void*, generativeqc_context* context) noexcept { generativeqc_context_destroy(context); }};
+  return generativeqc::scf::run_progressive_hf_v2(callback, state, receipt, deleters);
+}
+
 uint32_t generativeqc_ks_options_version(void) { return 1; }
 
 /** Matched iteration/final-state controls for qualified FP64 SCF endpoints.
