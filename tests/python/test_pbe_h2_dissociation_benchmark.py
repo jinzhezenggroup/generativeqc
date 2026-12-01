@@ -1,7 +1,14 @@
-"""Protect the reaction-path gate independently of the optional PySCF run."""
+"""Exercise the reaction-path gate and receipt without running PySCF."""
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from benchmarks import pbe_h2_dissociation
 from benchmarks.pbe_h2_dissociation import qualify_segment
 
 
@@ -51,3 +58,27 @@ def test_rejects_force_outlier_even_if_energy_and_root_match() -> None:
     right["uks"]["native"]["forces"] = [[0.0, 0.0, 0.5], [0.0, 0.0, -0.5]]
     with pytest.raises(RuntimeError, match="anomalous uks dissociation segment"):
         qualify_segment(frame(3.6, -1.0, -0.05, "first"), right)
+
+
+def test_main_writes_receipt_without_file_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Publish the exact native binary digest with the Python 3.10 API."""
+    native_bytes = bytes(range(256)) * 4097
+    native_library = tmp_path / "libgenerativeqc.so"
+    native_library.write_bytes(native_bytes)
+    destination = tmp_path / "receipt.json"
+    monkeypatch.setattr(sys, "argv", ["benchmark", "--output", str(destination)])
+    monkeypatch.delattr(hashlib, "file_digest", raising=False)
+    monkeypatch.setattr(pbe_h2_dissociation, "qualify", lambda: {"method": "PBE"})
+    monkeypatch.setattr(
+        pbe_h2_dissociation._native,
+        "load_library",
+        lambda *, device: SimpleNamespace(_name=str(native_library)),
+    )
+
+    pbe_h2_dissociation.main()
+
+    receipt = json.loads(destination.read_text(encoding="utf-8"))
+    assert receipt["method"] == "PBE"
+    assert receipt["native_library_sha256"] == hashlib.sha256(native_bytes).hexdigest()

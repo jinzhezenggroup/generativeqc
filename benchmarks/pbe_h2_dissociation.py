@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import subprocess
 from dataclasses import asdict
 from itertools import pairwise
@@ -13,6 +12,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from generativeqc import Calculator, GridSpec, KsOptions, _native
 from generativeqc.spin_roots import SpinRootPolicy, SpinRootUnqualified
+from generativeqc_compiler.common.provenance import file_hash
 from generativeqc_compiler.dft.grid import MolecularGrid
 
 from benchmarks._support import raw_output_path, write_result
@@ -280,14 +280,11 @@ def main() -> None:
     destination = raw_output_path(parser.parse_args().output)
     receipt = qualify()
     library = Path(_native.load_library(device="cpu")._name)
-    with library.open("rb") as stream:
-        receipt["native_library_sha256"] = hashlib.file_digest(
-            stream, "sha256"
-        ).hexdigest()
+    receipt["native_library_sha256"] = file_hash(library)
     receipt["source_commit"] = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
     ).strip()
-    receipt["runner_sha256"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    receipt["runner_sha256"] = file_hash(Path(__file__))
     print(write_result(destination, receipt))
 
 
