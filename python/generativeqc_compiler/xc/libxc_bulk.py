@@ -23,6 +23,7 @@ from generativeqc_compiler.integral.expr import Expr, Graph
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
 
 from . import libxc_maple
+from .libxc_c_metadata import extract_registrations
 from .libxc_maple import MapleImportError, MapleModule, import_maple_file
 
 BULK_SEMANTICS = "libxc-bulk-interior/v1"
@@ -446,3 +447,37 @@ def build_bulk_program(
         spin=spin,
         parameter_names=parameter_names,
     )
+
+
+def build_named_direct_program(name: str) -> BulkProgram:
+    """Import the point of a named composition; never grant a bulk registration.
+
+    The caller separately authenticates the full MethodIR and owns exchange,
+    dispersion and nonlocal terms. Source files must match the fulltree lock.
+    """
+    catalog = read_catalog()
+    record = next(
+        (item for item in catalog["registrations"] if item["name"] == name), None
+    )
+    if record is None:
+        raise MapleImportError(f"unknown direct Libxc registration: {name!r}")
+    root = asset_path(SOURCE_ASSET)
+    files = catalog["source_files"]
+    if record["metadata_status"] == "blocked":
+        owner, entry, header = (
+            _source_bytes(root, path, files).decode("utf-8")
+            for path in (record["owner"], record["entry"], "src/util.h")
+        )
+        bound = next(
+            item
+            for item in extract_registrations(
+                owner, entry, header, allow_direct_cam=True
+            )
+            if item["name"] == name
+        )
+        if bound["metadata_status"] != "bound" or bound["id"] != record["id"]:
+            raise MapleImportError(
+                f"unbound direct Libxc point {name}: {bound.get('reason', '')}"
+            )
+        record = {**record, **bound}
+    return build_record(record, files, root)

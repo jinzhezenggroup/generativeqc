@@ -1,4 +1,4 @@
-"""Select qualified host B88/ITYH points by complete KS method recipe."""
+"""Select qualified host range points by complete KS method recipe."""
 
 from __future__ import annotations
 
@@ -18,7 +18,10 @@ _METHODS = (
     "MCAM-B3LYP",
     "RCAM-B3LYP",
     "TUNED-CAM-B3LYP",
+    "WB97",
+    "WB97X",
 )
+_DIRECT_METHODS = frozenset(("WB97", "WB97X"))
 
 
 @dataclass(frozen=True)
@@ -27,6 +30,11 @@ class RangePoint:
 
     plan: KsExecutionPlan
     code: int
+
+    @property
+    def uses_direct_libxc(self) -> bool:
+        """Select the qualified one-component Libxc lowering for this recipe."""
+        return self.plan.method.identifier in _DIRECT_METHODS
 
 
 @cache

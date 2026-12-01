@@ -1,4 +1,4 @@
-"""Compare complete host CAM/QTP range hybrids with independent Libxc and libcint."""
+"""Compare complete host range hybrids with independent Libxc and libcint."""
 
 from __future__ import annotations
 
@@ -19,10 +19,12 @@ from generativeqc import Calculator, GridSpec, KsOptions, evaluate_d4_correction
         ("mcam-b3lyp", 640),
         ("rcam-b3lyp", 610),
         ("tuned-cam-b3lyp", 434),
+        ("wb97", 463),
+        ("wb97x", 464),
     ),
 )
 @pytest.mark.parametrize("charge", (0, 1), ids=("rks", "uks"))
-def test_cpu_ityh_range_force(functional: str, libxc_id: int, charge: int) -> None:
+def test_cpu_range_hybrid_force(functional: str, libxc_id: int, charge: int) -> None:
     """Use a nonstationary bond, a populated minority spin and exact J/K."""
     pyscf = pytest.importorskip("pyscf")
     dft = pytest.importorskip("pyscf.dft")
@@ -34,13 +36,16 @@ def test_cpu_ityh_range_force(functional: str, libxc_id: int, charge: int) -> No
     )
     reference = dft.UKS(molecule) if charge else dft.RKS(molecule)
     reference.xc = str(libxc_id)
-    reference.grids.level = 5
+    # The pruned grids agree at the same level; comparing across levels
+    # would conflate finite-grid effects with derivative or coefficient errors.
+    level = 4
+    reference.grids.level = level
     reference.conv_tol = 1.0e-12
     reference.kernel()
     assert reference.converged
 
     suffix = "uks" if charge else "rks"
-    options = KsOptions(grid=GridSpec.treutler(4))
+    options = KsOptions(grid=GridSpec.treutler(level))
     calculation = Calculator(
         method=f"{functional}-{suffix}",
         basis="sto-3g",
@@ -50,12 +55,12 @@ def test_cpu_ityh_range_force(functional: str, libxc_id: int, charge: int) -> No
     result = calculation.singlepoint(
         atoms, charge=charge, multiplicity=charge + 1, properties=("energy", "forces")
     )
-    assert result.energy == pytest.approx(reference.e_tot, abs=2.0e-5, rel=0)
+    assert result.energy == pytest.approx(reference.e_tot, abs=2.0e-6, rel=0)
     assert result.forces is not None
     reference_gradient = reference.nuc_grad_method()
     reference_gradient.grid_response = True
     np.testing.assert_allclose(
-        result.forces, -reference_gradient.kernel(), atol=4.0e-5, rtol=0
+        result.forces, -reference_gradient.kernel(), atol=4.0e-6, rtol=0
     )
     step = 2.0e-4
     energies = [
@@ -71,16 +76,16 @@ def test_cpu_ityh_range_force(functional: str, libxc_id: int, charge: int) -> No
         -(energies[1] - energies[0]) / (2 * step), abs=3.0e-5, rel=0
     )
 
-    if functional == "cam-b3lyp":
+    if functional in ("cam-b3lyp", "wb97", "wb97x"):
         correction = evaluate_d4_correction(
-            "CAM-B3LYP-D4(BJ-EEQ-ATM)",
+            f"{functional.upper()}-D4(BJ-EEQ-ATM)",
             np.array([3, 1], dtype=np.int32),
             np.array([atom[1] for atom in atoms]),
             total_charge=charge,
             device="cpu",
         )
         corrected = Calculator(
-            method=f"cam-b3lyp-d4-{suffix}",
+            method=f"{functional}-d4-{suffix}",
             basis="sto-3g",
             device="cpu",
             ks_options=options,
