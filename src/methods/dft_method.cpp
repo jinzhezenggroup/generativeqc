@@ -1409,8 +1409,16 @@ class KsPreparedState final : public KsSingleOwnerPort {
     runtime::DeviceCapacityScope capacity_scope(capacity_);
     output.clear();
     work = {};
+    // A generated CPU point with only nonlocal correlation still uses the
+    // ordinary full-range fitted J/K primary. Its VV10 gradient is added later.
+    const bool cpu_nonlocal_only_primary =
+        backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
+        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+        execution_plan_.nonlocal_correlation && !execution_plan_.range_exchange && nonlocal_ &&
+        dft::generated::host_range_point(execution_plan_.functional);
     if (options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE ||
-        ((execution_plan_.range_exchange || execution_plan_.nonlocal_correlation) &&
+        ((execution_plan_.range_exchange ||
+          (execution_plan_.nonlocal_correlation && !cpu_nonlocal_only_primary)) &&
          !allow_mixed_rsh_primary) ||
         (allow_mixed_rsh_primary && !execution_plan_.range_exchange)) {
       detail =
