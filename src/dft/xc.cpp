@@ -1363,13 +1363,13 @@ SpinXcIntegral integrate_pbe_uks_with_tail(const AoBasis& basis, const Molecular
   return integrate_pbe_uks(basis, grid, alpha, beta, tile_points);
 }
 
-std::size_t stationary_xc_component_capacity(std::size_t aos, std::size_t atoms,
-                                             std::size_t points, std::size_t tile_points) {
+std::size_t stationary_xc_component_capacity(std::size_t aos, std::size_t atoms, std::size_t points,
+                                             std::size_t tile_points) {
   using runtime::size_add;
   using runtime::size_mul;
   const auto ao = size_mul(10, size_mul(aos, std::min(points, tile_points)));
-  const auto geometry = size_add(size_mul(15, atoms),
-                                 atoms == 1 ? 0 : partition_derivative_elements(atoms));
+  const auto geometry =
+      size_add(size_mul(15, atoms), atoms == 1 ? 0 : partition_derivative_elements(atoms));
   return size_mul(sizeof(double),
                   size_add(size_add(ao, size_mul(4, aos)), size_add(points, geometry)));
 }
@@ -1582,7 +1582,7 @@ PbeStationaryXcDerivative bound_meta_stationary_xc(const AoBasis& basis, const M
   if (exchange_scale != 1.0 || correlation_scale != 1.0)
     throw std::invalid_argument("meta-GGA stationary XC requires its canonical composition");
   return stationary_gga_xc_derivative(basis, grid, density, tile_points, false, 1.0, 1.0, split,
-                                     Evaluate);
+                                      Evaluate);
 }
 
 // Implementation names are registered once, not used for runtime admission.
@@ -1611,9 +1611,8 @@ PbeStationaryXcDerivative stationary_curated_xc_derivative(
     SemilocalFamily family, double exchange_scale, double correlation_scale, bool split) {
   if (!has_stationary_curated_xc_derivative(family))
     throw std::invalid_argument("no qualified native stationary XC geometry implementation");
-  return kStationaryXcKernels[semilocal_family_code(family)](basis, grid, density, tile_points,
-                                                           exchange_scale, correlation_scale,
-                                                           split);
+  return kStationaryXcKernels[semilocal_family_code(family)](
+      basis, grid, density, tile_points, exchange_scale, correlation_scale, split);
 }
 
 PbeStationaryXcDerivative stationary_program_xc_derivative(

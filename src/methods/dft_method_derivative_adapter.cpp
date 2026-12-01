@@ -71,7 +71,7 @@ generativeqc_status dft_cpu_semilocal_compat_gradient_cached(
     std::string& detail) {
   if (auto* ks = dynamic_cast<KsBatchOwnerPort*>(&batch))
     return ks->cpu_semilocal_compat_gradient(index, expected, density, tile_points, output,
-                                            maximum_bytes, numeric_bytes, detail);
+                                             maximum_bytes, numeric_bytes, detail);
   detail = "CPU semilocal compatibility gradients require a native KS batch";
   return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
 }

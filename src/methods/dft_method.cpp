@@ -1634,8 +1634,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
         (!plan.automatic_program &&
          !dft::has_stationary_curated_xc_derivative(plan.semilocal_family)))
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
-    const auto owned =
-        dft::stationary_xc_component_capacity(basis_.nao, basis_.natom, grid_.point_count(), tile_points);
+    const auto owned = dft::stationary_xc_component_capacity(basis_.nao, basis_.natom,
+                                                             grid_.point_count(), tile_points);
     if (owned > maximum_bytes) {
       detail = "CPU semilocal stationary derivative exceeds its numeric stage";
       return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
@@ -1643,7 +1643,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
     auto response =
         plan.automatic_program
             ? dft::stationary_program_xc_derivative(basis_, grid_, density, tile_points,
-                                                   *plan.automatic_program, true)
+                                                    *plan.automatic_program, true)
             : dft::stationary_curated_xc_derivative(
                   basis_, grid_, density, tile_points, plan.semilocal_family,
                   options_.semilocal_exchange_scale, options_.semilocal_correlation_scale, true);
@@ -1678,7 +1678,6 @@ class KsPreparedState final : public KsSingleOwnerPort {
     detail.clear();
     return GENERATIVEQC_STATUS_SUCCESS;
   }
-
 
   /** Reuse the exact retained response providers without claiming a complete
    * analytic force. The validated single-system snapshot supplies D/W and the
@@ -4021,7 +4020,7 @@ class KsPreparedBatch final : public PreparedBatch,
       std::string& detail) override {
     if (index < items_.size() && items_[index].plan)
       return items_[index].plan->cpu_nonlocal_compat_gradient(expected, density, tile_points,
-                                                                output, maximum_bytes, work, detail);
+                                                              output, maximum_bytes, work, detail);
     detail = "KS batch item has no prepared final-state owner";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }

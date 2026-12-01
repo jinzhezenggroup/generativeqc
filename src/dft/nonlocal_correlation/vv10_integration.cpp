@@ -222,13 +222,13 @@ static std::vector<double> vv10_stationary_derivative(
     throw std::invalid_argument("invalid CPU stationary VV10 pair plan/domain");
   const auto result_count = component_capacity ? size_mul(3, nc) : nc;
   const auto ao_elements = size_mul(size_mul(10, std::min(tile_points, points)), n);
-  const auto elements = size_add(size_add(size_mul(12, points), ao_elements),
-                                  size_add(size_add(matrix_size(n), size_mul(4, n)),
-                                           size_add(result_count, nc)));
-  const auto transient = component_capacity
-                             ? std::max(static_cast<std::size_t>(plan.resources().host_workspace_bytes),
-                                        grid.weight_direction_workspace_bytes(1))
-                             : 0;
+  const auto elements =
+      size_add(size_add(size_mul(12, points), ao_elements),
+               size_add(size_add(matrix_size(n), size_mul(4, n)), size_add(result_count, nc)));
+  const auto transient =
+      component_capacity ? std::max(static_cast<std::size_t>(plan.resources().host_workspace_bytes),
+                                    grid.weight_direction_workspace_bytes(1))
+                         : 0;
   if (size_add(size_mul(elements, sizeof(double)), transient) > maximum_bytes)
     throw std::bad_alloc();
   std::vector<double> total = density[0];
@@ -236,7 +236,7 @@ static std::vector<double> vv10_stationary_derivative(
     for (std::size_t k = 0; k < total.size(); ++k) total[k] += density[1][k];
   std::vector<double> rho(points), grad(3 * points), vrho(points), vsigma(points),
       point(3 * points), weight(points), effective = grid.weights(), ao, result(result_count),
-      dphi(n), djet(3 * n);
+                                         dphi(n), djet(3 * n);
   if (component_capacity) ao.reserve(ao_elements);
   const auto& xyz = grid.points();
   for (std::size_t begin = 0; begin < points; begin += tile_points) {
@@ -338,16 +338,16 @@ std::vector<double> stationary_vv10_derivative(const AoBasis& basis, const Molec
                                                Vv10Plan& plan, std::size_t tile_points,
                                                Vv10DensityDomain domain,
                                                std::size_t maximum_bytes) {
-  return vv10_stationary_derivative(basis, grid, density, plan, tile_points, domain,
-                                   maximum_bytes, nullptr);
+  return vv10_stationary_derivative(basis, grid, density, plan, tile_points, domain, maximum_bytes,
+                                    nullptr);
 }
 
 std::vector<double> stationary_vv10_derivative_components(
     const AoBasis& basis, const MolecularGrid& grid,
     const std::vector<std::vector<double>>& density, Vv10Plan& plan, std::size_t tile_points,
     Vv10DensityDomain domain, std::size_t maximum_bytes, std::size_t& numeric_bytes) {
-  return vv10_stationary_derivative(basis, grid, density, plan, tile_points, domain,
-                                   maximum_bytes, &numeric_bytes);
+  return vv10_stationary_derivative(basis, grid, density, plan, tile_points, domain, maximum_bytes,
+                                    &numeric_bytes);
 }
 
 }  // namespace generativeqc::dft::nlc

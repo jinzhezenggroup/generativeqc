@@ -352,8 +352,8 @@ bool has_stationary_curated_xc_derivative(SemilocalFamily family) noexcept;
 
 /** Owned numeric peak for the split pullback, excluding the borrowed SCF
  * snapshot and caller publication buffers. Used by planning and execution. */
-std::size_t stationary_xc_component_capacity(std::size_t aos, std::size_t atoms,
-                                             std::size_t points, std::size_t tile_points);
+std::size_t stationary_xc_component_capacity(std::size_t aos, std::size_t atoms, std::size_t points,
+                                             std::size_t tile_points);
 
 }  // namespace generativeqc::dft
 

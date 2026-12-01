@@ -64,9 +64,10 @@ generativeqc_status generativeqc_ks_snapshot_copy_v1(const generativeqc_batch* b
                                                      const generativeqc_ks_snapshot* snapshot,
                                                      double* values, std::size_t count);
 /** Copy a bounded span from the still-current primary (0) or independent VV10 (1) wire. */
-generativeqc_status generativeqc_ks_snapshot_copy_range_v1(
-    const generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot,
-    std::uint32_t region, std::size_t offset, double* values, std::size_t count);
+generativeqc_status generativeqc_ks_snapshot_copy_range_v1(const generativeqc_batch* batch,
+                                                           const generativeqc_ks_snapshot* snapshot,
+                                                           std::uint32_t region, std::size_t offset,
+                                                           double* values, std::size_t count);
 void generativeqc_ks_snapshot_destroy_v1(generativeqc_ks_snapshot* snapshot);
 /** Read the physical allowance already authenticated at snapshot creation. */
 generativeqc_status generativeqc_ks_snapshot_stationarity_tolerance_v1(
