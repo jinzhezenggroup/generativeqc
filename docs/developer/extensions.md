@@ -44,18 +44,21 @@ available.
 
 `generativeqc.extensions.tensor` exposes a curated backend-neutral TensorIR subset:
 typed indices/tensors, immutable programs, serialization, optimization, AD and
-the interpreter. Advanced users may explicitly request the first public native
-compilation path with `tensor.compile(program, target="cpu", mode="jit")`.
-This path is CPU-only today and activates the host compiler only after the
-request has passed TensorIR and resource admission.
+the interpreter. `tensor.compile(program, target="cpu", mode="jit")` activates
+the host compiler only after TensorIR and resource admission. The explicit
+CUDA slice uses `tensor.compile(program, target="cuda", cuda_arch="sm_120")`
+and the same TensorIR planner, emitter, cache and prepared executor used by
+the experimental Array API. Neither path runs as part of a built-in AOT method.
 
 Use `tensor.compile_capabilities(...)` to inspect the same lowering without
 probing or invoking a local compiler. A successful report distinguishes
 representation/lowering from independent scientific validation and production
 promotion, returns bounded resource requirements, and exposes the exact
-compiler-owned source/program `identity` that an equivalent explicit CPU JIT
-request will use. Unsupported target/mode/IR requests return no compile identity.
-The compiled artifact then adds toolchain-specific cache and binary provenance.
+compiler-owned `identity` that an equivalent explicit JIT request will use.
+CUDA reports the canonical plan identity and the generated source hash with
+no device, NVCC, runtime library or cache discovery. Unsupported target/mode/IR
+requests return no compile identity. The compiled artifact adds
+toolchain-specific cache, static-data and binary provenance.
 For strict-FP64 CPU TensorIR JIT, the exact prepared graph and emitted C++ source
 determine the compilation identity. Descriptive user provenance (such as a custom
 method label or notebook origin) does not trigger redundant compilation when the
@@ -64,10 +67,30 @@ bisection and order-preservation controls remain part of the codegen policy, so
 different execution contracts cannot silently reuse a compiled artifact. This
 does not make user TensorIR scientifically validated or activate JIT automatically.
 
+The CUDA slice admits dense, nonempty FP64 tensors (including rank-zero
+scalars): inputs, constants, addition, elementwise multiplication and
+exponential, sum reductions and broadcasts. Derivative programs produced by
+TensorIR AD are checked against the same admission rules. Other operations,
+precision policies and architectures are not admitted. Byte, work and node
+bounds cover the selected TensorIR plan, not the CUDA context or external
+library overhead. NVCC flag overrides are not supported.
+
+Compilation requires an NVCC toolchain supporting `sm_120` but does not create
+a device context. It uses the specified NVCC executable (`compiler`) or the
+normal configured toolchain discovery. Cache hits verify artifact identity
+and hashes and do not launch a compilation; toolchain provenance is still
+checked. Use a trusted local cache. The first `execute` prepares the chosen
+visible ordinal (`device=0` by default), which must exactly match `sm_120`.
+The matching CUDA runtime libraries must be available to the dynamic loader.
+Execution accepts host NumPy FP64 arrays and returns detached host arrays;
+the native owner holds device storage, staging and its private stream. Calls
+are synchronous. Use a `with` block or `close()` to release those resources.
+There is no device-buffer/stream borrowing or silent CPU fallback.
+
 ## Current boundary
 
 The public API supports composition of already-audited XC/method primitives and
-a documented TensorIR subset with explicit CPU JIT. It intentionally does not
-expose arbitrary Python callbacks, an XC expression decorator, a third-party
-plugin loader, CUDA JIT, or a custom-primitive device ABI. Those features require
+a documented TensorIR subset with explicit CPU and bounded CUDA JIT. It
+intentionally does not expose arbitrary Python callbacks, an XC expression
+decorator, a third-party plugin loader, or a custom-primitive device ABI. Those features require
 separate versioned contracts rather than leaking current compiler internals.
