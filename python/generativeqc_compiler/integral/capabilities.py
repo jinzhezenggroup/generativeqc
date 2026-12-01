@@ -395,6 +395,7 @@ def _production_gap_payload() -> dict[str, object]:
         "force": False,
         "fock": False,
         "capabilities": [],
+        "enabled_capabilities": [],
         "status": "manifest_gap",
         "promotion_gate": "real_molecular_endpoint_and_resource_gates",
         "reason": (
@@ -527,7 +528,7 @@ def _production_index(
     architecture: str,
     profile: str,
 ) -> dict[str, dict[str, object]]:
-    """Load optional manifest state without coupling the structural module."""
+    """Report manifest declarations and the capabilities enabled for the target."""
 
     if manifest is None:
         return {}
@@ -544,6 +545,7 @@ def _production_index(
             "force": KernelConsumer.FORCE in selection.consumers,
             "fock": KernelConsumer.FOCK in selection.consumers,
             "capabilities": sorted(selection.capabilities),
+            "enabled_capabilities": sorted(selection.enabled_capabilities),
             "recurrence": selection.recurrence,
             "schedule": selection.schedule.kind.value,
             "status": "manifest_selected",
