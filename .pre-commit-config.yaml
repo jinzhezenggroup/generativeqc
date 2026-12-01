@@ -77,11 +77,11 @@ repos:
         pass_filenames: false
         files: ^(python/generativeqc_compiler/integral/(scalar_ad|expr|scalar_c)\.py|tools/generate_integral_scalar_ad\.py|src/integrals/generated_scalar_ad\.hpp)$
       - id: ao-axis-ad
-        name: Check packaged Graph-generated AO axis jets
+        name: Check packaged Graph-generated AO jet arithmetic
         entry: python3 tools/generate_ao_axis.py --check
         language: system
         pass_filenames: false
-        files: ^(python/generativeqc_compiler/(dft/ao_axis|integral/(expr|scalar_c))\.py|tools/generate_ao_axis\.py|src/dft/generated_ao_axis\.hpp)$
+        files: ^(python/generativeqc_compiler/(dft/ao_axis|integral/(expr|scalar_c|shell_spec))\.py|tools/generate_ao_axis\.py|src/dft/generated_ao_axis\.hpp)$
       - id: native-api-boundaries
         name: Check C API handle ownership and native core isolation
         entry: python3 tools/check_native_api_boundaries.py

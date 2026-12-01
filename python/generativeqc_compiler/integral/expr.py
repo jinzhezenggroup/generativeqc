@@ -520,6 +520,16 @@ class Graph:
         arguments = tuple(sorted((left.identifier, right.identifier)))
         return self._intern(Node("multiply", arguments))
 
+    def ordered_multiply(self, left: Expr, right: Expr) -> Expr:
+        """Intern an explicit binary product for order-preserving code emission.
+
+        Unlike symbolic multiplication, this keeps both operands as written,
+        even for zero or one. Lower the resulting tree directly: later algebra
+        normalizations may legally erase that operational distinction.
+        """
+        self._require_graph(left, right)
+        return self._intern(Node("multiply", (left.identifier, right.identifier)))
+
     def multiply_many(self, values: Iterable[Expr]) -> Expr:
         """Build one flattened, constant-folded, deterministically sorted product."""
 

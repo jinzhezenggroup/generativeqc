@@ -64,6 +64,7 @@ SCALAR_CLIENTS = {
     "dft.ao_axis": {
         "generativeqc_compiler.integral.expr",
         "generativeqc_compiler.integral.scalar_c",
+        "generativeqc_compiler.integral.shell_spec",
     },
     "geometry.dispersion_scalar": {
         "generativeqc_compiler.integral.expr",

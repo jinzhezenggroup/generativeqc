@@ -1,4 +1,4 @@
-"""Regenerate CPU AO Gaussian polynomial jets from the shared primal Graph."""
+"""Regenerate CPU AO Gaussian axis and ordered spatial jet arithmetic."""
 
 import argparse
 import sys
@@ -11,7 +11,7 @@ from generativeqc_compiler.dft.ao_axis import emit_axis_header
 
 
 def main() -> None:
-    """Check deterministic compiler-owned Gaussian axis coefficients."""
+    """Write or check deterministic compiler-owned AO arithmetic."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--output", type=Path, default=ROOT / "src/dft/generated_ao_axis.hpp"
