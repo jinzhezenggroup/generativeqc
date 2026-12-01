@@ -1763,6 +1763,13 @@ class _CudaSources:
             and hasattr(self.library, "stationary_geometry_resident_chunk_v1")
         )
 
+    @property
+    def supports_resident_indexed_grid_chunk(self) -> bool:
+        """Require strict geometry and the indexed work-receipt ABI."""
+        return self.supports_resident_grid_chunk and hasattr(
+            self.library, "stationary_geometry_resident_indexed_chunk_v1"
+        )
+
     def geometry_resident_grid_chunk(
         self,
         grid: typing.Any,
@@ -1772,11 +1779,19 @@ class _CudaSources:
         points_per_atom: int,
         ingredients: typing.Any,
         functional: int,
+        *,
+        ao_maps: typing.Any = None,
     ) -> None:
         """Submit one admitted device window, borrowing neither view on return."""
         if grid.device_id != self.device or resident.device != self.device:
             raise ValueError("stationary/grid current owner device mismatch")
-        submit = self.library.stationary_geometry_resident_chunk_v1
+        indexed = ao_maps is not None
+        symbol = (
+            "stationary_geometry_resident_indexed_chunk_v1"
+            if indexed
+            else "stationary_geometry_resident_chunk_v1"
+        )
+        submit = getattr(self.library, symbol)
         submit.argtypes = [
             ct.c_void_p,
             ct.c_void_p,
@@ -1792,15 +1807,28 @@ class _CudaSources:
             ct.c_void_p,
             ct.c_void_p,
             ct.c_void_p,
+            *([ct.c_char_p, ct.POINTER(ct.c_uint64), ct.c_size_t] if indexed else []),
             ct.POINTER(ct.c_size_t),
             ct.POINTER(ct.c_char),
             ct.c_size_t,
         ]
         submit.restype = ct.c_int
         stream = ct.c_size_t()
-        with grid._borrow_dense_stationary_runner(ingredients) as (handle, functions):
+        work = (ct.c_uint64 * 7)() if indexed else None
+        map_lease = (
+            ao_maps.stationary_window(grid, resident, begin, count)
+            if indexed
+            else nullcontext()
+        )
+        with (
+            map_lease as identity,
+            grid._borrow_stationary_runner(ingredients, indexed=indexed) as (
+                handle,
+                functions,
+            ),
+        ):
             self._call(
-                "stationary_geometry_resident_chunk_v1",
+                symbol,
                 self.handle,
                 handle,
                 ct.cast(resident.points, _DOUBLE),
@@ -1813,10 +1841,13 @@ class _CudaSources:
                 _stationary_density_jet_count(functional),
                 int(self.restricted_point_requested),
                 *functions,
+                *((identity, work, len(work)) if work is not None else ()),
                 ct.byref(stream),
             )
-        if not stream.value:
-            raise RuntimeError("stationary native grid window returned no stream")
+            if not stream.value:
+                raise RuntimeError("stationary native grid window returned no stream")
+            if work is not None:
+                ao_maps.record_stationary_window(count, tuple(work))
         self.borrowed_streams.add(stream.value)
 
     def geometry_molecular_resident_weights(
@@ -4286,8 +4317,14 @@ def _complete_rks_cuda_gradient_diagnostic(
             and getattr(sources, "supports_resident_grid_chunk", False)
             and getattr(ao, "_supports_dense_stationary_runner", False)
         )
+        resident_indexed_grid_chunk = (
+            resident_grid is not None
+            and getattr(ao_maps, "supports_stationary_window", False)
+            and getattr(sources, "supports_resident_indexed_grid_chunk", False)
+            and getattr(ao, "_supports_indexed_stationary_runner", False)
+        )
         for chunk_begin, chunk_end in grid_work.chunks():
-            if resident_grid_chunk:
+            if resident_grid_chunk or resident_indexed_grid_chunk:
                 with timeline.phase("xc_geometry_enqueue"):
                     sources.geometry_resident_grid_chunk(
                         ao,
@@ -4297,6 +4334,7 @@ def _complete_rks_cuda_gradient_diagnostic(
                         points_per_atom,
                         ingredients,
                         functional,
+                        ao_maps=ao_maps if resident_indexed_grid_chunk else None,
                     )
                 with timeline.phase("xc_geometry_drain"):
                     sources.drain_geometry()
@@ -4546,7 +4584,11 @@ def _complete_rks_cuda_gradient_diagnostic(
         ecp_quadrature_pair_samples=ecp_pair_samples,
         ecp_pair_sample_budget=max_ecp_pair_samples,
         grid_tile_submit_owner=(
-            "native-resident-window" if resident_grid_chunk else "python-per-tile"
+            "native-resident-indexed-window"
+            if resident_indexed_grid_chunk
+            else "native-resident-window"
+            if resident_grid_chunk
+            else "python-per-tile"
         ),
         grid_work_plan={
             "schema": "generativeqc.stationary-grid-work.v1",
