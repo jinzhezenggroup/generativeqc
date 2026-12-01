@@ -140,16 +140,20 @@ def test_cpu_jit_identity_keeps_precision_evidence_isolated() -> None:
 
 
 @pytest.mark.parametrize(
-    ("target", "mode", "message"),
+    ("target", "mode", "cuda_arch", "message"),
     [
-        ("cpu", "aot", "mode='jit'"),
-        ("cuda", "jit", "target='cpu'"),
+        ("cpu", "aot", None, "mode='jit'"),
+        ("metal", "jit", None, "supports target='cpu' or 'cuda'"),
+        ("cuda", "jit", None, "requires cuda_arch='sm_120'"),
+        ("cuda", "jit", "sm_90", "requires cuda_arch='sm_120'"),
     ],
 )
-def test_compile_capabilities_reports_unsupported_target_or_mode(
-    target: str, mode: str, message: str
+def test_compile_capabilities_reports_unsupported_target_mode_or_architecture(
+    target: str, mode: str, cuda_arch: str | None, message: str
 ) -> None:
-    report = tensor.compile_capabilities(_program(), target=target, mode=mode)
+    report = tensor.compile_capabilities(
+        _program(), target=target, mode=mode, cuda_arch=cuda_arch
+    )
 
     assert report["represented"] is True
     assert report["compilable"] is False

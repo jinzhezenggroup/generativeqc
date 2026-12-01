@@ -447,8 +447,9 @@ mapping; preserve the declared metric when consuming adjoints.
 `extensions.tensor.execute` defaults to independent NumPy CPU reference
 execution. Optional namespace validation is limited to explicitly portable
 primitives; it is not a production execution plan. `compile` is an explicit
-CPU-only `mode="jit"` action with lazy toolchain activation and bounded resource
-admission. A compiler-cache launcher is required on a cache miss; artifact hits
+`mode="jit"` action with lazy toolchain activation and bounded resource
+admission. It supports CPU and the [bounded FP64 CUDA extension](../developer/extensions.md#tensorir)
+with explicit `cuda_arch="sm_120"`. A compiler-cache launcher is required on a cache miss; artifact hits
 do not require compilation. `compile_capabilities` lowers/inspects without
 probing a compiler or creating cache artifacts. Its `compilable` result proves
 lowerability within requested bounds, not installed toolchains or validated
