@@ -18,8 +18,8 @@
 #include "generated_dispersion_scalar.hpp"
 
 namespace stub {
-inline bool moving_jacobian = false, refuse_point_arena = false;
-inline std::size_t point_arena_request{};
+inline bool moving_jacobian = false;
+inline std::size_t largest_tracked_request{};
 inline constexpr std::size_t moving_jacobian_bytes = 1024;
 }  // namespace stub
 
@@ -31,8 +31,7 @@ inline cudaError_t resource_cuda_malloc(void** output, std::size_t bytes,
                                         bool* host_oom = nullptr) {
   if (host_oom) {
     *host_oom = false;
-    stub::point_arena_request = bytes;
-    if (stub::refuse_point_arena) return cudaErrorMemoryAllocation;
+    stub::largest_tracked_request = std::max(stub::largest_tracked_request, bytes);
   }
   return cudaMalloc(output, bytes);
 }
@@ -83,6 +82,8 @@ inline std::size_t points = 8;
 inline unsigned spins = 1;
 inline bool df = false, range_df = false;
 inline bool canonical_source_limit = false;
+inline constexpr std::size_t mixed_exact_bytes = 2048;
+inline bool allow_mixed_exact = false;
 inline bool retain_df_tape = false;
 inline bool fitted_projection = false;
 inline constexpr std::size_t df_tape_bytes = 256;
@@ -350,8 +351,12 @@ generativeqc_status CudaKsWb97mvNuclearJk::prepare(methods::PreparedBatch&, std:
   stub::screened_exact_preparations += screened_frozen;
   impl_ = std::make_unique<Impl>();
   impl_->work.omitted_frozen_source_groups = screened_frozen ? 1 : 0;
-  impl_->work.workspace_bytes = 1700;
-  return impl_->allocate(1700, options.max_workspace_bytes, stub::Provider::exact);
+  if (stub::allow_mixed_exact && !screened_frozen && options.prefer_fresh_direction_batches &&
+      options.max_frozen_multi_right_bytes >= stub::mixed_exact_bytes)
+    impl_->work.frozen_multi_right_bytes = stub::mixed_exact_bytes;
+  impl_->work.workspace_bytes = 1700 + impl_->work.frozen_multi_right_bytes;
+  return impl_->allocate(impl_->work.workspace_bytes, options.max_workspace_bytes,
+                         stub::Provider::exact);
 }
 const CudaWb97mvJkWork& CudaKsWb97mvNuclearJk::work() const noexcept { return impl_->work; }
 #define STUB_PROVIDER(CLASS, OPTIONS, WORK, BYTES, ID, REF)                                \

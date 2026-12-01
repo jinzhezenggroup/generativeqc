@@ -209,10 +209,9 @@ class NativeDeviceLedger:
         self.library = library
         self.handle = None
         self._capacity_admission = None
-        self.prepared_call = (
-            self.native_prepare(prepared_kind) if prepared_kind is not None else None
-        )
-        if self.prepared_call is not None:
+        self.prepared_call = None
+        if prepared_kind is not None:
+            self.prepared_call = self._require_native_prepare(prepared_kind)
             self._destroy = library.generativeqc_device_resources_destroy
             self._create_public_inventory(estimates)
             return
@@ -459,15 +458,15 @@ class NativeDeviceLedger:
         self._capacity_admission = admission
         self.handle = handle.value
 
-    def native_prepare(self, kind: str) -> typing.Any:
-        """Select the native lifecycle ABI once; only a missing symbol permits compatibility."""
+    def _require_native_prepare(self, kind: str) -> typing.Any:
+        """Reject stale libraries rather than binding a private ledger to ordinary prepare."""
         if kind not in ("batch", "calculation"):
             raise ValueError("unknown native prepared resource owner kind")
         prepare = getattr(
             self.library, f"generativeqc_{kind}_prepare_with_device_resources", None
         )
-        if prepare is not None and not all(
-            hasattr(self.library, name)
+        if prepare is None or not all(
+            getattr(self.library, name, None) is not None
             for name in (
                 f"generativeqc_{kind}_get_device_resources",
                 "generativeqc_device_resources_read",
@@ -475,7 +474,7 @@ class NativeDeviceLedger:
                 "generativeqc_device_resources_destroy",
             )
         ):
-            raise RuntimeError("native prepared resource ABI is incomplete")
+            raise RuntimeError("required native prepared resource ABI is incomplete")
         return prepare
 
     def native_observation(self) -> dict[str, typing.Any]:

@@ -231,6 +231,7 @@ def cuda_layout_library(library: typing.Any) -> typing.Any:
 
     return SimpleNamespace(
         generativeqc_resource_compose_v1=library.generativeqc_resource_compose_v1,
+        generativeqc_resource_hf_cuda_fleet_v1=library.generativeqc_resource_hf_cuda_fleet_v1,
         generativeqc_resource_ecp_workspace_v1=library.generativeqc_resource_ecp_workspace_v1,
         generativeqc_resource_ks_cuda_force_limits_v1=(
             library.generativeqc_resource_ks_cuda_force_limits_v1
@@ -264,10 +265,10 @@ def test_cuda_frontend_inventories_use_native_ecp_without_gpu_work(
         cuda_layout_library, topology, 8, "fp64", 1e-10, 1e-12
     )
     assert hf["ecp_workspace"] == expected
-    assert (
-        resources_hf._portable_small_cuda_item_inventory(topology, hf)["host"]
-        >= expected
+    rows, _, _, host = resources_hf._native_cuda_fleet_inventory(
+        cuda_layout_library, (topology,), (hf,)
     )
+    assert rows[0]["ecp_workspace"] == expected and host >= expected
     ks = resources_ks._cuda_item_inventory(
         cuda_layout_library,
         topology,

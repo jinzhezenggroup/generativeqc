@@ -636,27 +636,33 @@ def _with_native_cpu_preliminary_resources(
     """Use the runtime's per-item layout without constructing native handles.
 
     The automatic query resolves the provider and its layout together.
-    Fitted/CUDA and older images keep their previous contracts; a rejected or
-    malformed receipt never restarts frontend sizing.
+    A selected Direct CPU runtime requires its composed inventory, so a missing
+    ABI cannot change the plan to a separate leaf quote. Offline planning and
+    other providers keep their own sizing contracts; rejected or malformed
+    receipts never restart sizing.
     """
-    automatic = getattr(calculator, "_automatic_initial_guess", False)
-    version = 2 if automatic else 1
-    query = getattr(
-        calculator._library,
-        f"generativeqc_resource_preliminary_cpu_shape_v{version}",
-        None,
-    )
     if (
-        query is None
+        calculator._library is None
         or request.identity.backend != "cpu"
         or request.identity.precision != "fp64"
         or calculator._density_fitting_mode != _native.DENSITY_FITTING_NONE
     ):
         return None
-    if automatic and (
-        request.identity.provider not in ("native-hf-direct-v1", "native-ks-direct-v1")
-        or not _uses_native_automatic_cpu(calculator)
-    ):
+    direct_owner = request.identity.provider in (
+        "native-hf-direct-v1",
+        "native-ks-direct-v1",
+    )
+    automatic = getattr(calculator, "_automatic_initial_guess", False)
+    if automatic and (not direct_owner or not _uses_native_automatic_cpu(calculator)):
+        return None
+    version = 2 if automatic else 1
+    symbol = f"generativeqc_resource_preliminary_cpu_shape_v{version}"
+    query = getattr(calculator._library, symbol, None)
+    if query is None:
+        if direct_owner:
+            raise NotImplementedError(
+                f"Direct CPU preliminary inventory requires {symbol}"
+            )
         return None
     from generativeqc_compiler.common.resources import (
         ResourceEstimate,

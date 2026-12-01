@@ -1701,7 +1701,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
                                   shape.spins == 1 && !owner->has_df && !owner->fock.correction;
       status = admit_cuda_hessian_exact_jk(
           exact_options, allow_screened, wide_factored_exact,
-          [&](const auto& limits, CudaWb97mvJkAdmissionFailure* failure) {
+          [&](auto limits, CudaWb97mvJkAdmissionFailure* failure) {
             if (owner->frozen_exact) {
               // An unsuccessful screened attempt left only its reserved table.
               check(runtime::resource_cuda_free(owner->frozen_exact));
@@ -1709,7 +1709,31 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
               owner->remaining += owner->receipt.frozen_exact_bytes;
               owner->receipt.device_bytes -= std::exchange(owner->receipt.frozen_exact_bytes, 0);
             }
-            return owner->exact.prepare(batch, item, expected, limits, detail, false, failure);
+            const auto prepared =
+                owner->exact.prepare(batch, item, expected, limits, detail, false, failure);
+            if (prepared != GENERATIVEQC_STATUS_SUCCESS ||
+                !owner->exact.work().frozen_multi_right_bytes)
+              return prepared;
+
+            // The unscreened multi-right sweep needs a private table. If it
+            // cannot coexist with this source, retry with the same admission limits.
+            const auto source_bytes = owner->exact.work().workspace_bytes;
+            auto allocation = cudaErrorMemoryAllocation;
+            bool host_oom{};
+            if (source_bytes <= owner->remaining &&
+                frozen_bytes <= owner->remaining - source_bytes) {
+              allocation = runtime::resource_cuda_malloc(
+                  reinterpret_cast<void**>(&owner->frozen_exact), frozen_bytes, &host_oom);
+              if (allocation == cudaErrorMemoryAllocation && !host_oom) (void)cudaGetLastError();
+            }
+            if (allocation == cudaErrorMemoryAllocation && !host_oom) {
+              limits.max_frozen_multi_right_bytes = 0;
+              return owner->exact.prepare(batch, item, expected, limits, detail, false, failure);
+            }
+            check(allocation);
+            owner->charge(frozen_bytes);
+            owner->receipt.frozen_exact_bytes = frozen_bytes;
+            return prepared;
           },
           [&](auto limits) {
             // A derivative-only schedule is not a fallback for arbitrary HVPs.
@@ -1764,6 +1788,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     require(owner->one_electron.work().device_bytes >= core_bytes,
             "one-electron preparation differs from its mandatory reservation");
     owner->charge(owner->one_electron.work().device_bytes - core_bytes);
+    bool arena_host_oom{};
     const auto allocate_arena = [&] {
       if (dense && options.grid.replay_nuclear_maps) {
         auto point_options = owner->options.grid;
@@ -1778,9 +1803,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
             point_grid_bytes > owner->grid_bytes) {
           Layout point_layout{owner->grid_offset};
           point_layout.reserve(point_grid_bytes, 1);
-          bool host_oom{};
           const auto allocation =
-              runtime::resource_cuda_malloc(&owner->arena, point_layout.bytes, &host_oom);
+              runtime::resource_cuda_malloc(&owner->arena, point_layout.bytes, &arena_host_oom);
           if (allocation == cudaSuccess) {
             owner->charge(point_layout.bytes - owner->bytes);
             owner->bytes = point_layout.bytes;
@@ -1788,13 +1812,25 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
             owner->options.grid = point_options;
             return cudaSuccess;
           }
-          if (allocation != cudaErrorMemoryAllocation || host_oom) return allocation;
+          if (allocation != cudaErrorMemoryAllocation || arena_host_oom) return allocation;
           (void)cudaGetLastError();
         }
       }
-      return runtime::resource_cuda_malloc(&owner->arena, owner->bytes);
+      return runtime::resource_cuda_malloc(&owner->arena, owner->bytes, &arena_host_oom);
     };
-    check(allocate_arena());
+    const auto arena_allocation = allocate_arena();
+    if (arena_allocation == cudaErrorMemoryAllocation && !arena_host_oom &&
+        options.exact.max_frozen_multi_right_bytes && owner->frozen_exact &&
+        owner->exact.work().frozen_multi_right_bytes) {
+      // Even the replay arena did not fit. Drop the mixed source and table
+      // before replanning: their charge affected the grid and one-electron leases.
+      (void)cudaGetLastError();
+      auto fallback = options;
+      fallback.exact.max_frozen_multi_right_bytes = 0;
+      owner.reset();
+      return prepare(batch, item, expected, mode, fallback, detail);
+    }
+    check(arena_allocation);
     std::vector<double> charges;
     for (const auto& atom : owner->fock.primary->system().atoms)
       charges.push_back(atom.ionic_charge());

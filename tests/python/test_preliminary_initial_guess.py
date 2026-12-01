@@ -267,22 +267,25 @@ def test_native_minao_query_failure_does_not_fall_back_to_python() -> None:
 
 
 @pytest.mark.parametrize("kind", ("minao", "huckel"))
-def test_installed_seed_planning_requires_native_capacity(
+def test_uncomposed_seed_planning_requires_native_capacity(
     native: None, kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calc = Calculator(
         "rhf", "sto-3g", device="cpu", initial_guess=InitialGuessSpec(kind)
     )
     symbol = f"generativeqc_resource_{kind}_numeric_capacity_v1"
-    # Exercise the individual native provider when the optional composed
-    # CPU shape is unavailable; either native query is valid on its own.
+    target = calc._base_resource_request([WATER], properties=("energy",))
+    target = replace(
+        target,
+        identity=replace(target.identity, provider="uncomposed-provider-for-test"),
+    )
     monkeypatch.setattr(
         calc._library, "generativeqc_resource_preliminary_cpu_shape_v1", None
     )
-    assert calc.estimate_resources([WATER]).status == "feasible"
+    assert with_initial_guess_resources(target, calc, [WATER], [0], [1]).candidates
     monkeypatch.setattr(calc._library, symbol, None)
     with pytest.raises(NotImplementedError, match=symbol):
-        calc.estimate_resources([WATER])
+        with_initial_guess_resources(target, calc, [WATER], [0], [1])
 
 
 @pytest.fixture
