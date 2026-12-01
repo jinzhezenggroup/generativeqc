@@ -195,8 +195,10 @@ launch omitted the resume environment value and began a duplicate center
 calculation. It was stopped and replaced after validating the corrected
 command and copied checkpoint. The scheduler records remain in the provenance
 ledger. `superseded-cpu-receipts.json.xz` preserves each attempt's cases, even
-when empty, under their identical software, basis and gate provenance. The
-final curvature replay uses the separately retained `cpu-*.json.xz` records.
+when empty, under their identical software, basis and gate provenance.
+Run `--superseded-cpu` captures serially; each invocation adds new runs without
+replacing existing receipts, and rejects conflicting run IDs or provenance.
+The final curvature replay uses the separately retained `cpu-*.json.xz` records.
 Repeated machine and package receipt text lives once in
 `shared_hardware_receipts`, indexed by filename and each job's `raw_outputs` hash.
 

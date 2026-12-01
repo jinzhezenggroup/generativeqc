@@ -54,9 +54,9 @@ optimizer history consumed by replay, were not bulk-deleted by filename.
 | `benchmarks/results/` family | Before (bytes) | After (bytes) | Saved (bytes) |
 | --- | ---: | ---: | ---: |
 | `crbh20-cbs-20261125` | 275,000 | 274,223 | 777 |
-| `ccsdt-rese-addendum-20261126` | 1,259,011 | 1,214,476 | 44,535 |
+| `ccsdt-rese-addendum-20261126` | 1,259,011 | 1,215,359 | 43,652 |
 | `sgdml-ccsdt-pilot-20261128` | 1,863,718 | 1,861,018 | 2,700 |
-| All indexed results | 108,840,966 | 108,792,954 | 48,012 |
+| All indexed results | 108,840,966 | 108,793,837 | 47,129 |
 
 CRBH20's four outputs and the sGDML throughput and both analyses matched the
 published bytes. sGDML replay used locally extracted, hash-verified pinned
