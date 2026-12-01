@@ -22,6 +22,7 @@ inline constexpr int cudaMemcpyHostToDevice = 1;
 namespace stub {
 inline std::unordered_map<void*, std::size_t> allocations;
 inline std::size_t live_bytes{}, peak_bytes{}, allocation_attempts{}, fail_allocation{};
+inline std::size_t physical_device_bytes = static_cast<std::size_t>(-1);
 }  // namespace stub
 inline const char* cudaGetErrorString(cudaError_t) { return "CUDA mock error"; }
 inline cudaError_t cudaStreamIsCapturing(cudaStream_t, cudaStreamCaptureStatus* p) {
@@ -32,6 +33,7 @@ inline cudaError_t cudaStreamSynchronize(cudaStream_t) { return cudaSuccess; }
 inline cudaError_t cudaGetLastError() { return cudaSuccess; }
 inline cudaError_t cudaMalloc(void** p, std::size_t bytes) {
   if (++stub::allocation_attempts == stub::fail_allocation) return cudaErrorMemoryAllocation;
+  if (bytes > stub::physical_device_bytes - stub::live_bytes) return cudaErrorMemoryAllocation;
   *p = std::malloc(bytes);
   if (!*p) return cudaErrorMemoryAllocation;
   stub::allocations[*p] = bytes;

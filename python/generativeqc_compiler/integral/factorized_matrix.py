@@ -57,7 +57,7 @@ def _matrix_jet_code(
     )
 
 
-def _product_source() -> str:
+def _product_source(*, prefactor: bool = False) -> str:
     """Differentiate the existing scalar product through independent leaves."""
     graph = Graph()
     value = graph.variable("left") * graph.variable("right")
@@ -86,6 +86,30 @@ def _product_source() -> str:
             for name in ("left", "right")
         },
     }
+    if prefactor:
+        # The Gaussian envelope depends only on the six pair coordinates.
+        # Update the second partials before overwriting their value/gradient inputs.
+        variables.update(
+            left_first="(first<6 ? left.gradient[first] : 0.0)",
+            left_second="(second<6 ? left.gradient[second] : 0.0)",
+            left_mixed="(first<6 && second<6 ? left.matrix[first*6+second] : 0.0)",
+        )
+        value_code = _jet_function(graph, (value,), variables, ("right.value",))
+        gradient_code = _jet_function(
+            graph, (gradient,), variables, ("right.gradient[first]",)
+        )
+        matrix_code = _jet_function(
+            graph, (mixed,), variables, ("right.matrix[first*Dimension+second]",)
+        )
+        return f"""
+GQC_MULTI_RIGHT void apply_prefactor(const Jet<6>& left, Jet<9>& right) {{
+  constexpr unsigned Dimension=9;
+  for (unsigned first=0; first<Dimension; ++first)
+    for (unsigned second=0; second<Dimension; ++second) {{ {matrix_code} }}
+  for (unsigned first=0; first<Dimension; ++first) {{ {gradient_code} }}
+  {{ {value_code} }}
+}}
+"""
     head = _jet_function(graph, (value,), variables, ("result.value",))
     first = _jet_function(graph, (gradient,), variables, ("result.gradient[first]",))
     second = _jet_function(
@@ -189,7 +213,7 @@ static Jet<3*Owners> axis_product(const Jet<CoefficientDimension>& x,
 """
 
 
-def _pair_source() -> str:
+def _pair_source(*, relative: bool = False) -> str:
     """Assign every field of each live pair jet, including structural zeros.
 
     The caller can leave the unused tail and the fully assigned live outputs
@@ -205,7 +229,9 @@ def _pair_source() -> str:
         "second_product_scale": "right_scale",
     }
     cases = []
-    for left_power, right_power in product(range(4), repeat=2):
+    order_limit = 3 if relative else 4
+    coordinates = ((0, "x"),) if relative else ((0, "x"), (1, "x"))
+    for left_power, right_power in product(range(order_limit), repeat=2):
         quantums = (
             *((0, graph.variable("pa_x")) for _ in range(left_power)),
             *((0, graph.variable("pb_x")) for _ in range(right_power)),
@@ -221,30 +247,33 @@ def _pair_source() -> str:
                 graph,
                 graph.sum(coefficients[order]),
                 differentiate,
-                ((0, "x"), (1, "x")),
+                coordinates,
                 variables,
                 f"output[{order}]",
             )
             + " }"
             for order in range(left_power + right_power + 1)
         )
-        cases.append(f"case {4 * left_power + right_power}: {{ {body} return true; }}")
+        cases.append(
+            f"case {order_limit * left_power + right_power}: {{ {body} return true; }}"
+        )
+    qualifier = "GQC_MULTI_RIGHT" if relative else "static"
     return (
-        """
-static bool pair_coefficients(unsigned left_power, unsigned right_power,
+        f"""
+{qualifier} bool pair_coefficients(unsigned left_power, unsigned right_power,
     double inverse_two, double left_shift, double right_shift,
-    double left_scale, double right_scale, Jet<2>* output) {
-  switch (4*left_power+right_power) {
+    double left_scale, double right_scale, Jet<{len(coordinates)}>* output) {{
+  switch ({order_limit}*left_power+right_power) {{
 """
         + "\n".join(cases)
         + "\n} return false; }\n"
     )
 
 
-def _coulomb_source() -> str:
-    algebra = build_coulomb_derivative_algebra(12)
+def _coulomb_source(*, maximum_order: int = 12, qualifier: str = "static") -> str:
+    algebra = build_coulomb_derivative_algebra(maximum_order)
     graph = algebra.graph
-    differentiate = _eri_differentiate(graph, 14)
+    differentiate = _eri_differentiate(graph, maximum_order + 2)
     variables = {
         "rho": "geometry.rho",
         "first_product_scale": "1.0",
@@ -252,13 +281,16 @@ def _coulomb_source() -> str:
             f"difference_{axis}": f"geometry.difference[{index}]"
             for index, axis in enumerate("xyz")
         },
-        **{f"boys_{order}": f"geometry.boys[{order}]" for order in range(15)},
+        **{
+            f"boys_{order}": f"geometry.boys[{order}]"
+            for order in range(maximum_order + 3)
+        },
     }
     cases, functions = [], []
     for orders, value in algebra.roots:
         name = "coulomb_" + "_".join(map(str, orders))
         functions.append(
-            f"static Jet<3> {name}(const Geometry& geometry) {{ Jet<3> result{{}};\n"
+            f"{qualifier} Jet<3> {name}(const Geometry& geometry) {{ Jet<3> result{{}};\n"
             + _matrix_jet_code(
                 graph,
                 value,
@@ -273,17 +305,17 @@ def _coulomb_source() -> str:
         cases.append(f"case {code}: return {name}(geometry);")
     return (
         "\n".join(functions)
-        + """
-static Jet<3> coulomb_state(unsigned first, unsigned second, unsigned third,
-    const Geometry& geometry) {
-  switch (169*first+13*second+third) {
+        + f"""
+{qualifier} Jet<3> coulomb_state(unsigned first, unsigned second, unsigned third,
+    const Geometry& geometry) {{
+  switch (169*first+13*second+third) {{
 """
         + "\n".join(cases)
         + "\n} return {}; }\n"
     )
 
 
-def _prefactor_source() -> str:
+def _prefactor_source(*, relative: bool = False) -> str:
     graph = Graph()
     variables = {
         "prefactor": "geometry.prefactor",
@@ -299,13 +331,20 @@ def _prefactor_source() -> str:
             for axis_index, axis in enumerate("xyz")
         },
     }
+    coordinates = (
+        tuple((center, axis) for axis in "xyz" for center in (0, 2))
+        if relative
+        else tuple(product(range(3), "xyz"))
+    )
+    qualifier = "GQC_MULTI_RIGHT" if relative else "static"
     return (
-        "static Jet<9> gaussian_prefactor(const Geometry& geometry) { Jet<9> result{};\n"
+        f"{qualifier} Jet<{len(coordinates)}> gaussian_prefactor(const Geometry& geometry) {{ "
+        f"Jet<{len(coordinates)}> result{{}};\n"
         + _matrix_jet_code(
             graph,
             graph.variable("prefactor"),
             _eri_differentiate(graph, 0),
-            tuple(product(range(3), "xyz")),
+            coordinates,
             variables,
             "result",
         )

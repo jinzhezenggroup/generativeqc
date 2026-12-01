@@ -28,8 +28,11 @@ using IntegralLaunch = int (*)(const double*, std::size_t, const long long*, con
 using RangeIntegralLaunch = int (*)(double, const double*, std::size_t, const long long*,
                                     const double*, double*, int*, cudaStream_t);
 struct FactorizedIntegralBatch;
+struct FactorizedMixedSource;
 using IntegralBatchLaunch = int (*)(double, const FactorizedIntegralBatch*, std::size_t,
                                     const double*, long long, int*, cudaStream_t);
+using IntegralMixedLaunch = int (*)(const FactorizedMixedSource*, std::size_t, std::size_t,
+                                    const double*, double*, unsigned, int*, cudaStream_t);
 
 /** Scientific selectors for integral closure, independent of program names.
  * Components use the flattened CCA Cartesian product of these shell orders.
@@ -59,6 +62,7 @@ struct Program {
   /** Optional exact radial parameter binding, not a wildcard for other operators.
    * The named integral callback still evaluates its declared benchmark omega. */
   RangeIntegralLaunch integral_at_omega{};
+  IntegralMixedLaunch integral_mixed{};
 
   bool accepts_omega(double omega) const noexcept;
 };

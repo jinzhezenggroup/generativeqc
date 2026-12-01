@@ -58,6 +58,7 @@ CudaKsWb97mvHessianWork CudaKsWb97mvHessian::work() const noexcept {
   auto result = impl_->receipt;
   result.grid = impl_->grid.work();
   result.one_electron = impl_->one_electron.work();
+  if (impl_->has_exact) result.exact = impl_->exact.work();
   return result;
 }
 } // namespace generativeqc::dft
