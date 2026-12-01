@@ -276,8 +276,8 @@ def qualify() -> dict:
 def main() -> None:
     """Write a receipt only after all pointwise and path gates pass."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True)
-    destination = raw_output_path(parser.parse_args().output)
+    parser.add_argument("--output", type=raw_output_path, required=True)
+    destination = parser.parse_args().output
     receipt = qualify()
     library = Path(_native.load_library(device="cpu")._name)
     receipt["native_library_sha256"] = file_hash(library)

@@ -82,3 +82,22 @@ def test_main_writes_receipt_without_file_digest(
     receipt = json.loads(destination.read_text(encoding="utf-8"))
     assert receipt["method"] == "PBE"
     assert receipt["native_library_sha256"] == hashlib.sha256(native_bytes).hexdigest()
+
+
+def test_main_rejects_retained_output_before_qualification(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Report an argparse usage error without starting the reference calculation."""
+    destination = pbe_h2_dissociation.ROOT / "benchmarks/results/pbe_h2/receipt.json"
+    monkeypatch.setattr(sys, "argv", ["benchmark", "--output", str(destination)])
+    monkeypatch.setattr(
+        pbe_h2_dissociation,
+        "qualify",
+        lambda: pytest.fail("retained output reached qualification"),
+    )
+
+    with pytest.raises(SystemExit) as error:
+        pbe_h2_dissociation.main()
+
+    assert error.value.code == 2
+    assert "invalid raw_output_path value" in capsys.readouterr().err
