@@ -213,6 +213,9 @@ struct Gfn2EigensolverOptions {
   /* Borrowed setup-owned Jacobi configuration. A null handle keeps legacy
    * low-level callers on XsyevBatched even when they use kAuto. */
   syevjInfo_t jacobi = nullptr;
+  /* Prepared on the owning device before workspace sizing or capture. Zero
+   * means the tridiagonal kernel's launch capacity is unavailable. */
+  std::size_t tridiagonal_shared_memory_bytes = 0u;
 };
 
 /* The production crossover is intentionally narrow. On RTX 5090 / CUDA 12.9,
@@ -225,11 +228,8 @@ inline constexpr std::int32_t kGfn2JacobiMaximumOrbitals = 16;
 inline constexpr std::int32_t kGfn2JacobiProviderMaximumOrbitals = 32;
 
 /* CUDA 12.9 changes the vector-mode XsyevBatched implementation at 513 AOs;
- * the larger implementation is not stream-capturable. The custom path is
- * bounded to the measured issue-264 regime so unrelated batch dispatch and
- * very-large-system policy remain explicit. */
+ * the larger implementation is not stream-capturable. */
 inline constexpr std::int32_t kGfn2TridiagonalMinimumOrbitals = 513;
-inline constexpr std::int32_t kGfn2TridiagonalMaximumOrbitals = 1024;
 
 [[nodiscard]] inline bool gfn2_eigensolver_uses_jacobi(const Gfn2EigensolverOptions& options,
                                                        std::int32_t orbital_count) noexcept {
@@ -239,15 +239,18 @@ inline constexpr std::int32_t kGfn2TridiagonalMaximumOrbitals = 1024;
           orbital_count <= kGfn2JacobiMaximumOrbitals);
 }
 
-[[nodiscard]] inline bool gfn2_eigensolver_uses_tridiagonal(
+[[nodiscard]] inline bool gfn2_eigensolver_requests_tridiagonal(
     const Gfn2EigensolverOptions& options, const Gfn2EigensolverBucket& policy_bucket) noexcept {
-  if (policy_bucket.orbital_count <= 0 ||
-      policy_bucket.orbital_count > kGfn2TridiagonalMaximumOrbitals) {
-    return false;
-  }
   return options.strategy == Gfn2EigensolverStrategy::kTridiagonalBisection ||
          (options.strategy == Gfn2EigensolverStrategy::kAuto && policy_bucket.system_count == 1 &&
           policy_bucket.orbital_count >= kGfn2TridiagonalMinimumOrbitals);
+}
+
+[[nodiscard]] inline bool gfn2_tridiagonal_fits_shared_memory(
+    std::int32_t orbital_count, std::size_t shared_memory_bytes) noexcept {
+  // One double pivot per orbital, per inverse-iteration block.
+  return orbital_count > 0 &&
+         static_cast<std::size_t>(orbital_count) <= shared_memory_bytes / sizeof(double);
 }
 
 /* Controls whether a failed factorization invalidates cache metadata. Initial
@@ -365,12 +368,18 @@ Gfn2EigensolverLaunchResult query_gfn2_jacobi_bucket_workspace_cuda(
     const double* device_matrix, const double* device_eigenvalues,
     Gfn2EigensolverWorkspaceRequirements& requirements) noexcept;
 
+/* Inspect the compiled inverse-iteration kernel on the current device before
+ * capture; never change its dynamic shared-memory configuration. */
+Gfn2EigensolverLaunchResult query_gfn2_tridiagonal_shared_memory_cuda(
+    std::size_t& shared_memory_bytes) noexcept;
+
 /* Add setup-owned workspace for the Graph-capturable large-singleton provider.
  * The same arena is reused sequentially for restricted and spin-expanded
  * solves, so the requirement depends on AO size rather than solve count. */
 Gfn2EigensolverLaunchResult query_gfn2_tridiagonal_bucket_workspace_cuda(
-    cusolverDnHandle_t solver, const Gfn2EigensolverBucket& bucket, const double* device_matrix,
-    const double* device_eigenvalues, Gfn2EigensolverWorkspaceRequirements& requirements) noexcept;
+    cusolverDnHandle_t solver, const Gfn2EigensolverBucket& bucket, std::size_t shared_memory_bytes,
+    const double* device_matrix, const double* device_eigenvalues,
+    Gfn2EigensolverWorkspaceRequirements& requirements) noexcept;
 
 /*
  * Production exact-capacity dispatch primitives. The production device-tail

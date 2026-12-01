@@ -160,12 +160,6 @@
     },
     {
       "path": "src/xtb/native/src/backends/cuda/gfn2_eigensolver.cu",
-      "prefix": "bool make_tridiagonal_provider_workspace(",
-      "sha256": "efdc495031da32cb0977a7a05d881c75ba448e70117c1404def0ab3b60ca9b87",
-      "token_sha256": "d2a4f63b15107a57def40bc0b918b6bfe5bc2bf638ec2b5302f1dc9290ec2ed1"
-    },
-    {
-      "path": "src/xtb/native/src/backends/cuda/gfn2_eigensolver.cu",
       "prefix": "template <typename T>\nbool is_aligned(",
       "sha256": "406cf95dda85e5505da7651ade53ee07dec1cf27224d9774eaf7f7fb9b059a0c",
       "token_sha256": "993571a635a2f0bc9ad5eeff7c053dc94832261378da543397c6cb0dee4de7c3"
@@ -193,18 +187,6 @@
       "prefix": "Gfn2EigensolverLaunchResult launch_success(",
       "sha256": "20c3ef531ec061408f65e3e8d0f468a5632d142b561fa6ffa67bb8c41d3ceb91",
       "token_sha256": "583eefed667162b7253ee26b1a09f996761090f4974d471c94707fbfcddb6582"
-    },
-    {
-      "path": "src/xtb/native/src/backends/cuda/gfn2_eigensolver.cu",
-      "prefix": "Gfn2EigensolverLaunchResult symmetric_eigensolve(",
-      "sha256": "4da1ead37240fbfd37d6e2ff51ac2206a5ad571bbe69d99ce124fadfd51d7fae",
-      "token_sha256": "a61637d904ec45206da00b98ce8f9e00c68130467b05ac9d5c58d6f193484e30"
-    },
-    {
-      "path": "src/xtb/native/src/backends/cuda/gfn2_eigensolver.cu",
-      "prefix": "Gfn2EigensolverLaunchResult tridiagonal_symmetric_eigensolve(",
-      "sha256": "c7620a228ebf29bba09d09a25ebd9a64d48f5994e005646f90524183c3bb2dbe",
-      "token_sha256": "afcbe94797c3a7d48d8f8bd1b27274d60d48663157cdefa8aa9f9bcef6b32b2e"
     },
     {
       "path": "src/scf/cuda/df_scf_library.cpp",

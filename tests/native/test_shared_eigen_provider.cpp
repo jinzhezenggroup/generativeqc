@@ -575,9 +575,12 @@ void test_gfn2_launch(shared::SymmetricEigenFamily family, shared::Eigenvectors 
       assert(calls.empty());
     }
   }
-  // Values-only still takes the generic provider even under tridiagonal policy.
+  // Vector dispatch accepts the former cutoff plus one at exact capacity;
+  // values-only still takes the generic provider even under tridiagonal policy.
   options.strategy = gfn2::Gfn2EigensolverStrategy::kTridiagonalBisection;
-  bucket = {5, 3};
+  if (vectors == shared::Eigenvectors::values_and_vectors) bucket = {1025, 1};
+  options.tridiagonal_shared_memory_bytes =
+      static_cast<std::size_t>(bucket.orbital_count) * sizeof(double);
   fixture.reset();
   gfn2::tridiagonal_calls = 0;
   check_gfn2_status(run(), CUSOLVER_STATUS_SUCCESS);

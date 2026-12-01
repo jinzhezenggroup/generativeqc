@@ -338,6 +338,7 @@ void test_orchestration(const std::string& scenario) {
                         gfn2::Gfn2EigensolverStrategy::kBatchedJacobi,
                         gfn2::Gfn2EigensolverStrategy::kTridiagonalBisection}) {
     f.options.strategy = strategy;
+    f.options.tridiagonal_shared_memory_bytes = 16 * sizeof(double);
     for (bool dynamic : {false, true})
       for (bool deterministic : {false, true}) {
         f.options.deterministic_debug = deterministic;
