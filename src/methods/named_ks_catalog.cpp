@@ -91,11 +91,9 @@ void validate_bound_basis(const Method& method, const core::System& system) {
 
 extern "C" const char* generativeqc_r2scan3c_basis_record_v1(void) {
   const auto* method = generativeqc::methods::named_ks::find_method("r2scan-3c-rks");
-  if (!method || method->bound_basis !=
-                     &generativeqc::methods::named_ks::generated::kBoundBasis ||
+  if (!method || method->bound_basis != &generativeqc::methods::named_ks::generated::kBoundBasis ||
       method->basis_name != generativeqc::methods::named_ks::generated::kBoundBasisName ||
-      method->basis_identity !=
-          generativeqc::methods::named_ks::generated::kBoundBasisIdentity)
+      method->basis_identity != generativeqc::methods::named_ks::generated::kBoundBasisIdentity)
     return nullptr;
   return generativeqc::methods::named_ks::generated::kBoundBasisCanonicalJson;
 }
