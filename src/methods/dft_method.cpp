@@ -2239,7 +2239,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       std::size_t maximum_bytes, std::array<std::uint64_t, 9>& work, std::string& detail,
       const std::vector<scf::reference::Matrix>* cached_density = nullptr,
       const std::vector<scf::reference::Matrix>* cached_weighted_density = nullptr,
-      bool combined_two_electron = false) {
+      bool combined_two_electron = false, bool separate_ecp = false) {
     if (has_energy_only_df_capacity_promise()) {
       output.clear();
       work = {};
@@ -2248,8 +2248,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
     }
     runtime::DeviceCapacityScope capacity_scope(capacity_);
 #if GENERATIVEQC_HAS_CUDA
-    if (!cuda_ || !system_.ecp_terms.empty()) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    if (!cuda_ || separate_ecp != !system_.ecp_terms.empty())
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     const bool fitted = options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE;
+    if (separate_ecp && (fitted || execution_plan_.range_exchange || combined_two_electron))
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     if (fitted && execution_plan_.range_exchange && !combined_two_electron)
       return mixed_rsh_df_integral_gradient(expected, output, maximum_bytes, work, detail,
                                             cached_density, cached_weighted_density);
@@ -2365,7 +2368,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
       status = scf::execute_prepared_cuda_stationary_one_electron_pair(
           fock_.cuda_direct_source(), resident_weights.density, resident_weights.weighted_density,
           resident_weights.matrix_elements, bytes, hcore, pulay, detail, &one);
-    if (status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED)
+    // The retained Direct pair uses ionic charges and does not add the residual
+    // ECP operator. The generic pair includes it in Hcore, so it cannot back
+    // the explicitly separated publication.
+    if (status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED && !separate_ecp)
       status = scf::execute_cuda_stationary_one_electron_pair(
           device, system_, {}, {}, scf::cuda_policy::one_electron_derivative_mapping_requested(),
           bytes, hcore, pulay, detail, &one, resident_weights.density,
@@ -2376,7 +2382,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
       integral_response_cache_.clear();
       if (retry_without_cache)
         return cuda_integral_gradient(expected, output, maximum_bytes, work, detail, cached_density,
-                                      cached_weighted_density, combined_two_electron);
+                                      cached_weighted_density, combined_two_electron,
+                                      separate_ecp);
       return status;
     }
     work[2] = std::max<std::uint64_t>(work[2], one.device_bytes);
@@ -4101,11 +4108,11 @@ class KsPreparedBatch final : public PreparedBatch,
       std::size_t maximum_bytes, std::array<std::uint64_t, 9>& work, std::string& detail,
       const std::vector<scf::reference::Matrix>* cached_density = nullptr,
       const std::vector<scf::reference::Matrix>* cached_weighted_density = nullptr,
-      bool combined_two_electron = false) override {
+      bool combined_two_electron = false, bool separate_ecp = false) override {
     if (index < items_.size() && items_[index].plan)
       return items_[index].plan->cuda_integral_gradient(
           expected, output, maximum_bytes, work, detail, cached_density, cached_weighted_density,
-          combined_two_electron);
+          combined_two_electron, separate_ecp);
     detail = "KS batch item has no prepared final-state owner";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }

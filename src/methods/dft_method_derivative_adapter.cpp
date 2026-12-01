@@ -122,11 +122,12 @@ generativeqc_status dft_cuda_integral_gradient_cached(
     const std::vector<scf::reference::Matrix>& density,
     const std::vector<scf::reference::Matrix>& weighted_density, std::vector<double>& output,
     std::size_t maximum_bytes, std::array<std::uint64_t, 9>& work, std::string& detail,
-    bool combined_two_electron) {
+    bool combined_two_electron, bool separate_ecp) {
   auto* ks = dynamic_cast<KsBatchOwnerPort*>(&batch);
   if (ks)
     return ks->cuda_integral_gradient(index, expected, output, maximum_bytes, work, detail,
-                                      &density, &weighted_density, combined_two_electron);
+                                      &density, &weighted_density, combined_two_electron,
+                                      separate_ecp);
   detail = "CUDA integral gradient requires a native KS batch";
   return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
 }

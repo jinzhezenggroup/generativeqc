@@ -110,6 +110,12 @@ generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v2(
     double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* work,
     std::size_t work_count);
 
+/** Private Direct scalar-ECP complement: effective-charge Hcore, Pulay, J and
+ * K. Residual local/nonlocal ECP is deliberately absent from Hcore. */
+generativeqc_status generativeqc_ks_snapshot_cuda_ecp_integral_complement_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count, std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count);
+
 /** Private CPU semilocal compatibility publication. Returns AO, moving-grid,
  * and Becke blocks and the owned numeric byte bound. Both caller buffers are
  * unchanged if the source or capacity check fails. */

@@ -3805,7 +3805,8 @@ def _complete_rks_cuda_gradient_diagnostic(
         # derivative program. Explicit source exports keep their separate ABI.
         native_combined_integrals = False
         combined_requested = (
-            not use_fitted_integrals
+            not ecp
+            and not use_fitted_integrals
             and os.environ.get("GENERATIVEQC_DIRECT_FORCE_REDUCTION", "combined")
             == "combined"
         )
@@ -3817,7 +3818,40 @@ def _complete_rks_cuda_gradient_diagnostic(
             else direct_integral_provider
         )
         native_integral_budget = max_device_bytes - peak
-        if not ecp and native_integral_budget > 0 and callable(integral_provider):
+        native_integral = None
+        if (
+            ecp
+            and not use_fitted_integrals
+            and getattr(state._source, "has_cuda_ecp_integral_complement", False)
+            and callable(direct_integral_provider)
+        ):
+            # Keep optional complement admission inside the original cap. Grid
+            # and maps are already admitted independently of this provider.
+            if prepared is None and resident_ao_producer in {
+                "pre-ao-envelope-native-csr",
+                "exact-jets-native-bitmask",
+            }:
+                native_integral_budget -= ao_map_reserve
+            complement_reserve = stationary_native_pair_reserve(
+                atoms=na, aos=n, primitives=basis.nprimitive
+            )
+            retained_host = host_bound if prepared is None else prepared.host_bound
+            if (
+                complement_reserve <= native_integral_budget
+                and retained_host + ao_map_reserve + complement_reserve
+                <= max_host_bytes
+            ):
+                with timeline.phase("prepared_stationary_integral_derivatives"):
+                    native_integral = direct_integral_provider(
+                        na,
+                        native_integral_budget,
+                        range_exchange=False,
+                        separate_ecp=True,
+                    )
+                if native_integral is not None:
+                    native_integral_host_reserve = complement_reserve
+                    host_bound += complement_reserve
+        elif not ecp and native_integral_budget > 0 and callable(integral_provider):
             with timeline.phase("prepared_stationary_integral_derivatives"):
                 native_integral = (
                     integral_provider(na, native_integral_budget)
@@ -3841,18 +3875,18 @@ def _complete_rks_cuda_gradient_diagnostic(
                         na, native_integral_budget, range_exchange=False
                     )
                     combined_requested = False
-            if native_integral is not None:
-                native_integral_components, native_integral_resources = native_integral
-                native_integral_components = np.asarray(native_integral_components)
-                if (
-                    native_integral_components.shape
-                    != (3 if combined_requested else 5 if range_only else 4, na, 3)
-                    or not np.isfinite(native_integral_components).all()
-                ):
-                    raise RuntimeError(
-                        "prepared stationary integral source returned invalid output"
-                    )
-                native_combined_integrals = combined_requested
+        if native_integral is not None:
+            native_integral_components, native_integral_resources = native_integral
+            native_integral_components = np.asarray(native_integral_components)
+            if (
+                native_integral_components.shape
+                != (3 if combined_requested else 5 if range_only else 4, na, 3)
+                or not np.isfinite(native_integral_components).all()
+            ):
+                raise RuntimeError(
+                    "prepared stationary integral source returned invalid output"
+                )
+            native_combined_integrals = combined_requested
         if (use_fitted_integrals or range_only) and native_integral_components is None:
             raise NotImplementedError(
                 "density-fitted stationary derivative provider is unavailable; "
@@ -3876,6 +3910,8 @@ def _complete_rks_cuda_gradient_diagnostic(
             raise RuntimeError(
                 "fitted stationary device staging exceeds admitted reserve"
             )
+        if ecp and native_integral_device_peak > max(0, native_integral_budget):
+            raise RuntimeError("stationary ECP complement exceeds device allowance")
         if (
             not use_fitted_integrals
             and int(native_integral_resources.get("one_electron_host_peak_bytes", 0))
@@ -4372,7 +4408,9 @@ def _complete_rks_cuda_gradient_diagnostic(
             )
         ),
         stationary_integral_derivative_route=(
-            "prepared-native-complete"
+            "prepared-native-ecp-complement"
+            if ecp and native_complete_integrals
+            else "prepared-native-complete"
             if native_complete_integrals
             else (
                 "prepared-shell-two-electron"
@@ -4476,7 +4514,9 @@ def _complete_rks_cuda_gradient_diagnostic(
             "sources": tuple(task_executions),
         },
         additional_host_numeric_bound=(
-            host_bound if prepared is None else prepared.host_bound
+            host_bound
+            if prepared is None
+            else prepared.host_bound + (native_integral_host_reserve if ecp else 0)
         ),
         additional_host_budget=max_host_bytes,
         prepared_execution=prepared is not None,
