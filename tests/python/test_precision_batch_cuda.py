@@ -44,7 +44,8 @@ def observe_seed_arrays(prepared: Any, monkeypatch: Any) -> dict:
     """Inspect native provider seeds only at the otherwise opaque history boundary."""
     history = prepared._history
     arrays = {}
-    capture, restore = history.capture, history.restore
+    capture, suspend = history.capture, history.suspend
+    suspend_audit, restore = history.suspend_audit, history.restore
 
     def record(slot: int, batch: Any) -> None:
         snapshot = capture_snapshot(batch, seed_capacity(batch)[0])
@@ -61,7 +62,17 @@ def observe_seed_arrays(prepared: Any, monkeypatch: Any) -> dict:
         restore(slot, batch, **kwargs)
         record(slot, batch)
 
+    def observed_suspend(batch: Any) -> Any:
+        record(0, batch)
+        return suspend(batch)
+
+    def observed_audit_suspend(slot: int, batch: Any, **kwargs: Any) -> None:
+        record(slot, batch)
+        return suspend_audit(slot, batch, **kwargs)
+
     monkeypatch.setattr(history, "capture", observed_capture)
+    monkeypatch.setattr(history, "suspend", observed_suspend)
+    monkeypatch.setattr(history, "suspend_audit", observed_audit_suspend)
     monkeypatch.setattr(history, "restore", observed_restore)
     return arrays
 
