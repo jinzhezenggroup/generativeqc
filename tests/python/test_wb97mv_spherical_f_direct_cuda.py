@@ -47,7 +47,6 @@ def test_spherical_f_shell_uses_native_force_and_matches_independent_endpoint(
     if os.environ.get("GENERATIVEQC_TEST_WB97MV_CUDA") != "1":
         pytest.skip("set GENERATIVEQC_TEST_WB97MV_CUDA=1 inside Slurm")
     assert os.environ.get("SLURM_JOB_ID"), "real CUDA force tests require Slurm"
-    pytest.importorskip("pyscf")
     import cupy as cp
     from generativeqc import Calculator, GridSpec, KsOptions
     from generativeqc_compiler.dft.nonlocal_policy import (
