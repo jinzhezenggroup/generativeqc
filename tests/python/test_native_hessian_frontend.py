@@ -121,6 +121,7 @@ def frontend() -> tuple[Calculator, list[str]]:
     calculator._composite_rks_second_order = True
     calculator._cuda_rks_second_order = True
     calculator._native_cpu_second_order = False
+    calculator._compiled_user_xc = None
     calculator._d3_second_order_spec = None
     calculator._dispersion_method_ir = None
     calculator._device_name = "cuda"
