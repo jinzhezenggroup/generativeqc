@@ -1,6 +1,49 @@
 {
   "schema": "rmd17-pilot-streams/1",
-  "files": {},
+  "files": {
+    "baseline/analysis.json": {
+      "original": {
+        "bytes": 7404,
+        "sha256": "2c99227e81c0056114d20fefd8b8ad615aba03bb2fa690db7b7cc19919e820e2"
+      },
+      "published": {
+        "bytes": 1644,
+        "sha256": "5212ccdca408220e9eaaba0f52e237cadde98564e0e330c91409167373ead6a4"
+      },
+      "expanded": {
+        "bytes": 7404,
+        "sha256": "2c99227e81c0056114d20fefd8b8ad615aba03bb2fa690db7b7cc19919e820e2"
+      }
+    },
+    "candidate/analysis.json": {
+      "original": {
+        "bytes": 36096,
+        "sha256": "7504f7caeaac07235069c534abdee7d0d8b2eec3f93ea4fd38dbc746dc9c9de0"
+      },
+      "published": {
+        "bytes": 4944,
+        "sha256": "63f8538d2ebbdcdaf7024980fc3b535063793aeadd43ee0ff3c3168ac5b1755d"
+      },
+      "expanded": {
+        "bytes": 36096,
+        "sha256": "7504f7caeaac07235069c534abdee7d0d8b2eec3f93ea4fd38dbc746dc9c9de0"
+      }
+    },
+    "diagnostics.json": {
+      "original": {
+        "bytes": 85365,
+        "sha256": "3e093c37956e4d99a6f2dd02bb6d6531807123c67579f2d2d9e39f6cbb1a2561"
+      },
+      "published": {
+        "bytes": 8928,
+        "sha256": "f2d909db11a63ddf9208486b9f720e343d085fbe4ad7e9e272891f11fdd872ec"
+      },
+      "expanded": {
+        "bytes": 85365,
+        "sha256": "3e093c37956e4d99a6f2dd02bb6d6531807123c67579f2d2d9e39f6cbb1a2561"
+      }
+    }
+  },
   "bundles": {
     "baseline": {
       "published": {

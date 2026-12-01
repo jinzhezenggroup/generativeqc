@@ -18,6 +18,13 @@ def read_json(path):
     return json.loads(path.read_bytes())
 
 
+def checked_report(pilot, root, name, entry):
+    """Verify the stored XZ and the exact original report before using it."""
+    path = root / (name + ".xz")
+    packed = pilot.verified(path.read_bytes(), entry["published"], path.name)
+    return json.loads(pilot.verified(lzma.decompress(packed), entry["expanded"], name))
+
+
 def checked_bundle(pilot, root, family, directory):
     entry = read_json(root / "streams.json")["bundles"][family]
     data = (root / family / "streams.json.xz").read_bytes()
@@ -125,6 +132,8 @@ def main(root, pilot_root):
     )
     pilot = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pilot)
+    reports = read_json(root / "streams.json")["files"]
+    checked_report(pilot, root, "diagnostics.json", reports["diagnostics.json"])
     reference = checked_bundle(pilot, pilot_root, "v2/measure-v2", None)
     manifest = json.loads(
         lzma.decompress((pilot_root / "manifest-v1.json.xz").read_bytes())
@@ -164,7 +173,8 @@ def main(root, pilot_root):
             assert set(runs) == {
                 f"{m}-{engine}" for m in expected for engine in ("gqc", "gpu4pyscf")
             }
-            analysis = read_json(root / family / "analysis.json")["molecules"]
+            name = f"{family}/analysis.json"
+            analysis = checked_report(pilot, root, name, reports[name])["molecules"]
             assert {m for m, arms in analysis.items() if arms} == expected
             replay = directory / "replay.json"
             subprocess.run(

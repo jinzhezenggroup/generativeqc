@@ -51,7 +51,7 @@ On the first four ordered tuning geometries per molecule, the original build, pa
 | aspirin | 2.977 | 2.450 | 2.306 |
 | azobenzene | 3.283 | 2.603 | 2.444 |
 
-The tuning rows use the published pilot source. Instrumented runs are separate from throughput. Raw trace hashes, work counts, elapsed regions and the individual tuning times are recorded in [diagnostics](diagnostics.json).
+The tuning rows use the published pilot source. Instrumented runs are separate from throughput. Raw trace hashes, work counts, elapsed regions and the individual tuning times are recorded in [diagnostics](diagnostics.json.xz).
 
 ## Numerical agreement and replay
 
@@ -66,7 +66,11 @@ All 50 structures and the repeated first structure in every arm passed convergen
 
 The additional comparison to the historical pilot exceeded its preset limit on 54 geometries across 8 molecules. The unmodified parent reproduced every one of those exceptions, with a maximum historical force difference of 5.97e-06 Eh/Bohr. The matched parent control was added after the first aspirin results revealed this difference between releases. It uses the same 1e-8 Eh and 1e-6 Eh/Bohr limits and the same 500 IDs. The original historical check and its failed rows are retained. [Per-geometry historical exceptions and matched parent control](parent-verification.json) · [Original gate report](verification.json)
 
-The retained analyses also report deviations from the original rMD17 labels after unit conversion. The comparison to the published ORCA calculations includes differences between the ORCA and PySCF grids. [Optimized analysis](candidate/analysis.json) · [Parent analysis](baseline/analysis.json) · [Frozen gate outcomes](verification.json)
+The retained analyses also report deviations from the original rMD17 labels after unit conversion. The comparison to the published ORCA calculations includes differences between the ORCA and PySCF grids. [Optimized analysis](candidate/analysis.json.xz) · [Parent analysis](baseline/analysis.json.xz) · [Frozen gate outcomes](verification.json)
+
+Use `xz -dc` on the diagnostics or analysis reports to read the original JSON.
+The [hash index](streams.json) records the exact stored and decoded report
+identities; replay checks both.
 
 To reproduce the per-molecule ratios and numerical maxima, run the following command from the repository root with Python 3.11 or newer and NumPy installed.
 
