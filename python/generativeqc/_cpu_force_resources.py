@@ -100,6 +100,36 @@ def qualified_basis(basis: typing.Any) -> bool:
     )
 
 
+def cpu_direct_integral_reservation(
+    source: typing.Any, atom_count: int
+) -> tuple[int | None, int]:
+    """Quote the live Direct owner and its publication for native force execution."""
+    from generativeqc_compiler.method import (
+        NonlocalCorrelationPrimitive,
+        RangeSeparatedExchangePrimitive,
+    )
+
+    if (
+        source.backend != "cpu"
+        or getattr(source, "density_fitted", False)
+        or any(
+            isinstance(
+                primitive,
+                (RangeSeparatedExchangePrimitive, NonlocalCorrelationPrimitive),
+            )
+            for primitive in source.method_ir.primitives
+        )
+    ):
+        return None, 0
+    quote = getattr(source, "cpu_direct_integral_source_capacity", None)
+    capacity = quote() if callable(quote) else None
+    if capacity is None:
+        return None, 0
+    # Caller output, immutable copy, and the four work/two bound words.
+    publication_bytes = (2 * 4 * 3 * atom_count + 6) * 8
+    return capacity, capacity + publication_bytes
+
+
 def cpu_force_inventory(
     basis: typing.Any,
     *,
