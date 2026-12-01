@@ -11,8 +11,9 @@
 #include "scf/coulomb_exchange_work.hpp"
 
 namespace generativeqc::integrals {
+class CoulombShellStream;
 class PackedSphericalEri;
-}
+}  // namespace generativeqc::integrals
 
 namespace generativeqc::scf {
 
@@ -193,6 +194,11 @@ DirectJkMatrices build_packed_spherical_jk(
     const ResolvedFockBuild& strategy, const integrals::PackedSphericalEri& eri,
     std::span<const double> density, std::span<const double> beta = {},
     PackedEriContraction contraction = PackedEriContraction::Ordered);
+/** Accumulate the full-range FP64 J/K matrices directly from canonical shell blocks. */
+DirectJkMatrices build_shell_direct_jk(const ResolvedFockBuild& strategy,
+                                       const integrals::CoulombShellStream& source,
+                                       std::span<const double> density,
+                                       std::span<const double> beta = {});
 FockMatrices assemble_fock(const ResolvedFockBuild& strategy, std::span<const double> hcore,
                            const DirectJkMatrices& jk);
 struct FockEnergyComponents {

@@ -12,6 +12,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
+# The former 4096-by-4096 envelope at the installed owner's numeric rate.
+# Preserve the default capacity without requiring both metrics to be small.
+_NUMERIC_BYTES_PER_ENTRY = 256
+_DEFAULT_MATRIX_WORKSPACE_BYTES = 12 << 30
+_MAX_WORKSPACE_BYTES = (1 << 64) - 1
+
 
 class ProjectionRejected(ValueError):
     """The source state or target space cannot support a valid occupied proposal."""
@@ -24,6 +30,7 @@ class ProjectionPolicy:
     Metric eigenvalues at or below ``relative_threshold * largest`` are removed.
     The residual is the largest principal sine between source occupied space
     and its target-metric least-squares image, before reorthonormalization.
+    An explicitly supplied policy can also cap the AO count of each metric.
     """
 
     relative_threshold: float = 1e-10
@@ -86,7 +93,10 @@ def _array(value: typing.Any, shape: typing.Any, name: typing.Any) -> typing.Any
     return array
 
 
-def _metric(value: typing.Any, name: typing.Any, policy: typing.Any) -> typing.Any:
+def _bounded_metric_array(
+    value: typing.Any, name: str, policy: typing.Any
+) -> np.ndarray:
+    """Check metric dimensions without FP64 conversion or eigensolver work."""
     raw = np.asarray(value)
     if (
         raw.ndim != 2
@@ -94,7 +104,42 @@ def _metric(value: typing.Any, name: typing.Any, policy: typing.Any) -> typing.A
         or not 0 < len(raw) <= policy.maximum_ao
     ):
         raise ProjectionRejected(f"{name} must be a bounded nonempty square AO metric")
-    matrix = _array(value, raw.shape, name)
+    return raw
+
+
+def _matrix_workspace_bytes(source_ao: int, target_ao: int) -> int:
+    """Conservatively quote dense transport without an installed native query."""
+    return _NUMERIC_BYTES_PER_ENTRY * (
+        source_ao**2 + target_ao**2 + source_ao * target_ao
+    )
+
+
+def _admit_matrix_workspace(
+    source_overlap: typing.Any,
+    target_overlap: typing.Any,
+    policy: typing.Any,
+    maximum_host_bytes: int,
+) -> tuple[np.ndarray, np.ndarray, typing.Any]:
+    """Quote dense numeric work before copying or factoring either metric."""
+    if (
+        type(maximum_host_bytes) is not int
+        or not 0 < maximum_host_bytes <= _MAX_WORKSPACE_BYTES
+    ):
+        raise ValueError("maximum_host_bytes must be a positive uint64 byte capacity")
+    if policy is None:
+        # The byte bound itself keeps both AO dimensions below the BLAS index
+        # width. Caller-supplied policies still impose their own AO ceiling.
+        policy = ProjectionPolicy(maximum_ao=_MAX_WORKSPACE_BYTES)
+    source = _bounded_metric_array(source_overlap, "source overlap", policy)
+    target = _bounded_metric_array(target_overlap, "target overlap", policy)
+    if _matrix_workspace_bytes(len(source), len(target)) > maximum_host_bytes:
+        raise MemoryError("basis projection exceeds maximum_host_bytes")
+    return source, target, policy
+
+
+def _metric(value: typing.Any, name: str, policy: typing.Any) -> typing.Any:
+    raw = _bounded_metric_array(value, name, policy)
+    matrix = _array(raw, raw.shape, name)
     scale = max(float(np.linalg.norm(matrix, ord=2)), np.finfo(float).tiny)
     if np.max(np.abs(matrix - matrix.T)) > policy.validation_tolerance * scale:
         raise ProjectionRejected(f"{name} is not Hermitian")
@@ -114,6 +159,7 @@ def project_occupied(
     *,
     occupation: typing.Any = 2,
     policy: typing.Any = None,
+    maximum_host_bytes: int = _DEFAULT_MATRIX_WORKSPACE_BYTES,
 ) -> typing.Any:
     """Project an occupied subspace with the shared installed CPU transport.
 
@@ -122,12 +168,16 @@ def project_occupied(
     is only a seed: the target must converge its own Hamiltonian. Old libraries,
     custom policies and unbounded metadata retain explicit Python compatibility;
     a selected native/load error never retries scientific work in Python.
+    ``maximum_host_bytes`` bounds the dense numeric workspace, not caller arrays
+    or allocator overhead. Only an explicit policy imposes an AO ceiling.
     """
-    policy = ProjectionPolicy() if policy is None else policy
     if type(occupation) is not int or occupation not in (1, 2):
         raise ValueError("occupation must be 1 (one spin) or 2 (restricted)")
     from . import _projection_native
 
+    source_overlap, target_overlap, policy = _admit_matrix_workspace(
+        source_overlap, target_overlap, policy, maximum_host_bytes
+    )
     result = _projection_native.project(
         source_overlap,
         target_overlap,
@@ -136,6 +186,7 @@ def project_occupied(
         occupied=None,
         occupation=occupation,
         policy=policy,
+        maximum_bytes=maximum_host_bytes,
     )
     if result is not None:
         return result
@@ -260,6 +311,7 @@ def project_density(
     occupied_orbitals: typing.Any,
     occupation: typing.Any = 2,
     policy: typing.Any = None,
+    maximum_host_bytes: int = _DEFAULT_MATRIX_WORKSPACE_BYTES,
 ) -> typing.Any:
     """Validate a pure HF density and transport its occupied space natively.
 
@@ -267,14 +319,18 @@ def project_density(
     fractional/discarded components and applies the same transport used for
     occupied columns. Custom/old-protocol compatibility is explicit and never
     used as a retry after a native failure. Target SCF convergence is separate.
+    Uses the same dense numeric budget and optional explicit AO ceiling as
+    :func:`project_occupied`.
     """
-    policy = ProjectionPolicy() if policy is None else policy
     if type(occupied_orbitals) is not int or occupied_orbitals < 0:
         raise ValueError("occupied_orbitals must be a nonnegative integer")
     if type(occupation) is not int or occupation not in (1, 2):
         raise ValueError("occupation must be 1 or 2")
     from . import _projection_native
 
+    source_overlap, target_overlap, policy = _admit_matrix_workspace(
+        source_overlap, target_overlap, policy, maximum_host_bytes
+    )
     result = _projection_native.project(
         source_overlap,
         target_overlap,
@@ -283,6 +339,7 @@ def project_density(
         occupied=occupied_orbitals,
         occupation=occupation,
         policy=policy,
+        maximum_bytes=maximum_host_bytes,
     )
     if result is not None:
         return result

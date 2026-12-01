@@ -147,6 +147,7 @@
     "tools/generate_wb97mv_stationary_assembly.py",
     "tools/generate_ecp_response.py",
     "tools/generate_cli_method_catalog.py",
+    "tools/generate_host_range_points.py",
     "tools/generate_cosx_contractions.py",
     "tools/generate_d4_derivative.py",
     "tools/generate_df_coulomb_lowering.py",

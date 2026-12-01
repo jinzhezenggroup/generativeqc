@@ -1,10 +1,10 @@
 {
   "bulk_semantics": "libxc-bulk-interior/v1",
   "counts": {
-    "blocked_registrations": 322,
+    "blocked_registrations": 321,
     "energy_source_files": 268,
-    "graph_imported_registrations": 222,
-    "graph_imported_source_files": 109,
+    "graph_imported_registrations": 223,
+    "graph_imported_source_files": 110,
     "maple_files": 285,
     "registrations": 544
   },
@@ -6922,22 +6922,26 @@
       "reason": "non-XC functional (e.g. kinetic)"
     },
     {
-      "binding_semantics": "libxc-c-copy-parameters/v1",
+      "binding_semantics": "libxc-c-lda-x-initializer/v1",
       "bindings": {
         "p_a_dens_threshold": "1e-15",
-        "p_a_zeta_threshold": "2.220446049250313e-16"
+        "p_a_zeta_threshold": "2.220446049250313e-16",
+        "params_a_alpha": "1.0"
       },
       "entry": "maple/lda_exc/lda_x.mpl",
       "family": "lda",
       "flags": "XC_FLAGS_3D | MAPLE2C_FLAGS",
-      "graph_status": "blocked",
+      "graph_nodes": {
+        "polarized": 85,
+        "unpolarized": 28
+      },
+      "graph_status": "imported",
       "id": 1,
       "kind": "EXCHANGE",
       "metadata_status": "bound",
       "name": "LDA_X",
       "owner": "src/lda_x.c",
-      "parameter_setter": "NULL",
-      "reason": "MapleImportError: unknown Maple symbol 'params_a_alpha'"
+      "parameter_setter": "NULL"
     },
     {
       "binding_semantics": "libxc-c-copy-parameters/v1",

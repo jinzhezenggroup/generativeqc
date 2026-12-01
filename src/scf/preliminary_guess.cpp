@@ -31,6 +31,12 @@ double elapsed(Clock::time_point start) {
   return std::chrono::duration<double>(Clock::now() - start).count();
 }
 
+/** The projection and atomic seeds have checked topology-sized preflights.
+ * The independent HF/LDA preliminary solves retain their bounded default. */
+bool uses_topology_budget(PreliminaryKind kind) noexcept {
+  return kind == PreliminaryKind::Minao || kind == PreliminaryKind::Huckel;
+}
+
 /** Shared compact and prepared target gate. The population cannot stand in for
  * the target spin: an unrestricted singlet still needs a different seed. */
 bool preliminary_target_topology_eligible(bool restricted, bool has_ecp, std::int64_t electrons,
@@ -223,7 +229,7 @@ void validate_preliminary_options(const PreliminaryOptions& options) {
       options.diis_history > 16 || !(options.energy_tolerance > 0) ||
       !std::isfinite(options.energy_tolerance) || !(options.density_tolerance > 0) ||
       !std::isfinite(options.density_tolerance) ||
-      (!options.maximum_numeric_bytes && options.kind != PreliminaryKind::Huckel) ||
+      (!options.maximum_numeric_bytes && !uses_topology_budget(options.kind)) ||
       options.maximum_numeric_bytes > static_cast<std::uint64_t>(INT64_MAX))
     throw std::invalid_argument("invalid bounded preliminary SCF controls");
   if (options.kind == PreliminaryKind::Lda &&
@@ -249,8 +255,8 @@ std::optional<PreliminaryOptions> preliminary_options(
   if (descriptor->diis_history) options.diis_history = descriptor->diis_history;
   if (descriptor->energy_tolerance != 0) options.energy_tolerance = descriptor->energy_tolerance;
   if (descriptor->density_tolerance != 0) options.density_tolerance = descriptor->density_tolerance;
-  // Preserve an omitted Hückel cap until the actual orbital topology is known.
-  if (descriptor->maximum_numeric_bytes || options.kind == PreliminaryKind::Huckel) {
+  // Keep the topology-sized default unresolved until the actual system is known.
+  if (descriptor->maximum_numeric_bytes || uses_topology_budget(options.kind)) {
     if (descriptor->maximum_numeric_bytes > std::numeric_limits<std::size_t>::max())
       throw std::overflow_error("preliminary SCF capacity exceeds size_t");
     options.maximum_numeric_bytes = static_cast<std::size_t>(descriptor->maximum_numeric_bytes);

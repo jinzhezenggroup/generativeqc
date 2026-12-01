@@ -610,15 +610,22 @@ def test_physical_fitted_open_shell_cpu_cbs_against_independent_oracle(
     assert result.forces is None
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
 def test_native_unrestricted_cbs_transaction_against_pyscf(
     compact_bases: tuple[CBSBasis, CBSBasis],
+    device: str,
 ) -> None:
     """Exercise native UHF/UMP2/UCCSD(T) grouping against independent PySCF."""
     from generativeqc._cbs_plan import native_cbs_execute
 
+    if device == "cuda":
+        if os.environ.get("GENERATIVEQC_OPEN_SHELL_CUDA_TEST") != "1":
+            pytest.skip("real CUDA endpoint qualification must run under Slurm")
+        assert os.environ.get("SLURM_JOB_ID")
+
     workflow = CCSDTCBSCalculator(
         compact_bases,
-        device="cpu",
+        device=device,
         calculator_options={
             "initial_guess": None,
             "max_iterations": 300,
@@ -643,7 +650,7 @@ def test_native_unrestricted_cbs_transaction_against_pyscf(
         Calculator(
             method=group.components[0].method,
             basis=basis_slots[group.basis_slot],
-            device="cpu",
+            device=device,
             precision="fp64",
             **options,
         )
@@ -693,6 +700,9 @@ def test_native_unrestricted_cbs_transaction_against_pyscf(
     )
     assert len(receipt.groups) == 2
     for summary, expected in zip(receipt.components, expected_roles, strict=True):
+        assert summary.executed_backend == (
+            _native.BACKEND_CUDA if device == "cuda" else _native.BACKEND_CPU_REFERENCE
+        )
         assert summary.energy == pytest.approx(expected, abs=1e-8)
     assert receipt.energies[0] == pytest.approx(
         sum(
@@ -988,13 +998,15 @@ def test_open_shell_force_admission_failure_preserves_energy_replay(
     os.environ.get("GENERATIVEQC_OPEN_SHELL_CUDA_TEST") != "1",
     reason="real CUDA endpoint qualification must run under Slurm",
 )
-@pytest.mark.parametrize("charge,multiplicity", ((0, 2), (1, 3)))
-def test_open_shell_cuda_complete_cbs_force_parity(
+@pytest.mark.parametrize("charge,multiplicity", ((1, 1), (0, 2), (1, 3)))
+def test_cuda_complete_cbs_native_force_parity(
     compact_bases: tuple[CBSBasis, CBSBasis],
     charge: int,
     multiplicity: int,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Qualify every device component, unequal populations and empty-beta paths."""
+    """Qualify native-only restricted, unequal-spin and empty-beta force paths."""
+    assert os.environ.get("SLURM_JOB_ID")
     options = {
         "initial_guess": None,
         "max_iterations": 300,
@@ -1008,6 +1020,11 @@ def test_open_shell_cuda_complete_cbs_force_parity(
     expected = CCSDTCBSCalculator(
         compact_bases, device="cpu", calculator_options=options
     ).singlepoint(ATOMS, charge=charge, multiplicity=multiplicity)
+
+    def reject_legacy_group(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("ordinary CUDA CBS must execute through the native transaction")
+
+    monkeypatch.setattr(Calculator, "singlepoint_components", reject_legacy_group)
     actual = CCSDTCBSCalculator(
         compact_bases, device="cuda", calculator_options=options
     ).singlepoint(ATOMS, charge=charge, multiplicity=multiplicity)
@@ -1058,14 +1075,75 @@ def test_open_shell_cuda_convergence_failure_recovery(
     os.environ.get("GENERATIVEQC_OPEN_SHELL_CUDA_TEST") != "1",
     reason="real CUDA endpoint qualification must run under Slurm",
 )
+@pytest.mark.parametrize("preconvergence", ("auto", "mixed", "fp64"))
+@pytest.mark.parametrize("hf_reference", ("exact", "df"))
+def test_restricted_cuda_df_cbs_preserves_native_arithmetic_receipts(
+    compact_bases: tuple[CBSBasis, CBSBasis],
+    preconvergence: str,
+    hf_reference: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep CC/Lambda request and execution distinct after changing the driver."""
+    assert os.environ.get("SLURM_JOB_ID")
+    from generativeqc import cbs as cbs_module
+
+    workflow = CCSDTCBSCalculator(
+        compact_bases,
+        device="cuda",
+        auxiliary_bases=(compact_bases[1].basis,) * 2,
+        hf_reference=hf_reference,
+        policy="tight",
+        preconvergence=preconvergence,
+        calculator_options={
+            "initial_guess": None,
+            "correlation_memory_budget_bytes": 1 << 30,
+        },
+    )
+    with monkeypatch.context() as prior_route:
+        prior_route.setattr(cbs_module, "_uses_native_cbs_execution", lambda *_: False)
+        expected = workflow.singlepoint(ATOMS, charge=1)
+
+    def reject_legacy_group(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("restricted fitted CUDA CBS must use the native transaction")
+
+    monkeypatch.setattr(Calculator, "singlepoint_components", reject_legacy_group)
+    result = workflow.singlepoint(ATOMS, charge=1)
+    energy_only = workflow.singlepoint(ATOMS, charge=1, properties=("energy",))
+    assert result.executed_backend == energy_only.executed_backend == "cuda"
+    assert result.energy == pytest.approx(expected.energy, abs=1e-10)
+    assert energy_only.energy == pytest.approx(result.energy, abs=1e-10)
+    np.testing.assert_allclose(result.forces, expected.forces, atol=3e-9, rtol=0)
+    assert energy_only.forces is None
+    assert result.convergence == expected.convergence
+    assert energy_only.convergence["lambda_arithmetic"] == "not_requested"
+    performance = next(
+        component.result.cc_performance
+        for component in result.components
+        if component.method == "df-ccsd(t)"
+    )
+    assert performance is not None
+    if preconvergence == "mixed":
+        assert performance.ccsd_fp32_requested is True
+        assert performance.lambda_fp32_requested is True
+    elif preconvergence == "fp64":
+        assert performance.ccsd_fp32_requested is False
+        assert performance.lambda_fp32_requested is False
+
+
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_OPEN_SHELL_CUDA_TEST") != "1",
+    reason="real CUDA endpoint qualification must run under Slurm",
+)
 @pytest.mark.parametrize("hf_reference", ("exact", "df"))
 @pytest.mark.parametrize("auxiliary_g", (False, True))
 def test_open_shell_cuda_df_complete_cbs_force(
     compact_bases: tuple[CBSBasis, CBSBasis],
     hf_reference: str,
     auxiliary_g: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Qualify the complete fitted composite against independently fitted energies."""
+    assert os.environ.get("SLURM_JOB_ID")
     auxiliary = compact_bases[1].basis
     if auxiliary_g:
         element = auxiliary.by_element[1]
@@ -1098,6 +1176,11 @@ def test_open_shell_cuda_df_complete_cbs_force(
             "correlation_memory_budget_bytes": 1 << 30,
         },
     )
+
+    def reject_legacy_group(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("open-shell fitted CUDA CBS must use the native transaction")
+
+    monkeypatch.setattr(Calculator, "singlepoint_components", reject_legacy_group)
     actual = workflow.singlepoint(ATOMS, multiplicity=2)
 
     def oracle(atoms: tuple) -> list[dict]:

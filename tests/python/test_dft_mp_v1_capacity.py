@@ -740,7 +740,7 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
             current_native_identity("void launch_geometry(")
         ),
         "native_configure_becke_sha256": (
-            "dc844781c888d1bdd281238d4dd23c76048d17f816cb81b5a0616756a22ffe91"
+            current_native_identity("int stationary_configure_becke(")
         ),
         "native_metrics_sha256": (
             "21e067818117b8ebaf8eeb218aeface0680681fdd6f39285ed6f981c3cef969a"
@@ -2881,7 +2881,7 @@ def test_prepared_precision_mode_binds_replay_identity_and_source_owner(
         ),
         (
             "python/generativeqc_compiler/xc/quadrature_cuda.py",
-            "inline Layout layout(size_t atoms, size_t points) {",
+            "  Layout l{};",
             "\n  // Harmless layout-owner provenance change.",
             "generated_quadrature_layout_sha256",
         ),
@@ -3042,6 +3042,7 @@ def assert_native_grid_abi(
 #include <climits>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -3062,7 +3063,11 @@ auto checked_precision_mode(const generativeqc_method_descriptor& d) { return d.
         + default_grid
         + "\n}\n"
         + reader
-        + "\nvoid admit(const generativeqc_method_descriptor& descriptor, scf::ScfOptions& options) { const auto* ks_input=descriptor.ks_options;\n"
+        + r"""
+void admit(const generativeqc_method_descriptor& descriptor, scf::ScfOptions& options,
+           generativeqc_backend backend) {
+ const auto* ks_input=descriptor.ks_options;
+"""
         + admission
         + "}\n"
         + r"""
@@ -3079,7 +3084,12 @@ int main() {
  primary.xc_execution_schedule=GENERATIVEQC_XC_EXECUTION_HOST_UNFUSED;
  generativeqc_method_descriptor descriptor{};descriptor.ks_options=&primary;descriptor.precision_mode=GENERATIVEQC_PRECISION_AUTO;
  NativeKsExecutionPlan plan;
- auto read=[&](const generativeqc_ks_options* input) { descriptor.ks_options=input;scf::ScfOptions options;admit(descriptor,options);auto grid=ks_grid_options(descriptor,options,plan);return std::make_pair(grid,options);};
+ auto read=[&](const generativeqc_ks_options* input) {
+  descriptor.ks_options=input;
+  scf::ScfOptions options;
+  admit(descriptor,options,GENERATIVEQC_BACKEND_CPU_REFERENCE);
+  return std::make_pair(ks_grid_options(descriptor,options,plan),options);
+ };
  const auto legacy=read(&primary);
  assert(legacy.first.radial_points==8 && legacy.second.xc_tile_points==37);
  assert(!legacy.second.automatic_xc_tile_points);
@@ -3134,10 +3144,17 @@ int main() {
  assert(modern_copy.first.element_radii[1]==1.0 && modern_copy.first.element_radii[8]==1.7);
  auto equal=primary;std::array<double,119> units;units.fill(1);equal.element_radii=units.data();equal.element_radius_count=119;independent.grid=&equal;
  assert(!read(&independent.base.base).second.nonlocal_grid_spec);
+ generativeqc_ks_cpu_ao_cache_options capacity{};
+ capacity.base.base.base=primary;capacity.base.base.base.struct_size=sizeof(capacity);
+ capacity.ao_cache_bytes=4096;
+ const auto cached=read(&capacity.base.base.base);
+ assert(cached.first==legacy.first && !cached.second.nonlocal_grid_spec);
+ assert(cached.second.cpu_rks_ao_cache_bytes==capacity.ao_cache_bytes);
  unsigned rejected=0;
- for(unsigned size:{0u,167u,169u,191u,193u,207u,209u,216u}) {
-  auto bad=primary;bad.struct_size=size;
-  try {read(&bad);}catch(const MethodError& e){assert(e.status==GENERATIVEQC_STATUS_ABI_MISMATCH);++rejected;}
+ for(auto size:std::array<std::size_t,8>{0,167,169,191,193,207,209,sizeof(capacity)+1}) {
+  // Keep backing storage for every known layout when a mutation bypasses size admission.
+  auto bad=capacity;bad.base.base.base.struct_size=size;
+  try {read(&bad.base.base.base);}catch(const MethodError& e){assert(e.status==GENERATIVEQC_STATUS_ABI_MISMATCH);++rejected;}
  }
  for(unsigned mode=0;mode<11;++mode) {
   auto bad=independent;auto inner=secondary;bad.grid=&inner;
@@ -3716,12 +3733,6 @@ def test_geometry_resource_budget_changes_fail_closed(
             "++owner.launches;\n    geometry_cooperative_kernel<true, double>",
             "/* producer launch omitted */\n    geometry_cooperative_kernel<true, double>",
             "native_launch_geometry_sha256",
-        ),
-        (
-            "int stationary_configure_becke(",
-            "p->atoms > stationary_becke_max_atoms",
-            "p->atoms > 128",
-            "native_configure_becke_sha256",
         ),
         (
             "int stationary_becke_phase_metrics_v1(",
@@ -5295,23 +5306,20 @@ def test_resource_semantics_accept_capability_based_targets() -> None:
         ("if required <= budget_bytes - allocation - center_bytes:", "if True:"),
         ("except ValueError as error:", "except Exception as error:"),
         (
-            "type(atoms) is int and 12 <= atoms <= BECKE_COOPERATIVE_MAX_ATOMS",
-            (
-                'type(atoms) is int and target.architecture == "sm_120" '
-                "and 12 <= atoms <= BECKE_COOPERATIVE_MAX_ATOMS"
-            ),
+            "type(atoms) is int and atoms >= 12",
+            'type(atoms) is int and target.architecture == "sm_120" and atoms >= 12',
         ),
         (
             "and target.maximum_threads_per_block >= BECKE_COOPERATIVE_THREADS",
             "and True",
         ),
         (
-            "<= min(target.shared_memory_per_block, target.tuning_maximum_shared_bytes)",
-            "<= target.shared_memory_per_block",
+            "min(\n            target.shared_memory_per_block, target.tuning_maximum_shared_bytes\n        )",
+            "target.shared_memory_per_block",
         ),
         (
-            "<= min(target.shared_memory_per_block, target.tuning_maximum_shared_bytes)",
-            "<= target.tuning_maximum_shared_bytes",
+            "min(\n            target.shared_memory_per_block, target.tuning_maximum_shared_bytes\n        )",
+            "target.tuning_maximum_shared_bytes",
         ),
     ],
 )
