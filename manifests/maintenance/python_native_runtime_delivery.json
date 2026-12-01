@@ -370,13 +370,11 @@
       "id": "old-native-library-compatibility",
       "audit_axes": {"method_selectors": ["catalog-family:hartree_fock", "catalog-family:density_functional"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical"], "properties": ["energy", "forces"], "spins": ["restricted", "unrestricted"], "approximations": ["missing-additive-symbol"]},
       "call_paths": [
-        {"caller": "python/generativeqc/initial_guess.py", "callee": "python/generativeqc/initial_guess.py", "python_role": "compatibility", "scope": "Missing/incompatible automatic-guess schema or provider capability retains Hcore; unexpected native query errors remain visible."},
-        {"caller": "python/generativeqc/batch.py", "callee": "python/generativeqc/resources_native.py", "python_role": "wrapper", "scope": "Budgeted CUDA preparation requires the current public resource-owner ABI and never retries via legacy ledger binding."},
-        {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/resources_hf.py", "python_role": "wrapper", "scope": "Selected Direct CUDA HF resource plans require the native fleet inventory; offline and CPU planning remain separate contracts."}
+        {"caller": "python/generativeqc/initial_guess.py", "callee": "python/generativeqc/initial_guess.py", "python_role": "compatibility", "scope": "Missing/incompatible automatic-guess schema or provider capability retains Hcore; unexpected native query errors remain visible."}
       ],
       "state": "compatibility",
       "slices": ["R2", "R4", "R6"],
-      "python_roles": ["compatibility", "wrapper"],
+      "python_roles": ["compatibility"],
       "delivered_scope": ["Budgeted CUDA preparation and CUDA HF fleet plans require current native inventory/owner interfaces. Offline planning and providers without a composed CPU preliminary owner retain their separate contracts. Selected-native failures never retry unbudgeted execution."],
       "retired_python_runtime": ["A missing composed preliminary inventory no longer falls back to standalone initial-guess sizing for selected strict FP64 Direct CPU HF/KS.", "Missing public CUDA resource-owner transport no longer selects legacy frontend ledger binding for prepared batches or singletons.", "Legacy Direct CUDA HF and CUDA DF fleet composers now serve only as test references."],
       "remaining_python_runtime": [],
