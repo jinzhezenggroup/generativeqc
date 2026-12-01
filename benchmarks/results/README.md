@@ -1,9 +1,23 @@
 # Published GPU benchmark artifacts
 
+## HF/DFT paper figures and CCSD(T)/CBS series
+
+| Calculation | Measurements and reproduction | Figure |
+|---|---|---|
+| HF/DFT, H100 and RTX 5090 | [Three-process paper datasets](paper-hfdft-cold3-20261115/README.md) | [H100](../../assets/paper-hfdft-cold3-h100.svg), [RTX 5090](../../assets/paper-hfdft-cold3-rtx5090.svg) |
+| HF/DFT, H100 | November 2026 repetitions on [`a6d5a3c00`](paper-hfdft-cold3-20261118/README.md), [`cddde09a0`](paper-hfdft-cold3-20261119/README.md), and [`471ea1a0a`](paper-hfdft-cold3-20261120/README.md) | [November 18](../../assets/paper-hfdft-cold3-20261118-h100.svg), [November 19](../../assets/paper-hfdft-cold3-20261119-h100.svg), [November 20](../../assets/paper-hfdft-cold3-20261120-h100.svg) |
+| DF-CCSD(T)/CBS, RTX 5090 | [QM7 C1–C7 endpoints and independent checks](cbs-routine-standard-20261025/README.md) | [DF-CCSD(T)/CBS](../../assets/readme-cbs-performance.svg) |
+
+## Other campaigns
+
 The [combined #3064/#3065 RTX 5090 refresh](readme-rtx5090-composed-20261111/README.md)
-retains all 512 fresh HF/DFT E+force calls and both engines' per-pair errors.
+retains all 512 fresh HF/DFT E+force calls, both engines' [per-pair errors](readme-rtx5090-composed-20261111/errors.md)
+and the [direct](../../assets/readme-direct-defaults.svg) and
+[density-fitted](../../assets/readme-df-defaults.svg) figures.
 The [H100 counterpart on `46942b9f0`](readme-h100-20261117/README.md) retains the
-same 512-call matrix, its per-pair errors and every slow point; the
+same 512-call matrix, its [per-pair errors](readme-h100-20261117/errors.md),
+and [direct](../../assets/readme-direct-defaults-h100.svg) and
+[density-fitted](../../assets/readme-df-defaults-h100.svg) figures; the
 [H100 cohort on `a7241b4fd`](readme-h100-20261112/README.md) is the pre-#3111/#3112
 ωB97M-V baseline, and the [cohort on `5533417aa`](readme-h100-20261111/README.md)
 records the #3069 DF ωB97M-V fix.
@@ -150,16 +164,17 @@ system and invokes its single-system interface sequentially inside the same
 batch timing boundary.
 
 <!-- BEGIN GENERATED PARITY TABLE -->
-## Current 96/192-AO parity matrix
+## Historical 96/192-AO parity snapshot
 
-This table is generated from the newest clean accepted artifacts with at least five interleaved warm samples per engine. Ordinary and iteration-matched medians are deliberately reported separately.
+This snapshot records VibeQC source `a5473bf`, with five interleaved warm
+samples per engine. The 192-AO batch-4 artifact is retained in Git history.
 
 | AO | Batch | Artifact | Source | Samples | Ordinary VibeQC / GPU4PySCF | Iteration-matched branch | Matched speedup | Max dE | Max dF |
 | ---: | ---: | --- | --- | ---: | ---: | --- | ---: | ---: | ---: |
 | 96 | 1 | [`rtx5090-a5473bf-water-tetramer-def2-svp-spherical-b1`](rtx5090-a5473bf-water-tetramer-def2-svp-spherical-b1.json) | `a5473bf` | 5 | 416.829 ms / 1948.937 ms | 3 | 3.579x | 1.71e-12 Eh | 1.76e-11 Eh/bohr |
 | 96 | 4 | [`rtx5090-a5473bf-water-tetramer-def2-svp-spherical-b4`](rtx5090-a5473bf-water-tetramer-def2-svp-spherical-b4.json.gz) | `a5473bf` | 5 | 1194.954 ms / 7260.944 ms | unavailable (unmatched) | n/a | 3.24e-12 Eh | 1.66e-11 Eh/bohr |
 | 192 | 1 | [`rtx5090-a5473bf-water-octamer-s4-def2-svp-spherical-b1`](rtx5090-a5473bf-water-octamer-s4-def2-svp-spherical-b1.json.gz) | `a5473bf` | 5 | 2495.702 ms / 2219.326 ms | unavailable (unmatched) | n/a | 8.75e-12 Eh | 5.49e-11 Eh/bohr |
-| 192 | 4 | [`rtx5090-a5473bf-water-octamer-s4-def2-svp-spherical-b4`](rtx5090-a5473bf-water-octamer-s4-def2-svp-spherical-b4.json) | `a5473bf` | 5 | 10558.560 ms / 7401.350 ms | unavailable (unmatched) | n/a | 1.27e-11 Eh | 2.44e-10 Eh/bohr |
+| 192 | 4 | [`rtx5090-a5473bf-water-octamer-s4-def2-svp-spherical-b4`](https://github.com/jinzhezenggroup/generativeqc/blob/ba2307029540fd8eb24c56b8c53bbd882a1d601a/benchmarks/results/rtx5090-a5473bf-water-octamer-s4-def2-svp-spherical-b4.json) | `a5473bf` | 5 | 10558.560 ms / 7401.350 ms | unavailable (unmatched) | n/a | 1.27e-11 Eh | 2.44e-10 Eh/bohr |
 
 When a shared branch exists, the speed gate uses its iteration-matched median. Otherwise the ordinary median is explicitly labeled unmatched and remains a timing observation rather than a parity claim.
 <!-- END GENERATED PARITY TABLE -->
