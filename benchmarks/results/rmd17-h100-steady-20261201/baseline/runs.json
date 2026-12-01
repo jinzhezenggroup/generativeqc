@@ -1,0 +1,30 @@
+[
+  {
+    "molecule": "aspirin",
+    "engine": "gqc",
+    "returncode": 0,
+    "wall_seconds": 177.68156337738037,
+    "start_unix": 1796129261.44149
+  },
+  {
+    "molecule": "aspirin",
+    "engine": "gpu4pyscf",
+    "returncode": 0,
+    "wall_seconds": 181.84387040138245,
+    "start_unix": 1796129439.127327
+  },
+  {
+    "molecule": "azobenzene",
+    "engine": "gpu4pyscf",
+    "returncode": 0,
+    "wall_seconds": 144.49198698997498,
+    "start_unix": 1796129620.9718857
+  },
+  {
+    "molecule": "azobenzene",
+    "engine": "gqc",
+    "returncode": 0,
+    "wall_seconds": 176.85570812225342,
+    "start_unix": 1796129765.4645915
+  }
+]

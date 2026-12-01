@@ -31,11 +31,12 @@ def _load_manifest() -> dict[str, Any]:
 
 
 def _automatic_libxc_rows() -> tuple[list[tuple[str, str]], list[tuple[str, str, str]]]:
+    """List atomic selectors from the same inventory as the public KS resolver."""
     if str(PYTHON) not in sys.path:
         sys.path.insert(0, str(PYTHON))
 
     from generativeqc_compiler.xc.libxc_blacklist import LIBXC_SEMILOCAL_BLACKLIST
-    from generativeqc_compiler.xc.spec import AUTO_BULK_COMPONENTS
+    from generativeqc_compiler.xc.spec import POINTWISE_BULK_COMPONENTS
 
     catalog = json.loads(LIBXC_CATALOG.read_text(encoding="utf-8"))
     families = {
@@ -43,10 +44,11 @@ def _automatic_libxc_rows() -> tuple[list[tuple[str, str]], list[tuple[str, str,
         for record in catalog["registrations"]
         if record.get("graph_status") == "imported"
     }
-    automatic = set(AUTO_BULK_COMPONENTS)
+    # An atomic selector remains public even if a curated method uses its component.
+    automatic = set(POINTWISE_BULK_COMPONENTS)
     available = sorted(
         (
-            (name, families.get(name, "unknown"))
+            (name, families[name])
             for name in automatic
             if name not in LIBXC_SEMILOCAL_BLACKLIST
         ),
@@ -54,7 +56,7 @@ def _automatic_libxc_rows() -> tuple[list[tuple[str, str]], list[tuple[str, str,
     )
     blocked = sorted(
         (
-            (name, families.get(name, "unknown"), reason)
+            (name, families[name], reason)
             for name, reason in LIBXC_SEMILOCAL_BLACKLIST.items()
             if name in automatic
         ),
@@ -190,19 +192,29 @@ def render_public_methods_markdown() -> str:
             "",
             "## Automatic Libxc semilocal MethodIR registrations",
             "",
-            "The automatic CPU Libxc route is default-allow for imported non-curated",
-            "LDA/GGA/meta-GGA registrations whose required ingredients are supported,",
-            "except for explicit functional-specific blacklist entries. These names",
-            "are MethodIR/KS registrations, not native ABI method IDs.",
+            "These LDA/GGA/meta-GGA registrations can be selected individually with",
+            "`libxc-rks:NAME` (or `libxc:NAME`) and `libxc-uks:NAME`, including",
+            "components also used by curated methods. The names are MethodIR/KS",
+            "registrations, not native ABI method IDs.",
+            "",
+            "The automatic route provides CPU and CUDA energy/SCF, with analytic",
+            "`forces` on admitted CPU and CUDA configurations. `energy` is the",
+            "default; the backend-neutral `method_capabilities()` reports only",
+            "`energy` for this route. Check `Calculator.capabilities` on the chosen",
+            "configuration: forces require the appropriate native artifacts and",
+            "execution domain, and CUDA availability depends on the installed build.",
+            "See [execution scope](user/libxc.md#current-execution-scope) for the",
+            "requirements and the [qualification report](reference/libxc_qualification.md)",
+            "for separately measured coverage.",
             "",
             f"Current automatically admitted registrations: **{len(automatic)}**.",
             "",
-            "| Libxc identifier | Family | Spin | Backend | Properties |",
-            "| --- | --- | --- | --- | --- |",
+            "| Libxc identifier | Family |",
+            "| --- | --- |",
         ]
     )
     for name, family in automatic:
-        lines.append(f"|`{name}` | {family} | RKS / UKS | CPU | `energy` |")
+        lines.append(f"|`{name}` | {family} |")
 
     lines.extend(
         [

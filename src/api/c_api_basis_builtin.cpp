@@ -8,7 +8,7 @@
 
 #include "api/error.hpp"
 #include "api/handles.hpp"
-#include "generativeqc/generativeqc.h"
+#include "generativeqc/builtin_basis_record.h"
 #include "molecule/basis_catalog.hpp"
 
 namespace {
@@ -88,6 +88,38 @@ extern "C" const char* generativeqc_builtin_basis_resolve_name_v1(const char* se
   if (!selector || !selector_count || selector_count > 256) return nullptr;
   return catalog::resolve_builtin_basis_name({selector, static_cast<std::size_t>(selector_count)})
       .data();
+}
+
+extern "C" generativeqc_status generativeqc_builtin_basis_record_query_v1(
+    const generativeqc_builtin_basis_record_request_v1* request,
+    generativeqc_builtin_basis_record_v1* output) {
+  if (!request || !output || !aligned(request) || !aligned(output))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(request) || !generativeqc::api::valid_descriptor(output))
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  try {
+    if (!request->name_count || request->name_count > 256 || request->reserved)
+      throw std::invalid_argument("invalid builtin basis record request");
+    const auto request_range = range(request, 1, request->struct_size, alignof(decltype(*request)));
+    const auto name_range = range(request->name, request->name_count, 1, 1);
+    const auto output_range = range(output, 1, output->struct_size, alignof(decltype(*output)));
+    if (!disjoint(request_range, output_range) || !disjoint(name_range, output_range))
+      throw std::invalid_argument("builtin basis record output aliases input");
+    const std::string_view name(request->name, static_cast<std::size_t>(request->name_count));
+    const auto selected = catalog::builtin_basis_record(name, request->representation);
+    const auto checksum = catalog::bundled_basis_pack_checksum();
+    *output = {sizeof(*output),
+               GENERATIVEQC_ABI_VERSION,
+               selected.canonical_name.data(),
+               selected.canonical_name.size(),
+               selected.record_json.data(),
+               selected.record_json.size(),
+               checksum.data(),
+               checksum.size()};
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception();
+  }
 }
 
 extern "C" generativeqc_status generativeqc_builtin_basis_query_v1(

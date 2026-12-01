@@ -209,6 +209,7 @@ struct Xc {
   CudaXcOccupiedDensity last_occupied{};
   struct PointBatch { std::size_t tiles = 1, device_bytes = 0; };
   PointBatch point_batch_plan() const { return {}; }
+  std::size_t resident_ao_bytes() const { return 0; }
   struct ProviderDiagnostic { std::size_t provider_allowance = 0, matrix_bytes = 0; };
   const ProviderDiagnostic* density_provider_diagnostic() const { return nullptr; }
   ProviderDiagnostic potential_lowering() const { return {}; }

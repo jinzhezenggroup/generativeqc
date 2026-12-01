@@ -220,12 +220,15 @@ std::vector<std::array<double, 12>> contract_weighted_eri_shell_derivatives(
  *
  * The coordinate-sized result contains positive energy derivatives. When
  * include_nuclear_repulsion is true the nuclear term is added exactly once.
+ * ECP local/nonlocal residuals are included unless include_ecp_residual is
+ * false, which lets consumers publish those diagnostics without double counting.
  * The implementation accumulates one differentiated scalar and never forms
  * coordinate-major AO matrices.
  */
 std::vector<double> contract_weighted_one_electron_derivative(
     const core::System& system, std::span<const double> overlap_weights,
-    std::span<const double> hcore_weights, bool include_nuclear_repulsion);
+    std::span<const double> hcore_weights, bool include_nuclear_repulsion,
+    bool include_ecp_residual = true);
 
 /** Modeled cross-overlap provider payload from validated basis layouts only.
  * Includes AO maps, centres and the largest serial build/recurrence workspace;
