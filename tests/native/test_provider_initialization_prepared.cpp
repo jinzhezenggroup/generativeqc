@@ -124,8 +124,16 @@ std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System&
   std::abort();
 }
 namespace initial_guess {
-// The fake CUDA context must not enter CPU Direct HF resource admission.
+// The fake CUDA context must not enter CPU Direct initial-guess planning.
 std::optional<PreliminaryOptions> preliminary_options(const generativeqc_initial_guess_options*) {
+  std::abort();
+}
+void resolve_automatic_preliminary_guess(const core::System&, const ResolvedFockBuild&,
+                                         ScfOptions&) {
+  std::abort();
+}
+CpuPreliminaryInventory cpu_direct_preliminary_inventory(const core::System&,
+                                                         const PreliminaryOptions&, bool) {
   std::abort();
 }
 }  // namespace initial_guess

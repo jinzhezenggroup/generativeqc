@@ -2630,6 +2630,10 @@ GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_with_ho
 **Behavior.** Prepare a linked CPU Direct FP64 KS fleet for energy replay and
 Hessian/HVP. Charge retained providers and serialized primal workspace plus the declared
 derivative workspace against the local effective limit and the supplied shared host ledger.
+For Direct restricted semilocal energy prefixes, native automatic initial guesses
+also charge the sum of seed bytes and the largest serialized preparation scratch.
+Explicit preliminary providers and automatic-seed force/saddle reservations are
+not admitted by this entry point.
 An explicit packed ERI request charges the actual packed value array and independently
 enforces the named descriptor's fleet-wide packed value cap.
 Admitted scalar ECP systems include their conservative setup workspace in the lease.

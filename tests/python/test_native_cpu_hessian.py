@@ -316,14 +316,31 @@ def test_explicit_integral_capacity_is_checked_before_scf(
 
 
 @pytest.mark.parametrize(
-    "method", ("pbe0-d3(bj)-rks", "b3lyp-d3(bj)-uks", "lda-rks", "pbe-rks")
+    "method,initial_guess",
+    (
+        ("pbe0-d3(bj)-rks", "auto"),
+        ("b3lyp-d3(bj)-uks", "auto"),
+        ("lda-rks", "auto"),
+        ("pbe-rks", "auto"),
+        ("pbe-d3(bj)-rks", "auto"),
+        ("lda-rks", None),
+        ("pbe-rks", None),
+        ("pbe-d3(bj)-rks", None),
+        ("pbe0-rks", None),
+        ("pbe0-uks", None),
+        ("b3lyp-rks", None),
+        ("b3lyp-uks", None),
+        ("pbe0-d3(bj)-rks", None),
+        ("pbe0-d3(bj)-uks", None),
+    ),
 )
 def test_cpu_hessian_shared_host_budget_at_exact_and_below_capacity(
-    method: str, monkeypatch: pytest.MonkeyPatch
+    method: str, initial_guess: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Native HVP and scalar dense floors are additive with the live primal plan."""
-    semilocal = method in ("lda-rks", "pbe-rks")
-    if semilocal or method.startswith("pbe0"):
+    semilocal = method in ("lda-rks", "pbe-rks", "pbe-d3(bj)-rks")
+    hybrid = method.startswith(("pbe0-", "b3lyp-")) and "b3lyp-d3" not in method
+    if method.endswith("-rks"):
         atoms = (Atom(2, (0.0, 0.0, -0.72)), Atom(1, (0.11, 0.13, 0.72)))
         charge, multiplicity = 1, 1
     else:
@@ -345,10 +362,51 @@ def test_cpu_hessian_shared_host_budget_at_exact_and_below_capacity(
             density_tolerance=1e-10,
             max_iterations=200,
             resource_budget=budget,
+            initial_guess=initial_guess,
         )
         if not linked_method(calc._library, calc.method_ir.identity):
             pytest.skip("requires a linked CPU Hessian inventory for this method")
         monkeypatch.setattr(calc, "_run_public_rks_second_order", forbidden)
+        prepare = calc.prepare_batch
+
+        def inspect_lease(*args: Any, **kwargs: Any) -> Any:
+            pool = kwargs.get("host_resources")
+            needs_lease = (
+                (semilocal or (hybrid and calc._initial_guess is None))
+                and budget is not None
+                and "host" in budget.limits()
+            )
+            assert (pool is not None) == needs_lease
+            batch = prepare(*args, **kwargs)
+            if pool is not None:
+                receipt = pool.snapshot()
+                assert receipt.owner_count == 1 and receipt.retained_bytes > 0
+                assert receipt.workspace_bytes >= kwargs["host_hessian_workspace_bytes"]
+                assert (
+                    receipt.retained_bytes + receipt.workspace_bytes
+                    <= receipt.maximum_bytes
+                )
+                assert receipt.maximum_bytes < budget.limits()["host"]
+                if semilocal and initial_guess == "auto":
+                    (seed,) = (
+                        row.bytes
+                        for row in batch.resource_plan.estimates
+                        if row.name.startswith("all retained ")
+                    )
+                    (scratch,) = (
+                        row.bytes
+                        for row in batch.resource_plan.estimates
+                        if row.name == "largest serialized CPU preliminary workspace"
+                    )
+                    assert seed > 0 and receipt.retained_bytes >= seed
+                    assert scratch > 0
+                    assert (
+                        receipt.workspace_bytes
+                        >= kwargs["host_hessian_workspace_bytes"] + scratch
+                    )
+            return batch
+
+        monkeypatch.setattr(calc, "prepare_batch", inspect_lease)
         return calc
 
     unrestricted = make(None)
@@ -397,7 +455,7 @@ def test_cpu_hessian_shared_host_budget_at_exact_and_below_capacity(
         capped = evaluate(unrestricted, numeric_budget_bytes=required)
         assert capped.diagnostics["numeric_reservation_bytes"] == required
         minimum = exact
-        if method == "pbe-rks":
+        if method in ("pbe-rks", "pbe0-rks", "b3lyp-rks"):
             streamed_result = evaluate(make(ResourceBudget(host_bytes=exact - 1)))
             streamed = streamed_result.diagnostics["resource_admission"]
             minimum = (

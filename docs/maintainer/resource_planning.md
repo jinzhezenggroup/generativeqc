@@ -312,6 +312,17 @@ provider-internal allocation coverage, global physical-memory authority, RSS
 measurement or a new force/HVP capability. The separate global planner and
 explicit allowances retain their existing scope.
 
+### Budgeted CPU semilocal curvature
+
+For a linked, ordinary Direct FP64 LDA, PBE or PBE-D3(BJ) RKS Hessian or HVP with
+`initial_guess=None` and a finite host limit, Python uses the same native
+prepared host lease as the installed CLI. The lease includes the live primal
+and the admitted derivative workspace, including retained D3(BJ) buffers when
+selected. The explicit frontend staging from
+the composed plan is withheld from the lease's cap. The default automatic
+initial guess and other unqualified providers retain their existing modeled
+plans; those plans do not imply a shared lease or a process RSS cap.
+
 ## CUDA KS to force handoff
 
 CUDA KS keeps its admitted optional ERI value cache and Fast anchor matrices

@@ -208,6 +208,12 @@ host capacity of admitted CPU DF-KS, Direct CPU KS Hessian, and
 `HostResourceSnapshot` reports the
 cap, total retained bytes, largest serialized workspace and live owner count.
 These counts are not allocator measurements or process RSS.
+For host-capped Direct FP64 CPU LDA/PBE/PBE-D3(BJ) RKS curvature, the public
+endpoint holds this lease across the primal energy and derivative. The lease
+includes any native automatic cold-start seeds and their preparation workspace.
+The same lease is used for linked, uncorrected Direct FP64 CPU PBE0 and B3LYP
+RKS/UKS and linked PBE0-D3(BJ) RKS/UKS curvature when there is no preliminary
+seed provider.
 
 `estimate_hf_resources`, `estimate_ks_resources`, `Calculator.estimate_resources`
 and `plan_resources` construct metadata plans, not scientific tensors or solves.

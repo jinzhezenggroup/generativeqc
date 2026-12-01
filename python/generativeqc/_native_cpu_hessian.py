@@ -952,7 +952,9 @@ def run_native_cpu(
     The native assembly timing includes its complete synchronous response phase;
     endpoint timing additionally includes primal preparation and execution.
     """
+    from contextlib import ExitStack
     from dataclasses import replace
+    from os import environ
 
     started = time.perf_counter()
     preflight(calculator)
@@ -976,6 +978,7 @@ def run_native_cpu(
     if panel_bytes > options.output_bytes:
         raise ValueError("native CPU result/staging exceeds output_budget_bytes")
     batch_controls = {}
+    host_lease = None
     # Size nondefault integral caps with the native mandatory-storage formula
     # before SCF. Do not rebuild the normalized system for the default case, or
     # require a new query from older libraries that still enforce caps in execute.
@@ -999,7 +1002,11 @@ def run_native_cpu(
             )
         if calculator._resource_budget is not None:
             from ._hessian_resources import plan_cpu_hessian
+            from .initial_guess import _uses_native_automatic_cpu
 
+            staging_bytes = len(atoms) * ct.sizeof(_native.AtomDescriptor) + (
+                0 if dense else 2 * (direction_count or 1) * coordinates * 8
+            )
             plan, request = plan_cpu_hessian(
                 calculator,
                 atoms,
@@ -1009,20 +1016,79 @@ def run_native_cpu(
                 budget=calculator._resource_budget,
                 options=options,
                 minimum=minimum,
-                staging_bytes=len(atoms) * ct.sizeof(_native.AtomDescriptor)
-                + (0 if dense else 2 * (direction_count or 1) * coordinates * 8),
+                staging_bytes=staging_bytes,
                 direction_count=direction_count,
             )
             batch_controls.update(resource_plan=plan, _hessian_request=request)
+            # Fund the same prepared host owner as the CLI. The native owner
+            # retains admitted D3(BJ) buffers alongside the primal/response.
+            host_limit = plan.budget.limits().get("host")
+            method = calculator._method_name
+            native_d3 = (
+                method
+                in {
+                    "pbe-d3(bj)-rks",
+                    "pbe0-d3(bj)-rks",
+                    "pbe0-d3(bj)-uks",
+                }
+                and calculator._d3_second_order_spec is not None
+            )
+            semilocal = method in {"lda-rks", "pbe-rks"} or (
+                method == "pbe-d3(bj)-rks" and native_d3
+            )
+            seedless_hybrid = (
+                method
+                in {
+                    "pbe0-rks",
+                    "pbe0-uks",
+                    "b3lyp-rks",
+                    "b3lyp-uks",
+                }
+                or (native_d3 and not semilocal)
+            ) and calculator._initial_guess is None
+            if (
+                host_limit is not None
+                and (semilocal or seedless_hybrid)
+                and calculator._ordinary_cpu_direct_context()
+                and (
+                    calculator._initial_guess is None
+                    or _uses_native_automatic_cpu(calculator)
+                )
+                and (calculator._dispersion_method_ir is None or native_d3)
+                and not calculator.ks_options.has_nonlocal_correlation
+                and "GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK" not in environ
+                and "GENERATIVEQC_PBE0_INCREMENTAL_DIRECT_JK" not in environ
+            ):
+                from ._hessian_resources import CPU_HESSIAN_CAPACITY
+
+                (capacity,) = (
+                    row.bytes
+                    for row in request.candidates[0].estimates
+                    if row.name == CPU_HESSIAN_CAPACITY
+                )
+                # Frontend marshalling was admitted by the composed plan but
+                # is outside the native lease. Do not let it spend the cap twice.
+                host_lease = host_limit - staging_bytes, capacity
     if directions is not None:
         directions = _pack_direction_panel(directions)
-    with calculator.prepare_batch(
-        [atoms],
-        charges=[charge],
-        multiplicities=[multiplicity],
-        warm_start=False,
-        **batch_controls,
-    ) as batch:
+    with ExitStack() as owners:
+        if host_lease is not None:
+            from .host_resources import HostResources
+
+            host_limit, capacity = host_lease
+            batch_controls.update(
+                host_resources=owners.enter_context(HostResources(host_limit)),
+                host_hessian_workspace_bytes=capacity,
+            )
+        batch = owners.enter_context(
+            calculator.prepare_batch(
+                [atoms],
+                charges=[charge],
+                multiplicities=[multiplicity],
+                warm_start=False,
+                **batch_controls,
+            )
+        )
         primal = batch.execute(strict=True, properties=("energy",)).items[0]
         result = execute_batch(
             calculator,
