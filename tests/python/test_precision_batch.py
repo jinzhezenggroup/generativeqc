@@ -103,49 +103,34 @@ def test_changed_seed_protocol_rejects_before_fleet_execution(
         assert fleet.executions == [] and fleet.exports == 0
 
 
-def test_missing_execution_protocol_rejects_before_candidate_fleet_work(
+def test_missing_precision_fleet_controller_rejects_before_preparation(
     fleet: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     facade = PrecisionCalculator(policy="balanced")
-    with facade.prepare_batch([ATOMS]) as batch:
-        monkeypatch.setattr(
-            facade._candidate._library, "generativeqc_precision_execution_run_v1", None
-        )
-        with pytest.raises(
-            NotImplementedError, match="required precision execution controller"
-        ):
-            batch.execute()
-        assert fleet.executions == []
-
-
-def test_missing_candidate_action_rejects_before_fleet_preparation_or_execution(
-    fleet: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    facade = PrecisionCalculator(policy="balanced")
-    monkeypatch.setattr(
-        facade._candidate._library,
-        "generativeqc_precision_candidate_action_query_v1",
-        None,
-    )
     with pytest.raises(
-        NotImplementedError, match="required precision candidate-action query"
+        NotImplementedError, match="required precision-fleet execution controller"
     ):
+        monkeypatch.setattr(
+            facade._candidate._library,
+            "generativeqc_internal_precision_fleet_execute_v1",
+            None,
+        )
         facade.prepare_batch([ATOMS])
     assert fleet.fleets == [] and fleet.executions == []
 
 
-def test_changed_candidate_action_rejects_before_fleet_execution(
+def test_changed_precision_fleet_controller_rejects_before_candidate_work(
     fleet: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     facade = PrecisionCalculator(policy="balanced")
     with facade.prepare_batch([ATOMS]) as prepared:
         monkeypatch.setattr(
             facade._candidate._library,
-            "generativeqc_precision_candidate_action_query_v1",
+            "generativeqc_internal_precision_fleet_execute_v1",
             None,
         )
         with pytest.raises(
-            NotImplementedError, match="required precision candidate-action query"
+            NotImplementedError, match="required precision-fleet execution controller"
         ):
             prepared.execute()
         assert fleet.executions == []
@@ -545,6 +530,9 @@ def fleet(backend: Any, monkeypatch: Any, policy_library: Any) -> Any:
             setattr(calculator._library, symbol, getattr(library, symbol))
         calculator._library.generativeqc_precision_candidate_action_query_v1 = (
             policy_library.generativeqc_precision_candidate_action_query_v1
+        )
+        calculator._library.generativeqc_internal_precision_fleet_execute_v1 = (
+            policy_library.generativeqc_internal_precision_fleet_execute_v1
         )
         calculator._library.generativeqc_precision_audit_seed_capture_query_v1 = (
             policy_library.generativeqc_precision_audit_seed_capture_query_v1

@@ -916,12 +916,41 @@ class PrecisionCalculator:
         started: float,
         reference_factory: typing.Callable | None = None,
     ) -> typing.Any:
-        """Adapt endpoint owners to the selected native execution controller.
+        """Run one endpoint through the native-selected validation lifecycle."""
+        operation, finish = self._precision_endpoint_operations(
+            candidate_calculator=candidate_calculator,
+            candidate_precision=candidate_precision,
+            requested=requested,
+            route_reasons=route_reasons,
+            model=model,
+            solves=solves,
+            solve=solve,
+            started=started,
+            reference_factory=reference_factory,
+        )
+        outcome = run_precision_schedule(
+            candidate_calculator._library, operation, retry_candidate=self._budget_fock
+        )
+        return finish(outcome)
 
-        Numerical qualification and observable measurement keep their existing
-        owners. Native code alone chooses candidate retry, audit and bounded
-        replacement verification; Python only executes each requested operation
-        and publishes a complete detached validation after receipt checks.
+    def _precision_endpoint_operations(
+        self,
+        *,
+        candidate_calculator: Calculator,
+        candidate_precision: str,
+        requested: frozenset[str],
+        route_reasons: list[str],
+        model: str,
+        solves: list[PrecisionSolve],
+        solve: typing.Callable,
+        started: float,
+        reference_factory: typing.Callable | None = None,
+    ) -> tuple[typing.Callable[[PrecisionEvent], int], typing.Callable]:
+        """Build operation adapters and receipt publication without owning order.
+
+        The native scalar or fleet controller chooses every transition. These
+        closures only run the selected solve, native classification/comparison,
+        cleanup, and detached Python result formatting for the caller's owner.
         """
         target = self.policy.target
         if reference_factory is None:
@@ -996,38 +1025,45 @@ class PrecisionCalculator:
                 "native precision controller requested an unknown operation"
             )
 
-        outcome = run_precision_schedule(
-            selected_library, operation, retry_candidate=self._budget_fock
-        )
-        if outcome == PrecisionOutcome.QUALIFIED:
-            if publication is None:
-                raise RuntimeError(
-                    "native precision controller omitted candidate publication"
+        def finish(outcome: PrecisionOutcome) -> Result:
+            if outcome == PrecisionOutcome.QUALIFIED:
+                if publication is None:
+                    raise RuntimeError(
+                        "native precision controller omitted candidate publication"
+                    )
+                return replace(
+                    candidate,
+                    precision_validation=replace(
+                        publication, endpoint_seconds=perf_counter() - started
+                    ),
                 )
-            return replace(
-                candidate,
-                precision_validation=replace(
-                    publication, endpoint_seconds=perf_counter() - started
-                ),
+            validation = PrecisionValidation(
+                self.policy.profile,
+                target,
+                model,
+                "observed_unmet"
+                if outcome == PrecisionOutcome.REJECTED
+                else "observed_met",
+                tuple(route_reasons),
+                errors,
+                rejected,
+                tuple(solves),
+                perf_counter() - started,
+                budget=self.policy.budget,
+                gradient_admission=gradient_admission,
             )
-        validation = PrecisionValidation(
-            self.policy.profile,
-            target,
-            model,
-            "observed_unmet"
-            if outcome == PrecisionOutcome.REJECTED
-            else "observed_met",
-            tuple(route_reasons),
-            errors,
-            rejected,
-            tuple(solves),
-            perf_counter() - started,
-            budget=self.policy.budget,
-            gradient_admission=gradient_admission,
-        )
-        if outcome == PrecisionOutcome.REJECTED:
-            raise PrecisionBudgetError(validation)
-        return replace(candidate, precision_validation=validation)
+            if outcome == PrecisionOutcome.REJECTED:
+                raise PrecisionBudgetError(validation)
+            if outcome not in (
+                PrecisionOutcome.AUDITED,
+                PrecisionOutcome.VERIFIED,
+            ):
+                raise RuntimeError(
+                    "native precision controller returned an invalid outcome"
+                )
+            return replace(candidate, precision_validation=validation)
+
+        return operation, finish
 
     def _classify_candidate(
         self,

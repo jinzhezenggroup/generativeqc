@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any
 
@@ -26,6 +27,12 @@ class PrecisionEvent(IntEnum):
     RELEASE = 3
     AUDIT = 4
     VERIFY = 5
+
+
+class PrecisionFleetEvent(IntEnum):
+    """Fleet-wide candidate launch event, outside the per-item scalar protocol."""
+
+    CANDIDATE_BATCH = 6
 
 
 class PrecisionOutcome(IntEnum):
@@ -51,6 +58,34 @@ class CandidateAction(IntEnum):
     VALIDATE = 0
     RETRY_FP64 = 1
     PRESERVE_FAILURE = 2
+
+
+class PrecisionFleetOutcome(IntEnum):
+    """Native result-source selection for one completed precision-fleet item."""
+
+    QUALIFIED = 0
+    AUDITED = 1
+    VERIFIED = 2
+    REJECTED = 3
+    PRESERVED_FAILURE = 4
+    ITEM_FAILED = 5
+
+
+@dataclass(frozen=True)
+class PrecisionFleetItem:
+    """Checked native action/outcome and an isolated recoverable item exception."""
+
+    action: CandidateAction
+    outcome: PrecisionFleetOutcome
+    error: BaseException | None = None
+
+
+@dataclass(frozen=True)
+class PrecisionFleetExecution:
+    """Candidate fleet statuses and per-item selections returned by native control."""
+
+    candidate_statuses: tuple[int, ...]
+    items: tuple[PrecisionFleetItem, ...]
 
 
 class _Context(ctypes.Structure):
@@ -96,9 +131,48 @@ class _CandidateActionReceipt(ctypes.Structure):
     ]
 
 
+class _FleetContext(ctypes.Structure):
+    """Fleet-wide retry policy, supplied before any per-item transition."""
+
+    _fields_ = [
+        (name, ctypes.c_uint32)
+        for name in ("struct_size", "abi_version", "item_count", "retry_policy")
+    ]
+
+
+class _FleetItemReceipt(ctypes.Structure):
+    """Native item action, selected result source, and event progress."""
+
+    _fields_ = [
+        (name, ctypes.c_uint32)
+        for name in (
+            "struct_size",
+            "abi_version",
+            "policy_version",
+            "action",
+            "outcome",
+            "attempted_events",
+            "completed_events",
+            "reserved",
+        )
+    ]
+
+
 _Callback = ctypes.CFUNCTYPE(
     ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)
 )
+_FleetCallback = ctypes.CFUNCTYPE(
+    ctypes.c_int,
+    ctypes.c_void_p,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+    ctypes.POINTER(ctypes.c_uint32),
+    ctypes.POINTER(ctypes.c_uint32),
+)
+
+
+class _PrecisionFleetProtocolError(RuntimeError):
+    """Distinguish a broken native callback contract from a recoverable item."""
 
 
 def require_precision_schedule(library: Any) -> Any:
@@ -121,6 +195,215 @@ def require_candidate_action(library: Any) -> Any:
             "rebuild or install a current library"
         )
     return query
+
+
+def require_precision_fleet(library: Any) -> Any:
+    """Require full native per-item transitions before any candidate execution."""
+    controller = getattr(
+        library, "generativeqc_internal_precision_fleet_execute_v1", None
+    )
+    if controller is None:
+        raise NotImplementedError(
+            "native library lacks the required precision-fleet execution controller; "
+            "rebuild or install a current library"
+        )
+    return controller
+
+
+def run_precision_fleet(
+    library: Any,
+    item_count: int,
+    retry_policy: CandidateRetryPolicy,
+    operation: Callable[[int | None, PrecisionEvent | PrecisionFleetEvent, Any], int],
+    *,
+    item_failure_types: tuple[type[BaseException], ...],
+) -> PrecisionFleetExecution:
+    """Run the native item state machine and invoke only its selected operations.
+
+    The callback executes one backend operation and returns a classification or
+    comparison fact. Native code owns candidate retry, audit/verification order,
+    item failure isolation, and final result-source selection.
+    """
+    if type(retry_policy) is not CandidateRetryPolicy:
+        raise TypeError("retry policy must be a CandidateRetryPolicy")
+    if type(item_count) is not int or not 0 <= item_count <= 2**32 - 1:
+        raise ValueError("precision-fleet item count must be a uint32")
+    if not callable(operation):
+        raise TypeError("precision-fleet operation must be callable")
+    if not isinstance(item_failure_types, tuple) or any(
+        not isinstance(error_type, type) or not issubclass(error_type, BaseException)
+        for error_type in item_failure_types
+    ):
+        raise TypeError("item failure types must be exception classes")
+
+    controller = require_precision_fleet(library)
+    controller.argtypes = [
+        ctypes.POINTER(_FleetContext),
+        ctypes.POINTER(ctypes.c_uint32),
+        _FleetCallback,
+        ctypes.c_void_p,
+        ctypes.POINTER(_FleetItemReceipt),
+    ]
+    controller.restype = ctypes.c_int
+    status_array = (ctypes.c_uint32 * item_count)() if item_count else None
+    output = (_FleetItemReceipt * item_count)() if item_count else None
+    context = _FleetContext(
+        ctypes.sizeof(_FleetContext),
+        _native.ABI_VERSION,
+        item_count,
+        int(retry_policy),
+    )
+    item_errors: list[BaseException | None] = [None] * item_count
+    attempted_callbacks = [0] * item_count
+    completed_callbacks = [0] * item_count
+    pending = None
+
+    @_FleetCallback
+    def callback(
+        state: Any,
+        index: int,
+        event_value: int,
+        decision: Any,
+        returned_statuses: Any,
+    ) -> int:
+        nonlocal pending
+        if event_value == PrecisionFleetEvent.CANDIDATE_BATCH:
+            if index != 2**32 - 1 or (item_count and not returned_statuses):
+                error = _PrecisionFleetProtocolError(
+                    "native precision-fleet candidate event has invalid output storage"
+                )
+                pending = (type(error), error, None)
+                return 2
+            try:
+                value = operation(
+                    None, PrecisionFleetEvent.CANDIDATE_BATCH, returned_statuses
+                )
+                if type(value) is not int or value != 0:
+                    raise _PrecisionFleetProtocolError(
+                        "candidate-fleet operation returned an invalid decision"
+                    )
+                decision[0] = 0
+                return 0
+            except BaseException as error:  # noqa: BLE001 - Never unwind through libffi.
+                if pending is None:
+                    pending = sys.exc_info()
+                return 2
+        if index >= item_count:
+            error = _PrecisionFleetProtocolError(
+                "native precision-fleet index exceeded its item count"
+            )
+            pending = (type(error), error, None)
+            return 2
+        try:
+            if event_value not in tuple(int(event) for event in PrecisionEvent):
+                raise _PrecisionFleetProtocolError(
+                    "native precision-fleet controller returned an unknown event"
+                )
+            event = PrecisionEvent(event_value)
+            event_bit = 1 << event
+            attempted_callbacks[index] |= event_bit
+            value = operation(index, event, None)
+            if type(value) is not int or value not in (0, 1):
+                raise _PrecisionFleetProtocolError(
+                    "precision-fleet operation returned an invalid decision"
+                )
+            decision[0] = value
+            completed_callbacks[index] |= event_bit
+            return 0
+        except BaseException as error:  # noqa: BLE001 - Never unwind through libffi.
+            if isinstance(error, _PrecisionFleetProtocolError) or not isinstance(
+                error, item_failure_types
+            ):
+                if pending is None:
+                    pending = sys.exc_info()
+                return 2
+            item_errors[index] = error
+            return 1
+
+    status = controller(
+        ctypes.byref(context),
+        status_array,
+        callback,
+        None,
+        output,
+    )
+    if pending is not None:
+        raise pending[1].with_traceback(pending[2])
+    _native.check(library, status)
+
+    statuses = tuple(status_array) if status_array is not None else ()
+    if any(status > _native.STATUS_RESOURCE_LIMIT for status in statuses):
+        raise RuntimeError(
+            "native precision-fleet candidate returned an unknown status"
+        )
+    allowed_events = (1 << (int(PrecisionEvent.VERIFY) + 1)) - 1
+    items = []
+    for index, receipt in enumerate(output or ()):
+        try:
+            action = CandidateAction(receipt.action)
+            outcome = PrecisionFleetOutcome(receipt.outcome)
+        except ValueError as error:
+            raise RuntimeError(
+                "native precision-fleet controller returned an unknown code"
+            ) from error
+        expected_action = (
+            CandidateAction.VALIDATE
+            if statuses[index] == _native.STATUS_SUCCESS
+            else CandidateAction.RETRY_FP64
+            if retry_policy == CandidateRetryPolicy.BUDGET_FOCK
+            and statuses[index] == _native.STATUS_NUMERICAL_FAILURE
+            else CandidateAction.PRESERVE_FAILURE
+        )
+        attempted = receipt.attempted_events
+        completed = receipt.completed_events
+        expected_start = (
+            PrecisionEvent.FP64_FALLBACK
+            if action == CandidateAction.RETRY_FP64
+            else PrecisionEvent.CANDIDATE
+        )
+        base = (1 << expected_start) | (1 << PrecisionEvent.CLASSIFY)
+        expected_events = {
+            PrecisionFleetOutcome.QUALIFIED: base,
+            PrecisionFleetOutcome.AUDITED: base
+            | (1 << PrecisionEvent.RELEASE)
+            | (1 << PrecisionEvent.AUDIT),
+            PrecisionFleetOutcome.VERIFIED: (
+                base
+                | (1 << PrecisionEvent.RELEASE)
+                | (1 << PrecisionEvent.AUDIT)
+                | (1 << PrecisionEvent.VERIFY)
+            ),
+            PrecisionFleetOutcome.REJECTED: (
+                base
+                | (1 << PrecisionEvent.RELEASE)
+                | (1 << PrecisionEvent.AUDIT)
+                | (1 << PrecisionEvent.VERIFY)
+            ),
+            PrecisionFleetOutcome.PRESERVED_FAILURE: 0,
+        }.get(outcome)
+        failed_item = outcome == PrecisionFleetOutcome.ITEM_FAILED
+        if (
+            receipt.struct_size != ctypes.sizeof(_FleetItemReceipt)
+            or receipt.abi_version != _native.ABI_VERSION
+            or receipt.policy_version != 1
+            or receipt.reserved
+            or action != expected_action
+            or attempted & ~allowed_events
+            or completed & ~attempted
+            or attempted != attempted_callbacks[index]
+            or completed != completed_callbacks[index]
+            or (failed_item != (item_errors[index] is not None))
+            or (not failed_item and expected_events != attempted)
+            or (not failed_item and expected_events != completed)
+            or (failed_item and action == CandidateAction.PRESERVE_FAILURE)
+        ):
+            raise RuntimeError(
+                "native precision-fleet controller returned an inconsistent receipt"
+            )
+        items.append(PrecisionFleetItem(action, outcome, item_errors[index]))
+    if len(items) != item_count:
+        raise RuntimeError("native precision-fleet controller omitted item receipts")
+    return PrecisionFleetExecution(statuses, tuple(items))
 
 
 def decide_candidate_action(
