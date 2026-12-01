@@ -126,8 +126,8 @@
     "libxc-bulk-graph-catalog": {
       "canonical_inputs": {
         "python/generativeqc_compiler/integral/expr.py": "0f9b330e0fe7ac822b4b15944f431b6a1cc2f19b19eaf40644abe8bc826ab842",
-        "python/generativeqc_compiler/xc/libxc_bulk.py": "5a0655df9ba576dda55950cba56c4f401e20154eb4ea062bb434800d3015bbe9",
-        "python/generativeqc_compiler/xc/libxc_c_metadata.py": "e24493fea2cd6187f3ca6c77848020d95b586167e5d06bea5e2051c6507f0036",
+        "python/generativeqc_compiler/xc/libxc_bulk.py": "5b8449d855379a0dbbe7e83655e59b440f188312c7a7fc843d0952efb07cbd6b",
+        "python/generativeqc_compiler/xc/libxc_c_metadata.py": "800759c59daa9e1a514ca87e502654c8df1f353bd5cf61e62e42545ed5651738",
         "python/generativeqc_compiler/xc/libxc_maple.py": "908008c9921ef40e60148d91e103941c5d88ca6c28c8c010b853f22bd03e2f9d"
       },
       "generator": "tools/import_libxc_bulk.py",
@@ -143,7 +143,7 @@
     },
     "libxc-method-metadata": {
       "canonical_inputs": {
-        "python/generativeqc_compiler/xc/libxc_c_metadata.py": "e24493fea2cd6187f3ca6c77848020d95b586167e5d06bea5e2051c6507f0036",
+        "python/generativeqc_compiler/xc/libxc_c_metadata.py": "800759c59daa9e1a514ca87e502654c8df1f353bd5cf61e62e42545ed5651738",
         "python/generativeqc_compiler/xc/libxc_method_metadata.py": "1c0517435e8101d83f19cfb35cc094e42a242b52adf141249013382cec4ec096"
       },
       "generator": "tools/generate_libxc_methods.py",

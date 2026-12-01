@@ -24,6 +24,6 @@ inline const HostRangePoint* host_range_point(unsigned code) noexcept {
   return nullptr;
 }
 
-inline constexpr char kHostRangeDomain[] = "libxc-7.0/ityh-host-variational-v1";
+inline constexpr char kHostRangeDomain[] = "libxc-7.0/range-host-variational-v1";
 
 }  // namespace generativeqc::dft::generated

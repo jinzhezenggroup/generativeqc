@@ -1386,16 +1386,25 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     owner->options.grid.max_point_linearization_bytes = 0;
     auto grid_admission = cuda_wb97mv_grid_workspace(shape, owner->options.grid, owner->grid_bytes);
     bool wide_factored_exact = false;
-    if (grid_admission == cudaErrorInvalidValue && !separate && shape.spins == 1 &&
-        shape.nao > 64 && !owner->options.grid.includes_nonlocal() && dense &&
-        options.grid.replay_nuclear_maps) {
+    const bool wide_action = !dense && has_explicit_wide_cuda_hessian_capacity(options);
+    const bool factored_grid_domain = !separate && shape.spins == 1 && shape.nao > 64 &&
+                                      !owner->options.grid.includes_nonlocal() &&
+                                      options.grid.replay_nuclear_maps;
+    const bool wide_action_grid_domain =
+        wide_action && factored_grid_domain &&
+        (shape.nao <= 96 || owner->options.grid.supports_wide_cartesian_grid());
+    if (grid_admission == cudaErrorInvalidValue && factored_grid_domain &&
+        (dense || wide_action_grid_domain)) {
       // The required adjoints are charged to the original shared grid arena.
       // They replace the over-work affine fallback, not other consumers' budgets.
       if (shape.nao <= 96) {
-        configure_factored_dense_cuda_hessian(owner->options);
-        wide_factored_exact = has_wide_dense_cuda_hessian_lease(owner->options) && !owner->has_df &&
-                              !owner->fock.correction;
-      } else if (shape.points <= 96 * 1024 && owner->options.grid.supports_wide_cartesian_grid()) {
+        if (dense) {
+          configure_factored_dense_cuda_hessian(owner->options);
+          wide_factored_exact = has_wide_dense_cuda_hessian_lease(owner->options);
+        } else {
+          owner->options.grid.max_nuclear_adjoint_bytes = owner->options.grid.max_workspace_bytes;
+        }
+      } else if (owner->options.grid.supports_wide_cartesian_grid()) {
         // This route is bounded by the fused AO adjoint and tiled FP64 products,
         // not by the larger generated affine map. Keep both limits explicit.
         owner->options.grid.wide_cartesian_grid = true;
@@ -1406,6 +1415,14 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
         grid_admission = cuda_wb97mv_grid_workspace(shape, owner->options.grid, owner->grid_bytes);
     }
     check(grid_admission, "stationary Hessian XC/VV10 workspace admission");
+    // The work bound for exact sources does not depend on whether the grid
+    // needed a retry with factored adjoints.
+    wide_factored_exact = (wide_factored_exact || wide_action_grid_domain) && !owner->has_df &&
+                          !owner->fock.correction;
+    if (wide_action && owner->options.grid.max_nuclear_adjoint_bytes) {
+      owner->options.geometry.max_partition_pairs =
+          std::max<std::uint64_t>(owner->options.geometry.max_partition_pairs, 1ULL << 29);
+    }
     if (owner->options.grid.wide_cartesian_grid) {
       owner->charge(CudaWb97mvGridResponse::wide_grid_provider_allowance());
       // A non-s basis retains all twenty spatial planes. The geometry owner
@@ -1540,7 +1557,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       induced_options.grid.wide_cartesian_grid = true;
       induced_options.grid.max_nuclear_affine_terms = owner->options.grid.max_nuclear_affine_terms;
     }
-    if (owner->options.grid.wide_cartesian_grid && !owner->has_df && !owner->fock.correction) {
+    if ((owner->options.grid.wide_cartesian_grid || (wide_action && wide_factored_exact)) &&
+        !owner->has_df && !owner->fock.correction) {
       // The response owner admits against the unscreened Cartesian quartic
       // or, for deferred pure Coulomb, against the resident pair products.
       induced_options.max_direct_eri_evaluations = 1ULL << 32;
