@@ -1,23 +1,14 @@
 # Published GPU benchmark artifacts
 
-## HF/DFT paper figures and CCSD(T)/CBS series
-
-| Calculation | Measurements and reproduction | Figure |
-|---|---|---|
-| HF/DFT, H100 and RTX 5090 | [Three-process paper datasets](paper-hfdft-cold3-20261115/README.md) | [H100](../../assets/paper-hfdft-cold3-h100.svg), [RTX 5090](../../assets/paper-hfdft-cold3-rtx5090.svg) |
-| HF/DFT, H100 | November 2026 repetitions on [`a6d5a3c00`](paper-hfdft-cold3-20261118/README.md), [`cddde09a0`](paper-hfdft-cold3-20261119/README.md), and [`471ea1a0a`](paper-hfdft-cold3-20261120/README.md) | [November 18](../../assets/paper-hfdft-cold3-20261118-h100.svg), [November 19](../../assets/paper-hfdft-cold3-20261119-h100.svg), [November 20](../../assets/paper-hfdft-cold3-20261120-h100.svg) |
-| DF-CCSD(T)/CBS, RTX 5090 | [QM7 C1–C7 endpoints and independent checks](cbs-routine-standard-20261025/README.md) | [DF-CCSD(T)/CBS](../../assets/readme-cbs-performance.svg) |
+See the [HF/DFT paper datasets](paper-hfdft-cold3-20261115/README.md)
+and [DF-CCSD(T)/CBS alkane series](cbs-routine-standard-20261025/README.md).
 
 ## Other campaigns
 
 The [combined #3064/#3065 RTX 5090 refresh](readme-rtx5090-composed-20261111/README.md)
-retains all 512 fresh HF/DFT E+force calls, both engines' [per-pair errors](readme-rtx5090-composed-20261111/errors.md)
-and the [direct](../../assets/readme-direct-defaults.svg) and
-[density-fitted](../../assets/readme-df-defaults.svg) figures.
+retains all 512 fresh HF/DFT E+force calls and both engines' per-pair errors.
 The [H100 counterpart on `46942b9f0`](readme-h100-20261117/README.md) retains the
-same 512-call matrix, its [per-pair errors](readme-h100-20261117/errors.md),
-and [direct](../../assets/readme-direct-defaults-h100.svg) and
-[density-fitted](../../assets/readme-df-defaults-h100.svg) figures; the
+same 512-call matrix, its per-pair errors and every slow point; the
 [H100 cohort on `a7241b4fd`](readme-h100-20261112/README.md) is the pre-#3111/#3112
 ωB97M-V baseline, and the [cohort on `5533417aa`](readme-h100-20261111/README.md)
 records the #3069 DF ωB97M-V fix.
@@ -99,20 +90,16 @@ paths have no inferred native timings or later scientific qualification.
 
 ## Adding and maintaining evidence
 
-Keep a short, reviewable summary of scope, acceptance thresholds, observed
-results, source/environment identity and reproduction commands beside each
-archive. Full traces, repeated per-node checks, state dumps and historical
-machine scripts belong in checksum-verified external storage, not expanded JSON
-diffs or new source-controlled run bundles. The
-[historical checkout archive](retention-checkout/README.md) documents the retained
-release snapshot and offline Git recovery route.
-Preserve distinct cases, budgets, runs and failures; compression must not
-change original bytes or weaken scientific gates. Keep small test-required
-reference fixtures directly usable, with their provenance and licenses.
+Each archive needs scope, thresholds, results, source/environment identity and
+reproduction commands. Keep bulk traces, node checks, dumps and machine scripts
+in checksum-verified storage, not Git diffs. See the
+[checkout archive](retention-checkout/README.md) for offline Git recovery.
+Preserve cases, budgets, runs and failures; compression must retain original
+bytes and scientific gates. Keep test fixtures usable with provenance and licenses.
 
-For each PR, report implementation, test, and evidence/data line deltas
-separately, plus archive sizes. Record the archive SHA-256, member hashes and
-source commit in a manifest; verify restoration before removing originals.
+In PRs, separate code, test and evidence deltas and report archive sizes. Record
+SHA-256 archive and member hashes and the source commit in a manifest; verify
+recovery before deletion.
 Source identity can use immutable Git commits/blobs instead of duplicate
 source trees, provided all referenced bytes remain recoverable. Run new
 experiments into fresh `build/` directories, never into historical archives.
