@@ -973,6 +973,25 @@ generativeqc_status generativeqc_ks_snapshot_copy_v1(const generativeqc_batch* b
   }
 }
 
+generativeqc_status generativeqc_ks_snapshot_copy_range_v1(
+    const generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot,
+    std::uint32_t region, std::size_t offset, double* values, std::size_t count) {
+  if (!batch || !snapshot || !values || region > 1)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    const auto status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    const auto& source = region == 0 ? snapshot->values : snapshot->nonlocal_grid_values;
+    if (offset > source.size() || count > source.size() - offset)
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    std::copy_n(source.begin() + offset, count, values);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
 // Borrow the authenticated native geometry, never a caller-supplied ECP model.
 generativeqc_status generativeqc_ks_snapshot_ecp_gaussian_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint32_t operation,

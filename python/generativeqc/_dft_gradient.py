@@ -4,6 +4,8 @@ This module validates method state and derivative ownership. It does not
 assemble a complete molecular gradient or enable public DFT forces.
 """
 
+import hashlib
+import json
 import typing
 from dataclasses import dataclass, field
 from numbers import Real
@@ -162,6 +164,7 @@ class StationaryKsState:
         index: typing.Any = 0,
         allow_budget_stationarity: bool = False,
         allow_reference_domain: bool = False,
+        defer_cpu_grid_wire: bool = False,
     ) -> typing.Any:
         """Read the actual current #162 state and verify its AO/grid sources.
 
@@ -180,7 +183,10 @@ class StationaryKsState:
         ):
             raise TypeError("stationary snapshot requires NativeAO and ExplicitGrid")
         source = NativeKsSnapshot(
-            batch, index, allow_reference_domain=allow_reference_domain
+            batch,
+            index,
+            allow_reference_domain=allow_reference_domain,
+            defer_cpu_grid_wire=defer_cpu_grid_wire or grid is not None,
         )
         try:
             state = cls(**source.decode(basis, grid))
@@ -666,18 +672,61 @@ def xc_geometry_topology_identity(basis: typing.Any, grid: typing.Any) -> typing
     """Hash stable AO ownership and explicit grid membership, excluding motion."""
     if not isinstance(basis, NativeAO) or not isinstance(grid, ExplicitGrid):
         raise TypeError("XC topology identity requires NativeAO and ExplicitGrid")
-    if any(owner >= basis.natom for owner in grid.owners):
-        raise ValueError("grid owner is outside the molecular atom topology")
-    return canonical_hash(
-        {
-            "schema": "generativeqc.stationary-xc-topology/v1",
-            "natom": basis.natom,
-            "nao": basis.nao,
-            "ao_atoms": _native_ao_atoms(basis).tolist(),
-            "grid_owners": list(grid.owners),
-            "npoint": len(grid.points),
-        }
+    return xc_geometry_topology_identity_from_owner_chunks(
+        basis, len(grid.points), (np.asarray(grid.owners, dtype=np.int64),)
     )
+
+
+def xc_geometry_topology_identity_from_owner_chunks(
+    basis: typing.Any, point_count: int, owner_chunks: typing.Iterable[np.ndarray]
+) -> str:
+    """Preserve v1 topology identity while hashing native owner chunks in place.
+
+    JSON's canonical representation is streamed directly into SHA-256 so a
+    snapshot can authenticate atom membership without retaining a Python tuple
+    containing one object per quadrature point.
+    """
+    if not isinstance(basis, NativeAO):
+        raise TypeError("XC topology identity requires NativeAO")
+    checked_int(point_count, "grid point count", low=0)
+    digest = hashlib.sha256()
+    digest.update(b'{"ao_atoms":')
+    digest.update(
+        json.dumps(
+            _native_ao_atoms(basis).tolist(),
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    )
+    digest.update(b',"grid_owners":[')
+    seen = 0
+    for chunk in owner_chunks:
+        values = np.asarray(chunk)
+        if values.ndim != 1:
+            raise ValueError("grid owner chunks must be one-dimensional")
+        if (
+            not np.isfinite(values).all()
+            or np.any(values != np.floor(values))
+            or np.any(values < 0)
+            or np.any(values >= basis.natom)
+        ):
+            raise ValueError("grid owner is outside the molecular atom topology")
+        for value in values:
+            if seen:
+                digest.update(b",")
+            digest.update(str(int(value)).encode("ascii"))
+            seen += 1
+    if seen != point_count:
+        raise ValueError("grid owner topology coverage mismatch")
+    digest.update(
+        (
+            f'],"nao":{basis.nao},"natom":{basis.natom},'
+            f'"npoint":{point_count},'
+            '"schema":"generativeqc.stationary-xc-topology/v1"}'
+        ).encode("ascii")
+    )
+    return digest.hexdigest()
 
 
 def xc_regularization_identity(functional: typing.Any) -> typing.Any:
