@@ -452,8 +452,8 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   // linked profile and both spins. Size-dependent optimized schedules remain
   // provider choices; checked capacities, rather than oracle fixture sizes,
   // determine whether the complete owner fits. Exact Direct remains through-d
-  // generally. Only the qualified strict spherical PBE RKS profile may reuse
-  // the linked through-f Direct shell derivative source here.
+  // generally. Only the qualified strict spherical PBE RKS and WB97M-V
+  // profiles may reuse the linked through-f Direct shell derivative source.
   const bool exact_spherical_pbe_rks_f =
       exact && all_electron && maximum_angular == 3 &&
       execution_plan.semilocal_family == dft::SemilocalFamily::Pbe &&
@@ -468,7 +468,21 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
       options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
       options.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
       options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
-  const auto maximum_direct_angular = exact && !exact_spherical_pbe_rks_f ? 2U : 3U;
+  const bool exact_spherical_wb97mv_f =
+      exact && all_electron && maximum_angular == 3 &&
+      execution_plan.semilocal_family == dft::SemilocalFamily::Wb97mv &&
+      functional == dft::semilocal_family_code(dft::SemilocalFamily::Wb97mv) &&
+      execution_plan.range_exchange && execution_plan.nonlocal_correlation &&
+      !execution_plan.automatic_program && !execution_plan.generated_split_hybrid &&
+      !execution_plan.density_fitted_range_exchange && !execution_plan.d4_correction &&
+      !execution_plan.dispersion.kind && !execution_plan.dispersion.composite_profile &&
+      execution_plan.full_range_exchange == 0.0 && representation &&
+      *representation == core::kSphericalBasis &&
+      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
+      options.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+      options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
+  const auto maximum_direct_angular =
+      exact && !exact_spherical_pbe_rks_f && !exact_spherical_wb97mv_f ? 2U : 3U;
   if ((!r2scan_variational && maximum_angular > maximum_direct_angular) ||
       grid.partition_iterations != 3 ||
       (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !application && !budget_force) ||
