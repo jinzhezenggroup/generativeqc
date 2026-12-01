@@ -136,7 +136,18 @@ def test_calculator_binds_catalog_libxc_alias_without_offline_resolution(
     assert actual.energy == pytest.approx(reference.e_tot, abs=1e-8, rel=0)
 
 
-@pytest.mark.parametrize("selector", ["pbe-rks", "b3lyp-d3(bj)-rks"])
+@pytest.mark.parametrize(
+    "selector",
+    [
+        "lda-rks",
+        "lda-uks",
+        "pbe-rks",
+        "pbe-uks",
+        "r2scan-rks",
+        "r2scan-uks",
+        "b3lyp-d3(bj)-rks",
+    ],
+)
 def test_native_calculator_projects_default_functional_from_catalog_graph(
     library: ctypes.CDLL,
     monkeypatch: pytest.MonkeyPatch,
@@ -149,11 +160,12 @@ def test_native_calculator_projects_default_functional_from_catalog_graph(
 
     native_model = resolve_named_model(library, selector, _native.BACKEND_CPU_REFERENCE)
     assert native_model is not None
-    expected = next(
+    graph_functional = next(
         primitive.functional
         for primitive in native_model.graph.primitives
         if isinstance(primitive, ks.SemilocalXCPrimitive)
     )
+    _, expected = ks.resolve_ks_method(selector)
 
     def forbidden(*_args: Any, **_kwargs: Any) -> None:
         pytest.fail("selected native KS graph re-entered compiler functional lookup")
@@ -164,11 +176,16 @@ def test_native_calculator_projects_default_functional_from_catalog_graph(
     calculator = Calculator(method=selector, basis="sto-3g", initial_guess=None)
 
     assert calculator.ks_options.functional == expected
+    assert calculator.ks_options.functional.spin == graph_functional.spin
+    assert dict(calculator.ks_options.functional.components) == dict(
+        graph_functional.components
+    )
     if selector == "b3lyp-d3(bj)-rks":
         assert calculator._dispersion_method_ir.identity == native_model.graph.identity
         assert calculator.ks_options.method_ir.identity != native_model.graph.identity
     else:
         assert calculator.method_ir.identity == native_model.graph.identity
+    if selector == "pbe-rks":
         result = calculator.singlepoint(
             [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))],
             properties=("energy",),

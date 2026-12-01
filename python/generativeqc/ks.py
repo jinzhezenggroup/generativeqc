@@ -1150,7 +1150,7 @@ def resolve_ks_method(method: typing.Any) -> typing.Any:
 
 
 def _catalog_graph_functional(method_ir: MethodIR) -> FunctionalSpec:
-    """Project the default semilocal model from an authenticated catalog graph."""
+    """Project a default semilocal model without reopening the named registry."""
     semilocal = tuple(
         primitive
         for primitive in method_ir.primitives
@@ -1160,7 +1160,42 @@ def _catalog_graph_functional(method_ir: MethodIR) -> FunctionalSpec:
         raise RuntimeError(
             "native KS catalog graph must contain exactly one semilocal primitive"
         )
-    return semilocal[0].functional
+    functional_spec = semilocal[0].functional
+    if len(method_ir.primitives) != 1 or len(functional_spec.components) != 2:
+        return functional_spec
+
+    component_roles = tuple(
+        next(
+            (part for part in component.split("_") if part in ("X", "C")),
+            None,
+        )
+        for component, _ in functional_spec.components
+    )
+    if set(component_roles) != {"X", "C"}:
+        return functional_spec
+
+    # Pure named nodes serialize a generic FunctionalSpec identifier and
+    # correlation-first components. Preserve the public identity using only
+    # the authenticated graph's canonical method ID and component values.
+    canonical_components = tuple(
+        sorted(
+            functional_spec.components,
+            key=lambda item: (
+                0
+                if next(
+                    (part for part in item[0].split("_") if part in ("X", "C")),
+                    None,
+                )
+                == "X"
+                else 1
+            ),
+        )
+    )
+    return replace(
+        functional_spec,
+        identifier=method_ir.identifier,
+        components=canonical_components,
+    )
 
 
 def _named_functional(method_ir: MethodIR, identifier: str) -> FunctionalSpec:
