@@ -267,6 +267,25 @@ def _standalone_d4_inventory(
     return result
 
 
+def _cuda_gcp_inventory(counts: tuple[int, ...], library: Any) -> tuple[int, int, int]:
+    """Read native CUDA gCP owners and compute their equal-share charge."""
+    query = library.generativeqc_resource_ks_gcp_cuda_v1
+    query.argtypes = [ct.c_uint32, ct.POINTER(ct.c_uint64), ct.c_size_t]
+    query.restype = ct.c_int
+    layouts = {}
+    for count in set(counts):
+        output = (ct.c_uint64 * 2)()
+        if query(count, output, len(output)):
+            raise NotImplementedError(
+                "native CUDA gCP inventory rejected the shape/build"
+            )
+        layouts[count] = tuple(output)
+    host = checked_bytes(sum(layouts[count][0] for count in counts))
+    device = checked_bytes(sum(layouts[count][1] for count in counts))
+    equal_share = checked_bytes(len(counts) * sum(layouts[max(counts)]))
+    return host, device, equal_share
+
+
 def _r2scan3c_inventory(
     counts: tuple[int, ...], backend: str, library: Any
 ) -> dict[str, int]:
@@ -341,13 +360,12 @@ def d4_resource_request(
     )
     cpu_composite_program = (
         cpu_r2scan3c_host_program(library, method)
-        if backend == "cpu" and _native_ks and _cpu_native_only
+        if has_gcp and backend == "cpu" and _native_ks and _cpu_native_only
         else None
     )
-    composite = has_gcp and (
-        cuda_r2scan3c_resource_graph(method, backend)
-        or cpu_composite_program is not None
-    )
+    cpu_composite = cpu_composite_program is not None
+    cuda_composite = has_gcp and cuda_r2scan3c_resource_graph(method, backend)
+    composite = cpu_composite or cuda_composite
     if (
         len(specs) != 1
         or not isinstance(specs[0], D4Spec)
@@ -368,10 +386,13 @@ def d4_resource_request(
     if (
         not _native_ks
         or (
-            not composite
+            not cpu_composite
             and not hasattr(library, "generativeqc_ks_d4_resource_query_v1")
         )
-        or (composite and not hasattr(library, "generativeqc_resource_ks_r2scan3c_v1"))
+        or (
+            cuda_composite
+            and not hasattr(library, "generativeqc_resource_ks_gcp_cuda_v1")
+        )
         or (
             backend == "cpu"
             and not _cpu_native_only
@@ -393,7 +414,7 @@ def d4_resource_request(
         "device_id": device_id,
         "inventory_version": 1,
         "inventory_owner": "native-ks-r2scan3c-layout-v1"
-        if composite
+        if cpu_composite
         else "native-ks-d4-layout-v1",
         "maximum_bytes": maximum_bytes,
         "method_ir_identity": method.identity,
@@ -401,7 +422,7 @@ def d4_resource_request(
         if composite
         else "retained-native-ks-d4",
     }
-    if cpu_composite_program is not None:
+    if cpu_composite:
         controls["bound_catalog_manifest_identity"] = method.manifest_identity
     identity = ResourceIdentity(
         method.identifier,
@@ -438,10 +459,15 @@ def d4_resource_request(
         )
     inventory = (
         _r2scan3c_inventory(counts, backend, library)
-        if composite
+        if cpu_composite
         else _ks_d4_inventory(counts, backend, library)
     )
     required = inventory["minimum_maximum_bytes"]
+    if cuda_composite:
+        gcp_host, gcp_device, gcp_minimum = _cuda_gcp_inventory(counts, library)
+        inventory["gcp_host_bytes"] = gcp_host
+        inventory["gcp_device_bytes"] = gcp_device
+        required = checked_bytes(required + gcp_minimum)
     if required > maximum_bytes:
         return ResourceRequest(
             name,
@@ -523,7 +549,7 @@ def d4_resource_request(
             ("maximum_bytes", str(maximum_bytes)),
             *(
                 (("bound_catalog_manifest_identity", method.manifest_identity),)
-                if cpu_composite_program is not None
+                if cpu_composite
                 else ()
             ),
             *((key, str(inventory[key])) for key in _KEYS),

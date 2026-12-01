@@ -8,6 +8,7 @@ import os
 from dataclasses import replace
 from itertools import product
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -506,6 +507,52 @@ def test_composite_inventory_composes_each_item_before_equal_shares(
     ]
     assert fleet["minimum_maximum_bytes"] == max(charges) * len(counts)
     assert charges == [item["minimum_maximum_bytes"] for item in separate]
+
+
+def test_cuda_composite_budget_uses_the_split_native_inventory() -> None:
+    """The CUDA quote only needs the existing D4 and gCP layout entry points."""
+
+    def d4_layout(backend: int, counts: Any, size: int, output: Any) -> int:
+        receipt = ct.cast(output, ct.POINTER(_native.D4RuntimeDiagnostic)).contents
+        receipt.backend = backend
+        receipt.system_count = receipt.worker_blocks = receipt.workspace_slots = size
+        receipt.total_atoms = sum(counts)
+        receipt.maximum_atoms = max(counts)
+        receipt.plan_host_bytes, receipt.execution_host_bytes = 100, 80
+        receipt.device_bytes, receipt.maximum_bytes = 20, 230
+        return _native.STATUS_SUCCESS
+
+    def gcp_layout(count: int, output: Any, size: int) -> int:
+        assert size == 2
+        output[0], output[1] = 4 * count, 8 * count
+        return _native.STATUS_SUCCESS
+
+    parameters = {
+        "method": resolve_method("R2SCAN-3c"),
+        "backend": "cuda",
+        "library": SimpleNamespace(
+            generativeqc_ks_d4_resource_query_v1=d4_layout,
+            generativeqc_resource_ks_gcp_cuda_v1=gcp_layout,
+        ),
+        "_native_ks": True,
+    }
+    numbers = ((1, 1), (8, 1, 1))
+    minimum = 230 + 2 * (4 + 8) * 3
+    short = resources_d4.d4_resource_request(
+        numbers, maximum_bytes=minimum - 1, **parameters
+    )
+    assert short.infeasible_reason and not short.candidates
+    exact = resources_d4.d4_resource_request(
+        numbers, maximum_bytes=minimum, **parameters
+    )
+    estimates = {row.name: row.bytes for row in exact.candidates[0].estimates}
+    assert estimates["D4 retained CUDA owner"] == 20
+    assert estimates["gCP host staging"] == 20
+    assert estimates["gCP retained CUDA owner"] == 40
+    assert (
+        json.loads(exact.identity.schedule)["inventory_owner"]
+        == "native-ks-d4-layout-v1"
+    )
 
 
 def test_cuda_composite_budget_includes_gcp_and_an_equal_share_cap(
