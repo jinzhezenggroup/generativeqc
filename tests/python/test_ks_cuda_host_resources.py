@@ -129,15 +129,13 @@ def test_native_ragged_host_fleet_matches_portable_lifetimes(
 
 @pytest.mark.parametrize("method", ("lda-rks", "pbe-rks", "lda-uks", "pbe-uks"))
 @pytest.mark.parametrize("schedule", ("device_fused", "host_unfused"))
-@pytest.mark.parametrize("native_device", (False, True))
-def test_public_bounds_legacy_compatibility_and_exact_budgets(
+def test_public_bounds_native_composition_and_exact_budgets(
     library: typing.Any,
     monkeypatch: pytest.MonkeyPatch,
     method: str,
     schedule: str,
-    native_device: bool,
 ) -> None:
-    """Real host ownership composes with native or older device-fleet protocols."""
+    """Native host ownership and device/provider totals remain independently budgeted."""
     monkeypatch.setattr(resources_ks, "_cuda_library_identity", lambda _: {})
     monkeypatch.setattr(
         resources_ks,
@@ -160,27 +158,24 @@ def test_public_bounds_legacy_compatibility_and_exact_budgets(
         "method": method,
         "ks_options": KsOptions(xc_schedule=schedule),
     }
-    selected = (
-        library
-        if native_device
-        else LibraryView(library, "generativeqc_resource_ks_cuda_fleet_v1")
-    )
     native = estimate_ks_resources(
-        systems, library=selected, **settings
+        systems, library=library, **settings
     ).require_feasible()
-    legacy = estimate_ks_resources(
-        systems,
-        library=LibraryView(selected, "generativeqc_resource_ks_cuda_host_fleet_v1"),
-        **settings,
-    ).require_feasible()
-    assert native.peak_bytes == legacy.peak_bytes
-    assert native.resident_bytes == legacy.resident_bytes
-    assert native.requests[0].candidates == legacy.requests[0].candidates
-    assert native.identity != legacy.identity
     controls = json.loads(native.requests[0].identity.schedule)
     assert controls["cuda_host_fleet_composition"] == "native-declared-capacity"
+    estimates = {
+        item.name: item.bytes for item in native.requests[0].candidates[0].estimates
+    }
+    assert estimates["all KS device state"] > 0
+    assert estimates["all KS device coulomb"] > 0
     rows = json.loads(
         dict(native.requests[0].candidates[0].decisions)["item_host_inventory"]
+    )
+    device_rows = json.loads(
+        dict(native.requests[0].candidates[0].decisions)["item_device_inventory"]
+    )
+    assert estimates["all KS matrix-provider retention allowance"] == sum(
+        row["matrix_provider"] for row in device_rows
     )
     retained = sum(row["retained"] for row in rows)
     assert native.resident_bytes[
@@ -190,17 +185,97 @@ def test_public_bounds_legacy_compatibility_and_exact_budgets(
         host_bytes=native.peak_bytes["host"], device_bytes=native.peak_bytes["device"]
     )
     estimate_ks_resources(
-        systems, library=selected, budget=budget, **settings
+        systems, library=library, budget=budget, **settings
     ).require_feasible()
     short = ResourceBudget(
         host_bytes=budget.host_bytes - 1, device_bytes=budget.device_bytes
     )
     assert (
-        estimate_ks_resources(
-            systems, library=selected, budget=short, **settings
-        ).status
+        estimate_ks_resources(systems, library=library, budget=short, **settings).status
         == "infeasible"
     )
+
+
+@pytest.mark.parametrize(
+    ("hidden_symbol", "diagnostic"),
+    (
+        (
+            "generativeqc_resource_ks_cuda_host_fleet_v1",
+            "CUDA KS host fleet inventory",
+        ),
+        ("generativeqc_resource_ks_cuda_fleet_v1", "CUDA KS fleet inventory"),
+    ),
+)
+def test_selected_cuda_runtime_without_fleet_composition_is_unsupported(
+    library: typing.Any,
+    monkeypatch: pytest.MonkeyPatch,
+    hidden_symbol: str,
+    diagnostic: str,
+) -> None:
+    """Selected native absence cannot retry Python fleet-capacity arithmetic."""
+    monkeypatch.setattr(resources_ks, "_cuda_library_identity", lambda _: {})
+
+    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+        pytest.fail("selected CUDA fleet absence retried Python capacity arithmetic")
+
+    monkeypatch.setattr(resources_ks, "_item_host_inventory", forbidden)
+    monkeypatch.setattr(resources_ks, "_cuda_item_inventory", forbidden)
+    plan = estimate_ks_resources(
+        [[(1, (0, 0, -0.7)), (1, (0, 0, 0.7))]],
+        backend="cuda",
+        library=LibraryView(library, hidden_symbol),
+    )
+    assert plan.status == "unsupported"
+    assert diagnostic in plan.requests[0].unsupported_reason
+
+
+def test_public_fitted_quote_keeps_host_device_and_provider_reservations(
+    library: typing.Any,
+) -> None:
+    """Fitted host capacity cannot replace its Fock or matrix-provider quotes."""
+    assert hasattr(library, "generativeqc_resource_prepared_df_fock_cuda_v1")
+    systems = [
+        [
+            (8, (0.0, 0.0, 0.0)),
+            (1, (0.0, -1.43, 1.1)),
+            (1, (0.0, 1.43, 1.1)),
+        ]
+    ]
+    options = {
+        "backend": "cuda",
+        "method": "pbe-rks",
+        "basis": "def2-SVP",
+        "library": library,
+        "_fitted": (None, 0, 1e-10),
+    }
+    plan = estimate_ks_resources(systems, **options).require_feasible()
+    candidate = plan.requests[0].candidates[0]
+    estimates = {item.name: item.bytes for item in candidate.estimates}
+    assert estimates["all KS fitted Fock host envelopes"] > 0
+    assert estimates["all KS device coulomb"] > 0
+    assert estimates["all KS matrix-provider retention allowance"] > 0
+    rows = json.loads(dict(candidate.decisions)["item_host_inventory"])
+    host_fock = estimates["all KS fitted Fock host envelopes"]
+    assert plan.resident_bytes["host"] == (
+        sum(row["retained"] for row in rows)
+        + host_fock
+        + resources_ks.SNAPSHOT_GRID_CACHE_BYTES
+    )
+    exact = ResourceBudget(
+        host_bytes=plan.peak_bytes["host"], device_bytes=plan.peak_bytes["device"]
+    )
+    estimate_ks_resources(systems, budget=exact, **options).require_feasible()
+    for short in (
+        ResourceBudget(
+            host_bytes=exact.host_bytes - 1, device_bytes=exact.device_bytes
+        ),
+        ResourceBudget(
+            host_bytes=exact.host_bytes, device_bytes=exact.device_bytes - 1
+        ),
+    ):
+        assert estimate_ks_resources(systems, budget=short, **options).status == (
+            "infeasible"
+        )
 
 
 @pytest.mark.parametrize(
@@ -281,12 +356,16 @@ def test_host_fleet_does_not_interpret_cuda_nonlocal_subbudget(
         library, items, backend="cuda", **settings
     )
     assert cuda_host is not None and cuda_host[0][0]["nonlocal_provider"] > 1
-    assert (
+    with pytest.raises(NotImplementedError, match="CUDA KS host fleet inventory"):
         resources_ks._native_host_fleet_inventory(
             LibraryView(library, "generativeqc_resource_ks_cuda_host_fleet_v1"),
             items,
             backend="cuda",
             **settings,
+        )
+    assert (
+        resources_ks._native_host_fleet_inventory(
+            None, items, backend="cuda", **settings
         )
         is None
     )

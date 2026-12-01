@@ -106,9 +106,8 @@ def test_native_authority_does_not_retry_portable_or_load_a_provider(
     assert resources_hf._ecp_workspace(item(), cuda=cuda, library=library) == expected
 
 
-@pytest.mark.parametrize("loaded", (None, SimpleNamespace()))
-def test_legacy_and_library_free_sizing_never_load_native_code(
-    monkeypatch: pytest.MonkeyPatch, loaded: typing.Any
+def test_library_free_sizing_never_loads_native_code(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     expected = resources_hf._ecp_workspace(item(), cuda=True)
 
@@ -116,7 +115,20 @@ def test_legacy_and_library_free_sizing_never_load_native_code(
         pytest.fail("portable metadata sizing implicitly loaded native code")
 
     monkeypatch.setattr(_native, "load_library", forbidden)
-    assert resources_hf._ecp_workspace(item(), cuda=True, library=loaded) == expected
+    assert resources_hf._ecp_workspace(item(), cuda=True) == expected
+
+
+def test_selected_cuda_library_without_ecp_inventory_is_unsupported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A selected CUDA runtime cannot substitute Python ECP capacity arithmetic."""
+
+    def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+        pytest.fail("selected CUDA ECP inventory retried portable capacity arithmetic")
+
+    monkeypatch.setattr(resources_hf, "_portable_ecp_workspace", forbidden)
+    with pytest.raises(NotImplementedError, match="selected CUDA library lacks"):
+        resources_hf._ecp_workspace(item(), cuda=True, library=SimpleNamespace())
 
 
 def test_all_electron_topology_needs_no_ecp_query_or_policy(
@@ -420,7 +432,6 @@ def test_cpu_ecp_force_capacity_uses_active_shells_and_retains_fragments(
 
 @pytest.mark.parametrize("method", ("rhf", "pbe-rks"))
 @pytest.mark.parametrize("native_ecp", (False, True))
-@pytest.mark.parametrize("native_host_fleet", (False, True))
 def test_deferred_cuda_library_records_the_actual_ecp_owners(
     library: typing.Any,
     basis: BasisSet,
@@ -428,16 +439,17 @@ def test_deferred_cuda_library_records_the_actual_ecp_owners(
     monkeypatch: pytest.MonkeyPatch,
     method: str,
     native_ecp: bool,
-    native_host_fleet: bool,
 ) -> None:
     """Implicit and explicit loads retain the same actual sizing provenance."""
     selected = SimpleNamespace(**vars(cuda_layout_library))
+    selected.generativeqc_resource_ks_cuda_host_fleet_v1 = (
+        library.generativeqc_resource_ks_cuda_host_fleet_v1
+    )
+    selected.generativeqc_resource_ks_cuda_fleet_v1 = (
+        library.generativeqc_resource_ks_cuda_fleet_v1
+    )
     if not native_ecp:
         del selected.generativeqc_resource_ecp_workspace_v1
-    if native_host_fleet:
-        selected.generativeqc_resource_ks_cuda_host_fleet_v1 = (
-            library.generativeqc_resource_ks_cuda_host_fleet_v1
-        )
 
     def load_library(*, device: str) -> typing.Any:
         assert device == "cpu"
@@ -447,7 +459,19 @@ def test_deferred_cuda_library_records_the_actual_ecp_owners(
     estimate = estimate_hf_resources if method == "rhf" else estimate_ks_resources
     systems = [[("Na", (0, 0, 0)), ("H", (0, 0, 3))]]
     options = {"basis": basis, "method": method, "backend": "cuda"}
-    plan = estimate(systems, **options).require_feasible()
+    plan = estimate(systems, **options)
+    if not native_ecp:
+        assert not plan.requests[0].candidates
+        assert "selected CUDA library lacks the ECP workspace inventory" in (
+            plan.requests[0].unsupported_reason
+        )
+        controls = json.loads(plan.requests[0].identity.schedule)
+        owner = "ecp_inventory" if method == "rhf" else "ecp_host_inventory"
+        assert controls[owner] == "unavailable"
+        with pytest.raises(NotImplementedError, match="selected CUDA library lacks"):
+            plan.require_feasible()
+        return
+    plan.require_feasible()
     explicit = estimate(systems, library=selected, **options).require_feasible()
     assert plan.requests == explicit.requests
     assert plan.peak_bytes == explicit.peak_bytes
