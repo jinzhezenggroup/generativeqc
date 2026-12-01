@@ -187,6 +187,8 @@ def emit_range_cuda_provider(
     version: int,
     science: str,
     function: str,
+    *,
+    stationary: bool,
 ) -> str:
     """Launch the shared host-range variational body on physical spin features.
 
@@ -209,13 +211,14 @@ def emit_range_cuda_provider(
             _emit_adapter(provider, f"host_range_{code:x}"),
             emit_point_traversal(),
             emit_automatic_point_kernel(),
+            emit_stationary_point_kernel() if stationary else "",
             _emit_launchers(
                 code,
                 feature_terms,
                 provider,
                 density_only=False,
                 equal_spin_specialization=False,
-                stationary=False,
+                stationary=stationary,
             ),
             "}  // namespace",
         )
@@ -227,7 +230,8 @@ def emit_range_cuda_provider(
 namespace generativeqc::dft::cuda_xc_detail::{provider} {{
 const CudaXcPointProgram program{{
     "{identifier}", "{science}", "{identity}", 0x{code:x}U, {mask}U, {version}U,
-    {feature_terms}, &launch, &launch_batch, {{}}, "{science}", nullptr}};
+    {feature_terms}, &launch, &launch_batch, {{}}, "{science}", nullptr,
+    {"&launch_stationary" if stationary else "nullptr"}}};
 }}
 """
     )
@@ -251,6 +255,17 @@ def _emit_stationary_launcher(
     feature_terms: int, provider_name: str, *, density_only: bool
 ) -> str:
     """Preserve the full physical-spin differential of literal force providers."""
+    restricted = (
+        f"""  if (spins == 1) {{
+    stationary_evaluate_points<{feature_terms}, {provider_name}_equal_spin>
+        <<<generativeqc_tensor::blocks(count, 128), 128, 0, stream>>>(
+            features, count, output, error, producer_error);
+    return;
+  }}
+"""
+        if density_only
+        else ""
+    )
     return f"""
 void launch_stationary(cudaStream_t stream, const double* features, std::size_t count,
                       std::size_t spins, DevicePointValue* output, int* error,
@@ -260,14 +275,9 @@ void launch_stationary(cudaStream_t stream, const double* features, std::size_t 
     throw std::invalid_argument("incompatible automatic stationary point tile");
   // Preserve the force contract: U1 for density-only RKS, P2 otherwise.
   // Equal-spin SCF scheduling must not silently change this point differential.
-  if ({"spins == 1" if density_only else "false"})
-    stationary_evaluate_points<{feature_terms}, {provider_name}_equal_spin>
-        <<<generativeqc_tensor::blocks(count, 128), 128, 0, stream>>>(
-            features, count, output, error, producer_error);
-  else
-    stationary_evaluate_points<{feature_terms}, {provider_name}>
-        <<<generativeqc_tensor::blocks(count, 128), 128, 0, stream>>>(
-            features, count, output, error, producer_error);
+{restricted}  stationary_evaluate_points<{feature_terms}, {provider_name}>
+      <<<generativeqc_tensor::blocks(count, 128), 128, 0, stream>>>(
+          features, count, output, error, producer_error);
 }}
 """
 

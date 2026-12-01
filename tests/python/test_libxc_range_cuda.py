@@ -4,9 +4,17 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
+import sys
+from pathlib import Path
 
+import numpy as np
 import pytest
 from generativeqc_compiler.method.host_range_point import points
+from generativeqc_compiler.method.stationary_native_cuda import (
+    emit_native_stationary_profile_cpp,
+    native_stationary_profile,
+)
 from generativeqc_compiler.xc.host_range_point import emit_point
 
 from tools.generate_cli_method_catalog import _row
@@ -54,6 +62,101 @@ def test_range_package_uses_the_same_point_science_as_host() -> None:
         for spin in ("unpolarized", "polarized"):
             row = _row(entry.plan.method.identifier, spin)
             assert row.cpu and row.cuda, row.reason
+
+
+def test_default_range_force_package_has_both_spin_bindings() -> None:
+    """Generation admits every recipe without a method-specific numerical fixture."""
+    generator = (
+        Path(__file__).resolve().parents[2] / "tools/generate_native_stationary_cuda.py"
+    )
+    profiles = set(
+        subprocess.check_output(
+            [sys.executable, str(generator), "--list-automatic-aot-profiles"], text=True
+        )
+        .strip()
+        .split(";")
+    )
+    for entry in points():
+        for spin in ("rks", "uks"):
+            profile = f"libxc_{entry.code}_{spin}"
+            assert profile in profiles
+            binding = emit_native_stationary_profile_cpp(profile)
+            assert f"{entry.code}U" in binding
+            plan = native_stationary_profile(profile).plan
+            assert ("nonlocal_ao" in plan.external_source_names) == (
+                entry.plan.nonlocal_correlation is not None
+            )
+            for operator, source in (
+                ("short-range", "exchange_short_range"),
+                ("long-range", "exchange_long_range"),
+            ):
+                assert (source in plan.external_source_names) == any(
+                    term.operator == operator for term in entry.plan.exchange
+                )
+
+
+@pytest.mark.parametrize(
+    ("method", "charge", "nonlocal_grid"),
+    (
+        ("wb97x-rks", 0, False),
+        ("wb97x-uks", 1, False),
+        ("libxc-rks:HYB_GGA_XC_WB97", 0, False),
+        ("libxc-uks:HYB_GGA_XC_LC_QTP", 1, False),
+        ("libxc-rks:HYB_GGA_XC_WB97X_V", 0, True),
+        ("libxc-uks:MGGA_XC_B97M_V", 1, True),
+    ),
+)
+def test_native_range_cuda_force_matches_reconverged_energy(
+    method: str, charge: int, nonlocal_grid: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recover the moving-grid force independently from displaced energy solves."""
+    if not os.environ.get("GENERATIVEQC_LIBXC_RANGE_FORCE_CUDA"):
+        pytest.skip("opt-in native range/VV10 analytic force gate")
+    assert os.environ.get("SLURM_JOB_ID") and os.environ.get("CUDA_VISIBLE_DEVICES")
+    from generativeqc import Calculator, GridSpec, KsOptions
+    from test_r1_native_forces import forbid_python_force
+
+    forbid_python_force(monkeypatch)
+    calculator = Calculator(
+        method=method,
+        basis="sto-3g",
+        device="cuda",
+        initial_guess=None,
+        ks_options=KsOptions(
+            grid=GridSpec.treutler(2),
+            nonlocal_grid=GridSpec.treutler(0) if nonlocal_grid else None,
+        ),
+        energy_tolerance=1e-13,
+        density_tolerance=1e-11,
+        max_iterations=200,
+    )
+    assert "forces" in calculator.capabilities.supported_properties
+    atoms = (("Li", (0.0, 0.0, 0.0)), ("H", (0.1, 0.2, 3.05)))
+    assert calculator._default_properties() == {"energy"}
+    plan = calculator.estimate_resources(
+        [atoms],
+        charges=[charge],
+        multiplicities=[charge + 1],
+        properties=("energy", "forces"),
+    ).require_feasible()
+    assert plan.peak_bytes["device"] > 0
+    central = calculator.singlepoint(
+        atoms, charge=charge, multiplicity=charge + 1, properties=("energy", "forces")
+    )
+    assert central.converged and central.forces is not None
+    step = 1e-4
+    energies = []
+    for direction in (-1, 1):
+        displaced = (atoms[0], ("H", (0.1, 0.2, 3.05 + direction * step)))
+        result = calculator.singlepoint(
+            displaced, charge=charge, multiplicity=charge + 1, properties=("energy",)
+        )
+        assert result.converged and result.forces is None
+        energies.append(result.energy)
+    assert central.forces[1, 2] == pytest.approx(
+        -(energies[1] - energies[0]) / (2 * step), abs=2e-6, rel=0
+    )
+    np.testing.assert_allclose(np.sum(central.forces, axis=0), 0, atol=2e-8, rtol=0)
 
 
 @pytest.mark.parametrize(

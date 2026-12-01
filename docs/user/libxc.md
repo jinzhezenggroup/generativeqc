@@ -94,12 +94,14 @@ CUDA builds, including local source builds, compile the complete structurally
 representable automatic Libxc catalog for their selected CUDA architectures by
 default. See the [build guide](../developer/build.md) for package overrides.
 Packaging is not molecular SCF/force qualification for every registration.
-Generated range/VV10 recipes provide CUDA energy/SCF in the device-fused,
-all-electron strict-FP64 path. They do not acquire CUDA analytic derivatives
-through this point package. Specialized providers keep their existing products.
+Generated range/VV10 recipes also build both spin layouts of the native
+analytic force by default. The force includes the exact exchange operators
+present in the recipe and the VV10 response, including an independent VV10
+grid when requested. Specialized providers keep their existing products.
 Energy remains the default in one-shot and prepared calls:
 
 ```python
+calculator = Calculator(method="wb97x-rks", basis="sto-3g", device="cuda")
 result = calculator.singlepoint(atoms, properties=("energy", "forces"))
 ```
 

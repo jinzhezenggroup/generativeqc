@@ -131,10 +131,14 @@ def test_prepared_admission_retains_graph_and_capacity(
         '#include "dft/r2scan_rvv10_model.hpp"\n'
         '#include "dft/semilocal_family.hpp"\n'
         '#include "dft/cuda_stationary_capacity.hpp"\n'
+        '#include "dft/host_range_program.hpp"\n'
         '#include "methods/named_ks_catalog.hpp"\n'
         + emit_native_stationary_registry_cpp(("pbe_rks", "pbe_uks", "m06_2x_rks"))
         + r"""
 namespace generativeqc::dft {
+namespace generated {
+std::span<const HostRangePoint> host_range_points() noexcept { return {}; }
+}
 std::size_t numeric(std::size_t, std::size_t, std::size_t, std::size_t,
                     std::size_t, std::size_t spin, std::size_t, bool cached) {
   return 1000 + 10 * spin + (cached ? 1000 : 0);

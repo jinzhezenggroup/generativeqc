@@ -214,9 +214,10 @@ generativeqc_status consume_prepared_cuda_direct_rsh_energy_derivatives_device(
   const bool valid_primary = primary.backend == FockBackend::Cuda && p.derivative_order == 0 &&
                              p.coulomb.present &&
                              p.coulomb.approximation == FockApproximation::Exact &&
-                             p.coulomb.op == FockOperator::FullRange && p.exchange.present &&
-                             p.exchange.approximation == FockApproximation::Exact &&
-                             p.exchange.op == FockOperator::FullRange;
+                             p.coulomb.op == FockOperator::FullRange &&
+                             (!p.exchange.present ||
+                              (p.exchange.approximation == FockApproximation::Exact &&
+                               p.exchange.op == FockOperator::FullRange));
   const bool valid_correction =
       long_range_correction.backend == FockBackend::Cuda && c.derivative_order == 0 &&
       c.spin == p.spin && !c.coulomb.present && c.exchange.present &&
@@ -227,7 +228,7 @@ generativeqc_status consume_prepared_cuda_direct_rsh_energy_derivatives_device(
     detail = "prepared CUDA resident RSH derivative has incompatible scientific identity";
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   }
-  if (c.exchange.omega == 0.3 && c.exchange.coefficient != 0.0 &&
+  if (p.exchange.present && c.exchange.omega == 0.3 && c.exchange.coefficient != 0.0 &&
       std::isfinite(p.exchange.coefficient / c.exchange.coefficient)) {
     // Preserve the host derivative adapter's specialized full/LR traversals.
     // Both callbacks borrow the same prepared stream: the consumer must copy
@@ -255,9 +256,10 @@ generativeqc_status consume_prepared_cuda_direct_rsh_energy_derivatives_device(
   }
   // Other radial schedules, and vanishing/too-small corrections for which
   // recomposition has no finite ratio, retain the complete fused source.
+  const auto short_weight = p.exchange.present ? p.exchange.coefficient : 0.0;
   return consume_cuda_direct_shell_rsh_energy_derivatives_device(
-      source, p.spin, p.coulomb.coefficient, p.exchange.coefficient,
-      p.exchange.coefficient + c.exchange.coefficient, c.exchange.omega, density, beta,
+      source, p.spin, p.coulomb.coefficient, short_weight,
+      short_weight + c.exchange.coefficient, c.exchange.omega, density, beta,
       matrix_elements, consumer, detail);
 }
 

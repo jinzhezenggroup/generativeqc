@@ -159,6 +159,10 @@ preset explicitly enables AOT and leaves the selection empty (full catalog).
 Release CI compares the dispatch cases against the live structural registry;
 a partial release bundle fails the build. Build contents do not confer
 scientific qualification or imply support for all derivatives.
+The default `GENERATIVEQC_STATIONARY_AOT_PROFILES=auto` includes the matching
+RKS/UKS analytic-force bindings for the automatic point catalog, including
+range-separated and VV10 recipes. An explicit stationary profile subset can
+leave a linked point usable for energy without admitting forces.
 
 
 `GENERATIVEQC_ENABLE_CXX_PCH=ON` is an opt-in clean-build experiment that

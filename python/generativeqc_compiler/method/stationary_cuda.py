@@ -44,9 +44,11 @@ from generativeqc_compiler.xc.automatic_semilocal import (
     automatic_scf_domain,
 )
 from generativeqc_compiler.xc.geometry_cuda import emit_geometry_cuda
+from generativeqc_compiler.xc.host_range_point import DOMAIN as RANGE_WORK_DOMAIN
 
 from ._generated_stationary_aot_profiles import STATIONARY_AOT_BUILD_PROFILES
 from .bulk_ks import automatic_method
+from .host_range_point import points as range_points
 from .spec import SemilocalXCPrimitive, resolve_method
 from .stationary_becke_phased import emit_stationary_phased_becke_cuda
 from .stationary_gradient import (
@@ -399,11 +401,12 @@ __device__ bool geometry_point_setup(generativeqc::dft::GridTaskView view,
   // The exact shared SCF point model, including vacuum/spin boundaries.
   xc = StationaryPointValue{};
 #if defined(GENERATIVEQC_NATIVE_STAGED_POINT)
-  // In this compiled ABI, external is the owner's typed point tile. The
-  // ordinary six-channel nonlocal seed ABI remains in the fused consumers.
-  // Its allocation, producer and same-stream lifetime are bound by the owner.
+  // A zero stride denotes the owned typed point tile. A positive stride
+  // denotes borrowed six-channel nonlocal cotangents, as in fused geometry.
   if (!external || *error) { atomicExch(error, 1); return false; }
-  xc = reinterpret_cast<const StationaryPointValue*>(external)[p];
+  if (!external_stride)
+    xc = reinterpret_cast<const StationaryPointValue*>(external)[p];
+  else
 #else
   if constexpr (std::is_same_v<Arithmetic, float>) {
     if (external) {
@@ -418,7 +421,9 @@ __device__ bool geometry_point_setup(generativeqc::dft::GridTaskView view,
       return false;
     }
     xc = stationary_evaluate_restricted_point(rho, g, tau);
-  } else if (external) {
+  } else if (external)
+#endif
+  {
     // Nonlocal E supplies partials in total rho/sigma, explicit pair
     // coordinates and both weight legs. Device-resident callers may lend a
     // full-grid [6,stride] seed owner and select one tile by offset, avoiding
@@ -440,12 +445,17 @@ __device__ bool geometry_point_setup(generativeqc::dft::GridTaskView view,
     xc.energy = seed[5];
     for (size_t s = 0; s < 2; ++s) {
       xc.rho[s] = seed[0];
-      for (size_t k = 0; k < 3; ++k)
-        xc.gradient[s][k] = 2.0 * seed[1] * (g[0][k] + g[1][k]);
+      for (size_t k = 0; k < 3; ++k) {
+        const double total_gradient = stationary_coefficients > 1
+            ? view.features[(k + 1) * np + p] + view.features[(k + 6) * np + p] : 0.0;
+        xc.gradient[s][k] = 2.0 * seed[1] * total_gradient;
+      }
     }
     for (size_t k = 0; k < 3; ++k)
       grad[3 * na + 3 * owner + k] += seed[2 + k];
-  } else {
+  }
+#if !defined(GENERATIVEQC_NATIVE_STAGED_POINT)
+  else {
     // Inline and precomputed consumers must share the producer's same-spin
     // proof. Otherwise only the mixed point inherits this exact optimization.
     if constexpr (stationary_restricted_point_capable)
@@ -1035,7 +1045,7 @@ class StationaryAotProfile:
         # The profile identifies package contents; it does not grant capability.
         method = (
             automatic_method(self.method, spin=self.spin)
-            if self.name.startswith("libxc_")
+            if self.name.startswith("libxc_") and self.point_model != RANGE_WORK_DOMAIN
             else resolve_method(self.method, spin=self.spin)
         )
         return StationaryGradientPlan(
@@ -1059,7 +1069,7 @@ QUALIFIED_STATIONARY_AOT_PROFILE_NAMES = tuple(
 # choose a bounded package. The selected graph is authenticated during emission.
 AUTOMATIC_STATIONARY_AOT_PROFILE_NAMES = tuple(
     f"libxc_{entry.code}_{spin}"
-    for entry in automatic_registry_entries()
+    for entry in (*automatic_registry_entries(), *range_points())
     for spin in ("rks", "uks")
 )
 AVAILABLE_STATIONARY_AOT_PROFILE_NAMES = (
@@ -1166,6 +1176,15 @@ def _qualified_aot_profile(name: str) -> StationaryAotProfile:
     match = re.fullmatch(r"libxc_([1-9][0-9]*)_(rks|uks)", name)
     if match:
         code = int(match[1])
+        for point in range_points():
+            if code == point.code:
+                return StationaryAotProfile(
+                    f"libxc_{code}",
+                    code,
+                    point.plan.method.identifier,
+                    "unpolarized" if match[2] == "rks" else "polarized",
+                    point_model=RANGE_WORK_DOMAIN,
+                )
         functional = automatic_functional_name(code)
         return StationaryAotProfile(
             f"libxc_{code}",

@@ -19,7 +19,12 @@ DOMAIN_VERSION = 0x49545901
 
 
 def emit_point(
-    spec: FunctionalSpec, code: int, *, direct_libxc: bool, cuda: bool = False
+    spec: FunctionalSpec,
+    code: int,
+    *,
+    direct_libxc: bool,
+    cuda: bool = False,
+    stationary: bool = False,
 ) -> str:
     """Differentiate the continued energy in original Cartesian spin coordinates."""
     if direct_libxc:
@@ -114,7 +119,13 @@ def emit_point(
         from .automatic_cuda import emit_range_cuda_provider
 
         return emit_range_cuda_provider(
-            spec.identifier, code, ingredient_mask, DOMAIN_VERSION, digest, function
+            spec.identifier,
+            code,
+            ingredient_mask,
+            DOMAIN_VERSION,
+            digest,
+            function,
+            stationary=stationary,
         )
     return (
         function

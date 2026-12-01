@@ -381,16 +381,18 @@ void launch_geometry(Owner& owner, cudaStream_t stream, generativeqc::dft::GridT
                      const generativeqc_grid_adjoint::CenterPair* center_pairs, int* error,
                      bool restricted_point = false, bool fp32_geometry = false) {
 #if defined(GENERATIVEQC_NATIVE_STAGED_POINT)
-  if (!owner.point_launcher || !owner.staged_points || external || fp32_geometry)
+  if (fp32_geometry || (!external && (!owner.point_launcher || !owner.staged_points)))
     throw std::invalid_argument("staged stationary geometry has no matching point producer");
-  cuda_check(cudaPeekAtLastError());
-  owner.point_launcher(stream, view.features, view.npoint, owner.spin_blocks, owner.staged_points,
-                       error, view.error);
-  cuda_check(cudaPeekAtLastError());
-  external = reinterpret_cast<const double*>(owner.staged_points);
-  ++owner.launches;
-  ++owner.staged_point_launches;
-  owner.staged_point_count += view.npoint;
+  if (!external) {
+    cuda_check(cudaPeekAtLastError());
+    owner.point_launcher(stream, view.features, view.npoint, owner.spin_blocks, owner.staged_points,
+                         error, view.error);
+    cuda_check(cudaPeekAtLastError());
+    external = reinterpret_cast<const double*>(owner.staged_points);
+    ++owner.launches;
+    ++owner.staged_point_launches;
+    owner.staged_point_count += view.npoint;
+  }
 #endif
   if (!owners && !points_per_atom && owner.molecular_points) {
     stationary_grid_owners<<<blocks(view.npoint, 128), 128, 0, stream>>>(

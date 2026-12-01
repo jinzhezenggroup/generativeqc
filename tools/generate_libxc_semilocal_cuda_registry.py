@@ -124,6 +124,11 @@ def emit_shard(
                 item.code,
                 direct_libxc=item.uses_direct_libxc,
                 cuda=True,
+                stationary=force_profiles is None
+                or any(
+                    f"libxc_{item.code}_{spin}" in force_profiles
+                    for spin in ("rks", "uks")
+                ),
             )
             for item in range_points[index::SHARD_COUNT]
         ]

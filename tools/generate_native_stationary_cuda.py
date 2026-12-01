@@ -84,16 +84,14 @@ def main() -> None:
             {name.upper() for name in args.functional} if args.functional else None
         )
         entries = automatic_registry_entries()
-        energy_only = {point.plan.method.identifier for point in range_points()}
-        if (
-            selected is not None
-            and selected - {entry.name for entry in entries} - energy_only
-        ):
+        ranges = {point.plan.method.identifier: point.code for point in range_points()}
+        codes = {**{entry.name: entry.code for entry in entries}, **ranges}
+        if selected is not None and selected - codes.keys():
             parser.error("unknown automatic semilocal functional selection")
         automatic = ";".join(
-            f"libxc_{entry.code}_{spin}"
-            for entry in entries
-            if selected is None or entry.name in selected
+            f"libxc_{code}_{spin}"
+            for name, code in codes.items()
+            if selected is None or name in selected
             for spin in ("rks", "uks")
         )
         if args.list_automatic_aot_profiles:
