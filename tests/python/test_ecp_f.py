@@ -148,12 +148,12 @@ def test_f_prepared_replay_with_planned_budget(device: typing.Any) -> None:
     atoms, basis, _ = fixture(f_shell=both_centers, f_on_h=True)
     calculator = Calculator(basis=basis, device=device)
     if device == "cuda":
-        # The existing small CUDA allocation inventory stops at 16 public
-        # AOs. Orbital f does not qualify a larger resource provider.
+        # The larger basis quotes from its prepared topology. Keep the
+        # two-f-center endpoint out of this existing replay test.
         larger_atoms, larger_basis, _ = fixture(f_shell=True, f_on_h=True)
         larger = Calculator(basis=larger_basis, device=device)
-        with pytest.raises(NotImplementedError, match="<=16 public AOs"):
-            larger.estimate_resources([larger_atoms]).require_feasible()
+        larger_plan = larger.estimate_resources([larger_atoms]).require_feasible()
+        assert dict(larger_plan.selections)["hf"] == "cuda-prepared-direct"
     plan = calculator.estimate_resources([atoms]).require_feasible()
     bounded = Calculator(
         basis=basis,

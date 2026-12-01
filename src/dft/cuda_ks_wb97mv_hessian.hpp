@@ -49,7 +49,7 @@ struct CudaKsWb97mvHessianOptions {
   // The mandatory planner bounds bytes and mathematical work before expanding
   // attraction centers. An additional fixed descriptor count is unnecessary.
   integrals::CudaOneElectronOptions one_electron{.max_jobs = SIZE_MAX};
-  CudaWb97mvJkOptions exact{};
+  CudaWb97mvJkOptions exact{.max_frozen_multi_right_bytes = 256ULL << 20};
   CudaWb97mvDfOptions fitted{};
   integrals::CudaDfNuclearOptions raw_df{.max_groups = SIZE_MAX};
   integrals::CudaEcpNuclearOptions ecp{};
@@ -202,6 +202,9 @@ class CudaKsWb97mvHessian {
   CudaKsWb97mvHessianWork work() const noexcept;
 
  private:
+  cudaError_t hessian_attempt(double* output, cudaStream_t stream,
+                              CudaKsWb97mvHessianResult& result, bool allow_cartesian_column,
+                              bool& repair_exhausted) noexcept;
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

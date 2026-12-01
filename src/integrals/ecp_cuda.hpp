@@ -5,6 +5,14 @@
 #include "integrals/ecp.hpp"
 
 namespace generativeqc::integrals {
+struct EcpCudaAddCapacity {
+  std::size_t device_bytes{}, host_staging_bytes{};
+};
+
+/** Numeric scratch for the checked production add, excluding the caller's
+ * matrices and CUDA context. Does not construct a grid or allocate a buffer. */
+EcpCudaAddCapacity quote_ecp_cuda_add(const core::System& system, bool derivatives);
+
 // Raw CUDA grids retain their independently qualified domain. Checked production
 // calls select fixed grids internally and do not consume raw grid arguments.
 inline generativeqc_status validate_ecp_cuda_grid(unsigned radial, unsigned polar,

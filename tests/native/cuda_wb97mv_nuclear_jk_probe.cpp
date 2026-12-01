@@ -279,7 +279,7 @@ void segmented_table(const char* result, const CudaWb97mvJkShape& shape,
                      std::span<const integrals::CudaOneElectronShell> shells,
                      CudaWb97mvJkOptions options, const CudaWb97mvJkReference& reference,
                      Owner& owner, Storage& storage, double* motion, double* density, double* delta,
-                     const CudaWb97mvJkOutput& output) {
+                     const CudaWb97mvJkOutput& output, bool multi_right) {
   const auto coordinates = 3 * shape.atoms;
   const auto panels = shape.spins * shape.nao * shape.nao;
   const auto count = coordinates * (panels + coordinates);
@@ -293,7 +293,10 @@ void segmented_table(const char* result, const CudaWb97mvJkShape& shape,
     check(response.prepare(plan, reference, storage.allocate(bytes / sizeof(double)), bytes));
   };
   prepare(segmented);
-  options.max_frozen_owner_bytes = 1;
+  if (multi_right)
+    options.max_frozen_multi_right_bytes = 1;
+  else
+    options.max_frozen_owner_bytes = 1;
   prepare(generic);
   const auto begin = [&] { check(cudaMemsetAsync(transaction, 0, sizeof(int), storage.stream)); };
   const auto audit = [&] {
@@ -316,12 +319,29 @@ void segmented_table(const char* result, const CudaWb97mvJkShape& shape,
   const auto fallback = download(table, count);
   const auto segmented_work = segmented.work();
   const auto generic_work = generic.work();
-  require(!generic_work.frozen_owner_segments && !generic_work.frozen_field_values,
-          "narrow owner budget did not fall back to generic reduction");
-  require(segmented_work.component_evaluations == generic_work.component_evaluations &&
-              segmented_work.projection_terms_bound == generic_work.projection_terms_bound &&
-              segmented_work.reduction_terms == generic_work.reduction_terms,
-          "segmentation changed integral or contraction work");
+  require(segmented_work.projection_terms_bound == generic_work.projection_terms_bound,
+          "dense schedule changed projection work");
+  if (multi_right) {
+    require(!generic_work.frozen_multi_right_bytes && !generic_work.frozen_mixed_right_lanes,
+            "narrow mixed-jet budget did not fall back to C2");
+    if (shape.atoms > 1) {
+      require(generic_work.frozen_owner_segments && segmented_work.frozen_multi_right_windows &&
+                  segmented_work.frozen_multi_right_sources &&
+                  segmented_work.frozen_multi_right_bytes &&
+                  segmented_work.component_evaluations < generic_work.component_evaluations &&
+                  segmented_work.primitive_geometry_evaluations <
+                      generic_work.primitive_geometry_evaluations &&
+                  segmented_work.frozen_mixed_right_lanes >= segmented_work.component_evaluations &&
+                  segmented_work.frozen_mixed_right_lanes <= generic_work.component_evaluations,
+              "generated sweep did not share primitive geometry across right lanes");
+    }
+  } else {
+    require(!generic_work.frozen_owner_segments && !generic_work.frozen_field_values,
+            "narrow owner budget did not fall back to generic reduction");
+    require(segmented_work.component_evaluations == generic_work.component_evaluations &&
+                segmented_work.reduction_terms == generic_work.reduction_terms,
+            "segmentation changed integral or reduction work");
+  }
   if (shape.atoms > 1) {
     require(segmented_work.frozen_owner_segments && segmented_work.frozen_local_fold_launches &&
                 segmented_work.frozen_field_values &&
@@ -329,6 +349,8 @@ void segmented_table(const char* result, const CudaWb97mvJkShape& shape,
             "spherical d fixture did not use the separate local fold and active-owner segments");
   } else {
     require(!segmented_work.component_evaluations && !segmented_work.frozen_owner_segments &&
+                !segmented_work.frozen_mixed_right_lanes &&
+                !segmented_work.primitive_geometry_evaluations &&
                 std::all_of(values.begin(), values.end(), [](double value) { return value == 0; }),
             "one-site sources have nonzero frozen work or values");
   }
@@ -340,10 +362,10 @@ void segmented_table(const char* result, const CudaWb97mvJkShape& shape,
     const auto hvp_column = coordinates * panels + column * coordinates;
     require(std::equal(fallback.begin() + fock_column, fallback.begin() + fock_column + panels,
                        values.begin() + fock_column, close),
-            "segmented frozen Fock column differs from the generic dense sweep");
+            "frozen Fock column differs from its per-column baseline");
     require(std::equal(fallback.begin() + hvp_column, fallback.begin() + hvp_column + coordinates,
                        values.begin() + hvp_column, close),
-            "segmented frozen HVP column differs from the generic dense sweep");
+            "frozen HVP column differs from its per-column baseline");
 
     std::vector<double> unit(coordinates);
     unit[column] = 1;
@@ -387,13 +409,16 @@ void segmented_table(const char* result, const CudaWb97mvJkShape& shape,
     // succeeds and its sticky audit clears. Revoke the lease after its first
     // check so the second check fails after the column writes are queued.
     const auto before_failure = segmented.work().frozen_owner_segments;
+    const auto mixed_before_failure = segmented.work().frozen_multi_right_windows;
     owner.remaining = 1;
     const auto error = sweep(segmented);
     if (error == cudaSuccess && audit() == 0) published = download(table, count);
     check(cudaStreamSynchronize(storage.stream));
-    require(error == cudaErrorInvalidResourceHandle && published == sentinel &&
-                segmented.work().frozen_owner_segments > before_failure,
-            "late lease failure allowed partial table publication");
+    require(
+        error == cudaErrorInvalidResourceHandle && published == sentinel &&
+            segmented.work().frozen_owner_segments > before_failure &&
+            (!multi_right || segmented.work().frozen_multi_right_windows > mixed_before_failure),
+        "late lease failure allowed partial table publication");
     // Restoring the callback alone cannot revive a revoked prepared binding.
     owner.remaining = UINT_MAX;
     const auto attempts = segmented.work().attempted_actions;
@@ -407,7 +432,14 @@ void segmented_table(const char* result, const CudaWb97mvJkShape& shape,
   require(static_cast<bool>(capture.write(reinterpret_cast<const char*>(values.data()),
                                           values.size() * sizeof(double))),
           "frozen table write failed");
-  std::cout << "{\"segmented_table\":true}\n";
+  if (multi_right) {
+    std::cout << "{\"multi_right_table\":true,\"mixed_lanes\":"
+              << segmented_work.frozen_mixed_right_lanes
+              << ",\"geometry\":" << segmented_work.primitive_geometry_evaluations
+              << ",\"baseline_geometry\":" << generic_work.primitive_geometry_evaluations << "}\n";
+  } else {
+    std::cout << "{\"segmented_table\":true}\n";
+  }
 }
 
 void run(const char* source, const char* result, const std::string& cache_mode) {
@@ -484,12 +516,14 @@ void run(const char* source, const char* result, const std::string& cache_mode) 
   }
   if (cache_mode == "streamed") options.source_tile = 0;
   if (cache_mode == "batch-chunked") options.max_batch_projection_bytes = 32ULL << 10;
-  if (cache_mode == "segmented-table") {
+  const bool multi_right = cache_mode == "multi-right-table";
+  if (cache_mode == "segmented-table" || multi_right) {
     options.prefer_fresh_direction_batches = true;
     options.max_resident_integral_bytes = 1;
     options.max_retained_window_source_bytes = 0;
     options.max_batch_projection_bytes = 512ULL << 10;
     options.source_tile = 8;
+    if (multi_right) options.max_frozen_multi_right_bytes = 256ULL << 20;
   }
   if (cache_mode == "projection-budgeted") options.max_batch_projection_bytes = 1;
   if (cache_mode == "streamed" || cache_mode == "budgeted") {
@@ -566,9 +600,9 @@ void run(const char* source, const char* result, const std::string& cache_mode) 
                    output, cache_mode != "screened-table", wide_indexed);
     return;
   }
-  if (cache_mode == "segmented-table") {
+  if (cache_mode == "segmented-table" || multi_right) {
     segmented_table(result, shape, shells, options, reference, owner, storage, motion, density,
-                    delta, output);
+                    delta, output, multi_right);
     return;
   }
   CudaWb97mvNuclearJk response;
@@ -876,7 +910,8 @@ int main(int argc, char** argv) {
                 mode == "resident-cap-fallback" || mode == "fresh-batch-budgeted" ||
                 mode == "fresh-retained" || mode == "fresh-streamed" || mode == "screened-table" ||
                 mode == "indexed-table" || mode == "wide-indexed-table" ||
-                mode == "canonical-replay" || mode == "segmented-table",
+                mode == "canonical-replay" || mode == "segmented-table" ||
+                mode == "multi-right-table",
             "invalid cache mode");
     run(argv[1], argv[2], mode);
     return 0;
