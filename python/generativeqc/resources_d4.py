@@ -28,7 +28,7 @@ from generativeqc_compiler.method import (
 )
 
 from . import _native
-from ._named_ks import cuda_r2scan3c_resource_graph
+from ._named_ks import cpu_r2scan3c_host_program, cuda_r2scan3c_resource_graph
 
 _KEYS = (
     "plan_host_bytes",
@@ -267,8 +267,8 @@ def _standalone_d4_inventory(
     return result
 
 
-def _gcp_inventory(counts: tuple[int, ...], library: Any) -> tuple[int, int, int]:
-    """Sum the retained gCP owners and compute the largest equal-share charge."""
+def _cuda_gcp_inventory(counts: tuple[int, ...], library: Any) -> tuple[int, int, int]:
+    """Read native CUDA gCP owners and compute their equal-share charge."""
     query = library.generativeqc_resource_ks_gcp_cuda_v1
     query.argtypes = [ct.c_uint32, ct.POINTER(ct.c_uint64), ct.c_size_t]
     query.restype = ct.c_int
@@ -284,6 +284,46 @@ def _gcp_inventory(counts: tuple[int, ...], library: Any) -> tuple[int, int, int
     device = checked_bytes(sum(layouts[count][1] for count in counts))
     equal_share = checked_bytes(len(counts) * sum(layouts[max(counts)]))
     return host, device, equal_share
+
+
+def _r2scan3c_inventory(
+    counts: tuple[int, ...], backend: str, library: Any
+) -> dict[str, int]:
+    """Read the retained D4/gCP owners and equal-share cap as one receipt."""
+    keys = (*_KEYS, "gcp_host_bytes", "gcp_device_bytes", "minimum_maximum_bytes")
+    query = library.generativeqc_resource_ks_r2scan3c_v1
+    query.argtypes = [
+        ct.c_int32,
+        ct.POINTER(ct.c_uint32),
+        ct.c_uint32,
+        ct.POINTER(ct.c_uint64),
+        ct.c_size_t,
+    ]
+    query.restype = ct.c_int
+    output = (ct.c_uint64 * len(keys))()
+    _native.check(
+        library,
+        query(
+            int(backend == "cuda"),
+            (ct.c_uint32 * len(counts))(*counts),
+            len(counts),
+            output,
+            len(output),
+        ),
+    )
+    inventory = {
+        key: checked_bytes(value, "KS r2SCAN-3c " + key)
+        for key, value in zip(keys, output, strict=True)
+    }
+    retained = checked_bytes(sum(inventory[key] for key in (*_KEYS[:3], *keys[5:7])))
+    if (
+        not 0 < retained <= inventory["minimum_maximum_bytes"]
+        or not inventory["gcp_host_bytes"]
+        or (inventory["gcp_device_bytes"] > 0) != (backend == "cuda")
+        or (inventory["device_bytes"] > 0) != (backend == "cuda")
+    ):
+        raise ValueError("native KS r2SCAN-3c inventory returned inconsistent capacity")
+    return inventory
 
 
 def d4_resource_request(
@@ -318,14 +358,21 @@ def d4_resource_request(
     has_gcp = any(
         isinstance(node, GeometricCounterpoisePrimitive) for node in method.primitives
     )
-    composite = has_gcp and cuda_r2scan3c_resource_graph(method, backend)
+    cpu_composite_program = (
+        cpu_r2scan3c_host_program(library, method)
+        if has_gcp and backend == "cpu" and _native_ks and _cpu_native_only
+        else None
+    )
+    cpu_composite = cpu_composite_program is not None
+    cuda_composite = has_gcp and cuda_r2scan3c_resource_graph(method, backend)
+    composite = cpu_composite or cuda_composite
     if (
         len(specs) != 1
         or not isinstance(specs[0], D4Spec)
         or (has_gcp and not composite)
     ):
         raise NotImplementedError(
-            "D4 resource planning requires individual D4 or canonical CUDA r2SCAN-3c"
+            "D4 resource planning requires individual D4 or a qualified native r2SCAN-3c owner"
         )
     if backend not in {"cpu", "cuda"}:
         raise ValueError("D4 backend must be cpu or cuda")
@@ -338,8 +385,14 @@ def d4_resource_request(
         raise ValueError("D4 maximum_bytes must be a positive uint64 integer")
     if (
         not _native_ks
-        or not hasattr(library, "generativeqc_ks_d4_resource_query_v1")
-        or (composite and not hasattr(library, "generativeqc_resource_ks_gcp_cuda_v1"))
+        or (
+            not cpu_composite
+            and not hasattr(library, "generativeqc_ks_d4_resource_query_v1")
+        )
+        or (
+            cuda_composite
+            and not hasattr(library, "generativeqc_resource_ks_gcp_cuda_v1")
+        )
         or (
             backend == "cpu"
             and not _cpu_native_only
@@ -360,13 +413,17 @@ def d4_resource_request(
         "correction_identity": spec.identity,
         "device_id": device_id,
         "inventory_version": 1,
-        "inventory_owner": "native-ks-d4-layout-v1",
+        "inventory_owner": "native-ks-r2scan3c-layout-v1"
+        if cpu_composite
+        else "native-ks-d4-layout-v1",
         "maximum_bytes": maximum_bytes,
         "method_ir_identity": method.identity,
         "schedule": "retained-native-ks-d4-gcp"
         if composite
         else "retained-native-ks-d4",
     }
+    if cpu_composite:
+        controls["bound_catalog_manifest_identity"] = method.manifest_identity
     identity = ResourceIdentity(
         method.identifier,
         "native-d4-bj-eeq-v1",
@@ -400,11 +457,17 @@ def d4_resource_request(
         return ResourceRequest(
             name, identity, (), exclusions, unsupported_reason=unsupported
         )
-    inventory = _ks_d4_inventory(counts, backend, library)
-    gcp_host, gcp_device, gcp_minimum = (
-        _gcp_inventory(counts, library) if composite else (0, 0, 0)
+    inventory = (
+        _r2scan3c_inventory(counts, backend, library)
+        if cpu_composite
+        else _ks_d4_inventory(counts, backend, library)
     )
-    required = checked_bytes(inventory["minimum_maximum_bytes"] + gcp_minimum)
+    required = inventory["minimum_maximum_bytes"]
+    if cuda_composite:
+        gcp_host, gcp_device, gcp_minimum = _cuda_gcp_inventory(counts, library)
+        inventory["gcp_host_bytes"] = gcp_host
+        inventory["gcp_device_bytes"] = gcp_device
+        required = checked_bytes(required + gcp_minimum)
     if required > maximum_bytes:
         return ResourceRequest(
             name,
@@ -460,11 +523,15 @@ def d4_resource_request(
         estimates.extend(
             (
                 ResourceEstimate(
-                    "gCP host staging", gcp_host, "pageable", first_phase, last_phase
+                    "gCP host staging",
+                    inventory["gcp_host_bytes"],
+                    "pageable",
+                    first_phase,
+                    last_phase,
                 ),
                 ResourceEstimate(
                     "gCP retained CUDA owner",
-                    gcp_device,
+                    inventory["gcp_device_bytes"],
                     f"device:{device_id}",
                     first_phase,
                     last_phase,
@@ -480,6 +547,11 @@ def d4_resource_request(
             ("backend", backend),
             ("correction_identity", spec.identity),
             ("maximum_bytes", str(maximum_bytes)),
+            *(
+                (("bound_catalog_manifest_identity", method.manifest_identity),)
+                if cpu_composite
+                else ()
+            ),
             *((key, str(inventory[key])) for key in _KEYS),
         ),
     )

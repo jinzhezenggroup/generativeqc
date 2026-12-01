@@ -127,9 +127,22 @@ def native_cpu_df_program(request: ResourceRequest) -> bytes | None:
     if controls.get("fleet_inventory") not in (
         "native-cpu-df-v1",
         "native-cpu-df-force-v1",
+        "native-cpu-df-r2scan3c-v1",
+        "native-cpu-df-r2scan3c-force-v1",
     ):
         return None
-    return controls["cpu_df_named_program"].encode("ascii")
+    program = controls.get("cpu_df_named_program")
+    if not isinstance(program, str) or not program or not program.isascii():
+        raise ValueError("CPU DF resource request has an invalid native selector")
+    manifest = controls.get("cpu_df_catalog_manifest_identity")
+    composite = controls["fleet_inventory"].startswith("native-cpu-df-r2scan3c-")
+    if composite != (
+        isinstance(manifest, str)
+        and len(manifest) == 64
+        and all(character in "0123456789abcdef" for character in manifest)
+    ):
+        raise ValueError("CPU DF resource request has an invalid catalog manifest")
+    return program.encode("ascii")
 
 
 def native_dense_force_request(request: ResourceRequest) -> bool:
@@ -1364,6 +1377,8 @@ def ks_resource_request(
     _application_precision_budget: typing.Any = None,
     _cuda_energy_only: bool = False,
     _allow_native_dense_forces: bool = True,
+    _cpu_df_catalog_program: tuple[bytes, str] | None = None,
+    _cpu_direct_3c_catalog_program: tuple[bytes, str] | None = None,
 ) -> typing.Any:
     """Resolve one complete KS request for the shared global planner.
 
@@ -1423,6 +1438,34 @@ def ks_resource_request(
 
     cpu_fitted = backend == "cpu" and _fitted is not None
     cpu_fitted_forces = cpu_fitted and include_forces
+    if _cpu_df_catalog_program is not None:
+        if (
+            not cpu_fitted
+            or not isinstance(_cpu_df_catalog_program, tuple)
+            or len(_cpu_df_catalog_program) != 2
+            or not isinstance(_cpu_df_catalog_program[0], bytes)
+            or not _cpu_df_catalog_program[0]
+            or not _cpu_df_catalog_program[1].isascii()
+            or len(_cpu_df_catalog_program[1]) != 64
+            or any(
+                character not in "0123456789abcdef"
+                for character in _cpu_df_catalog_program[1]
+            )
+        ):
+            raise ValueError("invalid bound CPU DF catalog program")
+        if _cpu_df_catalog_program[0].decode("ascii") not in (
+            "libxc:r2scan-3c",
+            "r2scan-3c-rks",
+            "r2scan-3c-uks",
+        ):
+            raise ValueError("unsupported CPU DF composite catalog selector")
+    cpu_fitted_r2scan3c = _cpu_df_catalog_program is not None
+    cpu_direct_r2scan3c = _cpu_direct_3c_catalog_program is not None
+    cpu_r2scan3c = cpu_fitted_r2scan3c or cpu_direct_r2scan3c
+    if cpu_direct_r2scan3c and (backend != "cpu" or cpu_fitted or packed_cap):
+        raise ValueError(
+            "bound CPU Direct 3c needs the ordinary Direct electronic inventory"
+        )
     automatic_name = None if cpu_fitted else _automatic_semilocal_name(model.method_ir)
     automatic = automatic_name is not None
     automatic_cuda = automatic and backend == "cuda"
@@ -1482,7 +1525,7 @@ def ks_resource_request(
             raise NotImplementedError(
                 "packed ERI plans require a linked native KS program and inventory"
             )
-    if requires_tau and not automatic and backend == "cpu":
+    if requires_tau and not automatic and backend == "cpu" and not cpu_r2scan3c:
         raise NotImplementedError(
             "KS planning does not yet account for tau-dependent native XC workspace"
         )
@@ -1522,7 +1565,9 @@ def ks_resource_request(
     if cpu_fitted:
         from ._named_ks import select_cpu_df_energy_program
 
-        if precision == "fp64":
+        if cpu_fitted_r2scan3c:
+            cpu_df_name = _cpu_df_catalog_program[0]
+        elif precision == "fp64":
             cpu_df_name = select_cpu_df_energy_program(library, model.method_ir)
         if cpu_df_name is None:
             raise NotImplementedError(
@@ -1884,13 +1929,16 @@ def ks_resource_request(
     if _application_precision_budget is not None:
         controls["application_precision_budget"] = asdict(_application_precision_budget)
     if backend == "cpu":
-        variable_ao_cache = (
+        variable_ao_cache = cpu_r2scan3c or (
             requires_first_ao_derivatives
             and any(item["spins"] == 1 for item in items)
             and getattr(library, "generativeqc_resource_ks_cpu_fleet_v2", None)
             is not None
         )
-        if variable_ao_cache:
+        if cpu_r2scan3c:
+            controls["ao_grid_cache_policy"] = "disabled-native-cpu-r2scan3c-v1"
+            controls["ao_grid_cache_cap"] = 0
+        elif variable_ao_cache:
             controls["ao_grid_cache_policy"] = "serial-workspace-v2"
         else:
             controls["ao_grid_cache_cap"] = _CPU_AO_GRID_CACHE_CAP
@@ -1903,15 +1951,33 @@ def ks_resource_request(
             else "unavailable"
         )
         controls.update(host_inventory=cpu_inventory, fleet_inventory=cpu_inventory)
+        if cpu_direct_r2scan3c:
+            selector, manifest = _cpu_direct_3c_catalog_program
+            controls.update(
+                cpu_direct_3c_named_program=selector.decode("ascii"),
+                cpu_direct_3c_catalog_manifest_identity=manifest,
+            )
         if cpu_df_name is not None:
             inventory_name = (
-                "native-cpu-df-force-v1" if cpu_fitted_forces else "native-cpu-df-v1"
+                (
+                    "native-cpu-df-r2scan3c-force-v1"
+                    if cpu_fitted_forces
+                    else "native-cpu-df-r2scan3c-v1"
+                )
+                if cpu_fitted_r2scan3c
+                else "native-cpu-df-force-v1"
+                if cpu_fitted_forces
+                else "native-cpu-df-v1"
             )
             controls.update(
                 host_inventory=inventory_name,
                 fleet_inventory=inventory_name,
                 cpu_df_named_program=cpu_df_name.decode("ascii"),
             )
+            if cpu_fitted_r2scan3c:
+                controls["cpu_df_catalog_manifest_identity"] = _cpu_df_catalog_program[
+                    1
+                ]
         if packed_cap:
             inventory_name = (
                 "native-cpu-packed-force-v1"
@@ -2042,6 +2108,8 @@ def ks_resource_request(
             )
             if streamed_inventory is None:
                 return None
+            if cpu_r2scan3c:
+                return streamed_inventory
             _, retained, workspace = streamed_inventory
             # The serialized cache must fit alongside the complete mandatory
             # workspace, even for a mathematical shape near the ABI limit.
@@ -2062,7 +2130,14 @@ def ks_resource_request(
                 library, items, ao_cache_bytes=ao_cache_bytes, **arguments
             )
 
-        if (
+        if cpu_direct_r2scan3c:
+            native_inventory = quote_host(dense=include_forces)
+            if native_inventory is None:
+                raise _MissingCpuKsInventory(
+                    "bound CPU Direct 3c requires a native fleet inventory"
+                )
+            dense_forces = include_forces
+        elif (
             backend == "cpu"
             and cpu_forces
             and not packed_cap
@@ -2088,7 +2163,7 @@ def ks_resource_request(
                 fleet_inventory="native-cpu-force-v1",
             )
             identity = replace(identity, schedule=json.dumps(controls, sort_keys=True))
-        else:
+        elif not cpu_direct_r2scan3c:
             native_inventory = quote_host(dense=False)
     except _PackedEriCapacityExceeded as error:
         return ResourceRequest(
