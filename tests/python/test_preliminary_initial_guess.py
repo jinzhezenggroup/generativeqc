@@ -47,7 +47,9 @@ def test_immutable_typed_policy_and_native_snapshot() -> None:
         assert native.struct_size == ctypes.sizeof(native)
         assert native.abi_version == _native.ABI_VERSION
         assert native.kind == kind
-        assert native.maximum_numeric_bytes == 256 << 20
+        assert native.maximum_numeric_bytes == (
+            0 if policy.kind in ("minao", "huckel") else 256 << 20
+        )
         assert json.loads(json.dumps(policy.to_payload()))["kind"] == policy.kind
     assert hf.native().radial_points == 0
     assert lda.native().radial_points == 8
@@ -89,12 +91,13 @@ def test_minao_resource_inventory_is_explicit() -> None:
     # A private native query, rather than duplicated Python sizing arithmetic,
     # must own the production planner's MINAO inventory when available.
     observed = []
+    required_bytes = (256 << 20) + 1024
 
     def native_minao_capacity(
         n: int, atomic_numbers: typing.Sequence[int], count: int, output: object
     ) -> int:
         observed.append((n, tuple(atomic_numbers[i] for i in range(count))))
-        ctypes.cast(output, ctypes.POINTER(ctypes.c_uint64))[0] = 32768
+        ctypes.cast(output, ctypes.POINTER(ctypes.c_uint64))[0] = required_bytes
         return 0
 
     library = SimpleNamespace(
@@ -139,7 +142,7 @@ def test_minao_resource_inventory_is_explicit() -> None:
     ]
     assert all(item.bytes > 0 for item in extra)
     assert extra[0].bytes == 8 * 13 * 13
-    assert sum(item.bytes for item in extra) == 32768
+    assert sum(item.bytes for item in extra) == required_bytes
     assert observed == [(13, (8, 1, 1))]
     query = library.generativeqc_resource_minao_numeric_capacity_v1
     assert query.argtypes == [
@@ -166,6 +169,19 @@ def test_minao_resource_inventory_is_explicit() -> None:
     assert two_extra[0].bytes == 2 * extra[0].bytes
     assert two_extra[1].bytes == extra[1].bytes
     assert observed == [(13, (8, 1, 1))] * 3
+
+    for cap, expected_bytes in (
+        (required_bytes, required_bytes),
+        (required_bytes - 1, 0),
+    ):
+        limited = SimpleNamespace(
+            _initial_guess=InitialGuessSpec("minao", maximum_numeric_bytes=cap),
+            _library=library,
+        )
+        planned = with_initial_guess_resources(target, limited, [WATER], [0], [1])
+        estimates = planned.candidates[0].estimates
+        assert estimates[0] == target.candidates[0].estimates[0]
+        assert sum(item.bytes for item in estimates[1:]) == expected_bytes
 
 
 def request(name: str, size: int) -> ResourceRequest:
@@ -248,6 +264,25 @@ def test_native_minao_query_failure_does_not_fall_back_to_python() -> None:
     library = SimpleNamespace(generativeqc_resource_minao_numeric_capacity_v1=reject)
     with pytest.raises(ValueError, match="rejected topology"):
         _minao_numeric_capacity(7, [8], library)
+
+
+@pytest.mark.parametrize("kind", ("minao", "huckel"))
+def test_installed_seed_planning_requires_native_capacity(
+    native: None, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calc = Calculator(
+        "rhf", "sto-3g", device="cpu", initial_guess=InitialGuessSpec(kind)
+    )
+    symbol = f"generativeqc_resource_{kind}_numeric_capacity_v1"
+    # Exercise the individual native provider when the optional composed
+    # CPU shape is unavailable; either native query is valid on its own.
+    monkeypatch.setattr(
+        calc._library, "generativeqc_resource_preliminary_cpu_shape_v1", None
+    )
+    assert calc.estimate_resources([WATER]).status == "feasible"
+    monkeypatch.setattr(calc._library, symbol, None)
+    with pytest.raises(NotImplementedError, match=symbol):
+        calc.estimate_resources([WATER])
 
 
 @pytest.fixture

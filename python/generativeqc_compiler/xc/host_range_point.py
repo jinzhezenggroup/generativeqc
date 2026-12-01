@@ -1,89 +1,26 @@
-"""Host variational points for compiler-owned range and VV10 compositions."""
+"""Lower host variational points from a selected semilocal functional."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from functools import cache
+from typing import TYPE_CHECKING
 
 from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
-from generativeqc_compiler.method.ks_execution import (
-    KsExecutionPlan,
-    compile_ks_execution_plan,
-)
-from generativeqc_compiler.method.spec import resolve_method
 
 from .expression_dispatch import build_energy_expression
 from .libxc_bulk import build_named_direct_program
 from .stationary_continuation import smooth_activation, smooth_floor
 
+if TYPE_CHECKING:
+    from .spec import FunctionalSpec
+
 DOMAIN = "libxc-7.0/range-host-variational-v1"
 DOMAIN_VERSION = 0x49545901
-_METHODS = (
-    "CAM-B3LYP",
-    "CAM-QTP-00",
-    "CAM-QTP-01",
-    "CAM-QTP-02",
-    "CAMH-B3LYP",
-    "LC-QTP",
-    "MCAM-B3LYP",
-    "RCAM-B3LYP",
-    "TUNED-CAM-B3LYP",
-    "WB97",
-    "WB97X",
-    "WB97X-V",
-    "B97M-V",
-    "GAS22",
-)
-_DIRECT_METHODS = frozenset(("WB97", "WB97X", "WB97X-V", "B97M-V", "GAS22"))
 
 
-@dataclass(frozen=True)
-class RangePoint:
-    """An immutable executable electronic graph and its exact Fock recipe."""
-
-    plan: KsExecutionPlan
-    code: int
-
-
-@cache
-def points() -> tuple[RangePoint, ...]:
-    """Resolve aliases and dispersion independently of the electronic recipe."""
-    return tuple(
-        RangePoint(
-            compile_ks_execution_plan(resolve_method(method, spin="polarized")), code
-        )
-        for code, method in enumerate(_METHODS, start=0x40000)
-    )
-
-
-def matches(point: RangePoint, plan: KsExecutionPlan) -> bool:
-    """Match a complete range graph; never select a point by display name."""
-    canonical = point.plan
-    a, b = plan.semilocal.functional, canonical.semilocal.functional
-    return (
-        a.components == b.components
-        and a.range_omega == b.range_omega
-        and tuple((t.operator, t.coefficient, t.omega) for t in plan.exchange)
-        == tuple((t.operator, t.coefficient, t.omega) for t in canonical.exchange)
-        and plan.nonlocal_correlation == canonical.nonlocal_correlation
-    )
-
-
-def find_point(plan: KsExecutionPlan) -> RangePoint | None:
-    """Share exact recipe matching between the native catalog and Python SDK."""
-    if (
-        not (plan.semilocal.functional.range_omega or plan.nonlocal_correlation)
-        or plan.post_scf
-    ):
-        return None
-    return next((point for point in points() if matches(point, plan)), None)
-
-
-def emit_point(point: RangePoint) -> str:
+def emit_point(spec: FunctionalSpec, code: int, *, direct_libxc: bool) -> str:
     """Differentiate the continued energy in original Cartesian spin coordinates."""
-    spec = point.plan.semilocal.functional
-    if point.plan.method.identifier in _DIRECT_METHODS:
+    if direct_libxc:
         ((component, weight),) = spec.components
         if weight != 1:
             raise ValueError("direct Libxc point requires one unit-weight component")
@@ -160,7 +97,7 @@ def emit_point(point: RangePoint) -> str:
     digest = canonical_hash(
         {"point": body, "source": source_identity, "domain": DOMAIN}
     )
-    symbol = f"host_range_{point.code:x}"
+    symbol = f"host_range_{code:x}"
     ingredient_mask = 15 if "tau" in spec.ingredients else 7
     tau_arg = "tau" if ingredient_mask == 15 else ""
     return f"""inline SemilocalPointValue {symbol}(const double rho[2],
@@ -168,6 +105,6 @@ def emit_point(point: RangePoint) -> str:
 {body}
   return {{{energy_ref}, {{{va}, {vb}}}, {{{{{gax}, {gay}, {gaz}}}, {{{gbx}, {gby}, {gbz}}}}}, {{0.5 * {vta}, 0.5 * {vtb}}}}};
 }}
-inline constexpr SemilocalPointProgram kPoint_{point.code:x}{{
+inline constexpr SemilocalPointProgram kPoint_{code:x}{{
     "{spec.identifier}", "{digest}", {ingredient_mask}U, {DOMAIN_VERSION}U, {symbol}}};
 """

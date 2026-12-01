@@ -698,8 +698,9 @@ EigenResult device_df_eigen(const Matrix& matrix, const Matrix* overlap,
   // Explicit reference selection is for independent diagnostics/causal runs.
   // A device failure never selects it implicitly.
   const bool reference_validation = enabled("GENERATIVEQC_DF_REFERENCE_FINAL_VALIDATION");
-  const auto operations = reference_validation ? solver::FinalStateOperations{}
-                                               : cuda_density_fitting_final_state_operations(plan);
+  const auto operations = reference_validation
+                              ? solver::FinalStateOperations{}
+                              : cuda_density_fitting_final_state_operations(plan, &orthogonalizer);
   CudaDfFinalStateSnapshot snapshot;
   solver::FinalStateIdentity identity;
   if (device_candidate) {
@@ -939,7 +940,7 @@ EigenResult device_df_eigen(const Matrix& matrix, const Matrix* overlap,
       reference->canonical_density_drift = final_diagnostic.maximum_density_error;
       reference->eigen_residual = final_diagnostic.eigenframes[0].maximum_eigen_residual;
     } else {
-      validate_physical_reference(*reference);
+      validate_physical_reference(*reference, &orthogonalizer);
     }
     result.reference = std::move(reference);
   }
@@ -1155,7 +1156,7 @@ EigenResult device_df_eigen(const Matrix& matrix, const Matrix* overlap,
 
 }  // namespace
 
-void validate_physical_reference(PhysicalReference& ref) {
+void validate_physical_reference(PhysicalReference& ref, const Matrix* orthogonalizer) {
   const auto n = ref.nbf;
   if (!n || !ref.nocc || ref.nocc >= n || n > SIZE_MAX / n || ref.orbital_energies.size() != n)
     throw std::invalid_argument("invalid physical reference dimensions/occupations");
@@ -1178,15 +1179,16 @@ void validate_physical_reference(PhysicalReference& ref) {
     if (!std::all_of(a->begin(), a->end(), [](double x) { return std::isfinite(x); }))
       throw std::runtime_error("nonfinite physical reference validation");
   if (!std::isfinite(ref.energy)) throw std::runtime_error("nonfinite physical reference energy");
-  ref.commutator_residual = ref.canonical_density_drift = ref.eigen_residual = 0.0;
+  ref.commutator_residual = ref.eigen_residual = 0.0;
+  const auto root = solver::final_density_overlap_root(ref.overlap, n, orthogonalizer);
+  ref.canonical_density_drift =
+      solver::maximum_orthonormal_density_error(root, canonical_density, ref.density, n);
   double orthogonality = 0.0;
   double canonical = 0.0;
   for (std::size_t mu = 0; mu < n; ++mu) {
     for (std::size_t p = 0; p < n; ++p) {
       const auto k = index(mu, p, n);
       ref.commutator_residual = std::max(ref.commutator_residual, std::abs(residual[k]));
-      ref.canonical_density_drift =
-          std::max(ref.canonical_density_drift, std::abs(canonical_density[k] - ref.density[k]));
       ref.eigen_residual =
           std::max(ref.eigen_residual, std::abs(fc[k] - sc[k] * ref.orbital_energies[p]));
       orthogonality = std::max(orthogonality, std::abs(csc[k] - (mu == p ? 1.0 : 0.0)));
@@ -1327,7 +1329,7 @@ ScfResult run_prepared_fock_strategy(const PreparedFockPlan& plan, const ScfOpti
     ref->energy = electronic_energy(ref->density, ref->hcore, ref->fock) +
                   plan.one_electron().nuclear_repulsion;
     ref->numeric_capacity_bytes = capacity;
-    validate_physical_reference(*ref);
+    validate_physical_reference(*ref, &orthogonalizer);
     result.energy = ref->energy;
     result.reference = std::move(ref);
   }
@@ -1524,34 +1526,64 @@ bool cuda_df_orbital_convergence(const ScfOptions& options, bool qualified_owner
   return policy == cuda_policy::HfConvergenceRequest::OrbitalGradient;
 }
 
+struct CudaRhfSourceTilePlan {
+  DensityFittingTilePlan tiles;
+  std::optional<std::size_t> metric_workspace;
+};
+
 /** Preserve a complete final occupied projection at the singleton RHF crossover.
  * The total allowance and explicit policies stay fixed. Rebalance only when
  * the resulting physical source plan actually admits both resident B and U;
  * a memory-only win that drops U would leave the force endpoint work cliff.
  * Update the response owners together so cache replay cannot use the old cap.
  */
-DensityFittingTilePlan plan_cuda_rhf_source_tiles(std::span<DensityFittingScfData> data,
-                                                  const ScfOptions& options, std::size_t nbf,
-                                                  std::size_t naux, std::size_t occupied,
-                                                  std::size_t source_bytes,
-                                                  std::size_t automatic_rhf_rank) {
+CudaRhfSourceTilePlan plan_cuda_rhf_source_tiles(std::span<DensityFittingScfData> data,
+                                                 const ScfOptions& options, std::size_t nbf,
+                                                 std::size_t naux, std::size_t occupied,
+                                                 std::size_t source_bytes,
+                                                 std::size_t automatic_rhf_rank, int device_id) {
   auto& budget = data.front().resolved_budget;
   const auto plan = [&](std::size_t value_bytes) {
     return plan_cuda_density_fitting_tiles(
         data.size(), nbf, naux, std::max<std::size_t>(occupied, 1), value_bytes, source_bytes, true,
         options.diis_history, automatic_rhf_rank);
   };
-  auto tiles = plan(budget.value_bytes);
+  DensityFittingTilePlan tiles;
+  try {
+    tiles = plan(budget.value_bytes);
+  } catch (const std::bad_alloc&) {
+    // The portable metric reservation is intentionally conservative. Retry a
+    // refused automatic singleton RHF plan with the live solver's quote, not
+    // a larger budget or a different exchange operator. Other storage and
+    // multi-member contracts keep their original planner.
+    if (data.size() != 1 || !automatic_rhf_rank || !budget.value_bytes ||
+        requested_df_pair_storage_request() != DfPairStorageRequest::Automatic)
+      throw;
+    const auto fixed = runtime::add_capacity(
+        source_bytes, density_fitting_scf_diis_device_bytes(1, nbf, options.diis_history));
+    if (fixed == std::numeric_limits<std::size_t>::max()) throw;
+    const auto quote = quote_cuda_df_metric_workspace(device_id, naux);
+    if (!quote || *quote >= df_eigen_workspace_allowance(naux)) throw;
+    try {
+      tiles = plan_quoted_rhf_density_fitting_tiles(nbf, naux, std::max<std::size_t>(occupied, 1),
+                                                    budget.value_bytes, fixed, automatic_rhf_rank,
+                                                    *quote);
+    } catch (const DensityFittingBudgetError&) {
+      throw std::bad_alloc();
+    }
+    runtime::df_progress::number("rhf_quoted_metric_workspace_bytes", *quote);
+    return {tiles, quote};
+  }
   if (data.size() != 1 || !automatic_rhf_rank || !df_occupied_exchange_auto_requested() ||
       requested_df_pair_storage_request() != DfPairStorageRequest::Automatic ||
       budget.response_override_bytes ||
       (tiles.stores_full_three_center &&
        (tiles.value_storage.pairs != DfPairStorage::SymmetricLowerSingle ||
         tiles.value_storage.rank_capacity >= occupied)))
-    return tiles;
+    return {tiles, std::nullopt};
   const auto resident =
       resolve_method_owned_df_resident_budget(budget, nbf, naux, occupied, source_bytes);
-  if (resident == budget) return tiles;
+  if (resident == budget) return {tiles, std::nullopt};
   // The shared resolver tests basic packed capacity. The RHF planner additionally
   // charges its DIIS/factor state and may drop optional U; never promote that case.
   const auto promoted = plan(resident.value_bytes);
@@ -1559,13 +1591,13 @@ DensityFittingTilePlan plan_cuda_rhf_source_tiles(std::span<DensityFittingScfDat
       promoted.value_storage.pairs != DfPairStorage::SymmetricLowerSingle ||
       promoted.value_storage.rank_capacity < occupied ||
       promoted.automatic_rhf_rank != automatic_rhf_rank)
-    return tiles;
+    return {tiles, std::nullopt};
   budget = resident;
   if (data.front().df_gradient_orbital) data.front().df_gradient_budget = budget.response_bytes;
   if (data.front().one_electron_gradient_system)
     data.front().one_electron_gradient_budget = budget.response_bytes;
   trace_df_resolved_budget(budget);
-  return promoted;
+  return {promoted, std::nullopt};
 }
 
 CudaDensityFittingPlanPtr make_cuda_density_fitting_plan(
@@ -1610,10 +1642,13 @@ CudaDensityFittingPlanPtr make_cuda_density_fitting_plan(
       throw std::runtime_error(detail.empty() ? "CUDA DF source preparation failed" : detail);
     }
     DensityFittingTilePlan source_tile_plan;
+    std::optional<std::size_t> metric_workspace;
     try {
-      source_tile_plan = plan_cuda_rhf_source_tiles(
+      auto source_plan = plan_cuda_rhf_source_tiles(
           {&data, 1}, options, source_nbf, source_naux, occupied,
-          cuda_density_fitting_integral_source_device_bytes(source), automatic_rhf_rank);
+          cuda_density_fitting_integral_source_device_bytes(source), automatic_rhf_rank, device_id);
+      source_tile_plan = source_plan.tiles;
+      metric_workspace = source_plan.metric_workspace;
 #if GENERATIVEQC_HAS_CUDA
       if (source_tile_plan.stores_full_three_center &&
           df_packed_pairs(source_tile_plan.value_storage.pairs) &&
@@ -1634,7 +1669,7 @@ CudaDensityFittingPlanPtr make_cuda_density_fitting_plan(
         device_id, &source, 1, source_nbf, source_naux, source_metrics,
         options.density_fitting_relative_threshold, auxiliary_tile, ao_pair_tile, &raw_plan,
         diagnostics, detail, source_tile_plan.stores_full_three_center,
-        source_tile_plan.value_storage, source_tile_plan.automatic_rhf_rank);
+        source_tile_plan.value_storage, source_tile_plan.automatic_rhf_rank, metric_workspace);
     destroy_cuda_density_fitting_integral_source(source);
     if (plan_status == GENERATIVEQC_STATUS_OUT_OF_MEMORY && runtime::active_device_resource_ledger)
       throw std::bad_alloc();
@@ -1729,10 +1764,13 @@ CudaDensityFittingPlanPtr make_cuda_density_fitting_batch_plan(
                                                      : source_detail);
     }
     DensityFittingTilePlan tile_plan;
+    std::optional<std::size_t> metric_workspace;
     try {
-      tile_plan = plan_cuda_rhf_source_tiles(
+      auto source_plan = plan_cuda_rhf_source_tiles(
           data, options, nbf, naux, occupied,
-          cuda_density_fitting_integral_source_device_bytes(source), automatic_rhf_rank);
+          cuda_density_fitting_integral_source_device_bytes(source), automatic_rhf_rank, device_id);
+      tile_plan = source_plan.tiles;
+      metric_workspace = source_plan.metric_workspace;
 #if GENERATIVEQC_HAS_CUDA
       // Reuse is currently qualified for one physical system. Batched source
       // layout/primitive offsets retain the existing independently tested path.
@@ -1757,7 +1795,7 @@ CudaDensityFittingPlanPtr make_cuda_density_fitting_batch_plan(
         device_id, &source, data.size(), source_nbf, source_naux, metrics,
         options.density_fitting_relative_threshold, tile_plan.auxiliary_tile,
         tile_plan.ao_pair_tile, &raw_plan, diagnostics, detail, tile_plan.stores_full_three_center,
-        tile_plan.value_storage, tile_plan.automatic_rhf_rank);
+        tile_plan.value_storage, tile_plan.automatic_rhf_rank, metric_workspace);
     destroy_cuda_density_fitting_integral_source(source);
     if (plan_status == GENERATIVEQC_STATUS_OUT_OF_MEMORY && runtime::active_device_resource_ledger)
       throw std::bad_alloc();

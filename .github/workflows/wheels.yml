@@ -200,6 +200,8 @@ jobs:
         run: |
           python - <<'PY'
           import glob
+          import hashlib
+          import json
           import pathlib
           import shutil
           import subprocess
@@ -266,8 +268,42 @@ jobs:
                   native = pathlib.Path(directory) / "libgenerativeqc.so"
                   with archive.open("generativeqc/lib/libgenerativeqc.so") as payload, native.open("wb") as output:
                       shutil.copyfileobj(payload, output)
-                  dynamic = subprocess.check_output(
-                      ["readelf", "-d", str(native)], text=True
+                  force = native.with_name("libgenerativeqc_stationary_force.so")
+                  force_member = f"generativeqc/lib/{force.name}"
+                  force_libraries = {
+                      name for name in names
+                      if name.startswith("generativeqc/lib/libgenerativeqc_stationary_")
+                      and name.endswith(".so")
+                  }
+                  assert force_libraries == {force_member}, force_libraries
+                  with archive.open(force_member) as payload, force.open("wb") as output:
+                      shutil.copyfileobj(payload, output)
+                  with force.open("rb") as payload:
+                      force_digest = hashlib.file_digest(payload, "sha256").hexdigest()
+                  exports = {
+                      line.split()[0]
+                      for line in subprocess.check_output(
+                          ["nm", "-D", "--defined-only", "--format=posix", str(force)], text=True
+                      ).splitlines()
+                  }
+                  force_manifest_stem = "generativeqc/lib/generativeqc_stationary_"
+                  records = {
+                      name.removeprefix(force_manifest_stem).removesuffix(".json"): json.loads(archive.read(name))
+                      for name in names if name.startswith(force_manifest_stem) and name.endswith(".json")
+                  }
+                  assert {"pbe_rks", "pbe_rks_spd"} <= records.keys(), records.keys()
+                  assert {name.removesuffix("_spd") for name in records if name.endswith("_spd")} == {
+                      name for name in records if not name.endswith("_spd")
+                  }
+                  for name, manifest in records.items():
+                      prefix = f"generativeqc_aot_{name}_"
+                      assert manifest["symbol_prefix"] == prefix, name
+                      assert manifest["binary_sha256"] == force_digest, name
+                      assert manifest["binary_bytes"] == force.stat().st_size, name
+                      assert {prefix + entry for entry in ("stationary_create", "stationary_destroy")} <= exports, name
+                  dynamic = "\n".join(
+                      subprocess.check_output(["readelf", "-d", str(library)], text=True)
+                      for library in (native, force)
                   )
 
           for soname in ("libcudart.so.12", "libcublas.so.12", "libcusolver.so.11"):

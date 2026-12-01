@@ -33,6 +33,7 @@ REQUIRED_SIBLINGS = frozenset(
         "CUDA 12.9 compile (sm_120)",
         "CUDA 12.9 release resources (sm_120)",
         "CUDA 12.9 direct J/K AOT resources (sm_120)",
+        "Build shared Python CPU test package",
         *(
             f"python ({shard})"
             for shard in (

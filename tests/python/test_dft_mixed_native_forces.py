@@ -113,26 +113,34 @@ def test_former_size_ceiling_keeps_native_force_and_invalidation(
         )
 
 
-def test_older_library_retains_whole_fleet_compatibility(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("missing", ["capability_query", "selective_execute"])
+@pytest.mark.parametrize("strict", [False, True])
+def test_incomplete_force_routing_rejects_before_replay(
+    missing: str, strict: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with calculator().prepare_batch([H2, H2]) as batch:
-        monkeypatch.setattr(
-            batch, "_native_dft_force_eligible", lambda index=None: index == 0
-        )
-        monkeypatch.setattr(
-            batch._library, "generativeqc_ks_batch_execute_selected_forces_v1", None
-        )
-        compatibility = batch._public_dft_cpu_force
-        visited: set[int] = set()
+        if missing == "capability_query":
+            binding = "generativeqc_ks_batch_supported_properties_v1"
+            message = "prepared KS batch property query"
+        else:
+            monkeypatch.setattr(
+                batch, "_native_dft_force_eligible", lambda index=None: index == 0
+            )
+            binding = "generativeqc_ks_batch_execute_selected_forces_v1"
+            message = "selective KS batch force execution"
+        monkeypatch.setattr(batch._library, binding, None)
 
-        def force(index: int, atoms: object) -> tuple:
-            visited.add(index)
-            return compatibility(index, atoms)
+        def forbidden(*_args: object) -> None:
+            pytest.fail("incomplete force routing must not execute SCF or derivatives")
 
-        monkeypatch.setattr(batch, "_public_dft_cpu_force", force)
-        result = batch.execute(properties=PROPERTIES, strict=True)
-        assert result.succeeded and visited == {0, 1}
+        monkeypatch.setattr(batch, "_public_dft_cpu_force", forbidden)
+        with monkeypatch.context() as patch:
+            patch.setattr(batch._library, "generativeqc_batch_execute", forbidden)
+            with pytest.raises(NotImplementedError, match=message):
+                batch.execute(properties=PROPERTIES, strict=strict)
+
+        energy = batch.execute(properties=("energy",), strict=True)
+        assert energy.succeeded and all(item.forces is None for item in energy.items)
 
 
 def test_selective_execution_error_never_falls_back(

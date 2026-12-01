@@ -241,10 +241,9 @@ def test_public_ecp_force_failure_is_transactional_and_closes_snapshot(
 
     with calc.prepare_batch([atoms, fragment]) as batch:
         with monkeypatch.context() as patch:
-            # Select the retained old-library consumer so the injected Python
-            # admission failure is exercised even with native ECP force support.
+            # Narrow only the ECP item; its qualified neighbor must stay native.
             patch.setattr(
-                batch._library, "generativeqc_ks_batch_supported_properties_v1", None
+                batch, "_native_dft_force_eligible", lambda index=None: index == 1
             )
             patch.setattr(
                 _stationary_cuda, "complete_rks_cuda_gradient_diagnostic", rejected

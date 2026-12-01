@@ -165,14 +165,23 @@ std::vector<double> build_exchange(const DensityFittingThreeCenter& three_center
   std::vector<double> exchange(nbf * nbf, 0.0);
   std::vector<double> transformed_density(nbf * nbf, 0.0);
 
-  // B is stored AO-pair-major, so one B_Q matrix is strided. A prepared
-  // provider retains the Q-major copy once; direct/oracle callers can still
-  // create a bounded temporary without changing the public tensor contract.
+  // B is stored AO-pair-major, so one B_Q matrix is strided. The scalar path
+  // stages one contiguous B_Q at a time rather than duplicating the tensor.
   constexpr std::size_t kDenseExchangeMinimum = 16;
   const bool use_dense_provider = nbf >= kDenseExchangeMinimum && tensor::cpu_openblas_built();
+  std::vector<double> scalar_packed_auxiliary;
   std::vector<double> scalar_transpose;
   std::vector<double> auxiliary_exchange_row;
-  if (!use_dense_provider && !three_center.auxiliary_major_values.empty()) {
+  if (!use_dense_provider && three_center.auxiliary_major_values.empty() &&
+      nbf >= kDenseExchangeMinimum) {
+    try {
+      scalar_packed_auxiliary.resize(nbf * nbf);
+    } catch (const std::bad_alloc&) {
+      // Optional packing refusal retains the original strided contraction.
+    }
+  }
+  if (!use_dense_provider &&
+      (!three_center.auxiliary_major_values.empty() || !scalar_packed_auxiliary.empty())) {
     // One AO matrix and one row enable both products' contiguous output lanes.
     // Optional scratch refusal retains the cached dot-product schedule below.
     try {
@@ -212,9 +221,14 @@ std::vector<double> build_exchange(const DensityFittingThreeCenter& three_center
       continue;
     }
 
-    if (!three_center.auxiliary_major_values.empty()) {
-      const double* auxiliary_matrix =
-          three_center.auxiliary_major_values.data() + auxiliary * nbf * nbf;
+    if (!three_center.auxiliary_major_values.empty() || !scalar_packed_auxiliary.empty()) {
+      const double* auxiliary_matrix = scalar_packed_auxiliary.data();
+      if (scalar_packed_auxiliary.empty()) {
+        auxiliary_matrix = three_center.auxiliary_major_values.data() + auxiliary * nbf * nbf;
+      } else {
+        for (std::size_t pair = 0; pair < scalar_packed_auxiliary.size(); ++pair)
+          scalar_packed_auxiliary[pair] = three_center.values[pair * naux + auxiliary];
+      }
       if (!scalar_transpose.empty())
         for (std::size_t row = 0; row < nbf; ++row)
           for (std::size_t column = 0; column < nbf; ++column)
@@ -518,7 +532,8 @@ std::size_t workspace_bytes(std::size_t ao_pair_tile, std::size_t auxiliary_tile
                             std::size_t batch_size, std::size_t nbf, std::size_t naux,
                             std::size_t metric_bytes, std::size_t fixed_device_bytes,
                             bool generated_source, bool occupied_exchange,
-                            bool retain_three_center = false) {
+                            bool retain_three_center = false,
+                            std::optional<std::size_t> quoted_metric_workspace = std::nullopt) {
   // The CUDA plan keeps seven AO matrices and one auxiliary vector for the
   // complete batch.  Its streamed tile rounds the logical AO-pair budget up
   // to a whole row, so account for that physical capacity rather than the
@@ -551,7 +566,7 @@ std::size_t workspace_bytes(std::size_t ao_pair_tile, std::size_t auxiliary_tile
   // Charge both owners conservatively, matching the native diagnostic, and
   // reject provider queries that exceed these shape-only allowances.
   const long double setup_workspace_bytes =
-      static_cast<long double>(df_eigen_workspace_allowance(naux));
+      quoted_metric_workspace ? *quoted_metric_workspace : df_eigen_workspace_allowance(naux);
   const long double contraction_doubles =
       7.0L * matrix_elements + static_cast<long double>(batch_size) * naux + 3.0L * tile_elements +
       (resident ? 0.0L : tile_elements) +
@@ -668,18 +683,8 @@ DensityFittingThreeCenter orthonormalize_density_fitting_three_center(
   }
 
   constexpr std::size_t kPersistentDenseExchangeMinimum = 16;
-  constexpr std::size_t kScalarExchangeCacheMaximumBytes = 16U << 20;
-  const bool external_provider = tensor::cpu_openblas_built();
-  if (nbf >= kPersistentDenseExchangeMinimum &&
-      (external_provider || tensor_elements <= kScalarExchangeCacheMaximumBytes / sizeof(double))) {
-    // The scalar schedule borrows the same immutable layout as BLAS. Keep its
-    // optional retained copy bounded; absent capacity retains the strided path.
-    try {
-      result.auxiliary_major_values.resize(tensor_elements);
-    } catch (const std::bad_alloc&) {
-      if (external_provider) throw;
-      return result;
-    }
+  if (nbf >= kPersistentDenseExchangeMinimum && tensor::cpu_openblas_built()) {
+    result.auxiliary_major_values.resize(tensor_elements);
     for (std::size_t mu = 0; mu < nbf; ++mu)
       for (std::size_t nu = 0; nu < nbf; ++nu)
         for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary)
@@ -958,7 +963,8 @@ std::vector<double> build_density_fitting_uhf_forces(
 static DensityFittingTilePlan plan_density_fitting_tiles_impl(
     std::size_t batch_size, std::size_t nbf, std::size_t naux, std::size_t occupied,
     std::size_t memory_budget_bytes, std::size_t fixed_device_bytes, bool generated_source,
-    bool occupied_exchange, bool retain_values = true) {
+    bool occupied_exchange, bool retain_values = true,
+    std::optional<std::size_t> quoted_metric_workspace = std::nullopt) {
   if (batch_size == 0 || nbf == 0 || naux == 0 || occupied == 0) {
     throw std::invalid_argument("DF planner dimensions must all be positive");
   }
@@ -987,9 +993,10 @@ static DensityFittingTilePlan plan_density_fitting_tiles_impl(
       false,
   };
   auto update_bytes = [&]() {
-    plan.peak_workspace_bytes = workspace_bytes(
-        plan.ao_pair_tile, plan.auxiliary_tile, batch_size, nbf, naux, metric_bytes,
-        fixed_device_bytes, generated_source, occupied_exchange, plan.stores_full_three_center);
+    plan.peak_workspace_bytes =
+        workspace_bytes(plan.ao_pair_tile, plan.auxiliary_tile, batch_size, nbf, naux, metric_bytes,
+                        fixed_device_bytes, generated_source, occupied_exchange,
+                        plan.stores_full_three_center, quoted_metric_workspace);
   };
   // Full transformed storage is a latency policy only when its entire
   // contraction/setup/SCF allowance fits. Zero keeps the compatibility policy.
@@ -1014,16 +1021,16 @@ static DensityFittingTilePlan plan_density_fitting_tiles_impl(
     if (generated_source) {
       const auto retained_minimum =
           workspace_bytes(ao_pair_count, 1, batch_size, nbf, naux, metric_bytes, fixed_device_bytes,
-                          true, occupied_exchange, true);
+                          true, occupied_exchange, true, quoted_metric_workspace);
       if (retain_values && retained_minimum <= memory_budget_bytes) {
         // All persistent/setup/SCF/source reservations are already charged.
         // Find the largest bounded resident Q that fits this same live set.
         std::size_t lower = 1, upper = plan.auxiliary_tile;
         while (lower < upper) {
           const auto middle = lower + (upper - lower + 1) / 2;
-          const auto bytes =
-              workspace_bytes(ao_pair_count, middle, batch_size, nbf, naux, metric_bytes,
-                              fixed_device_bytes, true, occupied_exchange, true);
+          const auto bytes = workspace_bytes(ao_pair_count, middle, batch_size, nbf, naux,
+                                             metric_bytes, fixed_device_bytes, true,
+                                             occupied_exchange, true, quoted_metric_workspace);
           if (bytes <= memory_budget_bytes)
             lower = middle;
           else
@@ -1038,8 +1045,9 @@ static DensityFittingTilePlan plan_density_fitting_tiles_impl(
       // else in workspace_bytes is independent of their shape. Spend only the
       // remaining allowance on whole row/Q units, then minimize actual raw
       // regeneration instead of falling back to the fixed 8192/128 plateau.
-      const auto minimum = workspace_bytes(nbf, 1, batch_size, nbf, naux, metric_bytes,
-                                           fixed_device_bytes, true, occupied_exchange);
+      const auto minimum =
+          workspace_bytes(nbf, 1, batch_size, nbf, naux, metric_bytes, fixed_device_bytes, true,
+                          occupied_exchange, false, quoted_metric_workspace);
       if (minimum > memory_budget_bytes || (nbf == 1 && naux == 1))
         throw DensityFittingBudgetError();
       std::size_t all_row_auxiliaries = 0;
@@ -1090,19 +1098,26 @@ DensityFittingTilePlan plan_streamed_density_fitting_tiles(std::size_t nbf, std:
   return plan_density_fitting_tiles_impl(1, nbf, naux, nbf, budget, fixed, true, false, false);
 }
 
+DensityFittingTilePlan plan_quoted_streamed_density_fitting_tiles(
+    std::size_t nbf, std::size_t naux, std::size_t budget, std::size_t fixed,
+    std::size_t metric_workspace_bytes) {
+  if (!budget) throw DensityFittingBudgetError();
+  return plan_density_fitting_tiles_impl(1, nbf, naux, nbf, budget, fixed, true, false, false,
+                                         metric_workspace_bytes);
+}
+
 /** Automatic factors are optional: retain dense residency when it fits, and
  * reserve streamed factors only when the compiler predicts less raw work. */
-DensityFittingTilePlan plan_density_fitting_tiles(std::size_t batch, std::size_t nbf,
-                                                  std::size_t naux, std::size_t occupied,
-                                                  std::size_t budget, std::size_t fixed,
-                                                  bool generated_source,
-                                                  std::size_t automatic_rhf_rank) {
+static DensityFittingTilePlan plan_dense_density_fitting_tiles(
+    std::size_t batch, std::size_t nbf, std::size_t naux, std::size_t occupied, std::size_t budget,
+    std::size_t fixed, bool generated_source, std::size_t automatic_rhf_rank,
+    std::optional<std::size_t> metric_workspace = std::nullopt) {
   const bool automatic = df_occupied_exchange_auto_requested() &&
                          df_occupied_exchange_requested(nbf, naux, batch, automatic_rhf_rank);
   if (automatic) {
     try {
       auto plan = plan_density_fitting_tiles_impl(batch, nbf, naux, occupied, budget, fixed,
-                                                  generated_source, true);
+                                                  generated_source, true, true, metric_workspace);
       const auto ao_pair_count = nbf * nbf;
       // A retained B tensor with a bounded Q panel cannot consume the
       // automatic occupied owner. Keep the ordinary dense/source plan in that
@@ -1113,8 +1128,9 @@ DensityFittingTilePlan plan_density_fitting_tiles(std::size_t batch, std::size_t
         return plan;
       }
       if (generated_source && !plan.stores_full_three_center) {
-        const auto dense = plan_density_fitting_tiles_impl(batch, nbf, naux, occupied, budget,
-                                                           fixed, generated_source, false);
+        const auto dense =
+            plan_density_fitting_tiles_impl(batch, nbf, naux, occupied, budget, fixed,
+                                            generated_source, false, true, metric_workspace);
         // Optional factor storage must not turn a retained dense tensor into
         // regeneration or increase the fallback's source passes when a mixed
         // seed cannot be factored exactly.
@@ -1137,7 +1153,27 @@ DensityFittingTilePlan plan_density_fitting_tiles(std::size_t batch, std::size_t
     }
   }
   return plan_density_fitting_tiles_impl(batch, nbf, naux, occupied, budget, fixed,
-                                         generated_source, df_occupied_exchange_requested());
+                                         generated_source, df_occupied_exchange_requested(), true,
+                                         metric_workspace);
+}
+
+DensityFittingTilePlan plan_density_fitting_tiles(std::size_t batch, std::size_t nbf,
+                                                  std::size_t naux, std::size_t occupied,
+                                                  std::size_t budget, std::size_t fixed,
+                                                  bool generated_source,
+                                                  std::size_t automatic_rhf_rank) {
+  return plan_dense_density_fitting_tiles(batch, nbf, naux, occupied, budget, fixed,
+                                          generated_source, automatic_rhf_rank);
+}
+
+DensityFittingTilePlan plan_quoted_rhf_density_fitting_tiles(std::size_t nbf, std::size_t naux,
+                                                             std::size_t occupied,
+                                                             std::size_t budget, std::size_t fixed,
+                                                             std::size_t automatic_rhf_rank,
+                                                             std::size_t metric_workspace) {
+  if (!budget) throw DensityFittingBudgetError();
+  return plan_dense_density_fitting_tiles(1, nbf, naux, occupied, budget, fixed, true,
+                                          automatic_rhf_rank, metric_workspace);
 }
 
 static DensityFittingTilePlan plan_packed_density_fitting_tiles_impl(

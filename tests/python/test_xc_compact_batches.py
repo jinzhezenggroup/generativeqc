@@ -218,14 +218,16 @@ int main() {
   assert(ragged.potential_elements==2*(200*200+40*40+40*40));
   assert(prepare_point_batch_plan(layout,mixed,4,ragged.device_bytes,true,true).tiles==4);
   assert(prepare_point_batch_plan(layout,mixed,4,ragged.device_bytes-1,true,true).tiles<4);
-  // Ragged admission is bounded independently of the available allocation.
+  // Ragged admission charges the actual local matrix beyond 1024 mapped AOs.
   layout.nao=2048;
-  const std::vector<std::size_t> wide{0,129,386,899,1923,1923,1923,1923,1923};
+  const std::vector<std::size_t> wide{0,129,386,899,1924,1924,1924,1924,1924};
   const auto wide_plan=prepare_point_batch_plan(layout,wide,4,64<<20,true,true);
   assert(wide_plan.compact && wide_plan.ragged && wide_plan.compact_nonempty_tiles==4);
   assert(wide_plan.compact_large_tiles==4);
-  assert(wide_plan.potential_elements==2*(129*129+257*257+513*513+1024*1024));
-  assert(!compact_point_batch_admitted(layout,{0,1025,1025},0,2,true));
+  assert(wide_plan.potential_elements==2*(129*129+257*257+513*513+1025*1025));
+  auto oversized=layout;
+  oversized.nao=std::numeric_limits<int>::max();
+  assert(!compact_point_batch_admitted(oversized,{0,oversized.nao,oversized.nao},0,2,true));
   const auto bounded=prepare_point_batch_plan(layout,wide,4,1<<20,true,true);
   assert(bounded.device_bytes<=std::size_t(1<<20));
   assert(!prepare_point_batch_plan(layout,wide,4,1<<20,false,true).ragged);

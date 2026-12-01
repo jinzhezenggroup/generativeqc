@@ -64,6 +64,16 @@ _META_GGA_CODES = frozenset(
 )
 
 
+def _required_snapshot_proof(library: typing.Any, name: str) -> typing.Any:
+    """Require native provenance rather than reconstructing it from options."""
+    try:
+        return getattr(library, f"generativeqc_ks_snapshot_{name}_v1")
+    except AttributeError as error:
+        raise NotImplementedError(
+            f"native library lacks KS snapshot {name} proof"
+        ) from error
+
+
 def _integral_source_resources(
     usage: typing.Iterable[int],
     *,
@@ -344,18 +354,15 @@ class NativeKsSnapshot:
             )
             object.__setattr__(self, "_handle", handle.value)
             self.metadata = tuple(metadata)
-            tolerance = getattr(
-                lib, "generativeqc_ks_snapshot_stationarity_tolerance_v1", None
+            tolerance = _required_snapshot_proof(lib, "stationarity_tolerance")
+            allowance = ct.c_double()
+            tolerance.argtypes = [ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_double)]
+            tolerance.restype = ct.c_int
+            _native.check(
+                lib,
+                tolerance(batch._batch, self._handle, ct.byref(allowance)),
+                context=batch._context,
             )
-            allowance = ct.c_double(1e-8)
-            if tolerance is not None:
-                tolerance.argtypes = [ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_double)]
-                tolerance.restype = ct.c_int
-                _native.check(
-                    lib,
-                    tolerance(batch._batch, self._handle, ct.byref(allowance)),
-                    context=batch._context,
-                )
             if not np.isfinite(allowance.value) or not 0 < allowance.value <= 1e-4:
                 raise ValueError("invalid native stationary force allowance")
             self.stationarity_tolerance = allowance.value
@@ -441,24 +448,7 @@ class NativeKsSnapshot:
     def fock_provider_proof(self) -> tuple[str, str | None, float]:
         """Read the live native J/K approximation instead of inferring it."""
         self.check_current()
-        binding = getattr(
-            self._library, "generativeqc_ks_snapshot_fock_provider_v1", None
-        )
-        if binding is None:
-            # Older exact-only libraries may omit native provider provenance.
-            # A requested fitted state must never acquire a guessed identity.
-            if (
-                getattr(
-                    self._batch._calculator,
-                    "_density_fitting_mode",
-                    _native.DENSITY_FITTING_NONE,
-                )
-                == _native.DENSITY_FITTING_NONE
-            ):
-                return "exact", ("exact" if self.coefficients[2] else None), 0.0
-            raise NotImplementedError(
-                "native library lacks density-fitted KS provider provenance"
-            )
+        binding = _required_snapshot_proof(self._library, "fock_provider")
         binding.argtypes = [
             ct.c_void_p,
             ct.c_void_p,
@@ -1044,31 +1034,24 @@ class NativeKsSnapshot:
         )
 
     def _decode_nonlocal_grid(self, options: typing.Any) -> None:
-        """Authenticate the independent prescription and exact collocation source.
-
-        A point-count collision is not equality. Legacy snapshots may retain
-        the primary grid only when the caller did not request a distinct rule.
-        """
+        """Read the native independent quadrature or its explicit absence."""
         from generativeqc_compiler.dft.grid import ExplicitGrid, GridSpec
 
         requested = options.nonlocal_grid or options.grid
-        binding = getattr(
-            self._library, "generativeqc_ks_snapshot_nonlocal_grid_v1", None
-        )
+        binding = _required_snapshot_proof(self._library, "nonlocal_grid")
         count = ct.c_size_t()
-        if binding is not None:
-            binding.argtypes = [
-                ct.c_void_p,
-                ct.c_void_p,
-                ct.POINTER(ct.c_double),
-                ct.c_size_t,
-                ct.POINTER(ct.c_size_t),
-            ]
-            binding.restype = ct.c_int
-            _native.check(
-                self._library,
-                binding(self._batch._batch, self._handle, None, 0, ct.byref(count)),
-            )
+        binding.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.POINTER(ct.c_size_t),
+        ]
+        binding.restype = ct.c_int
+        _native.check(
+            self._library,
+            binding(self._batch._batch, self._handle, None, 0, ct.byref(count)),
+        )
         if count.value == 0:
             if options.has_separate_nonlocal_grid:
                 raise ValueError(
@@ -1272,11 +1255,8 @@ class NativeKsSnapshot:
             # Legacy CUDA v1/v3 do not carry Hamiltonian records. Only the
             # live native proof may promote them to all-electron; absence of
             # an ECP suffix alone is insufficient provenance for CPKS.
-            hamiltonian = "all-electron" if self.backend == "cpu" else "unbound"
-            proof = getattr(
-                self._library, "generativeqc_ks_snapshot_hamiltonian_v1", None
-            )
-            if self.backend == "cuda" and proof is not None:
+            if self.backend == "cuda":
+                proof = _required_snapshot_proof(self._library, "hamiltonian")
                 proof.argtypes = [ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_uint32)]
                 proof.restype = ct.c_int
                 kind = ct.c_uint32()
@@ -1284,9 +1264,11 @@ class NativeKsSnapshot:
                     self._library,
                     proof(self._batch._batch, self._handle, ct.byref(kind)),
                 )
-                if kind.value == 0:
-                    hamiltonian = "all-electron"
-            self.hamiltonian = hamiltonian
+                if kind.value != 0:
+                    raise ValueError(
+                        "native CUDA KS snapshot lacks matching ECP records"
+                    )
+            self.hamiltonian = "all-electron"
         self.coefficients = (
             tuple(take((3,))) if self.metadata[0] in (6, 7, 8, 9) else (1.0, 1.0, 0.0)
         )
@@ -1353,7 +1335,7 @@ class NativeKsSnapshot:
             )
         if offset != len(self.values):
             raise ValueError("native KS snapshot wire length mismatch")
-        if self.hamiltonian != "unbound" and not np.isclose(
+        if not np.isclose(
             arrays["occupations"].sum(),
             atoms[:, 0].sum() - sum(self.ecp_cores) - charge,
             atol=1e-10,

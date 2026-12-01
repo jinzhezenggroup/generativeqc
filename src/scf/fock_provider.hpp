@@ -29,7 +29,8 @@ class CpuFockProviderView {
       const integrals::IntegralData& exact, const std::vector<double>* range_eri = nullptr,
       FockOperator range_operator = FockOperator::FullRange, double range_omega = 0.0,
       const integrals::PackedSphericalEri* packed_eri = nullptr,
-      PackedEriContraction packed_contraction = PackedEriContraction::Ordered);
+      PackedEriContraction packed_contraction = PackedEriContraction::Ordered,
+      const integrals::CoulombShellStream* shell_eri = nullptr);
   explicit CpuFockProviderView(const DensityFittingScfData& fitted);
   // Do not allow a view of a temporary integral owner.
   CpuFockProviderView(integrals::IntegralData&&) = delete;
@@ -53,6 +54,7 @@ class CpuFockProviderView {
   const DensityFittingScfData* fitted_{};
   const std::vector<double>* range_eri_{};
   const integrals::PackedSphericalEri* packed_eri_{};
+  const integrals::CoulombShellStream* shell_eri_{};
   PackedEriContraction packed_contraction_{PackedEriContraction::Ordered};
   FockOperator range_operator_{FockOperator::FullRange};
   double range_omega_{};

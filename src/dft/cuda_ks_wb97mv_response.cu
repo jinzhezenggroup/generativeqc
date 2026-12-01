@@ -1,12 +1,16 @@
 #include <algorithm>
-#include <array>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
+#include <new>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include "dft/cuda_hessian_semilocal_model.hpp"
+#include "dft/cuda_ks_fitted_coulomb_work.hpp"
 #include "dft/cuda_ks_grid_reference.hpp"
+#include "dft/cuda_ks_projection_capacity.hpp"
 #include "dft/cuda_ks_wb97mv_model.hpp"
 #include "dft/cuda_ks_wb97mv_response.hpp"
 #include "dft/cuda_xc_transition_integer.cuh"
@@ -20,6 +24,7 @@
 #include "response/wb97mv_fock_response.cuh"
 #include "runtime/cuda_component_trace.hpp"
 #include "runtime/resource_cuda.cuh"
+#include "scf/cuda/direct_response_row_capacity.hpp"
 #include "scf/cuda_density_fitting_basis.hpp"
 #include "scf/cuda_density_fitting_device.hpp"
 #include "scf/cuda_direct_jk_device.hpp"
@@ -34,13 +39,15 @@ namespace {
  * Fill both triangles in the public Cartesian AO order (shell-major). */
 std::vector<double> certified_coulomb_norms(const core::System& system, std::size_t nao) {
   using Envelope = integrals::CoulombDerivativeEnvelope;
-  if (system.basis_representation != core::kCartesianBasis || nao > 256) return {};
+  if (system.basis_representation != core::kCartesianBasis) return {};
   std::vector<std::size_t> offsets{0};
   for (const auto& shell : system.shells) {
     if (shell.angular_momentum > 1 || shell.primitives.size() > 16 ||
         shell.atom_index >= system.atoms.size())
       return {};
-    offsets.push_back(offsets.back() + 2 * shell.angular_momentum + 1);
+    const auto components = 2 * shell.angular_momentum + 1;
+    if (components > nao - offsets.back()) return {};
+    offsets.push_back(offsets.back() + components);
   }
   if (offsets.back() != nao) return {};
   std::vector<double> norms(nao * nao);
@@ -281,16 +288,18 @@ struct ActionCounts {
 // These slots have independent owners: each Direct enqueue resets its own
 // flag. The generated maps must never clear a previous Direct failure.
 constexpr unsigned status_count = 3;
+constexpr std::size_t minimum_windowed_direct_row_nao = 97;
 constexpr std::size_t transition_tile_points = 128;
 constexpr std::uint64_t transition_product_limit = 64ULL << 30;
 // A wide FP64 semilocal operator can reuse this projection across every
 // Cartesian solve; keep its one-time dense work independently bounded.
 constexpr std::uint64_t wide_r2scan_transition_product_limit = 3ULL << 40;
 constexpr std::uint64_t complete_fitted_product_limit = 40ULL << 40;
+// Keep the one-time fitted Coulomb seed independently bounded.
+constexpr std::uint64_t fitted_coulomb_work_limit = 160ULL << 30;
 constexpr std::uint64_t transition_correction_limit = 2ULL << 20;
 constexpr std::size_t direct_transform_tile = 64;
 constexpr std::size_t direct_occupied_tile = 16;
-constexpr std::size_t metric_projection_max_ao = 256;
 constexpr std::uint64_t direct_transform_product_limit = 1ULL << 40;
 constexpr std::uint64_t direct_transform_gather_limit = 1ULL << 35;
 
@@ -503,7 +512,7 @@ struct CudaKsWb97mvResponse::Impl {
   ActionCounts* action_counts{};
   std::uint64_t grid_actions{};
   std::size_t pair_product_bound{};
-  bool ready{}, used{}, reference_audit_pending{};
+  bool ready{}, used{}, reference_audit_pending{}, direct_pair_rows_only{};
   const char* failure_check{};
 
   Impl(methods::PreparedBatch& owner, std::size_t index, CudaKsFinalStateToken token,
@@ -575,6 +584,13 @@ struct CudaKsWb97mvResponse::Impl {
     return failed[0] || failed[1] || failed[2] ? cudaErrorInvalidValue : cudaSuccess;
   }
 
+  bool can_defer_coulomb_audit() const {
+    const auto& spec = source.primary->strategy().spec;
+    return options.audit_after_resident_admission && options.defer_resident_integrals &&
+           options.grid.wide_cartesian_grid && !fitted && !source.correction && source.spins == 1 &&
+           spec.coulomb.present && !spec.exchange.present;
+  }
+
   generativeqc_status prepare_resident(std::string& detail, bool repeated_rhs = false,
                                        bool dense_only = false) {
     if (!direct) return GENERATIVEQC_STATUS_SUCCESS;
@@ -582,7 +598,6 @@ struct CudaKsWb97mvResponse::Impl {
     auto remaining = std::min(options.max_resident_integral_bytes,
                               options.max_device_bytes - receipt.device_bytes);
     const auto required = scf::cuda_direct_jk_resident_value_bytes(direct);
-    if (!required || required > remaining) return GENERATIVEQC_STATUS_SUCCESS;
     const auto optional = [&](generativeqc_status result) -> generativeqc_status {
       if (result != GENERATIVEQC_STATUS_OUT_OF_MEMORY) return result;
       // Optional allocation refusal is not a numerical fallback. Retire only
@@ -594,19 +609,45 @@ struct CudaKsWb97mvResponse::Impl {
       return GENERATIVEQC_STATUS_SUCCESS;
     };
     const auto& spec = source.primary->strategy().spec;
+    const auto max_products = static_cast<std::size_t>(std::min<std::uint64_t>(
+        options.max_direct_eri_evaluations, std::numeric_limits<std::size_t>::max()));
+    scf::DirectResponseRowCapacity capacity;
     std::vector<double> norms;
-    if (dense_only && repeated_rhs && options.grid.wide_cartesian_grid && source.nao > 96 &&
-        !fitted && !source.correction && source.spins == 1 && spec.coulomb.present &&
-        !spec.exchange.present) {
-      // Even all nAO² omitted terms would contribute at most
-      // 2^-54 ||D||_max for nAO <= 256. This induced-norm budget applies
-      // to signed response panels as well as positive reference densities.
+    if (dense_only && repeated_rhs && options.grid.wide_cartesian_grid &&
+        source.nao >= minimum_windowed_direct_row_nao && !fitted && !source.correction &&
+        source.spins == 1 && spec.coulomb.present && !spec.exchange.present &&
+        scf::direct_response_row_capacity(source.nao, remaining, max_products, capacity)) {
       try {
         norms = certified_coulomb_norms(source.primary->system(), source.nao);
       } catch (const std::bad_alloc&) {
         // This metadata is optional; the identical slot layout remains exact.
       }
     }
+    if (!norms.empty() &&
+        (direct_pair_rows_only || capacity.replaces_overlapping_tables(remaining))) {
+      const auto status = scf::prepare_cuda_direct_jk_windowed_response_rows(
+          direct, remaining, max_products, norms, receipt.resident_pair_bytes, pair_product_bound,
+          detail);
+      if (status != GENERATIVEQC_STATUS_SUCCESS) {
+        const auto recovered = optional(status);
+        if (recovered != GENERATIVEQC_STATUS_SUCCESS) return recovered;
+      }
+      if (pair_product_bound) {
+        const auto diagnostic = scf::cuda_direct_jk_plan_diagnostic(direct);
+        receipt.resident_integral_bytes = receipt.resident_pair_bytes;
+        receipt.resident_source_evaluations = diagnostic.resident_values_completed;
+        receipt.device_bytes = arena_bytes + grid_provider_bytes + diagnostic.device_bytes;
+        return GENERATIVEQC_STATUS_SUCCESS;
+      }
+    }
+    // The provisional bound did not admit the generic Direct producer. Do
+    // not schedule canonical replay (including the reference audit) on refusal.
+    if (direct_pair_rows_only) {
+      detail =
+          "physical response Direct ERI work exceeds its explicit bound without Coulomb pair rows";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    if (!required || required > remaining) return GENERATIVEQC_STATUS_SUCCESS;
     auto result =
         fitted ? scf::prepare_cuda_direct_jk_range_resident_values(
                      direct, remaining, (1U << 28) - 1, scf::FockOperator::LongRange,
@@ -623,8 +664,6 @@ struct CudaKsWb97mvResponse::Impl {
       const auto allowance =
           std::min(options.max_resident_integral_bytes - receipt.resident_integral_bytes,
                    options.max_device_bytes - receipt.device_bytes);
-      const auto max_products = static_cast<std::size_t>(std::min<std::uint64_t>(
-          options.max_direct_eri_evaluations, std::numeric_limits<std::size_t>::max()));
       result = scf::prepare_cuda_direct_jk_response_pairs(direct, spec.exchange.present, allowance,
                                                           max_products, receipt.resident_pair_bytes,
                                                           pair_product_bound, detail);
@@ -889,8 +928,18 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
     const auto quartic = product(product(cartesian, cartesian), product(cartesian, cartesian));
     const auto direct_actions =
         unsigned(!owner->fitted) + unsigned(owner->source.correction && !owner->fitted_range);
-    require(product(direct_actions, quartic) <= options.max_direct_eri_evaluations,
-            "physical response Direct ERI work exceeds its explicit bound");
+    owner->direct_pair_rows_only =
+        product(direct_actions, quartic) > options.max_direct_eri_evaluations;
+    if (owner->direct_pair_rows_only) {
+      scf::DirectResponseRowCapacity capacity;
+      require(!separate && owner->can_defer_coulomb_audit() && cartesian == grid_shape.nao &&
+                  grid_shape.nao >= minimum_windowed_direct_row_nao &&
+                  scf::direct_response_row_capacity(
+                      grid_shape.nao,
+                      std::min(options.max_resident_integral_bytes, options.max_device_bytes),
+                      options.max_direct_eri_evaluations, capacity),
+              "physical response Direct ERI work exceeds its explicit bound");
+    }
     std::size_t terms{}, matrix_terms{}, bytes{}, total_terms{}, total_matrix_terms{};
     const auto admit = [&](const maps::Extents& extent, auto workspace, auto work) {
       check(workspace(extent, bytes));
@@ -906,6 +955,19 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
     const auto admit_map = [&](auto workspace, auto work) { admit(owner->shape, workspace, work); };
     const bool whiten_primary =
         owner->fitted && owner->source.primary->strategy().spec.exchange.present;
+    if (grid_shape.spins == 1)
+      admit_map(maps::workspace_rks_assemble, maps::work_rks_assemble);
+    else
+      admit_map(maps::workspace_uks_assemble, maps::work_uks_assemble);
+    FittedCoulombWork blas_work;
+    const auto shared_affine_terms = total_terms, shared_matrix_terms = total_matrix_terms;
+    const bool try_fitted_coulomb_blas =
+        owner->options.grid.wide_cartesian_grid && owner->fitted && !whiten_primary &&
+        grid_shape.spins == 1 && !owner->source.correction &&
+        quote_fitted_coulomb_work(owner->matrix, owner->fitted.naux, blas_work) &&
+        blas_work.affine_terms <= options.max_affine_term_visits - shared_affine_terms &&
+        blas_work.matrix_products <= options.max_matrix_terms - shared_matrix_terms;
+    bool require_fitted_coulomb_blas = false;
     if (owner->fitted) {
       if (whiten_primary) {
         if (grid_shape.spins == 1)
@@ -913,7 +975,22 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
         else
           admit_map(maps::workspace_uks_fitted, maps::work_uks_fitted);
       } else if (grid_shape.spins == 1) {
-        admit_map(maps::workspace_rks_fitted_coulomb, maps::work_rks_fitted_coulomb);
+        if (try_fitted_coulomb_blas) {
+          // Keep the generated fallback only if its own work and layout fit.
+          // Otherwise this owner must prepare BLAS before either audit or replay.
+          if (maps::workspace_rks_fitted_coulomb(owner->shape, bytes) == cudaSuccess &&
+              maps::work_rks_fitted_coulomb(owner->shape, terms, matrix_terms) &&
+              terms <= options.max_affine_term_visits - total_terms &&
+              matrix_terms <= options.max_matrix_terms - total_matrix_terms) {
+            total_terms += terms;
+            total_matrix_terms += matrix_terms;
+            owner->map_bytes = std::max(owner->map_bytes, bytes);
+          } else {
+            require_fitted_coulomb_blas = true;
+          }
+        } else {
+          admit_map(maps::workspace_rks_fitted_coulomb, maps::work_rks_fitted_coulomb);
+        }
       } else {
         admit_map(maps::workspace_uks_fitted_coulomb, maps::work_uks_fitted_coulomb);
       }
@@ -923,10 +1000,6 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
       else
         admit_map(maps::workspace_uks_exact, maps::work_uks_exact);
     }
-    if (grid_shape.spins == 1)
-      admit_map(maps::workspace_rks_assemble, maps::work_rks_assemble);
-    else
-      admit_map(maps::workspace_uks_assemble, maps::work_uks_assemble);
     if (owner->fitted_range) {
       if (grid_shape.spins == 1)
         admit(owner->range_shape, maps::workspace_rks_fitted_range, maps::work_rks_fitted_range);
@@ -949,11 +1022,6 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
       check(cuda_wb97mv_grid_workspace(owner->vv10_reference.shape(), vv10_options, vv10_bytes));
     }
     Layout layout;
-    const bool try_fitted_coulomb_blas = owner->options.grid.wide_cartesian_grid && owner->fitted &&
-                                         !whiten_primary && grid_shape.spins == 1 &&
-                                         !owner->source.correction &&
-                                         owner->matrix <= std::numeric_limits<int>::max() &&
-                                         owner->fitted.naux <= std::numeric_limits<int>::max();
     const auto grid_offset = layout.add(owner->grid_bytes / sizeof(double));
     const auto vv10_offset = layout.add(vv10_bytes / sizeof(double));
     const auto map_offset = layout.add(owner->map_bytes / sizeof(double));
@@ -1080,8 +1148,21 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
     // the provider's bounded workspace before any CPKS action is captured.
     if (try_fitted_coulomb_blas &&
         fitted_provider_bytes <= options.max_device_bytes - owner->receipt.device_bytes &&
-        owner->fitted_coulomb_blas.prepare(owner->stream))
+        owner->fitted_coulomb_blas.prepare(owner->stream)) {
       owner->receipt.device_bytes += fitted_provider_bytes;
+      owner->receipt.affine_reference_terms = owner->receipt.affine_action_terms =
+          shared_affine_terms + blas_work.affine_terms;
+      owner->receipt.matrix_reference_terms = owner->receipt.matrix_action_terms =
+          shared_matrix_terms + blas_work.matrix_products;
+      runtime::cuda_trace::trace_counter("fitted_coulomb_blas_affine_terms",
+                                         blas_work.affine_terms);
+      runtime::cuda_trace::trace_counter("fitted_coulomb_blas_products", blas_work.matrix_products);
+    } else if (require_fitted_coulomb_blas) {
+      detail =
+          "physical fitted Coulomb response requires the leased BLAS provider "
+          "because generated replay exceeds its work or layout bound";
+      return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    }
     if (!options.defer_resident_integrals) {
       result = owner->prepare_resident(detail);
       if (result != GENERATIVEQC_STATUS_SUCCESS) return result;
@@ -1098,12 +1179,7 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
       check(cudaGetLastError());
       reference_potential = owner->potential;
     }
-    const auto& spec = owner->source.primary->strategy().spec;
-    owner->reference_audit_pending =
-        options.audit_after_resident_admission && options.defer_resident_integrals &&
-        options.grid.wide_cartesian_grid && !separate && !owner->fitted &&
-        !owner->source.correction && grid_shape.spins == 1 && spec.coulomb.present &&
-        !spec.exchange.present;
+    owner->reference_audit_pending = !separate && owner->can_defer_coulomb_audit();
     if (!owner->reference_audit_pending)
       check(owner->evaluate(lease.density, reference_potential, owner->source.hcore, false));
     check(owner->authenticate(lease.stream));
@@ -1307,14 +1383,25 @@ cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::Cuda
   const auto pairs = shape.nao * (shape.nao + 1) / 2;
   const auto occupied_tile = std::min(occupied, direct_occupied_tile);
   const auto tile_rotations = occupied_tile * (shape.nao - occupied);
-  const auto coulomb_elements =
-      direct_projection
-          ? pairs * tile_rotations +
-                direct_transform_tile * (2 * owner.matrix + shape.nao * occupied + tile_rotations)
-      : complete ? owner.matrix + shape.nao * occupied + 2 * owner.fitted.naux * rotations
-                 : 0;
-  const auto bytes = std::max((2 * axes * rotations + 4 * shape.nao) * tile + 1, coulomb_elements) *
-                     sizeof(double);
+  std::size_t coulomb_elements{};
+  if (direct_projection) {
+    coulomb_elements =
+        pairs * tile_rotations +
+        direct_transform_tile * (2 * owner.matrix + shape.nao * occupied + tile_rotations);
+  } else if (complete) {
+    std::size_t half_elements{}, projected_elements{};
+    if (!runtime::checked_multiply(shape.nao, occupied, half_elements) ||
+        !runtime::checked_multiply(owner.fitted.naux, rotations, projected_elements) ||
+        !runtime::checked_add(owner.matrix, half_elements, coulomb_elements) ||
+        !runtime::checked_add(coulomb_elements, projected_elements, coulomb_elements) ||
+        !runtime::checked_add(coulomb_elements, projected_elements, coulomb_elements))
+      return cudaSuccess;
+  }
+  std::size_t bytes{};
+  if (!runtime::checked_multiply(
+          std::max((2 * axes * rotations + 4 * shape.nao) * tile + 1, coulomb_elements),
+          sizeof(double), bytes))
+    return cudaSuccess;
   const auto allowance =
       std::min(max_bytes, owner.options.max_device_bytes - owner.receipt.device_bytes);
   if (bytes > allowance) return cudaSuccess;
@@ -1343,43 +1430,55 @@ cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::Cuda
 bool CudaKsWb97mvResponse::can_seed_fitted_operator(
     const response::CudaCpksShape& shape) const noexcept {
   if (!impl_ || !impl_->ready || !impl_->options.grid.wide_cartesian_grid || !impl_->fitted ||
-      shape.spins != 1 || shape.nao != impl_->source.nao || shape.nao <= 96 || shape.nao > 256 ||
-      !shape.occupied[0] || shape.occupied[0] >= shape.nao || impl_->fitted.naux > 512 ||
-      impl_->source.primary->strategy().spec.exchange.present || impl_->source.correction ||
-      impl_->expected.identity.model.nonlocal_correlation ||
+      shape.spins != 1 || shape.nao != impl_->source.nao || shape.nao <= 96 || !shape.occupied[0] ||
+      shape.occupied[0] >= shape.nao || impl_->source.primary->strategy().spec.exchange.present ||
+      impl_->source.correction || impl_->expected.identity.model.nonlocal_correlation ||
       !impl_->options.grid.supports_wide_cartesian_grid())
     return false;
   const auto points = impl_->reference.shape().points;
-  const auto rotations = shape.occupied[0] * (shape.nao - shape.occupied[0]);
   // Estimate eligibility before fixed points are retained. The builder later
   // validates the actual cached axes and can refuse without publishing a seed.
   const auto axes =
       impl_->options.grid.functional_code == semilocal_family_code(SemilocalFamily::R2scan) ? 5 : 4;
-  return points >= 4096 && points <= complete_fitted_product_limit / (axes * rotations * rotations);
+  return projection_capacity::fitted_grid(shape.nao, shape.occupied[0], points, axes,
+                                          complete_fitted_product_limit) &&
+         projection_capacity::fitted_coulomb(shape.nao, shape.occupied[0], impl_->fitted.naux,
+                                             fitted_coulomb_work_limit);
 }
 
 bool CudaKsWb97mvResponse::can_seed_direct_operator(
     const response::CudaCpksShape& shape) const noexcept {
   if (!impl_ || !impl_->ready || !impl_->options.grid.wide_cartesian_grid || impl_->fitted ||
       !impl_->direct || shape.spins != 1 || shape.nao != impl_->source.nao || shape.nao <= 96 ||
-      shape.nao > 256 || !shape.occupied[0] || shape.occupied[0] >= shape.nao ||
+      !shape.occupied[0] || shape.occupied[0] >= shape.nao ||
       impl_->source.primary->strategy().spec.exchange.present || impl_->source.correction ||
       impl_->expected.identity.model.nonlocal_correlation ||
       !impl_->options.grid.supports_wide_cartesian_grid())
     return false;
-  // NAO is bounded above before forming either product. The two AO-to-OV
-  // transforms run once per lower-triangle AO pair and once per OV rotation.
+  scf::DirectResponseRowCapacity capacity;
+  const auto max_products = static_cast<std::size_t>(std::min<std::uint64_t>(
+      impl_->options.max_direct_eri_evaluations, std::numeric_limits<std::size_t>::max()));
+  if (!scf::direct_response_row_capacity(shape.nao, impl_->options.max_resident_integral_bytes,
+                                         max_products, capacity))
+    return false;
   const auto occupied = shape.occupied[0], rotations = occupied * (shape.nao - occupied);
-  const auto pairs = shape.nao * (shape.nao + 1) / 2;
+  const auto pairs = capacity.pairs;
   const auto tiles = 1 + (occupied - 1) / direct_occupied_tile;
   const auto points = impl_->reference.shape().points;
   const auto axes =
       impl_->options.grid.functional_code == semilocal_family_code(SemilocalFamily::R2scan) ? 5 : 4;
+  // The two AO-to-OV contractions run once per pair and once per OV rotation.
+  // Occupied tiles repeat the packed-input gather, not the GEMM terms.
+  const auto within = [](std::size_t limit, std::initializer_list<std::size_t> factors) {
+    for (const auto factor : factors) limit /= factor;
+    return limit != 0;
+  };
   return points >= 4096 &&
-         points <= complete_fitted_product_limit / (axes * rotations * rotations) &&
-         (pairs + rotations) * shape.nao * (shape.nao * occupied + rotations) <=
-             direct_transform_product_limit &&
-         (pairs * tiles + rotations) * shape.nao * shape.nao <= direct_transform_gather_limit;
+         within(complete_fitted_product_limit,
+                {points, static_cast<std::size_t>(axes), rotations, rotations}) &&
+         within(direct_transform_product_limit,
+                {pairs + rotations, shape.nao, shape.nao * occupied + rotations}) &&
+         within(direct_transform_gather_limit, {pairs * tiles + rotations, shape.nao, shape.nao});
 }
 
 bool CudaKsWb97mvResponse::has_transition_builder() const noexcept {
@@ -1393,55 +1492,51 @@ cudaError_t CudaKsWb97mvResponse::retain_metric_projection(const double* frozen_
   auto& metric = owner.metric_projection;
   const auto shape = owner.reference.shape();
   if (!frozen_core || metric.rhs || !owner.transition_workspace ||
-      !owner.options.grid.wide_cartesian_grid || owner.grid.transition_axes() != 5 ||
-      shape.nao > metric_projection_max_ao || shape.atoms > metric_projection_max_ao)
+      !owner.options.grid.wide_cartesian_grid || owner.grid.transition_axes() != 5)
     return cudaSuccess;
-  const auto coordinates = 3 * shape.atoms;
-  const auto rotations = owner.transition_occupied * (shape.nao - owner.transition_occupied);
+  const auto allowance =
+      std::min(max_bytes, owner.options.max_device_bytes - owner.receipt.device_bytes);
   constexpr std::uint64_t max_products = 2ULL << 40;
-  if (!coordinates || !rotations || shape.points > max_products / (5 * rotations * coordinates))
+  projection_capacity::Metric plan;
+  if (!projection_capacity::metric(shape.nao, shape.atoms, owner.transition_occupied, shape.points,
+                                   owner.transition_tile, max_products, allowance, plan))
     return cudaSuccess;
   const auto& system = owner.source.primary->system();
   if (system.basis_representation != core::kCartesianBasis || system.atoms.size() != shape.atoms)
     return cudaSuccess;
-  std::array<int, metric_projection_max_ao + 1> offsets{};
-  std::size_t previous{};
+  std::vector<int> offsets;
+  if (shape.atoms >= offsets.max_size()) return cudaSuccess;
+  try {
+    offsets.resize(shape.atoms + 1);
+  } catch (const std::bad_alloc&) {
+    return cudaSuccess;
+  }
+  std::size_t previous{}, columns{};
   for (const auto& shell : system.shells) {
     const auto atom = shell.atom_index, angular = shell.angular_momentum;
     // Grid AO columns and the stationary shell order must agree. An
     // interleaved or unsupported shell topology retains the ordinary action.
     if (atom >= shape.atoms || atom < previous || angular > 1) return cudaSuccess;
-    offsets[atom + 1] += (angular + 1) * (angular + 2) / 2;
+    const auto components = (angular + 1) * (angular + 2) / 2;
+    if (components > shape.nao - columns) return cudaSuccess;
+    columns += components;
+    offsets[atom + 1] += static_cast<int>(components);
     previous = atom;
   }
   for (std::size_t atom = 0; atom < shape.atoms; ++atom) offsets[atom + 1] += offsets[atom];
   if (static_cast<std::size_t>(offsets[shape.atoms]) != shape.nao) return cudaSuccess;
 
-  const auto projected_size = rotations * coordinates;
-  const auto row_size = 3 * owner.matrix;
-  const auto jet_size = 8 * shape.nao * owner.transition_tile;
-  const auto intermediate_size = 3 * jet_size;
-  const auto field_size = 5 * coordinates * owner.transition_tile;
-  const auto bytes =
-      sizeof(double) * (projected_size + row_size + jet_size + intermediate_size + field_size) +
-      sizeof(int) * (shape.atoms + 2);
-  if (bytes > max_bytes || bytes > owner.options.max_device_bytes - owner.receipt.device_bytes)
-    return cudaSuccess;
   auto error = owner.authenticate(owner.stream);
   if (error != cudaSuccess) return error;
   void* allocation{};
-  error = runtime::resource_cuda_malloc(&allocation, bytes);
+  error = runtime::resource_cuda_malloc(&allocation, plan.bytes);
   if (error == cudaErrorMemoryAllocation) {
     (void)cudaGetLastError();
     return cudaSuccess;
   }
   if (error != cudaSuccess) return error;
-  auto* rhs = static_cast<double*>(allocation);
-  auto* rows = rhs + projected_size;
-  auto* jets = rows + row_size;
-  auto* projected = jets + jet_size;
-  auto* fields = projected + intermediate_size;
-  auto* device_offsets = reinterpret_cast<int*>(fields + field_size);
+  auto* base = static_cast<std::byte*>(allocation);
+  auto* device_offsets = reinterpret_cast<int*>(base + plan.offsets);
   error = cudaMemcpyAsync(device_offsets, offsets.data(), sizeof(int) * (shape.atoms + 1),
                           cudaMemcpyHostToDevice, owner.stream);
   const auto settled = cudaStreamSynchronize(owner.stream);
@@ -1449,13 +1544,21 @@ cudaError_t CudaKsWb97mvResponse::retain_metric_projection(const double* frozen_
     (void)runtime::resource_cuda_free(allocation);
     return settled != cudaSuccess ? settled : error;
   }
-  metric = {frozen_core, rhs,       rows,           jets,
-            projected,   fields,    device_offsets, device_offsets + shape.atoms + 1,
-            coordinates, rotations, false};
-  owner.receipt.device_bytes += bytes;
+  metric = {frozen_core,
+            reinterpret_cast<double*>(base + plan.rhs),
+            reinterpret_cast<double*>(base + plan.rows),
+            reinterpret_cast<double*>(base + plan.jets),
+            reinterpret_cast<double*>(base + plan.projected),
+            reinterpret_cast<double*>(base + plan.fields),
+            device_offsets,
+            reinterpret_cast<int*>(base + plan.refused),
+            plan.coordinates,
+            plan.rotations,
+            false};
+  owner.receipt.device_bytes += plan.bytes;
   // This optional lease is restricted to a shape and architecture with
   // aligned int8 tensor products. It never changes the fixed-grid provider.
-  const auto rank = 5 * owner.transition_tile;
+  const auto rotations = plan.rotations, rank = 5 * owner.transition_tile;
   const auto block = std::size_t(transition_integer::block_width);
   if (rotations < 8 * block || rotations % block || rank > 640 || rank % 4) return cudaSuccess;
   int device{}, major{};
@@ -1469,7 +1572,7 @@ cudaError_t CudaKsWb97mvResponse::retain_metric_projection(const double* frozen_
   const auto digit_count = transition_integer::digits * rank * rotations;
   const auto integer_bytes = sizeof(int) * (integer_count + 2 * rotations) + 4 * digit_count;
   constexpr auto provider_allowance = tensor::CudaContractionContext::kProviderAllowance;
-  if (integer_bytes + provider_allowance > max_bytes - bytes ||
+  if (integer_bytes + provider_allowance > max_bytes - plan.bytes ||
       integer_bytes + provider_allowance >
           owner.options.max_device_bytes - owner.receipt.device_bytes)
     return cudaSuccess;
@@ -1607,7 +1710,7 @@ cudaError_t CudaKsWb97mvResponse::seed_local_xc(void* context, const response::C
       const auto dot_count = static_cast<int>(4 * count);
       const auto* mo = reference.coefficients;
       auto& blas = owner.transition_blas;
-      const auto panel_size = order * dot_count;
+      const auto panel_size = std::size_t(order) * dot_count;
       auto* occupied_jets = metric.jets + panel_size;
       auto* occupied_rows = metric.projected + 3 * panel_size;
       constexpr double two = 2;
@@ -1694,12 +1797,13 @@ cudaError_t CudaKsWb97mvResponse::seed_fitted_operator(void* context,
   const auto nao = static_cast<int>(shape.nao), occupied = static_cast<int>(shape.occupied[0]);
   const auto virtuals = nao - occupied, rotations = occupied * virtuals;
   const auto naux = static_cast<int>(owner.fitted.naux);
+  const auto half_size = std::size_t(nao) * occupied;
   auto* slice = static_cast<double*>(owner.transition_workspace);
   auto* half = slice + owner.matrix;
-  auto* projected = half + nao * occupied;
-  auto* whitened = projected + naux * rotations;
+  auto* projected = half + half_size;
+  auto* whitened = projected + std::size_t(naux) * rotations;
   const auto* mo = reference.coefficients;
-  const auto* virtual_coefficients = mo + nao * occupied;
+  const auto* virtual_coefficients = mo + half_size;
   constexpr double one = 1, zero = 0, four = 4;
   auto& blas = owner.transition_blas;
   // The AO slice is symmetric. Project to [virtual,occupied] in column-major
@@ -1712,7 +1816,8 @@ cudaError_t CudaKsWb97mvResponse::seed_fitted_operator(void* context,
     if (blas.product(false, false, nao, occupied, nao, &one, slice, nao, mo, nao, &zero, half,
                      nao) != CUBLAS_STATUS_SUCCESS ||
         blas.product(true, false, virtuals, occupied, nao, &one, virtual_coefficients, nao, half,
-                     nao, &zero, projected + aux * rotations, virtuals) != CUBLAS_STATUS_SUCCESS) {
+                     nao, &zero, projected + std::size_t(aux) * rotations,
+                     virtuals) != CUBLAS_STATUS_SUCCESS) {
       error = cudaErrorNotSupported;
       break;
     }

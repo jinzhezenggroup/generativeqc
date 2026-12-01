@@ -100,9 +100,21 @@ def _native(
     )
     assert completed.returncode == 0, completed.stderr
     receipt = json.loads(completed.stdout)
-    if cache_mode in {"screened-table", "indexed-table"}:
+    if cache_mode in {"screened-table", "indexed-table", "wide-indexed-table"}:
         assert receipt == {"screened_table": True} and not result.exists()
         return (), receipt
+    if cache_mode == "segmented-table":
+        assert receipt == {"segmented_table": True}
+        coordinates = 3 * len(fixture["centers"])
+        panel = fixture["spins"] * fixture["nao"] ** 2
+        values = np.fromfile(result)
+        assert values.size == coordinates * (panel + coordinates)
+        return (
+            values[: coordinates * panel].reshape(
+                coordinates, fixture["spins"], fixture["nao"], fixture["nao"]
+            ),
+            values[coordinates * panel :].reshape(coordinates, coordinates),
+        ), receipt
     if reject:
         assert receipt == {"prepare_rejected": True} and not result.exists()
         return (), receipt
@@ -163,6 +175,94 @@ def test_indexed_frozen_jk_matches_dense_replay(
         direction=np.zeros((4, 3)),
     )
     _native(fixture, tmp_path, part=part, cache_mode="indexed-table")
+    if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1":
+        # Two pairs alias if truncated to eight bits. Empty centers keep the
+        # quartet census identical while exercising the actual dense layout.
+        ids = np.array([0, 256, 255, 511])
+        centers = np.zeros((512, 3))
+        centers[ids] = fixture["centers"]
+        numbers = np.ones(512, dtype=np.int64)
+        numbers[ids] = fixture["numbers"]
+        fixture.update(
+            numbers=numbers,
+            centers=centers,
+            shells=[
+                (ids[atom], angular, radial)
+                for atom, angular, radial in fixture["shells"]
+            ],
+            direction=np.zeros_like(centers),
+        )
+        _native(fixture, tmp_path, part=part, cache_mode="wide-indexed-table")
+
+
+@pytest.mark.parametrize("spins", (1, 2))
+def test_frozen_full_hybrid_spherical_d_segments(tmp_path: Path, spins: int) -> None:
+    """Exercise two-, three- and four-site dddd sources and two coincident nuclei."""
+    nao = 20
+    random = np.random.default_rng(2729)
+    density = random.normal(scale=0.08, size=(spins, nao, nao))
+    density += density.transpose(0, 2, 1)
+    fixture = {
+        "centers": np.array(
+            [[0.1, 0.2, 0.3], [0.1, 0.2, 0.3], [1.4, -0.2, 0.7], [-0.2, 1.7, -0.4]]
+        ),
+        "numbers": np.full(4, 8),
+        "shells": [
+            (0, 2, [[0.8, 0.7], [0.23, -0.15]]),
+            (1, 2, [[0.9, 1.0]]),
+            (2, 2, [[0.6, 1.0]]),
+            (3, 2, [[0.5, 1.0]]),
+        ],
+        "spherical": True,
+        "nao": nao,
+        "spins": spins,
+        "panels": np.stack((density, np.zeros_like(density))),
+        "direction": np.zeros((4, 3)),
+    }
+    fock, hvp = _native(
+        fixture, tmp_path, part="full_hybrid", tile=2, cache_mode="segmented-table"
+    )[0]
+    assert np.any(fock) and np.any(hvp)
+    np.testing.assert_allclose(
+        fock.reshape(4, 3, spins, nao, nao).sum(axis=0), 0, atol=3e-12
+    )
+    np.testing.assert_allclose(hvp.reshape(4, 3, 12).sum(axis=0), 0, atol=3e-12)
+    if spins == 2:
+        # Change both canonical shell order and which physical atom anchors windows.
+        order = np.array([3, 1, 0, 2])
+        ao = (5 * order[:, None] + np.arange(5)).ravel()
+        xyz = (3 * order[:, None] + np.arange(3)).ravel()
+        permuted = {
+            **fixture,
+            "centers": fixture["centers"][order],
+            "shells": [
+                (new, 2, fixture["shells"][old][2]) for new, old in enumerate(order)
+            ],
+            "panels": fixture["panels"][:, :, ao][:, :, :, ao],
+        }
+        actual_fock, actual_hvp = _native(
+            permuted, tmp_path, part="full_hybrid", tile=2, cache_mode="segmented-table"
+        )[0]
+        np.testing.assert_allclose(
+            actual_fock, fock[xyz][:, :, ao][:, :, :, ao], atol=3e-12, rtol=3e-12
+        )
+        np.testing.assert_allclose(
+            actual_hvp, hvp[np.ix_(xyz, xyz)], atol=3e-12, rtol=3e-12
+        )
+
+
+def test_frozen_full_hybrid_spherical_d_one_site(tmp_path: Path) -> None:
+    fixture = _fixture(spins=1, spherical=True, angular=2)
+    fixture["centers"] = fixture["centers"][:1]
+    fixture["numbers"] = fixture["numbers"][:1]
+    fixture["shells"][1] = (0, *fixture["shells"][1][1:])
+    fixture["direction"] = np.zeros((1, 3))
+    fixture["panels"][1] = 0
+    values, _ = _native(
+        fixture, tmp_path, part="full_hybrid", cache_mode="segmented-table"
+    )
+    for table in values:
+        np.testing.assert_array_equal(table, 0)
 
 
 def _oracle(fixture: dict, part: str) -> tuple:
@@ -413,6 +513,15 @@ def test_native_jk_batched_sources_and_ordered_budget_fallback(
     fallback = receipts["resident-cap-fallback"]
     assert fallback["streaming_tiles"] == fallback["resident_bytes"] == 0
     assert fallback["components"] == receipts["streamed"]["components"]
+    if os.environ.get("GENERATIVEQC_LARGE_CAPACITY_TESTS") == "1":
+        replayed, work = _native(
+            fixture, tmp_path, tile=tile, cache_mode="canonical-replay"
+        )
+        _qualify(fixture, replayed, "exact")
+        for field in ("streaming_tiles", "bytes", "source_groups", "components"):
+            assert work[field] == receipts["tiled"][field]
+        for actual, expected in zip(replayed, outputs["tiled"], strict=True):
+            np.testing.assert_array_equal(actual, expected)
 
 
 @pytest.mark.parametrize("spins", (1, 2))

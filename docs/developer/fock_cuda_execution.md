@@ -187,9 +187,13 @@ Reference export reuses the
 selector's stronger canonicality diagnostics. The independent CPU reference
 validator remains available for imported references and scientific tests.
 
-One lazy workspace per prepared DF plan holds nine matrices, one spectrum and
+One lazy workspace per prepared DF plan holds ten matrices, one spectrum and
 bounded reduction storage, serialized across items and spins and included in
-tile-budget admission. It never borrows graph scratch. CUDA allocation, library
+tile-budget admission. One matrix holds the overlap root shared by the spin
+channels and the immediately following resident fixed-point probe. The CUDA KS
+resident proof likewise shares one charged root matrix across spin channels.
+Both routes form the metric-weighted difference on device. The workspace never
+borrows graph scratch. CUDA allocation, library
 and execution failures propagate without selecting a CPU fallback.
 
 `GENERATIVEQC_DF_REFERENCE_FINAL_VALIDATION=1` explicitly restores the CPU validation,

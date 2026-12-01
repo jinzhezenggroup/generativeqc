@@ -28,7 +28,13 @@ from types import MappingProxyType
 import numpy as np
 
 from .interpreter import _evaluate, evaluate_nodes
-from .ir import BOOLEAN_VIEWS, COMPARISONS, Node, _execution_power_exponent
+from .ir import (
+    BOOLEAN_VIEWS,
+    COMPARISONS,
+    Node,
+    _execution_power_exponent,
+    concat_ranges,
+)
 from .program import Program
 from .scaled_arithmetic import scaled_bilinear_value
 from .types import checked_size
@@ -502,6 +508,11 @@ def _jvp_slice(node: Node, values: typing.Any, tangents: typing.Any) -> np.ndarr
     ]
 
 
+def _jvp_concat(node: Node, values: typing.Any, tangents: typing.Any) -> np.ndarray:
+    """Layout-only joins apply the same operation to their tangents."""
+    return np.concatenate(tangents, axis=node.attrs["axis"])
+
+
 def _jvp_gather(node: Node, values: typing.Any, tangents: typing.Any) -> np.ndarray:
     return np.take(
         tangents[0],
@@ -637,6 +648,7 @@ _JVP_RULES = {
     "transpose": _jvp_transpose,
     "reshape": _jvp_reshape,
     "slice": _jvp_slice,
+    "concat": _jvp_concat,
     "gather": _jvp_gather,
     "indexed_gather": _jvp_gather,
     "scatter_add": _jvp_scatter_add,
@@ -780,6 +792,14 @@ def _vjp_slice(node: Node, values: typing.Any, bar: typing.Any) -> list[np.ndarr
     return [result]
 
 
+def _vjp_concat(node: Node, values: typing.Any, bar: typing.Any) -> list[np.ndarray]:
+    """Split the cotangent by input spans; the AD driver sums reused inputs."""
+    return [
+        bar[tuple(slice(start, stop) for start, stop in ranges)]
+        for ranges in concat_ranges(node)
+    ]
+
+
 def _vjp_gather(node: Node, values: typing.Any, bar: typing.Any) -> list[np.ndarray]:
     result = _zeros(node.inputs[0].spec)
     index = [slice(None)] * result.ndim
@@ -892,6 +912,7 @@ _VJP_RULES = {
     "transpose": _vjp_transpose,
     "reshape": _vjp_reshape,
     "slice": _vjp_slice,
+    "concat": _vjp_concat,
     "gather": _vjp_gather,
     "indexed_gather": _vjp_gather,
     "scatter_add": _vjp_scatter_add,
