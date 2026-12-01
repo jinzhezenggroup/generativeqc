@@ -5,6 +5,7 @@
 #include "api/error.hpp"
 #include "generativeqc/generativeqc.h"
 #include "response/native_gmres.hpp"
+#include "response/recycled_sequence.hpp"
 #include "response/sequence.hpp"
 
 struct generativeqc_response_result {
@@ -132,6 +133,38 @@ void validate_sequence(const generativeqc_response_sequence_descriptor_v1& descr
   }
 }
 
+bool abi_valid(const generativeqc_response_columns_v1& descriptor) {
+  return descriptor.struct_size >= sizeof(descriptor) &&
+         descriptor.abi_version == GENERATIVEQC_ABI_VERSION;
+}
+
+bool abi_valid(const generativeqc_response_recycled_sequence_descriptor_v1& descriptor) {
+  return descriptor.struct_size >= sizeof(descriptor) &&
+         descriptor.abi_version == GENERATIVEQC_ABI_VERSION && abi_valid(descriptor.gmres) &&
+         abi_valid(descriptor.rhs);
+}
+
+generativeqc::response::ResponseColumns recycled_columns_for(
+    const generativeqc_response_columns_v1& descriptor) {
+  const auto count = native_count(descriptor.element_count);
+  if (count && !descriptor.storage)
+    throw std::invalid_argument("recycled response RHS storage is NULL");
+  return {std::span(descriptor.storage, count),
+          native_count(descriptor.rows),
+          native_count(descriptor.columns),
+          native_count(descriptor.origin),
+          descriptor.row_stride,
+          descriptor.column_stride};
+}
+
+void validate_recycled_sequence(
+    const generativeqc_response_recycled_sequence_descriptor_v1& descriptor) {
+  if (descriptor.validate) {
+    const auto status = descriptor.validate(descriptor.validate_data);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) throw CallbackFailure{status};
+  }
+}
+
 }  // namespace
 
 extern "C" {
@@ -247,6 +280,71 @@ generativeqc_status generativeqc_response_sequence_solve_v1(
                result.preconditioner_actions,
                result.peak_workspace_bytes,
                result.retained_solution_basis_bytes,
+               result.staging_peak_bytes};
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (const CallbackFailure& failure) {
+    return failure.status;
+  } catch (const std::overflow_error&) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  } catch (...) {
+    return generativeqc::api::map_exception();
+  }
+}
+
+generativeqc_status generativeqc_response_recycled_sequence_solve_v1(
+    const generativeqc_response_recycled_sequence_descriptor_v1* descriptor,
+    generativeqc_response_recycled_sequence_summary_v1* output) {
+  if (!descriptor || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!abi_valid(*descriptor) || output->struct_size < sizeof(*output) ||
+      output->abi_version != GENERATIVEQC_ABI_VERSION)
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  if (descriptor->gmres.initial_guess ||
+      (descriptor->rhs.columns &&
+       (!descriptor->gmres.apply || !descriptor->publish || !descriptor->recycled_vector_counts ||
+        !descriptor->workspace_bytes || !descriptor->recycling_seconds)))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  try {
+    const auto solve = plan_for(descriptor->gmres);
+    const auto rhs = recycled_columns_for(descriptor->rhs);
+    const auto plan = generativeqc::response::prepare_recycled_response_sequence(
+        solve.dimension, solve.options, rhs.columns, native_count(descriptor->max_numeric_bytes));
+    generativeqc::response::RecycledResponseSequenceResult result;
+    if (!plan.request_count) {
+      validate_recycled_sequence(*descriptor);
+    } else {
+      const generativeqc::response::LinearResponseProblem problem(
+          plan.solve_plan.dimension,
+          action_for(descriptor->gmres.apply, descriptor->gmres.apply_data));
+      result = generativeqc::response::solve_recycled_response_sequence(
+          plan, problem, rhs,
+          [&](std::size_t index, const generativeqc::response::GmresResult& data,
+              std::size_t recycled_vectors, std::size_t required_workspace, double recycling_time) {
+            descriptor->recycled_vector_counts[index] = recycled_vectors;
+            descriptor->workspace_bytes[index] = required_workspace;
+            descriptor->recycling_seconds[index] = recycling_time;
+            const auto view = view_for(data, problem.dimension());
+            const auto status = descriptor->publish(descriptor->publish_data, index, &view);
+            if (status != GENERATIVEQC_STATUS_SUCCESS) throw CallbackFailure{status};
+          },
+          action_for(descriptor->gmres.precondition, descriptor->gmres.precondition_data),
+          [&] { validate_recycled_sequence(*descriptor); },
+          std::span(descriptor->recycled_vector_counts, rhs.columns),
+          std::span(descriptor->workspace_bytes, rhs.columns),
+          std::span(descriptor->recycling_seconds, rhs.columns),
+          descriptor->gmres.flags & GENERATIVEQC_RESPONSE_COLLECT_BASIS);
+    }
+    *output = {sizeof(*output),
+               GENERATIVEQC_ABI_VERSION,
+               result.workspace_limited,
+               result.rank_deficient_rhs,
+               result.published_count,
+               result.converged_count,
+               result.operator_actions,
+               result.preconditioner_actions,
+               result.rhs_rank,
+               result.peak_workspace_bytes,
+               result.retained_solution_basis_bytes,
+               result.rank_workspace_bytes,
                result.staging_peak_bytes};
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (const CallbackFailure& failure) {
