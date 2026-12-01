@@ -13,6 +13,7 @@ Usage: python -I run_streams.py CAMPAIGN_CONFIG.json INPUT_DIR BASIS_DIR BLOCK M
 
 G4P_CONV is 'default' or 'CONV_TOL:CONV_TOL_GRAD' for the GPU4PySCF arms.
 RESIDUALS=1 adds the post-call GPU4PySCF residual diagnostics (tune only).
+WARMUP=1 computes each stream's uncounted warm-up structure first (measure).
 """
 
 from __future__ import annotations
@@ -63,6 +64,8 @@ def main() -> int:
                 argv += ["--g4p-conv-tol", tol, "--g4p-conv-tol-grad", grad]
             if os.environ.get("RESIDUALS") == "1":
                 argv.append("--residuals")
+            if os.environ.get("WARMUP") == "1":
+                argv.append("--warmup")
             tick = time.time()
             with open(str(out) + ".log", "x") as log:
                 code = subprocess.call(argv, env=env, cwd=config["source"], stdout=log,

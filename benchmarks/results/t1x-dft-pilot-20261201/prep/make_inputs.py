@@ -1,8 +1,8 @@
 """Export geometries and published labels for the frozen Transition1x manifest (run on qz CPU).
 
 Writes, outside the repository:
-- ``geometries.json``: per stream the symbols and, per sample ID, float64
-  Angstrom coordinates;
+- ``geometries.json``: per stream the symbols, the warm-up ID and, per sample
+  ID (warm-up included), float64 Angstrom coordinates;
 - ``labels.json``: per stream and sample ID the published energy (eV) and
   forces (eV/Angstrom), with the stored dtypes recorded;
 - ``<block>-streams.txt``: the stream names of the block in manifest order;
@@ -66,8 +66,13 @@ def main(h5_path: str, manifest_path: str, out_dir: str, *blocks: str) -> None:
                     keep = {r["id"] for r in entry["samples"] if r["role"] != "path"} | set(first)
                     (out / "ids-protocol" / f"{stream_file(entry['stream'])}.txt").write_text(
                         "\n".join(i for i in ids if i in keep) + "\n")
+                warm = entry["warmup"]
+                if hashlib.sha256(x[warm["index"]].tobytes()).hexdigest() != warm["coord_sha256"]:
+                    raise ValueError(f"{warm['id']}: coordinate hash differs from the manifest")
+                samples[warm["id"]] = x[warm["index"]].tolist()
                 geometries[entry["stream"]] = {"symbols": entry["symbols"], "units": "angstrom",
-                                               "block": block, "bin": entry["bin"], "samples": samples}
+                                               "block": block, "bin": entry["bin"], "warmup": warm["id"],
+                                               "samples": samples}
                 labels[entry["stream"]] = {"energy_dtype": str(e.dtype), "forces_dtype": str(f.dtype),
                                            "positions_dtype": str(group["positions"].dtype), "samples": values}
                 (out / "ids" / f"{stream_file(entry['stream'])}.txt").write_text("\n".join(ids) + "\n")

@@ -24,6 +24,12 @@ supports estimates for the whole dataset.
 A configuration of bin b is therefore included with probability m_b K / N_b.
 Exact duplicate coordinate blocks are published labels and stay in the pool.
 
+Warm-up. Every stream also names the relaxed reactant (index 0) as a warm-up
+structure. It is computed first and never counted, so the timed steady state
+covers all K sampled configurations instead of dropping the earliest one.
+The warm-up entry does not consume random numbers; the drawn streams and
+samples are those of manifest schema 2.
+
 Tune and extension blocks are drawn the same way from the reactions left
 after the measure draw, so the three blocks are disjoint by reaction. Tune
 streams additionally carry the reactant (index 0), the product (index 9) and
@@ -115,7 +121,7 @@ def main(h5_path: str, inventory_path: str, output: str) -> None:
               "tune": [TUNE_PER_BIN] * len(BINS), "extension": [EXT_PER_BIN] * len(BINS)}
 
     manifest = {
-        "schema": "t1x-dft-pilot-manifest/2", "seed": SEED, "numpy": np.__version__,
+        "schema": "t1x-dft-pilot-manifest/3", "seed": SEED, "numpy": np.__version__,
         "rule": __doc__.strip(), "source_file": {k: inventory[k] for k in ("file", "bytes", "md5", "sha256")},
         "bins": [list(b) for b in BINS], "configurations_per_stream": K,
         "published_configurations_total": int(sum(weight)),
@@ -137,6 +143,8 @@ def main(h5_path: str, inventory_path: str, output: str) -> None:
                 "stream": f"{row['formula']}/{row['rxn']}", "bin": b, "split": row["split"],
                 "natoms": row["natoms"], "heavy_atoms": row["heavy_atoms"],
                 "symbols": [ELEMENT[int(v)] for v in z], "configurations_published": n,
+                "warmup": {"id": f"t1x:{row['formula']}/{row['rxn']}:0:warmup", "index": 0, "role": "reactant",
+                           "coord_sha256": hashlib.sha256(x[0].tobytes()).hexdigest()},
                 "samples": [{"id": f"t1x:{row['formula']}/{row['rxn']}:{i}", "index": i,
                              "iteration": 0 if i < 10 else 1 + (i - 10) // 8,
                              "saved_iterations": 1 + (n - 10) // 8,

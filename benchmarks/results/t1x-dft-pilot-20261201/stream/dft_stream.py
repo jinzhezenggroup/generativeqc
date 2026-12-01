@@ -24,7 +24,10 @@ engine's defaults unless --g4p-conv-tol/--g4p-conv-tol-grad are given.
 
 Timing: the end-to-end clock starts at interpreter entry, before importing the
 engine, and stops after the last production record; per-structure wall time
-brackets the energy + force call. Steady state is structures 2..N.
+brackets the energy + force call. With ``--warmup`` the stream's warm-up
+structure (the relaxed reactant) is computed first and never counted, and the
+steady state is all N production structures. Without it the steady state is
+structures 2..N.
 GPU4PySCF records the SCF and gradient calls separately inside that bracket;
 GenerativeQC returns both from one call, so its split comes from a separate
 ``--energy-only`` stream.
@@ -220,6 +223,8 @@ def main() -> None:
     parser.add_argument("--gates", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--repeat-first", action="store_true")
+    parser.add_argument("--warmup", action="store_true",
+                        help="compute the stream's warm-up structure first; it is recorded and never counted")
     parser.add_argument("--energy-only", action="store_true")
     parser.add_argument("--residuals", action="store_true",
                         help="GPU4PySCF: compute final residuals after each timed call (tune only)")
@@ -232,8 +237,9 @@ def main() -> None:
     limits = json.loads(args.gates.read_text())
     entry = json.loads(args.geometries.read_text())[args.stream]
     order = [line.strip() for line in args.ids.read_text().splitlines() if line.strip()]
+    warmup_id = entry["warmup"] if args.warmup else None
     structures = {sid: [(s, [c / BOHR for c in xyz]) for s, xyz in zip(entry["symbols"], entry["samples"][sid], strict=True)]
-                  for sid in order}
+                  for sid in ([warmup_id] if warmup_id else []) + order}
 
     smi_path = args.out / "nvidia-smi.csv"
     smi = subprocess.Popen(
@@ -270,6 +276,7 @@ def main() -> None:
             stream.write(json.dumps(row, allow_nan=True) + "\n")
         return row
 
+    warmup = run(warmup_id, "warmup") if warmup_id else None
     production = [run(sid, "production") for sid in order]
     t_last = time.perf_counter()
     repeat = run(order[0], "repeat-first") if args.repeat_first and order else None
@@ -282,7 +289,9 @@ def main() -> None:
             peak_mib = max(peak_mib, int(parts[2]))
     seconds = [r["seconds"] for r in production if r["status"] == "returned"]
     passed = [r for r in production if r["passed"]]
-    steady = [r for r in production[1:] if r["status"] == "returned"]
+    steady_all = production if warmup_id else production[1:]
+    steady = [r for r in steady_all if r["status"] == "returned"]
+    steady_seconds = [r["seconds"] for r in steady]
 
     def phase(key: str):
         values = [r[key] for r in steady if r.get(key) is not None]
@@ -312,16 +321,22 @@ def main() -> None:
             k in (r.get("error", "") + r.get("error_type", "")).lower() for k in ("memory", "oom", "resource"))),
         "per_structure_seconds": {
             "all_p50": quantile(seconds, 0.5), "all_p90": quantile(seconds, 0.9),
-            "steady_p50": quantile(seconds[1:], 0.5), "steady_p90": quantile(seconds[1:], 0.9),
-            "steady_mean": statistics.fmean(seconds[1:]) if len(seconds) > 1 else None,
-            "first": seconds[0] if seconds else None},
+            "steady_p50": quantile(steady_seconds, 0.5), "steady_p90": quantile(steady_seconds, 0.9),
+            "steady_mean": statistics.fmean(steady_seconds) if steady_seconds else None,
+            "first": seconds[0] if seconds else None,
+            "warmup": warmup["seconds"] if warmup else None},
+        "warmup": None if warmup is None else {"id": warmup["id"], "status": warmup["status"],
+                                               "seconds": warmup["seconds"], "passed": warmup["passed"]},
+        "steady_definition": "all production structures after the warm-up" if warmup_id else "production structures 2..N",
+        "production_seconds_sum_all_attempts": sum(r["seconds"] for r in production),
         "steady_phase_seconds": {"scf": phase("scf_seconds"), "force": phase("force_seconds")},
         "steady_iterations_p50": quantile([r.get("iterations", r.get("cycles")) for r in steady
                                            if r.get("iterations", r.get("cycles")) is not None], 0.5),
         "labels_per_gpu_hour_end_to_end": len(passed) / ((t_last - T0) / 3600) if passed else 0.0,
-        "labels_per_gpu_hour_steady": (sum(1 for r in production[1:] if r["passed"])
-                                       / (sum(r["seconds"] for r in production[1:] if r["status"] == "returned") / 3600))
-        if len(steady) > 0 else None,
+        # Failed or unconverged attempts keep their time in the denominator.
+        "labels_per_gpu_hour_steady": (sum(1 for r in steady_all if r["passed"])
+                                       / (sum(r["seconds"] for r in steady_all) / 3600))
+        if steady_all else None,
         "peak_device_memory_mib_nvidia_smi": peak_mib,
         "repeat_first": None if repeat is None or repeat["status"] != "returned" or production[0]["status"] != "returned" else {
             "energy_diff": repeat["energy"] - production[0]["energy"],
