@@ -98,7 +98,8 @@ const Method* cpu_r2scan3c_host_program(std::string_view) noexcept { std::abort(
 namespace detail {
 // Any entry into the DF host admission path violates this metadata-only probe.
 scf::ScfOptions dft_options(const generativeqc_method_descriptor&, generativeqc_backend,
-                            NativeKsExecutionPlan&) {
+                            NativeKsExecutionPlan&,
+                            std::shared_ptr<const dft::SemilocalPointProgram>) {
   std::abort();
 }
 dft::GridSpec ks_grid_options(const generativeqc_method_descriptor&, scf::ScfOptions&,

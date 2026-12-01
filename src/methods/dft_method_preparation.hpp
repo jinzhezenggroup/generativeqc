@@ -19,6 +19,7 @@ struct System;
 namespace generativeqc::dft {
 struct SemilocalPointProgram;
 struct RestrictedSemilocalPointProgram;
+struct CudaStationaryBinding;
 }  // namespace generativeqc::dft
 
 namespace generativeqc::methods {
@@ -77,6 +78,9 @@ struct NativeKsExecutionPlan {
    * Their force is applied after the qualified stationary electronic force. */
   named_ks::Dispersion dispersion{};
   std::uint64_t dispersion_maximum_bytes{};
+  /** Pins the executable independently of the input Calculator and geometry. */
+  std::shared_ptr<const dft::SemilocalPointProgram> user_point{};
+  std::shared_ptr<const dft::CudaStationaryBinding> user_stationary{};
 };
 
 bool ks_is_unrestricted(const NativeKsExecutionPlan& plan) noexcept;
@@ -96,7 +100,8 @@ std::uint32_t ks_xc_functional_code(const NativeKsExecutionPlan& plan) noexcept;
 const char* ks_semilocal_family_name(const NativeKsExecutionPlan& plan) noexcept;
 
 scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
-                            generativeqc_backend backend, NativeKsExecutionPlan& plan);
+                            generativeqc_backend backend, NativeKsExecutionPlan& plan,
+                            std::shared_ptr<const dft::SemilocalPointProgram> user_point = {});
 dft::GridSpec ks_grid_options(const generativeqc_method_descriptor& descriptor,
                               scf::ScfOptions& options, const NativeKsExecutionPlan& plan);
 /** Pageable envelope for the same provider selected by Direct CUDA preparation. */

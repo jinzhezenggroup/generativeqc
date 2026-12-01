@@ -110,6 +110,7 @@ def admission_probe(
 #include <string>
 #include <vector>
 #include "dft/cuda_ks_precision.hpp"
+#include "dft/cuda_xc_point_program.hpp"
 #include "dft/semilocal_family.hpp"
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/resource_ledger.hpp"
@@ -171,7 +172,7 @@ int main(int argc, char** argv) {
         3, 9, mode == "budget" ? 4096 : (mode == "large" ? 1664 : 12),
         mode == "budget" ? 134217728 : (mode == "large" ? 2359296 : 64),
         functional, unrestricted, 16, false, CudaXcAoPrecision::Fp64,
-        mode == "scaled" ? 0.37 : 1.0, mode == "scaled" ? 0.81 : 1.0, false);
+        mode == "scaled" ? 0.37 : 1.0, mode == "scaled" ? 0.81 : 1.0, false, nullptr);
     if (mode == "response") xc_layout.response = true;
     if (mode == "fp32-ao") xc_layout.ao_precision = CudaXcAoPrecision::Fp32ComputeFp64Storage;
     if (mode == "already-local") xc_layout.local_ao = true;
@@ -437,7 +438,16 @@ enum class CudaXcAoPrecision{Fp64};enum class SemilocalFamily{Pbe};int semilocal
 unsigned rejected_constructor=0, constructor_calls=0;
 struct CudaXcPlan{template<class... Args>CudaXcPlan(Args&&...){if(++constructor_calls==rejected_constructor)throw 7;}};
 struct CudaXcLayout{static constexpr std::size_t lowering_host_bytes=256;std::size_t device_bytes=0;};
-struct Grid{struct View{std::size_t device_bytes=1024;explicit operator bool()const{return true;}};View cuda_view()const{return {};}};
+struct CudaMolecularGridView {
+ std::size_t device_bytes{};
+ explicit operator bool() const {return device_bytes != 0;}
+};
+struct Grid {
+ const double* points() const {return nullptr;}
+ const double* weights() const {return nullptr;}
+ CudaMolecularGridView cuda_view() const {return {1024};}
+};
+struct Basis {std::vector<double> packed;};
 struct Resettable{void reset(){}};
 struct Fixture {
  struct {std::size_t xc_device_bytes,grid_device_bytes=0,retained_host_numeric_bytes=512;} resource;
@@ -451,7 +461,7 @@ struct Fixture {
  std::unique_ptr<CudaXcPlan> xc,nonlocal_xc,eigensolver;Resettable matrix_products;
  std::optional<runtime::DeviceProviderAllowance> matrix_provider_allowance;
  struct{void* stream=nullptr;}range_fock_binding;void retire_phase_source(bool){}
- int basis=0,spins=1,tile=64,device=0,functional=1;void* stream=nullptr;Grid grid,nonlocal_grid;
+ Basis basis;int spins=1,tile=64,device=0,functional=1;void* stream=nullptr;Grid grid,nonlocal_grid;
  int point_functional() const { return functional; }
  Fixture(bool maps,bool split):resource{(maps?96u:64u)*1024},admit_ao(maps),options{split}{}
  void prepare(){try{

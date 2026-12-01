@@ -260,12 +260,21 @@ class PreparedBatch:
 
         Charges and multiplicities default to zero and one per system. Explicit
         sequences must match the nonempty batch; an optional resource plan must
-        match the requested systems, method, and calculator budget. A shared
-        host cap additionally requires an admitted CPU KS, Direct CPU Hessian,
-        or Direct CUDA KS resource plan.
+        match the requested systems, method, and calculator budget. Compiled
+        user XC does not support CUDA batch resource plans. A shared host cap
+        additionally requires an admitted CPU KS, Direct CPU Hessian, or Direct
+        CUDA KS resource plan.
         """
         if not systems:
             raise ValueError("a batch requires at least one system")
+        if (
+            resource_plan is not None
+            and calculator._device_name == "cuda"
+            and calculator._compiled_user_xc is not None
+        ):
+            raise NotImplementedError(
+                "compiled user XC does not support CUDA batch resource plans"
+            )
         if host_resources is not None and not isinstance(host_resources, HostResources):
             raise TypeError("host_resources must be a HostResources instance")
         if host_hessian_workspace_bytes is not None:
@@ -772,6 +781,17 @@ class PreparedBatch:
                 )
 
             def prepare() -> typing.Any:
+                if calculator._compiled_user_xc is not None:
+                    return calculator._compiled_user_xc._prepare(
+                        self._library,
+                        self._context,
+                        handle_array,
+                        count,
+                        method,
+                        flags,
+                        ctypes.byref(self._batch),
+                        cuda=calculator._device_name == "cuda",
+                    )
                 cpu_direct_host_budget = None
                 if self._cpu_direct_host_plan:
                     from generativeqc_compiler.common.resources import MAX_BYTES
@@ -2058,6 +2078,11 @@ class PreparedBatch:
         compatibility_forces = tuple(
             public_dft_forces and not native for native in native_dft_forces
         )
+        if self._calculator._compiled_user_xc is not None and any(compatibility_forces):
+            message = "prepared user XC item lacks native analytic forces"
+            if self._calculator._device_name == "cuda":
+                message += "; CUDA requires a matching packaged stationary consumer and an admitted grid/basis"
+            raise NotImplementedError(message)
         native_compute_forces = tuple(
             compute_forces and not compatibility
             for compatibility in compatibility_forces
