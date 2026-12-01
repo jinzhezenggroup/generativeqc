@@ -3435,6 +3435,13 @@ def _complete_rks_cuda_gradient_diagnostic(
             "enlarged stationary CUDA domains require prepared native integral derivatives"
         )
     _, aos, expansions, requests = _layout(basis)
+    if ecp and max(int(row[2]) for row in aos) ** 4 > max_primitive_records:
+        # Scalar ECP still uses the complete ordered AO quartet fallback. The
+        # largest contraction appears on all four legs in that domain; reject
+        # its indivisible descriptor before starting the separate ECP provider.
+        raise ValueError(
+            "stationary CUDA descriptor exceeds primitive page work budget"
+        )
     primitive_demand = plan_stationary_cuda_primitive_demand(
         requests,
         component_mode=_component_mode(expansions),

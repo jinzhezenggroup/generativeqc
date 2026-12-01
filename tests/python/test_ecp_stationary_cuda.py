@@ -55,6 +55,49 @@ def diagnostic(
         )
 
 
+def test_cuda_compact_ecp_gradient_contracts_both_occupied_spins() -> None:
+    """An ordered CPU contraction detects a dropped beta in either source."""
+    from generativeqc.ecp import ecp_integrals
+
+    atoms, record, _ = fixture(spin=1, representation="cartesian")
+    # Neutral NaH2 has three valence electrons with the ten-electron Na core.
+    # Break the spatial symmetry so the beta force cannot vanish by design.
+    atoms = [*atoms, ("H", (2.98, -0.62, 0.91))]
+    calc = Calculator(
+        basis=record,
+        method="pbe-uks",
+        device="cuda",
+        ks_options=KsOptions(grid=GRID),
+        max_iterations=150,
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+    )
+    with (
+        calc.prepare_batch([atoms], multiplicities=[2]) as batch,
+        NativeAO(atoms, basis=record, multiplicity=2) as basis,
+    ):
+        batch.execute(strict=True, properties=("energy",))
+        state = StationaryKsState.from_native(batch, basis)
+        source = state._source
+        np.testing.assert_allclose(state.occupations.sum(axis=1), [2, 1])
+        density = state.density
+        assert np.linalg.norm(density[0] - density[1]) > 1e-3
+
+        capacity = source.cuda_ecp_gradient_capacity()
+        assert capacity is not None
+        compact = source.cuda_ecp_gradient(capacity[0])
+        oracle = ecp_integrals(
+            atoms, record, multiplicity=2, radial_points=224, polar_points=44
+        )
+        ordered = np.stack((oracle.local_derivative, oracle.nonlocal_derivative))
+        total = np.einsum("sij,pcdij->pcd", density, ordered)
+        alpha_only = np.einsum("ij,pcdij->pcd", density[0], ordered)
+
+        tolerance = 3e-9
+        assert np.all(np.max(np.abs(total - alpha_only), axis=(1, 2)) > 100 * tolerance)
+        np.testing.assert_allclose(compact, total, atol=tolerance, rtol=0)
+
+
 @pytest.mark.parametrize("method", ["lda-rks", "pbe-rks", "lda-uks", "pbe-uks"])
 def test_ecp_complete_cuda_gradient_analytic_fd_and_live_owner(
     method: typing.Any,
@@ -289,6 +332,8 @@ def test_cuda_ecp_admission_failure_recovery_and_legacy_guard(
             ):
                 with pytest.raises(ValueError, match="budget"):
                     diagnostic(state, basis, compiler, **kwargs)
+            with pytest.raises(ValueError, match="max_primitive_records"):
+                diagnostic(state, basis, compiler, max_primitive_records=0)
 
         def nonfinite(source: typing.Any, limit: int) -> typing.Any:
             result = np.zeros((2, basis.natom, 3))
