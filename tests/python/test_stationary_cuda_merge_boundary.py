@@ -316,6 +316,7 @@ def test_weight_fusion_orchestration_runs_without_a_device(
     phase_case: str = "disabled",
     native: str = "off",
     force_reduction: str = "separate",
+    bad_resident_grid: str | None = None,
 ) -> None:
     from generativeqc import _stationary_cuda as runtime
 
@@ -596,7 +597,11 @@ def test_weight_fusion_orchestration_runs_without_a_device(
     )
     if resident_grid:
         source.cuda_resident_grid = lambda: SimpleNamespace(
-            device=0, point_count=4, points=1024, weights=2048, atomic_weights=3072
+            device=1 if bad_resident_grid == "device" else 0,
+            point_count=3 if bad_resident_grid == "point-count" else 4,
+            points=1024,
+            weights=2048,
+            atomic_weights=3072,
         )
     if native_required:
         source.cuda_integral_derivatives = MagicMock(
@@ -632,6 +637,13 @@ def test_weight_fusion_orchestration_runs_without_a_device(
             primitive_tile=16,
         )
 
+    if bad_resident_grid is not None:
+        with pytest.raises(ValueError, match="resident molecular-grid lease differs"):
+            execute()
+        owner.geometry.assert_not_called()
+        owner.geometry_molecular_resident_weights.assert_not_called()
+        owner.geometry_resident_grid_chunk.assert_not_called()
+        return
     if native == "unavailable":
         with pytest.raises(NotImplementedError, match="cannot use AO-task fallback"):
             execute()
@@ -663,15 +675,26 @@ def test_weight_fusion_orchestration_runs_without_a_device(
             1024, 4, None, method_ir.primitives[0].functional.ingredients
         )
         owner.geometry.assert_not_called()
-        owner.geometry_molecular_resident_weights.assert_called_once()
+        _, _, _, weight_pointer, _, atomic_pointer, _ = (
+            owner.geometry_molecular_resident_weights.call_args.args
+        )
+        assert (weight_pointer, atomic_pointer) == (2048, 3072)
+        assert result.work["grid_owner_source"] == "implicit-atom-major-index"
+        assert result.work["grid_owner_h2d_bytes"] == 0
+        assert result.work["grid_point_source"] == "exact-native-resident-grid"
         assert result.work["grid_point_h2d_bytes"] == 0
+        assert result.work["grid_weight_source"] == "exact-native-resident-grid"
         assert result.work["grid_weight_h2d_bytes"] == 0
+        assert result.work["grid_atomic_measure_source"] == "exact-native-resident-grid"
+        assert result.work["grid_atomic_measure_h2d_bytes"] == 0
     else:
         grid_owner.feature_task.assert_called_once()
         grid_owner.feature_task_device_points.assert_not_called()
         owner.geometry.assert_called_once()
         owner.geometry_molecular_resident_weights.assert_not_called()
+        assert result.work["grid_point_source"] == "host-grid-points"
         assert result.work["grid_point_h2d_bytes"] == 96
+        assert result.work["grid_weight_source"] == "host-grid-weights"
         assert result.work["grid_weight_h2d_bytes"] == 32
 
     if native_required:
@@ -723,6 +746,15 @@ def test_weight_fusion_orchestration_runs_without_a_device(
         1,
     ]
     assert result.execution.endswith("/generated-device-stationary-weights-v1")
+
+
+@pytest.mark.parametrize("mismatch", ("device", "point-count"))
+def test_stationary_grid_rejects_mismatched_resident_lease(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mismatch: str
+) -> None:
+    test_weight_fusion_orchestration_runs_without_a_device(
+        monkeypatch, tmp_path, False, True, 48, 0, False, bad_resident_grid=mismatch
+    )
 
 
 @pytest.mark.parametrize("aot", (False, True))
