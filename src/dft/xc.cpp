@@ -12,8 +12,10 @@
 #include <utility>
 
 #include "dft/gga_panel_workspace.hpp"
+#include "dft/host_force_resources.hpp"
 #include "dft/semilocal_family.hpp"
 #include "dft/xc_point.hpp"
+#include "runtime/bounded_workspace.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/resource_usage.hpp"
 #include "tensor/cpu_linalg.hpp"
@@ -1361,10 +1363,22 @@ SpinXcIntegral integrate_pbe_uks_with_tail(const AoBasis& basis, const Molecular
   return integrate_pbe_uks(basis, grid, alpha, beta, tile_points);
 }
 
+std::size_t stationary_xc_component_capacity(std::size_t aos, std::size_t atoms, std::size_t points,
+                                             std::size_t tile_points) {
+  using runtime::size_add;
+  using runtime::size_mul;
+  const auto ao = size_mul(10, size_mul(aos, std::min(points, tile_points)));
+  const auto geometry =
+      size_add(size_mul(15, atoms), atoms == 1 ? 0 : partition_derivative_elements(atoms));
+  return size_mul(sizeof(double),
+                  size_add(size_add(ao, size_mul(4, aos)), size_add(points, geometry)));
+}
+
 static PbeStationaryXcDerivative stationary_gga_xc_derivative(
     const AoBasis& basis, const MolecularGrid& grid,
     const std::vector<std::vector<double>>& density, std::size_t tile_points, bool b3lyp,
-    double exchange_scale, double correlation_scale, SemilocalPointEvaluator meta = nullptr) {
+    double exchange_scale, double correlation_scale, bool split,
+    SemilocalPointEvaluator meta = nullptr) {
   // Shared analytic AO/moving-grid/Becke geometry response; evaluate the
   // same generated point program as SCF. Meta-GGAs also differentiate
   // tau = 1/2 sum D_mu,nu grad(phi_mu).grad(phi_nu) using these Hessian jets.
@@ -1387,11 +1401,12 @@ static PbeStationaryXcDerivative stationary_gga_xc_derivative(
 
   PbeStationaryXcDerivative result;
   result.gradient.assign(ncoord, 0.0);
+  if (split) result.components.assign(runtime::size_mul(3, ncoord), 0.0);
   std::vector<double> weight_sensitivity(grid.point_count());
   std::vector<double> ao, density_phi(n), density_jet(3 * n);
   const auto sample_owned = [&] {
-    runtime::sample_cpu_capacity(runtime::vector_capacities(result.gradient, weight_sensitivity, ao,
-                                                            density_phi, density_jet));
+    runtime::sample_cpu_capacity(runtime::vector_capacities(
+        result.gradient, result.components, weight_sensitivity, ao, density_phi, density_jet));
   };
   static constexpr unsigned hessian[3][3]{{4, 5, 6}, {5, 7, 8}, {6, 8, 9}};
   const auto& points = grid.points();
@@ -1473,7 +1488,7 @@ static PbeStationaryXcDerivative stationary_gga_xc_derivative(
           for (std::size_t mu = 0; mu < n; ++mu) {
             const auto center = static_cast<std::size_t>(basis.packed[ao_record_start + 16 * mu]);
             if (center >= atoms) throw std::invalid_argument("invalid stationary PBE AO center");
-            if (center == owner) continue;  // Co-translated AO and point cancel.
+            if (center == owner && !split) continue;
             for (unsigned axis = 0; axis < 3; ++axis) {
               double derivative = 2.0 * xc.rho[physical_spin] * jet[axis + 1][mu] * density_phi[mu];
               for (unsigned k = 0; k < 3; ++k) {
@@ -1486,8 +1501,16 @@ static PbeStationaryXcDerivative stationary_gga_xc_derivative(
                               density_jet[3 * mu + k];
               }
               const double contribution = weight * derivative;
-              result.gradient[3 * owner + axis] += contribution;
-              result.gradient[3 * center + axis] -= contribution;
+              // Co-translated terms cancel in the total, but each independent
+              // source must still publish its own term, including owner AOs.
+              if (split) {
+                result.components[3 * center + axis] -= contribution;
+                result.components[ncoord + 3 * owner + axis] += contribution;
+              }
+              if (center != owner) {
+                result.gradient[3 * owner + axis] += contribution;
+                result.gradient[3 * center + axis] -= contribution;
+              }
             }
           }
         }
@@ -1496,11 +1519,12 @@ static PbeStationaryXcDerivative stationary_gga_xc_derivative(
   }
   const auto partition = [&] {
     runtime::CpuRetainedCapacity retained(runtime::vector_capacities(
-        result.gradient, weight_sensitivity, ao, density_phi, density_jet));
+        result.gradient, result.components, weight_sensitivity, ao, density_phi, density_jet));
     return grid.contract_weight_derivative(weight_sensitivity);
   }();
   if (partition.size() != ncoord)
     throw std::runtime_error("stationary PBE Becke derivative shape mismatch");
+  if (split) std::copy(partition.begin(), partition.end(), result.components.data() + 2 * ncoord);
   for (std::size_t coordinate = 0; coordinate < ncoord; ++coordinate)
     result.gradient[coordinate] += partition[coordinate];
   if (!std::isfinite(result.energy) || !std::all_of(result.gradient.begin(), result.gradient.end(),
@@ -1512,21 +1536,21 @@ static PbeStationaryXcDerivative stationary_gga_xc_derivative(
 PbeStationaryXcDerivative stationary_pbe_xc_derivative(
     const AoBasis& basis, const MolecularGrid& grid,
     const std::vector<std::vector<double>>& density, std::size_t tile_points, double exchange_scale,
-    double correlation_scale) {
+    double correlation_scale, bool split) {
   return stationary_gga_xc_derivative(basis, grid, density, tile_points, false, exchange_scale,
-                                      correlation_scale);
+                                      correlation_scale, split);
 }
 
 PbeStationaryXcDerivative stationary_b3lyp_xc_derivative(
     const AoBasis& basis, const MolecularGrid& grid,
-    const std::vector<std::vector<double>>& density, std::size_t tile_points) {
-  return stationary_gga_xc_derivative(basis, grid, density, tile_points, true, 1.0, 1.0);
+    const std::vector<std::vector<double>>& density, std::size_t tile_points, bool split) {
+  return stationary_gga_xc_derivative(basis, grid, density, tile_points, true, 1.0, 1.0, split);
 }
 
 namespace {
 using StationaryXcKernel = PbeStationaryXcDerivative (*)(const AoBasis&, const MolecularGrid&,
                                                          const std::vector<std::vector<double>>&,
-                                                         std::size_t, double, double);
+                                                         std::size_t, double, double, bool);
 
 /** Adapt the SCF LDA program to the common geometry pullback. Its gradient
  * and kinetic cotangents vanish; the moving-grid/partition response does not. */
@@ -1543,10 +1567,10 @@ SemilocalPointValue stationary_lda_point(const double rho[2], const double (&)[2
 PbeStationaryXcDerivative bound_b3lyp_stationary_xc(const AoBasis& basis, const MolecularGrid& grid,
                                                     const std::vector<std::vector<double>>& density,
                                                     std::size_t tile_points, double exchange_scale,
-                                                    double correlation_scale) {
+                                                    double correlation_scale, bool split) {
   if (exchange_scale != 1.0 || correlation_scale != 1.0)
     throw std::invalid_argument("B3LYP stationary XC requires its canonical composition");
-  return stationary_b3lyp_xc_derivative(basis, grid, density, tile_points);
+  return stationary_b3lyp_xc_derivative(basis, grid, density, tile_points, split);
 }
 
 /** Bind canonical meta-GGA point algebra to the shared moving-grid contraction. */
@@ -1554,10 +1578,11 @@ template <SemilocalPointEvaluator Evaluate>
 PbeStationaryXcDerivative bound_meta_stationary_xc(const AoBasis& basis, const MolecularGrid& grid,
                                                    const std::vector<std::vector<double>>& density,
                                                    std::size_t tile_points, double exchange_scale,
-                                                   double correlation_scale) {
+                                                   double correlation_scale, bool split) {
   if (exchange_scale != 1.0 || correlation_scale != 1.0)
     throw std::invalid_argument("meta-GGA stationary XC requires its canonical composition");
-  return stationary_gga_xc_derivative(basis, grid, density, tile_points, false, 1.0, 1.0, Evaluate);
+  return stationary_gga_xc_derivative(basis, grid, density, tile_points, false, 1.0, 1.0, split,
+                                      Evaluate);
 }
 
 // Implementation names are registered once, not used for runtime admission.
@@ -1575,25 +1600,29 @@ constexpr auto kStationaryXcKernels = [] {
 }();
 }  // namespace
 
+bool has_stationary_curated_xc_derivative(SemilocalFamily family) noexcept {
+  const auto code = semilocal_family_code(family);
+  return code < kStationaryXcKernels.size() && kStationaryXcKernels[code];
+}
+
 PbeStationaryXcDerivative stationary_curated_xc_derivative(
     const AoBasis& basis, const MolecularGrid& grid,
     const std::vector<std::vector<double>>& density, std::size_t tile_points,
-    SemilocalFamily family, double exchange_scale, double correlation_scale) {
-  const auto code = semilocal_family_code(family);
-  if (code >= kStationaryXcKernels.size() || !kStationaryXcKernels[code])
+    SemilocalFamily family, double exchange_scale, double correlation_scale, bool split) {
+  if (!has_stationary_curated_xc_derivative(family))
     throw std::invalid_argument("no qualified native stationary XC geometry implementation");
-  return kStationaryXcKernels[code](basis, grid, density, tile_points, exchange_scale,
-                                    correlation_scale);
+  return kStationaryXcKernels[semilocal_family_code(family)](
+      basis, grid, density, tile_points, exchange_scale, correlation_scale, split);
 }
 
 PbeStationaryXcDerivative stationary_program_xc_derivative(
     const AoBasis& basis, const MolecularGrid& grid,
     const std::vector<std::vector<double>>& density, std::size_t tile_points,
-    const SemilocalPointProgram& program) {
+    const SemilocalPointProgram& program, bool split) {
   validate_semilocal_point_program(program);
   // The program is the immutable compiled SCF point evaluator. Reusing it
   // preserves its vacuum/domain policy and all rho/gradient/tau derivatives.
-  return stationary_gga_xc_derivative(basis, grid, density, tile_points, false, 1.0, 1.0,
+  return stationary_gga_xc_derivative(basis, grid, density, tile_points, false, 1.0, 1.0, split,
                                       program.evaluate);
 }
 

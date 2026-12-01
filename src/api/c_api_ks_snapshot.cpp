@@ -973,6 +973,25 @@ generativeqc_status generativeqc_ks_snapshot_copy_v1(const generativeqc_batch* b
   }
 }
 
+generativeqc_status generativeqc_ks_snapshot_copy_range_v1(const generativeqc_batch* batch,
+                                                           const generativeqc_ks_snapshot* snapshot,
+                                                           std::uint32_t region, std::size_t offset,
+                                                           double* values, std::size_t count) {
+  if (!batch || !snapshot || !values || region > 1) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    const auto status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    const auto& source = region == 0 ? snapshot->values : snapshot->nonlocal_grid_values;
+    if (offset > source.size() || count > source.size() - offset)
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    std::copy_n(source.begin() + offset, count, values);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
 // Borrow the authenticated native geometry, never a caller-supplied ECP model.
 generativeqc_status generativeqc_ks_snapshot_ecp_gaussian_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint32_t operation,
@@ -1331,6 +1350,75 @@ generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v2(
       return status;
     }
     if (candidate.size() != count) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    std::copy(candidate.begin(), candidate.end(), values);
+    std::copy(usage.begin(), usage.end(), work);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
+generativeqc_status generativeqc_ks_snapshot_cpu_semilocal_compat_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::size_t tile_points,
+    double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* numeric_bytes) {
+  if (!batch || !snapshot || !tile_points || !values || !numeric_bytes || !maximum_bytes)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    auto status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (count != generativeqc::runtime::size_mul(snapshot->atoms, 9))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    std::vector<double> candidate;
+    std::uint64_t owned{};
+    std::string detail;
+    status = generativeqc::methods::detail::dft_cpu_semilocal_compat_gradient_cached(
+        *batch->plan, snapshot->index, snapshot->token, snapshot->stationary_density, tile_points,
+        candidate, maximum_bytes, owned, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) {
+      batch->context->last_detail = detail;
+      return status;
+    }
+    if (candidate.size() != count || !owned || owned > maximum_bytes ||
+        !std::ranges::all_of(candidate, [](double value) { return std::isfinite(value); }))
+      return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+    status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    std::copy(candidate.begin(), candidate.end(), values);
+    *numeric_bytes = owned;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
+generativeqc_status generativeqc_ks_snapshot_cpu_nonlocal_compat_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::size_t tile_points,
+    double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* work,
+    std::size_t work_count) {
+  if (!batch || !snapshot || !tile_points || !values || !work || work_count != 2 || !maximum_bytes)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    auto status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (count != generativeqc::runtime::size_mul(snapshot->atoms, 9))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    std::vector<double> candidate;
+    std::array<std::uint64_t, 2> usage{};
+    std::string detail;
+    status = generativeqc::methods::detail::dft_cpu_nonlocal_compat_gradient_cached(
+        *batch->plan, snapshot->index, snapshot->token, snapshot->stationary_density, tile_points,
+        candidate, maximum_bytes, usage, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) {
+      batch->context->last_detail = detail;
+      return status;
+    }
+    if (candidate.size() != count || !usage[0] || usage[0] > maximum_bytes ||
+        !std::ranges::all_of(candidate, [](double value) { return std::isfinite(value); }))
+      return GENERATIVEQC_STATUS_INTERNAL_ERROR;
     status = check_current(*batch, *snapshot);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     std::copy(candidate.begin(), candidate.end(), values);

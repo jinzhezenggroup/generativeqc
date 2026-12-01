@@ -64,6 +64,18 @@ class KsBatchOwnerPort {
       const std::vector<scf::reference::Matrix>* cached_weighted_density = nullptr,
       bool combined_two_electron = false) = 0;
 
+  virtual generativeqc_status cpu_semilocal_compat_gradient(
+      std::size_t index, const dft::CudaKsFinalStateToken& expected,
+      const std::vector<scf::reference::Matrix>& density, std::size_t tile_points,
+      std::vector<double>& output, std::size_t maximum_bytes, std::uint64_t& numeric_bytes,
+      std::string& detail) = 0;
+
+  virtual generativeqc_status cpu_nonlocal_compat_gradient(
+      std::size_t index, const dft::CudaKsFinalStateToken& expected,
+      const std::vector<scf::reference::Matrix>& density, std::size_t tile_points,
+      std::vector<double>& output, std::size_t maximum_bytes, std::array<std::uint64_t, 2>& work,
+      std::string& detail) = 0;
+
   virtual generativeqc_status density_fitted_integral_gradient(
       std::size_t index, const dft::CudaKsFinalStateToken& expected,
       const std::vector<scf::reference::Matrix>& density,

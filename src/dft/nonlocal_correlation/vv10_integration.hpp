@@ -52,5 +52,13 @@ std::vector<double> stationary_vv10_derivative(const AoBasis& basis, const Molec
                                                Vv10Plan& plan, std::size_t tile_points,
                                                Vv10DensityDomain domain, std::size_t maximum_bytes);
 
+/** The same derivative as source-major AO-center, moving-point and Becke
+ * blocks. The capacity receipt includes the pair/partition transient lease,
+ * but not the retained SCF owner or the ABI caller's publication buffers. */
+std::vector<double> stationary_vv10_derivative_components(
+    const AoBasis& basis, const MolecularGrid& grid,
+    const std::vector<std::vector<double>>& density, Vv10Plan& plan, std::size_t tile_points,
+    Vv10DensityDomain domain, std::size_t maximum_bytes, std::size_t& numeric_bytes);
+
 }  // namespace nlc
 }  // namespace generativeqc::dft
