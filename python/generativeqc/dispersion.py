@@ -483,6 +483,28 @@ def evaluate_d3_correction(
 
 
 @dataclass(frozen=True)
+class ChgCorrectionResult:
+    """Geometry-only contribution to a native ωB97X-D result."""
+
+    status: int
+    energy: float
+    gradient: np.ndarray | None
+    backend: str
+    variant_identity: str
+    message: str
+
+    @property
+    def ok(self) -> bool:
+        """Report whether the native correction status indicates success."""
+        return self.status == _native.STATUS_SUCCESS
+
+    @property
+    def two_body_energy(self) -> float:
+        """The CHG correction has no many-body term."""
+        return self.energy
+
+
+@dataclass(frozen=True)
 class D4CorrectionResult:
     """One complete D4(BJ)-EEQ correction result."""
 

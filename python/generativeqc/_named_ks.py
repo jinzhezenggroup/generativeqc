@@ -886,6 +886,7 @@ class NativeKsDispersion:
 
     def __init__(self, batch: Any, graph: Any) -> None:
         from generativeqc_compiler.method import (
+            ChgSpec,
             D4Spec,
             DispersionCorrectionPrimitive,
             GeometricCounterpoisePrimitive,
@@ -898,6 +899,7 @@ class NativeKsDispersion:
             if isinstance(node, DispersionCorrectionPrimitive)
         )
         self.d4 = isinstance(self.spec, D4Spec)
+        self.chg = isinstance(self.spec, ChgSpec)
         self.gcp = next(
             (
                 node
@@ -929,6 +931,11 @@ class NativeKsDispersion:
             R2SCAN3CCorrectionBatch,
         )
 
+        if self.chg:
+            raise NotImplementedError(
+                "CHG forces require the prepared native ωB97X-D owner"
+            )
+
         systems = []
         for index, atoms in enumerate(self.batch._systems):
             item = (
@@ -954,7 +961,11 @@ class NativeKsDispersion:
 
     def result(self, index: int, gradients: bool) -> Any:
         """Copy published correction data; failed/rejected items have no receipt."""
-        from .dispersion import D3CorrectionResult, D4CorrectionResult
+        from .dispersion import (
+            ChgCorrectionResult,
+            D3CorrectionResult,
+            D4CorrectionResult,
+        )
 
         atoms = self.batch._atom_counts[index]
         gradient = np.empty((atoms, 3), dtype=np.float64) if gradients else None
@@ -995,7 +1006,18 @@ class NativeKsDispersion:
         query.argtypes, query.restype = [ct.c_void_p, ct.c_uint32], ct.c_char_p
         variant = query(self.batch._batch, index)
         if not variant:
-            raise RuntimeError("native D3 receipt omitted its variant identity")
+            raise RuntimeError(
+                "native pair dispersion receipt omitted its variant identity"
+            )
+        if self.chg:
+            return ChgCorrectionResult(
+                native.status,
+                native.energy,
+                gradient,
+                backend,
+                variant.decode("ascii"),
+                "success",
+            )
         return D3CorrectionResult(
             0,
             native.energy,
@@ -1074,6 +1096,10 @@ class NativeKsDispersion:
         from generativeqc_compiler.common.provenance import canonical_hash
 
         from .dispersion import D3RuntimeDiagnostic, D4RuntimeDiagnostic
+
+        if self.chg:
+            # The inline CHG pair loop owns no retained resources or scheduler.
+            return None
 
         family = "d4" if self.d4 else "d3"
         descriptor = (

@@ -15,7 +15,7 @@ from typing import Any
 from generativeqc_compiler.xc.spec import FunctionalSpec
 
 from .basis_binding import BasisBinding
-from .dispersion import D3Spec, D4Spec, DispersionCorrectionPrimitive
+from .dispersion import ChgSpec, D3Spec, D4Spec, DispersionCorrectionPrimitive
 from .gcp import GCPSpec, GeometricCounterpoisePrimitive
 from .nonlocal_correlation import NonlocalCorrelationPrimitive, NonlocalCorrelationSpec
 from .spec import (
@@ -56,6 +56,8 @@ def _encode_primitive(node: MethodPrimitive) -> tuple[Any, ...]:
         )
     if isinstance(node, DispersionCorrectionPrimitive):
         spec = node.specification
+        if isinstance(spec, ChgSpec):
+            return ("chg", asdict(spec))
         return ("d3" if isinstance(spec, D3Spec) else "d4", asdict(spec))
     if isinstance(node, GeometricCounterpoisePrimitive):
         return ("gcp", asdict(node.specification))
@@ -126,6 +128,8 @@ def _decode_primitive(record: Any, spin: str) -> MethodPrimitive:
             return DispersionCorrectionPrimitive(
                 _construct_record(D3Spec if kind == "d3" else D4Spec, spec)
             )
+        case ["chg", spec]:
+            return DispersionCorrectionPrimitive(_construct_record(ChgSpec, spec))
         case ["gcp", spec]:
             return GeometricCounterpoisePrimitive(_construct_record(GCPSpec, spec))
     raise ValueError("invalid native KS graph primitive")

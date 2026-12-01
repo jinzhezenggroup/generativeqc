@@ -77,6 +77,26 @@ class NativeMethodirProjectionTests(unittest.TestCase):
                 (1, correction.s6, correction.s8, 0, correction.a1, correction.a2),
             )
 
+    def test_wb97x_d_catalog_preserves_the_native_chg_graph(self) -> None:
+        from generativeqc_compiler.method.dispersion import ChgSpec
+        from generativeqc_compiler.method.named_ks_graph import decode_named_ks_graph
+        from generativeqc_compiler.method.spec import resolve_method
+
+        table = {row.name: row for row in rows()}
+        for suffix, spin in (("rks", "unpolarized"), ("uks", "polarized")):
+            with self.subTest(spin=spin):
+                row = table[f"wb97x-d-{suffix}"]
+                self.assertTrue(row.cpu)
+                self.assertFalse(row.cuda)
+                self.assertEqual(row.dispersion[0], 4)
+                graph = decode_named_ks_graph(
+                    row.graph.encode("ascii"), identifier=row.source, spin=spin
+                )
+                self.assertEqual(graph.primitives[-1].specification, ChgSpec())
+                self.assertEqual(graph, resolve_method("WB97X-D", spin=spin))
+                self.assertEqual(graph.identity, row.identity)
+                self.assertEqual(graph.manifest_identity, row.manifest_identity)
+
     def test_generator_needs_no_installed_runtime_dependencies(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "catalog.hpp"
@@ -229,7 +249,7 @@ class NativeMethodirProjectionTests(unittest.TestCase):
         self.assertEqual(generated, render(catalog))
         self.assertIn('{"pbe0-rks", "PBE0"', generated)
         self.assertIn('{"b3lyp-uks", "B3LYP"', generated)
-        self.assertIn("no qualified native semilocal lowerer", generated)
+        self.assertTrue(all(row.cpu or row.cuda or row.reason for row in catalog))
         self.assertIn("constexpr const Method* find_method", generated)
 
 

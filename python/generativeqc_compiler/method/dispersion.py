@@ -263,6 +263,15 @@ def pbe_d4_eeq_spec() -> D4Spec:
 
 
 @dataclass(frozen=True)
+class ChgSpec:
+    """Fixed Chai–Head-Gordon pair correction of original ωB97X-D."""
+
+    def to_payload(self) -> dict[str, str]:
+        """Identify the immutable damping equation and element table together."""
+        return {"version": "chg-wb97x-d-v1"}
+
+
+@dataclass(frozen=True)
 class DispersionCorrectionPrimitive:
     """Geometry-only correction request, separate from semilocal XC and Fock.
 
@@ -270,12 +279,12 @@ class DispersionCorrectionPrimitive:
     capabilities. The migrated qualification provider is deliberately separate.
     """
 
-    specification: D3Spec | D4Spec
+    specification: D3Spec | D4Spec | ChgSpec
     kind: ClassVar[str] = "dispersion_correction"
 
     def __post_init__(self) -> None:
-        if not isinstance(self.specification, (D3Spec, D4Spec)):
-            raise TypeError("dispersion primitive requires a D3Spec or D4Spec")
+        if not isinstance(self.specification, (D3Spec, D4Spec, ChgSpec)):
+            raise TypeError("dispersion primitive requires a D3Spec, D4Spec or ChgSpec")
 
     @property
     def derivative_capabilities(self) -> typing.Any:
