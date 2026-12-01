@@ -1987,13 +1987,12 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       replay_admitted = amortized && operator_bytes <= replay_bytes;
       const bool fp64 =
           owner->options.cpks.resident_precision == response::CudaCpksResidentPrecision::fp64;
-      direct_projection =
-          mode == CudaKsWb97mvHessianMode::dense_only && fp64 &&
-          owner->induced.can_seed_direct_operator(cpks_shape) &&
-          (force_direct_projection ||
-           projection_capacity::direct_projection_amortized(
-               shape.nao, shape.points, rotations, coordinates,
-               replay_admitted && operator_bytes <= small_operator_bytes));
+      direct_projection = mode == CudaKsWb97mvHessianMode::dense_only && fp64 &&
+                          owner->induced.can_seed_direct_operator(cpks_shape) &&
+                          (force_direct_projection ||
+                           projection_capacity::direct_projection_amortized(
+                               shape.nao, shape.points, rotations, coordinates,
+                               replay_admitted && operator_bytes <= small_operator_bytes));
       const bool complete_projection =
           fp64 && (direct_projection || owner->induced.can_seed_fitted_operator(cpks_shape));
       if (options.max_resident_cpks_bytes && eligible && (complete_projection || replay_admitted) &&
