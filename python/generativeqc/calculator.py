@@ -426,7 +426,10 @@ class Calculator:
             else:
                 composite = _COMPOSITE_METHOD_ALIASES.get(canonical_method)
                 if composite is None:
-                    if ks_options is not None:
+                    # Built-in Libxc aliases already selected a library. Bind
+                    # their options against its graph instead of the offline
+                    # preflight, which only protects the pre-load boundary.
+                    if ks_options is not None and selected_library is None:
                         from .ks import KsOptions
 
                         if (
