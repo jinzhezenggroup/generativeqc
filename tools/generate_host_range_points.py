@@ -22,7 +22,9 @@ def main() -> None:
         plan = item.plan
         spec = plan.semilocal.functional
         key = f"{item.code:x}"
-        programs.append(emit_point(spec, item.code))
+        programs.append(
+            emit_point(spec, item.code, direct_libxc=item.uses_direct_libxc)
+        )
         terms = ", ".join(
             f'{{"{name}", {float(value).hex()}}}' for name, value in spec.components
         )
