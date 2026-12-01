@@ -158,11 +158,13 @@ __global__ void assemble_rhf_fock_kernel(std::size_t elements, const double* hco
 __global__ void assemble_uhf_fock_kernel(std::size_t elements, const double* hcore,
                                          const double* coulomb, const double* alpha_exchange,
                                          const double* beta_exchange, double* alpha_fock,
-                                         double* beta_fock) {
+                                         double* beta_fock, std::uint64_t* completed_builds) {
   const std::size_t element = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (element >= elements) return;
   alpha_fock[element] = hcore[element] + coulomb[element] - alpha_exchange[element];
   beta_fock[element] = hcore[element] + coulomb[element] - beta_exchange[element];
+  // Both spin Focks are one physical build per item on this owning stream.
+  if (element == 0) ++*completed_builds;
 }
 
 // Deterministic CTA reduction: every lane folds its strided partition, warps
@@ -367,9 +369,10 @@ void launch_assemble_uhf_fock_kernel(dim3 grid, dim3 block, std::size_t shared_b
                                      cudaStream_t stream, std::size_t elements, const double* hcore,
                                      const double* coulomb, const double* alpha_exchange,
                                      const double* beta_exchange, double* alpha_fock,
-                                     double* beta_fock) {
+                                     double* beta_fock, std::uint64_t* completed_builds) {
   assemble_uhf_fock_kernel<<<grid, block, shared_bytes, stream>>>(
-      elements, hcore, coulomb, alpha_exchange, beta_exchange, alpha_fock, beta_fock);
+      elements, hcore, coulomb, alpha_exchange, beta_exchange, alpha_fock, beta_fock,
+      completed_builds);
 }
 void launch_build_device_density_kernel(dim3 grid, dim3 block, std::size_t shared_bytes,
                                         cudaStream_t stream, std::size_t batch_size,

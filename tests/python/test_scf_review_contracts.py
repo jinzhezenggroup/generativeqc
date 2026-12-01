@@ -277,3 +277,59 @@ int main() {
         compile_args=["-std=c++20", f"-I{ROOT / 'src'}", f"-I{ROOT / 'include'}"],
     )
     subprocess.run([executable], check=True, capture_output=True, text=True, timeout=10)
+
+
+def test_uhf_bucket_failed_jk_withholds_receipt_for_converged_members(
+    tmp_path: Path, required_native_cxx: NativeCxx
+) -> None:
+    """A late batch fault invalidates counters without changing inactive statuses."""
+    source = tmp_path / "uhf_jk_receipt.cpp"
+    source.write_text(
+        r"""
+#include <array>
+#include <cassert>
+#include "scf/cuda/df_uhf_jk_receipt.hpp"
+#include "scf/hf_fock_work.hpp"
+int main() {
+  using namespace generativeqc::scf;
+  std::array<RhfBucketItem, 4> outputs;
+  auto& converged = outputs[0];
+  auto& outside_bucket = outputs[1];
+  auto& iterating = outputs[2];
+  auto& prior_failure = outputs[3];
+  // Converged members still carry the pending status until finalization.
+  converged.scf.converged = true;
+  prior_failure.status = GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+  prior_failure.detail = "previous member failure";
+  const std::array<std::size_t, 3> sources{0, 2, 3};
+  const std::vector<bool> active{false, true, false};
+
+  record_uhf_bucket_jk_receipt(outputs, sources, active, GENERATIVEQC_STATUS_SUCCESS, "");
+  for (const auto source : sources) assert(outputs[source].scf.fock_builds == 1);
+  assert(completed_hf_fock_work(converged.scf, false, true) == 1);
+  assert(iterating.status == GENERATIVEQC_STATUS_INTERNAL_ERROR && iterating.detail.empty());
+
+  record_uhf_bucket_jk_receipt(outputs, sources, active, GENERATIVEQC_STATUS_CUDA_ERROR,
+                               "batch synchronization failed");
+  for (const auto source : sources) {
+    assert(!outputs[source].scf.preliminary_guess.work_counters_complete);
+    assert(outputs[source].scf.fock_builds == 1);
+  }
+  assert(converged.scf.converged && converged.status == GENERATIVEQC_STATUS_INTERNAL_ERROR);
+  assert(converged.detail.empty());
+  assert(!completed_hf_fock_work(converged.scf, false, true));
+  assert(iterating.status == GENERATIVEQC_STATUS_CUDA_ERROR);
+  assert(iterating.detail == "batch synchronization failed");
+  assert(prior_failure.status == GENERATIVEQC_STATUS_NUMERICAL_FAILURE);
+  assert(prior_failure.detail == "previous member failure");
+  assert(outside_bucket.scf.preliminary_guess.work_counters_complete);
+  assert(outside_bucket.scf.fock_builds == 0);
+}
+"""
+    )
+    executable = required_native_cxx.build_executable(
+        [source],
+        tmp_path / "uhf_jk_receipt",
+        compile_args=["-std=c++20", f"-I{ROOT / 'src'}", f"-I{ROOT / 'include'}"],
+    )
+    subprocess.run([executable], check=True, capture_output=True, text=True, timeout=10)

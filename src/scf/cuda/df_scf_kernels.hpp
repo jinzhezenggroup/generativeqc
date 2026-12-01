@@ -69,7 +69,7 @@ void launch_assemble_uhf_fock_kernel(dim3 grid, dim3 block, std::size_t shared_b
                                      cudaStream_t stream, std::size_t elements, const double* hcore,
                                      const double* coulomb, const double* alpha_exchange,
                                      const double* beta_exchange, double* alpha_fock,
-                                     double* beta_fock);
+                                     double* beta_fock, std::uint64_t* completed_builds);
 
 /** Forward the caller's exact launch configuration on its existing stream. */
 void launch_build_device_density_kernel(dim3 grid, dim3 block, std::size_t shared_bytes,

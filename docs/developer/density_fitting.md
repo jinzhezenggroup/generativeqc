@@ -311,8 +311,10 @@ arithmetic, stream cleanup and immutable value storage are unchanged.
 `GENERATIVEQC_DF_HOST_RESPONSE_WEIGHTS=1` selects the former host weight adapter for
 retained-host-value plans as a diagnostic ablation. Generated-source plans always
 use device weights. Both choices fit the same conservative global reservation;
-the existing global qualification remains at most 16 orbital and 128 auxiliary
-AOs. `GENERATIVEQC_DF_TRACE` distinguishes raw tensor uploads from response-weight
+the unbudgeted resource inventory remains qualified for at most 16 orbital and
+128 auxiliary AOs. Explicitly budgeted RHF and UHF inventories instead check the
+generated-source preparation, SCF and force capacities for the requested shape.
+`GENERATIVEQC_DF_TRACE` distinguishes raw tensor uploads from response-weight
 uploads with `tensor_host_to_device_bytes` and `response_host_to_device_bytes`.
 Transfer, regeneration, derivative contraction and synchronization costs remain
 part of the complete force endpoint.

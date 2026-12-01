@@ -111,6 +111,7 @@ def uhf_error_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
     probe = directory / "probe.cpp"
     probe.write_text(
         '#include "scf/cuda/df_spin_domain.hpp"\n'
+        '#include "scf/cuda/df_uhf_jk_receipt.hpp"\n'
         + df_convergence_owner()
         + _SHIM
         + _UHF_SHIM
