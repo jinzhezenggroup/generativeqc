@@ -1034,6 +1034,82 @@ class NativeKsSnapshot:
         }
         return immutable(output), MappingProxyType(resources)
 
+    def cpu_direct_range_derivatives(
+        self, atom_count: int, publication_budget_bytes: int
+    ) -> tuple[np.ndarray, dict[str, int]] | None:
+        """Bind the live Direct range pair; decline only before selecting a quote."""
+        if self.backend != "cpu" or self.density_fitted:
+            return None
+        quote = getattr(
+            self._library, "generativeqc_ks_snapshot_cpu_direct_range_capacity_v1", None
+        )
+        evaluate = getattr(
+            self._library, "generativeqc_ks_snapshot_cpu_direct_range_gradient_v1", None
+        )
+        if quote is None or evaluate is None:
+            return None
+        self.check_current()
+        quote.argtypes = [ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_uint64)]
+        quote.restype = ct.c_int
+        capacity = ct.c_uint64()
+        batch = self._batch._batch
+        status = quote(batch, self._handle, ct.byref(capacity))
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        _native.check(self._library, status, context=self._batch._context)
+        # Two blocks, their immutable copy, and the seven receipt words.
+        publication_bytes = (2 * 2 * 3 * atom_count + 7) * 8
+        if (
+            not capacity.value
+            or publication_bytes + capacity.value > publication_budget_bytes
+        ):
+            raise MemoryError("CPU Direct range pair exceeds its native reservation")
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        values = np.empty((2, atom_count, 3), dtype=np.float64)
+        work = (ct.c_uint64 * 7)()
+        status = evaluate(
+            batch,
+            self._handle,
+            capacity.value,
+            values.ctypes.data_as(ct.POINTER(ct.c_double)),
+            values.size,
+            work,
+            len(work),
+        )
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        (
+            capacity_used,
+            short_quartets,
+            short_records,
+            short_visits,
+            long_quartets,
+            long_records,
+            long_visits,
+        ) = map(int, work)
+        if (
+            not values.nbytes <= capacity_used <= capacity.value
+            or not np.isfinite(values).all()
+        ):
+            raise ArithmeticError("invalid native CPU Direct range receipt")
+        return immutable(values), {
+            "direct_range_native_numeric_bytes": capacity_used,
+            "direct_range_publication_bytes": publication_bytes,
+            "direct_range_short_canonical_quartets": short_quartets,
+            "direct_range_long_canonical_quartets": long_quartets,
+            "native_range_primitive_records": short_records + long_records,
+            "native_range_recurrence_evaluations": short_visits + long_visits,
+        }
+
     def mixed_density_fitted_integral_derivatives(
         self,
         atom_count: int,
