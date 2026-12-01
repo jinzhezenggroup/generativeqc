@@ -551,6 +551,61 @@ void CudaXcPlan::prepare_point_batches(std::size_t requested_tiles, std::size_t 
   runtime::df_progress::Scope::number("max_active", ao_selection_work().max_active);
 }
 
+void CudaXcPlan::prepare_resident_ao(std::size_t device_budget) {
+  check_device();
+  if (evaluation_started_ || resident_ao_)
+    throw std::logic_error("resident AO preparation requires an unused XC owner");
+  if (!point_batch_arena_ || !layout_.local_ao || layout_.response || layout_.jets != 4 ||
+      layout_.ao_precision != CudaXcAoPrecision::Fp64)
+    return;
+  const auto bytes_per_visit = layout_.jets * sizeof(double);
+  const auto capacity = device_budget / bytes_per_visit;
+  std::size_t visits{};
+  for (std::size_t tile = 0; tile + 1 < ao_offsets_.size(); ++tile) {
+    const auto count = std::min(layout_.tile_points, layout_.npoint - tile * layout_.tile_points);
+    const auto active = ao_offsets_[tile + 1] - ao_offsets_[tile];
+    if (active > (capacity - visits) / count) return;
+    visits += active * count;
+  }
+  if (!visits) return;
+  const auto bytes = visits * bytes_per_visit;
+  std::size_t available{}, total{};
+  check(cudaMemGetInfo(&available, &total));
+  if (bytes > available / 8) return;
+  cudaStreamCaptureStatus capture{};
+  check(cudaStreamIsCapturing(stream_, &capture));
+  if (capture != cudaStreamCaptureStatusNone)
+    throw std::invalid_argument("resident AO preparation cannot capture");
+  double* storage{};
+  bool host_oom{};
+  const auto status =
+      runtime::resource_cuda_malloc(reinterpret_cast<void**>(&storage), bytes, &host_oom);
+  if (status == cudaErrorMemoryAllocation) {
+    if (host_oom) throw std::bad_alloc();
+    const auto pending = cudaGetLastError();
+    if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation) check(pending);
+    return;
+  }
+  check(status);
+  try {
+    check(cudaMemsetAsync(error_, 0, sizeof(int), stream_));
+    cuda_xc_detail::populate_selected_ao(layout_, stream_, basis_, points_, ao_offsets_, ao_ids_,
+                                         storage, error_);
+    int error{};
+    check(cudaMemcpyAsync(&error, error_, sizeof(int), cudaMemcpyDeviceToHost, stream_));
+    check(cudaStreamSynchronize(stream_));
+    if (error) throw std::runtime_error("nonfinite selected XC AO panel");
+  } catch (...) {
+    cudaStreamSynchronize(stream_);
+    runtime::resource_cuda_free(storage);
+    throw;
+  }
+  resident_ao_ = storage;
+  resident_ao_bytes_ = bytes;
+  transfers_.output_d2h_bytes += sizeof(int);  // setup validation result
+  ++transfers_.synchronizations;
+}
+
 void CudaXcPlan::prepare_potential(std::size_t provider_budget, std::uint64_t expected_replays) {
   check_device();
   if (evaluation_started_)
@@ -835,6 +890,7 @@ CudaXcPlan::~CudaXcPlan() {
   cudaGetDevice(&previous);
   cudaSetDevice(device_);
   cudaStreamSynchronize(stream_);
+  if (resident_ao_) generativeqc::runtime::resource_cuda_free(resident_ao_);
   if (point_batch_arena_) generativeqc::runtime::resource_cuda_free(point_batch_arena_);
   if (spatial_grid_) generativeqc::runtime::resource_cuda_free(spatial_grid_);
   cudaSetDevice(previous);
@@ -1122,7 +1178,8 @@ void CudaXcPlan::enqueue_impl(const double* density, const double* direction, st
         ao_offsets_, ao_ids_, density_execution_provider(phase), potential_binding_.get(),
         point_batch_plan_,
         mixed_point ? cuda_xc_detail::mixed_pbe_point_batch_launcher() : point_batch_launcher_,
-        point_batch_arena_, occupied);
+        point_batch_arena_, occupied,
+        execution_layout.ao_precision == CudaXcAoPrecision::Fp64 ? resident_ao_ : nullptr);
   } catch (const generativeqc_tensor::DeviceAllocationError&) {
     // The generated executor has a separate exception vocabulary. Translate at
     // this native owner boundary so both single-point and batch APIs preserve it.

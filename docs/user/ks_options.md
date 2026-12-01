@@ -309,6 +309,11 @@ an unconstrained CUDA calculation uses 2048 SCF points when the grid has
 at least 524288 points, the basis has at most 256 AOs, and a full-rate FP64
 matrix device has at least 1 GiB free. This doubles the points per SCF
 launch while keeping each four-component AO panel within 16 MiB.
+For repeated strict fitted GGA evaluations on the same geometry, the CUDA
+owner can retain the selected FP64 AO values and derivatives on device.
+This requires the full set of panels to fit both a 6 GiB allowance and
+one eighth of currently free device memory. Tighter capacity uses the
+same tile evaluator at each iteration.
 Numeric capacity promises, active resource ledgers and reference-memory budgets
 also retain 256. An automatically enlarged owner that cannot allocate storage
 retries preparation once at 256; other failures propagate. A positive integer

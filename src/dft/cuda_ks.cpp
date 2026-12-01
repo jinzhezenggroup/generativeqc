@@ -2586,6 +2586,14 @@ struct CudaKsPlan::Impl : KsStateStorage {
           resource.xc_device_bytes =
               sum(resource.xc_device_bytes, xc->point_batch_plan().device_bytes);
         }
+        if (strict_anchor_fp64 && fitted_coulomb && !has_exchange && !has_range_correction &&
+            !nonlocal_correlation && spins == 1 && xc_layout.work_jets == 1 &&
+            compact_gga_grid(xc_layout.nao, xc_layout.npoint) &&
+            !runtime::active_device_resource_ledger && !options.reference_memory_budget_bytes &&
+            options.max_iterations >= 4) {
+          xc->prepare_resident_ao(std::size_t{6} << 30);
+          resource.xc_device_bytes = sum(resource.xc_device_bytes, xc->resident_ao_bytes());
+        }
         prepared_ao_work = xc->ao_selection_work();
         prepared_ao_work.requested = select_ao;
         if (!admit_ao) {
@@ -3709,6 +3717,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       // host-side plan facts add no device counter, launch or synchronization.
       const auto& point_batch = xc->point_batch_plan();
       runtime::cuda_trace::trace_counter("xc_point_batch_tiles", point_batch.tiles);
+      runtime::cuda_trace::trace_counter("xc_resident_ao_bytes", xc->resident_ao_bytes());
       runtime::cuda_trace::trace_counter("xc_point_batch_bytes", point_batch.device_bytes);
       runtime::cuda_trace::trace_counter("xc_point_ao_visits", prepared_ao_work.point_ao_visits);
       runtime::cuda_trace::trace_counter("xc_point_ao_square_sum",

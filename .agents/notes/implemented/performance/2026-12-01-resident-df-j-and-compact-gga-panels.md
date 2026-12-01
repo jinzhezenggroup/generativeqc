@@ -20,6 +20,13 @@ submissions per SCF grid evaluation. The strict fitted pure GGA schedule conside
 points and four AO jets fit a 16 MiB panel. The force owner keeps its own
 1024-point schedule. Explicit controls and resource promises retain priority.
 
+The selected AOs are a function of the current basis, geometry and quadrature.
+The strict fitted GGA owner can retain those FP64 panels across SCF densities
+when its complete map fits 6 GiB and one eighth of observed free device memory.
+Only the AO input is retained. Each density, potential and quadrature reduction
+still runs. A new geometry constructs its own panels. The cold preparation,
+validation fence and retained bytes are charged to the XC owner.
+
 ## Endpoint evidence
 
 On the first four fixed tuning geometries per molecule, the original H100
