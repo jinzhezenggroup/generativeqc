@@ -4,7 +4,8 @@ Usage:
   python -B -u dft_stream.py --engine {gqc,gpu4pyscf} --method {b3lyp,wb97x,wb97mv} \
       --jk {direct,df} --geometries G.json --stream FORMULA/RXN --ids IDS.txt \
       --orbital-basis O.json.xz [--aux-basis A.json.xz] --grid-level L \
-      --gates GATES.json --out DIR [--repeat-first] [--energy-only] [--residuals]
+      --gates GATES.json --out DIR [--repeat-first] [--warmup] [--energy-only] [--residuals] \
+      [--g4p-conv-tol T --g4p-conv-tol-grad G] [--gqc-energy-tolerance E --gqc-density-tolerance D]
 
 Adapted from benchmarks/results/rmd17-pilot-20261129/stream/dft_stream.py
 (042126b5f). One stream is one reaction: a fixed atom list whose
@@ -20,7 +21,10 @@ representation, Treutler/Becke grids of the same level (GQC
 GridSpec.treutler(L); GPU4PySCF grids.level = L) and analytic forces with grid
 response. ``--jk direct`` uses exact Coulomb and exchange integrals; ``--jk
 df`` fits both with the auxiliary snapshot. Convergence controls are each
-engine's defaults unless --g4p-conv-tol/--g4p-conv-tol-grad are given.
+engine's defaults unless --g4p-conv-tol/--g4p-conv-tol-grad (GPU4PySCF) or
+--gqc-energy-tolerance/--gqc-density-tolerance (GenerativeQC; a value tighter
+than the Standard 1e-9/1e-5 selects its strict AO-residual stopping rule) are
+given. The tightened arms are tune-block references only.
 
 Timing: the end-to-end clock starts at interpreter entry, before importing the
 engine, and stops after the last production record; per-structure wall time
@@ -46,6 +50,7 @@ T0 = time.perf_counter()
 WALL0 = time.time()
 
 import argparse  # noqa: E402
+import dataclasses  # noqa: E402
 import hashlib  # noqa: E402
 import json  # noqa: E402
 import math  # noqa: E402
@@ -101,6 +106,22 @@ def quantile(values: list, q: float):
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (k - lo)
 
 
+def plain(value):
+    """JSON-safe copy of a diagnostic value (dict, dataclass, scalar); anything else as its repr."""
+    try:
+        if value is None or isinstance(value, (bool, int, float, str)):
+            return value
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            value = dataclasses.asdict(value)
+        if isinstance(value, dict):
+            return {str(k): plain(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [plain(v) for v in value]
+        return float(value)
+    except Exception:  # a diagnostic must never fail a structure
+        return repr(value)[:200]
+
+
 def gqc_runner(args, symbols):
     sys.path.insert(0, str(HERE))
     import bse_inputs
@@ -114,12 +135,17 @@ def gqc_runner(args, symbols):
     if args.jk == "df":
         options = {"density_fitting": "cuda",
                    "auxiliary_basis": bse_inputs.gqc_basis(bse_inputs.read(args.aux_basis), present, scratch, "auxiliary")}
+    if args.gqc_energy_tolerance is not None:
+        options["energy_tolerance"] = args.gqc_energy_tolerance
+    if args.gqc_density_tolerance is not None:
+        options["density_tolerance"] = args.gqc_density_tolerance
     calc = PrecisionCalculator(method=GQC_METHOD[args.method], device="cuda", basis=orbital,
                                basis_representation="spherical",
                                ks_options=KsOptions(grid=GridSpec.treutler(args.grid_level)), **options)
     properties = ("energy",) if args.energy_only else ("energy", "forces")
     settings = {"method": GQC_METHOD[args.method], "policy": "standard", "jk": args.jk,
                 "density_fitting": options["density_fitting"], "properties": list(properties),
+                "energy_tolerance": args.gqc_energy_tolerance, "density_tolerance": args.gqc_density_tolerance,
                 "grid": f"treutler({args.grid_level})",
                 "grid_points": GridSpec.treutler(args.grid_level).point_count([Z[s] for s in symbols])}
 
@@ -133,7 +159,11 @@ def gqc_runner(args, symbols):
                  "final_energy_change": float(value.energy_change), "final_density_rms": float(value.density_rms),
                  "final_physical_residual_rms": value.physical_residual_rms,
                  "final_physical_residual_max": getattr(k, "physical_residual_max", None) if k else None,
-                 "final_density_change_max": getattr(k, "density_change_max", None) if k else None}, None)
+                 "final_density_change_max": getattr(k, "density_change_max", None) if k else None,
+                 # What the iteration count contains: guess, incremental Direct J/K, frozen-VV10 schedule.
+                 "initial_guess": plain(getattr(value, "initial_guess", None)),
+                 "incremental_direct_jk": plain(getattr(value, "incremental_direct_jk", None)),
+                 "nonlocal_work": plain(getattr(k, "nonlocal_work", None) if k else None)}, None)
     import cupy
     settings["versions"] = {"cupy": cupy.__version__}
     return run, settings
@@ -230,6 +260,8 @@ def main() -> None:
                         help="GPU4PySCF: compute final residuals after each timed call (tune only)")
     parser.add_argument("--g4p-conv-tol", type=float, default=None, help="GPU4PySCF conv_tol (default: engine default)")
     parser.add_argument("--g4p-conv-tol-grad", type=float, default=None, help="GPU4PySCF conv_tol_grad (default: engine default)")
+    parser.add_argument("--gqc-energy-tolerance", type=float, default=None, help="GenerativeQC energy_tolerance (default: Standard)")
+    parser.add_argument("--gqc-density-tolerance", type=float, default=None, help="GenerativeQC density_tolerance (default: Standard)")
     args = parser.parse_args()
     if args.jk == "df" and args.aux_basis is None:
         parser.error("--jk df needs --aux-basis")

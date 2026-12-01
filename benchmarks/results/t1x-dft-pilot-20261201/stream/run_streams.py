@@ -12,6 +12,7 @@ Usage: python -I run_streams.py CAMPAIGN_CONFIG.json INPUT_DIR BASIS_DIR BLOCK M
            GATES.json OUT_ROOT G4P_CONV ARM[,ARM...] [STREAM ...]
 
 G4P_CONV is 'default' or 'CONV_TOL:CONV_TOL_GRAD' for the GPU4PySCF arms.
+GQC_CONV=<energy_tolerance>:<density_tolerance> tightens the GenerativeQC arms (tune reference only).
 RESIDUALS=1 adds the post-call GPU4PySCF residual diagnostics (tune only).
 WARMUP=1 computes each stream's uncounted warm-up structure first (measure).
 THREADS=<n> replaces the single math thread for every arm (thread check only).
@@ -71,6 +72,9 @@ def main() -> int:
             if engine == "gpu4pyscf" and g4p_conv != "default":
                 tol, grad = g4p_conv.split(":")
                 argv += ["--g4p-conv-tol", tol, "--g4p-conv-tol-grad", grad]
+            if engine == "gqc" and os.environ.get("GQC_CONV"):
+                tol, density = os.environ["GQC_CONV"].split(":")
+                argv += ["--gqc-energy-tolerance", tol, "--gqc-density-tolerance", density]
             if os.environ.get("RESIDUALS") == "1":
                 argv.append("--residuals")
             if os.environ.get("WARMUP") == "1":
