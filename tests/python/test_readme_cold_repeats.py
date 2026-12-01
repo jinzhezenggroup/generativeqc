@@ -308,7 +308,8 @@ def test_real_process_group_does_not_leave_term_ignoring_worker(
         path = Path("/proc") / marker.read_text() / "stat"
         try:
             return path.read_text().split()[2] != "Z"
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
+            # procfs can report either error if the worker exits during the read.
             return False
 
     monkeypatch.setattr(collector.subprocess, "Popen", spawn)
