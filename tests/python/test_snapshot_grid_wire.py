@@ -15,7 +15,7 @@ from generativeqc._dft_gradient import (
     xc_geometry_topology_identity_from_owner_chunks,
 )
 from generativeqc._ks_snapshot import NativeKsSnapshot
-from generativeqc._snapshot_grid_wire import NativeSnapshotGrid
+from generativeqc._snapshot_grid_wire import NativeSnapshotGrid, NativeSnapshotVector
 from generativeqc.batch import PreparedBatch
 from generativeqc_compiler.dft import ExplicitGrid, NativeAO
 
@@ -44,6 +44,38 @@ def _grid_source() -> tuple[_FakeWireSource, np.ndarray, np.ndarray, np.ndarray]
         weights,
         owners.astype(np.int32),
     )
+
+
+def test_native_vector_empty_slice_does_not_read_wire() -> None:
+    source, _, weights, _ = _grid_source()
+    vector = NativeSnapshotVector(source, region=0, offset=9, count=len(weights))
+    for selection in (slice(2, 1), slice(None, 0), slice(8, 10), slice(1, 2, -1)):
+        np.testing.assert_array_equal(vector[selection], weights[selection])
+    assert not source.ranges
+    np.testing.assert_array_equal(vector[1:3], weights[1:3])
+    assert source.ranges == [(0, 10, 2)]
+
+
+@pytest.mark.parametrize("index", [1.5, 1.0, "1"])
+def test_native_vector_rejects_non_integer_indices(index: object) -> None:
+    source, _, weights, _ = _grid_source()
+    vector = NativeSnapshotVector(source, region=0, offset=9, count=len(weights))
+    with pytest.raises(TypeError):
+        _ = vector[index]
+    assert not source.ranges
+    assert vector[np.int64(-1)] == weights[-1]
+
+
+def test_native_vector_refuses_no_copy_before_reading_wire() -> None:
+    source, _, weights, _ = _grid_source()
+    vector = NativeSnapshotVector(source, region=0, offset=9, count=len(weights))
+    with pytest.raises(ValueError, match="copy"):
+        np.asarray(vector, copy=False)
+    assert not source.ranges
+    np.testing.assert_array_equal(np.asarray(vector), weights)
+    copied = np.asarray(vector, dtype=np.float32, copy=True)
+    assert copied.dtype == np.float32 and copied.flags.writeable
+    np.testing.assert_array_equal(copied, weights)
 
 
 def test_native_grid_digest_is_exact_and_full_arrays_stay_lazy() -> None:
@@ -180,11 +212,28 @@ def test_live_cpu_snapshot_rebinds_exact_explicit_grid_without_copy() -> None:
             with closing(initial._source):
                 reference = initial.grid.materialize()
                 topology = initial._source.grid_topology_identity
+                wire_digest = initial.grid.content_digest
+                model_identity = initial.identity.model_identity
+            reference = ExplicitGrid(
+                reference.points,
+                reference.weights,
+                reference.owners,
+                {"source": "detached caller grid"},
+            )
             replay = StationaryKsState.from_native(batch, basis, reference)
-            with closing(replay._source):
+            deferred = StationaryKsState.from_native(
+                batch, basis, defer_cpu_grid_wire=True
+            )
+            with closing(replay._source), closing(deferred._source):
                 assert replay.grid is reference
+                assert replay.identity.grid_identity == reference.identity
+                assert replay.identity.model_identity != model_identity
                 assert replay._source.grid_topology_identity == topology
                 assert not replay._source.grid_cache_work["full_grid_materialized"]
+                assert (
+                    replay._source.grid_wire_receipts["primary"]["content_digest"]
+                    == wire_digest
+                )
                 assert (
                     replay._source.grid_wire_receipts["primary"][
                         "materialization_transfer_bytes"
@@ -219,6 +268,10 @@ def test_live_cpu_snapshot_rebinds_exact_explicit_grid_without_copy() -> None:
                 batch.execute(coordinates=[moved], strict=True, properties=("energy",))
                 assert read(0, 0) == _native.STATUS_INVALID_ARGUMENT
                 np.testing.assert_array_equal(output, 173.0)
+                with pytest.raises(ValueError, match="stale"):
+                    _ = deferred.grid.points
+                assert replay.grid.points is reference.points
+                np.testing.assert_array_equal(initial.grid.points, reference.points)
     finally:
         calculator.clear_cache()
 
