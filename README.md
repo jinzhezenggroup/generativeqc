@@ -11,64 +11,61 @@
   <a href="https://codecov.io/gh/jinzhezenggroup/generativeqc"><img src="https://codecov.io/gh/jinzhezenggroup/generativeqc/graph/badge.svg" alt="Codecov"></a>
 </p>
 
-GenerativeQC calculates molecular energies and analytic derivatives on CPUs
-and GPUs. The same native library serves Python, C, C++, and a standalone CLI.
+GenerativeQC is a GPU-accelerated quantum chemistry program. Its
+[scientific compiler](docs/developer/compiler_architecture.md) turns
+declarative method definitions into specialized CPU and CUDA kernels. One
+native library serves Python, C, C++, and the standalone CLI.
 
 ## Highlights
 
-- **Compiler-generated CPU and CUDA kernels.** The
-  [scientific compiler](docs/developer/compiler_architecture.md) turns declarative
-  method definitions into execution programs and specialized kernels.
-- **Analytic derivatives through CCSD(T)/CBS.** Compute forces with supported
-  HF, DFT, and [DF-CCSD(T)/CBS](docs/user/ccsdt_cbs.md) workflows, and
-  [Hessians and Hessian-vector products](docs/user/hessians.md) for selected DFT methods.
-- **Custom exchange–correlation functionals.** Compile a
-  [semilocal expression](docs/developer/custom_xc_expressions.md#native-cpu-self-consistent-energy-and-forces)
-  for self-consistent DFT and analytic forces.
+- **Analytic forces through CCSD(T)/CBS.** Compute energies and forces with HF,
+  DFT, and [DF-CCSD(T)/CBS](docs/user/ccsdt_cbs.md). Selected DFT methods also
+  support analytic [Hessians and Hessian-vector products](docs/user/hessians.md).
+- **Custom exchange–correlation functionals.** Compile
+  [semilocal expressions](docs/developer/custom_xc_expressions.md#capability-boundary)
+  for self-consistent DFT and analytic forces on supported CPU and CUDA paths.
+- **Reusable batches.** [Prepare a batch](docs/user/batched_hf.md) once, reuse
+  calculation plans, and warm-start from compatible densities.
 
-## Benchmarks
+For 64 HF/DFT energy-and-force cases (3–96 atoms), GenerativeQC had a lower
+median runtime than GPU4PySCF in every case on both GPUs, cold and warm.
 
-GenerativeQC had a lower median runtime than GPU4PySCF in **all 64 cases** on
-each GPU, both cold and warm. The matrix covers eight HF/DFT methods, direct
-and density-fitted calculations, and systems of 3 to 96 atoms. Every call
-returned energy and analytic forces.
+| GPU | Median cold speedup | Median warm speedup |
+| --- | ---: | ---: |
+| NVIDIA H100 | 3.16× | 2.93× |
+| NVIDIA RTX 5090 | 2.16× | 2.62× |
 
-| GPU | Median cold speedup | Median warm speedup | Data and plots |
-| --- | ---: | ---: | --- |
-| NVIDIA H100 | 3.16× | 2.93× | [Run data](benchmarks/results/paper-hfdft-cold3-20261120/README.md) · [Plot](assets/paper-hfdft-cold3-20261120-h100.svg) |
-| NVIDIA RTX 5090 | 2.16× | 2.62× | [Run data](benchmarks/results/paper-hfdft-cold3-20261115/README.md) |
-
-For **direct ωB97M-V on 96 atoms** on the RTX 5090, GenerativeQC took **12.65 s
-warm versus 119.13 s** for GPU4PySCF (**9.42×**). The cold calls took 166.53 s
-versus 369.12 s (2.22×), with 16 versus 11 Fock or effective-potential builds.
-
-[![RTX 5090: cold and warm wall times for complete HF/DFT energy and analytic-force calculations in GenerativeQC and GPU4PySCF](assets/paper-hfdft-cold3-rtx5090.svg)](assets/paper-hfdft-cold3-rtx5090.svg)
-
-The table takes the median of the 64 per-case speedups. Cold calls include
-setup; warm calls reuse prepared state at the same geometry. Each GPU result
-uses its own recorded source revision and three fresh processes per engine and
-case. The linked reports include independent energy and force checks, including
-failed accuracy cases. See the [benchmark archive](benchmarks/results/README.md)
-for other workloads, including the
-[DF-CCSD(T)/CBS alkane series](benchmarks/results/cbs-routine-standard-20261025/README.md).
+On the RTX 5090, the 96-atom Direct ωB97M-V case took 12.65 s warm versus
+119.13 s in GPU4PySCF (**9.42× speedup**). [Benchmark details](#benchmarks).
 
 ## Install
 
-From a source checkout, use the following command for a CPU-only installation:
+From the repository root, choose a CPU or CUDA build.
+
+**CPU**
 
 ```bash
 GENERATIVEQC_ENABLE_CUDA=OFF python -m pip install .
 ```
 
-The [installation guide](docs/user/installation.md) covers prerequisites and
-CUDA builds. For a standalone CLI or native SDK, see the
-[CMake build guide](docs/developer/build.md).
+**CUDA** (RTX 5090 example)
+
+```bash
+CUDACXX=/path/to/cuda/bin/nvcc \
+GENERATIVEQC_CUDA_ARCHITECTURES=120 \
+python -m pip install .
+```
+
+Use architecture `90` for H100 or `89` for Ada GPUs. The
+[installation guide](docs/user/installation.md) covers prerequisites and
+environment setup; the [CMake build guide](docs/developer/build.md) covers the
+standalone CLI and native SDK.
 
 ## Python quick start
 
 Calculate the energy and analytic forces of H₂. Coordinates are in Bohr,
 energy is in Hartree, and forces are in Hartree/Bohr. Use `device="cuda"`
-with a CUDA installation.
+to run the same example with a CUDA build.
 
 ```python
 from generativeqc import Calculator
@@ -85,6 +82,23 @@ print(result.forces)
 
 The [quick start](docs/user/quickstart.md) explains charge, spin, and property
 requests.
+
+## Benchmarks
+
+The matrix covers eight HF/DFT methods, Direct and density-fitted execution,
+and both cold and warm energy-and-force calls. Each table entry is the median
+of 64 per-case speedup ratios. Each GPU used its own recorded source revision,
+with three fresh processes per engine and case. Cold timings include setup;
+warm timings reuse prepared state at the same geometry.
+
+[![RTX 5090: cold and warm times for HF/DFT energies and analytic forces](assets/paper-hfdft-cold3-rtx5090.svg)](assets/paper-hfdft-cold3-rtx5090.svg)
+
+The [RTX 5090 report](benchmarks/results/paper-hfdft-cold3-20261115/README.md)
+and [H100 report](benchmarks/results/paper-hfdft-cold3-20261120/README.md) ([plot](assets/paper-hfdft-cold3-20261120-h100.svg)) include
+recorded revisions, timing tables, and independent energy and force checks,
+including cases that missed the accuracy thresholds. See the
+[benchmark archive](benchmarks/results/README.md) for other workloads,
+including the [DF-CCSD(T)/CBS alkane series](benchmarks/results/cbs-routine-standard-20261025/README.md).
 
 ## Methods
 
@@ -105,7 +119,24 @@ for the chosen method, basis, and backend.
 If you use GenerativeQC in your research, please cite:
 
 Xu, S.; Shen, L.; Zhai, W.; Zhu, T.; Zeng, J. **[GenerativeQC: A Generative, GPU-Accelerated Quantum Chemistry Program](https://arxiv.org/abs/2611.24744)**.
-*arXiv* **2026**, 2611.24744. [BibTeX](CITATION.bib).
+*arXiv* **2026**, 2611.24744. [BibTeX file](CITATION.bib).
+
+<details>
+<summary>BibTeX</summary>
+
+```bibtex
+@misc{xu2026generativeqc,
+  title = {{GenerativeQC}: A Generative, {GPU}-Accelerated Quantum Chemistry Program},
+  author = {Xu, Shengrui and Shen, Longhan and Zhai, Wenxi and Zhu, Tong and Zeng, Jinzhe},
+  year = {2026},
+  eprint = {2611.24744},
+  archivePrefix = {arXiv},
+  primaryClass = {physics.chem-ph},
+  url = {https://arxiv.org/abs/2611.24744}
+}
+```
+
+</details>
 
 ## License
 
