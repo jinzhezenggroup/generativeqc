@@ -1,4 +1,4 @@
-"""Select qualified host range points by complete KS method recipe."""
+"""Select qualified host range and VV10 points by exact KS method recipe."""
 
 from __future__ import annotations
 
@@ -20,8 +20,11 @@ _METHODS = (
     "TUNED-CAM-B3LYP",
     "WB97",
     "WB97X",
+    "WB97X-V",
+    "B97M-V",
+    "GAS22",
 )
-_DIRECT_METHODS = frozenset(("WB97", "WB97X"))
+_DIRECT_METHODS = frozenset(("WB97", "WB97X", "WB97X-V", "B97M-V", "GAS22"))
 
 
 @dataclass(frozen=True)
@@ -62,7 +65,7 @@ def matches(point: RangePoint, plan: KsExecutionPlan) -> bool:
         and requested_xc.range_omega == catalog_xc.range_omega
         and tuple((t.operator, t.coefficient, t.omega) for t in plan.exchange)
         == tuple((t.operator, t.coefficient, t.omega) for t in canonical.exchange)
-        and plan.nonlocal_correlation is None
+        and plan.nonlocal_correlation == canonical.nonlocal_correlation
     )
 
 
@@ -71,7 +74,7 @@ def find_point(plan: KsExecutionPlan) -> RangePoint | None:
     semilocal = plan.semilocal
     if (
         not isinstance(semilocal, SemilocalXCPrimitive)
-        or not semilocal.functional.range_omega
+        or not (semilocal.functional.range_omega or plan.nonlocal_correlation)
         or plan.post_scf
     ):
         return None

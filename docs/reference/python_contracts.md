@@ -904,17 +904,25 @@ density. A failed `run_progressive_hf` target has no retained target density. Th
 them. Keep calculators and policy inputs unchanged throughout an invocation;
 do not share prepared/estimator state with concurrent workflows.
 
-`run_progressive_hf` uses the selected target library's additive native HF
-execution controller when available. It owns stage order, success-dependent
+`run_progressive_hf` requires the selected target library's native HF execution
+controller. It owns stage order, success-dependent
 projection/density export, reverse-order cleanup and post-cleanup physical-audit
 scheduling. Python callbacks marshal the existing prepared owners; they do not
 replace their scientific kernels. Exceptions never cross the C callback ABI:
 the original exception is re-raised after cleanup, including cancellation.
-`diagnostics["execution_owner"]` reports `native-v1` or the explicit
-`portable-compatibility` path for an older library lacking the symbol. A native
-refusal never retries that compatibility path or loads another library.
-This does not migrate the Python physical-audit assembly, final-verification
-equations, general coarse-to-fine planning or force-aware execution policies.
+`diagnostics["execution_owner"]` reports `native-v1` for the callback-only
+protocol, or `native-v2-*` when the additive synchronous owner-transfer
+protocol is available. V2 adopts only explicitly offered, isolated one-item
+CPU RHF/UHF prepared batch/context pairs from the same native image; batches
+with resource leases, auxiliary providers, custom guesses, profiling, or live
+sidecars retain Python destruction. Native teardown is batch-before-context and
+target-before-source; Python callbacks close their sidecars and clear borrowed
+handles before the native owner destroys them. Other cases continue through the
+existing Python cleanup path. A missing protocol rejects before either prepared
+context is created; a native refusal never retries a Python schedule or loads
+another library. Physical audits outside
+the native provider domain, unbounded final-verification metadata, general
+coarse-to-fine planning and force-aware execution remain separate owners.
 
 (python-progressive-backends)=
 ## Progressive support boundary
