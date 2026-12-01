@@ -1,10 +1,15 @@
 """B3LYP uses the shared KS execution-plan family, including semantic aliases."""
 
 from dataclasses import replace
+from fractions import Fraction
 
 import pytest
 from generativeqc.ks import _native_semilocal_code, ks_coefficients
-from generativeqc_compiler.method import compile_ks_execution_plan, resolve_method
+from generativeqc_compiler.method import (
+    RangeSeparatedExchangePrimitive,
+    compile_ks_execution_plan,
+    resolve_method,
+)
 
 
 @pytest.mark.parametrize("spin,exchange", (("unpolarized", -0.1), ("polarized", -0.2)))
@@ -23,8 +28,20 @@ def test_b3lyp_family_and_exchange_come_from_the_resolved_graph(
 
 
 def test_b3lyp_family_does_not_alias_unqualified_rsh_semilocal() -> None:
-    # The semantic KS plan ABI transports SR/LR exchange structurally, but CAM-B3LYP
-    # still has no qualified native semilocal family. Keep that distinct from
-    # B3LYP rather than relying on the old transport-layer range-exchange rejection.
+    cam = resolve_method("CAM-B3LYP")
+    assert _native_semilocal_code(cam) != _native_semilocal_code(
+        resolve_method("B3LYP")
+    )
+    unqualified = replace(
+        cam,
+        primitives=tuple(
+            replace(term, coefficient=term.coefficient + Fraction(1, 100))
+            if isinstance(term, RangeSeparatedExchangePrimitive)
+            and term.operator == "short-range"
+            else term
+            for term in cam.primitives
+        ),
+    )
+    # The display identity must not admit a different exact-exchange recipe.
     with pytest.raises(NotImplementedError, match="qualified lowerer"):
-        _native_semilocal_code(resolve_method("CAM-B3LYP"))
+        _native_semilocal_code(unqualified)

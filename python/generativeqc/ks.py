@@ -43,6 +43,9 @@ from generativeqc_compiler.method import (
     d4_composite_method_identifiers,
     resolve_method,
 )
+from generativeqc_compiler.method.host_range_point import (
+    find_point as find_host_range_point,
+)
 from generativeqc_compiler.method.native_carriers import (
     electronic_carrier,
 )
@@ -58,9 +61,6 @@ from generativeqc_compiler.xc.automatic_semilocal import (
 )
 from generativeqc_compiler.xc.density_work import DENSITY_WORK_DOMAIN
 from generativeqc_compiler.xc.host_range_point import DOMAIN as HOST_RANGE_DOMAIN
-from generativeqc_compiler.xc.host_range_point import (
-    find_point as find_host_range_point,
-)
 from generativeqc_compiler.xc.spec import (
     CATALOG,
     FunctionalSpec,

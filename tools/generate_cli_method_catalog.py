@@ -31,6 +31,9 @@ from generativeqc_compiler.method.dispersion import (
     D4Spec,
     DispersionCorrectionPrimitive,
 )
+from generativeqc_compiler.method.host_range_point import (
+    find_point as find_host_range_point,
+)
 from generativeqc_compiler.method.ks_execution import (
     KsExecutionPlan,
     compile_ks_execution_plan,
@@ -53,9 +56,6 @@ from generativeqc_compiler.xc.automatic_semilocal import (
 )
 from generativeqc_compiler.xc.host_range_point import (
     DOMAIN as HOST_RANGE_DOMAIN,
-)
-from generativeqc_compiler.xc.host_range_point import (
-    find_point as find_host_range_point,
 )
 from generativeqc_compiler.xc.spec import POINTWISE_BULK_COMPONENTS
 
