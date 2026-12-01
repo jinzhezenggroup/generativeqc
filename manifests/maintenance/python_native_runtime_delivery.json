@@ -371,17 +371,18 @@
       "audit_axes": {"method_selectors": ["catalog-family:hartree_fock", "catalog-family:density_functional"], "backends": ["cpu", "cuda"], "representations": ["cartesian", "spherical"], "properties": ["energy", "forces"], "spins": ["restricted", "unrestricted"], "approximations": ["missing-additive-symbol"]},
       "call_paths": [
         {"caller": "python/generativeqc/initial_guess.py", "callee": "python/generativeqc/initial_guess.py", "python_role": "compatibility", "scope": "Missing/incompatible automatic-guess schema or provider capability retains Hcore; unexpected native query errors remain visible."},
-        {"caller": "python/generativeqc/batch.py", "callee": "python/generativeqc/resources_native.py", "python_role": "compatibility", "scope": "Absent additive prepared-resource ABI can select observation/binding compatibility; a partial or refused selected native prepare never retries unbudgeted creation."}
+        {"caller": "python/generativeqc/batch.py", "callee": "python/generativeqc/resources_native.py", "python_role": "wrapper", "scope": "Budgeted CUDA preparation requires the current public resource-owner ABI and never retries via legacy ledger binding."},
+        {"caller": "python/generativeqc/calculator.py", "callee": "python/generativeqc/resources_hf.py", "python_role": "wrapper", "scope": "Selected Direct CUDA HF resource plans require the native fleet inventory; offline and CPU planning remain separate contracts."}
       ],
       "state": "compatibility",
       "slices": ["R2", "R4", "R6"],
-      "python_roles": ["compatibility"],
-      "delivered_scope": ["Missing additive ABI symbols can still select bounded older-library preparation/observation or initial-guess adapters. Once native admission is selected, query/create/prepare/execution errors remain visible and never retry unbudgeted or alternate scientific execution."],
-      "retired_python_runtime": [],
+      "python_roles": ["compatibility", "wrapper"],
+      "delivered_scope": ["Budgeted CUDA preparation and CUDA HF fleet plans require current native inventory/owner interfaces. Offline planning and providers without a composed CPU preliminary owner retain their separate contracts. Selected-native failures never retry unbudgeted execution."],
+      "retired_python_runtime": ["A missing composed preliminary inventory no longer falls back to standalone initial-guess sizing for selected strict FP64 Direct CPU HF/KS.", "Missing public CUDA resource-owner transport no longer selects legacy frontend ledger binding for prepared batches or singletons.", "Legacy Direct CUDA HF and CUDA DF fleet composers now serve only as test references."],
       "remaining_python_runtime": [],
       "remaining_acceptance": ["Remove obsolete ABI compatibility under the pre-release direct-migration policy once consumers are migrated; separately qualified resource/scientific fallback domains are not obsolete ABI aliases and cannot be removed without replacement qualification."],
-      "source_anchors": ["python/generativeqc/initial_guess.py", "python/generativeqc/batch.py", "python/generativeqc/resources_native.py", "src/api/c_api_batch.cpp"],
-      "tests": ["tests/python/test_initial_guess_capabilities.py", "tests/python/test_native_prepared_resources.py", "tests/python/test_batch_properties.py"]
+      "source_anchors": ["python/generativeqc/initial_guess.py", "python/generativeqc/calculator.py", "python/generativeqc/batch.py", "python/generativeqc/resources_native.py", "python/generativeqc/resources_hf.py", "python/generativeqc/resources_hf_df.py", "src/api/c_api_resources.cpp", "src/api/c_api_batch.cpp"],
+      "tests": ["tests/python/test_initial_guess_capabilities.py", "tests/python/test_native_preliminary_resources.py", "tests/python/test_native_prepared_resources.py", "tests/python/test_hf_cuda_fleet_resources.py", "tests/python/test_hf_df_fleet_resources.py", "tests/python/test_batch_properties.py"]
     }
   ]
 }
