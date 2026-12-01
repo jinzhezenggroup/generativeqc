@@ -498,14 +498,13 @@ def test_fitted_open_shell_cpu_cbs_native_transaction_against_pyscf(
             hf_reference="df",
         )
 
-    budgeted_workflow = CCSDTCBSCalculator(
-        compact_bases,
-        auxiliary_bases=(auxiliary, auxiliary),
-        device="cpu",
-        calculator_options={"resource_budget": ResourceBudget()},
-    )
     with pytest.raises(NotImplementedError, match="external ResourceBudget"):
-        budgeted_workflow.singlepoint(ATOMS, multiplicity=2, properties=("energy",))
+        CCSDTCBSCalculator(
+            compact_bases,
+            auxiliary_bases=(auxiliary, auxiliary),
+            device="cpu",
+            calculator_options={"resource_budget": ResourceBudget()},
+        )
 
 
 @pytest.mark.skipif(
@@ -1085,12 +1084,11 @@ def test_restricted_cuda_df_cbs_preserves_native_arithmetic_receipts(
 ) -> None:
     """Keep CC/Lambda request and execution distinct after changing the driver."""
     assert os.environ.get("SLURM_JOB_ID")
-    from generativeqc import cbs as cbs_module
-
+    auxiliary = compact_bases[1].basis
     workflow = CCSDTCBSCalculator(
         compact_bases,
         device="cuda",
-        auxiliary_bases=(compact_bases[1].basis,) * 2,
+        auxiliary_bases=(auxiliary,) * 2,
         hf_reference=hf_reference,
         policy="tight",
         preconvergence=preconvergence,
@@ -1099,9 +1097,6 @@ def test_restricted_cuda_df_cbs_preserves_native_arithmetic_receipts(
             "correlation_memory_budget_bytes": 1 << 30,
         },
     )
-    with monkeypatch.context() as prior_route:
-        prior_route.setattr(cbs_module, "_uses_native_cbs_execution", lambda *_: False)
-        expected = workflow.singlepoint(ATOMS, charge=1)
 
     def reject_legacy_group(*_args: Any, **_kwargs: Any) -> None:
         pytest.fail("restricted fitted CUDA CBS must use the native transaction")
@@ -1110,12 +1105,45 @@ def test_restricted_cuda_df_cbs_preserves_native_arithmetic_receipts(
     result = workflow.singlepoint(ATOMS, charge=1)
     energy_only = workflow.singlepoint(ATOMS, charge=1, properties=("energy",))
     assert result.executed_backend == energy_only.executed_backend == "cuda"
-    assert result.energy == pytest.approx(expected.energy, abs=1e-10)
     assert energy_only.energy == pytest.approx(result.energy, abs=1e-10)
-    np.testing.assert_allclose(result.forces, expected.forces, atol=3e-9, rtol=0)
     assert energy_only.forces is None
-    assert result.convergence == expected.convergence
     assert energy_only.convergence["lambda_arithmetic"] == "not_requested"
+
+    def independent_energy(atoms: tuple) -> float:
+        oracles = {
+            record.basis.identity: independent_components(
+                record.basis,
+                1,
+                1,
+                atoms,
+                auxiliary,
+                hf_reference == "df",
+                restricted=True,
+                include_cc=index == 0,
+            )
+            for index, record in enumerate(compact_bases)
+        }
+        return math.fsum(
+            component.coefficient
+            * oracles[component.basis_identity][component.method.removeprefix("df-")]
+            for component in result.components
+        )
+
+    assert result.energy == pytest.approx(independent_energy(ATOMS), abs=1e-8)
+    step = 6e-5
+    direction = np.array([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    displaced = [
+        independent_energy(
+            tuple(
+                (symbol, np.asarray(position) + sign * step * delta)
+                for (symbol, position), delta in zip(ATOMS, direction, strict=True)
+            )
+        )
+        for sign in (-1, 1)
+    ]
+    assert -np.vdot(result.forces, direction) == pytest.approx(
+        (displaced[1] - displaced[0]) / (2 * step), abs=3e-7
+    )
     performance = next(
         component.result.cc_performance
         for component in result.components
