@@ -2576,6 +2576,7 @@ class PreparedStationaryCudaExecution:
         primitive_tile: int,
         integral_terms: int,
         page_work_budget: int,
+        ecp_workspace: int = 0,
         resident_ao_cutoff: float | None = None,
         resident_ao_cache_bytes: int = 0,
         resident_ao_producer: str = "sampled-jets",
@@ -2639,6 +2640,7 @@ class PreparedStationaryCudaExecution:
             {
                 "grid_peak_bytes": grid_plan.peak_bytes,
                 "source_bytes": source_bytes,
+                "ecp_workspace": ecp_workspace,
                 "tensor": [
                     (name, value.peak_bytes, value.host_bytes)
                     for name, value in sorted(tensor_plans.items())
@@ -2681,6 +2683,7 @@ class PreparedStationaryCudaExecution:
         max_device_bytes: int,
         max_host_bytes: int,
         host_bound: int,
+        ecp_workspace: int = 0,
         profile_device: bool = False,
         resident_ao_cutoff: float | None = None,
         resident_ao_cache_bytes: int = 0,
@@ -2723,6 +2726,7 @@ class PreparedStationaryCudaExecution:
             primitive_tile=primitive_tile,
             integral_terms=integral_terms,
             page_work_budget=page_work_budget,
+            ecp_workspace=ecp_workspace,
             resident_ao_cutoff=resident_ao_cutoff,
             resident_ao_cache_bytes=resident_ao_cache_bytes,
             resident_ao_producer=resident_ao_producer,
@@ -2772,7 +2776,10 @@ class PreparedStationaryCudaExecution:
             return
 
         tensor_peak = sum(value.peak_bytes for value in tensor_plans.values())
-        device_peak_bound = grid_plan.peak_bytes + source_bytes + tensor_peak
+        # ECP executes while the prepared grid/source/tensor arenas are live.
+        device_peak_bound = (
+            grid_plan.peak_bytes + source_bytes + tensor_peak + ecp_workspace
+        )
         if resident_ao_producer in {
             "pre-ao-envelope-native-csr",
             "exact-jets-native-bitmask",
@@ -3101,6 +3108,7 @@ class _StationaryCudaTileLayout:
     ecp_pair_samples: int
     native_geometry_reserve: int
     source_resources: typing.Any
+    compact_ecp: bool = False
 
 
 def _plan_stationary_cuda_tile(
@@ -3203,6 +3211,7 @@ def _plan_stationary_cuda_tile(
     if host_bound > max_host_bytes:
         raise ValueError("stationary additional-host byte budget exceeded")
     ecp_workspace = ecp_pair_samples = 0
+    compact_ecp = False
     if ecp:
         from generativeqc_compiler.integral.ecp_policy import (
             COARSE_POLAR_POINTS,
@@ -3234,29 +3243,39 @@ def _plan_stationary_cuda_tile(
         )
         if term_visits > max_ecp_pair_samples:
             raise ValueError("ECP radial term work budget exceeded")
-        ecp_workspace = _ecp_workspace(
-            {
-                "atoms": na,
-                "orbital": {
-                    "nbf": n,
-                    "cartesian_nbf": n,
-                    "primitives": basis.nprimitive,
-                    "ecp_terms": term_count,
+        quote = getattr(state._source, "cuda_ecp_gradient_capacity", None)
+        capacity = quote() if callable(quote) else None
+        if capacity is not None:
+            compact_ecp = True
+            ecp_workspace, ecp_host = capacity
+            # The provider charge includes its staged result; the caller's
+            # compact array and immutable copy are distinct publications.
+            host_bound += ecp_host + 96 * na
+        else:
+            ecp_workspace = _ecp_workspace(
+                {
+                    "atoms": na,
+                    "orbital": {
+                        "nbf": n,
+                        "cartesian_nbf": n,
+                        "primitives": basis.nprimitive,
+                        "ecp_terms": term_count,
+                    },
                 },
-            },
-            cuda=True,
-            library=getattr(state._source, "_library", None),
-        )
-        for name in ("ecp_local", "ecp_nonlocal"):
-            tensor_plans[name] = plan_cuda(
-                plan.integral_block(name, terms=n * n, coordinates=3 * na).contraction,
-                target,
-                max_bytes=available,
+                cuda=True,
+                library=getattr(state._source, "_library", None),
             )
-        # Provider export occurs before the grid/source/TensorIR owners exist.
-        # Account both native snapshots, dense derivatives and immutable copies;
-        # include the existing conservative two-grid provider workspace.
-        host_bound += ecp_workspace + 4 * state._source.values.nbytes + 144 * na * n * n
+            for name in ("ecp_local", "ecp_nonlocal"):
+                tensor_plans[name] = plan_cuda(
+                    plan.integral_block(
+                        name, terms=n * n, coordinates=3 * na
+                    ).contraction,
+                    target,
+                    max_bytes=available,
+                )
+            host_bound += (
+                ecp_workspace + 4 * state._source.values.nbytes + 144 * na * n * n
+            )
         host_bound += max(t.host_bytes for t in tensor_plans.values())
         if host_bound > max_host_bytes:
             raise ValueError("ECP additional-host byte budget exceeded")
@@ -3325,6 +3344,7 @@ def _plan_stationary_cuda_tile(
         ecp_pair_samples,
         native_geometry_reserve,
         source_resources,
+        compact_ecp=compact_ecp,
     )
 
 
@@ -3614,6 +3634,13 @@ def _complete_rks_cuda_gradient_diagnostic(
             "enlarged stationary CUDA domains require prepared native integral derivatives"
         )
     _, aos, expansions, requests = _layout(basis)
+    if ecp and max(int(row[2]) for row in aos) ** 4 > max_primitive_records:
+        # Scalar ECP still uses the complete ordered AO quartet fallback. The
+        # largest contraction appears on all four legs in that domain; reject
+        # its indivisible descriptor before starting the separate ECP provider.
+        raise ValueError(
+            "stationary CUDA descriptor exceeds primitive page work budget"
+        )
     primitive_demand = plan_stationary_cuda_primitive_demand(
         requests,
         component_mode=_component_mode(expansions),
@@ -3887,6 +3914,7 @@ def _complete_rks_cuda_gradient_diagnostic(
                 max_device_bytes=max_device_bytes,
                 max_host_bytes=max_host_bytes,
                 host_bound=host_bound,
+                ecp_workspace=ecp_workspace,
                 profile_device=profile_device,
                 resident_ao_cutoff=resident_ao_cutoff,
                 resident_ao_cache_bytes=ao_map_reserve,
@@ -3924,13 +3952,17 @@ def _complete_rks_cuda_gradient_diagnostic(
         for name in ("endpoint_ms", "device_ms"):
             tensor_work[name] += result.metrics[name]
 
+    derivatives = ecp_gradient = None
     # Run the checked CUDA provider only after all admission checks pass.
     with timeline.phase("ecp_provider") if ecp else nullcontext():
-        derivatives = state._source.ecp_derivatives() if ecp else None
+        if ecp and layout.compact_ecp:
+            ecp_gradient = state._source.cuda_ecp_gradient(ecp_workspace)
+        elif ecp:
+            derivatives = state._source.ecp_derivatives()
     peak = (
         max(ecp_workspace, grid_plan.peak_bytes + source_bytes)
         if prepared is None
-        else max(ecp_workspace, prepared.device_peak_bound)
+        else prepared.device_peak_bound
     )
     if peak > max_device_bytes:
         raise ValueError("stationary additional-device budget exceeded")
@@ -4437,7 +4469,11 @@ def _complete_rks_cuda_gradient_diagnostic(
                 raise RuntimeError(
                     "semilocal Direct shell derivative published unexpected K"
                 )
-        if ecp:
+        if ecp_gradient is not None:
+            if ecp_gradient.shape != (2, na, 3) or not np.isfinite(ecp_gradient).all():
+                raise RuntimeError("invalid compact CUDA ECP gradient")
+            components["ecp_local"], components["ecp_nonlocal"] = ecp_gradient
+        elif ecp:
             # Full ordered AO-pair contraction; the existing TensorIR supplies
             # spin summation and every scientific weight/reduction on CUDA.
             for k, name in enumerate(("ecp_local", "ecp_nonlocal")):
@@ -4570,14 +4606,23 @@ def _complete_rks_cuda_gradient_diagnostic(
     work.update(
         fp32_semilocal_geometry_requested=fp32_semilocal_geometry,
         fp64_geometry_retries=0,
-        ecp_provider="generated-cuda/two-grid/dense-host-export" if ecp else None,
-        ecp_provider_workspace_bound=ecp_workspace,
-        ecp_state_export=(
-            "one additional live final-state read/validation before CUDA ECP export"
+        ecp_provider=(
+            "generated-cuda/two-grid/compact-gradient"
+            if ecp_gradient is not None
+            else "generated-cuda/two-grid/dense-host-export"
             if ecp
             else None
         ),
-        ecp_derivative_export_bytes=derivatives.nbytes if ecp else 0,
+        ecp_provider_workspace_bound=ecp_workspace,
+        ecp_state_export=(
+            "one additional live final-state read/validation before CUDA ECP export"
+            if derivatives is not None
+            else None
+        ),
+        ecp_derivative_export_bytes=derivatives.nbytes
+        if derivatives is not None
+        else 0,
+        ecp_compact_export_bytes=ecp_gradient.nbytes if ecp_gradient is not None else 0,
         ecp_ordered_pairs=2 * n * n if ecp else 0,
         ecp_quadrature_pair_samples=ecp_pair_samples,
         ecp_pair_sample_budget=max_ecp_pair_samples,

@@ -2404,6 +2404,65 @@ class NativeKsSnapshot:
             raise ArithmeticError("nonfinite native ECP derivatives")
         return immutable(output)
 
+    def cuda_ecp_gradient_capacity(self) -> tuple[int, int] | None:
+        """Quote device scratch and native host staging for the live ECP source."""
+        if self.backend != "cuda" or self.hamiltonian != "scalar-semilocal-ecp":
+            return None
+        query = getattr(
+            self._library,
+            "generativeqc_ks_snapshot_cuda_ecp_gradient_capacity_v1",
+            None,
+        )
+        if query is None:
+            return None
+        self.check_current()
+        query.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+        ]
+        query.restype = ct.c_int
+        capacity = (ct.c_uint64 * 2)()
+        status = query(self._batch._batch, self._handle, capacity, len(capacity))
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        device_bytes, host_bytes = map(int, capacity)
+        if min(device_bytes, host_bytes) < 6 * self.metadata[3] * 8:
+            raise ArithmeticError("invalid CUDA ECP gradient capacity")
+        return device_bytes, host_bytes
+
+    def cuda_ecp_gradient(self, maximum_device_bytes: int) -> np.ndarray:
+        """Publish local/nonlocal gradients after the selected native quote."""
+        self.check_current()
+        evaluate = self._library.generativeqc_ks_snapshot_cuda_ecp_gradient_v1
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        output = np.empty((2, self.metadata[3], 3), dtype=np.float64)
+        _native.check(
+            self._library,
+            evaluate(
+                self._batch._batch,
+                self._handle,
+                output.ctypes.data_as(ct.POINTER(ct.c_double)),
+                output.size,
+                maximum_device_bytes,
+            ),
+            context=self._batch._context,
+        )
+        self.check_current()
+        if not np.isfinite(output).all():
+            raise ArithmeticError("nonfinite native CUDA ECP gradient")
+        return output
+
     def require_derivative_domain(self) -> None:
         """Disallow the incumbent point and response recipes on reference exports."""
         if self.scf_domain == USER_XC_SCF_DOMAIN:
