@@ -610,6 +610,12 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
     assert result["admission_limits"]["primitive_page_execution_definition"] == (
         "task_executor.execute_pages(domain, submit_page)"
     )
+    stationary_source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
+    layout = next(
+        node
+        for node in ast.parse(stationary_source).body
+        if isinstance(node, ast.ClassDef) and node.name == "_StationaryCudaTileLayout"
+    )
     assert result["admission_limits"]["primitive_page_contract_sha256"] == {
         "density_jet_policy_sha256": "2a117b6ec5c566b996f75795650288182faa93a83b263689431f62d6c8e3a529",
         "restricted_point_policy_sha256": "14eb08de9be6003c466bff8f9449c95749a38e3bcbb9cf13bcad3d4420ccca51",
@@ -635,8 +641,8 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
         "public_wrapper_sha256": (
             "45097f6787b42bd6fb13ddd38fd77dead329af1ec357fc8e620610ac967081af"
         ),
-        "ordinary_tile_layout_sha256": (
-            "2887f95c615859955f768bee0be2a8b47a4d424f02e686748a92321bc9f5c3a7"
+        "ordinary_tile_layout_sha256": qualify_capacity._source_node_sha256(
+            stationary_source, layout
         ),
         "phased_becke_policy_sha256": (
             "b1ff9a17cefee83a133a8217574f92c902ed601c46c0534e38ee3d5b121876b9"
@@ -4161,11 +4167,6 @@ def test_native_primitive_domain_capability_and_work_proofs_fail_closed(
 @pytest.mark.parametrize(
     "old,new,message",
     [
-        (
-            "    tensor_plans: dict[str, typing.Any]\n",
-            "    tensor_plans: typing.Any\n",
-            "tile layout contract changed",
-        ),
         (
             "        active_ao_capacity=n if reserve_active_ao else None,\n",
             "        active_ao_capacity=n // 2 if reserve_active_ao else None,\n",

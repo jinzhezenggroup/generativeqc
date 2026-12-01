@@ -264,6 +264,16 @@ generativeqc_status generativeqc_ks_snapshot_cpu_nuclear_gradient_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
     std::size_t count);
 
+/** Exact-token CUDA ECP derivative contraction. Capacity words are device
+ * scratch and host staging (including the native compact publication copy).
+ * Neither query nor execution writes to caller storage on refusal. */
+generativeqc_status generativeqc_ks_snapshot_cuda_ecp_gradient_capacity_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint64_t* bytes,
+    std::size_t count);
+generativeqc_status generativeqc_ks_snapshot_cuda_ecp_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count, std::size_t maximum_device_bytes);
+
 /** Private CPU Gaussian-ECP bridge, bound to the live snapshot's integral system.
  * operation=0 exports [local,nonlocal][value,3N first derivatives][AO,AO] and
  * requires NULL/zero weights. operation=1 contracts arbitrary ordered AO weights

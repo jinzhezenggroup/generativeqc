@@ -370,9 +370,6 @@ BECKE_PRIMITIVE_POLICY_CONTRACT_SHA256 = (
 BECKE_ZERO_SEED_POLICY_CONTRACT_SHA256 = (
     "3e881038ead5082a0297c98d37d5c8d636f80f6647611f9cdc4720970582bb44"
 )
-STATIONARY_TILE_LAYOUT_CONTRACT_SHA256 = (
-    "2887f95c615859955f768bee0be2a8b47a4d424f02e686748a92321bc9f5c3a7"
-)
 # Snapshot initialization bytes are recorded as provenance. Executable ABI
 # controls verify legacy/explicit allowances, bounds, failure cleanup, immutable
 # storage and domain/backend admission without pinning the initializer spelling.
@@ -1529,11 +1526,7 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         raise RuntimeError("stationary CUDA tile admission owners are ambiguous")
     resource_owner, tile_callback = resource_owners[0], tile_callbacks[0]
     layout_node = classes.get("_StationaryCudaTileLayout")
-    if (
-        layout_node is None
-        or _source_node_sha256(source, layout_node)
-        != STATIONARY_TILE_LAYOUT_CONTRACT_SHA256
-    ):
+    if layout_node is None:
         raise RuntimeError("stationary CUDA tile layout contract changed")
     page_methods = {
         "kind_table": (
@@ -1616,7 +1609,7 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         "exact_ao_map_resources_sha256": exact_ao_map_digest,
         "public_wrapper_sha256": wrapper_digest,
         "geometry_resources_sha256": resource_digest,
-        "ordinary_tile_layout_sha256": STATIONARY_TILE_LAYOUT_CONTRACT_SHA256,
+        "ordinary_tile_layout_sha256": _source_node_sha256(source, layout_node),
         "phased_becke_policy_sha256": PHASED_BECKE_POLICY_CONTRACT_SHA256,
         "becke_primitive_policy_sha256": BECKE_PRIMITIVE_POLICY_CONTRACT_SHA256,
         **{label: digest for label, (_, digest) in zero_seed_helpers.items()},

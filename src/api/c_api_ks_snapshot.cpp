@@ -1295,6 +1295,96 @@ generativeqc_status generativeqc_ks_snapshot_ecp_derivatives_v1(
   }
 }
 
+generativeqc_status generativeqc_ks_snapshot_cuda_ecp_gradient_capacity_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint64_t* bytes,
+    std::size_t count) {
+  if (!batch || !batch->context || !snapshot || !bytes || count != 2)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+#if GENERATIVEQC_HAS_CUDA
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    auto status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (snapshot->token.identity.determinant.model.backend !=
+            generativeqc::scf::FockBackend::Cuda ||
+        snapshot->all_electron)
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    const generativeqc::core::System* system{};
+    auto& detail = batch->context->last_detail;
+    status = generativeqc::methods::detail::borrow_dft_integral_system(
+        *batch->plan, snapshot->index, snapshot->token, system, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (!system || system->ecp_terms.empty() || system->atoms.size() != snapshot->atoms)
+      return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+    const auto capacity = generativeqc::integrals::quote_ecp_cuda_gradient(*system);
+    const auto host = generativeqc::runtime::size_add(
+        capacity.host_staging_bytes,
+        generativeqc::runtime::size_mul(snapshot->atoms, 6 * sizeof(double)));
+    bytes[0] = capacity.device_bytes;
+    bytes[1] = host;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+#else
+  return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
+}
+
+generativeqc_status generativeqc_ks_snapshot_cuda_ecp_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count, std::size_t maximum_device_bytes) {
+  if (!batch || !batch->context || !snapshot || !values)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+#if GENERATIVEQC_HAS_CUDA
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    std::array<std::uint64_t, 2> capacity{};
+    auto status = generativeqc_ks_snapshot_cuda_ecp_gradient_capacity_v1(
+        batch, snapshot, capacity.data(), capacity.size());
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (count != generativeqc::runtime::size_mul(snapshot->atoms, 6))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    if (capacity[0] > maximum_device_bytes) return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    auto& detail = batch->context->last_detail;
+    const generativeqc::core::System* system{};
+    status = generativeqc::methods::detail::borrow_dft_integral_system(
+        *batch->plan, snapshot->index, snapshot->token, system, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    int device{};
+    const double *alpha{}, *beta{};
+    std::size_t matrix{};
+    unsigned spins{};
+    void* stream{};
+    status = generativeqc::methods::detail::dft_cuda_resident_density(
+        *batch->plan, snapshot->index, snapshot->token, device, alpha, beta, matrix, spins, stream,
+        detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (!alpha || (spins != 1 && spins != 2) || (spins == 2 && !beta))
+      return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+    const std::span<const double> beta_density =
+        spins == 2 ? std::span<const double>(beta, matrix) : std::span<const double>{};
+    std::vector<double> gradient(count);
+    status = generativeqc::integrals::ecp_gradient_cuda(device, *system, stream, {alpha, matrix},
+                                                        beta_density, gradient,
+                                                        maximum_device_bytes, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (!std::ranges::all_of(gradient, [](double value) { return std::isfinite(value); }))
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    std::ranges::copy(gradient, values);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+#else
+  (void)count;
+  (void)maximum_device_bytes;
+  return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
+}
+
 /** Private all-electron full-range derivative source. The native prepared
  * Direct owner supplies shell topology/screening/compaction and borrows the
  * exact live KS density; unsupported providers return NOT_IMPLEMENTED so the

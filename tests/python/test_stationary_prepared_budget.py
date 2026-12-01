@@ -27,7 +27,7 @@ def test_shared_tensor_artifact_is_bound_once_without_hiding_collisions() -> Non
 
 
 @pytest.mark.parametrize(
-    "failure", ("artifact-collision", "lease-install", "force-memory")
+    "failure", ("artifact-collision", "lease-install", "force-memory", "ecp-overlap")
 )
 def test_prepared_artifact_resources_close_when_publication_fails(
     monkeypatch: pytest.MonkeyPatch, failure: str
@@ -86,14 +86,12 @@ def test_prepared_artifact_resources_close_when_publication_fails(
 
         monkeypatch.setattr(owner._lease, "install", reject_install)
 
-    error = ValueError if failure == "artifact-collision" else RuntimeError
-    message = (
-        "conflicting binaries"
-        if failure == "artifact-collision"
-        else "injected lease"
-        if failure == "lease-install"
-        else "injected force-memory refusal"
-    )
+    error, message = {
+        "artifact-collision": (ValueError, "conflicting binaries"),
+        "lease-install": (RuntimeError, "injected lease"),
+        "force-memory": (RuntimeError, "injected force-memory refusal"),
+        "ecp-overlap": (ValueError, "device budget exceeded"),
+    }[failure]
     with pytest.raises(error, match=message):
         owner.ensure(
             state=SimpleNamespace(
@@ -107,7 +105,7 @@ def test_prepared_artifact_resources_close_when_publication_fails(
             cache="unused",
             requests=(),
             functional=0,
-            ecp=False,
+            ecp=failure == "ecp-overlap",
             device=0,
             spec=SimpleNamespace(partition_iterations=1),
             grid_plan=SimpleNamespace(
@@ -121,8 +119,13 @@ def test_prepared_artifact_resources_close_when_publication_fails(
             max_device_bytes=100,
             max_host_bytes=100,
             host_bound=1,
+            ecp_workspace=99 if failure == "ecp-overlap" else 0,
         )
 
+    if failure == "ecp-overlap":
+        assert not memory_requests and not events
+        assert owner._lease.contract is None
+        return
     assert memory_requests == [100]
     assert events == ["force-memory"] + (
         []

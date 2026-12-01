@@ -1,4 +1,5 @@
 #pragma once
+#include <span>
 #include <string>
 
 #include "generativeqc/generativeqc.h"
@@ -12,6 +13,16 @@ struct EcpCudaAddCapacity {
 /** Numeric scratch for the checked production add, excluding the caller's
  * matrices and CUDA context. Does not construct a grid or allocate a buffer. */
 EcpCudaAddCapacity quote_ecp_cuda_add(const core::System& system, bool derivatives);
+
+/** Checked local/nonlocal +dE/dR. D is borrowed on its producing stream;
+ * the only host publication is [local, nonlocal][3*atoms]. The quote excludes
+ * the callers' output and the retained calculation but includes the compact
+ * device result. All provider work is synchronous with respect to the borrow. */
+EcpCudaAddCapacity quote_ecp_cuda_gradient(const core::System& system);
+generativeqc_status ecp_gradient_cuda(int device, const core::System& system, void* stream,
+                                      std::span<const double> alpha, std::span<const double> beta,
+                                      std::span<double> output, std::size_t maximum_device_bytes,
+                                      std::string& detail);
 
 // Raw CUDA grids retain their independently qualified domain. Checked production
 // calls select fixed grids internally and do not consume raw grid arguments.

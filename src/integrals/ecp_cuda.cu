@@ -89,6 +89,19 @@ __global__ void consume(const double* output, int size, int ncoord, double* hcor
                                                                    density, size);
   }
 }
+__global__ void contract_gradient_parts(const double* panels, int matrix, int coordinates,
+                                        const double* alpha, const double* beta, double* output) {
+  const int slot = blockIdx.x * blockDim.x + threadIdx.x;
+  if (slot >= 2 * coordinates) return;
+  const int part = slot / coordinates, coordinate = slot % coordinates;
+  const auto* derivatives = panels + (part * (1 + coordinates) + 1 + coordinate) * matrix;
+  double sum = 0.0;
+  for (int pair = 0; pair < matrix; ++pair) {
+    const double weight = alpha[pair] + (beta ? beta[pair] : 0.0);
+    sum += generated::ecp_weighted_term(weight, derivatives[pair], 0.0);
+  }
+  output[slot] = sum;
+}
 struct CudaFailure {
   cudaError_t status;
 };
@@ -176,7 +189,8 @@ unsigned ecp_radial_tile(std::size_t aos, std::size_t nodes, unsigned radial, un
 
 void run(const core::System& system, unsigned radial, unsigned polar, bool derivatives,
          cudaStream_t stream, EcpData* export_result, double* hcore, const double* density,
-         double* forces, bool convergence = false, double derivative_scale = 1.0) {
+         double* forces, bool convergence = false, double derivative_scale = 1.0,
+         const double* beta_density = nullptr, std::span<double> gradient = {}) {
   const auto n = molecule::ao_count(system);
   const auto stride = ecp_panel_stride(system, n, derivatives);
   std::vector<AO> aos;
@@ -281,6 +295,14 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
         output, size, ncoord, hcore, density, forces, derivative_scale);
     check(cudaPeekAtLastError());
   }
+  if (!gradient.empty()) {
+    auto* compact = arena.allocate<double>(gradient.size());
+    contract_gradient_parts<<<(gradient.size() + 127) / 128, 128, 0, stream>>>(
+        output, size, ncoord, density, beta_density, compact);
+    check(cudaPeekAtLastError());
+    check(cudaMemcpyAsync(gradient.data(), compact, gradient.size_bytes(), cudaMemcpyDeviceToHost,
+                          stream));
+  }
   if (export_result) {
     auto& out = *export_result;
     out = EcpData{n,
@@ -343,6 +365,35 @@ EcpCudaAddCapacity quote_ecp_cuda_add(const core::System& system, bool derivativ
                    std::max({coarse.device_bytes, fine.device_bytes, sizeof(int)})),
           size_add(size_mul(4, ao_bytes),
                    std::max(coarse.host_staging_bytes, fine.host_staging_bytes))};
+}
+
+EcpCudaAddCapacity quote_ecp_cuda_gradient(const core::System& system) {
+  auto capacity = quote_ecp_cuda_add(system, true);
+  capacity.device_bytes = runtime::size_add(
+      capacity.device_bytes, runtime::size_mul(system.atoms.size(), 6 * sizeof(double)));
+  return capacity;
+}
+
+generativeqc_status ecp_gradient_cuda(int device, const core::System& system, void* stream,
+                                      std::span<const double> alpha, std::span<const double> beta,
+                                      std::span<double> output, std::size_t maximum_device_bytes,
+                                      std::string& detail) {
+  try {
+    const auto aos = molecule::ao_count(system);
+    const auto matrix = runtime::size_mul(aos, aos);
+    if (!stream || !alpha.data() || alpha.size() != matrix ||
+        (!beta.empty() && beta.size() != matrix) || system.ecp_terms.empty() ||
+        output.size() != runtime::size_mul(system.atoms.size(), 6))
+      throw std::invalid_argument("invalid CUDA ECP stationary gradient binding");
+    if (quote_ecp_cuda_gradient(system).device_bytes > maximum_device_bytes) throw std::bad_alloc();
+    DeviceGuard device_guard;
+    check(cudaSetDevice(device));
+    run(system, 0, 0, true, static_cast<cudaStream_t>(stream), nullptr, nullptr, alpha.data(),
+        nullptr, true, 1.0, beta.empty() ? nullptr : beta.data(), output);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return map_ecp_exception(detail);
+  }
 }
 
 generativeqc_status ecp_integrals_cuda(int device, const core::System& system, unsigned radial,
