@@ -275,14 +275,15 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch&, std::
   return impl_->allocate(1200, options.max_device_bytes, stub::Provider::induced);
 }
 CudaKsWb97mvResponseWork CudaKsWb97mvResponse::work() const noexcept { return impl_->work; }
-generativeqc_status CudaKsWb97mvResponse::retain_integrals(std::size_t, bool, std::string&, bool) {
+generativeqc_status CudaKsWb97mvResponse::retain_integrals(std::size_t, bool, std::string&, bool,
+                                                           bool) {
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 cudaError_t CudaKsWb97mvResponse::retain_fixed_grid_points(std::size_t) noexcept {
   return cudaSuccess;  // Decline optional residency without charging the mandatory budget.
 }
 cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::CudaCpksShape& shape,
-                                                            std::size_t lease) noexcept {
+                                                            std::size_t lease, bool) noexcept {
   if (!can_seed_fitted_operator(shape) || has_transition_builder()) return cudaSuccess;
   if (lease < stub::transition_workspace_bytes) {
     stub::live_bytes_at_transition_refusal = stub::live_bytes;
