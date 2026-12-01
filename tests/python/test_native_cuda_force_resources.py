@@ -600,6 +600,59 @@ def test_stationary_reservations_remain_inside_native_ledger_limit(
         ledger.close()
 
 
+def test_layout_bound_direct_pbe_f_quote_does_not_retry_shape_only() -> None:
+    """Transport layout and ragged elements together; keep old quotes distinct."""
+    from generativeqc import _generated_methods
+
+    descriptor = _native.MethodDescriptor(
+        method=_generated_methods.METHOD_NAME_TO_ID["pbe-rks"],
+        density_fitting_mode=_native.DENSITY_FITTING_NONE,
+    )
+    item = {
+        "atoms": 2,
+        "orbital": {
+            "nbf": 32,
+            "primitives": 12,
+            "representation": "spherical",
+            "maximum_angular": 3,
+        },
+        "grid_points": 4096,
+        "electrons": {"atomic_numbers": (1, 8)},
+    }
+
+    def shape_only(*args: Any) -> None:
+        pytest.fail("a shape-only quote cannot authenticate f-shell layout")
+
+    def quote(
+        actual: Any,
+        shape: Any,
+        shape_count: int,
+        elements: Any,
+        element_count: int,
+        representation: int,
+        output: Any,
+        output_count: int,
+    ) -> int:
+        assert actual._obj is descriptor
+        assert tuple(shape) == (2, 32, 12, 4096, 3, 0, 0) and shape_count == 7
+        assert tuple(elements) == (1, 8) and element_count == 2
+        assert output_count == 9
+        if representation == _native.BASIS_CARTESIAN:
+            return _native.STATUS_NOT_IMPLEMENTED
+        assert representation == _native.BASIS_SPHERICAL
+        output[:] = (16, 4, 8, 12, 28, 32, 4, 2, 2)
+        return _native.STATUS_SUCCESS
+
+    library = SimpleNamespace(generativeqc_resource_ks_stationary_cuda_v1=shape_only)
+    inventory = resources_ks._native_cuda_stationary_inventory
+    assert inventory(library, item, descriptor) is None
+    library.generativeqc_resource_ks_stationary_cuda_v3 = quote
+    result = inventory(library, item, descriptor)
+    assert result is not None and (result["minimum"], result["cached"]) == (28, 32)
+    item["orbital"]["representation"] = "cartesian"
+    assert inventory(library, item, descriptor) is None
+
+
 def test_descriptor_capacity_matches_build_and_validates_abi() -> None:
     """Check the same supported shape with either linked or unbuilt PBE AOT."""
     grid = GridSpec(24, 12, 24)
@@ -662,6 +715,55 @@ def test_descriptor_capacity_matches_build_and_validates_abi() -> None:
         == _native.STATUS_INVALID_ARGUMENT
     )
     assert list(output) == sentinel
+
+
+def test_layout_capacity_abi_refuses_unproven_f_shell_without_publication() -> None:
+    """Check actual binding admission on the host, without probing CUDA."""
+    grid = GridSpec(24, 12, 24)
+    calculator = Calculator(method="pbe-rks", ks_options=KsOptions(grid=grid))
+    library = calculator._library
+    descriptor = calculator._method_descriptor(systems=[H2])
+    descriptor.precision_mode = _native.PRECISION_FP64
+    descriptor.ks_options = ctypes.pointer(
+        native_ks_options(
+            calculator._ks_options, library=library, backend=_native.BACKEND_CUDA
+        )
+    )
+    shape = (ctypes.c_uint64 * 7)(2, 32, 12, 2 * 24 * 12 * 24, 3, 0, 0)
+    elements = (ctypes.c_uint32 * 2)(1, 1)
+    sentinel = [991] * 9
+    output = (ctypes.c_uint64 * 9)(*sentinel)
+    query = library.generativeqc_resource_ks_stationary_cuda_v3
+    query.argtypes = [
+        ctypes.POINTER(_native.MethodDescriptor),
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_size_t,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.c_size_t,
+    ]
+    query.restype = ctypes.c_int
+
+    def invoke(layout: int) -> int:
+        return query(ctypes.byref(descriptor), shape, 7, elements, 2, layout, output, 9)
+
+    assert invoke(-1) == _native.STATUS_INVALID_ARGUMENT
+    assert list(output) == sentinel
+    assert invoke(_native.BASIS_CARTESIAN) == _native.STATUS_NOT_IMPLEMENTED
+    assert list(output) == sentinel
+
+    # Through-d and spherical through-f use the same linked PBE force arena.
+    # A CPU-only build intentionally exposes the query but not that binding.
+    shape[4] = 2
+    through_d = invoke(_native.BASIS_SPHERICAL)
+    assert through_d in (_native.STATUS_SUCCESS, _native.STATUS_NOT_IMPLEMENTED)
+    expected = list(output)
+    output[:] = sentinel
+    shape[4] = 3
+    assert invoke(_native.BASIS_SPHERICAL) == through_d
+    assert list(output) == expected
 
 
 def test_cpu_prepared_capacity_is_unqualified_and_transactional() -> None:

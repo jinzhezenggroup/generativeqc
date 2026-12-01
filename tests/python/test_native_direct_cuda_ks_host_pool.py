@@ -5,6 +5,7 @@ import os
 import numpy as np
 import pytest
 from generativeqc import Calculator, HostResources
+from generativeqc_compiler.common.resources import ResourceBudget
 
 H2 = [(1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7))]
 HE = [(2, (0.0, 0.0, 0.0))]
@@ -147,10 +148,11 @@ def test_direct_cuda_energy_fleets_compose_retained_capacity() -> None:
 
 
 @pytest.mark.parametrize(
-    ("method", "systems", "charges", "multiplicities"),
+    ("method", "systems", "charges", "multiplicities", "through_f"),
     (
-        ("pbe-rks", [H2, HE], [0, 0], [1, 1]),
-        ("lda-uks", [H2, H], [1, 0], [2, 2]),
+        ("pbe-rks", [H2, HE], [0, 0], [1, 1], False),
+        ("lda-uks", [H2, H], [1, 0], [2, 2], False),
+        pytest.param("pbe-rks", [H2], [0], [1], True, id="pbe-rks-spherical-f"),
     ),
 )
 def test_direct_cuda_force_fleet_host_lease(
@@ -158,16 +160,34 @@ def test_direct_cuda_force_fleet_host_lease(
     systems: list,
     charges: list[int],
     multiplicities: list[int],
+    through_f: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Force leases match the native endpoint and cannot use Python fallback."""
-    calculator = Calculator(method=method, device="cuda", initial_guess=None)
+    assert os.environ.get("SLURM_JOB_ID"), "real GPU tests require Slurm"
+    if through_f:
+        from test_native_pbe_f_stationary_cuda import (
+            calculator as spherical_f_calculator,
+        )
+
+        calculator = spherical_f_calculator(method, "spherical")
+    else:
+        calculator = Calculator(method=method, device="cuda", initial_guess=None)
     inputs = {"charges": charges, "multiplicities": multiplicities}
     plan = calculator.estimate_resources(
         systems, properties=("energy", "forces"), **inputs
     ).require_feasible()
+    if through_f:
+        # Use the quoted outer device cap, not free device memory. The Direct
+        # provider still needs a sufficient independent local allowance.
+        plan = calculator.estimate_resources(
+            systems,
+            properties=("energy", "forces"),
+            budget=ResourceBudget(device_bytes=plan.peak_bytes["device"]),
+            **inputs,
+        ).require_feasible()
     assert tuple(plan.requests[0].identity.observables) == ("energy", "forces")
-    moved = [[(0.0, 0.0, -0.8), (0.0, 0.0, 0.8)], None]
+    moved = [[(0.0, 0.0, -0.8), (0.0, 0.0, 0.8)], *([None] * (len(systems) - 1))]
     replays = (None, None, moved)
     expected = []
     with calculator.prepare_batch(systems, resource_plan=plan, **inputs) as native:

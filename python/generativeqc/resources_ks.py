@@ -1193,9 +1193,24 @@ def _native_cuda_stationary_inventory(
     Missing/unsupported bindings retain the incumbent fleet route. An invalid
     descriptor or capacity is not a fallback: surface the native failure.
     """
-    from . import _native
+    from . import _generated_methods, _native
 
-    ragged_query = (
+    orbital = item["orbital"]
+    # The legacy metadata APIs cannot distinguish spherical from Cartesian f.
+    # Do not downgrade a layout-specific request to a shape-only quote.
+    layout_bound_pbe = (
+        orbital["maximum_angular"] == 3
+        and descriptor.method == _generated_methods.METHOD_NAME_TO_ID["pbe-rks"]
+        and descriptor.density_fitting_mode == _native.DENSITY_FITTING_NONE
+    )
+    layout_query = (
+        getattr(library, "generativeqc_resource_ks_stationary_cuda_v3", None)
+        if layout_bound_pbe
+        else None
+    )
+    if layout_bound_pbe and layout_query is None:
+        return None
+    ragged_query = layout_query or (
         getattr(library, "generativeqc_resource_ks_stationary_cuda_v2", None)
         if "nonlocal_grid_points" in item
         else None
@@ -1205,7 +1220,6 @@ def _native_cuda_stationary_inventory(
     )
     if query is None:
         return None
-    orbital = item["orbital"]
     dimensions = (
         item["atoms"],
         orbital["nbf"],
@@ -1231,6 +1245,14 @@ def _native_cuda_stationary_inventory(
     if ragged_query:
         numbers = item["electrons"]["atomic_numbers"]
         topology_args = ((ctypes.c_uint32 * len(numbers))(*numbers), len(numbers))
+    if layout_query:
+        topology_types.append(ctypes.c_int32)
+        topology_args += (
+            {
+                "cartesian": _native.BASIS_CARTESIAN,
+                "spherical": _native.BASIS_SPHERICAL,
+            }[orbital["representation"]],
+        )
     query.argtypes = [
         ctypes.POINTER(_native.MethodDescriptor),
         ctypes.POINTER(ctypes.c_uint64),

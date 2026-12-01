@@ -111,6 +111,42 @@ std::size_t direct_jk_sum(std::size_t first, std::size_t second) {
   if (!runtime::checked_add(first, second, result)) throw std::bad_alloc();
   return result;
 }
+
+/** Dense Cartesian canonical source retained concurrently with through-f J/K.
+ * CUB sort/scan storage is optional and must fit outside this inventory. */
+struct CanonicalCartesianStorage {
+  std::size_t elements, matrix_bytes, rectangular_elements, rectangular_bytes;
+  std::size_t shell_bytes, projection_span_bytes, extra_bytes, total_bytes;
+};
+
+CanonicalCartesianStorage canonical_cartesian_storage(std::size_t batch, std::size_t nao,
+                                                      std::size_t cart, std::size_t shells) {
+  const auto elements = direct_jk_product(batch, direct_jk_product(cart, cart));
+  const auto matrix_bytes = direct_jk_product(elements, sizeof(double));
+  const auto rectangular = direct_jk_product(batch, direct_jk_product(nao, cart));
+  const auto rectangular_bytes = direct_jk_product(rectangular, sizeof(double));
+  const auto shell_bytes = direct_jk_product(direct_jk_sum(shells, 1U), sizeof(std::int64_t));
+  const auto span_bytes = direct_jk_product(direct_jk_product(batch, direct_jk_sum(nao, cart)),
+                                            2U * sizeof(std::int32_t));
+  const auto metadata =
+      direct_jk_product(direct_jk_product(batch, cart), sizeof(std::int32_t) + 3U + sizeof(double));
+  auto extra = direct_jk_sum(matrix_bytes, direct_jk_sum(metadata, shell_bytes));
+  if (nao != cart) {
+    const auto public_bytes =
+        direct_jk_product(direct_jk_product(batch, nao), direct_jk_product(nao, sizeof(double)));
+    extra = direct_jk_sum(extra, direct_jk_product(public_bytes, 5U));
+    extra = direct_jk_sum(extra, direct_jk_product(rectangular_bytes, 3U));
+    extra = direct_jk_sum(extra, direct_jk_sum(span_bytes, batch));
+  }
+  const auto pairs =
+      direct_jk_product(batch, direct_jk_product(cart, direct_jk_sum(cart, 1U)) / 2U);
+  const auto total =
+      direct_jk_sum(extra, direct_jk_sum(direct_jk_product(matrix_bytes, 6U),
+                                         direct_jk_product(pairs, 2U * sizeof(std::int32_t))));
+  return {elements,    matrix_bytes, rectangular, rectangular_bytes,
+          shell_bytes, span_bytes,   extra,       total};
+}
+
 std::size_t canonical_bucket_values(std::size_t first, std::size_t second, bool same) {
   return same ? direct_jk_product(first, direct_jk_sum(first, 1)) / 2
               : direct_jk_product(first, second);
@@ -483,7 +519,7 @@ std::size_t cuda_direct_jk_device_bytes(std::size_t batch, std::size_t nao, std:
 std::size_t cuda_direct_coulomb_device_bytes(std::size_t batch, std::size_t nao, std::size_t atoms,
                                              std::size_t shells, std::size_t primitives,
                                              unsigned derivative_order, bool reserve_optional_md,
-                                             std::size_t cartesian_nao) {
+                                             std::size_t cartesian_nao, bool reserve_canonical) {
   auto bytes = cuda_direct_jk_device_bytes(batch, nao, atoms, shells, primitives, derivative_order);
   const auto add = [&](std::size_t n, std::size_t width) {
     bytes = runtime::size_add(bytes, runtime::size_mul(n, width));
@@ -531,6 +567,14 @@ std::size_t cuda_direct_coulomb_device_bytes(std::size_t batch, std::size_t nao,
     add(batch + 1, 2 * sizeof(std::int64_t));
     // The bounded force owner retains its cursor plus three qualification counters.
     add(1, sizeof(cuda_execution::GeneratedShellPairStream) + 4 * sizeof(unsigned long long));
+  }
+  if (reserve_canonical) {
+    // This source is separate from generated Coulomb/exchange even though
+    // both use the same Cartesian AO extent. Charge their simultaneous life.
+    add(canonical_cartesian_storage(batch, nao, cart, shells).total_bytes, 1U);
+    // Through-f also retains shell pair indices for its one-electron lease.
+    add(runtime::size_add(shells, 1U), sizeof(std::int64_t));
+    add(runtime::size_mul(shells, shells), 2U * sizeof(std::int32_t));
   }
   const char* disabled = std::getenv("GENERATIVEQC_DISABLE_MD_J");
   if (reserve_optional_md &&
@@ -789,6 +833,23 @@ static generativeqc_status create_cuda_direct_jk_plan_impl(
     // displacing the established full-range value/force provider.
     const bool through_f = std::any_of(host.shell_angular.begin(), host.shell_angular.end(),
                                        [](auto angular) { return angular == 3; });
+    const bool protect_through_f_derivative = !resident_source_only && through_f &&
+                                              derivative_order && host.nbf != host.direct_nbf &&
+                                              runtime::active_device_resource_ledger;
+    const auto through_f_derivative_headroom = [&] {
+      if (!protect_through_f_derivative) return std::size_t{0};
+      const auto generated_and_base = cuda_direct_coulomb_device_bytes(
+          systems.size(), host.nbf, host.atomic_numbers.size(), host.shell_atoms.size(),
+          host.primitive_exponents.size(), derivative_order);
+      // Only the generated owner and the borrowed one-electron shell indices
+      // are still to come. The generic base has already been charged.
+      const auto shell_offsets =
+          direct_jk_product(host.shell_ao_offsets.size(), sizeof(std::int64_t));
+      const auto shell_pairs =
+          direct_jk_product(host.shell_pair_first.size(), 2U * sizeof(std::int32_t));
+      return direct_jk_sum(generated_and_base - required,
+                           direct_jk_sum(shell_offsets, shell_pairs));
+    }();
     if (!resident_source_only && !through_f && budget > plan->device_bytes) {
       const auto optional_budget = budget - plan->device_bytes;
       // The bounded derivative program covers the complete shell domain even
@@ -812,36 +873,11 @@ static generativeqc_status create_cuda_direct_jk_plan_impl(
     std::size_t span_host_preparation_bytes = 0;
     std::size_t canonical_host_preparation_bytes = 0;
     const auto prepare_canonical = [&] {
-      const auto cart_elements =
-          direct_jk_product(systems.size(), direct_jk_product(host.direct_nbf, host.direct_nbf));
-      const auto cart_matrix_bytes = direct_jk_product(cart_elements, sizeof(double));
-      const auto rectangular_elements =
-          direct_jk_product(systems.size(), direct_jk_product(host.nbf, host.direct_nbf));
-      const auto rectangular_bytes = direct_jk_product(rectangular_elements, sizeof(double));
-      const auto cart_pairs = direct_jk_product(
-          systems.size(), direct_jk_product(host.direct_nbf, host.direct_nbf + 1U) / 2U);
-      const auto cart_metadata_bytes =
-          direct_jk_product(systems.size() * host.direct_nbf,
-                            sizeof(std::int32_t) + 3U * sizeof(std::uint8_t) + sizeof(double));
-      const auto cart_shell_bytes =
-          direct_jk_product(host.shell_direct_ao_offsets.size(), sizeof(std::int64_t));
-      const auto projection_span_bytes = direct_jk_product(
-          direct_jk_product(systems.size(), host.nbf + host.direct_nbf), 2U * sizeof(std::int32_t));
+      const auto cartesian = canonical_cartesian_storage(systems.size(), host.nbf, host.direct_nbf,
+                                                         host.shell_atoms.size());
+      const auto [cart_elements, cart_matrix_bytes, rectangular_elements, rectangular_bytes,
+                  cart_shell_bytes, projection_span_bytes, cart_extra, cart_optional] = cartesian;
       const bool needs_projection = host.nbf != host.direct_nbf;
-      const auto projection_bytes =
-          needs_projection
-              ? runtime::size_add(
-                    direct_jk_product(matrix_bytes, 5U),
-                    runtime::size_add(direct_jk_product(rectangular_bytes, 3U),
-                                      runtime::size_add(projection_span_bytes, systems.size())))
-              : 0U;
-      const auto cart_extra = runtime::size_add(
-          cart_matrix_bytes,
-          runtime::size_add(projection_bytes,
-                            runtime::size_add(cart_metadata_bytes, cart_shell_bytes)));
-      const auto cart_optional = runtime::size_add(
-          cart_extra, runtime::size_add(direct_jk_product(cart_pairs, 2U * sizeof(std::int32_t)),
-                                        direct_jk_product(cart_matrix_bytes, 6U)));
       plan->canonical_cartesian =
           cart_elements <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
           cart_optional <= budget - plan->device_bytes;
@@ -979,7 +1015,12 @@ static generativeqc_status create_cuda_direct_jk_plan_impl(
                 const auto offset_bytes = direct_jk_product(segment_offsets.size(), sizeof(int));
                 const auto span_bytes =
                     direct_jk_pair_layout_bytes(pairs_count, systems.size() * 7U, workspace_bytes);
-                if (span_bytes <= budget - plan->device_bytes) {
+                const auto remaining = budget - plan->device_bytes;
+                // CUB staging is not a substitute for the stationary force
+                // lease. Keep the dense canonical contraction if they cannot
+                // coexist within the provider's numeric cap.
+                if (through_f_derivative_headroom <= remaining &&
+                    span_bytes <= remaining - through_f_derivative_headroom) {
                   DirectJkDownloadFence sort_fence{plan->stream};
                   const auto* offsets =
                       static_cast<const int*>(upload(segment_offsets.data(), offset_bytes));
