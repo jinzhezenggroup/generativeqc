@@ -1183,12 +1183,14 @@ ScfResult run_semilocal_rks(const PreparedFockPlan& plan, const dft::AoBasis& ba
                             const dft::MolecularGrid& grid, const ScfOptions& options,
                             const dft::SemilocalPointProgram& program,
                             const std::vector<double>* initial_density,
-                            const PreparedFockPlan* long_range_correction) {
+                            const PreparedFockPlan* long_range_correction,
+                            dft::nlc::Vv10Plan* nonlocal) {
   dft::validate_semilocal_point_program(program);
   if (program.domain_version == 5U)
     throw std::invalid_argument("density-work RKS requires an explicit restricted point program");
   return run_rks(plan, long_range_correction, basis, grid, options, initial_density,
-                 RksXcEvaluator(program), program.identifier, nullptr);
+                 RksXcEvaluator(program), program.identifier, nonlocal,
+                 dft::nlc::Vv10DensityDomain::MolecularV1);
 }
 
 ScfResult run_semilocal_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
