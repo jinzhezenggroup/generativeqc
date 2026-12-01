@@ -12,9 +12,45 @@
 </p>
 
 GenerativeQC calculates molecular energies and analytic derivatives on CPUs
-and GPUs. Declarative method definitions drive the generation of execution
-programs and specialized kernels. The native library serves Python, C, C++,
-and the standalone command-line interface.
+and GPUs. The same native library serves Python, C, C++, and a standalone CLI.
+
+## Highlights
+
+- **Compiler-generated CPU and CUDA kernels.** The
+  [scientific compiler](docs/developer/compiler_architecture.md) turns declarative
+  method definitions into execution programs and specialized kernels.
+- **Analytic derivatives through CCSD(T)/CBS.** Compute forces with supported
+  HF, DFT, and [DF-CCSD(T)/CBS](docs/user/ccsdt_cbs.md) workflows, and
+  [Hessians and Hessian-vector products](docs/user/hessians.md) for selected DFT methods.
+- **Custom exchange–correlation functionals.** Compile a
+  [semilocal expression](docs/developer/custom_xc_expressions.md#native-cpu-self-consistent-energy-and-forces)
+  for self-consistent DFT and analytic forces.
+
+## Benchmarks
+
+GenerativeQC had a lower median runtime than GPU4PySCF in **all 64 cases** on
+each GPU, both cold and warm. The matrix covers eight HF/DFT methods, direct
+and density-fitted calculations, and systems of 3 to 96 atoms. Every call
+returned energy and analytic forces.
+
+| GPU | Median cold speedup | Median warm speedup | Data and plots |
+| --- | ---: | ---: | --- |
+| NVIDIA H100 | 3.16× | 2.93× | [Run data](benchmarks/results/paper-hfdft-cold3-20261120/README.md) · [Plot](assets/paper-hfdft-cold3-20261120-h100.svg) |
+| NVIDIA RTX 5090 | 2.16× | 2.62× | [Run data](benchmarks/results/paper-hfdft-cold3-20261115/README.md) |
+
+For **direct ωB97M-V on 96 atoms** on the RTX 5090, GenerativeQC took **12.65 s
+warm versus 119.13 s** for GPU4PySCF (**9.42×**). The cold calls took 166.53 s
+versus 369.12 s (2.22×), with 16 versus 11 Fock or effective-potential builds.
+
+[![RTX 5090: cold and warm wall times for complete HF/DFT energy and analytic-force calculations in GenerativeQC and GPU4PySCF](assets/paper-hfdft-cold3-rtx5090.svg)](assets/paper-hfdft-cold3-rtx5090.svg)
+
+The table takes the median of the 64 per-case speedups. Cold calls include
+setup; warm calls reuse prepared state at the same geometry. Each GPU result
+uses its own recorded source revision and three fresh processes per engine and
+case. The linked reports include independent energy and force checks, including
+failed accuracy cases. See the [benchmark archive](benchmarks/results/README.md)
+for other workloads, including the
+[DF-CCSD(T)/CBS alkane series](benchmarks/results/cbs-routine-standard-20261025/README.md).
 
 ## Install
 
@@ -48,8 +84,7 @@ print(result.forces)
 ```
 
 The [quick start](docs/user/quickstart.md) explains charge, spin, and property
-requests. See [prepared HF batches](docs/user/batched_hf.md) to reuse calculation
-plans and compatible densities across calls.
+requests.
 
 ## Methods
 
@@ -64,14 +99,6 @@ for the chosen method, basis, and backend.
 - [User Guide](docs/user/index.md): installation and calculation workflows.
 - [Reference](docs/reference/index.md): API signatures, units, and method catalogs.
 - [Developer and maintainer guides](docs/index.md): implementation, validation, and repository workflows.
-
-## Benchmarks
-
-The [benchmark archive](benchmarks/results/README.md) holds complete
-energy-and-force timings, measured source revisions, and comparison conditions.
-Start with the [HF/DFT paper figures and timing tables](benchmarks/results/paper-hfdft-cold3-20261115/README.md)
-for H100 and RTX 5090, or the [DF-CCSD(T)/CBS alkane series](benchmarks/results/cbs-routine-standard-20261025/README.md)
-for RTX 5090.
 
 ## Citation
 
