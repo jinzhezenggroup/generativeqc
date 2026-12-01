@@ -15,7 +15,7 @@ from generativeqc import (
     TargetAccuracy,
     TargetErrorBudget,
 )
-from generativeqc._precision_batch import _seed_capacity
+from generativeqc._warm_seed_native import capture_snapshot, seed_capacity
 from test_df_fast_public_cuda import auxiliary_bases
 from test_df_fast_public_cuda import options as fitted_options
 from test_hf_fast_cuda import oracle as hf_oracle
@@ -40,7 +40,37 @@ METHODS = [
 ] + [("HF", False), ("R2SCAN-3C", False)]
 
 
-def test_hf_audit_replay_preserves_independent_frozen_history() -> None:
+def observe_seed_arrays(
+    prepared: Any, monkeypatch: Any
+) -> tuple[dict[int, list[np.ndarray]], dict[int, list[np.ndarray]]]:
+    """Keep initial captures separate from successful restores in each replay."""
+    history = prepared._history
+    captured: dict[int, list[np.ndarray]] = {}
+    restored: dict[int, list[np.ndarray]] = {}
+    capture, restore = history.capture, history.restore
+
+    def read_arrays(batch: Any) -> list[np.ndarray]:
+        snapshot = capture_snapshot(batch, seed_capacity(batch)[0])
+        try:
+            return snapshot.diagnostic_arrays()
+        finally:
+            snapshot.close()
+
+    def observed_capture(slot: int, batch: Any, **kwargs: Any) -> None:
+        capture(slot, batch, **kwargs)
+        if slot not in captured:
+            captured[slot] = read_arrays(batch)
+
+    def observed_restore(slot: int, batch: Any, **kwargs: Any) -> None:
+        restore(slot, batch, **kwargs)
+        restored[slot] = read_arrays(batch)
+
+    monkeypatch.setattr(history, "capture", observed_capture)
+    monkeypatch.setattr(history, "restore", observed_restore)
+    return captured, restored
+
+
+def test_hf_audit_replay_preserves_independent_frozen_history(monkeypatch: Any) -> None:
     """Warm both solvers separately and still execute a measured audit each time."""
     case_name = "water-tetramer-def2-svp-spherical"
     atoms = benchmark_cases()[case_name].atoms
@@ -53,7 +83,9 @@ def test_hf_audit_replay_preserves_independent_frozen_history() -> None:
     )
     try:
         with calculator.prepare_batch([atoms]) as prepared:
+            captured, restored = observe_seed_arrays(prepared, monkeypatch)
             for replay in range(3):
+                restored.clear()
                 result = prepared.execute(strict=True, properties=("energy", "forces"))
                 observed = result.items[0]
                 assert observed.energy == pytest.approx(energy, abs=1e-7)
@@ -67,18 +99,18 @@ def test_hf_audit_replay_preserves_independent_frozen_history() -> None:
                 assert result.precision_validation["audit_seed_bytes_retained"] > 0
                 if replay == 0:
                     prepared.set_warm_start_updates(False)
-                    candidate = [array.copy() for array in prepared._seeds.storage]
-                    auditor = [
-                        array.copy() for array in prepared._audit_seeds[0].storage
-                    ]
+                    candidate, auditor = captured[0], captured[1]
+                    assert candidate and auditor
                 else:
-                    for actual, frozen in zip(
-                        prepared._seeds.storage, candidate, strict=True
-                    ):
+                    assert restored.get(0), (
+                        "candidate seed was not restored in this replay"
+                    )
+                    assert restored.get(1), (
+                        "auditor seed was not restored in this replay"
+                    )
+                    for actual, frozen in zip(restored[0], candidate, strict=True):
                         np.testing.assert_array_equal(actual, frozen)
-                    for actual, frozen in zip(
-                        prepared._audit_seeds[0].storage, auditor, strict=True
-                    ):
+                    for actual, frozen in zip(restored[1], auditor, strict=True):
                         np.testing.assert_array_equal(actual, frozen)
     finally:
         calculator.clear_cache()
@@ -96,7 +128,7 @@ def test_hf_audit_seed_lease_respects_exact_native_capacity() -> None:
     )
     try:
         with calculator.prepare_batch([atoms]) as prepared:
-            capacity, _ = _seed_capacity(prepared._owner)
+            capacity, _ = seed_capacity(prepared._owner)
         assert capacity > 1
         with (
             calculator.prepare_batch(
@@ -259,7 +291,9 @@ def test_prepared_fast_frozen_and_moved_independent_endpoints(
             calculator.clear_cache()
 
 
-def test_fitted_energy_audit_restores_only_candidate_frozen_density() -> None:
+def test_fitted_energy_audit_restores_only_candidate_frozen_density(
+    monkeypatch: Any,
+) -> None:
     """The historical HF seed ABI really restores KS, including source geometry."""
     atoms, moved = geometries()
     expected = oracle("PBE0", True, moved)
@@ -273,9 +307,12 @@ def test_fitted_energy_audit_restores_only_candidate_frozen_density() -> None:
     )
     try:
         with calculator.prepare_batch([atoms]) as prepared:
+            captured, restored = observe_seed_arrays(prepared, monkeypatch)
             prepared.execute(strict=True)
             prepared.set_warm_start_updates(False)
-            before = [array.copy() for array in prepared._seeds.storage]
+            before = captured[0]
+            assert before
+            restored.clear()
             energy = prepared.execute(properties=("energy",), strict=True)
             assert energy.items[0].forces is None
             assert (energy.items[0].precision or {}).get("gradient") is None
@@ -283,8 +320,10 @@ def test_fitted_energy_audit_restores_only_candidate_frozen_density() -> None:
             assert len(energy.precision_validation["audit_calls"]) == 1
             assert prepared._owner is None
             assert energy.precision_validation["seed_bytes_retained"] > 0
-            for left, right in zip(before, prepared._seeds.storage, strict=True):
+            assert restored.get(0), "candidate seed was not restored in energy replay"
+            for left, right in zip(before, restored[0], strict=True):
                 np.testing.assert_array_equal(left, right)
+            restored.clear()
             result = prepared.execute(
                 [np.asarray([position for _, position in moved])],
                 strict=True,
@@ -293,7 +332,8 @@ def test_fitted_energy_audit_restores_only_candidate_frozen_density() -> None:
             check(result.items[0], expected, fast=False)
             assert result.items[0].precision_validation.status == "observed_met"
             assert result.items[0].warm_start_used
-            for left, right in zip(before, prepared._seeds.storage, strict=True):
+            assert restored.get(0), "candidate seed was not restored in moved replay"
+            for left, right in zip(before, restored[0], strict=True):
                 np.testing.assert_array_equal(left, right)
     finally:
         calculator.clear_cache()

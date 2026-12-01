@@ -205,7 +205,11 @@ def _pointer(array: typing.Any) -> typing.Any:
 
 
 def _resource_check(
-    batch: typing.Any, numeric_bytes: typing.Any, largest_density: typing.Any
+    batch: typing.Any,
+    numeric_bytes: typing.Any,
+    largest_density: typing.Any,
+    *,
+    additional_host_bytes: int = 0,
 ) -> typing.Any:
     """Charge staging and source-metric validation above the current HF plan.
 
@@ -217,7 +221,10 @@ def _resource_check(
     plan = batch.resource_plan
     if plan is not None:
         limit = plan.budget.limits().get("host")
-        if limit is not None and plan.peak_bytes.get("host", 0) + extra > limit:
+        if (
+            limit is not None
+            and plan.peak_bytes.get("host", 0) + extra + additional_host_bytes > limit
+        ):
             raise MemoryError(
                 "checkpoint staging/validation exceeds current ResourcePlan host headroom"
             )

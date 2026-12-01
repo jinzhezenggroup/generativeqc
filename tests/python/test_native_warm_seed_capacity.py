@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 from generativeqc import Calculator, GridSpec, KsOptions, _native
-from generativeqc import _precision_batch as precision
 from generativeqc import _warm_seed_native as native
+from generativeqc._precision_seed_history import PairedSeedSnapshots
 
 SYSTEMS = [
     [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))],
@@ -38,21 +38,30 @@ def test_prepared_capacity_covers_cold_and_retained_ragged_seeds(
         monkeypatch.setattr(
             calculator._library, "generativeqc_batch_get_hf_warm_state", forbidden
         )
-        assert precision._seed_capacity(owner) == expected
+        assert native.seed_capacity(owner) == expected
         # Counts bound export before any retained density exists. A deficient
         # numeric staging budget must reject before materializing a seed.
+        short = PairedSeedSnapshots(owner._library, owner.system_count, expected[0] - 1)
         with pytest.raises(MemoryError, match="maximum_seed_bytes"):
-            precision._SeedLease(owner, expected[0] - 1)
+            short.capture(0, owner, b"candidate", expected[0])
+        short.close()
         result = owner.execute(properties=("energy",), strict=True)
         assert all(item.converged for item in result.items)
-        assert precision._seed_capacity(owner) == expected
-        lease = precision._SeedLease(owner, expected[0])
-        assert lease.numeric_bytes == expected[0]
-        assert lease.largest_density_bytes == expected[1]
+        assert native.seed_capacity(owner) == expected
+        lease = PairedSeedSnapshots(owner._library, owner.system_count, expected[0])
+        receipt = lease.capture(0, owner, b"candidate", expected[0])
+        assert receipt.numeric_bytes == expected[0]
+        assert receipt.largest_density_bytes == expected[1]
         owner.clear_warm_starts()
-        assert precision._seed_capacity(owner) == expected
-        lease.restore(owner, updates=False)
-        assert precision._SeedLease(owner, expected[0]).numeric_bytes == expected[0]
+        assert native.seed_capacity(owner) == expected
+        owner.set_warm_start_updates(False)
+        lease.restore(0, owner, b"candidate")
+        lease.drop(0)
+        assert (
+            lease.capture(0, owner, b"candidate", expected[0]).numeric_bytes
+            == expected[0]
+        )
+        lease.close()
     calculator.clear_cache()
 
 
@@ -90,7 +99,7 @@ def test_selected_native_refusal_never_retries_topology() -> None:
         _context=None,
     )
     with pytest.raises(NotImplementedError):
-        precision._seed_capacity(batch)
+        native.seed_capacity(batch)
 
 
 def test_malformed_native_receipt_fails_closed() -> None:

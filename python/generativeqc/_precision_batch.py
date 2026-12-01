@@ -21,19 +21,18 @@ from ._precision_execution import (
     require_candidate_action,
     require_precision_schedule,
 )
+from ._precision_seed_history import PairedSeedSnapshots
 from ._precision_seed_lease import (
     UINT64_MAX,
     AuditSeedAction,
     AuditSeedCapture,
     AuditSeedRole,
-    decide_precision_audit_seed_action,
     decide_precision_audit_seed_capture,
     precision_seed_lease_bytes_fit,
-    require_precision_audit_seed_action,
     require_precision_audit_seed_capture,
     require_precision_seed_lease_policy,
 )
-from ._warm_seed_native import require_seed_protocol
+from ._warm_seed_native import require_seed_protocol, seed_capacity
 from .batch import BatchResult
 from .checkpoint import _resource_check
 from .precision_policy import (
@@ -42,69 +41,103 @@ from .precision_policy import (
     _model_identity,
     _solve_record,
 )
+from .profiles import canonical_hash
 
 
-def _seed_capacity(batch: Any) -> tuple[int, int]:
-    """Ask the prepared owner for bounds before any seed materialization."""
-    from ._warm_seed_native import seed_capacity
+def _seed_identity(batch: Any) -> bytes:
+    """Bind the actual prepared solver and ordered topology, not audit equivalence."""
+    return canonical_hash(
+        [
+            batch._calculator._model_signature(),
+            [
+                [(atom.atomic_number, atom.position) for atom in atoms]
+                for atoms in batch._systems
+            ],
+            batch.charges,
+            batch.multiplicities,
+        ]
+    ).encode("ascii")
 
-    return seed_capacity(batch)
 
+class _SeedHistory:
+    """Account for Python metadata/host scratch, not native snapshots or identity."""
 
-class _SeedLease:
-    """Detach only the supplying solver's seeds before releasing its device owner.
+    def __init__(self, library: Any, count: int, maximum_bytes: int) -> None:
+        self.snapshots = PairedSeedSnapshots(library, count, maximum_bytes)
+        self.metadata: list[Any] = [None] * (count + 1)
+        self.host_bytes = [0] * (count + 1)
+        self.candidate_host_bound = 0
 
-    Native snapshots own numeric storage independently of the source context.
-    This is same-model transport, never candidate-to-auditor transport.
-    Native restoration validates source overlap/occupations and target SCF still
-    executes. Numeric staging and its validation scratch remain bounded.
-    """
-
-    def __init__(self, batch: Any, maximum_bytes: int) -> None:
-        self.signature = batch._calculator._model_signature()
-        self.systems = batch._systems
-        self.metadata = deepcopy(batch._warm_state)
-        self._snapshot = None
-        self.numeric_bytes = 0
-        self.largest_density_bytes = 0
-        self.reserved_host_bytes = 0
+    def capture(self, slot: int, batch: Any, *, candidate_plan: Any = None) -> None:
         if not batch._warm_state.enabled:
             return
-        bound, largest_bound = _seed_capacity(batch)
-        if not precision_seed_lease_bytes_fit(batch._library, bound, 0, maximum_bytes):
-            raise MemoryError("precision audit seed staging exceeds maximum_seed_bytes")
-        _resource_check(batch, bound, largest_bound)
-        from ._warm_seed_native import capture_snapshot
+        bound, largest = seed_capacity(batch)
+        # The checkpoint envelope includes validation scratch and a fixed
+        # bookkeeping allowance. Also reserve per item for the Python metadata
+        # and its transient deepcopy, independently of the numeric seed cap.
+        metadata_bytes = 4096 * batch.system_count
+        host_bound = metadata_bytes + _resource_check(
+            batch,
+            bound,
+            largest,
+            additional_host_bytes=metadata_bytes
+            + (sum(self.host_bytes) if slot == 0 else 0),
+        )
+        if slot != 0 and candidate_plan is not None:
+            limit = candidate_plan.budget.limits().get("host", UINT64_MAX)
+            if not precision_seed_lease_bytes_fit(
+                batch._library,
+                candidate_plan.peak_bytes.get("host", 0) + self.candidate_host_bound,
+                sum(self.host_bytes[1:]) + host_bound,
+                limit,
+            ):
+                raise MemoryError(
+                    "optional precision history exceeds candidate host headroom"
+                )
+        # An audit owner is already admitted with all retained histories in its
+        # host reserve. Candidate capture accounts for them explicitly above.
+        metadata = deepcopy(batch._warm_state)
+        self.snapshots.capture(slot, batch, _seed_identity(batch), bound)
+        self.metadata[slot] = metadata
+        self.host_bytes[slot] = host_bound
+        if slot == 0:
+            self.candidate_host_bound = host_bound
 
-        snapshot = capture_snapshot(batch, bound)
-        try:
-            self.numeric_bytes = snapshot.numeric_bytes
-            self.largest_density_bytes = snapshot.largest_density_bytes
-            self.reserved_host_bytes = _resource_check(
-                batch, self.numeric_bytes, self.largest_density_bytes
-            )
-        except BaseException:
-            snapshot.close()
-            raise
-        self._snapshot = snapshot
-
-    @property
-    def storage(self) -> list[np.ndarray]:
-        """Expose detached diagnostic arrays without shifting production ownership."""
-        return self._snapshot.diagnostic_arrays() if self._snapshot is not None else []
-
-    def restore(self, batch: Any, *, updates: bool) -> None:
-        """Rebind the same model, retaining frozen source geometry and metadata."""
-        if (
-            batch._calculator._model_signature() != self.signature
-            or batch._systems != self.systems
-        ):
-            raise ValueError("precision seed lease model/topology changed")
-        if self._snapshot is not None:
-            _resource_check(batch, self.numeric_bytes, self.largest_density_bytes)
-            self._snapshot.restore(batch)
-        batch._warm_state = deepcopy(self.metadata)
+    def restore(
+        self, slot: int, batch: Any, *, updates: bool, identity: bytes | None = None
+    ) -> None:
+        """Stage facade state first; a failed native restore leaves history intact."""
+        plan = batch.resource_plan
+        if plan is not None:
+            limit = plan.budget.limits().get("host")
+            # Audits already carry the histories in their ResourceBudget
+            # reserve. A rebuilt candidate instead needs an explicit check
+            # against the *new* plan, not just the pre-rebuild prediction.
+            additional = sum(self.host_bytes) if slot == 0 else 0
+            if (
+                limit is not None
+                and plan.peak_bytes.get("host", 0) + additional > limit
+            ):
+                raise MemoryError(
+                    "precision seed restore exceeds current host headroom"
+                )
+        metadata = deepcopy(self.metadata[slot])
         batch.set_warm_start_updates(updates)
+        self.snapshots.restore(
+            slot, batch, _seed_identity(batch) if identity is None else identity
+        )
+        batch._warm_state = metadata
+        batch._warm_state.updates = updates
+
+    def drop(self, slot: int) -> None:
+        self.snapshots.drop(slot)
+        self.metadata[slot] = None
+        self.host_bytes[slot] = 0
+
+    def drop_audits(self) -> None:
+        for slot in range(1, len(self.metadata)):
+            if self.metadata[slot] is not None:
+                self.drop(slot)
 
 
 class PreparedPrecisionBatch:
@@ -129,8 +162,7 @@ class PreparedPrecisionBatch:
         self._facade = facade
         self._closed = False
         self._owner = None
-        self._seeds = None
-        self._maximum_seed_bytes = maximum_seed_bytes
+        self._history = None
         self._updates = True
         self._calculator, self._precision, self._reasons = facade._candidate_for(
             facade.capabilities.supported_properties
@@ -141,9 +173,6 @@ class PreparedPrecisionBatch:
         self._model_cache: list[tuple[tuple[Atom, ...], str] | None] = [
             None for _ in self._systems
         ]
-        # One independent audit seed per slot, never a result cache. Tighter
-        # fallback verification remains cold and cannot overwrite this history.
-        self._audit_seeds: list[_SeedLease | None] = [None for _ in self._systems]
         from .ecp import resolve_ecp
 
         if any(
@@ -157,15 +186,18 @@ class PreparedPrecisionBatch:
         require_precision_schedule(self._calculator._library)
         require_candidate_action(self._calculator._library)
         require_precision_seed_lease_policy(self._calculator._library)
-        require_precision_audit_seed_action(self._calculator._library)
         require_precision_audit_seed_capture(self._calculator._library)
         require_observable_comparison(self._calculator._library)
         require_candidate_classification(self._calculator._library)
         require_seed_protocol(self._calculator._library)
         self._signature = self._calculator._model_signature()
-        self._owner = self._calculator.prepare_batch(self._systems, **self._options)
+        self._history = _SeedHistory(
+            self._calculator._library, self.system_count, maximum_seed_bytes
+        )
         try:
+            self._owner = self._calculator.prepare_batch(self._systems, **self._options)
             require_seed_protocol(self._owner._library)
+            self._history.snapshots.require(self._owner._library)
             self._charges = self._owner.charges
             self._multiplicities = self._owner.multiplicities
             self._options.update(
@@ -235,26 +267,32 @@ class PreparedPrecisionBatch:
             limit = self.resource_plan.budget.limits().get("host")
             if limit is None:
                 limit = UINT64_MAX
+            required = (
+                self.resource_plan.peak_bytes.get("host", 0)
+                + self._history.host_bytes[0]
+            )
+            if required > limit:
+                raise MemoryError("candidate precision history exceeds host headroom")
             if not precision_seed_lease_bytes_fit(
                 self._calculator._library,
-                self.resource_plan.peak_bytes.get("host", 0)
-                + (self._seeds.reserved_host_bytes if self._seeds is not None else 0),
-                sum(seed.reserved_host_bytes for seed in self._audit_seeds if seed),
+                required,
+                sum(self._history.host_bytes[1:]),
                 limit,
             ):
-                self._audit_seeds = [None] * self.system_count
+                self._history.drop_audits()
         owner = self._calculator.prepare_batch(self._systems, **self._options)
         try:
             require_seed_protocol(owner._library)
-            if self._seeds is not None:
-                self._seeds.restore(owner, updates=self._updates)
+            self._history.snapshots.require(owner._library)
+            if self._history.snapshots.query(0).present:
+                self._history.restore(0, owner, updates=self._updates)
             else:
                 owner.set_warm_start_updates(self._updates)
         except BaseException:
             owner.close()
             raise
         self._owner = owner
-        self._seeds = None
+        self._history.drop(0)
 
     def _candidate_model(self, index: int, atoms: tuple[Atom, ...]) -> str:
         """Reuse only geometry-bound provenance under the checked model signature.
@@ -366,30 +404,24 @@ class PreparedPrecisionBatch:
                             warm_start=self._options.get("warm_start", True),
                         ) as owner:
                             require_seed_protocol(owner._library)
-                            lease = self._audit_seeds[index]
+                            self._history.snapshots.require(owner._library)
+                            slot = index + 1
                             audit_role = (
                                 AuditSeedRole.AUDIT
                                 if role == "fp64_audit"
                                 else AuditSeedRole.FALLBACK_VERIFICATION
                             )
-                            identity_matches = lease is not None and (
-                                lease.signature == calculator._model_signature()
-                                and lease.systems == (atoms,)
+                            identity = _seed_identity(owner)
+                            seed_action = self._history.snapshots.audit_action(
+                                slot, audit_role, identity
                             )
-                            seed_action = decide_precision_audit_seed_action(
-                                calculator._library,
-                                audit_role,
-                                seed_present=lease is not None,
-                                identity_matches=identity_matches,
-                            )
-                            if seed_action == AuditSeedAction.DROP_STALE:
-                                self._audit_seeds[index] = lease = None
                             if seed_action == AuditSeedAction.RESTORE:
-                                if lease is None:
-                                    raise RuntimeError(
-                                        "native audit-seed action requested a missing lease"
-                                    )
-                                lease.restore(owner, updates=self._updates)
+                                self._history.restore(
+                                    slot,
+                                    owner,
+                                    updates=self._updates,
+                                    identity=identity,
+                                )
                             else:
                                 owner.set_warm_start_updates(self._updates)
                             observed = owner.execute(
@@ -421,25 +453,17 @@ class PreparedPrecisionBatch:
                                 warm_start_updates=self._updates,
                             )
                             if capture_action == AuditSeedCapture.RETAIN:
-                                # Drop the old copy before staging a replacement.
-                                # Retention is optional: a small seed/host budget
-                                # keeps the complete cold audit instead of failing
-                                # an otherwise valid observable calculation.
-                                self._audit_seeds[index] = lease = None
-                                occupied = self._seeds.numeric_bytes + sum(
-                                    seed.numeric_bytes
-                                    for seed in self._audit_seeds
-                                    if seed
-                                )
+                                # A stale identity runs cold, but the old slot
+                                # stays valid until replacement is committed.
+                                # Refusing cache retention cannot fail the solve.
                                 try:
-                                    self._audit_seeds[index] = _SeedLease(
-                                        owner, self._maximum_seed_bytes - occupied
+                                    self._history.capture(
+                                        slot, owner, candidate_plan=self.resource_plan
                                     )
                                 except (MemoryError, NotImplementedError):
                                     pass
                     attempt["completed"] = True
                 except BaseException as error:
-                    self._audit_seeds[index] = None
                     attempt["error"] = f"{type(error).__name__}: {error}"
                     raise
                 finally:
@@ -533,11 +557,11 @@ class PreparedPrecisionBatch:
             require_precision_schedule(self._calculator._library)
             require_candidate_action(self._calculator._library)
             require_precision_seed_lease_policy(self._calculator._library)
-            require_precision_audit_seed_action(self._calculator._library)
             require_precision_audit_seed_capture(self._calculator._library)
             require_observable_comparison(self._calculator._library)
             require_candidate_classification(self._calculator._library)
             require_seed_protocol(self._calculator._library)
+            self._history.snapshots.require(self._calculator._library)
             if self._owner is not None:
                 require_seed_protocol(self._owner._library)
             started = perf_counter()
@@ -590,19 +614,7 @@ class PreparedPrecisionBatch:
                         # snapshot as the candidate's final movement total.
                         self._transport = (None,) * self.system_count
                         try:
-                            bound, _ = _seed_capacity(self._owner)
-                            if not precision_seed_lease_bytes_fit(
-                                self._owner._library,
-                                bound,
-                                sum(
-                                    seed.numeric_bytes
-                                    for seed in self._audit_seeds
-                                    if seed
-                                ),
-                                self._maximum_seed_bytes,
-                            ):
-                                self._audit_seeds = [None] * self.system_count
-                            seeds = _SeedLease(self._owner, self._maximum_seed_bytes)
+                            self._history.capture(0, self._owner)
                         except BaseException:
                             # Even a partial export can materialize resident
                             # densities. Preserve that movement without hiding
@@ -615,7 +627,6 @@ class PreparedPrecisionBatch:
                         self._transport = self._owner.ks_transport_diagnostics
                         self._owner.close()
                         self._owner = None
-                        self._seeds = seeds
                     except BaseException as error:
                         suspension_error = error
                         raise
@@ -625,12 +636,7 @@ class PreparedPrecisionBatch:
                     tighter=tighter,
                     _host_reservation=(
                         budget,
-                        self._seeds.reserved_host_bytes
-                        + sum(
-                            seed.reserved_host_bytes
-                            for seed in self._audit_seeds
-                            if seed
-                        ),
+                        sum(self._history.host_bytes),
                     ),
                 )
 
@@ -656,6 +662,7 @@ class PreparedPrecisionBatch:
                         audit_calls,
                     )
                 )
+            seeds = self._history.snapshots.query(0)
             result = BatchResult(
                 tuple(items),
                 precision_validation={
@@ -671,12 +678,9 @@ class PreparedPrecisionBatch:
                     "suspension_seconds": suspension_seconds,
                     "audit_calls": audit_calls,
                     "endpoint_seconds": perf_counter() - started,
-                    "seed_bytes_retained": 0
-                    if self._seeds is None
-                    else self._seeds.numeric_bytes,
-                    "audit_seed_bytes_retained": sum(
-                        seed.numeric_bytes for seed in self._audit_seeds if seed
-                    ),
+                    "seed_bytes_retained": seeds.numeric_bytes,
+                    "audit_seed_bytes_retained": seeds.total_numeric_bytes
+                    - seeds.numeric_bytes,
                     "scope": "complete-fleet-and-sequential-independent-audits",
                 },
             )
@@ -698,19 +702,22 @@ class PreparedPrecisionBatch:
             self._ensure_open()
             if self._owner is not None:
                 self._owner.clear_warm_starts()
-            self._seeds = None
-            self._audit_seeds = [None] * self.system_count
+            self._history.drop(0)
+            self._history.drop_audits()
 
     def close(self) -> None:
         """Drain and release native residency and detached seed ownership."""
         with self._facade._lock:
-            if self._owner is not None:
-                self._owner.close()
+            try:
+                if self._owner is not None:
+                    self._owner.close()
+            finally:
                 self._owner = None
-            self._seeds = None
-            self._audit_seeds.clear()
-            self._model_cache.clear()
-            self._closed = True
+                if self._history is not None:
+                    self._history.snapshots.close()
+                    self._history = None
+                self._closed = True
+                self._model_cache.clear()
 
     def __enter__(self) -> Self:
         """Require an open owner for context-managed execution."""
