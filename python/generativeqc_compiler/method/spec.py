@@ -42,6 +42,7 @@ from .dispersion import (
     pbe_d3_zero_spec,
     pbe_d4_eeq_spec,
     r2scan3c_d4_eeq,
+    wb97x_d3_zero_spec,
 )
 from .gcp import GCPSpec, GeometricCounterpoisePrimitive, r2scan3c_gcp
 from .nonlocal_correlation import (
@@ -706,6 +707,7 @@ def _generated_libxc_method_specs() -> dict[str, MethodSpec]:
                 record["long_range_exchange"], "long-range exchange"
             ),
             range_omega=_generated_fraction(record["range_omega"], "range omega"),
+            dispersion=wb97x_d3_zero_spec() if identifier == "WB97X-D3" else None,
             nonlocal_correlation=nonlocal_correlation,
         )
     return result
