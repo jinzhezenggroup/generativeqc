@@ -2,25 +2,9 @@
   "schema": "generativeqc.legacy-large-evidence-family.v1",
   "family": "sgdml-ccsdt-pilot-20261128",
   "owner": "sGDML CCSD(T) label-production pilot (DF-CCSD(T) forces vs conventional labels and Psi4 DFOCC)",
-  "reason": "Full-precision per-structure energies, forces, convergence, arithmetic and timing records needed to recompute the DF fitting errors, the Psi4 DFOCC agreement and the throughput tables; the manifest holds the fixed-seed sample IDs and coordinate hashes that regenerate the inputs from the public datasets.",
+  "reason": "The manifest holds the fixed-seed sample IDs and coordinate hashes that regenerate the inputs from the public datasets. Per-structure records are retained losslessly as XZ below the individual-file review threshold.",
   "review_document": "benchmarks/results/sgdml-ccsdt-pilot-20261128/README.md",
   "files": [
-    {
-      "bytes": 134683,
-      "classification": "required-compact-accepted-evidence",
-      "family": "sgdml-ccsdt-pilot-20261128",
-      "path": "benchmarks/results/sgdml-ccsdt-pilot-20261128/gpu/received/measure-v1/toluene-corr_df/records.jsonl",
-      "role": "per-structure-energy-force-timing-records",
-      "sha256": "aa92f5889d07f6c8b837b983ebfe3a9d9e9300ce646eca69c857e2fa6350813c"
-    },
-    {
-      "bytes": 134611,
-      "classification": "required-compact-accepted-evidence",
-      "family": "sgdml-ccsdt-pilot-20261128",
-      "path": "benchmarks/results/sgdml-ccsdt-pilot-20261128/gpu/received/measure-v1/toluene-full_df/records.jsonl",
-      "role": "per-structure-energy-force-timing-records",
-      "sha256": "ac65a39ce4fd6d3389fa027cfd3f10ffaefb3b1aef0faf0b9dd6f2b130484f6b"
-    },
     {
       "bytes": 291684,
       "classification": "required-compact-accepted-evidence",

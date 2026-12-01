@@ -86,6 +86,7 @@ void mixed_batch_launcher() {}
 CudaXcPointBatchPlan expected_batch_plan;
 CudaXcPointBatchLauncher expected_batch_launcher{};
 double* expected_batch_arena{};
+const double* expected_resident_ao{};
 enum class CudaXcAoPrecision { Fp64, Fp32ComputeFp64Storage };
 int expected_point_launcher{};
 bool expected_fp32_contractions{}, expected_fp32_point_totals{};
@@ -107,12 +108,13 @@ template <class... T> void enqueue(T... args) {
   assert(std::get<0>(values).fp32_point_totals == expected_fp32_point_totals);
   assert(std::get<0>(values).ao_precision == expected_ao_precision);
   assert(std::get<1>(values) == expected_point_launcher);
-  assert(std::get<sizeof...(T)-6>(values) == expected_density_provider);
-  assert(std::get<sizeof...(T)-5>(values) == expected_potential_binding);
-  assert(std::get<sizeof...(T)-4>(values) == expected_batch_plan);
-  assert(std::get<sizeof...(T)-3>(values) == expected_batch_launcher);
-  assert(std::get<sizeof...(T)-2>(values) == expected_batch_arena);
-  assert(!std::get<sizeof...(T)-1>(values).coefficients);
+  assert(std::get<sizeof...(T)-7>(values) == expected_density_provider);
+  assert(std::get<sizeof...(T)-6>(values) == expected_potential_binding);
+  assert(std::get<sizeof...(T)-5>(values) == expected_batch_plan);
+  assert(std::get<sizeof...(T)-4>(values) == expected_batch_launcher);
+  assert(std::get<sizeof...(T)-3>(values) == expected_batch_arena);
+  assert(!std::get<sizeof...(T)-2>(values).coefficients);
+  assert(std::get<sizeof...(T)-1>(values) == expected_resident_ao);
   ++bodies;
 }
 }
@@ -130,6 +132,7 @@ struct CudaXcPlan {
   CudaXcPointBatchPlan point_batch_plan_;
   CudaXcPointBatchLauncher point_batch_launcher_{};
   double* point_batch_arena_{};
+  double* resident_ao_{};
   double *basis_{}, *points_{}, *weights_{}, *ao_{}, *work_{}, *features_{};
   double *coefficients_{}, *point_totals_{}, *potential_{}, *totals_{}, *delta_features_{};
   void* arena_{};
@@ -171,12 +174,14 @@ int main(int argc, char** argv) {
   expected_fp32_point_totals = arithmetic == 4;
   expected_ao_precision = arithmetic == 4 ? CudaXcAoPrecision::Fp32ComputeFp64Storage
                                         : CudaXcAoPrecision::Fp64;
-  double retained_panel{};
+  double retained_panel{}, geometry_ao{};
   if (std::atoi(argv[6])) {
     plan.point_batch_plan_ = {4, 19, 23, 29, 752};
     plan.point_batch_launcher_ = &batch_launcher;
     plan.point_batch_arena_ = &retained_panel;
+    if (local) plan.resident_ao_ = &geometry_ao;
   }
+  expected_resident_ao = arithmetic == 4 ? nullptr : plan.resident_ao_;
   expected_batch_plan = plan.point_batch_plan_;
   expected_batch_launcher = mixed ? &mixed_batch_launcher : plan.point_batch_launcher_;
   expected_batch_arena = plan.point_batch_arena_;

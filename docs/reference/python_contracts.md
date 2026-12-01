@@ -288,7 +288,8 @@ its budgets without changing the target method, basis, grid, precision or final
 tolerances. Existing explicit/imported/retained densities take precedence.
 
 `KsOptions.tile_points=None` selects the native backend default: ordinary CUDA
-semilocal XC uses 1024-point SCF and force tiles without installing a profile.
+semilocal XC uses 1024-point force tiles and 1024-point SCF tiles by default.
+Large grids with compact fitted GGA panels can use 2048 SCF points.
 See [SCF and force tile policies](../user/ks_options.md#scf-and-force-tile-policies)
 for explicit overrides, resource promises, CPU/nonlocal defaults and bounded
 allocation-failure retries.

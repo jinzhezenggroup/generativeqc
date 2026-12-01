@@ -1,0 +1,25 @@
+{
+  "schema": "generativeqc.legacy-large-evidence-family.v1",
+  "family": "rmd17-h100-steady-20261201",
+  "owner": "H100 rMD17 complete-cohort optimization qualification",
+  "reason": "The compressed stream bundles retain each computed energy, force component, SCF/QC outcome and timing from the ordered parent and candidate runs. The replay checks the fixed sample identities and each per-molecule performance and numerical claim against the retained records.",
+  "review_document": "benchmarks/results/rmd17-h100-steady-20261201/README.md",
+  "files": [
+    {
+      "bytes": 452308,
+      "classification": "required-compact-accepted-evidence",
+      "family": "rmd17-h100-steady-20261201",
+      "path": "benchmarks/results/rmd17-h100-steady-20261201/candidate/streams.json.xz",
+      "role": "per-structure-energy-force-timing-records-and-summaries",
+      "sha256": "063099bb7d0e7aa16ab97bf433d9626d38d4c6b6096a11b3e27be1b61961b338"
+    },
+    {
+      "bytes": 259816,
+      "classification": "required-compact-accepted-evidence",
+      "family": "rmd17-h100-steady-20261201",
+      "path": "benchmarks/results/rmd17-h100-steady-20261201/parent-control/streams.json.xz",
+      "role": "per-structure-energy-force-timing-records-and-summaries",
+      "sha256": "2a361aa5a7ae753e011ef046b85dcc64e38ea3830c19301c0a742b41a3b16243"
+    }
+  ]
+}

@@ -138,6 +138,7 @@ def test_prepared_density_preserves_local_ao_component_precision(
 #include <string>
 #include "dft/cuda_ks.hpp"
 #include "dft/cuda_ks_precision.hpp"
+#include "dft/ks_tile_policy.hpp"
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/cuda_fp64_matrix_policy.hpp"
 #include "runtime/resource_ledger.hpp"
@@ -169,7 +170,7 @@ std::size_t product(std::size_t left, std::size_t right) {
 struct Layout : CudaXcLayout {
   bool mixed_density_contraction;
   explicit Layout(bool capable) : mixed_density_contraction(capable) {
-    jets=4; work_jets=1; nao=128; npoint=1024;
+    jets=4; work_jets=1; nao=128; npoint=1U << 19;
   }
 };
 Layout cuda_xc_execution_capabilities(const Layout& layout) { return layout; }
@@ -230,6 +231,9 @@ struct Xc {
     batch.tiles = batch.device_bytes ? tiles : 1;
   }
   const BatchPlan& point_batch_plan() const { return batch; }
+  std::size_t resident_ao_budget{};
+  void prepare_resident_ao(std::size_t budget) { resident_ao_budget = budget; }
+  std::size_t resident_ao_bytes() const { return resident_ao_budget && batch.device_bytes ? 128 : 0; }
   void prepare_mixed_matrix_contractions() {
     throw std::logic_error("AUTO/FP64 must not prepare Fast-only matrix arithmetic");
   }
@@ -295,6 +299,10 @@ int main() {
         formal, false, nonlocal, false, false, {}, true, true);
     const bool mixed_density = automatic && capable && !nonlocal &&
                                qualification == CudaXcCapability::Qualified;
+    const bool strict_anchor_fp64 = !automatic && !precision_schedule.any_lower_precision();
+    const bool fitted_coulomb = true, has_exchange = false, has_range_correction = false;
+    const bool nonlocal_correlation = nonlocal;
+    const unsigned spins = 1;
     Layout xc_layout{capable};
     Xc owner{{}, {{runtime::strict_fp64_precision()}}, capable};
     owner.qualified = qualified;
@@ -324,7 +332,10 @@ int main() {
     // 32-MiB retry; strict four-AO-jet panels accept the larger first request.
     const auto automatic_budget = (mixed_density ? 32 : 128) * 1024 * 1024;
     assert(owner.batch_budget == (budgeted ? 0 : batching == 0 ? automatic_budget : batching == 3 ? 4096 : 0));
-    assert(resource.xc_device_bytes == 1000 + (selected ? 64 : 0) + (batched ? 64 : 0));
+    const bool resident_requested = !automatic && !nonlocal && !budgeted;
+    assert(owner.resident_ao_budget == (resident_requested ? std::size_t{6} << 30 : 0));
+    const auto resident_bytes = resident_requested && batched ? 128 : 0;
+    assert(resource.xc_device_bytes == 1000 + (selected ? 64 : 0) + (batched ? 64 : 0) + resident_bytes);
     assert(resource.provider_device_bytes == 2000 + (selected ? 96 : 0));
     assert(resource.retained_host_numeric_bytes ==
            3000 + (admitted && device ? tensor::PreparedPanelProduct::host_reservation : 0));
@@ -332,7 +343,6 @@ int main() {
       for (bool has_range_correction : {false, true})
       for (bool generated : {false, true})
       for (int phase = 0; phase < 3; ++phase) {
-      const bool has_exchange = false;
       Provider provider{generated};
       PhaseSource phase_owner{phase == 2};
       auto* phase_source = phase ? &phase_owner : nullptr;

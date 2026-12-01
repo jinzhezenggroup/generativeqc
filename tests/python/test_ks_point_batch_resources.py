@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from _cpp_source_support import cpp_if_block
 from generativeqc import ResourceBudget, resources_ks
 from generativeqc.ks import KsOptions
 from generativeqc.resources_native import NativeDeviceLedger
@@ -137,7 +138,8 @@ def native_probe(
     optional_start = ks.index("    const bool optional_xc_admitted =")
     optional_end = ks.index("    // Maps share one arena", optional_start)
     start = ks.index("        const auto point_batch_size =")
-    end = ks.index("        prepared_ao_work =", start)
+    batch_block = cpp_if_block(ks, "point_batch_tiles > 1")
+    end = ks.index(batch_block, start) + len(batch_block)
     source = r"""
 #include <algorithm>
 #include <array>

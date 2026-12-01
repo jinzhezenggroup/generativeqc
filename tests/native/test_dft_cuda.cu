@@ -1002,7 +1002,7 @@ void variational_and_state(const AoBasis& basis, const MolecularGrid& grid,
 void graph_capture(const AoBasis& basis, const MolecularGrid& grid, unsigned functional,
                    bool unrestricted, std::size_t tile = 9, const CudaXcAoTiles* maps = nullptr,
                    std::size_t point_batch_tiles = 1, bool compact = false, bool ragged = false,
-                   unsigned spatial = 0) {
+                   unsigned spatial = 0, bool resident_ao = false) {
   Fixture captured(basis, grid, functional, unrestricted, tile, CudaXcAoPrecision::Fp64, false, 1.0,
                    1.0, maps, spatial, spatial);
   if (spatial) {
@@ -1034,6 +1034,17 @@ void graph_capture(const AoBasis& basis, const MolecularGrid& grid, unsigned fun
     require(rejected, "spatial preparation mutated immutable maps");
   }
   captured.plan->prepare_point_batches(point_batch_tiles, 32 * 1024 * 1024, compact, ragged);
+  if (resident_ao) {
+    std::size_t expected_bytes{};
+    for (std::size_t p = 0; p < grid.point_count(); ++p) {
+      const auto t = p / tile;
+      expected_bytes += (maps->offsets[t + 1] - maps->offsets[t]) * 4 * sizeof(double);
+    }
+    captured.plan->prepare_resident_ao(expected_bytes - 1);
+    require(captured.plan->resident_ao_bytes() == 0, "AO panels exceeded their capacity");
+    captured.plan->prepare_resident_ao(expected_bytes);
+    require(captured.plan->resident_ao_bytes() == expected_bytes, "selected AO panel extent");
+  }
   auto d = density(basis.nao, unrestricted ? 2 : 1);
   check(cudaMemcpyAsync(captured.density, d.data(), d.size() * sizeof(double),
                         cudaMemcpyHostToDevice, captured.stream));
