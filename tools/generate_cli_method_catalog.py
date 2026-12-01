@@ -450,13 +450,16 @@ def _bound_basis_cpp() -> list[str]:
         package.__path__ = [str(ROOT / "python" / "generativeqc")]
         package.__package__ = package_name
         sys.modules[package_name] = package
-    load_basis = importlib.import_module(f"{package_name}.basis").load_basis
+    basis_module = importlib.import_module(f"{package_name}.basis")
 
     binding = resolve_method("R2SCAN-3c").basis
+    source_path = ROOT / "python/generativeqc/data/r2scan3c/def2-mtzvpp-h-ar.json"
+    source_bytes = source_path.read_bytes()
     basis = validate_basis_snapshot(
         binding,
-        load_basis(ROOT / "python/generativeqc/data/r2scan3c/def2-mtzvpp-h-ar.json"),
+        basis_module._basis_from_json(source_bytes),
     )
+    canonical_record = source_bytes.decode("utf-8")
     elements, shells, exponents, coefficients = [], [], [], []
     for element in basis.elements:
         start = len(shells)
@@ -479,6 +482,7 @@ def _bound_basis_cpp() -> list[str]:
     lines = [
         f"inline constexpr char kBoundBasisName[] = {_q(binding.name)};",
         f"inline constexpr char kBoundBasisIdentity[] = {_q(binding.basis_identity)};",
+        f"inline constexpr char kBoundBasisCanonicalJson[] = {_q(canonical_record)};",
     ]
     for name, kind, records in (
         ("Elements", "generativeqc_basis_element_template_v1", elements),
