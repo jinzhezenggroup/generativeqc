@@ -138,6 +138,16 @@ def _native(
     return json.loads(result.stdout)
 
 
+def test_dense_hessian_retries_exhausted_cartesian_repairs() -> None:
+    """An exhausted private tiled column still yields the complete scaled Hessian."""
+    receipt = _native(
+        1, False, False, False, full=True, method_case="pbe-cartesian-repair-retry"
+    )
+    assert receipt["cartesian_repair_retry"]
+    assert receipt["completed_directions"] == 6
+    assert receipt["maximum_difference"] <= 2e-8
+
+
 @pytest.mark.parametrize(
     "mode",
     ("coulomb-pairs", "hybrid-pairs", "coulomb-pairs-wide")

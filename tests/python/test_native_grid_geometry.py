@@ -661,6 +661,7 @@ def test_native_borrowed_center_pairs_preserve_mixed_geometry(tmp_path: Path) ->
         "legacy",
         "adjusted",
         "extended_measure",
+        "8_atoms_large_grid",
         "24_atoms",
         "25_atoms",
         "31_atoms",
@@ -683,8 +684,11 @@ def test_native_borrowed_center_pairs_preserve_mixed_geometry(tmp_path: Path) ->
 def test_native_batched_cartesian_partition(tmp_path: Path, case: str) -> None:
     """Compare the actual cached row with displaced long-double quadratures."""
     atoms = int(case.split("_", 1)[0]) if "_atoms" in case else 3
-    wide = atoms > 32
-    points_per_atom = 125 if case == "33_atoms_radial" else 1 if wide else 5
+    large_grid = case == "8_atoms_large_grid"
+    wide = atoms > 32 or large_grid
+    points_per_atom = {"8_atoms_large_grid": 8201, "33_atoms_radial": 125}.get(
+        case, 1 if wide else 5
+    )
     fixture = _fixture(atoms=atoms, points_per_atom=points_per_atom)
     if atoms > 3:
         # The matrix scratch must fit the rows for every nuclear coordinate,
@@ -710,6 +714,17 @@ def test_native_batched_cartesian_partition(tmp_path: Path, case: str) -> None:
     topology = "cartesian"
     if wide:
         topology = "tiled-cartesian"
+        if large_grid:
+            topology += "-large-grid"
+            # Force a scaled repair beyond the first tile at a point with a
+            # nontrivial partition. Compare the full rows across both tiles.
+            tail = slice(65_535, None)
+            partition = fixture["weights"][tail] / fixture["atomic"][tail]
+            repair_point = tail.start + np.argmin(abs(partition - 0.5))
+            repair_atom = fixture["owner"][repair_point]
+            fixture["atomic"][repair_point] *= 2.0**36
+            fixture["left"] = np.eye(3 * atoms)[3 * repair_atom].reshape(atoms, 3)
+            fixture["right"] = np.eye(3 * atoms)[3 * repair_atom + 1].reshape(atoms, 3)
         if case.endswith("_fold"):
             topology += "-fold"
             fixture["atomic"][::3] *= -1
@@ -755,6 +770,8 @@ def test_native_batched_cartesian_partition(tmp_path: Path, case: str) -> None:
     )
     if atoms == 65:
         assert abs(weights[2, repair[0]] / scale[repair[0]]) > 1e-5
+    if large_grid:
+        assert abs(weights[2, repair_point] / scale[repair_point]) > 1e-5
 
 
 @pytest.mark.parametrize("sliced", (False, True))

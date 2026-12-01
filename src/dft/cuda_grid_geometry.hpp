@@ -21,6 +21,15 @@ bool cuda_grid_tiled_cartesian_atom_extent(std::size_t atoms) noexcept;
 inline constexpr int cuda_grid_cartesian_repair_exhausted = 2;
 inline constexpr int cuda_grid_geometry_invalid = 4;
 
+/** A private RHS rejected solely for repair capacity may carry a finite
+ * placeholder. Its transaction status still forbids use or publication. */
+#if defined(__CUDACC__)
+__host__ __device__
+#endif
+    constexpr bool cuda_grid_use_repair_placeholder(int flags) noexcept {
+  return flags == cuda_grid_cartesian_repair_exhausted;
+}
+
 struct CudaGridGeometryShape {
   std::size_t atoms{}, primitives{}, nao{}, points{}, points_per_atom{};
   /** Optional sum over AO primitive/polynomial incidences, checked against
