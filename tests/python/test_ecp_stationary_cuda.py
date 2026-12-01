@@ -220,6 +220,7 @@ def test_cuda_same_core_count_different_ecp_is_bound_to_actual_energy_owner() ->
 def test_cuda_ecp_native_ao_pages_preserve_descriptor_reduction(
     d_shell: bool, compiler: typing.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Compare the two bounded AO packers without a higher-level integral owner."""
     from generativeqc._stationary_cuda import _CudaSources
 
     representation = "spherical" if d_shell else "cartesian"
@@ -248,6 +249,12 @@ def test_cuda_ecp_native_ao_pages_preserve_descriptor_reduction(
         def forbid_python(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
             pytest.fail("selected native fallback re-entered Python AO packing")
 
+        monkeypatch.setattr(
+            type(state._source),
+            "has_cuda_ecp_integral_complement",
+            False,
+            raising=False,
+        )
         with monkeypatch.context() as patch:
             patch.delenv("GENERATIVEQC_STATIONARY_COMPONENT_PACKING", raising=False)
             patch.setattr(_CudaSources, "integral_page", forbid_python)
