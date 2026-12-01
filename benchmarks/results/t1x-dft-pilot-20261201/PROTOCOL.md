@@ -68,8 +68,18 @@ empty kernel caches per stream.
 The two arms are reported in full and side by side. A throughput statement in
 the paper either holds in both arms or names the arm it is limited to.
 
-**Open**: grid level, stopping thresholds and thread count, each chosen on the
-tune block and recorded here with its evidence.
+**Open**, each chosen on the tune block and recorded here with its evidence
+before the measure block:
+
+- Grid level, by two criteria that do not involve speed: the deviation from
+  the published labels at levels 3 and 5, and rotational invariance (the net
+  torque about the centroid). Both engines use the same level, and the gates
+  are set for that level.
+- Stopping thresholds, with a residual alignment check as in the rMD17 v2
+  supplement (final AO commutator and orbital-gradient norms of both engines
+  on the tune block).
+- Thread count, from single- and multi-thread tune runs of both engines. The
+  same rule applies to both engines.
 
 ## Timing
 
@@ -82,6 +92,14 @@ tune block and recorded here with its evidence.
   per stream this overstates the start-up share of a real reaction and is
   reported as such.
 - Arm order rotates with the stream index.
+- Kernel caches. Measure-block processes start from empty CuPy, runtime and
+  JIT cache directories, as in rMD17, and their whole-process figures are
+  labelled "empty cache". Production would compile each kernel once and keep
+  the disk cache across processes, so the start-up overhead used in the
+  dataset estimate comes from separate warm-cache streams: tune streams run
+  from the second process on with one persistent cache directory per engine
+  and arm. The one-time compilation cost (empty-cache start-up minus
+  warm-cache start-up) is reported as its own item and counted once.
 
 ## Quality gates
 
@@ -97,12 +115,13 @@ separated-fragment products) and frozen in `stream/gates-measure.json`.
 
 With N_b published configurations and R_b published reactions in bin b, and
 per bin the mean over streams of the stream's mean steady seconds t_b, pass
-fraction p_b and start-up overhead o_b (whole-process seconds minus the summed
-production seconds):
+fraction p_b and warm-cache start-up overhead o_b (whole-process seconds minus
+the summed production seconds, from the warm-cache streams):
 
 - seconds per attempted label: T = Σ_b (N_b / N) t_b;
 - QC-passed labels per GPU hour: 3600 · (Σ_b (N_b / N) p_b) / T;
-- dataset GPU hours: (Σ_b N_b t_b + Σ_b R_b o_b) / 3600, with both terms shown.
+- dataset GPU hours: (Σ_b N_b t_b + Σ_b R_b o_b) / 3600 plus the one-time
+  compilation cost, with the three terms shown.
 
 Engine ratios are GenerativeQC over GPU4PySCF within one arm and are ratios of
 these estimates, never means of per-stream or per-bin ratios. Intervals are
@@ -110,7 +129,8 @@ these estimates, never means of per-stream or per-bin ratios. Intervals are
 streams within bins, with the same resampled streams for both engines.
 
 The chain sampled → returned → converged → QC-passed, P50 and P90 steady
-seconds, peak device memory and failures are reported per arm and bin.
+seconds, peak device memory and failures are reported per arm and bin. Peak
+device memory is reported for both arms of both engines.
 
 ## Accuracy
 
