@@ -23,6 +23,38 @@ from generativeqc_compiler.dft import NativeAO
 SYMBOL = "generativeqc_ks_snapshot_cpu_nonlocal_compat_gradient_v1"
 
 
+def test_cpu_vv10_force_falls_back_under_explicit_nonlocal_cap() -> None:
+    """The pair provider fits, but the prepared force stage does not."""
+    atoms = [("H", (0.0, 0.0, 0.0)), ("H", (0.15, 0.13, 1.5))]
+    cap = 128 << 10
+    grid = GridSpec(radial_points=12, angular_polar=4, angular_azimuth=8)
+
+    def force(memory_budget: int) -> tuple[np.ndarray, dict[str, Any]]:
+        calc = Calculator(
+            method="wb97m-v-rks",
+            basis="sto-3g",
+            ks_options=KsOptions(grid=grid, nonlocal_memory_budget_bytes=memory_budget),
+            energy_tolerance=1e-13,
+            density_tolerance=1e-11,
+            max_iterations=240,
+        )
+        if not hasattr(calc._library, SYMBOL):
+            pytest.skip("CPU library lacks prepared VV10 compatibility sources")
+        with calc.prepare_batch([atoms]) as batch:
+            batch.execute(strict=True, properties=("energy",))
+            return batch._public_dft_cpu_force(
+                0, [Atom.from_value(atom) for atom in atoms]
+            )
+
+    expected, prepared = force(16 << 20)
+    actual, bounded = force(cap)
+    assert prepared["nonlocal_derivative_route"] == "prepared-cpu-vv10"
+    assert prepared["nonlocal_native_numeric_bytes"] > cap
+    assert bounded["host_inventory"]["nonlocal_force"] > cap
+    assert bounded["nonlocal_derivative_route"] == "compatibility"
+    np.testing.assert_allclose(actual, expected, atol=2e-9, rtol=0)
+
+
 @pytest.mark.parametrize(
     "spin,separate_grid,fitted", ((0, False, False), (1, True, False), (0, True, True))
 )

@@ -11,8 +11,9 @@ import numpy as np
 import pytest
 from generativeqc_compiler.integral.range_exchange_cpu import (
     emit_full_range_primitive_derivative_cpu,
-    emit_runtime_long_range_exchange_cpu,
+    emit_runtime_range_exchange_cpu,
 )
+from generativeqc_compiler.integral.range_separation import CoulombKernelFamily
 from generativeqc_compiler.integral.shell_spec import cartesian_components
 
 if TYPE_CHECKING:
@@ -126,7 +127,11 @@ def runtime_long_range(
     """Compile the native runtime-omega entry (the same source used by KS)."""
     directory = tmp_path_factory.mktemp("cpu-runtime-long-range")
     source = directory / "range.cpp"
-    source.write_text(emit_runtime_long_range_exchange_cpu(entry_name="range_probe"))
+    source.write_text(
+        emit_runtime_range_exchange_cpu(
+            CoulombKernelFamily.LONG_RANGE, entry_name="range_probe"
+        )
+    )
     binary = required_native_cxx.build_shared(
         [source],
         directory / "range.so",

@@ -892,6 +892,7 @@ def complete_rks_gradient_diagnostic(
 
     range_native = None
     native_mixed = None
+    native_direct_range = None
     fitted_range = bool(plan.range_exchange_primitives) and bool(
         getattr(state._source, "range_density_fitted", False)
     )
@@ -906,7 +907,33 @@ def complete_rks_gradient_diagnostic(
                     range_exchange_packaged_aot_plans=0,
                     range_exchange_runtime_compilations=0,
                 )
-    if plan.range_exchange_primitives and not fitted_range and native_mixed is None:
+    if (
+        execution == "native"
+        and not native_fitted_integrals
+        and len(plan.range_exchange_primitives) == 2
+        and {primitive.operator for primitive in plan.range_exchange_primitives}
+        == {"short-range", "long-range"}
+    ):
+        consume_range = getattr(state._source, "cpu_direct_range_derivatives", None)
+        if callable(consume_range):
+            native_direct_range = consume_range(natom, range_budget_bytes)
+        if native_direct_range is not None:
+            sources, receipt = native_direct_range
+            components["exchange_short_range"], components["exchange_long_range"] = (
+                sources
+            )
+            work.update(receipt)
+            work.update(
+                range_exchange_native_route="prepared-cpu-direct",
+                range_exchange_packaged_aot_plans=0,
+                range_exchange_runtime_compilations=0,
+            )
+    if (
+        plan.range_exchange_primitives
+        and not fitted_range
+        and native_mixed is None
+        and native_direct_range is None
+    ):
         range_native = RangeExchangeExecutor(
             basis,
             cache,
@@ -1120,9 +1147,11 @@ def complete_rks_gradient_diagnostic(
         and nonlocal_budget_bytes
         and state._source.nonlocal_density_policy is not None
     ):
-        compact_nonlocal = state._source.cpu_nonlocal_compat_gradient(
-            tile_points, nonlocal_budget_bytes
-        )
+        options = state._source._batch._calculator._ks_options
+        if nonlocal_budget_bytes <= options.nonlocal_memory_budget_bytes:
+            compact_nonlocal = state._source.cpu_nonlocal_compat_gradient(
+                tile_points, nonlocal_budget_bytes
+            )
     if compact_nonlocal is not None:
         values, usage = compact_nonlocal
         for source, value in zip(
@@ -1166,7 +1195,7 @@ def complete_rks_gradient_diagnostic(
     contract.validate(state)  # No partial publication after replay/failure/replacement.
     range_records = (
         work["native_range_primitive_records"]
-        if native_mixed is not None
+        if native_mixed is not None or native_direct_range is not None
         else 0
         if range_native is None
         else range_native.records
@@ -1184,7 +1213,7 @@ def complete_rks_gradient_diagnostic(
         work["range_exchange_recurrence_evaluations"] = (
             range_native.recurrence_evaluations
         )
-    elif native_mixed is not None:
+    elif native_mixed is not None or native_direct_range is not None:
         work["range_exchange_primitive_records"] = work[
             "native_range_primitive_records"
         ]

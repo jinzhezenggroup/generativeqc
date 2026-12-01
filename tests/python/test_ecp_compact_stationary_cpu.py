@@ -160,6 +160,11 @@ def test_compact_cpu_ecp_gradient_matches_checked_dense_source_and_fails_closed(
             assert status == _native.STATUS_OUT_OF_MEMORY
             np.testing.assert_array_equal(refused_output, 19.0)
             np.testing.assert_array_equal(refused_work, 23)
+            with pytest.raises(MemoryError, match="workspace reservation"):
+                state._source.cpu_ecp_stationary_gradient(
+                    maximum_workspace_bytes=int(work[0]) - 1,
+                    publication_budget_bytes=budgets["publication_budget_bytes"],
+                )
 
             assert (
                 _evaluate(

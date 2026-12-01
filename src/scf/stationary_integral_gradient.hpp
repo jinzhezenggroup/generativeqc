@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -69,27 +70,37 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     CpuStationaryForceScreening screening = CpuStationaryForceScreening::Conservative,
     bool include_ecp_residual = true);
 
-/** CPU exact-LR cotangent for a full-range fitted primary. The resolved Fock
- * coefficient already contains spin and physical long-minus-short scaling.
+/** CPU exact-LR cotangent for a prepared Direct or fitted primary. The
+ * resolved Fock coefficient already incorporates the spin convention.
  * The bounded canonical AO page reuses the packaged erf derivative leaf. */
-struct CpuStationaryMixedLrGradient {
+struct CpuStationaryExactLrGradient {
   std::vector<double> sources;
   std::size_t numeric_capacity{};
   std::uint64_t canonical_ao_quartets{}, primitive_records{}, recurrence_evaluations{};
 };
 
-std::size_t cpu_stationary_mixed_lr_gradient_capacity(std::size_t atoms);
-CpuStationaryMixedLrGradient cpu_stationary_mixed_lr_correction(
+std::size_t cpu_stationary_exact_lr_gradient_capacity(std::size_t atoms);
+CpuStationaryExactLrGradient cpu_stationary_exact_lr_correction(
     const dft::AoBasis& basis, std::span<const double> density,
     std::span<const double> beta_density, unsigned spins, double resolved_coefficient, double omega,
     std::size_t maximum_numeric_bytes);
 
-/** Add the operator-matched LR correction to the exchange source of a full-range
- * baseline. Uses the compiler's shared CPU/CUDA Cartesian recurrence, with
- * bounded public-AO batches and no rank-four derivative tensor. */
-std::vector<double> cpu_stationary_range_correction(const PreparedFockPlan& target,
-                                                    const ResolvedFockBuild& correction,
-                                                    std::span<const double> density,
-                                                    std::span<const double> beta_density,
-                                                    std::size_t maximum_bytes);
+/** Direct range pair: publish the separate erfc and erf terms in that order.
+ * The two coefficients already incorporate the resolved spin convention. */
+bool cpu_stationary_direct_range_available() noexcept;
+std::size_t cpu_stationary_direct_range_capacity(std::size_t atoms);
+std::array<CpuStationaryExactLrGradient, 2> cpu_stationary_direct_range_derivatives(
+    const dft::AoBasis& basis, std::span<const double> density,
+    std::span<const double> beta_density, unsigned spins, double short_coefficient,
+    double long_coefficient, double omega, std::size_t maximum_numeric_bytes);
+
+/** Validate the prepared primary/range model before applying the exact LR
+ * correction. The consumer borrows the primary's persistent AO basis rather
+ * than rebuilding its frame or retaining a rank-four derivative tensor. */
+CpuStationaryExactLrGradient cpu_stationary_range_correction(const PreparedFockPlan& target,
+                                                             const dft::AoBasis& basis,
+                                                             const ResolvedFockBuild& correction,
+                                                             std::span<const double> density,
+                                                             std::span<const double> beta_density,
+                                                             std::size_t maximum_bytes);
 }  // namespace generativeqc::scf

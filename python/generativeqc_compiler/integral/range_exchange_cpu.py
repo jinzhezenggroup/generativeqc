@@ -88,15 +88,19 @@ extern "C" int generativeqc_range_exchange_cpu(
     )
 
 
-def emit_runtime_long_range_exchange_cpu(*, entry_name: str) -> str:
-    """Carry one validated LR omega per derivative page without global state."""
+def emit_runtime_range_exchange_cpu(
+    family: CoulombKernelFamily, *, entry_name: str
+) -> str:
+    """Carry one validated SR/LR omega per derivative page without global state."""
+    if family not in (CoulombKernelFamily.SHORT_RANGE, CoulombKernelFamily.LONG_RANGE):
+        raise ValueError("CPU runtime range exchange requires an SR/LR kernel")
     if not entry_name.isidentifier() or not entry_name.isascii():
         raise ValueError("range exchange entry must be an ASCII C identifier")
     return (
-        _emit_primitive_program(CoulombKernelFamily.LONG_RANGE)
+        _emit_primitive_program(family)
         + r"""
 namespace {
-struct RuntimeLongRange {
+struct RuntimeRange {
   double omega;
   Dual3 evaluate(const double* exponents, const double* centers, const Angular* angular,
                  unsigned mask) const {
@@ -111,7 +115,7 @@ extern "C" int @ENTRY@(
   if (!std::isfinite(omega) || omega <= 0.0) return 1;
   return generativeqc::integrals::range_exchange_records(
       packed, natom, nprimitive, nao, indices, weights, count,
-      independent_slots, output, visits, RuntimeLongRange{omega});
+      independent_slots, output, visits, RuntimeRange{omega});
 }
 """.replace("@ENTRY@", entry_name)
     )

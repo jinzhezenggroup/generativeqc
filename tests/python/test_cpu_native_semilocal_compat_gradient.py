@@ -17,17 +17,22 @@ SYMBOL = "generativeqc_ks_snapshot_cpu_semilocal_compat_gradient_v1"
 
 
 @pytest.mark.parametrize(
-    "method,spin",
+    "method,spin,prepared_supported",
     [
-        ("lda-rks", 0),
-        ("pbe0-rks", 0),
-        ("b3lyp-rks", 0),
-        ("r2scan-uks", 1),
-        ("libxc:GGA_X_APBE", 0),
+        ("lda-rks", 0, True),
+        ("pbe0-rks", 0, True),
+        ("b3lyp-rks", 0, True),
+        ("r2scan-uks", 1, True),
+        ("libxc:GGA_X_APBE", 0, True),
+        ("libxc:LDA_C_VWN_4", 0, False),
     ],
 )
 def test_cpu_semilocal_components_and_complete_force(
-    method: str, spin: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    method: str,
+    spin: int,
+    prepared_supported: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Compare all three sources with the reference and the total with fresh SCF."""
     positions = np.array([[0.0, 0.0, 0.0], [0.15, 0.13, 1.5], [1.8, -0.1, -0.3]])[
@@ -68,22 +73,27 @@ def test_cpu_semilocal_components_and_complete_force(
         source = state._source
         try:
             with monkeypatch.context() as patch:
-                patch.setattr(
-                    stationary, "_accumulate_compat_semilocal", forbidden_geometry
-                )
+                if prepared_supported:
+                    patch.setattr(
+                        stationary, "_accumulate_compat_semilocal", forbidden_geometry
+                    )
                 force, work = batch._public_dft_cpu_force(
                     0, [Atom.from_value(atom) for atom in atom_list]
                 )
-            assert work["semilocal_derivative_route"] == "prepared-cpu-xc"
-            assert (
-                0
-                < work["semilocal_native_numeric_bytes"]
-                <= work["host_inventory"]["xc_tiles"]
-            )
             compact = source.cpu_semilocal_compat_gradient(
                 64, work["host_inventory"]["xc_tiles"]
             )
-            assert compact is not None
+            if not prepared_supported:
+                assert work["semilocal_derivative_route"] == "compatibility"
+                assert compact is None
+            else:
+                assert work["semilocal_derivative_route"] == "prepared-cpu-xc"
+                assert (
+                    0
+                    < work["semilocal_native_numeric_bytes"]
+                    <= work["host_inventory"]["xc_tiles"]
+                )
+                assert compact is not None
             with monkeypatch.context() as patch:
                 patch.setattr(calc._library, SYMBOL, None)
                 fallback = stationary.complete_rks_gradient_diagnostic(
@@ -96,15 +106,15 @@ def test_cpu_semilocal_components_and_complete_force(
                 )
             assert fallback.work["semilocal_derivative_route"] == "compatibility"
             np.testing.assert_allclose(force, -fallback.gradient, atol=2e-9, rtol=0)
-            for name, values in zip(
-                ("xc_ao", "xc_grid", "xc_weight"), compact[0], strict=True
-            ):
-                np.testing.assert_allclose(
-                    values, fallback.components[name], atol=2e-9, rtol=0
-                )
-
-            if method == "lda-rks":
-                _check_transaction(batch, source, compact[1])
+            if compact is not None:
+                for name, values in zip(
+                    ("xc_ao", "xc_grid", "xc_weight"), compact[0], strict=True
+                ):
+                    np.testing.assert_allclose(
+                        values, fallback.components[name], atol=2e-9, rtol=0
+                    )
+                if method == "lda-rks":
+                    _check_transaction(batch, source, compact[1])
         finally:
             source.close()
 
