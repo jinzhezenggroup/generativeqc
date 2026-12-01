@@ -216,83 +216,6 @@ def test_cuda_same_core_count_different_ecp_is_bound_to_actual_energy_owner() ->
         state._source.ecp_derivatives()
 
 
-@pytest.mark.parametrize("spin", [0, 1])
-def test_cuda_ecp_prepared_integral_complement_keeps_separate_rows(
-    spin: int, compiler: typing.Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The native complement replaces only the old AO integral source work."""
-    atoms, record, mol = fixture(spin=spin, representation="cartesian")
-    method = "pbe-uks" if spin else "pbe-rks"
-    calc = Calculator(
-        basis=record,
-        method=method,
-        device="cuda",
-        ks_options=KsOptions(grid=GRID),
-        max_iterations=150,
-        energy_tolerance=1e-12,
-        density_tolerance=1e-10,
-    )
-    with (
-        calc.prepare_batch([atoms], charges=[spin], multiplicities=[spin + 1]) as batch,
-        NativeAO(atoms, basis=record, charge=spin, multiplicity=spin + 1) as basis,
-    ):
-        batch.execute(strict=True, properties=("energy",))
-        state = StationaryKsState.from_native(batch, basis)
-        source = state._source
-        assert source.has_cuda_ecp_integral_complement
-        assert (
-            source.cuda_integral_derivatives(
-                basis.natom, 64 << 20, range_exchange=False
-            )
-            is None
-        )
-
-        with monkeypatch.context() as patch:
-            patch.setattr(type(source), "has_cuda_ecp_integral_complement", False)
-            fallback = diagnostic(state, basis, compiler)
-        original = type(source).cuda_integral_derivatives
-
-        def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
-            pytest.fail(
-                "insufficient host capacity selected the optional ECP complement"
-            )
-
-        with monkeypatch.context() as patch:
-            patch.setattr(type(source), "cuda_integral_derivatives", forbidden)
-            tight = diagnostic(
-                state,
-                basis,
-                compiler,
-                max_host_bytes=fallback.work["additional_host_numeric_bound"],
-            )
-        assert tight.work["stationary_integral_derivative_route"] == "bounded-ao-task"
-
-        def injected(
-            self: typing.Any, *args: typing.Any, **kwargs: typing.Any
-        ) -> typing.Any:
-            if kwargs.get("separate_ecp"):
-                raise RuntimeError("injected ECP complement failure")
-            return original(self, *args, **kwargs)
-
-        with monkeypatch.context() as patch:
-            patch.setattr(type(source), "cuda_integral_derivatives", injected)
-            with pytest.raises(RuntimeError, match="injected ECP complement"):
-                diagnostic(state, basis, compiler)
-        native = diagnostic(state, basis, compiler)
-        assert native.work["stationary_integral_derivative_route"] == (
-            "prepared-native-ecp-complement"
-        )
-        assert native.work["stationary_task_executor"]["sources"] == ()
-        assert native.work["stationary_state_dw_upload_bytes"] == 0
-        assert native.components.keys() == fallback.components.keys()
-        for name, component in fallback.components.items():
-            np.testing.assert_allclose(
-                native.components[name], component, atol=2e-9, rtol=0
-            )
-        _, expected = reference(mol, state, method)
-        np.testing.assert_allclose(native.gradient, expected, atol=1e-7, rtol=0)
-
-
 def test_cuda_ecp_admission_failure_recovery_and_legacy_guard(
     compiler: typing.Any, monkeypatch: typing.Any
 ) -> None:
@@ -415,3 +338,80 @@ def test_all_electron_cuda_v3_regression(
         )
         np.testing.assert_allclose(result.gradient, oracle[1], atol=1e-7, rtol=0)
         assert result.execution.startswith("cuda-seven-source/")
+
+
+@pytest.mark.parametrize("spin", [0, 1])
+def test_cuda_ecp_prepared_integral_complement_keeps_separate_rows(
+    spin: int, compiler: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The native complement replaces only the old AO integral source work."""
+    atoms, record, mol = fixture(spin=spin, representation="cartesian")
+    method = "pbe-uks" if spin else "pbe-rks"
+    calc = Calculator(
+        basis=record,
+        method=method,
+        device="cuda",
+        ks_options=KsOptions(grid=GRID),
+        max_iterations=150,
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+    )
+    with (
+        calc.prepare_batch([atoms], charges=[spin], multiplicities=[spin + 1]) as batch,
+        NativeAO(atoms, basis=record, charge=spin, multiplicity=spin + 1) as basis,
+    ):
+        batch.execute(strict=True, properties=("energy",))
+        state = StationaryKsState.from_native(batch, basis)
+        source = state._source
+        assert source.has_cuda_ecp_integral_complement
+        assert (
+            source.cuda_integral_derivatives(
+                basis.natom, 64 << 20, range_exchange=False
+            )
+            is None
+        )
+
+        with monkeypatch.context() as patch:
+            patch.setattr(type(source), "has_cuda_ecp_integral_complement", False)
+            fallback = diagnostic(state, basis, compiler)
+        original = type(source).cuda_integral_derivatives
+
+        def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+            pytest.fail(
+                "insufficient host capacity selected the optional ECP complement"
+            )
+
+        with monkeypatch.context() as patch:
+            patch.setattr(type(source), "cuda_integral_derivatives", forbidden)
+            tight = diagnostic(
+                state,
+                basis,
+                compiler,
+                max_host_bytes=fallback.work["additional_host_numeric_bound"],
+            )
+        assert tight.work["stationary_integral_derivative_route"] == "bounded-ao-task"
+
+        def injected(
+            self: typing.Any, *args: typing.Any, **kwargs: typing.Any
+        ) -> typing.Any:
+            if kwargs.get("separate_ecp"):
+                raise RuntimeError("injected ECP complement failure")
+            return original(self, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(type(source), "cuda_integral_derivatives", injected)
+            with pytest.raises(RuntimeError, match="injected ECP complement"):
+                diagnostic(state, basis, compiler)
+        native = diagnostic(state, basis, compiler)
+        assert native.work["stationary_integral_derivative_route"] == (
+            "prepared-native-ecp-complement"
+        )
+        assert native.work["stationary_task_executor"]["sources"] == ()
+        assert native.work["stationary_state_dw_upload_bytes"] == 0
+        assert native.components.keys() == fallback.components.keys()
+        for name, component in fallback.components.items():
+            np.testing.assert_allclose(
+                native.components[name], component, atol=2e-9, rtol=0
+            )
+        _, expected = reference(mol, state, method)
+        np.testing.assert_allclose(native.gradient, expected, atol=1e-7, rtol=0)
