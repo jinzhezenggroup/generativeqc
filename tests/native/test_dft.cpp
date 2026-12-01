@@ -111,10 +111,9 @@ void stationary_pbe_xc_nuclear_finite_difference() {
   }
 }
 
-/** A split-spin fixed-density control exercises AO jets and the short last
- * tile. Check both contraction schedules and differentiate the actual energy
- * independently of either potential assembly. */
-void tiled_b3lyp_uks_potential() {
+/** Fixed-density controls exercise AO jets and the short last tile for both
+ * spins. Check both schedules and differentiate the discretized energy. */
+void tiled_b3lyp_potential() {
   auto system = h2();
   for (unsigned center = 0; center < system.atoms.size(); ++center)
     for (unsigned angular : {0u, 1u, 2u})
@@ -131,6 +130,33 @@ void tiled_b3lyp_uks_potential() {
     alpha[mu * nao + mu] = 0.19 + 0.003 * mu;
     beta[mu * nao + mu] = 0.07 + 0.001 * mu;
     if (mu > 0) alpha[mu * nao + mu - 1] = alpha[(mu - 1) * nao + mu] = 0.014;
+  }
+  using generativeqc::dft::integrate_b3lyp_rks;
+  for (const auto* density : {&alpha, &beta}) {
+    const auto scalar_rks = integrate_b3lyp_rks(basis, grid, *density, 11);
+    const auto tiled_rks = integrate_b3lyp_rks(basis, grid, *density, 63);
+    require(std::abs(tiled_rks.energy - scalar_rks.energy) < 5e-13,
+            "tiled RKS changed the discretized fixed-density energy");
+    require(std::abs(tiled_rks.electrons - scalar_rks.electrons) < 5e-13,
+            "tiled RKS changed the density integral");
+    for (std::size_t mu = 0; mu < nao; ++mu)
+      for (std::size_t nu = 0; nu < nao; ++nu) {
+        const auto index = mu * nao + nu;
+        require(std::abs(tiled_rks.potential[index] - scalar_rks.potential[index]) < 5e-13,
+                "tiled RKS potential differs from the point-wise scalar quadrature");
+        require(std::abs(tiled_rks.potential[index] - tiled_rks.potential[nu * nao + mu]) < 5e-13,
+                "tiled RKS potential is not symmetric");
+      }
+    const auto energy = [&](double displacement) {
+      auto displaced = *density;
+      displaced[1] += displacement;
+      displaced[nao] += displacement;
+      return integrate_b3lyp_rks(basis, grid, displaced, 63).energy;
+    };
+    constexpr double step = 1e-5;
+    require(std::abs((energy(step) - energy(-step)) / (2.0 * step) - 2.0 * tiled_rks.potential[1]) <
+                5e-8,
+            "tiled RKS potential is not the discrete density derivative");
   }
   // Match the existing tolerance-based admission for the beta density even
   // though only the exactly symmetric alpha density can use the field panel.
@@ -950,7 +976,7 @@ int main() {
     require(pbe_tail_rejected, "PBE tail-v1 accepted an out-of-domain density");
     stationary_pbe_xc_nuclear_finite_difference();
     stationary_b3lyp_xc_nuclear_finite_difference();
-    tiled_b3lyp_uks_potential();
+    tiled_b3lyp_potential();
     std::cout << "DFT GridSpec v1 and generated LDA fixed-density gates passed\n";
     return EXIT_SUCCESS;
   } catch (const std::exception& error) {

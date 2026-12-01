@@ -100,6 +100,56 @@ int main() {
     stub::moving_jacobian = stub::refuse_point_arena = false;
     stub::point_arena_request = 0;
   }
+  {
+    stub::df = true;
+    dft::CudaKsWb97mvHessianOptions options;
+    options.max_resident_cpks_bytes = 1;
+    options.max_frozen_exact_bytes = 0;
+    options.max_frozen_core_bytes = 0;
+    options.grid.replay_nuclear_maps = false;
+    options.one_electron.parallel_streams = 0;
+    std::string detail;
+    std::size_t streamed_bytes{}, matrix_bytes{};
+    {
+      dft::CudaKsWb97mvHessian owner;
+      assert(owner.prepare(batch, 0, token, Mode::dense_only, options, detail) ==
+             GENERATIVEQC_STATUS_SUCCESS);
+      const auto work = owner.work();
+      assert(work.cpks_operator_bytes == 0 && work.device_bytes == stub::live_bytes);
+      streamed_bytes = work.device_bytes;
+    }
+    assert(stub::live_bytes == 0 && stub::allocations.empty());
+    // Complete projection can retain the matrix even when ordinary replay cannot.
+    stub::fitted_projection = true;
+    {
+      dft::CudaKsWb97mvHessian owner;
+      assert(owner.prepare(batch, 0, token, Mode::dense_only, options, detail) ==
+             GENERATIVEQC_STATUS_SUCCESS);
+      const auto work = owner.work();
+      matrix_bytes = work.cpks_operator_bytes;
+      assert(matrix_bytes > options.max_resident_cpks_bytes);
+      assert(work.device_bytes == streamed_bytes + matrix_bytes + stub::transition_workspace_bytes);
+      assert(work.device_bytes == stub::live_bytes);
+    }
+    assert(stub::live_bytes == 0 && stub::allocations.empty());
+    // The aggregate limit fits the matrix but leaves no transition-scratch lease.
+    options.max_device_bytes = streamed_bytes + matrix_bytes;
+    stub::live_bytes_at_transition_refusal.reset();
+    stub::peak_bytes = 0;
+    {
+      dft::CudaKsWb97mvHessian owner;
+      assert(owner.prepare(batch, 0, token, Mode::dense_only, options, detail) ==
+             GENERATIVEQC_STATUS_SUCCESS);
+      assert(stub::live_bytes_at_transition_refusal == options.max_device_bytes);
+      assert(stub::peak_bytes <= options.max_device_bytes);
+      const auto work = owner.work();
+      assert(work.cpks_operator_bytes == 0);
+      assert(work.device_bytes == streamed_bytes && work.device_bytes == stub::live_bytes);
+    }
+    // The CUDA double rejects freeing a pointer that has already been returned.
+    assert(stub::live_bytes == 0 && stub::allocations.empty());
+    stub::df = stub::fitted_projection = false;
+  }
   // Both raw providers may fit a tape individually while starving a later
   // mandatory provider. Drive the actual Hessian owner at its streamed bound.
   stub::df = stub::range_df = true;
