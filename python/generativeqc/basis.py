@@ -72,6 +72,12 @@ def read_local_json(path: typing.Any) -> typing.Any:
     if path.stat().st_size > MAX_FILE_BYTES:
         raise ValueError("basis file exceeds the 64 MiB input limit")
     raw = path.read_bytes()
+    data = _decode_basis_json(raw)
+    return data, hashlib.sha256(raw).hexdigest()
+
+
+def _decode_basis_json(raw: bytes) -> typing.Any:
+    """Decode bounded canonical JSON bytes without opening a file."""
     if len(raw) > MAX_FILE_BYTES:
         raise ValueError("basis file exceeds the 64 MiB input limit")
     data = json.loads(
@@ -83,7 +89,7 @@ def read_local_json(path: typing.Any) -> typing.Any:
     )
     if not isinstance(data, dict):
         raise TypeError("basis file requires an object")
-    return data, hashlib.sha256(raw).hexdigest()
+    return data
 
 
 @dataclass(frozen=True)
@@ -351,9 +357,11 @@ class BasisSet:
         return tuple(result)
 
 
-def load_basis(path: typing.Any) -> typing.Any:
-    """Read a checked canonical record; BSE conversion is a separate explicit step."""
-    payload, _ = read_local_json(path)
+def _basis_from_payload(payload: typing.Any) -> typing.Any:
+    """Validate and deserialize one canonical basis DTO from a trusted transport."""
+    if not isinstance(payload, dict):
+        raise TypeError("canonical basis record requires an object")
+    payload = dict(payload)
     if (
         payload.get("schema") != SCHEMA
         or type(payload.get("schema_version")) is not int
@@ -397,3 +405,14 @@ def load_basis(path: typing.Any) -> typing.Any:
         elements=tuple(elements),
         provenance=BasisProvenance(**payload["provenance"]),
     )
+
+
+def _basis_from_json(raw: bytes) -> typing.Any:
+    """Deserialize bounded canonical JSON bytes without filesystem access."""
+    return _basis_from_payload(_decode_basis_json(raw))
+
+
+def load_basis(path: typing.Any) -> typing.Any:
+    """Read a checked canonical record; BSE conversion is a separate explicit step."""
+    payload, _ = read_local_json(path)
+    return _basis_from_payload(payload)

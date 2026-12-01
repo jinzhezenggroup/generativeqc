@@ -1,13 +1,19 @@
 """Public named r2SCAN-3c selectors preserve the canonical MethodIR contract."""
 
+import ctypes
+from pathlib import Path
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from generativeqc import (
     Calculator,
     GridSpec,
     KsOptions,
+    _native,
     load_r2scan3c_basis,
     method_capabilities,
+    r2scan3c,
 )
 from generativeqc_compiler.method import resolve_method
 
@@ -32,6 +38,62 @@ def test_named_selector_resolves_canonical_graph_and_basis(
     assert calculator._method_name == electronic
     assert calculator._basis.identity == load_r2scan3c_basis().identity
     assert calculator._basis.representation == "spherical"
+
+
+def test_native_fixed_basis_query_returns_the_canonical_source_dto() -> None:
+    library = _native.load_library(device="cpu")
+    query = library.generativeqc_r2scan3c_basis_record_v1
+    query.argtypes = []
+    query.restype = ctypes.c_char_p
+
+    source = (
+        Path(__file__).resolve().parents[2]
+        / "python/generativeqc/data/r2scan3c/def2-mtzvpp-h-ar.json"
+    ).read_bytes()
+    assert query() == source
+
+    basis = load_r2scan3c_basis(library=library)
+    binding = resolve_method("R2SCAN-3c").basis
+    assert basis.identity == binding.basis_identity
+    assert basis.representation == "spherical"
+    assert tuple(item.atomic_number for item in basis.elements) == tuple(range(1, 19))
+    binding.require_atomic_numbers((1, 18))
+    with pytest.raises(ValueError, match="does not support atomic numbers"):
+        binding.require_atomic_numbers((19,))
+
+
+def test_default_canonical_admission_uses_native_basis_without_reading_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def reject_file_load(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("canonical admission attempted to read package JSON")
+
+    monkeypatch.setattr(r2scan3c, "load_basis", reject_file_load)
+    method_ir = resolve_method("R2SCAN-3c", spin="polarized")
+    cases = (
+        ("r2scan-3c-rks", "unpolarized"),
+        (method_ir, "polarized"),
+    )
+    for method, spin in cases:
+        calculator = Calculator(method=method, ks_options=KsOptions(grid=GRID))
+        expected = resolve_method("R2SCAN-3c", spin=spin).basis
+        assert calculator._basis.identity == expected.basis_identity
+        assert calculator._basis.representation == "spherical"
+
+
+def test_selected_native_basis_rejection_never_falls_back_to_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def reject_file_load(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("native refusal must not retry the package JSON")
+
+    monkeypatch.setattr(r2scan3c, "load_basis", reject_file_load)
+    with pytest.raises(RuntimeError, match="lacks the r2SCAN-3c basis record protocol"):
+        load_r2scan3c_basis(library=SimpleNamespace())
+    with pytest.raises(RuntimeError, match="catalog rejected its fixed-basis record"):
+        load_r2scan3c_basis(
+            library=SimpleNamespace(generativeqc_r2scan3c_basis_record_v1=lambda: None)
+        )
 
 
 @pytest.mark.parametrize("name", ["r2scan-3c", "r2scan-3c-rks", "r2scan-3c-uks"])

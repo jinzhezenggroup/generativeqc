@@ -685,7 +685,11 @@ class Calculator:
                         )
                     from .r2scan3c import load_r2scan3c_basis
 
-                    basis = load_r2scan3c_basis()
+                    if selected_library is None:
+                        selected_library = _native.load_library(
+                            device=device, device_id=int(device_id)
+                        )
+                    basis = load_r2scan3c_basis(library=selected_library)
                 else:
                     basis = "sto-3g"
             fixed_method_basis = (
