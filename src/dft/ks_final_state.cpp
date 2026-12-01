@@ -417,9 +417,11 @@ bool validate_ks_final_state(const KsFinalStateIdentity& current,
                                             candidate.fock_density_generation,
                                             candidate.physical_origin, candidate.spins};
   scf::solver::FinalStateDiagnostic determinant;
-  if (!scf::solver::validate_final_state(
-          current.determinant, overlap, hcore, physical.components.nuclear, physical.density, fock,
-          orbitals, limits, determinant, detail, operations, overlap_root))
+  const auto validate = current.model.spins == 2
+                            ? scf::solver::validate_occupation_ordered_final_state
+                            : scf::solver::validate_final_state;
+  if (!validate(current.determinant, overlap, hcore, physical.components.nuclear, physical.density,
+                fock, orbitals, limits, determinant, detail, operations, overlap_root))
     return false;
   determinant.energy = component_energy;
   determinant.energy_change = 0;

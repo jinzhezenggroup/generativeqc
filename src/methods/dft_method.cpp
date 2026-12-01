@@ -60,6 +60,7 @@
 #include "scf/preliminary_guess.hpp"
 #include "scf/reference/mean_field.hpp"
 #include "scf/rks_cold_fock.hpp"
+#include "scf/solver/root_following.hpp"
 #include "scf/stationary_integral_gradient.hpp"
 #include "scf/types.hpp"
 
@@ -1135,8 +1136,14 @@ class KsPreparedState final : public KsSingleOwnerPort {
     const auto x = scf::reference::symmetric_orthogonalizer(ints.overlap, ints.nbf);
     std::vector<scf::reference::EigenResult> spins;
     spins.reserve(current.identity.model.spins);
-    for (const auto& fock : cpu_physical_->fock)
-      spins.push_back(scf::reference::generalized_eigen(fock, x, ints.nbf));
+    for (std::size_t spin = 0; spin < cpu_physical_->fock.size(); ++spin) {
+      auto frame = scf::reference::generalized_eigen(cpu_physical_->fock[spin], x, ints.nbf);
+      if (cpu_occupation_stabilized_)
+        frame = scf::solver::follow_occupied_root(std::move(frame), cpu_physical_->density[spin],
+                                                  ints.overlap,
+                                                  current.identity.determinant.occupied[spin]);
+      spins.push_back(std::move(frame));
+    }
     dft::KsFinalStateCandidate candidate{current.identity,
                                          current.identity.determinant.factor.density_generation,
                                          true, std::move(spins)};
@@ -3236,6 +3243,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
                                     native.energy,
                                     native.dft_diagnostic.physical_residual};
       cpu_physical_ = std::move(physical);
+      cpu_occupation_stabilized_ =
+          spins == 2 &&
+          std::any_of(native.dft_diagnostic.history.begin(), native.dft_diagnostic.history.end(),
+                      [](const auto& iteration) { return iteration.occupation_stabilized; });
       if (seed && spins == 2) {
         // A warm UKS proposal may pass the SCF step gate while its latest
         // physical F[D] frame still fails the stricter derivative export.
@@ -3459,6 +3470,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
   const std::uint64_t cpu_owner_{next_cpu_ks_owner()};
   std::uint64_t cpu_epoch_{};
   std::optional<dft::KsPhysicalState> cpu_physical_;
+  bool cpu_occupation_stabilized_{};
   std::unique_ptr<dft::dispersion::D4Plan> d4_;
 #if GENERATIVEQC_HAS_CUDA
   std::unique_ptr<dft::dispersion::GcpCudaPlan> gcp_cuda_;

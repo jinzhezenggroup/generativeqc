@@ -24,6 +24,7 @@
 #include "scf/reference/mean_field.hpp"
 #include "scf/solver/diis.hpp"
 #include "scf/solver/proposal_control.hpp"
+#include "scf/solver/root_following.hpp"
 #include "solver/self_consistent.hpp"
 #include "xc_cpu_generated.hpp"
 
@@ -303,6 +304,13 @@ ScfResult run_uks_impl(
   diagnostic.scf_domain_version = evaluate_xc.domain_version();
   const double residual_gate = std::min(1.0e-9, options.density_tolerance);
   bool stabilize_occupations = false;
+  solver::OpenShellRootFollowing root_following;
+  const auto root_orbitals = [&](const Matrix& fock, const Matrix& density, std::size_t occupied) {
+    auto frame = generalized_eigen(fock, x, n);
+    return root_following.active()
+               ? solver::follow_occupied_root(std::move(frame), density, ints.overlap, occupied)
+               : std::move(frame);
+  };
 
   struct UksState {
     Matrix alpha;
@@ -326,6 +334,7 @@ ScfResult run_uks_impl(
     double beta_electrons{};
     bool stabilized{};
     bool canonical_density_converged = true;
+    double frontier_gap{};
   };
 
   unsigned used_iterations = 0;
@@ -337,7 +346,7 @@ ScfResult run_uks_impl(
     auto outcome = ::generativeqc::solver::run_self_consistent(
         UksState{std::move(alpha), std::move(beta)}, policy,
         [&](const UksState& state, unsigned) {
-          const bool stabilized = stabilize_occupations;
+          const bool shifted = stabilize_occupations;
           auto physical =
               evaluate(plan, long_range_correction, basis, grid, state.alpha, state.beta,
                        evaluate_xc, options, nonlocal_correlation, nonlocal_domain);
@@ -350,12 +359,15 @@ ScfResult run_uks_impl(
               split_spin_matrices(diis.update(concatenate(physical.fock.alpha, physical.fock.beta),
                                               concatenate(ra, rb)),
                                   n * n);
-          ca = stabilized
-                   ? stabilized_uks_orbitals(effective.first, state.alpha, ints.overlap, x, n)
-                   : generalized_eigen(effective.first, x, n);
-          cb = stabilized
-                   ? stabilized_uks_orbitals(effective.second, state.beta, ints.overlap, x, n)
-                   : generalized_eigen(effective.second, x, n);
+          ca = shifted ? stabilized_uks_orbitals(effective.first, state.alpha, ints.overlap, x, n)
+                       : root_orbitals(effective.first, state.alpha, na);
+          cb = shifted ? stabilized_uks_orbitals(effective.second, state.beta, ints.overlap, x, n)
+                       : root_orbitals(effective.second, state.beta, nb);
+          const double frontier_gap =
+              std::min(na && na < n ? ca.values[na] - ca.values[na - 1]
+                                    : std::numeric_limits<double>::infinity(),
+                       nb && nb < n ? cb.values[nb] - cb.values[nb - 1]
+                                    : std::numeric_limits<double>::infinity());
           Matrix next_a = density_from_orbitals(ca.vectors, n, na, 1.0);
           Matrix next_b = density_from_orbitals(cb.vectors, n, nb, 1.0);
           const double change_a = density_rms(next_a, state.alpha);
@@ -367,8 +379,8 @@ ScfResult run_uks_impl(
             // Certify the current DIIS state before leaving its stable iteration.
             // A tiny physical residual need not make undamped F[D] iteration
             // contractive, especially for kinetic-energy-density functionals.
-            const auto canonical_a = generalized_eigen(physical.fock.alpha, x, n);
-            const auto canonical_b = generalized_eigen(physical.fock.beta, x, n);
+            const auto canonical_a = root_orbitals(physical.fock.alpha, state.alpha, na);
+            const auto canonical_b = root_orbitals(physical.fock.beta, state.beta, nb);
             const Matrix projected_a = density_from_orbitals(canonical_a.vectors, n, na, 1.0);
             const Matrix projected_b = density_from_orbitals(canonical_b.vectors, n, nb, 1.0);
             runtime::sample_cpu_capacity(runtime::add_capacity(
@@ -414,8 +426,9 @@ ScfResult run_uks_impl(
                                    std::hypot(residual_a, residual_b) / std::sqrt(2.0),
                                    dot(state.alpha, ints.overlap),
                                    dot(state.beta, ints.overlap),
-                                   stabilized,
-                                   canonical_density_converged};
+                                   shifted || root_following.active(),
+                                   canonical_density_converged,
+                                   frontier_gap};
         },
         [&](UksState& state, UksLoopEvaluation evaluation,
             const ::generativeqc::solver::SelfConsistentProgress& progress) {
@@ -436,11 +449,21 @@ ScfResult run_uks_impl(
 
           // Preserve #305's occupation-cycle policy: only subsequent proposals
           // are shifted, while every physical convergence gate remains unshifted.
-          if (!progress.converged && progress.iteration > 1 &&
+          if (!progress.converged && !root_following.active() && progress.iteration > 1 &&
               progress.energy_change < options.energy_tolerance &&
               progress.residual_rms < residual_gate &&
               progress.state_rms >= options.density_tolerance)
             stabilize_occupations = true;
+
+          if (!stabilize_occupations && !progress.converged &&
+              root_following.observe(
+                  used_iterations + progress.iteration,
+                  result.initial_density_used && used_iterations == 0 && progress.iteration == 1,
+                  progress.residual_rms < residual_gate, evaluation.frontier_gap,
+                  progress.state_rms, progress.residual_rms)) {
+            diis.clear();
+            return UksState{std::move(state.alpha), std::move(state.beta)};
+          }
 
           // UKS convergence certifies the CURRENT physical state. The DIIS/level-
           // shifted proposal is only a check and must never replace that state.
@@ -512,10 +535,10 @@ ScfResult run_uks_impl(
       // occupation choice. Only the proposal is shifted; next remains F[D].
       ca = stabilize_occupations
                ? stabilized_uks_orbitals(final.fock.alpha, alpha, ints.overlap, x, n)
-               : generalized_eigen(final.fock.alpha, x, n);
+               : root_orbitals(final.fock.alpha, alpha, na);
       cb = stabilize_occupations
                ? stabilized_uks_orbitals(final.fock.beta, beta, ints.overlap, x, n)
-               : generalized_eigen(final.fock.beta, x, n);
+               : root_orbitals(final.fock.beta, beta, nb);
       Matrix projected_a = density_from_orbitals(ca.vectors, n, na, 1.0);
       Matrix projected_b = density_from_orbitals(cb.vectors, n, nb, 1.0);
       const double change_a = density_rms(projected_a, alpha);
@@ -572,8 +595,8 @@ ScfResult run_uks_impl(
         if (evaluate_xc.program || options.certify_ks_export) {
           // The physical export reconstructs occupations from the final F[D].
           // A small commutator alone does not certify that last projector.
-          ca = generalized_eigen(final.fock.alpha, x, n);
-          cb = generalized_eigen(final.fock.beta, x, n);
+          ca = root_orbitals(final.fock.alpha, alpha, na);
+          cb = root_orbitals(final.fock.beta, beta, nb);
           projected_a = density_from_orbitals(ca.vectors, n, na, 1.0);
           projected_b = density_from_orbitals(cb.vectors, n, nb, 1.0);
           const double canonical_a = density_rms(projected_a, alpha);
