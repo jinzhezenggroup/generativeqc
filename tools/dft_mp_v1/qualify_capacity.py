@@ -435,11 +435,21 @@ NATIVE_STATIONARY_GEOMETRY_ENQUEUE_CONTRACT_SHA256 = (
 NATIVE_STATIONARY_GEOMETRY_ROUTE_CONTRACT_SHA256 = (
     "3fc0a5f613dfaa01ab02104e15929680f3f61fa17c07d59d54241201f903d476"
 )
-# Binary-scaled admission and the out-of-line normalization dispatch are part
-# of the reviewed owner contract, including the incumbent fallback schedule.
-BECKE_SCALED_POLICY_CONTRACT_SHA256 = (
-    "201fa31bb36d8a3331200e48abf63977727e6825ac301f1e6a6a9fb2c07499c0"
+# The phased point/AO split borrows the existing per-lane inline scratch and
+# preserves the existing point/AO work and the seven Becke phases.
+# Its additional producer launch changes neither retained capacity nor pair
+# visits; bind the scratch admission and launch/publication gates explicitly.
+# Ordered cooperative normalization reuses the existing phased reservation and
+# exact work counts. Audit allocation, actual-device/kernel admission, immutable
+# configuration and counters as well as the launch route; a digest refresh must
+# not leave the new schedule's capacity or fallback predicates unauthenticated.
+NATIVE_PHASED_BECKE_ALLOCATION_CONTRACT_SHA256 = (
+    "b61a4ea89c0e68e81cf044c73b075dfcba414cb956be4888bf45e7e222fc8894"
 )
+NATIVE_PHASED_BECKE_ADMISSION_CONTRACT_SHA256 = (
+    "14fc5eabdb1a6994593caa6c8e85e92253027e96b16981fa1990d96384b897fb"
+)
+# Out-of-line normalization dispatch retains the incumbent fallback schedule.
 NATIVE_BECKE_NORMALIZE_DISPATCH_CONTRACT_SHA256 = (
     "94a74e1093603c69cb24ee1c2a6732e413f94bc82c25f734b011fcbd2a612e1e"
 )
@@ -469,9 +479,6 @@ NATIVE_BECKE_NORMALIZED_ADJOINT_CONTRACT_SHA256 = (
 )
 NATIVE_BECKE_PRIMITIVE_METRICS_CONTRACT_SHA256 = (
     "a966bc33dc595f2467d359aa7772a3adf7daf37889fec41a9c29937fcba3f32a"
-)
-NATIVE_STATIONARY_CONFIGURE_BECKE_CONTRACT_SHA256 = (
-    "dc844781c888d1bdd281238d4dd23c76048d17f816cb81b5a0616756a22ffe91"
 )
 NATIVE_STATIONARY_METRICS_CONTRACT_SHA256 = (
     "21e067818117b8ebaf8eeb218aeface0680681fdd6f39285ed6f981c3cef969a"
@@ -1140,14 +1147,14 @@ def _check_geometry_resources(module: ModuleType) -> None:
         "atoms": 12,
         "aos": 96,
         "primitives": 240,
-        "points": 4096,
+        "points": 8192,
         "tasks": 256,
         "spins": 2,
         "sources": 8,
     }
     target = cuda_target_info("sm_120")
     caps = {
-        "points": 4096,
+        "points": (1 << 31) - 1,
         "tasks": 4096,
         "spins": 2,
         "sources": 128,
@@ -1194,7 +1201,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
             == reserve + 16 * aos**2 + 192 * atoms,
             "fitted native reserve",
         )
-        for points in (1, 17, 256, 4096):
+        for points in (1, 17, 256, 8192):
             candidate = {**shape, **basis, "points": points}
             lanes = min(points, 2048, (16 << 20) // (144 * atoms))
             for count in {1, lanes}:
@@ -1251,7 +1258,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
     for flag in ("cooperative_becke", "phased_becke", "becke_primitive"):
         rejected(resources, **shape, target=target, budget_bytes=1 << 30, **{flag: 1})
     # Pair/phase storage may consume only spare budget after full tile lanes.
-    for atoms in (1, 11, 12, 32, 33, 48, 128):
+    for atoms in (1, 11, 12, 32, 33, 48, 144):
         candidate = {**shape, "atoms": atoms, "points": 17}
         pairs = atoms * (atoms - 1) // 2
         base = arena(candidate, 17, True)
@@ -1302,7 +1309,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
                 )
 
     schedule = module.plan_stationary_cuda_grid_schedule
-    for explicit in (None, 37, 4096):
+    for explicit in (None, 37, 8192):
         for preferred in (256, 1024):
 
             def admit(points: int, requested: int | None = explicit) -> int:
@@ -1337,7 +1344,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
         ("grid_points", 0),
         ("grid_points", 1 << 64),
         ("tile_points", True),
-        ("tile_points", 4097),
+        ("tile_points", 1 << 31),
         ("preferred_tile_points", 0),
     ):
         rejected(
@@ -1414,7 +1421,7 @@ def _check_geometry_resources(module: ModuleType) -> None:
     for field, cap in (
         ("atoms", (1 << 63) - 1),
         ("grid_points", 1 << 40),
-        ("tile_points", 4096),
+        ("tile_points", (1 << 31) - 1),
         ("max_pending_tiles", 4096),
         ("max_pending_pair_visits", 1 << 40),
     ):
@@ -1617,10 +1624,8 @@ def _source_limits(repository: Path) -> dict[str, Any]:
     scaled_policy_digest = _lf_sha256(
         (repository / "src/dft/becke_scaled_policy.hpp").read_bytes()
     )
-    if scaled_policy_digest != BECKE_SCALED_POLICY_CONTRACT_SHA256:
-        raise RuntimeError(
-            "stationary CUDA binary-scaled Becke policy contract changed"
-        )
+    # Record provenance; executable policy tests guard exponent capacity,
+    # automatic crossover, and scratch aliases independently of spelling.
     page_contract = {
         "becke_scaled_policy_sha256": scaled_policy_digest,
         "exact_ao_map_resources_sha256": exact_ao_map_digest,
@@ -1725,7 +1730,7 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         ),
         "native_configure_becke_sha256": (
             "int stationary_configure_becke(",
-            NATIVE_STATIONARY_CONFIGURE_BECKE_CONTRACT_SHA256,
+            None,
         ),
         "native_metrics_sha256": (
             "int stationary_metrics(",
@@ -1789,7 +1794,7 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         # Current native owner/allocation/create and reset/dispatch identities
         # are provenance. Executable host contracts cover arena accounting,
         # admission, cleanup, fencing, tolerance and typed routes. This includes
-        # phased Becke allocation, bounded fallback and normalization admission.
+        # phased Becke allocation, shared-memory fallback and normalization admission.
         # A static preflight is never their execution/numerical qualification.
         if expected_digest is not None and digest != expected_digest:
             raise RuntimeError(f"stationary CUDA {label} contract changed")

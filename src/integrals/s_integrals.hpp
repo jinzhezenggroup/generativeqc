@@ -111,16 +111,19 @@ PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::siz
 
 /** Immutable full-range Coulomb geometry with FP64 shell Schwarz bounds.
  * The visitor receives one value per real AO symmetry orbit. An optional,
- * size-limited cache prefers costly contracted shell blocks and stores exact
- * zeros compactly. Uncached blocks are evaluated as needed. Mutable cache
- * scratch makes visits non-reentrant.
+ * size-limited cache prefers costly contracted shell blocks; the browser can
+ * compact exact zeros and spill uncached blocks to its job-local scratch.
+ * Unavailable blocks are evaluated as needed. Visits are non-reentrant.
  */
 class CoulombShellStream {
  public:
   using Sink = std::function<void(const std::array<std::size_t, 4>&, double)>;
   struct Work {
     std::uint64_t screened_quartets{}, computed_quartets{}, cached_quartets{};
-    std::uint64_t computed_primitive_quartets{}, compressed_quartets{};
+    std::uint64_t computed_primitive_quartets{};
+#ifdef __EMSCRIPTEN__
+    std::uint64_t compressed_quartets{};
+#endif
   };
 
   CoulombShellStream(const core::System& system, double cutoff, std::size_t cache_bytes);

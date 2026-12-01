@@ -261,13 +261,25 @@ struct PreparedFockPlan::Impl {
        std::size_t budget, unsigned retained_direct_derivative_order,
        unsigned retained_fitted_derivative_order_input,
        FockOccupiedProjectionReservation projection_reservation_input,
-       std::optional<CpuPackedEriPreparation> packed_request)
+       std::optional<CpuPackedEriPreparation> packed_request,
+       std::optional<CpuShellEriPreparation> shell_request)
       : orbital(system),
         device_id(strategy.backend == FockBackend::Cuda ? device : -1),
         requested_budget(strategy.backend == FockBackend::Cuda ? budget : 0),
         retained_fitted_derivative_order(retained_fitted_derivative_order_input),
         projection_reservation(projection_reservation_input) {
     validate_resolved_fock_build(strategy);
+    if (shell_request) {
+      const auto full_range_exact = [](const FockTermSpec& term) {
+        return !term.present || (term.approximation == FockApproximation::Exact &&
+                                 term.op == FockOperator::FullRange);
+      };
+      if (packed_request || strategy.backend != FockBackend::Cpu ||
+          strategy.spec.derivative_order || retained_direct_derivative_order ||
+          retained_fitted_derivative_order || !has_full_range_exact_values(strategy.spec) ||
+          !full_range_exact(strategy.spec.coulomb) || !full_range_exact(strategy.spec.exchange))
+        throw std::invalid_argument("shell ERI preparation requires full-range exact CPU values");
+    }
     if (packed_request) {
       validate_packed_eri_request(strategy, *packed_request);
       if (retained_direct_derivative_order || retained_fitted_derivative_order)
@@ -337,7 +349,7 @@ struct PreparedFockPlan::Impl {
       // dense path and reserve at least 192 MiB for the rest of a packed solve.
       // KS forces computed from stationary shell derivatives do not retain a
       // differentiated ERI tensor and can share this value-only source.
-      if (!packed_request && !derivatives && !retained_direct_derivative_order &&
+      if (!packed_request && !shell_request && !derivatives && !retained_direct_derivative_order &&
           is_full_range_exact_cpu_values(strategy) &&
           std::all_of(system.shells.begin(), system.shells.end(),
                       [](const core::Shell& shell) { return shell.angular_momentum <= 3; })) {
@@ -375,6 +387,10 @@ struct PreparedFockPlan::Impl {
         runtime::df_progress::number("packed_eri_retained_bytes", packed_eri->capacity_bytes());
         runtime::df_progress::number("packed_eri_streamed_reduction",
                                      contraction == PackedEriContraction::Streamed ? 1 : 0);
+      }
+      if (shell_request) {
+        shell_eri.emplace(system, 1e-12, shell_request->maximum_cache_bytes);
+        runtime::df_progress::number("shell_eri_retained_bytes", shell_eri->capacity_bytes());
       }
       auto ints =
           integrals::build_integrals(system, derivatives, full_exact && !packed_eri && !shell_eri);
@@ -514,7 +530,7 @@ struct PreparedFockPlan::Impl {
         prefer_md_streamed = md_bytes && static_cast<long double>(md_bytes) * 4 < raw_bytes;
       }
 #endif
-      const auto plan_values = [&](std::size_t n, std::size_t a, std::size_t fixed) {
+      const auto plan_conservative_values = [&](std::size_t n, std::size_t a, std::size_t fixed) {
         if (prefer_md_streamed)
           return plan_streamed_density_fitting_tiles(n, a, plan_budget, fixed);
         // Packed-raw is not an admitted borrowed-response consumer and does
@@ -549,6 +565,30 @@ struct PreparedFockPlan::Impl {
           }
         }
         return tiles;
+      };
+      // Only a rejected automatic pure-J owner needs a live query. Leave
+      // portable inventory, explicit storage contracts and the response
+      // allowance unchanged. The selected quote remains bound at setup.
+      std::optional<std::size_t> metric_workspace;
+      const auto plan_values = [&](std::size_t n, std::size_t a, std::size_t fixed) {
+#if GENERATIVEQC_HAS_CUDA
+        if (metric_workspace)
+          return plan_quoted_streamed_density_fitting_tiles(n, a, plan_budget, fixed,
+                                                            *metric_workspace);
+        try {
+          return plan_conservative_values(n, a, fixed);
+        } catch (const DensityFittingBudgetError&) {
+          if (!coulomb_only_packing ||
+              diagnostic.variant.df_pair_storage_request != DfPairStorageRequest::Automatic)
+            throw;
+          metric_workspace = quote_cuda_df_metric_workspace(device, a);
+          if (!metric_workspace || *metric_workspace >= df_eigen_workspace_allowance(a)) throw;
+          return plan_quoted_streamed_density_fitting_tiles(n, a, plan_budget, fixed,
+                                                            *metric_workspace);
+        }
+#else
+        return plan_conservative_values(n, a, fixed);
+#endif
       };
       // Reuse the existing tile planner before and after source metadata is
       // known. Value/response ownership comes from the shared DF resource policy.
@@ -586,6 +626,7 @@ struct PreparedFockPlan::Impl {
       auto source_allowance = optional_ceiling > tiles.peak_workspace_bytes
                                   ? optional_ceiling - tiles.peak_workspace_bytes
                                   : 0;
+      auto host_allowance = source_allowance;
       bool rebalanced_source = false;
       const auto source_tiles = [&](std::size_t extra_bytes) {
         return plan_requested_density_fitting_tiles(
@@ -595,20 +636,25 @@ struct PreparedFockPlan::Impl {
       // LR response regenerates physical A even when forward B is resident.
       // Let optional immutable E displace interchangeable value staging, not
       // B/U, the response allowance, or any explicit resource/mapping choice.
-      // Reserving the finite ceiling first proves a successful smaller owner
-      // can be replanned inside this exact value budget without losing storage.
+      // Quote both footprints before moving any staging. Only device bytes
+      // compete with the value tiles; host preparation has its own bound.
       if (data.range_omega > 0.0 && reserved_rank &&
           diagnostic.variant.df_pair_storage_request == DfPairStorageRequest::Automatic &&
           source_policy.requested_value_mapping == 3U && !source_policy.value_math &&
           tiles.stores_full_three_center && df_packed_pairs(tiles.value_storage.pairs) &&
-          source_allowance < kCudaDfMdRawPreparationLimit) {
+          plan_budget > metadata_bytes && source_allowance < plan_budget - metadata_bytes) {
         try {
-          const auto reserved = source_tiles(kCudaDfMdRawPreparationLimit);
-          if (reserved.stores_full_three_center &&
-              reserved.value_storage.pairs == tiles.value_storage.pairs &&
-              reserved.value_storage.rank_capacity >= tiles.value_storage.rank_capacity) {
-            source_allowance = kCudaDfMdRawPreparationLimit;
-            rebalanced_source = true;
+          const auto spare = plan_budget - metadata_bytes;
+          const auto raw = cuda_df_md_raw_capacity(system, *auxiliary, spare, spare);
+          if (raw.device_bytes && raw.device_bytes > source_allowance) {
+            const auto reserved = source_tiles(raw.device_bytes);
+            if (reserved.stores_full_three_center &&
+                reserved.value_storage.pairs == tiles.value_storage.pairs &&
+                reserved.value_storage.rank_capacity >= tiles.value_storage.rank_capacity) {
+              source_allowance = raw.device_bytes;
+              host_allowance = raw.host_peak_bytes;
+              rebalanced_source = true;
+            }
           }
         } catch (const DensityFittingBudgetError&) {
           // Optional source reuse must not invalidate an admitted value plan.
@@ -617,7 +663,7 @@ struct PreparedFockPlan::Impl {
       if (tiles.stores_full_three_center && df_packed_pairs(tiles.value_storage.pairs) &&
           source_allowance) {
         checked(try_prepare_cuda_df_md_raw_source(source.get(), system, *auxiliary,
-                                                  source_allowance, source_allowance, detail),
+                                                  source_allowance, host_allowance, detail),
                 detail);
         const auto extra_source =
             cuda_density_fitting_integral_source_device_bytes(source.get()) - metadata_bytes;
@@ -641,12 +687,17 @@ struct PreparedFockPlan::Impl {
         const auto reserve = cuda_df_md_coulomb_reservation(system, *auxiliary, plan_budget);
         if (reserve && reserve < plan_budget) {
           try {
-            tiles = prefer_md_streamed
-                        ? plan_streamed_density_fitting_tiles(nbf, naux, plan_budget - reserve,
-                                                              metadata_bytes)
-                        : plan_requested_density_fitting_tiles(
-                              diagnostic.variant.df_pair_storage_request, 1, nbf, naux, nbf, 0,
-                              plan_budget - reserve, metadata_bytes, true, 0, true);
+            if (metric_workspace) {
+              tiles = plan_quoted_streamed_density_fitting_tiles(nbf, naux, plan_budget - reserve,
+                                                                 metadata_bytes, *metric_workspace);
+            } else {
+              tiles = prefer_md_streamed
+                          ? plan_streamed_density_fitting_tiles(nbf, naux, plan_budget - reserve,
+                                                                metadata_bytes)
+                          : plan_requested_density_fitting_tiles(
+                                diagnostic.variant.df_pair_storage_request, 1, nbf, naux, nbf, 0,
+                                plan_budget - reserve, metadata_bytes, true, 0, true);
+            }
           } catch (const DensityFittingBudgetError&) {
             // The ordinary plan already fits. Optional owner storage must not
             // turn a supported low-memory calculation into a preparation error.
@@ -668,6 +719,8 @@ struct PreparedFockPlan::Impl {
       runtime::df_progress::number("resolved_response_budget_bytes", resolved.response_bytes);
       runtime::df_progress::number("observed_free_device_bytes", resolved.observed_free_bytes);
       runtime::df_progress::number("value_peak_bytes", tiles.peak_workspace_bytes);
+      if (metric_workspace)
+        runtime::df_progress::number("quoted_metric_workspace_bytes", *metric_workspace);
 #if GENERATIVEQC_HAS_CUDA
       runtime::df_progress::number("optional_value_ceiling_bytes", optional_ceiling);
       runtime::df_progress::number("optional_source_rebalanced", rebalanced_source);
@@ -694,7 +747,7 @@ struct PreparedFockPlan::Impl {
       checked(create_cuda_density_fitting_jk_plan_from_source(
                   device, &raw_source, 1, nbf, naux, metrics, strategy.metric_relative_threshold,
                   tiles.auxiliary_tile, tiles.ao_pair_tile, &raw_plan, diagnostic.fitted, detail,
-                  tiles.stores_full_three_center, tiles.value_storage),
+                  tiles.stores_full_three_center, tiles.value_storage, 0, metric_workspace),
               detail);
       cuda_df.reset(raw_plan);
 #if GENERATIVEQC_HAS_CUDA
@@ -744,10 +797,11 @@ PreparedFockPlan::PreparedFockPlan(const core::System& system, const core::Syste
                                    unsigned retained_direct_derivative_order,
                                    unsigned retained_fitted_derivative_order,
                                    FockOccupiedProjectionReservation projection_reservation,
-                                   std::optional<CpuPackedEriPreparation> packed_eri)
+                                   std::optional<CpuPackedEriPreparation> packed_eri,
+                                   std::optional<CpuShellEriPreparation> shell_eri)
     : impl_(std::make_unique<Impl>(
           system, auxiliary, strategy, device, budget, retained_direct_derivative_order,
-          retained_fitted_derivative_order, projection_reservation, packed_eri)) {}
+          retained_fitted_derivative_order, projection_reservation, packed_eri, shell_eri)) {}
 PreparedFockPlan::~PreparedFockPlan() = default;
 PreparedFockPlan::PreparedFockPlan(const core::System& system, integrals::IntegralData values,
                                    FockSpin spin, FockBackend backend, int device,

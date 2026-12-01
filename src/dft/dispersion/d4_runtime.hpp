@@ -34,6 +34,12 @@ struct D4ResourceUsage {
   std::uint32_t workspace_slots{};
 };
 
+/** Shared admission for a complete production correction, before allocating. */
+inline bool d4_runtime_atom_count_indexable(generativeqc_backend backend, std::uint64_t atoms) {
+  return d4_eeq_count_indexable(atoms) &&
+         (backend != GENERATIVEQC_BACKEND_CUDA || d4_cuda_member_indexable(atoms));
+}
+
 /** Allocation-free capacity for the same bounded ragged schedule as D4Plan.
  * Invalid shapes throw invalid_argument; a budget below the minimum schedule
  * throws bad_alloc. CUDA is a metadata selector even in CPU-only builds.

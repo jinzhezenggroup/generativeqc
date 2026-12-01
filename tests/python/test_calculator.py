@@ -23,6 +23,16 @@ def test_h2_energy_and_force_invariance() -> None:
     assert result.physical_residual_rms is None
 
 
+def test_unbudgeted_batch_does_not_require_a_resource_request() -> None:
+    atoms = [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))]
+    calculator = Calculator(method="rhf", basis="sto-3g", device="cpu")
+
+    with calculator.prepare_batch([atoms]) as batch:
+        result = batch.execute(properties=("energy",), strict=True)
+
+    assert result.items[0].energy == pytest.approx(-1.11671432506255, abs=2.0e-9)
+
+
 def test_precision_provenance_reports_the_policy_that_actually_ran() -> None:
     """The public policy round-trips and the provenance stays honest.
 
@@ -954,6 +964,7 @@ def test_dft_prepared_batch_preserves_order_isolates_failures_and_rebuilds_geome
         calculator.singlepoint(moved).energy, abs=2.0e-10
     )
     assert changed.items[1].status_message == "invalid argument"
+    assert changed.items[1].status_detail == "invalid batch item coordinates"
     assert changed_warm.items[0].warm_start_used
     # The malformed neighbor never mutates its valid fixed-geometry snapshot.
     assert changed_warm.items[1].warm_start_used

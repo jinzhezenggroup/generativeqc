@@ -35,3 +35,7 @@ actions. This is component qualification, not a complete Hessian timing.
 
 This supersedes only the owner-encoding admission described in
 `2026-11-27-wide-hessian-grid-fma-and-frozen-owner-encoding.md`.
+
+The [C2 local-fold decision](2026-11-29-hessian-exact-jk-frozen-local-fold.md)
+supersedes this encoding for the segmented sweep and retains the sparse-center
+capacity fixture.

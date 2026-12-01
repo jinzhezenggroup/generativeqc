@@ -69,14 +69,17 @@ def available_cc_library(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("available_cc_library")
 @pytest.mark.parametrize("method", ("df-rccsd(t)", "df-ccsd(t)"))
-@pytest.mark.parametrize("fitting", (None, "cuda", "auto", "none", True, False))
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("fitting", (None, "device", "auto", "none", True, False))
 def test_df_rccsdt_constructor_and_descriptor(
-    method: str, fitting: str | bool | None
+    method: str, device: str, fitting: str | bool | None
 ) -> None:
+    if fitting == "device":
+        fitting = device
     options = {} if fitting is None else {"density_fitting": fitting}
     calc = Calculator(
         method=method,
-        device="cuda",
+        device=device,
         auxiliary_basis="sto-3g",
         correlation_memory_budget_bytes=32 << 20,
         ccsd_max_iterations=75,
@@ -88,10 +91,13 @@ def test_df_rccsdt_constructor_and_descriptor(
     auxiliary = ctypes.c_void_p(1234)
     descriptor = calc._method_descriptor(auxiliary_basis=auxiliary)
     assert descriptor.method == _native.METHOD_DF_RCCSD_T
+    device_fitting_mode = (
+        _native.DENSITY_FITTING_CUDA
+        if device == "cuda"
+        else _native.DENSITY_FITTING_CPU_REFERENCE
+    )
     assert descriptor.density_fitting_mode == (
-        _native.DENSITY_FITTING_AUTO
-        if fitting == "auto"
-        else _native.DENSITY_FITTING_CUDA
+        _native.DENSITY_FITTING_AUTO if fitting == "auto" else device_fitting_mode
     )
     assert descriptor.density_fitting_auxiliary_basis == auxiliary.value
     assert descriptor.density_fitting_relative_threshold == 1e-10
@@ -109,13 +115,21 @@ def test_df_rccsdt_constructor_and_descriptor(
 @pytest.mark.parametrize(
     "options,error,match",
     (
-        ({"device": "cpu"}, NotImplementedError, "requires device='cuda'"),
         ({"auxiliary_basis": None}, ValueError, "explicit auxiliary_basis"),
-        ({"density_fitting": "cpu"}, NotImplementedError, "CUDA density fitting"),
+        (
+            {"density_fitting": "cpu"},
+            NotImplementedError,
+            "density fitting must match its device",
+        ),
         (
             {"density_fitting": "cpu_reference"},
             NotImplementedError,
-            "CUDA density fitting",
+            "density fitting must match its device",
+        ),
+        (
+            {"device": "cpu", "density_fitting": "cuda"},
+            NotImplementedError,
+            "density fitting must match its device",
         ),
         ({"precision": "auto"}, ValueError, "require precision='fp64'"),
         ({"screening_tolerance": 1e-12}, ValueError, "screening_tolerance=0"),

@@ -637,7 +637,9 @@ DirectJkMatrices build_shell_direct_jk(const ResolvedFockBuild& strategy,
   trace.number("computed_shell_quartets", work.computed_quartets);
   trace.number("computed_primitive_quartets", work.computed_primitive_quartets);
   trace.number("cached_shell_quartets", work.cached_quartets);
+#ifdef __EMSCRIPTEN__
   trace.number("compressed_shell_quartets", work.compressed_quartets);
+#endif
   if (spec.coulomb.present) {
     for (std::size_t row = 0; row < basis; ++row)
       for (std::size_t column = 0; column < row; ++column)

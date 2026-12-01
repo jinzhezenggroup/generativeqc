@@ -233,9 +233,9 @@ Changing the policy of an existing prepared batch requires preparing a new batch
 ## Bounds and fallback
 
 `maximum_numeric_bytes` bounds the preliminary phase's numeric payload using a
-conservative preflight. The Hückel default (`None`) uses the checked per-system
-preparation bound, so a larger basis does not by itself trigger a skip. Other
-providers default to 256 MiB. An explicit positive cap still skips preparation
+conservative preflight. MINAO and Hückel default to the checked per-system
+preparation bound, so a fixed byte cap does not exclude larger bases. HF and
+LDA default to 256 MiB. An explicit positive cap still skips preparation
 when it is below the estimate. Object headers, allocator/BLAS storage and the
 retained target owner are outside this cap.
 

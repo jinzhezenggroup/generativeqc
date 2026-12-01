@@ -254,8 +254,11 @@ ScfResult run_uks_impl(
          (correction.spec.exchange.approximation == FockApproximation::DensityFitted &&
           strategy.spec.exchange.approximation == FockApproximation::DensityFitted)) &&
         correction.spec.exchange.op == FockOperator::LongRange;
-    if (!primary_exchange || !correction_exchange)
-      throw std::invalid_argument("RSH UKS requires full-range primary K plus a matched LR owner");
+    const bool no_short_range = !strategy.spec.exchange.present &&
+                                strategy.backend == FockBackend::Cpu &&
+                                correction.spec.exchange.approximation == FockApproximation::Exact;
+    if ((!primary_exchange && !no_short_range) || !correction_exchange)
+      throw std::invalid_argument("RSH UKS requires a matched primary and LR owner");
   }
   if (options.xc_density_route != dft::XcDensityRoute::DensityMatrix)
     throw std::invalid_argument("UKS occupied-factor XC has not been implemented");
@@ -637,9 +640,10 @@ ScfResult run_uks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
 ScfResult run_semilocal_uks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
                             const dft::MolecularGrid& grid, const ScfOptions& options,
                             const dft::SemilocalPointProgram& program,
-                            const std::vector<double>* initial_density) {
+                            const std::vector<double>* initial_density,
+                            const PreparedFockPlan* long_range_correction) {
   dft::validate_semilocal_point_program(program);
-  return run_uks_impl(plan, nullptr, basis, grid, options, SpinXcEvaluator(program),
+  return run_uks_impl(plan, long_range_correction, basis, grid, options, SpinXcEvaluator(program),
                       program.identifier, initial_density, nullptr);
 }
 

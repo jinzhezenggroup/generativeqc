@@ -41,17 +41,19 @@ inline D4Parameters r2scan3c_d4_parameters() {
           p.cn_cutoff,           p.pair_cutoff, p.atm_cutoff, p.ga, p.gc};
 }
 
-inline constexpr int kEEQMaximumAtoms = kD4MaximumAtoms;
 inline constexpr double kEEQCutoff =
     ::generativeqc::generated::method_parameters::r2scan3cD4ChargeCnCutoff();
 inline constexpr double kSqrtTwoOverPi = 0.7978845608028653558798921198687637;
 
 GENERATIVEQC_D4_EEQ_HD inline std::size_t eeq2019_workspace_elements(int atoms) {
-  if (atoms < 0 || atoms > kEEQMaximumAtoms) return 0;
+  if (atoms < 0 || atoms > kD4IndexableAtoms) return 0;
   const std::size_t n = static_cast<std::size_t>(atoms);
   const std::size_t m = n + 1;
-  // Raw CN + d(charge RHS)/d(raw CN) + LU(A) + solution + response RHS columns.
-  return 2 * n + m * m + m + 3 * n * m;
+  // Two CN vectors, a solution, pivots, the LU matrix and the response RHS columns.
+  constexpr auto limit = static_cast<std::size_t>(-1) / sizeof(double);
+  const auto vectors = 2 * n + 2 * m;
+  const auto rows = m + 3 * n;
+  return vectors <= limit && rows <= (limit - vectors) / m ? vectors + rows * m : 0;
 }
 
 namespace eeq_detail {
@@ -143,8 +145,9 @@ GENERATIVEQC_D4_EEQ_HD inline D4Status validate(int n, const std::int32_t* z, co
                                                 const double* charges, const double* dqdr,
                                                 bool* complete) {
   *complete = true;
-  if (n < 0 || n > kEEQMaximumAtoms) return D4Status::unsupported;
-  if (!eeq_detail::finite(total_charge) || workspace_size < eeq2019_workspace_elements(n))
+  const auto required = eeq2019_workspace_elements(n);
+  if (!required) return D4Status::unsupported;
+  if (!eeq_detail::finite(total_charge) || workspace_size < required)
     return D4Status::invalid_argument;
   if (n == 0) return total_charge == 0.0 ? D4Status::success : D4Status::invalid_argument;
   if (!z || !xyz || !workspace || !charges || !dqdr) return D4Status::invalid_argument;
@@ -186,6 +189,7 @@ struct Layout {
   double* rhs_cn_response;
   double* lu;
   double* solution;
+  double* pivots;     // Signed int pivot indices are exact in the double workspace.
   double* responses;  // 3*n columns, each length m.
 };
 
@@ -195,7 +199,7 @@ GENERATIVEQC_D4_EEQ_HD inline Layout layout(int n, double* workspace) {
   double* rhs_cn_response = raw_cn + n;
   double* lu = rhs_cn_response + n;
   double* solution = lu + static_cast<std::size_t>(m) * m;
-  return {m, raw_cn, rhs_cn_response, lu, solution, solution + m};
+  return {m, raw_cn, rhs_cn_response, lu, solution, solution + m, solution + 2 * m};
 }
 
 // Expects a zeroed workspace. Builds raw CN, the bordered EEQ matrix and RHS.
@@ -293,10 +297,9 @@ GENERATIVEQC_D4_EEQ_HD inline void response_rhs(int n, const std::int32_t* z, co
 }
 
 // Solve one response column in place; false is a numerical failure.
-GENERATIVEQC_D4_EEQ_HD inline bool solve_response(int n, Layout w, const int* pivots,
-                                                  int coordinate) {
+GENERATIVEQC_D4_EEQ_HD inline bool solve_response(int n, Layout w, int coordinate) {
   double* rhs = w.responses + static_cast<std::size_t>(coordinate) * w.m;
-  if (!eeq_detail::lu_solve(w.lu, w.m, pivots, rhs)) return false;
+  if (!eeq_detail::lu_solve(w.lu, w.m, w.pivots, rhs)) return false;
   for (int i = 0; i < n; ++i)
     if (!eeq_detail::finite(rhs[i])) return false;
   return true;
@@ -343,13 +346,12 @@ GENERATIVEQC_D4_EEQ_HD inline D4Status evaluate_eeq2019_with_tables(
   status = eeq_stage::assemble(n, z, xyz, total_charge, t, w);
   if (status != D4Status::success) return status;
 
-  int pivots[kEEQMaximumAtoms + 1]{};
-  if (!lu_factor(w.lu, m, pivots) || !lu_solve(w.lu, m, pivots, w.solution))
+  if (!lu_factor(w.lu, m, w.pivots) || !lu_solve(w.lu, m, w.pivots, w.solution))
     return D4Status::numerical_failure;
 
   eeq_stage::response_rhs(n, z, xyz, t, w);
   for (int coordinate = 0; coordinate < 3 * n; ++coordinate)
-    if (!eeq_stage::solve_response(n, w, pivots, coordinate)) return D4Status::numerical_failure;
+    if (!eeq_stage::solve_response(n, w, coordinate)) return D4Status::numerical_failure;
   // Transactional publication: outputs are untouched until every response solve succeeds.
   for (int i = 0; i < n; ++i) charges[i] = w.solution[i];
   for (int coordinate = 0; coordinate < 3 * n; ++coordinate)
@@ -367,10 +369,18 @@ inline D4Status evaluate_eeq2019(int n, const std::int32_t* z, const double* xyz
 }
 
 GENERATIVEQC_D4_EEQ_HD inline std::size_t complete_d4_eeq_workspace_elements(int atoms) {
-  if (atoms < 0 || atoms > kD4MaximumAtoms) return 0;
+  constexpr auto limit = static_cast<std::size_t>(-1) / sizeof(double);
+  const auto eeq = eeq2019_workspace_elements(atoms);
+  const auto fixed = d4_unbounded_workspace_elements(atoms);
+  if (!eeq || (atoms && !fixed) || fixed > limit - eeq) return 0;
   const std::size_t n = static_cast<std::size_t>(atoms);
-  return eeq2019_workspace_elements(atoms) + d4_workspace_elements(atoms) + n + 3 * n * n + n +
-         3 * n;
+  // The remaining arrays are charges, Cartesian charge Jacobian, dE/dq and dE/dR.
+  const auto width = 3 * n + 5;
+  return n <= (limit - eeq - fixed) / width ? eeq + fixed + width * n : 0;
+}
+
+inline bool d4_eeq_count_indexable(std::uint64_t atoms) {
+  return atoms <= kD4IndexableAtoms && complete_d4_eeq_workspace_elements(static_cast<int>(atoms));
 }
 
 // Qualification/oracle-only complete molecular D4 EEQ composition retained from

@@ -5,7 +5,13 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, GridSpec, KsOptions
+from generativeqc import (
+    Calculator,
+    GridSpec,
+    HostResources,
+    KsOptions,
+    ResourceAllocationError,
+)
 from generativeqc._dft_gradient import StationaryDerivativeContract, StationaryKsState
 from generativeqc._stationary_cpu import complete_rks_gradient_diagnostic
 from generativeqc.basis import (
@@ -64,6 +70,8 @@ def reference(
     if method.startswith("b3lyp"):
         # Pin the Gaussian/VWN-RPA definition independently of native admission.
         solver.xc = "0.08*LDA_X+0.72*GGA_X_B88+0.19*LDA_C_VWN_RPA+0.81*GGA_C_LYP+0.2*HF"
+    elif method.startswith("pbe0"):
+        solver.xc = "0.75*GGA_X_PBE+0.25*HF,GGA_C_PBE"
     else:
         solver.xc = "PBE" if method.startswith("pbe") else "LDA_X,LDA_C_PW"
     solver.grids.coords = np.array(state.grid.points)
@@ -131,6 +139,86 @@ def ecp_auxiliary_basis(representation: str) -> tuple[dict[str, typing.Any], Bas
         representation=representation,
     )
     return raw_auxiliary, auxiliary
+
+
+@pytest.mark.parametrize("method,spin", [("pbe0-rks", 0), ("pbe0-uks", 1)])
+@pytest.mark.parametrize("representation", ["cartesian", "spherical"])
+def test_native_cpu_ecp_pbe0_fitted_jk(
+    method: str, spin: int, representation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check fitted J and K, the ECP gradient and auxiliary-center response."""
+    forbid_python_force(monkeypatch)
+    atoms, orbital, molecule = fixture(spin=spin, representation=representation)
+    raw_auxiliary, auxiliary = ecp_auxiliary_basis(representation)
+    calculator = Calculator(
+        method=method,
+        device="cpu",
+        basis=orbital,
+        auxiliary_basis=auxiliary,
+        density_fitting="cpu",
+        ks_options=KsOptions(grid=GRID),
+        max_iterations=150,
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+        screening_tolerance=1e-13,
+    )
+    with (
+        calculator.prepare_batch(
+            [atoms], charges=[spin], multiplicities=[spin + 1]
+        ) as prepared,
+        NativeAO(
+            atoms,
+            basis=orbital,
+            representation=representation,
+            charge=spin,
+            multiplicity=spin + 1,
+        ) as ao,
+    ):
+        assert prepared._native_dft_force_eligible(0)
+        results = tuple(
+            prepared.execute(strict=True, properties=("energy", "forces")).items[0]
+            for _ in range(2)
+        )
+        state = StationaryKsState.from_native(prepared, ao)
+        try:
+            assert state._source.hamiltonian == "scalar-semilocal-ecp"
+            assert state._source.ecp_cores == (10, 0)
+            assert state._source.fock_provider_proof()[:2] == (
+                "density-fitted",
+                "density-fitted",
+            )
+            energy, gradient = reference(
+                molecule, state, method, auxiliary=raw_auxiliary
+            )
+        finally:
+            state._source.close()
+        for result in results:
+            assert result.executed_backend == "cpu_reference"
+            np.testing.assert_allclose(result.energy, energy, atol=2e-8, rtol=0)
+            np.testing.assert_allclose(result.forces, -gradient, atol=1e-7, rtol=0)
+
+
+@pytest.mark.parametrize("case", ["no-auxiliary", "materialized-derivatives"])
+def test_native_cpu_ecp_pbe0_fitted_jk_refuses_unsupported_context(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    atoms, orbital, _ = fixture(representation="spherical")
+    _, auxiliary = ecp_auxiliary_basis("spherical")
+    if case == "materialized-derivatives":
+        monkeypatch.setenv("GENERATIVEQC_CPU_DF_MATERIALIZED_DERIVATIVES", "1")
+    calculator = Calculator(
+        method="pbe0-rks",
+        device="cpu",
+        basis=orbital,
+        auxiliary_basis=None if case == "no-auxiliary" else auxiliary,
+        density_fitting="cpu",
+        ks_options=KsOptions(grid=GRID),
+    )
+    with (
+        pytest.raises(NotImplementedError, match="DFT ECP density fitting"),
+        calculator.prepare_batch([atoms]),
+    ):
+        pytest.fail("an unsupported ECP fitting context was prepared")
 
 
 @pytest.mark.parametrize("method", ["lda-rks", "lda-uks", "pbe-rks", "pbe-uks"])
@@ -235,6 +323,56 @@ def test_cpu_ecp_density_fitting_auto_rejects_other_profiles(method: str) -> Non
         NotImplementedError, match="ECP density-fitting execution is not yet validated"
     ):
         calculator.prepare_batch([atoms])
+
+
+@pytest.mark.parametrize("method,spin", [("lda-rks", 0), ("pbe-uks", 1)])
+@pytest.mark.parametrize("fitting", ["cpu", "auto"])
+def test_cpu_ecp_df_j_shared_host_cap(
+    method: str, spin: int, fitting: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native allocation admission uses the same peak as the fitted ECP quote."""
+    forbid_python_force(monkeypatch)
+    atoms, orbital, _ = fixture(spin=spin, representation="spherical")
+    _, auxiliary = ecp_auxiliary_basis("spherical")
+    calculator = Calculator(
+        method=method,
+        basis=orbital,
+        auxiliary_basis=auxiliary,
+        density_fitting=fitting,
+        initial_guess=None,
+        ks_options=KsOptions(grid=GRID),
+    )
+    fleet = {"charges": [spin], "multiplicities": [spin + 1]}
+    properties = ("energy", "forces")
+    plan = calculator.estimate_resources(
+        [atoms], properties=properties, **fleet
+    ).require_feasible()
+    peak = plan.peak_bytes["host"]
+    retained = plan.resident_bytes["host"]
+    with HostResources(peak - 1) as pool:
+        before = pool.snapshot()
+        with pytest.raises(ResourceAllocationError):
+            calculator.prepare_batch(
+                [atoms], resource_plan=plan, host_resources=pool, **fleet
+            )
+        assert pool.snapshot() == before
+    with calculator.prepare_batch([atoms], **fleet) as unbudgeted:
+        expected = unbudgeted.execute(strict=True, properties=properties).items[0]
+    with HostResources(peak) as pool:
+        with calculator.prepare_batch(
+            [atoms], resource_plan=plan, host_resources=pool, **fleet
+        ) as prepared:
+            receipt = pool.snapshot()
+            assert (
+                receipt.retained_bytes,
+                receipt.workspace_bytes,
+                receipt.owner_count,
+            ) == (retained, peak - retained, 1)
+            actual = prepared.execute(strict=True, properties=properties).items[0]
+            assert pool.snapshot() == receipt
+            np.testing.assert_array_equal(actual.forces, expected.forces)
+            assert actual.energy == expected.energy
+        assert pool.snapshot().owner_count == 0
 
 
 @pytest.mark.parametrize("method", ["lda-rks", "pbe-rks", "lda-uks", "pbe-uks"])

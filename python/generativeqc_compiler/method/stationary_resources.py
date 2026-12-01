@@ -15,7 +15,6 @@ from generativeqc_compiler.xc.grid_phased import PhasedBeckePlan
 GEOMETRY_MAX_LANES = 2048
 GEOMETRY_MAX_SCRATCH_BYTES = 16777216
 GEOMETRY_THREADS = 32
-BECKE_COOPERATIVE_MAX_ATOMS = 128
 BECKE_RETAINED_MAX_ATOMS = 32
 BECKE_PAIR_TILE_ROWS = 4
 BECKE_COOPERATIVE_THREADS = 128
@@ -24,6 +23,8 @@ BECKE_COOPERATIVE_CONTROL_BYTES = 16
 # Topology stores atom IDs and primitive ranges in signed int64. Admission
 # below is tighter where a derived allocation or complete work would not fit.
 STATIONARY_INDEX_MAX = (1 << 63) - 1
+# The downstream CUDA grid contractions use signed 32-bit point extents.
+STATIONARY_MAX_TILE_POINTS = (1 << 31) - 1
 _SIZE_MAX = (1 << 64) - 1
 _TileLayout = TypeVar("_TileLayout")
 
@@ -56,11 +57,17 @@ def plan_stationary_cuda_grid_schedule(
     if type(grid_points) is not int or not 1 <= grid_points <= _SIZE_MAX:
         raise ValueError("stationary CUDA grid_points must be a positive uint64")
     if tile_points is not None and (
-        type(tile_points) is not int or not 1 <= tile_points <= 4096
+        type(tile_points) is not int
+        or not 1 <= tile_points <= STATIONARY_MAX_TILE_POINTS
     ):
-        raise ValueError("stationary CUDA tile_points must be None or in [1,4096]")
-    if type(preferred_tile_points) is not int or not 1 <= preferred_tile_points <= 4096:
-        raise ValueError("stationary CUDA preferred_tile_points must be in [1,4096]")
+        raise ValueError("stationary CUDA tile_points must be None or a positive int32")
+    if (
+        type(preferred_tile_points) is not int
+        or not 1 <= preferred_tile_points <= STATIONARY_MAX_TILE_POINTS
+    ):
+        raise ValueError(
+            "stationary CUDA preferred_tile_points must be a positive int32"
+        )
     candidates = (
         (tile_points,)
         if tile_points is not None
@@ -120,7 +127,7 @@ def plan_stationary_cuda_grid_work(
     for name, value, cap in (
         ("atoms", atoms, STATIONARY_INDEX_MAX),
         ("grid_points", grid_points, 1 << 40),
-        ("tile_points", tile_points, 4096),
+        ("tile_points", tile_points, STATIONARY_MAX_TILE_POINTS),
         ("max_pending_tiles", max_pending_tiles, 4096),
         ("max_pending_pair_visits", max_pending_pair_visits, 1 << 40),
     ):
@@ -186,7 +193,7 @@ def stationary_cuda_allocation_bytes(
     """Exact arena bytes, including both lane panels and the error reserve."""
     _validate_basis_shape(atoms, aos, primitives)
     for name, value, cap in (
-        ("points", points, 4096),
+        ("points", points, STATIONARY_MAX_TILE_POINTS),
         ("tasks", tasks, 4096),
         ("spins", spins, 2),
         ("sources", sources, 128),
@@ -258,9 +265,7 @@ def plan_stationary_cuda_resources(
     whitelist is needed by the generated arithmetic or synchronization.
     """
     if cooperative_becke is None:
-        cooperative_becke = (
-            type(atoms) is int and 12 <= atoms <= BECKE_COOPERATIVE_MAX_ATOMS
-        )
+        cooperative_becke = type(atoms) is int and atoms >= 12
     if type(cooperative_becke) is not bool:
         raise ValueError("cooperative Becke selection must be boolean")
     if type(phased_becke) is not bool:
@@ -298,23 +303,30 @@ def plan_stationary_cuda_resources(
     if center_bytes > budget_bytes - allocation:
         center_bytes = 0
     becke_threads, shared_bytes = 1, 0
-    retained_rows = min(BECKE_PAIR_TILE_ROWS, atoms - 1)
-    state_count = (
-        atoms * (atoms - 1) // 2
-        if atoms <= BECKE_RETAINED_MAX_ATOMS
-        else retained_rows * (2 * atoms - retained_rows - 1) // 2
-    )
-    required_shared = (
-        BECKE_COOPERATIVE_CONTROL_BYTES + BECKE_PAIR_STATE_BYTES * state_count
-    )
     if (
         cooperative_becke
-        and 1 < atoms <= BECKE_COOPERATIVE_MAX_ATOMS
+        and atoms > 1
         and target.maximum_threads_per_block >= BECKE_COOPERATIVE_THREADS
-        and required_shared
-        <= min(target.shared_memory_per_block, target.tuning_maximum_shared_bytes)
     ):
-        becke_threads, shared_bytes = BECKE_COOPERATIVE_THREADS, required_shared
+        shared_limit = min(
+            target.shared_memory_per_block, target.tuning_maximum_shared_bytes
+        )
+        if atoms <= BECKE_RETAINED_MAX_ATOMS:
+            state_counts = (atoms * (atoms - 1) // 2,)
+        else:
+            state_counts = (
+                rows * (2 * atoms - rows - 1) // 2
+                for rows in range(BECKE_PAIR_TILE_ROWS, 0, -1)
+            )
+        # Narrow the strip before abandoning cooperation; the full small-
+        # system pair table still keeps its one-pass retention contract.
+        for state_count in state_counts:
+            required = (
+                BECKE_COOPERATIVE_CONTROL_BYTES + BECKE_PAIR_STATE_BYTES * state_count
+            )
+            if required <= shared_limit:
+                becke_threads, shared_bytes = BECKE_COOPERATIVE_THREADS, required
+                break
     phase_bytes = 0
     # Qualification-only opt-in. Preserve the lane count, integral reserve and
     # bounded route; never evict a concurrent owner to admit a pair cache.

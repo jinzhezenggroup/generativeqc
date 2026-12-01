@@ -77,6 +77,7 @@ def _rhf_hvp_cuda_assembly(
     relaxation_compiler: object,
     relaxation_budget_bytes: int,
     assembly_budget_bytes: int,
+    assembly_max_nuclear_pairs: int | None,
 ) -> RHFHVPResult:
     """Assemble frozen, nuclear and relaxation HVP terms on one CUDA owner."""
     from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
@@ -110,6 +111,7 @@ def _rhf_hvp_cuda_assembly(
         natoms=state.nat,
         device_id=device_id,
         budget_bytes=assembly_budget_bytes,
+        max_nuclear_pairs=assembly_max_nuclear_pairs,
     ) as owner:
         nuclear_started = time.perf_counter()
         owner.reset_nuclear(state.coords, state.Z, vector)
@@ -270,6 +272,7 @@ def rhf_hvp(
     relaxation_budget_bytes: int = 64 << 20,
     assembly_backend: str = "host",
     assembly_budget_bytes: int = 8 << 20,
+    assembly_max_nuclear_pairs: int | None = None,
 ) -> RHFHVPResult:
     """Apply the complete conventional RHF molecular Hessian to one direction.
 
@@ -278,6 +281,9 @@ def rhf_hvp(
     then contract Tr[H1_R D1(v)] - Tr[S1_R W1(v)] shell-locally for every
     output coordinate. No molecular Hessian, all-coordinate H1/S1 tensor, or
     coordinate-by-coordinate ERI derivative tensor is allocated.
+
+    CUDA assembly bounds nuclear pair visits per direction by
+    ``assembly_max_nuclear_pairs`` (16,777,216 when omitted).
 
     CPU remains the default second-integral HVP backend. CUDA may be selected
     independently for directional H1/S1, direct J/K/response residency, the
@@ -317,6 +323,7 @@ def rhf_hvp(
             relaxation_compiler=relaxation_compiler,
             relaxation_budget_bytes=relaxation_budget_bytes,
             assembly_budget_bytes=assembly_budget_bytes,
+            assembly_max_nuclear_pairs=assembly_max_nuclear_pairs,
         )
     _checked_second_hvp_options(
         second_backend, second_compiler, device_id, second_budget_bytes

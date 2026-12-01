@@ -53,6 +53,8 @@ _OPERATION_GROUPS: dict[str, tuple[str, ...]] = {
         "min",
     ),
     "shape-transform": (
+        "concat",
+        "stack",
         "reshape_explicit_indices",
         "permute_dims",
         "reshape",
@@ -80,6 +82,15 @@ _OPERATION_GROUPS: dict[str, tuple[str, ...]] = {
         "tensordot",
         "vecdot",
         "einsum_extension",
+    ),
+    "linalg-extension": (
+        "linalg.diagonal",
+        "linalg.matmul",
+        "linalg.matrix_transpose",
+        "linalg.outer",
+        "linalg.tensordot",
+        "linalg.trace",
+        "linalg.vecdot",
     ),
 }
 
@@ -122,6 +133,8 @@ SUPPORTED_FUNCTIONS = frozenset(
         "prod",
         "max",
         "min",
+        "concat",
+        "stack",
         "reshape_explicit_indices",
         "permute_dims",
         "reshape",
@@ -145,6 +158,13 @@ SUPPORTED_FUNCTIONS = frozenset(
         "vecdot",
         "matrix_transpose",
         "einsum_extension",
+        "linalg.diagonal",
+        "linalg.matmul",
+        "linalg.matrix_transpose",
+        "linalg.outer",
+        "linalg.tensordot",
+        "linalg.trace",
+        "linalg.vecdot",
     }
 )
 
@@ -158,6 +178,7 @@ _OPERATION_DTYPES: dict[str, str] = {
     "shape-transform": "bool|float32|float64 (generic-array restrictions)",
     "static-indexing": "bool|float32|float64 (generic-array restrictions)",
     "tensor-algebra": "float32|float64",
+    "linalg-extension": "float32|float64",
 }
 
 _AD_STATUS: dict[str, str] = {
@@ -170,10 +191,21 @@ _AD_STATUS: dict[str, str] = {
     "shape-transform": "operation-dependent-TensorIR-rule",
     "static-indexing": "operation-dependent-TensorIR-rule",
     "tensor-algebra": "TensorIR-rule-if-explicitly-differentiable",
+    "linalg-extension": "TensorIR-rule-if-explicitly-differentiable",
 }
 
 # Only reviewed keyword constraints are enumerated; empty means not audited.
 _AUDITED_KEYWORDS: dict[str, dict[str, str]] = {
+    "concat": {
+        "axis": "static-signed-int|None; None-flattens-in-C-order",
+        "arrays": "static-list|tuple; 1..64 generic arrays; matching non-joined dimensions",
+        "capture": "bool-only or finite-real-float-promotion; no-mixed-bool-and-real",
+    },
+    "stack": {
+        "axis": "static-signed-int; within-output-rank",
+        "arrays": "static-list|tuple; 1..64 same-shaped generic arrays",
+        "capture": "bool-only or finite-real-float-promotion; no-mixed-bool-and-real",
+    },
     "var": {
         "axis": "static-int|tuple|None; signed; unique; empty-tuple-zero",
         "keepdims": "bool; generic-arrays-only",
@@ -266,6 +298,16 @@ _AUDITED_KEYWORDS: dict[str, dict[str, str]] = {
     "einsum_extension": {
         "equation": "explicit-output; no ellipsis",
     },
+    "linalg.diagonal": {
+        "offset": "static signed Python integer; scientific arrays require zero",
+        "capture": "rank 2..52; position count <= 65536; scientific domains must match",
+    },
+    "linalg.trace": {
+        "offset": "static signed Python integer; scientific arrays require zero",
+        "dtype": "None|float32|float64; explicit dtype only on generic arrays",
+        "capture": "rank 2..52; generic position count <= 65536; scientific domains must match",
+    },
+    "linalg.outer": {"capture": "two rank-one real inputs; generic real promotion"},
 }
 
 # Retain the existing capability IDs while identifying their callable endpoints.
@@ -345,6 +387,8 @@ _NATIVE_CPU_OPERATIONS = frozenset(
         "full_like",
         "sum",
         "mean",
+        "concat",
+        "stack",
         "reshape_explicit_indices",
         "permute_dims",
         "reshape",
@@ -367,6 +411,13 @@ _NATIVE_CPU_OPERATIONS = frozenset(
         "tensordot",
         "vecdot",
         "einsum_extension",
+        "linalg.diagonal",
+        "linalg.matmul",
+        "linalg.matrix_transpose",
+        "linalg.outer",
+        "linalg.tensordot",
+        "linalg.trace",
+        "linalg.vecdot",
     }
 )
 
@@ -390,12 +441,18 @@ _NATIVE_CPU_NOTES: dict[str, str] = {
     ),
     "broadcast_shapes": "python-static-shape; no-native-operation",
     "broadcast_arrays": "unpack-tuple-into-array-or-mapping-trace-outputs",
+    "concat": "disjoint-materialized-copies; no-dtype-conversion; float64-first-order-AD",
+    "stack": "reshape-then-concat; no-dtype-conversion; float64-first-order-AD",
     "pow": "static-exact-scalar-exponent; strictly-positive-base",
     "log": "strictly-positive-input",
     "sqrt": "nonnegative-input",
     "divide": "nonzero-denominator",
     "reciprocal": "nonzero-input; generic-arrays-only",
 }
+
+_NATIVE_CUDA_QUALIFIED = frozenset(
+    {"concat", "stack", "linalg.diagonal", "linalg.outer", "linalg.trace"}
+)
 
 
 def _operation_matrix() -> dict[str, dict[str, object]]:
@@ -423,7 +480,15 @@ def _operation_matrix() -> dict[str, dict[str, object]]:
                 if name in _NATIVE_CPU_OPERATIONS
                 else "not-qualified",
             ),
-            "native_cuda": False,
+            "native_cuda": name in _NATIVE_CUDA_QUALIFIED,
+            "native_cuda_dtypes": (
+                ("float32", "float64") if name in _NATIVE_CUDA_QUALIFIED else ()
+            ),
+            "native_cuda_notes": (
+                "finite-fp32-fp64; admitted-keywords-only; first-order-AD; host-io"
+                if name in _NATIVE_CUDA_QUALIFIED
+                else "not-individually-qualified-by-this-matrix"
+            ),
             "audited_keywords": dict(_AUDITED_KEYWORDS.get(name, {})),
             **_OPERATION_OVERRIDES.get(name, {}),
         }
