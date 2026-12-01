@@ -103,12 +103,6 @@ class StationaryOwner final : public PlainBatch, public KsBatchOwnerPort {
       std::size_t, Work&, std::string&, const Matrices*, const Matrices*, bool) override {
     std::abort();
   }
-  generativeqc_status cpu_semilocal_compat_gradient(std::size_t, const Token&,
-      const Matrices&, std::size_t, std::vector<double>&, std::size_t, std::uint64_t&,
-      std::string&) override { std::abort(); }
-  generativeqc_status cpu_nonlocal_compat_gradient(std::size_t, const Token&,
-      const Matrices&, std::size_t, std::vector<double>&, std::size_t,
-      std::array<std::uint64_t, 2>&, std::string&) override { std::abort(); }
   generativeqc_status density_fitted_integral_gradient(std::size_t, const Token&,
       const Matrices&, const Matrices&, std::vector<double>&, std::size_t, Work&,
       std::string&) override { std::abort(); }

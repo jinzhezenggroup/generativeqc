@@ -7,6 +7,7 @@
 
 #include "api/ks_dispersion.hpp"
 #include "dft/grid.hpp"
+#include "generativeqc/method_catalog.h"
 #include "methods/method.hpp"
 #include "molecule/basis.hpp"
 #include "molecule/basis_geometry_identity.hpp"
@@ -88,6 +89,15 @@ void validate_bound_basis(const Method& method, const core::System& system) {
 
 }  // namespace generativeqc::methods::named_ks
 
+extern "C" const char* generativeqc_r2scan3c_basis_record_v1(void) {
+  const auto* method = generativeqc::methods::named_ks::find_method("r2scan-3c-rks");
+  if (!method || method->bound_basis != &generativeqc::methods::named_ks::generated::kBoundBasis ||
+      method->basis_name != generativeqc::methods::named_ks::generated::kBoundBasisName ||
+      method->basis_identity != generativeqc::methods::named_ks::generated::kBoundBasisIdentity)
+    return nullptr;
+  return generativeqc::methods::named_ks::generated::kBoundBasisCanonicalJson;
+}
+
 namespace {
 bool valid_method_identity(std::string_view identity) noexcept {
   return identity.size() == 64 && std::all_of(identity.begin(), identity.end(), [](char digit) {
@@ -166,6 +176,14 @@ generativeqc_status catalog_binding(const char* name, std::size_t name_size,
       else
         binding.correction_role = GENERATIVEQC_KS_CATALOG_CORRECTION_DETACHED;
     }
+    if constexpr (requires { binding.graph_data; }) {
+      const auto& graph =
+          generativeqc::methods::named_ks::generated::kGraphs[static_cast<std::size_t>(
+              entry - generativeqc::methods::named_ks::generated::kMethods.data())];
+      binding.graph_data = graph.data.data();
+      binding.graph_size = graph.data.size();
+      binding.manifest_identity = graph.manifest_identity.data();
+    }
   }
   *output = binding;
   return GENERATIVEQC_STATUS_SUCCESS;
@@ -181,6 +199,12 @@ extern "C" generativeqc_status generativeqc_ks_catalog_lookup_v1(
 extern "C" generativeqc_status generativeqc_ks_catalog_lookup_v2(
     const char* name, std::size_t name_size, generativeqc_backend backend,
     generativeqc_ks_catalog_binding_v2* output) {
+  return catalog_binding(name, name_size, backend, output);
+}
+
+extern "C" generativeqc_status generativeqc_ks_catalog_lookup_v3(
+    const char* name, std::size_t name_size, generativeqc_backend backend,
+    generativeqc_ks_catalog_binding_v3* output) {
   return catalog_binding(name, name_size, backend, output);
 }
 

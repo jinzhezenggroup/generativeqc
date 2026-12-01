@@ -264,26 +264,14 @@ def test_heavy_resource_boundary_replay(
     plan = Calculator(
         basis=basis, device=device, method=method, **scf_options(symbol)
     ).estimate_resources([atoms], charges=[mol.charge], multiplicities=[spin + 1])
+    plan.require_feasible()
     if symbol == "Au" and device == "cuda":
         assert mol.nao_nr() == 23
-        assert plan.status == "unsupported"
-        with pytest.raises(NotImplementedError, match="<=16 public AOs"):
-            plan.require_feasible()
-        # Qualify numerical replay without inventing a larger CUDA inventory.
-        budget = None
-        with pytest.raises(NotImplementedError, match="<=16 public AOs"):
-            Calculator(
-                basis=basis,
-                device=device,
-                method=method,
-                resource_budget=ResourceBudget(device_bytes=1 << 30),
-            ).prepare_batch([atoms], charges=[mol.charge], multiplicities=[spin + 1])
-    else:
-        plan.require_feasible()
-        budget = ResourceBudget(
-            host_bytes=plan.peak_bytes["host"],
-            device_bytes=plan.peak_bytes.get("device"),
-        )
+        assert dict(plan.selections)["hf"] == "cuda-prepared-direct"
+    budget = ResourceBudget(
+        host_bytes=plan.peak_bytes["host"],
+        device_bytes=plan.peak_bytes.get("device"),
+    )
     calculator = Calculator(
         basis=basis,
         device=device,
@@ -307,7 +295,7 @@ def test_heavy_resource_boundary_replay(
         restored = batch.execute(coordinates=[mol.atom_coords()], strict=True).items[0]
         np.testing.assert_allclose(restored.energy, initial.energy, atol=2e-10, rtol=0)
         np.testing.assert_allclose(restored.forces, initial.forces, atol=2e-8, rtol=0)
-        if device == "cuda" and budget is not None:
+        if device == "cuda":
             ledger = batch.resource_diagnostics["observation"]["device_ledger"]
             assert ledger["rejected_allocations"] == 0
             assert 0 < ledger["peak_bytes"] <= ledger["limit_bytes"]

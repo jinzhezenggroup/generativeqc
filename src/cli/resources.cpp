@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <string_view>
 #include <vector>
 
@@ -33,6 +34,8 @@ extern "C" int generativeqc_resource_small_hf_cuda_v2(std::size_t, std::size_t, 
                                                       const std::size_t*, std::size_t, std::size_t,
                                                       int, double, double, std::uint64_t*,
                                                       std::size_t);
+extern "C" generativeqc_status generativeqc_resource_hf_cuda_prepared_quote_v1(
+    const generativeqc_batch*, unsigned, std::uint64_t*, std::size_t);
 extern "C" int generativeqc_resource_ks_cuda_v1(std::size_t, std::size_t, std::size_t, std::size_t,
                                                 std::size_t, std::size_t, std::size_t, std::size_t,
                                                 std::size_t, std::uint64_t*, std::size_t);
@@ -850,6 +853,57 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
                                 {"coulomb", capacities[2]},
                                 {"setup", device_item[3]},
                                 {"matrix_provider", matrix_provider}};
+  } else if (hf && !fitted && orbital.nbf > 16) {
+    std::array<Bytes, 7> quote{};
+    try {
+      const generativeqc_context_descriptor cuda{sizeof(cuda), GENERATIVEQC_ABI_VERSION,
+                                                 options.device_id, GENERATIVEQC_BACKEND_CUDA};
+      Context quote_context(cuda);
+      const generativeqc_system_descriptor geometry{
+          sizeof(geometry),
+          GENERATIVEQC_ABI_VERSION,
+          atoms.data(),
+          static_cast<std::uint32_t>(atoms.size()),
+          basis.shells.data(),
+          static_cast<std::uint32_t>(basis.shells.size()),
+          basis.primitives.data(),
+          static_cast<std::uint32_t>(basis.primitives.size()),
+          options.charge,
+          options.multiplicity,
+          basis.representation};
+      const auto quote_system = make_molecular_system(quote_context, geometry, basis);
+      const std::vector<const generativeqc_system*> members(options.batch, quote_system.get());
+      generativeqc_method_descriptor method{};
+      method.struct_size = sizeof(method);
+      method.abi_version = GENERATIVEQC_ABI_VERSION;
+      method.method = options.method;
+      method.max_iterations = options.max_iterations.value_or(100);
+      method.diis_history = options.diis_history;
+      method.energy_tolerance = convergence.energy_tolerance;
+      method.density_tolerance = convergence.density_tolerance;
+      method.screening_tolerance = options.screening_tolerance.value_or(1e-14);
+      method.precision_mode = options.precision;
+      generativeqc_batch* prepared{};
+      check(generativeqc_batch_prepare(quote_context.get(), members.data(), options.batch, &method,
+                                       GENERATIVEQC_BATCH_ENABLE_WARM_STARTS, &prepared));
+      const std::unique_ptr<generativeqc_batch, decltype(&generativeqc_batch_destroy)> owned(
+          prepared, generativeqc_batch_destroy);
+      check(generativeqc_resource_hf_cuda_prepared_quote_v1(owned.get(), options.forces,
+                                                            quote.data(), quote.size()));
+    } catch (const Error& error) {
+      plan["diagnostic"] = error.what();
+      return finish();
+    }
+    retained = quote[0];
+    workspace = quote[3];
+    device = quote[6];
+    plan["resident_bytes"]["device:" + std::to_string(options.device_id)] =
+        sum({quote[1], quote[2]});
+    plan["cuda_hf_fleet_composition"] = "native-prepared-direct";
+    plan["device_inventory"] = {{"numeric_arena", quote[1]},
+                                {"provider_allowance", quote[2]},
+                                {"serialized_setup_or_retry", quote[4]}};
+    plan["exclusions"].push_back("opaque CUDA provider retention beyond the reported allowance");
   } else if (hf && !fitted) {
     std::array<Bytes, 2> values{};
     if (generativeqc_resource_small_hf_cuda_v2(

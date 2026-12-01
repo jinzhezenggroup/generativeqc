@@ -95,4 +95,69 @@ class CudaHfFleetResources {
   std::uint64_t maximum_arena_ = 0;
   std::uint64_t maximum_ecp_ = 0;
 };
+
+/** Checked capacities for a single cold Direct-HF attempt. A provider
+ * allowance is a separate admission input, never measured numeric allocation.
+ */
+struct CudaDirectHfResourceShape {
+  std::uint64_t orbital_aos, spins_in_bucket;
+  std::uint64_t packed_host, arena_device;
+  std::uint64_t solver_host, solver_device;
+  std::uint64_t probe_host, probe_device;
+  std::uint64_t retained_provider_allowance, probe_provider_allowance;
+  std::uint64_t force_publication_host{};
+  std::uint64_t transient_host{}, transient_device{};
+};
+
+struct CudaDirectHfCapacity {
+  std::uint64_t resident_host{}, resident_device{}, resident_allowance{};
+  std::uint64_t retry_host{}, retry_device{}, host_peak{}, device_peak{};
+};
+
+/** A fleet keeps its resident owners while at most one retry is constructing.
+ * The retry may probe an eigensolver before allocating the new arena; those
+ * capacities are mutually exclusive inside the retry, not across the fleet.
+ */
+class CudaDirectHfFleetResources {
+ public:
+  /** A standalone cold retry must not add a retained fleet owner. */
+  enum class Lifetime { RetainedBucket, SerializedRetry };
+
+  void append(const CudaDirectHfResourceShape& shape,
+              Lifetime lifetime = Lifetime::RetainedBucket) {
+    using namespace cuda_hf_capacity;
+    if (!shape.orbital_aos || !shape.spins_in_bucket || !shape.arena_device)
+      throw std::invalid_argument("invalid Direct CUDA HF owner capacity");
+    const auto matrix_elements =
+        product(shape.spins_in_bucket, product(shape.orbital_aos, shape.orbital_aos));
+    // As in the physical-reference planner, cover overlapping packed copies
+    // and public/warm matrix staging without assuming a retained n^4 list.
+    const auto host = sum({product(4, shape.packed_host), product(512, matrix_elements), 8ULL << 20,
+                           shape.solver_host, shape.force_publication_host});
+    const auto retained_device = sum({shape.arena_device, shape.solver_device});
+    const auto attempt_device =
+        std::max(sum({retained_device, shape.retained_provider_allowance, shape.transient_device}),
+                 sum({shape.probe_device, shape.probe_provider_allowance}));
+    const auto attempt_host =
+        std::max(sum({host, shape.transient_host}), sum({shape.packed_host, shape.probe_host}));
+    auto staged = inventory_;
+    if (lifetime == Lifetime::RetainedBucket) {
+      staged.resident_device = sum({staged.resident_device, retained_device});
+      staged.resident_host = sum({staged.resident_host, host});
+      staged.resident_allowance =
+          sum({staged.resident_allowance, shape.retained_provider_allowance});
+    }
+    staged.retry_device = std::max(staged.retry_device, attempt_device);
+    staged.retry_host = std::max(staged.retry_host, attempt_host);
+    staged.device_peak =
+        sum({staged.resident_device, staged.resident_allowance, staged.retry_device});
+    staged.host_peak = sum({staged.resident_host, staged.retry_host});
+    inventory_ = staged;
+  }
+
+  CudaDirectHfCapacity inventory() const noexcept { return inventory_; }
+
+ private:
+  CudaDirectHfCapacity inventory_{};
+};
 }  // namespace generativeqc::scf
