@@ -749,6 +749,14 @@ typedef struct generativeqc_ks_nonlocal_grid_options {
   const generativeqc_ks_options* grid;
 } generativeqc_ks_nonlocal_grid_options;
 
+/** Exact allowance for transient CPU RKS AO grid residency. The base size is
+ * sizeof(generativeqc_ks_cpu_ao_cache_options). Zero selects streaming. An
+ * absent nonlocal grid must have a zero version and reserved field. */
+typedef struct generativeqc_ks_cpu_ao_cache_options {
+  generativeqc_ks_nonlocal_grid_options base;
+  uint64_t ao_cache_bytes;
+} generativeqc_ks_cpu_ao_cache_options;
+
 /** @native-contract generativeqc_ks_nonlocal_grid_version_v1
  * @behavior Query support for the size-tagged independent nonlocal grid descriptor.
  * @outputs Returns 1; this is transport support, not scientific force admission.
@@ -763,7 +771,7 @@ GENERATIVEQC_API uint32_t generativeqc_ks_nonlocal_grid_version_v1(void);
  * batches it bounds the aggregate correction owners, divided equally per item.
  * Set struct_size to sizeof this descriptor. The v1 entry points also accept
  * earlier prefixes ending at dispersion_maximum_bytes, cpu_packed_eri_maximum_bytes,
- * or reserved; omitted fields are zero. */
+ * reserved, or host_resources; omitted fields are zero. */
 typedef struct generativeqc_named_ks_descriptor {
   uint32_t struct_size;
   uint32_t abi_version;
@@ -785,6 +793,11 @@ typedef struct generativeqc_named_ks_descriptor {
   /** Optional shared reservation for the same modeled capacity. Requires a
    * nonzero admitted property mask. Borrowed only during preparation. */
   const generativeqc_host_resources* host_resources;
+  /** Optional aggregate FP64 shell-direct ERI cache. Zero preserves the default
+   * source. Positive values opt into screened full-range CPU KS through f
+   * (Cartesian or spherical); uncached shell quartets are recomputed. Excludes
+   * packed ERIs and explicit host admission. This caps cached values, not RSS. */
+  uint64_t cpu_shell_eri_cache_maximum_bytes;
 } generativeqc_named_ks_descriptor;
 
 /** Current KS execution-plan ABI schema. No legacy prefix layouts are accepted. */
@@ -816,7 +829,8 @@ enum {
  * all-electron restricted exact energy-only domain. MINAO is a zero-Fock
  * occupied-ANO projection qualified for all-electron restricted H-Ar targets;
  * it may seed CUDA exact KS and force endpoints. Zero-valued controls select
- * 32 iterations, DIIS 8, tolerances 1e-6/1e-4 and 256 MiB. LDA uses an
+ * 32 iterations, DIIS 8, tolerances 1e-6/1e-4 and a per-provider byte limit
+ * (checked topology capacity for MINAO/Huckel, 256 MiB for HF/LDA). LDA uses an
  * independent v1 coarse grid (defaults 8/6/12); HF/MINAO/Huckel have no grid.
  * Huckel uses native CPU spherical-average atomic RHF and the updated GWH
  * rule, and additionally supports restricted CUDA RHF and CPU/CUDA DF HF/KS.
@@ -3729,7 +3743,8 @@ GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_cold_rk
 /** @native-contract generativeqc_ks_d3_resource_query_v1
  * @behavior Query the capacities of KS's retained per-system D3 correction owners.
  * @inputs A CPU_REFERENCE or CUDA selector, nonempty uint32 atom counts, and an ABI-headed
- * output are required. Every item must satisfy the production D3 atom bound.
+ * output are required. Each item's Cartesian replay extent (`3 * atom_count`) must fit
+ * `uint32_t`; native allocation and fleet byte extents must also fit.
  * @outputs Publishes summed host/device/table/workspace capacities. maximum_bytes is the
  * minimum aggregate dispersion cap under the named batch's equal-per-item budget rule;
  * it can exceed the sum of retained bytes for ragged inputs. Output is unchanged on failure.
@@ -4307,6 +4322,24 @@ GENERATIVEQC_API void generativeqc_batch_destroy(generativeqc_batch* batch);
  * and destruction. No concurrent execute/query or destroy/use is supported.
  */
 GENERATIVEQC_API uint32_t generativeqc_batch_get_system_count(const generativeqc_batch* batch);
+
+/** @native-contract generativeqc_batch_get_item_failure_detail_v1
+ * @behavior Read a failed item's native detail from the latest completed batch replay.
+ * @inputs A live batch, zero-based original input index, caller-owned byte buffer and capacity,
+ * and a nonnull required_size. Use NULL and zero capacity to query the size without copying.
+ * @outputs Writes the required byte count including the NUL terminator when detail is available.
+ * SUCCESS copies the full string when a buffer is supplied.
+ * @errors NOT_IMPLEMENTED means no detail is available and sets required_size to zero.
+ * INVALID_ARGUMENT means invalid pointers, index, or capacity. A short buffer stays unchanged
+ * and required_size reports the needed capacity.
+ * @lifetime Every replay invalidates the previous detail, including a replay rejected during
+ * validation. Copied text belongs to the caller and survives replay and destruction.
+ * @execution Synchronous; serialize queries, both calls of a size-query/copy pair, and all
+ * other operations involving the same batch or context.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_batch_get_item_failure_detail_v1(
+    const generativeqc_batch* batch, uint32_t index, char* detail, size_t detail_capacity,
+    size_t* required_size);
 
 /**
  * Copy the most recent final-density shell-class profile.

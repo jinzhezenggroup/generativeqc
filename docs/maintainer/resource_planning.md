@@ -70,9 +70,11 @@ and empty occupied subspaces. The query uses one metadata counter per atom and
 linear work in atoms plus shells; it creates no scientific arrays or GPU state.
 The planner retains all cold seeds and the largest serialized preparation
 workspace alongside the target inventory. This is a conservative numeric bound,
-not a measurement of provider allocations or whole-process memory. A missing
-symbol keeps old-library portable sizing; a discovered query's rejection is an
-error and never triggers a portable retry.
+not a measurement of provider allocations or whole-process memory. MINAO uses
+the native `generativeqc_resource_minao_numeric_capacity_v1` query for the same
+purpose. For either seed provider, a missing or rejecting sizing query prevents
+planning against that loaded library. Portable bounds are reserved for
+library-free analysis, not for admission of a linked calculation.
 
 Explicit Direct FP64 CPU RHF/RKS plans in the CLI and Python share the native
 cold-start layout. The CLI queries the normalized system; Python passes the
@@ -99,6 +101,10 @@ an aggregate host shortage still rejects the plan. Older libraries missing
 `generativeqc_resource_preliminary_cpu_shape_v2` retain the split policy and
 capacity queries. This does not change the CLI's default core start or
 fitted/CUDA planning.
+
+Hückel uses the checked per-system estimate as its default local cap. An
+explicit smaller cap skips an oversized seed and removes its reservation;
+a whole-endpoint budget still needs to cover every admitted seed.
 
 With an already-loaded library exposing `generativeqc_resource_compose_v1`,
 runtime `plan_resources(..., library=library)`, calculator estimation and
@@ -180,6 +186,10 @@ topologies by orbital/electron/primitive compatibility, checks Cartesian,
 auxiliary and atom dimensions, and composes the existing source-upload, DIIS
 and tile-planner leaves. Python packs scalar metadata and renders labels;
 it does not choose tile capacities or recompute the fleet's numeric bounds.
+The CUDA HF DF `resources` plan is a host-only shape query, even in a CPU-only
+build; a feasible quote is not a statement about CUDA availability. Explicitly
+budgeted RHF uses checked indexing and phase capacities rather than a fixed AO
+ceiling. Large unbudgeted and large UHF requests remain outside this envelope.
 
 The owner preserves resident/recomputed alternatives, explicit packed and
 packed-single selection, occupied/automatic exchange reservations, requested
@@ -443,6 +453,16 @@ and is available in CPU-only libraries. CUDA host bounds include independent
 solver, matrix and structured binding reservations; host-unfused XC matrices
 are retained, while setup and host XC tiles are serialized workspace. CUDA
 shapes do not inherit CPU integral fourth powers or through-g admission.
+
+The selected-inventory Direct CUDA KS host lease also authenticates the
+physical Direct LDA/PBE descriptor before copying topology. Energy plans retain
+energy-only semantics. A force plan additionally requires native prepared
+force support for every item, charges each force controller's native
+`CudaStationaryCapacity::ao_map_host_bytes`, and reserves the `3*Natom` double
+force output as serialized workspace. The force request uses an additive
+private prepare bridge; older libraries retain the energy-only bridge. Neither
+route admits Hessians, fitted providers, corrections, or Python compatibility
+force consumers.
 
 Python supplies its snapshot-grid and force-consumer retained allowances once
 per fleet; they coexist with every preparation and replay. The energy-only

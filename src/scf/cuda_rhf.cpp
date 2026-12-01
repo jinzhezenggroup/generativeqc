@@ -1363,16 +1363,28 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
   cusolverStatus_t solver_error = CUSOLVER_STATUS_SUCCESS;
   if (first_setup) {
     std::unique_lock<std::mutex> allocation_lock(runtime::allocation_measurement_mutex);
+    const bool can_shrink_page =
+        requested_bounded_direct_streaming && !options.export_physical_reference;
+    const auto page_fits_ledger = [&] {
+      const auto available = runtime::device_resource_available(device_id);
+      return available >= sizeof(DirectTileValidationRecord) &&
+             layout.bytes <= available - sizeof(DirectTileValidationRecord);
+    };
     cuda_error = cudaStreamCreateWithFlags(&resources.stream_, cudaStreamNonBlocking);
     if (cuda_error == cudaSuccess)
-      cuda_error =
-          runtime::resource_cuda_malloc_async(&resources.arena_, layout.bytes, resources.stream_);
-    const auto fallback_capacity =
-        std::min(bounded_generated_task_capacity, std::size_t{8} * 1024U * 1024U);
-    if (cuda_error == cudaErrorMemoryAllocation && resources.stream_ && !resources.arena_ &&
-        requested_bounded_direct_streaming && !options.export_physical_reference &&
-        fallback_capacity < bounded_generated_task_capacity) {
-      // Ledger or allocator refusal must preserve the bounded original route.
+      cuda_error = can_shrink_page && !page_fits_ledger()
+                       ? cudaErrorMemoryAllocation
+                       : runtime::resource_cuda_malloc_async(&resources.arena_, layout.bytes,
+                                                             resources.stream_);
+    // Leave at least one slot per generated class, including legacy force
+    // queues, unless the original small topology already used fewer slots.
+    const auto minimum_page = std::min(bounded_generated_task_capacity,
+                                       std::size_t{detail::kDirectQuartetShellClassCount});
+    while (cuda_error == cudaErrorMemoryAllocation && resources.stream_ && !resources.arena_ &&
+           can_shrink_page && bounded_generated_task_capacity > minimum_page) {
+      // The task page is scratch; shrinking it neither drops candidates nor
+      // changes the exported-reference layout contract. Halve on allocator
+      // refusal so an unavailable physical page never causes a linear retry.
       // A failed allocation owns no storage. Only clear the expected OOM slot;
       // an unrelated asynchronous error must not be relabelled as capacity.
       const auto pending = cudaGetLastError();
@@ -1380,16 +1392,15 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
         fill_global_failure(outputs, cuda_status(pending));
         return outputs;
       }
-      if (!make_page_layout(fallback_capacity)) {
-        fill_global_failure(outputs, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
-        return outputs;
-      }
-      bounded_generated_task_capacity = fallback_capacity;
-      plan.bounded_generated_task_capacity = fallback_capacity;
-      plan.bounded_generated_task_offsets = make_bounded_generated_task_offsets(
-          host, fallback_capacity, &plan.bounded_generated_task_upper_bounds);
+      bounded_generated_task_capacity = std::max(minimum_page, bounded_generated_task_capacity / 2);
+      if (!make_page_layout(bounded_generated_task_capacity) || !page_fits_ledger()) continue;
       cuda_error =
           runtime::resource_cuda_malloc_async(&resources.arena_, layout.bytes, resources.stream_);
+      if (cuda_error == cudaSuccess) {
+        plan.bounded_generated_task_capacity = bounded_generated_task_capacity;
+        plan.bounded_generated_task_offsets = make_bounded_generated_task_offsets(
+            host, bounded_generated_task_capacity, &plan.bounded_generated_task_upper_bounds);
+      }
     }
     if (cuda_error != cudaSuccess) {
       if (requested_persistent_eri && cuda_error == cudaErrorMemoryAllocation) {
@@ -2290,8 +2301,8 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
           required, tensor::CudaMatrixProductBinding::kPreparationHostBytes +
                         tensor::CudaStructuredProductBinding::kPreparationHostBytes);
       if (options.preliminary_guess)
-        // The seed owner independently refuses work above this declared bound.
-        required = posthf::checked_add(required, options.preliminary_guess->maximum_numeric_bytes);
+        required = posthf::checked_add(
+            required, hf_cuda_cold_seed_host_bytes(systems.front(), *options.preliminary_guess));
     }
     resident_values = std::make_unique<RhfResidentValues>(resources.stream_);
     const auto resident_status = resident_values->prepare(
@@ -6225,21 +6236,26 @@ generativeqc_status contract_cuda_weighted_eri_primitives(
       diagnostic.host_peak_bytes = output_bytes;
       return GENERATIVEQC_STATUS_SUCCESS;
     }
-    const std::size_t capacity =
-        std::min({record_count, std::size_t{65536},
-                  (memory_budget_bytes - result_peak) / sizeof(CudaWeightedEriPrimitive)});
+    std::size_t capacity = std::min(
+        record_count, (memory_budget_bytes - result_peak) / sizeof(CudaWeightedEriPrimitive));
     if (capacity == 0U) {
       detail = "weighted ERI budget cannot hold one primitive and its outputs";
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     }
-    diagnostic.primitive_capacity = capacity;
-    diagnostic.host_peak_bytes = output_bytes;
-    diagnostic.device_peak_bytes = output_bytes + capacity * sizeof(CudaWeightedEriPrimitive);
     auto error = cudaSetDevice(device_id);
     if (error != cudaSuccess) {
       detail = "weighted ERI CUDA device selection failed";
       return cuda_status(error);
     }
+    int grid_x = 0;
+    error = cudaDeviceGetAttribute(&grid_x, cudaDevAttrMaxGridDimX, device_id);
+    if (error != cudaSuccess || grid_x <= 0) {
+      detail = "weighted ERI CUDA launch capacity is unavailable";
+      return cuda_status(error != cudaSuccess ? error : cudaErrorInvalidConfiguration);
+    }
+    // The highest angular order launches one thread per block. Its grid bound
+    // also covers every wider launch without changing the ordered page walk.
+    capacity = std::min(capacity, static_cast<std::size_t>(grid_x));
     struct Buffers {
       CudaWeightedEriPrimitive* records{};
       CudaWeightedEriResult* results{};
@@ -6252,9 +6268,24 @@ generativeqc_status contract_cuda_weighted_eri_primitives(
       }
     } buffers;
     error = cudaStreamCreateWithFlags(&buffers.stream, cudaStreamNonBlocking);
-    if (error == cudaSuccess)
-      error = runtime::resource_cuda_malloc(&buffers.records, capacity * sizeof(*buffers.records));
     if (error == cudaSuccess) error = runtime::resource_cuda_malloc(&buffers.results, output_bytes);
+    if (error == cudaSuccess) {
+      // The caller's lease does not guarantee that the optional input page
+      // fits live. Keep the fixed result arena and shrink only failed pages.
+      for (;;) {
+        bool host_oom = false;
+        error = runtime::resource_cuda_malloc(reinterpret_cast<void**>(&buffers.records),
+                                              capacity * sizeof(*buffers.records), &host_oom);
+        if (error != cudaErrorMemoryAllocation || host_oom || capacity == 1U) break;
+        (void)cudaGetLastError();
+        capacity /= 2U;
+      }
+    }
+    if (error == cudaSuccess) {
+      diagnostic.primitive_capacity = capacity;
+      diagnostic.host_peak_bytes = output_bytes;
+      diagnostic.device_peak_bytes = output_bytes + capacity * sizeof(CudaWeightedEriPrimitive);
+    }
     if (error == cudaSuccess)
       error = cudaMemsetAsync(buffers.results, 0, output_bytes, buffers.stream);
     constexpr unsigned threads = 64U;

@@ -1,8 +1,8 @@
 """Fail-closed extraction of pinned Libxc C registration/default parameters.
 
-This is not a C interpreter. Only homogeneous double records populated by the
-upstream ``set_ext_params_cpy`` setter are admitted. Parameter *layout*, not the
-human-readable external parameter names, determines Maple binding names.
+This is not a C interpreter. Parameters come from the upstream copy-setter
+contract or the audited constant initializer for Slater exchange. Parameter
+layout, not external parameter display names, determines Maple binding names.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import sys
 from typing import Any, cast
 
 C_BINDING_SEMANTICS = "libxc-c-copy-parameters/v1"
+LDA_X_INITIALIZER_SEMANTICS = "libxc-c-lda-x-initializer/v1"
 _IDENTIFIER = r"[A-Za-z_]\w*"
 
 
@@ -245,6 +246,39 @@ def parameter_layout(
     return layouts[0]
 
 
+def _lda_x_default(
+    text: str, initializer: str, definitions: dict[str, str | None]
+) -> str:
+    """Bind the fixed Slater exchange coefficient, not the Xalpha variant.
+
+    Recognize the complete straight-line initializer so changes to its control
+    flow, storage or parameter assignments do not silently change the import.
+    """
+    if initializer != "lda_x_init" or parameter_layout(
+        text, "lda_x_params", definitions
+    ) != [("alpha", 0)]:
+        raise CMetadataError("unsupported Slater exchange initializer contract")
+    matches = list(
+        re.finditer(
+            r"\bstatic\s+void\s+lda_x_init\s*\(\s*xc_func_type\s*\*\s*p\s*\)\s*\{",
+            text,
+        )
+    )
+    if len(matches) != 1:
+        raise CMetadataError("missing or ambiguous Slater exchange initializer")
+    body, _ = brace_body(text, matches[0].end() - 1)
+    pattern = (
+        r"lda_x_params\*params;assert\(p!=NULL&&p->params==NULL\);"
+        r"p->params=libxc_malloc\(sizeof\(lda_x_params\)\);"
+        r"params=\(lda_x_params\*\)\(p->params\);"
+        r"params->alpha=([^;{}]+);"
+    )
+    match = re.fullmatch(pattern, re.sub(r"\s+", "", body))
+    if match is None:
+        raise CMetadataError("unsupported Slater exchange initializer body")
+    return repr(float(constant_value(match[1], definitions)))
+
+
 def extract_registrations(
     c_source: str,
     maple_source: str,
@@ -380,6 +414,11 @@ def extract_registrations(
                     raise CMetadataError("parameter struct is smaller than copy count")
             elif any(value != "NULL" for value in params[1:]):
                 raise CMetadataError("nonempty zero-parameter contract")
+            elif record["name"] == "LDA_X" and prefixes == {"lda_x_params"}:
+                bindings["params_a_alpha"] = _lda_x_default(
+                    text, fields[8], definitions
+                )
+                record["binding_semantics"] = LDA_X_INITIALIZER_SEMANTICS
             record.update(bindings=bindings, metadata_status="bound")
         except CMetadataError as error:
             record.update(metadata_status="blocked", reason=str(error))

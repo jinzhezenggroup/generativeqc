@@ -22,6 +22,7 @@ from generativeqc._native_hessian import (
     _Options,
     _options,
     _Receipt,
+    canonical_cuda_split_hybrid_domain,
     checked_direction,
     has_cuda_r2scan_stationary_domain,
     linked_cuda_split_hybrid_domain,
@@ -173,6 +174,159 @@ def test_stationary_domain_is_selected_by_the_loaded_library(
             CUDA_SPLIT_HYBRID_STATIONARY_DOMAINS[version] if state == "linked" else None
         )
         assert linked_cuda_split_hybrid_domain(library, method) == expected
+
+
+@pytest.mark.parametrize(
+    ("method", "selector", "version", "catalog_version"),
+    (
+        ("M06-2X", "m06-2x-rks", CUDA_M062X_STATIONARY_DOMAIN_VERSION, "v2"),
+        ("MN15", "mn15-rks", CUDA_MN15_STATIONARY_DOMAIN_VERSION, "v2"),
+        ("M06-2X", "m06-2x-rks", CUDA_M062X_STATIONARY_DOMAIN_VERSION, "v1"),
+    ),
+)
+def test_split_hybrid_domain_uses_cuda_catalog_identity_without_compiler_resolution(
+    policy_library: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    selector: str,
+    version: int,
+    catalog_version: str,
+) -> None:
+    from generativeqc.ks_diagnostics import CUDA_SPLIT_HYBRID_STATIONARY_DOMAINS
+    from generativeqc_compiler.method import resolve_method
+
+    graph = resolve_method(method, spin="unpolarized")
+    selected_library = SimpleNamespace(
+        generativeqc_ks_catalog_lookup_v2=(
+            getattr(policy_library, "generativeqc_ks_catalog_lookup_v2", None)
+            if catalog_version == "v2"
+            else None
+        ),
+        generativeqc_ks_catalog_lookup_v1=(
+            getattr(policy_library, "generativeqc_ks_catalog_lookup_v1", None)
+            if catalog_version == "v1"
+            else None
+        ),
+        **{
+            f"generativeqc_ks_hessian_cuda_{'m062x' if method == 'M06-2X' else 'mn15'}_domain_v1": NativeFunction(
+                lambda: version
+            )
+        },
+    )
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> NoReturn:
+        pytest.fail("native split-hybrid identity check resolved a compiler method")
+
+    monkeypatch.setattr("generativeqc_compiler.method.resolve_method", forbidden)
+    assert selector == f"{graph.identifier.lower()}-rks"
+    assert (
+        canonical_cuda_split_hybrid_domain(selected_library, graph)
+        == CUDA_SPLIT_HYBRID_STATIONARY_DOMAINS[version]
+    )
+
+
+def test_split_hybrid_catalog_miss_is_final(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from generativeqc._named_ks import _CatalogBindingV2
+    from generativeqc_compiler.method import resolve_method
+
+    graph = resolve_method("M06-2X", spin="unpolarized")
+
+    def miss(_selector: bytes, _size: int, _backend: int, output: Any) -> int:
+        binding = ct.cast(output, ct.POINTER(_CatalogBindingV2)).contents
+        binding.identifier = None
+        binding.identity = None
+        binding.spin = 0
+        binding.correction_role = 0
+        binding.facade_carrier = 0
+        return _native.STATUS_SUCCESS
+
+    library = SimpleNamespace(
+        generativeqc_ks_catalog_lookup_v2=NativeFunction(miss),
+        generativeqc_ks_hessian_cuda_m062x_domain_v1=NativeFunction(
+            lambda: CUDA_M062X_STATIONARY_DOMAIN_VERSION
+        ),
+    )
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> NoReturn:
+        pytest.fail("native split-hybrid catalog miss retried compiler resolution")
+
+    monkeypatch.setattr("generativeqc_compiler.method.resolve_method", forbidden)
+    with pytest.raises(NotImplementedError, match="does not contain"):
+        canonical_cuda_split_hybrid_domain(library, graph)
+
+
+def test_split_hybrid_catalog_identity_mismatch_is_not_authorized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from generativeqc._named_ks import _CatalogBindingV2
+    from generativeqc_compiler.method import resolve_method
+
+    graph = resolve_method("M06-2X", spin="unpolarized")
+
+    def mismatched_identity(
+        _selector: bytes, _size: int, _backend: int, output: Any
+    ) -> int:
+        binding = ct.cast(output, ct.POINTER(_CatalogBindingV2)).contents
+        binding.identifier = graph.identifier.encode("utf-8")
+        binding.identity = b"different-native-identity"
+        binding.spin = 1
+        binding.correction_role = 0
+        binding.facade_carrier = 0
+        return _native.STATUS_SUCCESS
+
+    library = SimpleNamespace(
+        generativeqc_ks_catalog_lookup_v2=NativeFunction(mismatched_identity),
+        generativeqc_ks_hessian_cuda_m062x_domain_v1=NativeFunction(
+            lambda: CUDA_M062X_STATIONARY_DOMAIN_VERSION
+        ),
+    )
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> NoReturn:
+        pytest.fail("split-hybrid identity mismatch retried compiler resolution")
+
+    monkeypatch.setattr("generativeqc_compiler.method.resolve_method", forbidden)
+    assert canonical_cuda_split_hybrid_domain(library, graph) is None
+
+
+def test_split_hybrid_domain_without_catalog_keeps_legacy_resolver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from generativeqc_compiler.method import resolve_method
+
+    graph = resolve_method("M06-2X", spin="unpolarized")
+    library = SimpleNamespace(
+        generativeqc_ks_hessian_cuda_m062x_domain_v1=NativeFunction(
+            lambda: CUDA_M062X_STATIONARY_DOMAIN_VERSION
+        )
+    )
+
+    def expected_identity(identifier: str, *, spin: str) -> Any:
+        assert identifier == graph.identifier and spin == graph.spin
+        return graph
+
+    monkeypatch.setattr(
+        "generativeqc_compiler.method.resolve_method", expected_identity
+    )
+    assert (
+        canonical_cuda_split_hybrid_domain(library, graph)
+        == (CUDA_SPLIT_HYBRID_STATIONARY_DOMAINS[CUDA_M062X_STATIONARY_DOMAIN_VERSION])
+    )
+
+
+def test_unlinked_split_hybrid_domain_skips_python_method_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from generativeqc_compiler.method import resolve_method
+
+    graph = resolve_method("M06-2X", spin="unpolarized")
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> NoReturn:
+        pytest.fail("unlinked split-hybrid domain resolved a compiler method")
+
+    monkeypatch.setattr("generativeqc_compiler.method.resolve_method", forbidden)
+    assert canonical_cuda_split_hybrid_domain(SimpleNamespace(), graph) is None
 
 
 @pytest.mark.parametrize("model", ("r2SCAN", "M06-2X", "MN15"))
@@ -621,13 +775,13 @@ def test_hessian_resource_plan_counts_scf_and_result_lifetimes() -> None:
         "charge": 0,
         "multiplicity": 1,
         "dense": True,
-        "options": _options(64 << 20, 128 << 20, 64 << 20, 2**24, None),
+        "options": _options(3 << 30, 4 << 30, 64 << 20, 2**24, None),
     }
     atoms = (Atom(1, (0, 0, 0)), Atom(1, (0, 0, 1.4)))
     budget = ResourceBudget(
-        device_bytes=8192,
-        per_device_bytes=((1, 4096),),
-        device_reserve_bytes=4096,
+        device_bytes=29 << 30,
+        per_device_bytes=((1, 26 << 30),),
+        device_reserve_bytes=1 << 30,
         host_bytes=2048,
         host_reserve_bytes=192,
         pinned_host_bytes=256,
@@ -635,8 +789,8 @@ def test_hessian_resource_plan_counts_scf_and_result_lifetimes() -> None:
     plan, response, capacity = plan_cuda_hessian(
         calculator, atoms, budget=budget, **kwargs
     )
-    assert capacity == 2048
-    assert plan.peak_bytes["device:1"] == plan.peak_bytes["device"] == 4096
+    assert capacity == (26 << 30) - 2048
+    assert plan.peak_bytes["device:1"] == plan.peak_bytes["device"] == 26 << 30
     assert plan.peak_bytes["host"] == 1024 + 256 + 2 * 6**2 * 8 == 1856
     assert response.identity.observables == ("hessian",)
     for insufficient in (

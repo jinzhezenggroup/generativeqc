@@ -507,7 +507,8 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
   const bool ks_forces = ks && options.forces;
   const bool cpu_ks_df = cpu_program && !derivative && !packed_cap && !options.nonlocal_grid &&
                          !options.basis_program && !options.initial_guess.kind &&
-                         options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+                         (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
+                          options.density_fitting == GENERATIVEQC_DENSITY_FITTING_AUTO) &&
                          method_generated::cpu_df_energy_program(ks_program->identity);
   if (derivative) {
     plan["property"] = derivative->operation;
@@ -697,7 +698,7 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
     plan["orbital"]["ecp_terms"] = basis.ecp_terms.size();
     plan["orbital"]["ecp_core_electrons"] = basis.core_electrons;
     plan["ecp_workspace"] = ecp_workspace;
-    if (fitted) {
+    if (fitted && !(cpu_ks_df && options.auxiliary_basis_explicit)) {
       plan["diagnostic"] = "ECP density fitting is not qualified";
       return finish();
     }
@@ -765,20 +766,8 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
     retained = aggregate[12];
     workspace = aggregate[13];
   } else if (hf && fitted) {
-    if (auxiliary->nbf > 128) {
-      plan["diagnostic"] = "CUDA DF inventory requires <=128 auxiliary AOs";
-      return finish();
-    }
-    std::array<Bytes, 2> ordinary{};
-    if (generativeqc_resource_small_hf_cuda_v2(
-            orbital.nbf, orbital.cartesian_nbf, atoms.size(), orbital.shells,
-            orbital.angular_values.data(), orbital.primitive_counts.data(), options.diis_history,
-            spins, 0, convergence.energy_tolerance, options.screening_tolerance.value_or(1e-14),
-            ordinary.data(), ordinary.size())) {
-      plan["diagnostic"] =
-          "CUDA DF inventory requires a CUDA library and ordinary <=16-AO topology";
-      return finish();
-    }
+    // The DF inventory includes its own ordinary matrix provider and works
+    // on scalar metadata even when this executable has no CUDA backend.
     try {
       const auto candidates = cuda_df_candidates(
           orbital, *auxiliary, atoms.size(), spins, static_cast<Bytes>((electrons + unpaired) / 2),
@@ -810,6 +799,8 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
            composition.accounting.resident[resource::kFirstDeviceSpace].bytes}};
       plan["status"] = feasible ? "feasible" : "infeasible";
       if (!feasible) plan["diagnostic"] = "no native DF allocation alternative fits all budgets";
+    } catch (const scf::CudaDfResourceUnsupported& error) {
+      plan["diagnostic"] = error.what();
     } catch (const UsageError&) {
       throw;
     } catch (const std::exception& error) {
@@ -894,7 +885,7 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
     // D3/D4 owner for its complete fleet, including replicated CUDA tables;
     // standalone ragged-owner sizing would undercount that retained storage.
     // The native correction owner covers both energy and analytic forces.
-    if (atoms.size() > std::numeric_limits<std::uint32_t>::max() || (d4 && atoms.size() > 256) ||
+    if (atoms.size() > std::numeric_limits<std::uint32_t>::max() ||
         std::any_of(atoms.begin(), atoms.end(), [](const auto& atom) {
           return atom.atomic_number < 1 || atom.atomic_number > 86;
         })) {

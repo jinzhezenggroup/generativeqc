@@ -31,6 +31,7 @@ from generativeqc import (
 from generativeqc import batch as batch_module
 from generativeqc import calculator as calculator_module
 from generativeqc._cpu_force_resources import (
+    CPU_FORCE_HOST_CAP,
     cpu_force_inventory,
     qualified_direct_semilocal_context,
 )
@@ -84,8 +85,16 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         fill(output._obj)
         return 0
 
+    def prepared_ks_properties(handle: object, index: int, output: object) -> int:
+        """This stand-in owns energy; the tested force path is compatibility."""
+        output._obj.value = _native.PROPERTY_ENERGY
+        return 0
+
     library = SimpleNamespace(
         generativeqc_resource_compose_v1=native.generativeqc_resource_compose_v1,
+        generativeqc_resource_ks_cpu_compat_force_inventory_v1=(
+            native.generativeqc_resource_ks_cpu_compat_force_inventory_v1
+        ),
         generativeqc_method_available=available,
         generativeqc_ks_options_version=Mock(return_value=1),
         generativeqc_ks_resource_inventory_version_v1=Mock(return_value=1),
@@ -99,7 +108,11 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         generativeqc_batch_execute=Mock(side_effect=execute_batch),
         generativeqc_batch_destroy=Mock(return_value=0),
         generativeqc_batch_get_system_count=Mock(return_value=1),
+        generativeqc_ks_batch_supported_properties_v1=prepared_ks_properties,
         generativeqc_batch_get_last_fock_builds=Mock(
+            return_value=_native.STATUS_NOT_IMPLEMENTED
+        ),
+        generativeqc_batch_get_item_failure_detail_v1=Mock(
             return_value=_native.STATUS_NOT_IMPLEMENTED
         ),
         generativeqc_batch_get_scf_diagnostic=Mock(
@@ -570,9 +583,9 @@ def test_explicit_force_numeric_caps_stay_closed(
     from generativeqc_compiler import dft
 
     basis = SimpleNamespace(
-        nao=25,
+        nao=800,
         natom=3,
-        nprimitive=22,
+        nprimitive=800,
         shells=(SimpleNamespace(angular_momentum=2),),
     )
 
@@ -586,23 +599,23 @@ def test_explicit_force_numeric_caps_stay_closed(
     monkeypatch.setattr(dft, "NativeAO", lambda *args, **kwargs: AO())
     with (
         calc.prepare_batch([WATER]) as batch,
-        pytest.raises(RuntimeError, match="dense-export domain exceeded"),
+        pytest.raises(RuntimeError, match="additional-host byte budget exceeded"),
     ):
         batch.execute(strict=True, properties=FORCES)
-    with pytest.raises(RuntimeError, match="dense-export domain exceeded"):
+    with pytest.raises(RuntimeError, match="additional-host byte budget exceeded"):
         calc.singlepoint(WATER, properties=FORCES)
     for shape in ((17, 3, 22), (2, 9, 6), (2, 2, 129)):
-        with pytest.raises(ValueError, match="dense-export domain exceeded"):
-            cpu_force_inventory(
-                SimpleNamespace(
-                    nao=shape[0],
-                    natom=shape[1],
-                    nprimitive=shape[2],
-                    shells=basis.shells,
-                ),
-                grid_points=10,
-                ecp_terms=0,
-            )
+        inventory = cpu_force_inventory(
+            SimpleNamespace(
+                nao=shape[0],
+                natom=shape[1],
+                nprimitive=shape[2],
+                shells=basis.shells,
+            ),
+            grid_points=10,
+            ecp_terms=0,
+        )
+        assert 0 < sum(inventory.values()) < CPU_FORCE_HOST_CAP
 
 
 @pytest.mark.parametrize("failure", [MemoryError, ValueError])

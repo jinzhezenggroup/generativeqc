@@ -291,6 +291,11 @@ function(generativeqc_add_hessian_aot target inventory)
     add_executable(generativeqc_ks_wb97mv_hessian_probe
       "${PROJECT_SOURCE_DIR}/tests/native/ks_wb97mv_hessian_probe.cpp")
     target_link_libraries(generativeqc_ks_wb97mv_hessian_probe PRIVATE ${target} generativeqc)
+    if("${GENERATIVEQC_HESSIAN_AOT_INVENTORY}" STREQUAL "")
+      add_test(NAME cuda_hessian_factored_host_admission
+        COMMAND generativeqc_ks_wb97mv_hessian_probe factored-admission)
+      set_tests_properties(cuda_hessian_factored_host_admission PROPERTIES TIMEOUT 180)
+    endif()
     add_executable(generativeqc_cuda_grid_geometry_probe
       "${PROJECT_SOURCE_DIR}/tests/native/cuda_grid_geometry_probe.cpp")
     target_link_libraries(generativeqc_cuda_grid_geometry_probe PRIVATE ${target})

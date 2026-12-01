@@ -24,6 +24,9 @@ H2 = ((1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7)))
         ("lda-rks", 0, 1),
         ("pbe-rks", 0, 1),
         ("pbe0-rks", 0, 1),
+        ("pbe0-uks", 1, 2),
+        ("b3lyp-rks", 0, 1),
+        ("b3lyp-uks", 1, 2),
         ("lda-uks", 1, 2),
         ("pbe-uks", 1, 2),
     ),
@@ -70,7 +73,10 @@ def test_direct_cpu_ks_host_lease_exact_admission_and_cleanup(
         budget=ResourceBudget(host_bytes=exact - 1),
         **inputs,
     )
-    assert below.status == "infeasible"
+    if len(plan.requests[0].candidates) > 1:
+        assert dict(below.require_feasible().selections)["ks"] == "cpu-ks-streamed-ao"
+    else:
+        assert below.status == "infeasible"
 
     with HostResources(exact) as pool:
         with calculator.prepare_batch(
@@ -94,11 +100,9 @@ def test_direct_cpu_ks_host_lease_exact_admission_and_cleanup(
                     batch.execute(properties=("energy", "forces"))
 
             first = batch.execute(properties=properties, strict=True).items[0]
-            # A PBE0 batch normally defaults to both outputs; its explicit
-            # energy-only lease instead keeps default replay within the quote.
             second = (
                 batch.execute(strict=True)
-                if method == "pbe0-rks" and properties == ("energy",)
+                if properties == ("energy",)
                 else batch.execute(properties=properties, strict=True)
             ).items[0]
             assert first.executed_backend == second.executed_backend == "cpu_reference"
@@ -189,21 +193,30 @@ def test_direct_cpu_ks_host_leases_compose_and_release() -> None:
 
 
 @pytest.mark.parametrize(
-    "guess_options", [{"initial_guess": None}, {}], ids=["core", "auto"]
+    ("method", "automatic_seed"),
+    (
+        ("pbe0-rks", False),
+        ("pbe0-rks", True),
+        ("pbe0-uks", False),
+        ("b3lyp-rks", False),
+        ("b3lyp-rks", True),
+        ("b3lyp-uks", False),
+    ),
 )
-def test_direct_cpu_pbe0_explicit_unshared_energy_keeps_default_replay(
-    guess_options: dict[str, Any],
+def test_direct_cpu_hybrid_explicit_unshared_energy_keeps_default_replay(
+    method: str,
+    automatic_seed: bool,
 ) -> None:
     """An explicit quote binds replay without changing the legacy default quote."""
     calculator = Calculator(
-        method="pbe0-rks",
+        method=method,
         basis="sto-3g",
         device="cpu",
         density_fitting="none",
         ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
-        **guess_options,
+        **({} if automatic_seed else {"initial_guess": None}),
     )
-    assert (calculator.initial_guess is None) == ("initial_guess" in guess_options)
+    assert (calculator.initial_guess is not None) == automatic_seed
     default = calculator.estimate_resources([H2]).require_feasible()
     assert set(default.requests[0].identity.observables) == {"energy", "forces"}
     energy = calculator.estimate_resources(
@@ -219,7 +232,7 @@ def test_direct_cpu_pbe0_explicit_unshared_energy_keeps_default_replay(
         assert batch.execute(strict=True).items[0].forces is None
         with pytest.raises(NotImplementedError, match="energy-only resource plans"):
             batch.execute(properties=("energy", "forces"))
-    if calculator.initial_guess is not None:
+    if automatic_seed:
         with HostResources(exact) as pool:
             with pytest.raises(NotImplementedError, match="shared host lease requires"):
                 calculator.prepare_batch(
@@ -229,9 +242,9 @@ def test_direct_cpu_pbe0_explicit_unshared_energy_keeps_default_replay(
 
 
 def test_direct_cpu_ks_host_admission_rejects_unlisted_method() -> None:
-    """An unqualified hybrid remains outside the Direct host lease."""
+    """A named, quotable graph outside the qualified set has no shared lease."""
     calculator = Calculator(
-        method="b3lyp-rks",
+        method="libxc:gga_x_pbe",
         basis="sto-3g",
         device="cpu",
         density_fitting="none",

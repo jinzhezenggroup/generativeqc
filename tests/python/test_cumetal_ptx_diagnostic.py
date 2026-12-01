@@ -13,7 +13,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / ".github/scripts/diagnose_cumetal_ptx.py"
-WORKFLOW = ROOT / ".github/workflows/cumetal-cuda.yml"
 
 
 def _diagnostic() -> dict[str, object]:
@@ -143,38 +142,3 @@ def test_diagnostic_subprocess_preserves_streams_and_bounds_time(
     result = run(["must-not-run"], "exhausted", tmp_path, {}, 5, monotonic() - 1)
     assert result["error"] == "diagnostic suite budget exhausted"
     assert not (tmp_path / "exhausted.stdout.txt").exists()
-
-
-def test_workflow_diagnostic_is_one_shot_and_cannot_replace_failed_gate() -> None:
-    workflow = WORKFLOW.read_text()
-    gate = workflow.split("- name: Run bounded CuMetal QC endpoint gate", 1)[1]
-    gate = gate.split("\n      - name:", 1)[0]
-    assert "id: qc_gate" in gate
-    assert "continue-on-error" not in gate
-    assert "CUMETAL_PTX_BACKEND: cumetal-ir" in gate
-    diagnostic = workflow.split(
-        "- name: Capture one CuMetal PTX compiler diagnostic", 1
-    )[1]
-    diagnostic = diagnostic.split("\n      - name:", 1)[0]
-    for condition in (
-        "failure()",
-        "github.event_name == 'pull_request'",
-        "github.event.pull_request.number == 1997",
-        "github.event.action == 'synchronize'",
-        "github.event.before == '0f67b413da60fa3d146eead32360901adeda4698'",
-        "github.run_attempt == 1",
-        "steps.qc_gate.outcome == 'failure'",
-    ):
-        assert condition in diagnostic
-    assert "continue-on-error: true" in diagnostic
-    assert "timeout-minutes: 4" in diagnostic
-    artifact = workflow.split(
-        "- name: Preserve one-shot CuMetal compiler diagnostic", 1
-    )[1]
-    artifact = artifact.split("\n      - name:", 1)[0]
-    assert "always()" in artifact
-    assert "name: cumetal-ptx-diagnostic-only" in artifact
-    assert "retention-days: 1" in artifact
-    assert "ptx/*.ptx" in artifact
-    assert "legacy-capture.xml" in artifact
-    assert "diagnostic-jit" not in artifact

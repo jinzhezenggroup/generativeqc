@@ -12,7 +12,8 @@ generativeqc_status create_cuda_density_fitting_jk_plan_tiled_impl(
     CudaDensityFittingJkPlan** plan, std::vector<CudaDensityFittingMetricDiagnostic>& diagnostics,
     std::string& detail, CudaDensityFittingIntegralSource* integral_source,
     bool retain_three_center = false, DfValueStorageOptions storage = {},
-    std::size_t automatic_rhf_rank = 0);
+    std::size_t automatic_rhf_rank = 0,
+    std::optional<std::size_t> metric_workspace_cap = std::nullopt);
 
 /** Destroy the sole plan owner, including retained SCF state. */
 void release(CudaDensityFittingJkPlan& plan) noexcept;

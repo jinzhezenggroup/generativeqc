@@ -6,15 +6,81 @@ import os
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 if TYPE_CHECKING:
     import ctypes
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
+
+
+@pytest.fixture(scope="session")
+def compiled_probe(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Callable[[str, Callable[[Path], Path]], Path]:
+    """Publish one immutable probe image per local POSIX xdist run and variant.
+
+    Each worker still loads the image and owns its own test state. The builder
+    returns a successfully linked staging image; a failed build cannot publish
+    it. Other platforms keep the ordinary private pytest temp directory.
+    """
+
+    def load_or_build(name: str, build: Callable[[Path], Path]) -> Path:
+        if not hasattr(request.config, "workerinput") or os.name != "posix":
+            return build(tmp_path_factory.mktemp(name))
+
+        import fcntl
+
+        directory = tmp_path_factory.getbasetemp().parent / f"shared-{name}"
+        directory.mkdir(exist_ok=True)
+        published = directory / "probe.so"
+        with (directory / "build.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not published.is_file():
+                build(directory).replace(published)
+        return published
+
+    return load_or_build
+
+
+@pytest.fixture(scope="session")
+def cpu_hessian_jit_cache(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """Share generated CPU kernels, not Hessian state, within one pytest run."""
+    worker = getattr(request.config, "workerinput", None)
+    base = tmp_path_factory.getbasetemp()
+    if os.name == "posix" and worker and base.name == f"popen-{worker['workerid']}":
+        # Local xdist workers have sibling temp roots. The compiler publishes
+        # completed artifacts atomically and checks their content identities.
+        cache = base.parent / "shared-cpu-hessian-jit"
+        cache.mkdir(exist_ok=True)
+        return cache
+    return tmp_path_factory.mktemp("cpu-hessian-jit")
+
+
+def cuda_force_limits_query(
+    atoms: int, fitted: int, all_electron: int, output: Any, count: int
+) -> int:
+    """Model the shape-only ABI for Python tests that inject a fake library."""
+    if atoms <= 0 or fitted not in (0, 1) or all_electron not in (0, 1) or count != 5:
+        return 1
+    direct_expanded = bool(all_electron and atoms >= 96)
+    expanded = bool(all_electron and atoms >= (48 if fitted else 96))
+    values = (
+        (1 << 30) if expanded else (512 << 20),
+        (512 << 20) if expanded else (256 << 20),
+        1 << 30,
+        512 << 20,
+        int(direct_expanded),
+    )
+    for index, value in enumerate(values):
+        output[index] = value
+    return 0
 
 
 @dataclass(frozen=True)
@@ -144,10 +210,12 @@ class NativeCxx:
         compile_timeout: int = 120,
         link_timeout: int = 60,
         env: dict[str, str] | None = None,
+        jobs: int = 1,
     ) -> Path:
-        """Compile cached PIC objects and link a shared library."""
-        objects = []
-        for index, source in enumerate(sources):
+        """Compile cached PIC objects with bounded parallelism, then link in order."""
+
+        def compile_one(item: tuple[int, Path]) -> Path:
+            index, source = item
             obj = output.parent / f".{output.name}.{index}.o"
             self.compile_object(
                 source,
@@ -156,7 +224,13 @@ class NativeCxx:
                 timeout=compile_timeout,
                 env=env,
             )
-            objects.append(obj)
+            return obj
+
+        if jobs > 1:
+            with ThreadPoolExecutor(max_workers=jobs) as pool:
+                objects = list(pool.map(compile_one, enumerate(sources)))
+        else:
+            objects = list(map(compile_one, enumerate(sources)))
         self.link(
             objects,
             output,

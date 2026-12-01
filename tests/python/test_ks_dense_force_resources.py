@@ -176,12 +176,14 @@ def test_dense_force_standalone_query_status(
     if not native_dense_force_request(plan.requests[0]):
         pytest.skip("requires native dense CPU stationary force capacity")
 
-    def query(*_args: object) -> int:
+    original = probe._library.generativeqc_resource_ks_cpu_fleet_v2
+
+    def query(*args: object) -> int:
+        if not args[4]:
+            return original(*args)
         return status
 
-    monkeypatch.setattr(
-        probe._library, "generativeqc_resource_ks_cpu_force_fleet_v1", query
-    )
+    monkeypatch.setattr(probe._library, "generativeqc_resource_ks_cpu_fleet_v2", query)
     if status == 2:
         request = ks_resource_request([HE], include_forces=True, library=probe._library)
         assert not native_dense_force_request(request)

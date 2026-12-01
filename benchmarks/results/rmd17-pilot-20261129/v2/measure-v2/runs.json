@@ -1,0 +1,142 @@
+[
+ {
+  "molecule": "aspirin",
+  "engine": "gqc",
+  "returncode": 0,
+  "wall_seconds": 176.71221661567688,
+  "start_unix": 1795969260.9315593
+ },
+ {
+  "molecule": "aspirin",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 165.69077134132385,
+  "start_unix": 1795969437.6444044
+ },
+ {
+  "molecule": "azobenzene",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 162.96185326576233,
+  "start_unix": 1795969603.3358614
+ },
+ {
+  "molecule": "azobenzene",
+  "engine": "gqc",
+  "returncode": 0,
+  "wall_seconds": 177.40610027313232,
+  "start_unix": 1795969766.2983646
+ },
+ {
+  "molecule": "benzene",
+  "engine": "gqc",
+  "returncode": 0,
+  "wall_seconds": 45.494234800338745,
+  "start_unix": 1795969943.705089
+ },
+ {
+  "molecule": "benzene",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 85.24989914894104,
+  "start_unix": 1795969989.19993
+ },
+ {
+  "molecule": "ethanol",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 66.22219109535217,
+  "start_unix": 1795970074.4504807
+ },
+ {
+  "molecule": "ethanol",
+  "engine": "gqc",
+  "returncode": 0,
+  "wall_seconds": 24.83853316307068,
+  "start_unix": 1795970140.6732507
+ },
+ {
+  "molecule": "malonaldehyde",
+  "engine": "gqc",
+  "returncode": 0,
+  "wall_seconds": 33.02431344985962,
+  "start_unix": 1795970165.5123866
+ },
+ {
+  "molecule": "malonaldehyde",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 74.78839159011841,
+  "start_unix": 1795970198.5373187
+ },
+ {
+  "molecule": "naphthalene",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 112.62729167938232,
+  "start_unix": 1795970273.3262908
+ },
+ {
+  "molecule": "naphthalene",
+  "engine": "gqc",
+  "returncode": 0,
+  "wall_seconds": 88.82878994941711,
+  "start_unix": 1795970385.9542236
+ },
+ {
+  "molecule": "paracetamol",
+  "engine": "gqc",
+  "returncode": 0,
+  "wall_seconds": 113.87855052947998,
+  "start_unix": 1795970474.7836695
+ },
+ {
+  "molecule": "paracetamol",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 141.71500873565674,
+  "start_unix": 1795970588.6629512
+ },
+ {
+  "molecule": "salicylic",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 117.84084153175354,
+  "start_unix": 1795970730.3786108
+ },
+ {
+  "molecule": "salicylic",
+  "engine": "gqc",
+  "returncode": 0,
+  "wall_seconds": 89.7725830078125,
+  "start_unix": 1795970848.2200928
+ },
+ {
+  "molecule": "toluene",
+  "engine": "gqc",
+  "returncode": 0,
+  "wall_seconds": 56.829444885253906,
+  "start_unix": 1795970937.9933496
+ },
+ {
+  "molecule": "toluene",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 92.31050419807434,
+  "start_unix": 1795970994.8234658
+ },
+ {
+  "molecule": "uracil",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 102.4886999130249,
+  "start_unix": 1795971087.134652
+ },
+ {
+  "molecule": "uracil",
+  "engine": "gqc",
+  "returncode": 0,
+  "wall_seconds": 56.68396306037903,
+  "start_unix": 1795971189.624029
+ }
+]

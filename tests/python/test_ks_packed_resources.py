@@ -47,8 +47,18 @@ def test_exact_packed_batch_budget(
 
     trace = tmp_path / "packed.jsonl"
     monkeypatch.setenv("GENERATIVEQC_DF_PROGRESS_TRACE", str(trace))
+    streamed = None
+    minimum = peak
+    if not unrestricted:
+        assert dict(probe.selections)["ks"] == "cpu-ks-resident"
+        streamed = exact.estimate_resources(
+            systems, budget=ResourceBudget(host_bytes=peak - 1), **controls
+        ).require_feasible()
+        assert dict(streamed.selections)["ks"] == "cpu-ks-streamed-ao"
+        minimum = streamed.peak_bytes["host"]
+        assert minimum < peak
     short_host = Calculator(
-        **options, resource_budget=ResourceBudget(host_bytes=peak - 1)
+        **options, resource_budget=ResourceBudget(host_bytes=minimum - 1)
     )
     short_provider = Calculator(
         **dict(options, cpu_packed_eri_maximum_bytes=exact_provider - 1),
@@ -89,7 +99,17 @@ def test_exact_packed_batch_budget(
     with Calculator(**options).prepare_batch(
         systems, resource_plan=probe, **controls
     ) as external:
-        assert all(item.forces is None for item in external.execute(strict=True).items)
+        resident = external.execute(strict=True)
+        assert all(item.forces is None for item in resident.items)
+    if streamed is not None:
+        at_minimum = Calculator(
+            **options, resource_budget=ResourceBudget(host_bytes=minimum)
+        )
+        with at_minimum.prepare_batch(systems, **controls) as batch:
+            assert dict(batch.resource_plan.selections)["ks"] == "cpu-ks-streamed-ao"
+            assert batch.execute(strict=True).energies == pytest.approx(
+                resident.energies, abs=2e-10
+            )
 
 
 def test_packed_plan_does_not_retry_dense_inventory() -> None:
