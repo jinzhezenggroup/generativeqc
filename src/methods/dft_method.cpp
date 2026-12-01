@@ -1751,6 +1751,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     const auto& plan = execution_plan_;
     if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
+        (!ks_is_unrestricted(plan) && plan.automatic_restricted_program) ||
         (!plan.automatic_program &&
          !dft::has_stationary_curated_xc_derivative(plan.semilocal_family)))
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
@@ -1823,6 +1824,23 @@ class KsPreparedState final : public KsSingleOwnerPort {
       detail = "native stationary integral source token is stale";
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     }
+    const auto add_exact_cpu_range = [&](std::vector<double>& primary) {
+      const auto retained = runtime::vector_bytes(primary);
+      if (retained >= maximum_bytes) throw std::bad_alloc();
+      if (!range_strategy_ || density.empty() || density.size() > 2)
+        throw std::invalid_argument(
+            "native CPU range force has no prepared strategy or spin state");
+      const auto beta =
+          density.size() == 2 ? std::span<const double>(density[1]) : std::span<const double>();
+      const auto range = scf::cpu_stationary_range_correction(
+          fock_, basis_, *range_strategy_, density[0], beta, maximum_bytes - retained);
+      const auto coordinates = range.sources.size();
+      if (primary.size() != runtime::size_mul(4, coordinates))
+        throw std::runtime_error("native CPU range force source shape mismatch");
+      for (std::size_t coordinate = 0; coordinate < coordinates; ++coordinate)
+        primary[3 * coordinates + coordinate] += range.sources[coordinate];
+      return runtime::size_add(retained, range.numeric_capacity);
+    };
     if (options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE) {
       // Mixed CUDA response must select its owner before any primary response
       // runs: the primary consumes the final one-shot fitted projection. The
@@ -1838,17 +1856,14 @@ class KsPreparedState final : public KsSingleOwnerPort {
       if (fitted_status != GENERATIVEQC_STATUS_SUCCESS || !execution_plan_.range_exchange)
         return fitted_status;
       if (backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE) {
-        const auto correction =
-            execution_plan_.density_fitted_range_exchange
-                ? range_correction_->retained_energy_derivative(
-                      density[0], density.size() == 2 ? density[1] : std::vector<double>{})
-                : scf::cpu_stationary_range_correction(fock_, *range_strategy_, density[0],
-                                                       density.size() == 2
-                                                           ? std::span<const double>(density[1])
-                                                           : std::span<const double>{},
-                                                       maximum_bytes);
-        for (std::size_t c = 0; c < correction.size(); ++c)
-          output[3 * correction.size() + c] += correction[c];
+        if (execution_plan_.density_fitted_range_exchange) {
+          const auto correction = range_correction_->retained_energy_derivative(
+              density[0], density.size() == 2 ? density[1] : std::vector<double>{});
+          for (std::size_t coordinate = 0; coordinate < correction.size(); ++coordinate)
+            output[3 * correction.size() + coordinate] += correction[coordinate];
+        } else {
+          work[3] = std::max<std::uint64_t>(work[3], add_exact_cpu_range(output));
+        }
         return GENERATIVEQC_STATUS_SUCCESS;
       }
       // CUDA mixed sources use their resident native controller instead.
@@ -1875,13 +1890,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
         fock_, density[0], weighted_density[0], maximum_bytes,
         spins == 2 ? std::span<const double>(density[1]) : empty,
         spins == 2 ? std::span<const double>(weighted_density[1]) : empty);
-    if (execution_plan_.range_exchange) {
-      const auto range = scf::cpu_stationary_range_correction(
-          fock_, *range_strategy_, density[0],
-          spins == 2 ? std::span<const double>(density[1]) : empty, maximum_bytes);
-      for (std::size_t c = 0; c < range.size(); ++c)
-        candidate.sources[3 * range.size() + c] += range[c];
-    }
+    if (execution_plan_.range_exchange)
+      candidate.numeric_capacity =
+          std::max(candidate.numeric_capacity, add_exact_cpu_range(candidate.sources));
     work[3] = candidate.numeric_capacity;
     output = std::move(candidate.sources);
     detail.clear();
@@ -2182,7 +2193,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       return GENERATIVEQC_STATUS_SUCCESS;
     }
     if (backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE) {
-      scf::CpuStationaryMixedLrGradient native_lr;
+      scf::CpuStationaryExactLrGradient native_lr;
       if (cpu_range) {
         dft::CudaKsFinalStateToken current;
         const auto status = final_state_token(current, detail);
@@ -2195,7 +2206,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
         const auto beta = cached_density->size() == 2
                               ? std::span<const double>(cached_density->at(1))
                               : std::span<const double>();
-        native_lr = scf::cpu_stationary_mixed_lr_correction(
+        native_lr = scf::cpu_stationary_exact_lr_correction(
             basis_, cached_density->front(), beta, expected.identity.model.spins,
             c.exchange.coefficient, c.exchange.omega, cpu_range->maximum_bytes);
         cpu_lr_correction = native_lr.sources;

@@ -444,12 +444,12 @@ constexpr bool native_range_force_available = false;
 bool cpu_stationary_direct_force_work_admitted(const System&, bool, std::size_t, std::size_t) {
   throw std::logic_error("CUDA bridge probe must not admit CPU range work");
 }
-struct CpuStationaryMixedLrGradient {
+struct CpuStationaryExactLrGradient {
   std::vector<double> sources;
   std::size_t numeric_capacity{};
   std::uint64_t canonical_ao_quartets{}, primitive_records{}, recurrence_evaluations{};
 };
-CpuStationaryMixedLrGradient cpu_stationary_mixed_lr_correction(
+CpuStationaryExactLrGradient cpu_stationary_exact_lr_correction(
     const System&, std::span<const double>, std::span<const double>, unsigned, double, double,
     std::size_t) {
   throw std::logic_error("CUDA bridge probe must not compute a CPU correction");

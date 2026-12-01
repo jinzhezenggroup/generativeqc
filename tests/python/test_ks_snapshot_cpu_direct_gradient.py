@@ -2,15 +2,30 @@
 
 import ctypes as ct
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from generativeqc import Calculator, KsOptions, _native, _stationary_cpu_streaming
 from generativeqc._dft_gradient import StationaryKsState
+from generativeqc._ks_snapshot import NativeKsSnapshot
 from generativeqc._stationary_cpu import complete_rks_gradient_diagnostic
 from generativeqc_compiler.dft import NativeAO
 from test_ecp import fixture
 from test_ecp_stationary_cpu import GRID, reference
+
+
+@pytest.mark.parametrize(
+    "consumer",
+    ["cpu_direct_integral_derivatives", "cpu_direct_range_derivatives"],
+)
+def test_direct_source_rejects_mismatched_atom_count_before_native_quote(
+    consumer: str,
+) -> None:
+    # The stand-in exposes the snapshot shape but no native quote or allocator.
+    source = SimpleNamespace(backend="cpu", density_fitted=False, metadata=(2, 1, 1, 2))
+    with pytest.raises(ValueError, match="atom count does not match the snapshot"):
+        getattr(NativeKsSnapshot, consumer)(source, 3, 1 << 20)
 
 
 @pytest.mark.parametrize("method,ecp", [("pbe0-rks", False), ("pbe-uks", True)])
