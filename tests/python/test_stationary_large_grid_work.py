@@ -170,7 +170,20 @@ def _geometry_loop(scope: dict[str, typing.Any]) -> None:
         and [elt.id for elt in node.target.elts] == ["chunk_begin", "chunk_end"]
     )
     wrapper = ast.parse("def run():\n    pass").body[0]
-    wrapper.body = [loop]
+    # Run admission along with submission: fake owners intentionally lack the
+    # native entry points, but the production loop selects that branch itself.
+    parent = next(
+        node
+        for node in ast.walk(function)
+        if any(child is loop for child in getattr(node, "body", ()))
+    )
+    prefix = parent.body[: parent.body.index(loop)]
+    admission = []
+    for node in reversed(prefix):
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.BoolOp):
+            break
+        admission.append(node)
+    wrapper.body = [*reversed(admission), loop]
     code = compile(
         ast.fix_missing_locations(ast.Module(body=[wrapper], type_ignores=[])),
         str(path),
