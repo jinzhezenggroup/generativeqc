@@ -8,6 +8,7 @@ import typing
 from importlib import import_module
 
 _EXPORTS = {
+    "ChgSpec": ".dispersion",
     "D3_RADII_SHA256": ".dispersion",
     "D3_TABLE_SHA256": ".dispersion",
     "D3_ZERO_PARAMETER_SETS": ".dispersion",
