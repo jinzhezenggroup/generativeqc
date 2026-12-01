@@ -107,12 +107,12 @@ generativeqc_status dft_mixed_density_fitted_integral_gradient_cached(
     const std::vector<scf::reference::Matrix>& density,
     const std::vector<scf::reference::Matrix>& weighted_density,
     std::span<const double> lr_correction, std::vector<double>& output, std::size_t maximum_bytes,
-    std::array<std::uint64_t, 9>& work, std::string& detail) {
+    std::array<std::uint64_t, 9>& work, std::string& detail, CpuMixedRangeWork* cpu_range) {
   auto* ks = dynamic_cast<KsBatchOwnerPort*>(&batch);
   if (ks)
     return ks->mixed_density_fitted_integral_gradient(index, expected, density, weighted_density,
                                                       lr_correction, output, maximum_bytes, work,
-                                                      detail);
+                                                      detail, cpu_range);
   detail = "mixed density-fitted integral gradient requires a native KS batch";
   return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
 }

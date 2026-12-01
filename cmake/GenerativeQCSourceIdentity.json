@@ -115,6 +115,7 @@
     "tools/generate_libxc_semilocal_cuda_registry.py",
     "tools/generate_native_range_force.py",
     "tools/generate_cpu_coulomb_derivative.py",
+    "tools/generate_cpu_force_reduction.py",
     "tools/generate_stationary_cpu_derivative_aot.py",
     "tools/stationary_cpu_source_receipt.py",
     "tools/write_stationary_aot_manifest.py",

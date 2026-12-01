@@ -88,6 +88,12 @@ def _snapshot_functions() -> dict[str, typing.Any]:
         if isinstance(node, ast.FunctionDef)
         and node.name == "mixed_density_fitted_integral_derivatives"
     )
+    cpu_mixed_method = next(
+        node
+        for node in owner.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "cpu_mixed_integral_derivatives"
+    )
     namespace = {
         "typing": typing,
         "ct": ct,
@@ -101,7 +107,14 @@ def _snapshot_functions() -> dict[str, typing.Any]:
     exec(  # noqa: S102 - Execute only functions parsed from the local repository.
         compile(
             ast.Module(
-                body=[helper, method, capacity_method, mixed_method], type_ignores=[]
+                body=[
+                    helper,
+                    method,
+                    capacity_method,
+                    mixed_method,
+                    cpu_mixed_method,
+                ],
+                type_ignores=[],
             ),
             "snapshot-source",
             "exec",
@@ -214,6 +227,101 @@ def test_shared_snapshot_mixed_source_missing_symbol_fails_closed() -> None:
         )
 
 
+def test_cpu_mixed_snapshot_wire_uses_separate_range_lease() -> None:
+    namespace = _snapshot_functions()
+    checks = []
+
+    def evaluate(
+        batch: object,
+        handle: object,
+        values: object,
+        count: int,
+        publication_budget: int,
+        range_budget: int,
+        work: object,
+        work_count: int,
+    ) -> int:
+        assert count == 15 and publication_budget == 2048 and range_budget == 4096
+        assert work_count == 13
+        np.ctypeslib.as_array(values, shape=(count,))[:] = np.arange(count)
+        np.ctypeslib.as_array(work, shape=(work_count,))[:] = [
+            100,
+            0,
+            5000,
+            240,
+            0,
+            24,
+            0,
+            0,
+            0,
+            512,
+            4,
+            8,
+            12,
+        ]
+        return 0
+
+    owner = SimpleNamespace(
+        density_fitted=True,
+        backend="cpu",
+        range_density_fitted=False,
+        metadata=(0, 0, 0, 1),
+        check_current=lambda: checks.append("current"),
+        _library=SimpleNamespace(
+            generativeqc_ks_snapshot_cpu_mixed_integral_gradient_v1=evaluate
+        ),
+        _batch=SimpleNamespace(_batch=None, _context=None),
+        _handle=None,
+    )
+    output, resources, receipt = namespace["cpu_mixed_integral_derivatives"](
+        owner, 1, 2048, 4096
+    )
+    assert output.shape == (5, 1, 3)
+    assert checks == ["current", "current"]
+    assert resources["mixed_rsh_df_provider"] == 1
+    assert not resources["additional_device_peak_includes_lazy_lr"]
+    assert receipt == {
+        "native_range_numeric_bytes": 512,
+        "native_range_canonical_ao_quartets": 4,
+        "native_range_primitive_records": 8,
+        "native_range_recurrence_evaluations": 12,
+    }
+
+
+@pytest.mark.parametrize(
+    ("density_fitted", "backend", "range_density_fitted"),
+    ((False, "cpu", False), (True, "cuda", False), (True, "cpu", True)),
+)
+def test_cpu_mixed_snapshot_wire_declines_outside_exact_cpu_route(
+    density_fitted: bool, backend: str, range_density_fitted: bool
+) -> None:
+    namespace = _snapshot_functions()
+    owner = SimpleNamespace(
+        density_fitted=density_fitted,
+        backend=backend,
+        range_density_fitted=range_density_fitted,
+        _library=SimpleNamespace(),
+    )
+    assert namespace["cpu_mixed_integral_derivatives"](owner, 1, 64, 64) is None
+
+
+def test_cpu_mixed_snapshot_wire_retains_unavailable_provider_fallback() -> None:
+    namespace = _snapshot_functions()
+    owner = SimpleNamespace(
+        density_fitted=True,
+        backend="cpu",
+        range_density_fitted=False,
+        metadata=(0, 0, 0, 1),
+        check_current=lambda: None,
+        _library=SimpleNamespace(
+            generativeqc_ks_snapshot_cpu_mixed_integral_gradient_v1=lambda *args: 2
+        ),
+        _batch=SimpleNamespace(_batch=None, _context=None),
+        _handle=None,
+    )
+    assert namespace["cpu_mixed_integral_derivatives"](owner, 1, 64, 64) is None
+
+
 @pytest.mark.parametrize(
     "mixed,fitted_range", [(False, False), (True, False), (True, True)]
 )
@@ -324,9 +432,27 @@ struct System {
   std::vector<int> atoms{1};
   std::vector<int> ecp_terms;
 };
+struct CpuMixedRangeWork {
+  std::size_t maximum_bytes{};
+  std::array<std::uint64_t, 4> usage{};
+};
 namespace generativeqc::scf {
 namespace reference {
 using Matrix = std::vector<double>;
+}
+constexpr bool native_range_force_available = false;
+bool cpu_stationary_direct_force_work_admitted(const System&, bool, std::size_t, std::size_t) {
+  throw std::logic_error("CUDA bridge probe must not admit CPU range work");
+}
+struct CpuStationaryMixedLrGradient {
+  std::vector<double> sources;
+  std::size_t numeric_capacity{};
+  std::uint64_t canonical_ao_quartets{}, primitive_records{}, recurrence_evaluations{};
+};
+CpuStationaryMixedLrGradient cpu_stationary_mixed_lr_correction(
+    const System&, std::span<const double>, std::span<const double>, unsigned, double, double,
+    std::size_t) {
+  throw std::logic_error("CUDA bridge probe must not compute a CPU correction");
 }
 enum class FockSpin { Restricted, Unrestricted };
 enum class FockBackend { Cuda, Cpu };
@@ -468,6 +594,7 @@ class Harness {
  public:
   const runtime::DeviceCapacityReservation* capacity_{};
   System system_;
+  System basis_;
   scf::PreparedFockPlan fock_;
   std::optional<scf::ResolvedFockBuild> range_strategy_;
   std::unique_ptr<scf::PreparedFockPlan> range_correction_, range_derivative_correction_;

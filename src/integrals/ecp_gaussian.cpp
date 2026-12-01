@@ -115,6 +115,7 @@ std::vector<Shell> shells_for(const core::System& system) {
 enum class Retention {
   MatrixJets,
   WeightedFirst,
+  WeightedFirstComponents,
   WeightedSecond,
   Direction,
   WeightedMixed,
@@ -125,6 +126,7 @@ std::size_t output_elements(const core::System& system, unsigned order, Retentio
   if (retention == Retention::WeightedMixed) return 8;
   const auto coordinates = runtime::size_mul(3, system.atoms.size());
   if (retention == Retention::WeightedFirst) return coordinates;
+  if (retention == Retention::WeightedFirstComponents) return runtime::size_mul(2, coordinates);
   if (retention == Retention::Column)
     return runtime::size_mul(2, runtime::size_add(2, runtime::size_mul(2, coordinates)));
   if (retention == Retention::WeightedSecond)
@@ -389,9 +391,10 @@ std::size_t gaussian_ecp_gradient_workspace_capacity(const core::System& system)
   return workspace_capacity(system, 1, Retention::WeightedFirst);
 }
 
-std::vector<double> gaussian_ecp_gradient(const core::System& system,
-                                          std::span<const double> weights,
-                                          EcpGaussianLimits limits) {
+static std::vector<double> contract_gaussian_ecp_gradient(const core::System& system,
+                                                          std::span<const double> weights,
+                                                          EcpGaussianLimits limits,
+                                                          bool split_components) {
   if (!gaussian_ecp_supported(system))
     throw std::invalid_argument("operator outside Gaussian ECP specialization");
   const auto count = molecule::ao_count(system);
@@ -400,8 +403,11 @@ std::vector<double> gaussian_ecp_gradient(const core::System& system,
                    [](double value) { return std::isfinite(value); }))
     throw std::invalid_argument("Gaussian ECP weights require a finite ordered AO matrix");
   std::vector<Group> groups;
-  auto work = preflight(system, 1, Retention::WeightedFirst, groups, limits);
-  std::vector<Sum> gradient(runtime::size_mul(3, system.atoms.size()));
+  const auto retention =
+      split_components ? Retention::WeightedFirstComponents : Retention::WeightedFirst;
+  auto work = preflight(system, 1, retention, groups, limits);
+  const auto coordinates = runtime::size_mul(3, system.atoms.size());
+  std::vector<Sum> gradient(output_elements(system, 1, retention));
   runtime::CpuRetainedCapacity retained(runtime::vector_bytes(gradient));
   evaluate(system, 1, groups, work,
            [&](const Shell& first, const Shell& second, unsigned center, std::size_t row,
@@ -410,15 +416,35 @@ std::vector<double> gaussian_ecp_gradient(const core::System& system,
              const double weight = weights[row * count + column] +
                                    (row == column ? 0 : weights[column * count + row]);
              for (unsigned axis = 0; axis < 6; ++axis) {
-               const double derivative = weight * (jets[0][1 + axis] + jets[1][1 + axis]);
+               const double local = jets[0][1 + axis], nonlocal = jets[1][1 + axis];
                scatter_axis(first, second, center, axis, [&](std::size_t coordinate, double sign) {
-                 gradient[coordinate].add(sign * derivative);
+                 if (split_components) {
+                   gradient[coordinate].add(sign * (weight * local));
+                   gradient[coordinates + coordinate].add(sign * (weight * nonlocal));
+                 } else {
+                   gradient[coordinate].add(sign * (weight * (local + nonlocal)));
+                 }
                });
              }
            });
   auto result = publish(gradient);
   runtime::sample_cpu_capacity(runtime::vector_bytes(result));
   return result;
+}
+
+std::vector<double> gaussian_ecp_gradient(const core::System& system,
+                                          std::span<const double> weights,
+                                          EcpGaussianLimits limits) {
+  return contract_gaussian_ecp_gradient(system, weights, limits, false);
+}
+
+std::vector<double> gaussian_ecp_gradient_components(const core::System& system,
+                                                     std::span<const double> weights) {
+  return contract_gaussian_ecp_gradient(system, weights, {}, true);
+}
+
+std::size_t gaussian_ecp_gradient_components_capacity(const core::System& system) {
+  return workspace_capacity(system, 1, Retention::WeightedFirstComponents);
 }
 
 EcpData gaussian_ecp_integrals(const core::System& system, bool derivatives,

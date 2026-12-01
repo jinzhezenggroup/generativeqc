@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import operator
 import typing
 import weakref
 
@@ -39,10 +40,12 @@ class NativeSnapshotVector:
     def __getitem__(self, selection: typing.Any) -> typing.Any:
         if isinstance(selection, slice):
             begin, end, step = selection.indices(self._count)
+            if not range(begin, end, step):
+                return immutable(np.empty(0, dtype=np.float64))
             if step == 1:
                 return self._read(begin, end)
             return self._read(0, self._count)[selection]
-        index = int(selection)
+        index = operator.index(selection)
         if index < 0:
             index += self._count
         if not 0 <= index < self._count:
@@ -52,6 +55,10 @@ class NativeSnapshotVector:
     def __array__(
         self, dtype: typing.Any = None, copy: bool | None = None
     ) -> np.ndarray:
+        if copy is False:
+            raise ValueError(
+                "native snapshot vector cannot be converted without a copy"
+            )
         values = self._read(0, self._count)
         if dtype is not None and np.dtype(dtype) != values.dtype:
             values = values.astype(dtype)
