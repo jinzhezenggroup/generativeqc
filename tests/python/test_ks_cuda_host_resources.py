@@ -230,10 +230,37 @@ def test_selected_cuda_runtime_without_fleet_composition_is_unsupported(
 
 
 def test_public_fitted_quote_keeps_host_device_and_provider_reservations(
-    library: typing.Any,
+    library: typing.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fitted host capacity cannot replace its Fock or matrix-provider quotes."""
-    assert hasattr(library, "generativeqc_resource_prepared_df_fock_cuda_v1")
+    fock_retained, fock_setup, fock_host = 1 << 20, 2 << 20, 4 << 20
+    matrix_provider = 8 << 20
+
+    def fitted_fock(
+        shapes: typing.Any, shape_count: int, values: typing.Any, value_count: int
+    ) -> int:
+        """Supply the CUDA-only Fock leaves to the real host and device fleets."""
+        assert shape_count == 14 and value_count == 3
+        assert shapes[0] == 3 and shapes[13] == 1
+        values[:] = (fock_retained, fock_setup, fock_host)
+        return 0
+
+    monkeypatch.setattr(
+        library, "generativeqc_resource_prepared_df_fock_cuda_v1", fitted_fock
+    )
+    monkeypatch.setattr(resources_ks, "_cuda_library_identity", lambda _: {})
+    monkeypatch.setattr(
+        resources_ks,
+        "_cuda_leaf_inventory",
+        lambda *args, **kwargs: {
+            "state": 4096,
+            "xc": 2048,
+            "coulomb": 0,
+            "quadrature_setup": 0,
+            "matrix_provider": matrix_provider,
+            "ecp_workspace": 0,
+        },
+    )
     systems = [
         [
             (8, (0.0, 0.0, 0.0)),
@@ -251,9 +278,9 @@ def test_public_fitted_quote_keeps_host_device_and_provider_reservations(
     plan = estimate_ks_resources(systems, **options).require_feasible()
     candidate = plan.requests[0].candidates[0]
     estimates = {item.name: item.bytes for item in candidate.estimates}
-    assert estimates["all KS fitted Fock host envelopes"] > 0
-    assert estimates["all KS device coulomb"] > 0
-    assert estimates["all KS matrix-provider retention allowance"] > 0
+    assert estimates["all KS fitted Fock host envelopes"] == fock_host
+    assert estimates["all KS device coulomb"] == fock_retained
+    assert estimates["all KS matrix-provider retention allowance"] == matrix_provider
     rows = json.loads(dict(candidate.decisions)["item_host_inventory"])
     host_fock = estimates["all KS fitted Fock host envelopes"]
     assert plan.resident_bytes["host"] == (
