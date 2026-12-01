@@ -612,6 +612,99 @@ def test_cuda_ecp_native_resident_windows_match_per_tile(
         np.testing.assert_allclose(native.gradient, expected, atol=1e-7, rtol=0)
 
 
+@pytest.mark.parametrize(
+    ("method", "producer"),
+    [
+        ("pbe-rks", "pre-ao-envelope-native-csr"),
+        ("pbe-uks", "exact-jets-native-bitmask"),
+    ],
+)
+def test_cuda_ecp_native_indexed_windows_preserve_components_and_work(
+    method: typing.Any,
+    producer: str,
+    compiler: typing.Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from generativeqc._resident_ao_maps import ResidentDeviceAoMapOwner
+    from generativeqc._stationary_cuda import _CudaSources
+
+    spin = int(method.endswith("uks"))
+    atoms, record, mol = fixture(spin=spin, representation="cartesian")
+    calc = Calculator(
+        basis=record,
+        method=method,
+        device="cuda",
+        ks_options=KsOptions(grid=GRID),
+        max_iterations=150,
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+    )
+    options = {
+        "max_pending_grid_tiles": 2,
+        "resident_ao_cutoff": 1e-10,
+        "resident_ao_cache_bytes": 2**21,
+        "resident_ao_producer": producer,
+    }
+    with (
+        calc.prepare_batch([atoms], charges=[spin], multiplicities=[spin + 1]) as batch,
+        NativeAO(atoms, basis=record, charge=spin, multiplicity=spin + 1) as basis,
+    ):
+        batch.execute(strict=True, properties=("energy",))
+        state = StationaryKsState.from_native(batch, basis)
+
+        def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+            pytest.fail(
+                "admitted indexed window unexpectedly used Python tile submission"
+            )
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ResidentDeviceAoMapOwner, "feature_task", forbidden)
+            native = diagnostic(state, basis, compiler, **options)
+
+            def fail(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+                raise RuntimeError("injected indexed window execution failure")
+
+            patch.setattr(_CudaSources, "geometry_resident_grid_chunk", fail)
+            with pytest.raises(RuntimeError, match="indexed window execution failure"):
+                diagnostic(state, basis, compiler, **options)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(_CudaSources, "supports_resident_indexed_grid_chunk", False)
+            fallback = diagnostic(state, basis, compiler, **options)
+
+        assert native.work["grid_tile_submit_owner"] == "native-resident-indexed-window"
+        assert fallback.work["grid_tile_submit_owner"] == "python-per-tile"
+        plan = native.work["grid_work_plan"]
+        assert plan == fallback.work["grid_work_plan"]
+        assert plan["chunk_count"] > 1 and plan["grid_points"] % plan["tile_points"]
+        assert native.work["geometry_batches"] == fallback.work["geometry_batches"]
+        native_work = dict(native.work["resident_ao_selection"]["work"])
+        fallback_work = dict(fallback.work["resident_ao_selection"]["work"])
+        native_work.pop("discovery_seconds")
+        fallback_work.pop("discovery_seconds")
+        assert native_work == fallback_work
+        assert (
+            native_work["native_csr_ready"]
+            and native_work["host_ao_label_lookups"] == 0
+        )
+        for name, component in fallback.components.items():
+            np.testing.assert_allclose(
+                native.components[name], component, atol=2e-11, rtol=0
+            )
+        _, expected = reference(mol, state, method)
+        np.testing.assert_allclose(native.gradient, expected, atol=1e-7, rtol=0)
+
+        if not spin:
+            declined = diagnostic(
+                state, basis, compiler, resident_ao_max_active_fraction=1e-12, **options
+            )
+            assert declined.work["grid_tile_submit_owner"] == "python-per-tile"
+            declined_work = declined.work["resident_ao_selection"]["work"]
+            assert declined_work["occupancy_declined"]
+            assert declined_work["dense_occupancy_tiles"] == declined_work["tile_count"]
+            np.testing.assert_allclose(declined.gradient, expected, atol=1e-7, rtol=0)
+
+
 @pytest.mark.parametrize("method", ["lda-rks", "pbe-rks", "lda-uks", "pbe-uks"])
 def test_all_electron_cuda_v3_regression(
     method: typing.Any, compiler: typing.Any

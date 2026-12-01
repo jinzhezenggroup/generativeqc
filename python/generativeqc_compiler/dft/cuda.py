@@ -1229,10 +1229,10 @@ class CudaGrid:
         layout.require_derivative_order(self.plan.order)
 
     @contextmanager
-    def _borrow_dense_stationary_runner(
-        self, ingredients: typing.Iterable[str]
+    def _borrow_stationary_runner(
+        self, ingredients: typing.Iterable[str], *, indexed: bool = False
     ) -> typing.Any:
-        """Lease the current grid for a same-stream native dense window."""
+        """Lease the current grid for a same-stream native stationary window."""
         _, required = self._normalize_task_ingredients(ingredients)
         with self._lock:
             self._check_open()
@@ -1245,7 +1245,9 @@ class CudaGrid:
             functions = tuple(
                 ct.cast(getattr(self._library, name), ct.c_void_p)
                 for name in (
-                    "grid_cuda_run_selected_device_deferred_v1",
+                    "grid_cuda_run_ao_map_device_deferred_v1"
+                    if indexed
+                    else "grid_cuda_run_selected_device_deferred_v1",
                     "grid_cuda_view_v1",
                     "grid_cuda_density_jets_v2",
                 )
@@ -1265,6 +1267,12 @@ class CudaGrid:
                 "grid_cuda_view_v1",
                 "grid_cuda_density_jets_v2",
             )
+        )
+
+    @property
+    def _supports_indexed_stationary_runner(self) -> bool:
+        return self._supports_dense_stationary_runner and hasattr(
+            self._library, "grid_cuda_run_ao_map_device_deferred_v1"
         )
 
     @contextmanager
