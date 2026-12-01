@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 
 #include "dft/grid.hpp"
 #include "dft/nonlocal_correlation/vv10_runtime.hpp"
@@ -19,6 +20,7 @@ struct System;
 namespace generativeqc::dft {
 struct SemilocalPointProgram;
 struct RestrictedSemilocalPointProgram;
+struct CudaStationaryBinding;
 }  // namespace generativeqc::dft
 
 namespace generativeqc::methods {
@@ -27,10 +29,26 @@ class PreparedBatch;
 
 namespace generativeqc::methods::detail {
 
-/** A detached, provider-free replay of the original resolved KS request. */
-using KsBatchReplay = std::function<std::unique_ptr<PreparedBatch>()>;
+/** Explicit FP64 controls returned with a native independent auditor owner. */
+struct KsAuditControls {
+  std::uint32_t role{};
+  double energy_tolerance{};
+  double density_tolerance{};
+  double screening_tolerance{};
+};
+
+/** A detached, provider-free recipe shared by candidate replay and auditors. */
+struct KsBatchReplay {
+  std::function<std::unique_ptr<PreparedBatch>()> prepare;
+  std::function<std::unique_ptr<PreparedBatch>(std::size_t, std::uint32_t, std::span<const double>,
+                                               KsAuditControls&)>
+      prepare_auditor;
+  explicit operator bool() const noexcept { return static_cast<bool>(prepare); }
+};
 std::size_t ks_batch_replay_bytes(const PreparedBatch& batch) noexcept;
 KsBatchReplay stage_ks_batch_replay(const PreparedBatch& batch);
+/** Query only the narrow, frozen native FP64 audit lane. */
+bool ks_batch_audit_eligible(const PreparedBatch& batch, std::size_t index) noexcept;
 
 // Internal KS admission result, not a public method/ABI descriptor. Only
 // preparation may construct it; prepared owners consume a frozen copy.
@@ -61,6 +79,9 @@ struct NativeKsExecutionPlan {
    * Their force is applied after the qualified stationary electronic force. */
   named_ks::Dispersion dispersion{};
   std::uint64_t dispersion_maximum_bytes{};
+  /** Pins the executable independently of the input Calculator and geometry. */
+  std::shared_ptr<const dft::SemilocalPointProgram> user_point{};
+  std::shared_ptr<const dft::CudaStationaryBinding> user_stationary{};
 };
 
 bool ks_is_unrestricted(const NativeKsExecutionPlan& plan) noexcept;
@@ -90,7 +111,8 @@ std::uint32_t ks_xc_functional_code(const NativeKsExecutionPlan& plan) noexcept;
 const char* ks_semilocal_family_name(const NativeKsExecutionPlan& plan) noexcept;
 
 scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
-                            generativeqc_backend backend, NativeKsExecutionPlan& plan);
+                            generativeqc_backend backend, NativeKsExecutionPlan& plan,
+                            std::shared_ptr<const dft::SemilocalPointProgram> user_point = {});
 dft::GridSpec ks_grid_options(const generativeqc_method_descriptor& descriptor,
                               scf::ScfOptions& options, const NativeKsExecutionPlan& plan);
 /** Pageable envelope for the same provider selected by Direct CUDA preparation. */

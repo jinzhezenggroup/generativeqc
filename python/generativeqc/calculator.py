@@ -394,6 +394,38 @@ class Calculator:
             validate_basis_snapshot,
         )
 
+        from ._xc_user_ks import CompiledExpressionMethod, user_xc
+
+        self._compiled_user_xc = (
+            method if type(method) is CompiledExpressionMethod else None
+        )
+        if self._compiled_user_xc is not None:
+            method = self._compiled_user_xc.method_ir
+            if device == "cuda" and self._compiled_user_xc._cuda_path is None:
+                raise NotImplementedError(
+                    "CUDA user XC requires an explicitly compiled CUDA artifact"
+                )
+            if (
+                str(precision).lower() != "fp64"
+                or not (
+                    density_fitting is False or str(density_fitting).lower() == "none"
+                )
+                or auxiliary_basis is not None
+                or initial_guess not in (None, "auto")
+                or resource_budget is not None
+                or cpu_packed_eri_maximum_bytes
+            ):
+                raise NotImplementedError(
+                    "compiled user XC requires Direct FP64 without preliminary SCF "
+                    "or explicit resource budgets"
+                )
+            self._automatic_initial_guess = False
+            self._initial_guess = None
+        elif user_xc(method):
+            raise ValueError(
+                "user XC requires explicit xc.compile_expression_method compilation"
+            )
+
         discovered_method_name = None
         if isinstance(method, str):
             from .ks import (
@@ -426,7 +458,10 @@ class Calculator:
             else:
                 composite = _COMPOSITE_METHOD_ALIASES.get(canonical_method)
                 if composite is None:
-                    if ks_options is not None:
+                    # Built-in Libxc aliases already selected a library. Bind
+                    # their options against its graph instead of the offline
+                    # preflight, which only protects the pre-load boundary.
+                    if ks_options is not None and selected_library is None:
                         from .ks import KsOptions
 
                         if (

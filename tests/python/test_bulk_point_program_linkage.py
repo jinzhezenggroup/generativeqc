@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.xc.bulk_aot import SourceVariant
 from generativeqc_compiler.xc.bulk_point_program import SemilocalPointBinding
+
+if TYPE_CHECKING:
+    from conftest import NativeCxx
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -40,22 +43,10 @@ def binding(name: str, first: int, second: int) -> SemilocalPointBinding:
 
 @pytest.mark.parametrize("optimization", ["-O0", "-O2"])
 def test_two_translation_units_keep_distinct_point_programs(
-    tmp_path: Path, optimization: str
+    tmp_path: Path, optimization: str, required_native_cxx: NativeCxx
 ) -> None:
-    compiler = shutil.which("c++")
-    if compiler is None:
-        pytest.skip("requires a host C++ compiler")
     # Compile the emitted adapters against the production point ABI declarations.
     # No native library or unrelated runtime implementation is required to link.
-    header = (ROOT / "src/dft/xc.hpp").read_text(encoding="utf-8")
-    start = header.index("struct SemilocalPointValue {")
-    stop = header.index("void validate_semilocal_point_program", start)
-    include = tmp_path / "dft"
-    include.mkdir()
-    (include / "xc.hpp").write_text(
-        "#pragma once\nnamespace generativeqc::dft {\n" + header[start:stop] + "}\n",
-        encoding="utf-8",
-    )
     paths = []
     for name, first, second in (("first", 2, 3), ("second", 5, 7)):
         point = binding(name, first, second)
@@ -91,25 +82,16 @@ int main() {
 """,
         encoding="utf-8",
     )
-    executable = tmp_path / "linked"
-    compiled = subprocess.run(
-        [
-            compiler,
+    executable = required_native_cxx.build_executable(
+        [*paths, driver],
+        tmp_path / "linked",
+        compile_args=(
             "-std=c++20",
             optimization,
-            "-I",
-            str(tmp_path),
-            *(str(path) for path in paths),
-            str(driver),
-            "-o",
-            str(executable),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
+            f"-I{ROOT / 'src'}",
+            f"-I{ROOT / 'include'}",
+        ),
     )
-    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
     subprocess.run([str(executable)], check=True, timeout=10)
 
 

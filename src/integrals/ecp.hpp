@@ -119,6 +119,8 @@ std::size_t ecp_gradient_workspace_capacity(const core::System& system);
  * Includes both grids, public matrices, radial staging and host/device metadata;
  * callers reserve it in addition to their retained reference/correlation state. */
 std::size_t ecp_workspace_capacity(const core::System& system);
+/** Numeric upper bound for the checked CPU coarse/fine derivative source. */
+std::size_t checked_ecp_cpu_grid_derivative_capacity(std::size_t aos, std::size_t atoms);
 void add_ecp(const EcpData& ecp, std::vector<double>& hcore, std::vector<double>& derivative);
 
 }  // namespace generativeqc::integrals

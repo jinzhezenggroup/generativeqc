@@ -269,6 +269,88 @@ def test_cuda_same_core_count_different_ecp_is_bound_to_actual_energy_owner() ->
         state._source.ecp_derivatives()
 
 
+@pytest.mark.parametrize("d_shell", [False, True])
+def test_cuda_ecp_native_ao_pages_preserve_descriptor_reduction(
+    d_shell: bool, compiler: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compare the two bounded AO packers without a higher-level integral owner."""
+    from generativeqc._stationary_cuda import _CudaSources
+
+    representation = "spherical" if d_shell else "cartesian"
+    atoms, record, mol = fixture(
+        representation=representation,
+        d_shell=d_shell,
+        compact_d_oracle=d_shell,
+    )
+    method = "pbe-rks"
+    calc = Calculator(
+        basis=record,
+        method=method,
+        device="cuda",
+        ks_options=KsOptions(grid=GRID),
+        max_iterations=150,
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+    )
+    with (
+        calc.prepare_batch([atoms]) as batch,
+        NativeAO(atoms, basis=record, representation=representation) as basis,
+    ):
+        batch.execute(strict=True, properties=("energy",))
+        state = StationaryKsState.from_native(batch, basis)
+
+        def forbid_python(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+            pytest.fail("selected native fallback re-entered Python AO packing")
+
+        monkeypatch.setattr(
+            type(state._source),
+            "has_cuda_ecp_integral_complement",
+            False,
+            raising=False,
+        )
+        with monkeypatch.context() as patch:
+            patch.delenv("GENERATIVEQC_STATIONARY_COMPONENT_PACKING", raising=False)
+            patch.setattr(_CudaSources, "integral_page", forbid_python)
+            native = diagnostic(state, basis, compiler)
+
+            def fail(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+                raise RuntimeError("injected native ordered AO failure")
+
+            patch.setattr(_CudaSources, "ordered_ao_tasks", fail)
+            with pytest.raises(
+                RuntimeError, match="injected native ordered AO failure"
+            ):
+                diagnostic(state, basis, compiler)
+
+        with monkeypatch.context() as patch:
+            patch.setenv("GENERATIVEQC_STATIONARY_COMPONENT_PACKING", "bulk")
+            legacy = diagnostic(state, basis, compiler)
+
+        native_sources = native.work["stationary_task_executor"]["sources"]
+        assert native_sources and all(
+            source["submit_owner"] == "native-ordered-ao" for source in native_sources
+        )
+        assert (
+            tuple(
+                {key: value for key, value in source.items() if key != "submit_owner"}
+                for source in native_sources
+            )
+            == legacy.work["stationary_task_executor"]["sources"]
+        )
+        for key in (
+            "primitive_records",
+            "primitive_pages",
+            "primitive_page_peak_records",
+        ):
+            assert native.work[key] == legacy.work[key]
+        for name, component in legacy.components.items():
+            np.testing.assert_allclose(
+                native.components[name], component, atol=2e-11, rtol=0
+            )
+        _, expected = reference(mol, state, method)
+        np.testing.assert_allclose(native.gradient, expected, atol=1e-7, rtol=0)
+
+
 def test_cuda_ecp_admission_failure_recovery_and_legacy_guard(
     compiler: typing.Any, monkeypatch: typing.Any
 ) -> None:

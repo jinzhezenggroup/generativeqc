@@ -298,8 +298,7 @@ def test_fitted_host_quote_uses_real_auxiliary_shape_and_selected_cap(
     memory_budget: int,
 ) -> None:
     """Calibrate the Python quote against the linked native owner capacity."""
-    if not hasattr(library, "generativeqc_resource_prepared_df_fock_cuda_v1"):
-        pytest.skip("requires the CUDA fitted-Fock shape query")
+    assert hasattr(library, "generativeqc_resource_prepared_df_fock_cuda_v1")
 
     def basis(nbf: int) -> dict:
         return {
@@ -317,6 +316,21 @@ def test_fitted_host_quote_uses_real_auxiliary_shape_and_selected_cap(
         "orbital": basis(2),
         "auxiliary": basis(3),
     }
+    # The fitted shape symbol also exists in CPU-only packages. Check the
+    # linked CUDA matrix inventory independently, without opening a device.
+    matrix_query = library.generativeqc_resource_ks_matrix_provider_cuda_v1
+    matrix_query.argtypes = [ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint64)]
+    matrix_query.restype = ctypes.c_int
+    matrix_capacity = ctypes.c_uint64()
+    status = matrix_query(item["orbital"]["nbf"], ctypes.byref(matrix_capacity))
+    if status == 2:
+        with pytest.raises(NotImplementedError, match="rejected the source"):
+            resources_ks._native_fitted_fock_inventory(
+                library, item, memory_budget=memory_budget, exchange=False
+            )
+        return
+    assert status == 0
+
     small_auxiliary = resources_ks._native_fitted_fock_inventory(
         library, item, memory_budget=memory_budget, exchange=False
     )
