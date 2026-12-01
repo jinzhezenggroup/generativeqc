@@ -209,7 +209,7 @@ generativeqc_status dft_cuda_integral_gradient_cached(
     const std::vector<scf::reference::Matrix>& density,
     const std::vector<scf::reference::Matrix>& weighted_density, std::vector<double>& output,
     std::size_t maximum_bytes, std::array<std::uint64_t, 9>& work, std::string& detail,
-    bool combined_two_electron = false);
+    bool combined_two_electron = false, bool separate_ecp = false);
 
 /** Token-checked CPU VV10 compatibility sources from the prepared pair plan. */
 generativeqc_status dft_cpu_semilocal_compat_gradient_cached(

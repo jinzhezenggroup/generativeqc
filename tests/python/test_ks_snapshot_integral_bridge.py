@@ -9,7 +9,7 @@ import pytest
 from generativeqc._ks_snapshot import NativeKsSnapshot
 
 
-@pytest.mark.parametrize("layout", ("separate", "range", "combined"))
+@pytest.mark.parametrize("layout", ("separate", "range", "combined", "ecp-complement"))
 def test_integral_bridge_converts_the_complete_signature(layout: str) -> None:
     """Real ctypes conversion must accept the v2 selector before its output pointer.
 
@@ -17,7 +17,8 @@ def test_integral_bridge_converts_the_complete_signature(layout: str) -> None:
     converters. A plain Python mock cannot catch that mismatch at the ABI boundary.
     """
     combined = layout == "combined"
-    sources = {"separate": 4, "range": 5, "combined": 3}[layout]
+    separate_ecp = layout == "ecp-complement"
+    sources = {"separate": 4, "range": 5, "combined": 3, "ecp-complement": 4}[layout]
     calls = []
     signature = ct.CFUNCTYPE(
         ct.c_int,
@@ -43,12 +44,16 @@ def test_integral_bridge_converts_the_complete_signature(layout: str) -> None:
         return 0
 
     bridge = (
-        "generativeqc_ks_snapshot_cuda_integral_gradient_v2"
+        "generativeqc_ks_snapshot_cuda_ecp_integral_complement_v1"
+        if separate_ecp
+        else "generativeqc_ks_snapshot_cuda_integral_gradient_v2"
         if combined
         else "generativeqc_ks_snapshot_cuda_integral_gradient_v1"
     )
     snapshot = SimpleNamespace(
         backend="cuda",
+        hamiltonian="scalar-semilocal-ecp" if separate_ecp else "all-electron",
+        density_fitted=False,
         range_density_fitted=False,
         check_current=lambda: None,
         _library=SimpleNamespace(**{bridge: evaluate}),
@@ -61,6 +66,7 @@ def test_integral_bridge_converts_the_complete_signature(layout: str) -> None:
         4096,
         range_exchange=layout == "range",
         combined_two_electron=combined,
+        separate_ecp=separate_ecp,
     )
     assert calls == [((11, 22, 1) if combined else (11, 22), sources * 6, 4096, 9)]
     np.testing.assert_array_equal(
@@ -70,13 +76,25 @@ def test_integral_bridge_converts_the_complete_signature(layout: str) -> None:
     assert tuple(work.values()) == tuple(range(10, 19))
 
 
-def test_combined_bridge_is_optional_for_an_older_native_library() -> None:
+@pytest.mark.parametrize("separate_ecp", [False, True])
+def test_optional_bridges_remain_unavailable_on_an_older_library(
+    separate_ecp: bool,
+) -> None:
     snapshot = SimpleNamespace(
-        backend="cuda", check_current=lambda: None, _library=SimpleNamespace()
+        backend="cuda",
+        hamiltonian="scalar-semilocal-ecp" if separate_ecp else "all-electron",
+        density_fitted=False,
+        check_current=lambda: None,
+        _library=SimpleNamespace(),
     )
     assert (
         NativeKsSnapshot.cuda_integral_derivatives(
-            snapshot, 2, 4096, range_exchange=False, combined_two_electron=True
+            snapshot,
+            2,
+            4096,
+            range_exchange=False,
+            combined_two_electron=not separate_ecp,
+            separate_ecp=separate_ecp,
         )
         is None
     )

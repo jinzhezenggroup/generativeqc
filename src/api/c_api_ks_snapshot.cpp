@@ -1488,13 +1488,15 @@ generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v1(
                                                             maximum_bytes, work, work_count);
 }
 
-generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v2(
+static generativeqc_status cuda_integral_gradient_snapshot(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, int combined,
     double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* work,
-    std::size_t work_count) {
+    std::size_t work_count, bool separate_ecp) {
   if (!batch || !snapshot || !values || !work || work_count != 9 || !maximum_bytes)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (combined != 0 && combined != 1) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (separate_ecp && (snapshot->all_electron || snapshot->token.identity.model.range_correction))
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   if (combined && snapshot->token.identity.model.range_correction)
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
@@ -1511,7 +1513,7 @@ generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v2(
     status = generativeqc::methods::detail::dft_cuda_integral_gradient_cached(
         *batch->plan, snapshot->index, snapshot->token, snapshot->stationary_density,
         snapshot->stationary_weighted_density, candidate, maximum_bytes, usage, detail,
-        combined != 0);
+        combined != 0, separate_ecp);
     if (status != GENERATIVEQC_STATUS_SUCCESS) {
       batch->context->last_detail = detail;
       return status;
@@ -1525,6 +1527,21 @@ generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v2(
   } catch (...) {
     return generativeqc::api::map_exception(&batch->context->last_detail);
   }
+}
+
+generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v2(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, int combined,
+    double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* work,
+    std::size_t work_count) {
+  return cuda_integral_gradient_snapshot(batch, snapshot, combined, values, count, maximum_bytes,
+                                         work, work_count, false);
+}
+
+generativeqc_status generativeqc_ks_snapshot_cuda_ecp_integral_complement_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count, std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count) {
+  return cuda_integral_gradient_snapshot(batch, snapshot, 0, values, count, maximum_bytes, work,
+                                         work_count, true);
 }
 
 generativeqc_status generativeqc_ks_snapshot_cpu_semilocal_compat_gradient_v1(
