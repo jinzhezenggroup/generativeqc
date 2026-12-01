@@ -315,6 +315,25 @@ macro(generativeqc_register_host_generated_sources target)
     COMMENT "Packaging shared host range derivative for native forces")
 
   if(GENERATIVEQC_ENABLE_STATIONARY_CPU_FORCE_AOT)
+    generativeqc_register_generated_sources(
+      NAME generativeqc_cpu_force_reduction_codegen
+      TARGET ${target}
+      ADD_TO_TARGET
+      GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_cpu_force_reduction.py"
+      OUTPUTS "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_cpu_force_reduction.cpp"
+      DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/stationary_cpu_reduction.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/stationary_gradient.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/cpu.py"
+      ARGS --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_cpu_force_reduction.cpp"
+      COMPILE_OPTIONS
+        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-fno-fast-math>"
+        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>"
+        "-I${CMAKE_CURRENT_SOURCE_DIR}/src/tensor"
+      COMMENT "Generating bounded ordered CPU force reduction tiles")
+  endif()
+
+  if(GENERATIVEQC_ENABLE_STATIONARY_CPU_FORCE_AOT)
     set(GENERATIVEQC_RANGE_DERIVATIVE_CPU_AOT_DIRECTORY
         "${CMAKE_CURRENT_BINARY_DIR}/generated/range_derivative_cpu")
     set(GENERATIVEQC_RANGE_DERIVATIVE_CPU_AOT_SOURCES)

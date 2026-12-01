@@ -87,7 +87,7 @@ class KsBatchOwnerPort {
       const std::vector<scf::reference::Matrix>& density,
       const std::vector<scf::reference::Matrix>& weighted_density,
       std::span<const double> lr_correction, std::vector<double>& output, std::size_t maximum_bytes,
-      std::array<std::uint64_t, 9>& work, std::string& detail) = 0;
+      std::array<std::uint64_t, 9>& work, std::string& detail, CpuMixedRangeWork* cpu_range) = 0;
 
   // Native stationary consumers remain owned by the prepared KS batch. These
   // ports forward the exact token and per-item bound without retaining storage.

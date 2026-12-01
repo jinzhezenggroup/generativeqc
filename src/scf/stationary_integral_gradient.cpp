@@ -366,6 +366,103 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
   runtime::df_progress::number("owned_numeric_capacity_bytes", result.numeric_capacity);
   return result;
 }
+
+std::size_t cpu_stationary_mixed_lr_gradient_capacity(std::size_t atoms) {
+  constexpr std::size_t quartet_page = 256;
+  const auto coordinates = runtime::size_mul(atoms, 3);
+  const auto published_and_partial =
+      runtime::size_mul(runtime::size_mul(coordinates, 3), sizeof(double));
+  const auto indices = runtime::size_mul(4 * quartet_page, sizeof(std::int64_t));
+  const auto weights = runtime::size_mul(quartet_page, sizeof(double));
+  return runtime::size_add(published_and_partial, runtime::size_add(indices, weights));
+}
+
+CpuStationaryMixedLrGradient cpu_stationary_mixed_lr_correction(
+    const dft::AoBasis& basis, std::span<const double> density,
+    std::span<const double> beta_density, unsigned spins, double resolved_coefficient, double omega,
+    std::size_t maximum_numeric_bytes) {
+  constexpr std::size_t quartet_page = 256;
+  if (!native_range_force_available || !basis.natom || !basis.nao || !basis.nprimitive ||
+      (spins != 1 && spins != 2) || !std::isfinite(resolved_coefficient) || !std::isfinite(omega) ||
+      omega <= 0.0 || !maximum_numeric_bytes ||
+      (spins == 1 ? !beta_density.empty()
+                  : beta_density.size() != runtime::size_mul(basis.nao, basis.nao)))
+    throw std::invalid_argument("invalid prepared mixed-DF LR derivative inputs");
+  const auto matrix = runtime::size_mul(basis.nao, basis.nao);
+  if (density.size() != matrix ||
+      !std::all_of(density.begin(), density.end(),
+                   [](double value) { return std::isfinite(value); }) ||
+      !std::all_of(beta_density.begin(), beta_density.end(),
+                   [](double value) { return std::isfinite(value); }))
+    throw std::invalid_argument("prepared mixed-DF LR density shape or values are invalid");
+  if (basis.nao > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()))
+    throw std::overflow_error("prepared mixed-DF LR AO index exceeds int64");
+
+  const auto coordinates = runtime::size_mul(basis.natom, 3);
+  if (cpu_stationary_mixed_lr_gradient_capacity(basis.natom) > maximum_numeric_bytes)
+    throw std::bad_alloc();
+  CpuStationaryMixedLrGradient result;
+  result.sources.resize(coordinates);
+  std::vector<double> partial(coordinates);
+  std::vector<std::int64_t> indices;
+  std::vector<double> weights;
+  indices.reserve(4 * quartet_page);
+  weights.reserve(quartet_page);
+  const auto measured_capacity =
+      runtime::size_add(runtime::vector_capacities(result.sources, partial, indices, weights),
+                        runtime::size_mul(coordinates, sizeof(double)));
+  if (measured_capacity > maximum_numeric_bytes) throw std::bad_alloc();
+  result.numeric_capacity = measured_capacity;
+  runtime::sample_cpu_capacity(measured_capacity);
+
+  const auto add_work = [](std::uint64_t& total, std::uint64_t amount) {
+    if (amount > std::numeric_limits<std::uint64_t>::max() - total)
+      throw std::overflow_error("prepared mixed-DF LR work count overflow");
+    total += amount;
+  };
+  const auto submit = [&] {
+    if (weights.empty()) return;
+    std::uint64_t visits[2]{};
+    const auto status = generativeqc_native_range_force_cpu(
+        basis.packed.data(), basis.natom, basis.nprimitive, basis.nao, indices.data(),
+        weights.data(), weights.size(), false, partial.data(), visits, omega);
+    if (status != 0) throw std::runtime_error("prepared mixed-DF native LR recurrence failed");
+    add_work(result.primitive_records, visits[0]);
+    add_work(result.recurrence_evaluations, visits[1]);
+    for (std::size_t coordinate = 0; coordinate < coordinates; ++coordinate) {
+      result.sources[coordinate] += partial[coordinate];
+      if (!std::isfinite(result.sources[coordinate]))
+        throw std::runtime_error("prepared mixed-DF LR gradient is nonfinite");
+    }
+    indices.clear();
+    weights.clear();
+  };
+  integrals::for_each_unique_eri_quartet(basis.nao, [&](const auto& quartet) {
+    double canonical_weight = 0.0;
+    integrals::for_each_eri_permutation(quartet, [&](const auto& ordered) {
+      const auto left = ordered[0] * basis.nao + ordered[2];
+      const auto right = ordered[1] * basis.nao + ordered[3];
+      double pairing = density[left] * density[right];
+      if (spins == 2) pairing += beta_density[left] * beta_density[right];
+      const auto contribution = 0.5 * resolved_coefficient * pairing;
+      if (!std::isfinite(contribution))
+        throw std::runtime_error("prepared mixed-DF LR cotangent is nonfinite");
+      canonical_weight += contribution;
+      if (!std::isfinite(canonical_weight))
+        throw std::runtime_error("prepared mixed-DF LR folded cotangent is nonfinite");
+    });
+    for (const auto index : quartet) indices.push_back(static_cast<std::int64_t>(index));
+    weights.push_back(canonical_weight);
+    add_work(result.canonical_ao_quartets, 1);
+    if (weights.size() == quartet_page) submit();
+  });
+  submit();
+  if (!std::all_of(result.sources.begin(), result.sources.end(),
+                   [](double value) { return std::isfinite(value); }))
+    throw std::runtime_error("prepared mixed-DF LR source is nonfinite");
+  return result;
+}
+
 std::vector<double> cpu_stationary_range_correction(const PreparedFockPlan& target,
                                                     const ResolvedFockBuild& correction,
                                                     std::span<const double> density,

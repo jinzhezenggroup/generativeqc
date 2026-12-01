@@ -54,6 +54,7 @@ from generativeqc_compiler.xc.grid_response import partition_response
 from generativeqc_compiler.xc.libxc_work import LIBXC_WORK_DOMAIN
 from generativeqc_compiler.xc.native import NativeContractionProgram
 
+from ._cpu_force_reduction import packaged_force_reduction
 from ._dft_gradient import (
     StationaryDerivativeContract,
     _native_ao_atoms,
@@ -511,7 +512,7 @@ def complete_rks_gradient_diagnostic(
             "density-fitted stationary derivatives require execution='native'; "
             "Direct reference derivatives would change the Hamiltonian"
         )
-    work = _admit_work(
+    admitted_work = _admit_work(
         state,
         basis,
         execution,
@@ -522,8 +523,13 @@ def complete_rks_gradient_diagnostic(
         max_ecp_pair_samples,
         native_fitted_integrals=native_fitted_integrals,
     )
+    # The execution receipt extends numeric admission with routes and inventories.
+    work = typing.cast("dict[str, typing.Any]", admitted_work)
     semilocal_budget_bytes = None
     nonlocal_budget_bytes = None
+    ecp_budgets = None
+    reduction_budget_bytes = 32 << 20
+    range_budget_bytes = 256 << 20
     if max_host_bytes is not None:
         from ._cpu_force_resources import cpu_force_inventory
 
@@ -565,12 +571,15 @@ def complete_rks_gradient_diagnostic(
         host_bound = sum(inventory.values())
         if host_bound > max_host_bytes:
             raise ValueError("CPU force additional-host byte budget exceeded")
+        range_budget_bytes = inventory["range_exchange_providers"]
         work.update(
             additional_host_numeric_bound=host_bound,
             additional_host_budget=max_host_bytes,
         )
         semilocal_budget_bytes = inventory["xc_tiles"]
         nonlocal_budget_bytes = inventory["nonlocal_force"]
+        ecp_budgets = inventory["ecp_provider"], inventory["ecp_export_and_contraction"]
+        reduction_budget_bytes = inventory["tensor_and_grid_arenas"]
     elif state._source.hamiltonian == "scalar-semilocal-ecp":
         from ._cpu_force_resources import CPU_FORCE_HOST_CAP
         from .resources_hf import _ecp_workspace
@@ -614,10 +623,22 @@ def complete_rks_gradient_diagnostic(
         compiler = CppCompilerAdapter(Path(os.environ.get("CXX", "c++")))
     if not isinstance(compiler, CppCompilerAdapter):
         raise TypeError("the CPU diagnostic requires an explicit C++ compiler adapter")
+    nuclear_provider = getattr(state._source, "cpu_nuclear_gradient", None)
+    prepared_nuclear = (
+        nuclear_provider(basis.natom)
+        if execution == "native" and nuclear_provider is not None
+        else None
+    )
     has_d_shell = any(shell.angular_momentum == 2 for shell in basis.shells)
     if native_fitted_integrals:
-        native = _NuclearExecutor(basis, cache, primitive_tile, compiler)
-        work["component_execution"] = "nuclear-only"
+        native = (
+            _NuclearExecutor(basis, cache, primitive_tile, compiler)
+            if prepared_nuclear is None
+            else None
+        )
+        work["component_execution"] = (
+            "nuclear-only" if native is not None else "prepared"
+        )
     elif has_d_shell or (execution == "native" and component_execution == "native"):
         from ._stationary_cpu_components import ComponentPrimitiveExecutor
         from ._stationary_cpu_streaming import CompiledComponentExecutor
@@ -734,6 +755,7 @@ def complete_rks_gradient_diagnostic(
                 else execute(consumer, feeds).outputs["weights"]
             )
             for indices, weight in zip(tuples, weights, strict=True):
+                assert native is not None
                 operator = {
                     "one_electron": "kinetic",
                     "overlap_pulay": "overlap",
@@ -777,10 +799,22 @@ def complete_rks_gradient_diagnostic(
         )
 
     range_native = None
+    native_mixed = None
     fitted_range = bool(plan.range_exchange_primitives) and bool(
         getattr(state._source, "range_density_fitted", False)
     )
-    if plan.range_exchange_primitives and not fitted_range:
+    if native_mixed_integrals and not fitted_range:
+        mixed_consumer = getattr(state._source, "cpu_mixed_integral_derivatives", None)
+        if mixed_consumer is not None:
+            native_mixed = mixed_consumer(natom, publication_budget, range_budget_bytes)
+            if native_mixed is not None:
+                work.update(native_mixed[2])
+                work.update(
+                    range_exchange_native_route="prepared-cpu-mixed-df",
+                    range_exchange_packaged_aot_plans=0,
+                    range_exchange_runtime_compilations=0,
+                )
+    if plan.range_exchange_primitives and not fitted_range and native_mixed is None:
         range_native = RangeExchangeExecutor(
             basis,
             cache,
@@ -843,12 +877,16 @@ def complete_rks_gradient_diagnostic(
             )
             range_native.close()
     if native_mixed_integrals:
-        # The native owner fits LR itself, or consumes the explicit legacy
-        # Direct correction. Both recover physical SR/LR from the same primary.
-        native_integral = integral_provider(
-            natom,
-            publication_budget,
-            lr_correction=None if fitted_range else components["exchange_long_range"],
+        native_integral = (
+            native_mixed[:2]
+            if native_mixed is not None
+            else integral_provider(
+                natom,
+                publication_budget,
+                lr_correction=None
+                if fitted_range
+                else components["exchange_long_range"],
+            )
         )
         if native_integral is None:
             raise NotImplementedError(
@@ -889,11 +927,34 @@ def complete_rks_gradient_diagnostic(
             work["range_density_fitted_provider"] = 1
             work["range_exchange_primitive_records"] = 0
             work["range_exchange_recurrence_evaluations"] = 0
-    for a in range(natom):
-        for b in range(a):
-            np.add.at(components["nuclear"], [a, b], native.nuclear(a, b, charges))
+    if prepared_nuclear is None:
+        assert native is not None
+        for a in range(natom):
+            for b in range(a):
+                np.add.at(components["nuclear"], [a, b], native.nuclear(a, b, charges))
+    else:
+        components["nuclear"] += prepared_nuclear
+        work["nuclear_gradient_route"] = "prepared-native-cpu"
+        work["nuclear_pair_records"] = natom * (natom - 1) // 2
 
-    if state._source.hamiltonian == "scalar-semilocal-ecp":
+    ecp = state._source.hamiltonian == "scalar-semilocal-ecp"
+    ecp_provider = getattr(state._source, "cpu_ecp_stationary_gradient", None)
+    compact_ecp = (
+        ecp_provider(
+            maximum_workspace_bytes=ecp_budgets[0],
+            publication_budget_bytes=ecp_budgets[1],
+        )
+        if ecp and execution == "native" and ecp_budgets and ecp_provider is not None
+        else None
+    )
+    if compact_ecp is not None:
+        values, receipt = compact_ecp
+        components["ecp_local"] += values[0]
+        components["ecp_nonlocal"] += values[1]
+        work.update(
+            receipt, ecp_derivative_bytes=0, ecp_derivative_route="prepared-native-cpu"
+        )
+    elif ecp:
         derivatives = state._source.ecp_derivatives()
         work["ecp_derivative_bytes"] = derivatives.nbytes
         # The generated CPU ECP provider includes both AO-center
@@ -991,18 +1052,37 @@ def complete_rks_gradient_diagnostic(
             work,
             grid_consumer,
         )
-    gradient = (
-        NativeTensorProgram(
-            plan.reduction_program(atoms=natom, sources=components.keys()),
-            compiler=compiler,
-            cache=cache,
-        ).execute(components)["gradient"]
-        if execution == "native"
-        else plan.reduce_diagnostic(components, atoms=natom)
-    )
+    if execution == "native":
+        gradient = packaged_force_reduction(
+            plan,
+            components,
+            natom,
+            getattr(state._source, "_library", None),
+            budget_bytes=reduction_budget_bytes,
+        )
+        if gradient is None:
+            gradient = NativeTensorProgram(
+                plan.reduction_program(atoms=natom, sources=components.keys()),
+                compiler=compiler,
+                cache=cache,
+            ).execute(components)["gradient"]
+            work["force_reduction_route"] = "compatibility-tensor-jit"
+        else:
+            work["force_reduction_route"] = "packaged-cpu-tensor"
+    else:
+        gradient = plan.reduce_diagnostic(components, atoms=natom)
     contract.validate(state)  # No partial publication after replay/failure/replacement.
-    primitive_records = native.records + (
-        0 if range_native is None else range_native.records
+    range_records = (
+        work["native_range_primitive_records"]
+        if native_mixed is not None
+        else 0
+        if range_native is None
+        else range_native.records
+    )
+    primitive_records = (
+        (0 if native is None else native.records)
+        + work.get("nuclear_pair_records", 0)
+        + range_records
     )
     if primitive_records != work["primitive_record_bound"]:
         raise RuntimeError("CPU derivative primitive work differs from admission")
@@ -1012,6 +1092,13 @@ def complete_rks_gradient_diagnostic(
         work["range_exchange_recurrence_evaluations"] = (
             range_native.recurrence_evaluations
         )
+    elif native_mixed is not None:
+        work["range_exchange_primitive_records"] = work[
+            "native_range_primitive_records"
+        ]
+        work["range_exchange_recurrence_evaluations"] = work[
+            "native_range_recurrence_evaluations"
+        ]
     for name, grid in (
         ("primary", state._source.grid),
         ("nonlocal", state._source.nonlocal_grid),

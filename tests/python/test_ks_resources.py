@@ -4,6 +4,7 @@ import json
 import os
 import typing
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -17,6 +18,73 @@ CUDA = pytest.mark.skipif(
     os.environ.get("GENERATIVEQC_RESOURCE_CUDA_TEST") != "1",
     reason="requires an explicitly allocated Slurm GPU job",
 )
+
+
+@pytest.mark.parametrize(
+    "method", ["pbe-rks", "pbe-uks", "wb97m-v", "r2scan+rvv10-rks"]
+)
+def test_cuda_fitted_provider_catalog_miss_does_not_resolve_offline(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """Match exact graph and spin, but keep offline estimates available."""
+    from generativeqc import _native, resources_ks
+    from generativeqc.ks import resolve_ks_method
+
+    graph, _ = resolve_ks_method(method)
+    library = _native.load_library(device="cpu")
+
+    def miss(*_args: typing.Any) -> int:
+        return _native.STATUS_SUCCESS
+
+    absent = SimpleNamespace(generativeqc_ks_catalog_lookup_v3=miss)
+    opposite_spin = "polarized" if graph.spin == "unpolarized" else "unpolarized"
+    wrong_spin = SimpleNamespace(identity=graph.identity, spin=opposite_spin)
+    wrong_graph = SimpleNamespace(identity="0" * 64, spin=graph.spin)
+    matches = resources_ks._matches_cuda_fitted_provider_catalog
+    assert matches(None, graph, method)
+
+    def forbidden(*_args: typing.Any, **_kwargs: typing.Any) -> typing.NoReturn:
+        pytest.fail("advertised CUDA catalog fell back to offline provider resolution")
+
+    monkeypatch.setattr(resources_ks, "resolve_ks_method", forbidden)
+    assert matches(library, graph, method)
+    assert not matches(library, wrong_graph, method)
+    assert not matches(library, wrong_spin, method)
+    assert not matches(absent, graph, method)
+
+
+@CUDA
+@pytest.mark.parametrize("include_forces", [False, True], ids=["energy", "forces"])
+def test_fitted_cuda_quote_reuses_selected_provider_graph(
+    monkeypatch: pytest.MonkeyPatch, include_forces: bool
+) -> None:
+    """A resolved request must not rebuild the canonical provider MethodIR."""
+    from generativeqc import _native, resources_ks
+    from generativeqc.ks import resolve_ks_options
+
+    assert os.environ.get("SLURM_JOB_ID")
+    method = "pbe-rks"
+    options = resolve_ks_options(method)
+    library = _native.load_library(device="cuda")
+
+    def forbidden(*_args: typing.Any, **_kwargs: typing.Any) -> typing.NoReturn:
+        pytest.fail("CUDA fitted quote rebuilt a canonical provider in Python")
+
+    monkeypatch.setattr(resources_ks, "resolve_ks_method", forbidden)
+    request = resources_ks.ks_resource_request(
+        [H2],
+        method=method,
+        backend="cuda",
+        library=library,
+        ks_options=options,
+        include_forces=include_forces,
+        _fitted=("def2-svp", 0, 1e-10),
+    )
+    assert request.unsupported_reason is None
+    assert request.identity.backend == "cuda"
+    assert request.identity.observables == (
+        ("energy", "forces") if include_forces else ("energy",)
+    )
 
 
 def test_dry_run_uses_only_metadata_and_tracks_all_retained_items(

@@ -1,8 +1,10 @@
 # Custom XC scalar expression contract
 
-`generativeqc.extensions.xc.expression(source, *, name="user-expression")`
+`generativeqc.extensions.xc.expression(source, *, name="user-expression", ingredients=("rho",), language="polynomial")`
 captures a restricted string declaration once as an immutable `UserExpression`.
-This is schema `generativeqc.xc-expression.v2`.
+Polynomial declarations retain schema `generativeqc.xc-expression.v2` for rho
+or v3 for gradient and kinetic-density layouts. The optional semilocal language
+uses v4 for every layout.
 It accepts neither Python functions nor Array API callbacks, decorators, foreign
 `Expr` objects, or caller-owned graphs. The parser does not execute user code and
 is not a general security sandbox for arbitrary Python.
@@ -27,22 +29,26 @@ compiler scalar Graph, with no native library or device involved.
 (xc-expression-values)=
 ## Ingredients, units and domain
 
-The only admitted inputs are collinear spin densities `rho_a` and `rho_b`, each
+The base inputs are collinear spin densities `rho_a` and `rho_b`, each
 in bohr^-3, both finite and nonnegative. They are independent spin channels;
 unpolarized inputs must explicitly supply half the total density in each channel.
 Zero total density and zero minority spin are included. There is no clipping,
 tail regularization, unit conversion, or implicit spin averaging.
 
-The v2 vocabulary excludes `sigma_aa = grad(rho_a).grad(rho_a)`,
-`sigma_ab = grad(rho_a).grad(rho_b)`, `sigma_bb = grad(rho_b).grad(rho_b)`
-(bohr^-8), and `tau_a`, `tau_b = (1/2) sum_i occupation_i |grad(orbital_i)|^2`
-per spin (bohr^-5). All five are rejected by v2. There is no GGA or meta-GGA
-admission. Total `rho`, vector fields, arrays and undeclared inputs are rejected.
+`ingredients=("rho", "sigma")` adds `sigma_aa`, `sigma_ab`, and `sigma_bb`,
+the three pairwise Cartesian density-gradient dot products in bohr^-8.
+The diagonal products are nonnegative; the cross product may have either sign.
+`ingredients=("rho", "sigma", "tau")` additionally adds `tau_a` and `tau_b`,
+each equal to `(1/2) sum_i occupation_i |grad(orbital_i)|^2` in bohr^-5.
+The molecular runtime derives sigma and tau from the same AO/density state as
+rho; it does not accept unconstrained user-supplied grid features. Total `rho`,
+vector fields, arrays and undeclared names are rejected.
 
 Output is energy **per volume**, hartree/bohr^3, not energy per particle.
 Coefficients carry the corresponding atomic units; dimensional analysis is the
-declarant's responsibility. V2 has no per-particle constructor or conversion at
-zero density. It does not define integrated energy, XC potential, or forces.
+declarant's responsibility. There is no per-particle constructor or conversion
+at zero density. Molecular compilation additionally requires the energy density
+to vanish when all features are zero.
 
 Point inputs are Python `float` (binary64) or integers converted to binary64;
 Boolean and array inputs are rejected. Overflow and nonfinite results fail.
@@ -54,16 +60,32 @@ numerical and scientific qualification; a successful point call grants none.
 (xc-expression-errors)=
 ## Language and bounds
 
-Allowed syntax is numeric integer/float literals, `rho_a`, `rho_b`, parentheses,
+The default `language="polynomial"` supports numeric integer/float literals,
+declared feature names, parentheses,
 unary `+`/`-`, addition, subtraction, multiplication, division by a nonzero
 constant expression, and powers with a constant integer exponent in 0..4.
 The conservative declared total polynomial degree must be at most 8, including
-subexpressions later eliminated by simplification. Division by densities,
-fractional/negative powers, functions, comparisons, Boolean operations, conditionals,
-attributes, indexing, assignment, comprehensions and loops are rejected.
-Thus common physical formulas with fractional density powers are unsupported.
-No global names or mutable captured state are available, and nothing is called
-inside SCF.
+subexpressions later eliminated by simplification.
+
+`language="semilocal"` adds `**` and `xp.pow(base, exponent)` with a constant
+rational exponent (absolute value at most 4 and reduced denominator at most
+1024), division by a proven nonzero expression, and the scalar Array API
+spellings `xp.log1p` and `xp.expm1`. The compiler lowers these spellings directly
+to existing scalar Graph operations; it never imports or calls a Python `xp`
+object. Other calls, arbitrary Python functions, conditionals, indexing,
+assignment and globals are rejected in both languages. The semilocal complexity
+budget charges the absolute exponent rounded up for noninteger powers and sums
+the operands' costs for division; for polynomial expressions it is the degree.
+
+The sign analysis requires a provably nonnegative base for fractional powers,
+a positive base for negative fractional powers, and a provably nonnegative
+argument to `xp.log1p`. It deliberately rejects some formulas with mathematically
+safe but unproven domains. Molecular admission applies the same checks to the
+first derivatives at vacuum and at zero minority spin. Thus `rho_a**(4/3)`
+is admitted for energy and first derivatives, while `rho_a**(1/2)` is
+representable but not a molecular method. A standalone second derivative of
+`rho_a**(4/3)` requires positive `rho_a`; a request at zero fails, not clips.
+Any nonfinite intermediate in an emitted semilocal program invalidates the point.
 
 Limits are 4096 source characters, 256 AST nodes (including operator/context
 nodes), depth 32 with the expression root at depth zero, 512 pre-canonical Graph
@@ -103,7 +125,8 @@ or qualification. Mathematical changes surviving canonicalization change identit
 `to_payload()` and `xc.inspect()` return detached audit copies. Serialization
 retains original source, name, canonical payload and semantic identity; `loads`
 rebuilds and verifies their relation rather than trusting supplied graph nodes.
-Only the current v2 canonical envelope is accepted. Prototype v1 envelopes and
+Only the corresponding v2/v3 polynomial or v4 semilocal envelope is accepted.
+Prototype v1 envelopes and
 noncanonical node orderings are rejected, rather than silently rehashed or
 reinterpreted; explicitly reconstruct a declaration from its source when needed.
 Copying and process replay preserve identity. Audit source provenance is separate
@@ -112,7 +135,7 @@ from semantic identity, so equal mathematics may retain different declarations.
 (xc-expression-backends)=
 ## Capability boundary
 
-The sealed declaration's `evaluate` endpoint is a diagnostic CPU scalar call.
+The sealed declaration's rho-only `evaluate` endpoint is a diagnostic CPU scalar call.
 It neither compiles code nor grants native SCF, force, response or CUDA admission.
 Explicit compiled CPU point/batch programs use the separate API below;
 compilation alone does not qualify a formula scientifically.
@@ -123,7 +146,7 @@ compilation alone does not qualify a formula scientifically.
 `xc.expression_program(formula, order=0|1|2)` builds a separate immutable scalar
 derivative recipe. It uses canonical Graph differentiation, associative
 canonicalization and small-integer power lowering. Exported graphs and audit
-payloads are detached. The declaration's v2 identity and replay semantics remain
+payloads are detached. The declaration's identity and replay semantics remain
 unchanged; program identity additionally records the output contract and graph.
 
 ```python
@@ -164,22 +187,24 @@ header or compiled artifacts fail explicitly. No checkout fallback repairs an
 installed package with a missing asset. A cache miss also reports missing or
 failed compiler/cache prerequisites instead of choosing an interpreter.
 
-Rows are energy density (hartree/bohr^3), then `d/d rho_a`, `d/d rho_b`, then the
-packed upper Hessian `(aa, ab, bb)`. Order zero returns one row, order one three,
-order two six. Batch input is strictly a float64 ndarray of shape `(2, npoint)`;
-noncontiguous inputs are copied. Each call validates both declared inputs even
-for a constant expression. Finite nonnegative rho includes vacuum and zero
-minority spin at every order. Built-in XC's separate interior-v1 validation is
-unchanged; inputs are never padded with sigma/tau.
+Rows are energy density (hartree/bohr^3), then derivatives in declared feature
+order, then the packed row-major upper Hessian. For `n` features, orders zero,
+one and two return `1`, `1+n` and `1+n+n*(n+1)/2` rows respectively. Batch input
+is a float64 ndarray of shape `(n, npoint)`; noncontiguous inputs are copied.
+`point()` takes precisely the named features of the declaration. All rows are
+validated even for a constant expression: `sigma_ab` may be signed but must
+satisfy the gradient Gram bound, up to a binary64 rounding tolerance. Built-in
+XC's separate interior-v1 validation is unchanged.
 
 The Python runtime tiles larger requests into calls of at most 65,536 points,
-the compiled ABI limit. At order two the per-tile input snapshot and scratch
-contain at most 4 MiB of FP64 data. The result assembly and immutable publication
-each require storage proportional to the full output (up to 48 bytes per point
-each); this is not a streaming output API. Separate compiler bounds still limit
+the compiled ABI limit. For the largest layout (seven features) at order two,
+per-tile input snapshot and output scratch contain at most 21.5 MiB of FP64 data.
+The result assembly and immutable publication each require storage proportional
+to the full output (up to 288 bytes per point each); this is not a streaming
+output API. Separate compiler bounds still limit
 derivative graphs to 8,192 nodes, derivative exact coefficients to 512 bits and
 generated source to 262,144 bytes. Empty batches return the correctly shaped empty
-result. Nonfinite or negative input, wrong dtype or shape, resource failures and
+result. Nonfinite or nonphysical input, wrong dtype or shape, resource failures and
 nonfinite output fail explicitly. No caller output buffer is accepted: failure in
 any tile discards the entire pending result and leaves earlier returned results
 unchanged. Successful outputs have detached, read-only byte storage. There is no
@@ -190,22 +215,95 @@ calls establish only those finite pointwise outputs. Independent polynomial
 tests exercise the complete endpoints; a custom polynomial is not thereby a
 physically calibrated XC functional. `formula.capability()` remains the sealed
 declaration's qualification report, separate from an individual compiled artifact.
-SCF, nuclear forces, response and CUDA remain unqualified. This covers only the
-bounded scalar-expression contract; broader derivative qualification remains
-separate work.
 
-| Stage | CPU | CUDA |
-| --- | --- | --- |
-| Representation | Bounded scalar contract | Same target-neutral contract |
-| Pointwise validation of a user formula | UNQUALIFIED | UNQUALIFIED |
-| Native compilation | Explicit bounded point/batch program | UNQUALIFIED |
-| Self-consistent SCF | UNQUALIFIED | UNQUALIFIED |
-| Analytic nuclear forces | UNQUALIFIED | UNQUALIFIED |
+(xc-expression-method)=
+### Native CPU self-consistent energy and forces
 
-`xc.inspect(formula)["capability"]` exposes these separate stages.
-`UserExpression` is deliberately distinct from `FunctionalSpec`;
-`method.compose(..., xc=formula)` rejects it. Native Calculator admission is
-unchanged. There is no Python SCF callback or host/device/reference fallback.
-Broader derivative qualification, native LDA SCF, GGA/meta-GGA,
-forces, CUDA and end-to-end usability remain separate work. This contract is
-not a claim of any broader XC capability.
+Compile explicitly once, then pass the compiled method to `Calculator`:
+
+```python
+from pathlib import Path
+from generativeqc import Calculator
+from generativeqc.extensions import xc
+from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+
+# Spin-scaled Slater exchange. This example does not include correlation.
+formula = xc.expression(
+    "-0.9305257363491002 * (xp.pow(rho_a, 4/3) + xp.pow(rho_b, 4/3))",
+    language="semilocal",
+)
+method = xc.compile_expression_method(
+    formula, compiler=CppCompilerAdapter("c++"), cache=Path(".cache/user-xc"),
+    spin="unpolarized",
+)
+calculator = Calculator(method=method, basis="sto-3g")
+result = calculator.singlepoint(
+    [("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.4))],
+    properties=("energy", "forces"),
+)
+```
+
+`spin="unpolarized"` selects RKS (half the total density, gradient and tau per
+spin); `spin="polarized"` selects UKS and uses the system's multiplicity.
+The energy and automatic feature derivatives enter the physical Fock at **every
+SCF iteration**, including the tau weak-form term for generalized KS. Complete
+forces include the matching stationary XC response, moving quadrature and
+partition weights, overlap/Pulay, one-electron, Coulomb and nuclear terms.
+Prepared batch replay uses the same point program after geometry changes.
+
+The current molecular domain is POSIX CPU, binary64, Direct Coulomb,
+all-electron, and subject to the native grid, basis, convergence and stationary
+work bounds. Density fitting, mixed precision, preliminary SCF, extra
+exchange/dispersion, and second-order molecular response are not supported.
+Nonfinite features/outputs and negative rho/tau fail without clipping or
+publishing successful results. There is no Python SCF callback, post-SCF
+substitution, or reference fallback. The explicit C++ compile needs the normal
+compiler cache and a trusted local cache directory; the artifact is native code.
+Preparation and execution never run the compiler. Built-in selectors keep their
+existing AOT path.
+
+`method.method_ir` names the original expression, not a built-in functional;
+`calculator.ks_options.execution_plan` reports the user-expression lowerer.
+`xc.inspect(formula)["capability"]` reports only the sealed declaration: it does
+not become a validation receipt for a particular compiled or converged model.
+Neither `method.compose(..., xc=formula)` nor a bare `UserExpression` grants
+molecular execution. The end-to-end gates in
+`tests/python/test_xc_user_expression_scf.py` compare hand-derived XC energy and
+physical Fock at the native density and reconverged central differences of
+complete forces. The Slater and tail-regularized PBE exchange controls compare
+energy, physical Fock and density with separately converged Libxc-backed SCF.
+The explicit `1e-24 bohr^-3` density shift in the PBE control makes its
+expression differentiable at zero spin; it is neither a silent runtime floor
+nor an implementation of PBE correlation.
+
+### Native CUDA self-consistent energy and forces
+
+To target CUDA, pass an explicit compiler in addition to the host compiler:
+
+```python
+from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generativeqc_compiler.common.cuda_target import cuda_target_info
+
+method = xc.compile_expression_method(
+    formula, compiler=CppCompilerAdapter("c++"), cache=Path(".cache/user-xc"),
+    cuda_compiler=CudaCompilerAdapter(Path("/usr/local/cuda/bin/nvcc"), cuda_target_info("sm_120")),
+)
+calculator = Calculator(method=method, basis="sto-3g", device="cuda")
+```
+
+CUDA accepts an architecture-matched `sm_120` module and uses the same
+Direct, strict-FP64, all-electron contract. For explicitly compiled user
+formulas the original features, including an empty UKS spin, enter the evaluator
+without Libxc work-density projection. Analytic forces also require an s/p orbital basis,
+a three-iteration grid partition and a packaged staged stationary consumer
+for the requested ingredient layout and spin. With a reduced build inventory,
+an energy-only CUDA calculation can work even when no force consumer is linked;
+an explicit force request then raises rather than running on CPU.
+
+For standalone build qualification, enable automatic CUDA XC AOT and include
+`LDA_C_VWN;GGA_X_PBE;MGGA_X_R2SCAN` in
+`GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS`. The corresponding staged native
+force profiles are `libxc_196615_{rks,uks}`, `libxc_196709_{rks,uks}` and
+`libxc_197105_{rks,uks}`. The build ships the shared geometry/integral consumers
+through these profiles; the custom expression replaces their point producer
+locally and does not use or register any of their built-in mathematics.

@@ -1009,6 +1009,7 @@ generativeqc::CalculationResult execute_leased_direct_ks(
   named.abi_version = GENERATIVEQC_ABI_VERSION;
   named.name = program.name.data();
   named.identity = program.identity.data();
+  named.dispersion_maximum_bytes = options.dispersion_memory_bytes;
   const generativeqc::HostResources pool(admission.effective_limit_bytes);
   const std::array<const generativeqc::System*, 1> systems{&system};
   auto batch = generativeqc::Batch::prepare_named_ks_with_direct_host_resources(
