@@ -43,6 +43,9 @@ from generativeqc_compiler.method import (
     d4_composite_method_identifiers,
     resolve_method,
 )
+from generativeqc_compiler.method.host_range_point import (
+    find_point as find_host_range_point,
+)
 from generativeqc_compiler.method.native_carriers import (
     electronic_carrier,
 )
@@ -58,9 +61,6 @@ from generativeqc_compiler.xc.automatic_semilocal import (
 )
 from generativeqc_compiler.xc.density_work import DENSITY_WORK_DOMAIN
 from generativeqc_compiler.xc.host_range_point import DOMAIN as HOST_RANGE_DOMAIN
-from generativeqc_compiler.xc.host_range_point import (
-    find_point as find_host_range_point,
-)
 from generativeqc_compiler.xc.spec import (
     CATALOG,
     FunctionalSpec,
@@ -92,22 +92,49 @@ _AUTOMATIC_LIBXC_PREFIXES = (
 )
 
 
-def parse_automatic_libxc_selector(method: typing.Any) -> tuple[str, str] | None:
-    """Parse and structurally validate one public automatic Libxc selector."""
+def _automatic_libxc_prefix(method: typing.Any) -> tuple[str, str] | None:
     if not isinstance(method, str):
         return None
     lowered = method.lower()
     for prefix, spin in _AUTOMATIC_LIBXC_PREFIXES:
-        if not lowered.startswith(prefix):
-            continue
-        name = method[len(prefix) :].strip().upper()
-        if not name:
-            raise ValueError("Libxc selector requires a functional registration name")
-        if name.lower() in _PUBLIC_DFT_IDENTIFIERS:
-            return None
-        automatic_functional_code(name)
-        return name, spin
+        if lowered.startswith(prefix):
+            return prefix, spin
     return None
+
+
+def _native_libxc_alias_registered(library: typing.Any, selector: str) -> bool:
+    """Prefer an installed named alias while retaining old-library fallback."""
+    if getattr(library, "generativeqc_ks_catalog_registry_carrier_v1", None) is None:
+        return False
+    from ._named_ks import registry_carrier
+
+    return registry_carrier(library, _named_catalog_selector(selector)) is not None
+
+
+def parse_automatic_libxc_selector(
+    method: typing.Any, *, native_library: typing.Any = None
+) -> tuple[str, str] | None:
+    """Resolve catalog-backed built-ins before dynamic Libxc selectors.
+
+    A native registry hit reserves the spelling for its named program. Misses
+    retain compiler-owned dynamic and unsupported-method classification; calls
+    without a selected library keep the pure-Python resolver contract.
+    """
+    prefix = _automatic_libxc_prefix(method)
+    if prefix is None:
+        return None
+    prefix, spin = prefix
+    name = method[len(prefix) :].strip().upper()
+    if not name:
+        raise ValueError("Libxc selector requires a functional registration name")
+    if native_library is not None and _native_libxc_alias_registered(
+        native_library, method.lower()
+    ):
+        return None
+    if name.lower() in _PUBLIC_DFT_IDENTIFIERS:
+        return None
+    automatic_functional_code(name)
+    return name, spin
 
 
 def _named_catalog_selector(selector: str) -> str:
@@ -257,11 +284,8 @@ class KsOptions:
             raise ValueError("KS grid_accuracy must be 'standard' or 'tight'")
         if self.tile_points is not None:
             checked_int(self.tile_points, "KS XC tile points")
-        if self.force_tile_points is not None and (
-            type(self.force_tile_points) is not int
-            or not 1 <= self.force_tile_points <= 4096
-        ):
-            raise ValueError("force_tile_points must be None or an integer in [1,4096]")
+        if self.force_tile_points is not None:
+            checked_int(self.force_tile_points, "force_tile_points")
         if self.xc_schedule not in ("device_fused", "host_unfused"):
             raise ValueError("KS XC schedule must be 'device_fused' or 'host_unfused'")
         if self.scf_domain not in _NATIVE_SCF_DOMAINS:
@@ -1432,7 +1456,11 @@ def profiled_ks_options(
 
 
 def native_ks_options(
-    options: typing.Any, *, library: typing.Any = None, backend: int = 0
+    options: typing.Any,
+    *,
+    library: typing.Any = None,
+    backend: int = 0,
+    cpu_ao_cache_bytes: int | None = None,
 ) -> typing.Any:
     """Lower one compiler KS execution plan into the current semantic C ABI.
 
@@ -1500,15 +1528,20 @@ def native_ks_options(
         )
         nonlocal_descriptor._radii_owner = nonlocal_radii
 
-    def bind_nonlocal_grid(descriptor: typing.Any) -> None:
-        """Retain every borrowed grid field through native preparation."""
+    def bind_execution_controls(descriptor: typing.Any) -> None:
+        """Bind explicit capacity and retain the optional grid through prepare."""
         if nonlocal_descriptor is not None:
             descriptor.nonlocal_grid_version = 1
             descriptor.nonlocal_grid = ctypes.pointer(nonlocal_descriptor)
             descriptor._nonlocal_grid_owner = nonlocal_descriptor
 
+        if cpu_ao_cache_bytes is not None:
+            descriptor.ao_cache_bytes = cpu_ao_cache_bytes
+
     descriptor_type = (
-        _native.NonlocalGridKsOptionsDescriptor
+        _native.CpuAoCacheKsOptionsDescriptor
+        if cpu_ao_cache_bytes is not None
+        else _native.NonlocalGridKsOptionsDescriptor
         if split_grid
         else _native.ApplicationPrecisionKsOptionsDescriptor
         if options._precision_budget is not None
@@ -1537,7 +1570,7 @@ def native_ks_options(
     )
     descriptor._domain_owner = domain
     descriptor._radii_owner = radii
-    bind_nonlocal_grid(descriptor)
+    bind_execution_controls(descriptor)
     if options._precision_budget is not None:
         descriptor.application_energy_budget = options._precision_budget[0]
         descriptor.application_max_force_budget = options._precision_budget[1]
@@ -1645,7 +1678,7 @@ def native_ks_options(
     descriptor._components_owner = components
     descriptor._exchange_owner = exchange_terms
     descriptor._radii_owner = radii
-    bind_nonlocal_grid(descriptor)
+    bind_execution_controls(descriptor)
     if descriptor_type is not _native.KsOptionsDescriptor:
         prefix = _native.KsOptionsDescriptor.from_buffer(descriptor)
         prefix._extension_owner = descriptor

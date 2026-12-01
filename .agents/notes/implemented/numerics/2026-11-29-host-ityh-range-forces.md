@@ -20,6 +20,11 @@ respectively; SR=0 has no full-range K owner. Native final-state publication
 authenticates that decomposition and the point domain before force work. D4
 uses its existing independent correction contract, not the semilocal point.
 
+The host catalog belongs to the method layer because selection uses complete
+KS plans, including their exact exchange decomposition. XC differentiation
+only receives the selected semilocal functional and point code, so it neither
+resolves methods nor moves the scalar C emitter into the method layer.
+
 Do not substitute a PBE or global hybrid point, accept arbitrary signed
 primitive weights, or use numerical differentiation to supply a missing force.
 Future nonlocal and second-order compositions need separate qualification.

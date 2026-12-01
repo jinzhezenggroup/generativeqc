@@ -632,7 +632,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
                   generativeqc_backend backend, int device,
                   const std::optional<core::System>& auxiliary,
                   const runtime::DeviceCapacityReservation* capacity,
-                  std::optional<scf::CpuPackedEriPreparation> packed_eri, bool initial_geometry)
+                  std::optional<scf::CpuPackedEriPreparation> packed_eri,
+                  std::optional<scf::CpuShellEriPreparation> shell_eri, bool initial_geometry)
       : capabilities_(capabilities),
         system_(std::move(system)),
         execution_plan_(execution_plan),
@@ -655,7 +656,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
                   : 1U,
               ks_fitted_projection_reservation(system_, execution_plan_,
                                                *options_.resolved_fock_build),
-              packed_eri),
+              packed_eri, shell_eri),
         basis_(system_),
         grid_(ks_molecular_grid(
             system_, grid, backend_, device,
@@ -833,27 +834,28 @@ class KsPreparedState final : public KsSingleOwnerPort {
          (!host_range && (execution_plan_.semilocal_family != dft::SemilocalFamily::Wb97mv ||
                           !execution_plan_.nonlocal_correlation || !nonlocal_))))
       return false;
-    // Auto is not itself a derivative provider. LDA/PBE DF-J and qualified
-    // wB97M-V can reuse the explicit CPU owners after the resolved Fock terms
-    // and all-electron domain have been authenticated.
+    // Auto is not itself a derivative provider. Match the actual CPU fit and
+    // the existing stationary profile before sharing the explicit fit owner.
     const auto& strategy = fock_.strategy();
     const auto& spec = strategy.spec;
-    const bool ordinary_df_j = !composite && !execution_plan_.automatic_program &&
-                               !spec.exchange.present &&
-                               options_.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+    const bool ordinary_fp64 = !composite && !execution_plan_.automatic_program &&
+                               options_.precision_mode == GENERATIVEQC_PRECISION_FP64;
+    const bool ordinary_df_j = ordinary_fp64 && !spec.exchange.present &&
                                (execution_plan_.semilocal_family == dft::SemilocalFamily::Lda ||
                                 execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe);
     const bool system_has_ecp = !system_.ecp_terms.empty() ||
                                 std::any_of(system_.atoms.begin(), system_.atoms.end(),
                                             [](const auto& atom) { return atom.ecp_core != 0; });
-    const bool automatic_cpu_pbe_ecp =
-        ordinary_df_j && execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe &&
-        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
+    const bool automatic_cpu_df_j_ecp =
+        ordinary_df_j && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
         strategy.backend == scf::FockBackend::Cpu && system_has_ecp;
+    const bool ordinary_uncorrected_auto_fit =
+        ordinary_fp64 && strategy.precision == scf::FockPrecision::Float64 &&
+        !execution_plan_.dispersion.kind && !execution_plan_.d4_correction;
     const bool automatic_cpu_fit =
-        (ordinary_df_j || (composite && !host_range)) &&
+        (ordinary_df_j || (composite && !host_range) || ordinary_uncorrected_auto_fit) &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
-        strategy.backend == scf::FockBackend::Cpu && (!system_has_ecp || automatic_cpu_pbe_ecp);
+        strategy.backend == scf::FockBackend::Cpu && (!system_has_ecp || automatic_cpu_df_j_ecp);
     if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
         (options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
          options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
@@ -1076,8 +1078,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
     // Explicit stationarity also tightens canonical density reconstruction to
     // the requested tolerance before stationary second-order reuse is allowed.
     limits.stationarity_tolerance = std::min(1e-9, options_.density_tolerance);
+    const auto root = scf::solver::final_density_overlap_root(ints.overlap, ints.nbf, &x);
     if (!dft::validate_ks_final_state(current.identity, ints.overlap, ints.hcore, *cpu_physical_,
-                                      candidate, limits, compute_weighted_density, state, detail)) {
+                                      candidate, limits, compute_weighted_density, state, detail,
+                                      nullptr, &root)) {
       invalidate_final_state();
       return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
     }
@@ -3283,7 +3287,8 @@ class KsPreparedBatch final : public PreparedBatch,
                   NativeKsExecutionPlan execution_plan, scf::ScfOptions options, dft::GridSpec grid,
                   generativeqc_backend backend, int device, bool warm_enabled,
                   std::optional<core::System> auxiliary, std::uint64_t cpu_packed_eri_bytes,
-                  const scf::RksColdFockDamping* cold_damping, bool require_streamed_cpu_df)
+                  const scf::RksColdFockDamping* cold_damping, bool require_streamed_cpu_df,
+                  std::optional<scf::CpuShellEriPreparation> shell_eri)
       : PreparedBatch(backend, device),
         capabilities_(capabilities),
         systems_(std::move(systems)),
@@ -3295,6 +3300,7 @@ class KsPreparedBatch final : public PreparedBatch,
         warm_enabled_(warm_enabled),
         auxiliary_(std::move(auxiliary)),
         packed_eri_(packed_eri_request(cpu_packed_eri_bytes)),
+        shell_eri_(shell_eri),
         cold_damping_(cold_damping ? std::optional(*cold_damping) : std::nullopt),
         require_streamed_cpu_df_(require_streamed_cpu_df),
         items_(systems_.size()) {
@@ -4049,10 +4055,10 @@ class KsPreparedBatch final : public PreparedBatch,
         execution_plan.automatic_density_fitted_range_exchange &&
         execution_plan.density_fitted_range_exchange;
     const auto prepare = [&] {
-      return std::make_unique<KsPreparedState>(capabilities_, system, execution_plan, options_,
-                                               grid_spec_, backend_, device_,
-                                               ks_auxiliary_for_system(system, auxiliary_),
-                                               capacity_.get(), packed_eri_, initial_geometry);
+      return std::make_unique<KsPreparedState>(
+          capabilities_, system, execution_plan, options_, grid_spec_, backend_, device_,
+          ks_auxiliary_for_system(system, auxiliary_), capacity_.get(), packed_eri_, shell_eri_,
+          initial_geometry);
     };
     std::unique_ptr<KsPreparedState> plan;
     try {
@@ -4099,6 +4105,7 @@ class KsPreparedBatch final : public PreparedBatch,
   bool warm_enabled_, warm_updates_{true};
   std::optional<core::System> auxiliary_;
   const std::optional<scf::CpuPackedEriPreparation> packed_eri_;
+  const std::optional<scf::CpuShellEriPreparation> shell_eri_;
   const std::optional<scf::RksColdFockDamping> cold_damping_;
   const bool require_streamed_cpu_df_;
   // Declared before items: their allocations retire while the promise is open.
@@ -4201,7 +4208,8 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     std::vector<core::System> systems, const generativeqc_method_descriptor& descriptor,
     generativeqc_batch_flags flags, const core::System* auxiliary_basis,
     const named_ks::Dispersion* dispersion = nullptr, std::uint64_t dispersion_bytes = 0,
-    std::uint64_t cpu_packed_eri_bytes = 0, const scf::RksColdFockDamping* cold_damping = nullptr) {
+    std::uint64_t cpu_packed_eri_bytes = 0, const scf::RksColdFockDamping* cold_damping = nullptr,
+    std::uint64_t cpu_shell_eri_cache_bytes = 0) {
   constexpr generativeqc_batch_flags supported_flags =
       GENERATIVEQC_BATCH_ENABLE_WARM_STARTS | GENERATIVEQC_BATCH_DISABLE_KS_EXPORT;
   if ((flags & ~supported_flags) != 0)
@@ -4246,13 +4254,14 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     if (dispersion->composite_profile == 0) {
       std::vector<std::uint32_t> atom_counts;
       atom_counts.reserve(systems.size());
-      const auto bound = dispersion->kind == 3 ? dft::dispersion::kD4MaximumAtoms
-                                               : dft::dispersion::kD3MaximumAtomsPerSystem;
       for (const auto& system : systems) {
-        if (system.atoms.size() > bound)
+        const auto count = system.atoms.size();
+        if (dispersion->kind == 3 ? !dft::dispersion::d4_runtime_atom_count_indexable(
+                                        context.requested_backend, count)
+                                  : count > dft::dispersion::kD3ReplayAtomLimit)
           throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                            "dispersion system exceeds the production per-system atom bound");
-        atom_counts.push_back(static_cast<std::uint32_t>(system.atoms.size()));
+                            "dispersion topology exceeds the provider's atom indexing range");
+        atom_counts.push_back(static_cast<std::uint32_t>(count));
       }
       const auto correction_cap =
           dispersion->kind == 3
@@ -4297,13 +4306,23 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
       execution_plan.long_range_exchange <= 1;
   const bool revised_nonlocal = execution_plan.semilocal_family == dft::SemilocalFamily::R2scan &&
                                 execution_plan.nonlocal_correlation;
-  // The explicit auxiliary fit supplies only J. The existing CPU one-electron
+  // The fit supplies electron repulsion only. The existing CPU one-electron
   // owner retains the scalar ECP in H and H'; it does not fit the residual.
   const auto supports_fitted_angular = [](const core::System& system) {
     return std::ranges::all_of(system.shells,
                                [](const auto& shell) { return shell.angular_momentum <= 3; });
   };
-  const bool cpu_pbe_df_ecp =
+  const bool cpu_ecp_df_j_profile =
+      (execution_plan.semilocal_family == dft::SemilocalFamily::Lda ||
+       execution_plan.semilocal_family == dft::SemilocalFamily::Pbe) &&
+      execution_plan.full_range_exchange == 0 && options.semilocal_exchange_scale == 1 &&
+      options.semilocal_correlation_scale == 1;
+  const bool cpu_ecp_df_jk_profile =
+      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+      execution_plan.semilocal_family == dft::SemilocalFamily::Pbe &&
+      execution_plan.full_range_exchange == 0.25 && options.semilocal_exchange_scale == 0.75 &&
+      options.semilocal_correlation_scale == 1;
+  const bool cpu_qualified_df_ecp =
       context.requested_backend == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
       (options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
        (options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
@@ -4323,10 +4342,7 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
       !cpu_packed_eri_bytes && !scf::cpu_materialized_df_derivatives_requested() &&
       !execution_plan.range_exchange && !execution_plan.nonlocal_correlation && !dispersion &&
       !execution_plan.d4_correction && !execution_plan.automatic_program &&
-      !execution_plan.generated_split_hybrid &&
-      execution_plan.semilocal_family == dft::SemilocalFamily::Pbe &&
-      execution_plan.full_range_exchange == 0 && options.semilocal_exchange_scale == 1 &&
-      options.semilocal_correlation_scale == 1;
+      !execution_plan.generated_split_hybrid && (cpu_ecp_df_j_profile || cpu_ecp_df_jk_profile);
   bool require_streamed_cpu_df = false;
   for (const auto& system : systems) {
     validate_ks_spin_state(execution_plan, system, context.requested_backend);
@@ -4373,23 +4389,36 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
         execution_plan.semilocal_family != dft::SemilocalFamily::Wb97mv && !cuda_canonical_df_ecp &&
         !cuda_range_pbe_df_ecp && !revised_nonlocal && !split_hybrid_df_ecp &&
-        !(cpu_pbe_df_ecp && supports_fitted_angular(system)))
+        !(cpu_qualified_df_ecp && supports_fitted_angular(system)))
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "DFT ECP density fitting is not qualified");
     // Check the incremental ECP builder before constructing any prepared Fock
-    // providers. This bounds ECP setup, not aggregate host usage: explicit
-    // shared CPU DF host promises still exclude ECP until their inventory does.
-    if (cpu_pbe_df_ecp &&
+    // providers. This is the ECP setup bound, not an aggregate host lease.
+    if (cpu_qualified_df_ecp &&
         integrals::ecp_workspace_capacity(system) > dft::cpu_stationary_force_source_bytes)
       throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                         "CPU DF KS ECP preparation exceeds its source budget");
-    require_streamed_cpu_df |= cpu_pbe_df_ecp;
+    require_streamed_cpu_df |= cpu_qualified_df_ecp;
+  }
+  std::optional<scf::CpuShellEriPreparation> shell_eri;
+  if (cpu_shell_eri_cache_bytes) {
+    if (context.requested_backend != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
+        options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
+        options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
+        execution_plan.range_exchange || cpu_packed_eri_bytes || systems.empty() ||
+        cpu_shell_eri_cache_bytes > std::numeric_limits<std::size_t>::max())
+      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                        "shell ERI cache requires full-range exact FP64 CPU KS");
+    // Plans coexist. Divide the aggregate cap once; replay replaces its own
+    // plan, so it cannot acquire a second share of the cache.
+    shell_eri = scf::CpuShellEriPreparation{static_cast<std::size_t>(cpu_shell_eri_cache_bytes) /
+                                            systems.size()};
   }
   return std::make_unique<KsPreparedBatch>(
       capabilities, std::move(systems), execution_plan, std::move(options), std::move(grid),
       context.requested_backend, context.device_id,
       (flags & GENERATIVEQC_BATCH_ENABLE_WARM_STARTS) != 0, auxiliary, cpu_packed_eri_bytes,
-      cold_damping, require_streamed_cpu_df);
+      cold_damping, require_streamed_cpu_df, shell_eri);
 }
 
 /** Single-system ABI/SDK view of the same native scheduler used by Python.
@@ -4475,10 +4504,11 @@ std::unique_ptr<PreparedCalculation> prepare_composed_dft_calculation(
     const Capabilities& capabilities, core::ContextState& context, const core::System& system,
     const generativeqc_method_descriptor& descriptor, const core::System* auxiliary_basis,
     const named_ks::Dispersion* dispersion, std::uint64_t maximum_bytes,
-    std::uint64_t cpu_packed_eri_bytes) {
-  auto owner = prepare_ks_batch(capabilities, context, {system}, descriptor,
-                                GENERATIVEQC_BATCH_ENABLE_WARM_STARTS, auxiliary_basis, dispersion,
-                                maximum_bytes, cpu_packed_eri_bytes);
+    std::uint64_t cpu_packed_eri_bytes, std::uint64_t cpu_shell_eri_cache_bytes) {
+  auto owner =
+      prepare_ks_batch(capabilities, context, {system}, descriptor,
+                       GENERATIVEQC_BATCH_ENABLE_WARM_STARTS, auxiliary_basis, dispersion,
+                       maximum_bytes, cpu_packed_eri_bytes, nullptr, cpu_shell_eri_cache_bytes);
   return std::make_unique<KsPreparedCalculation>(capabilities, system.atoms.size(),
                                                  context.requested_backend, context.device_id,
                                                  std::move(owner));
@@ -4489,10 +4519,11 @@ std::unique_ptr<PreparedBatch> prepare_composed_dft_batch(
     std::vector<core::System> systems, const generativeqc_method_descriptor& descriptor,
     generativeqc_batch_flags flags, const core::System* auxiliary_basis,
     const named_ks::Dispersion* dispersion, std::uint64_t maximum_bytes,
-    std::uint64_t cpu_packed_eri_bytes, const scf::RksColdFockDamping* cold_damping) {
+    std::uint64_t cpu_packed_eri_bytes, const scf::RksColdFockDamping* cold_damping,
+    std::uint64_t cpu_shell_eri_cache_bytes) {
   return prepare_ks_batch(capabilities, context, std::move(systems), descriptor, flags,
                           auxiliary_basis, dispersion, maximum_bytes, cpu_packed_eri_bytes,
-                          cold_damping);
+                          cold_damping, cpu_shell_eri_cache_bytes);
 }
 
 }  // namespace generativeqc::methods::detail

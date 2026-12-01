@@ -4,7 +4,6 @@
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -19,9 +18,11 @@
 #include "dft/grid.hpp"
 #include "dft/nonlocal_correlation/vv10_integration.hpp"
 #include "dft/nonlocal_correlation/vv10_runtime.hpp"
+#include "dft/rks_ao_cache_policy.hpp"
 #include "dft/semilocal_family.hpp"
 #include "dft/xc.hpp"
 #include "runtime/df_progress_trace.hpp"
+#include "runtime/host_cache_budget.hpp"
 #include "runtime/resource_usage.hpp"
 #include "scf/fock_build.hpp"
 #include "scf/fock_prepared.hpp"
@@ -742,19 +743,14 @@ ScfResult run_rks(
   // Repeated CPU SCF builds see an immutable geometry/grid. Retain the complete
   // order-1 AO grid only when its exact FP64 footprint is bounded; larger
   // workloads keep the existing tile-streaming recomputation path.
-  constexpr std::size_t kCpuRksAoCacheMaximumBytes = 64ULL * 1024ULL * 1024ULL;
-  std::optional<dft::RksAoCache> ao_cache;
-  if (evaluate_xc.cached_direct) {
-    const auto cache_bytes = dft::rks_ao_cache_bytes(basis, grid, ks.ao_order);
-    if (cache_bytes <= kCpuRksAoCacheMaximumBytes) {
-      try {
-        ao_cache.emplace(dft::prepare_rks_ao_cache(basis, grid, ks.ao_order));
-      } catch (const std::bad_alloc&) {
-        // Optional retention must not make the existing streamed path unavailable.
-        ao_cache.reset();
-      }
-    }
-  }
+  const auto ao_cache = dft::try_rks_ao_cache(
+      evaluate_xc.cached_direct != nullptr, options.cpu_rks_ao_cache_bytes,
+      [&] { return dft::rks_ao_cache_bytes(basis, grid, ks.ao_order); },
+      [](std::size_t bytes) {
+        return bytes <= defaults::legacy_cpu_rks_ao_cache_bytes ||
+               bytes <= runtime::automatic_host_cache_bytes();
+      },
+      [&] { return dft::prepare_rks_ao_cache(basis, grid, ks.ao_order); });
   if (incremental_state) {
     constexpr std::size_t kCpuIncrementalXcFeatureCacheMaximumBytes = 64ULL * 1024ULL * 1024ULL;
     incremental_state->retain_anchor_features =

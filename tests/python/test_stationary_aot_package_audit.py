@@ -1,10 +1,43 @@
+import ctypes
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
 from tools import audit_stationary_aot_package as audit
+
+if TYPE_CHECKING:
+    from conftest import NativeCxx
+
+
+def test_packaged_entry_namespaces_dispatch_to_distinct_symbols(
+    tmp_path: Path, native_cxx: "NativeCxx"
+) -> None:
+    from generativeqc._stationary_cuda import _PackagedStationarySymbols
+    from generativeqc_compiler.method.stationary_cuda import (
+        stationary_aot_symbol_prefix,
+    )
+
+    source = tmp_path / "force.cpp"
+    source.write_text(
+        'extern "C" int generativeqc_aot_pbe_rks_stationary_metrics() { return 1; }\n'
+        'extern "C" int generativeqc_aot_pbe_uks_stationary_metrics() { return 2; }\n'
+        'extern "C" int generativeqc_aot_pbe_rks_spd_stationary_metrics() { return 3; }\n'
+        'extern "C" int stationary_metrics() { return 4; }\n'
+    )
+    library = tmp_path / "libgenerativeqc_stationary_force.so"
+    native_cxx.build_shared([source], library)
+    binary = ctypes.CDLL(str(library))
+    for expected, record in enumerate(("pbe_rks", "pbe_uks", "pbe_rks_spd"), start=1):
+        abi = _PackagedStationarySymbols(binary, stationary_aot_symbol_prefix(record))
+        assert abi.stationary_metrics() == expected
+    missing = _PackagedStationarySymbols(
+        binary, stationary_aot_symbol_prefix("pbe_uks_spd")
+    )
+    with pytest.raises(AttributeError, match="pbe_uks_spd_stationary_metrics"):
+        missing.stationary_metrics()
 
 
 def _fake_loader(
@@ -26,9 +59,9 @@ def _fake_loader(
     assert len(matches) == 1
     base = audit._profile_stem(matches[0])
     name = base if component_domain is None else f"{base}_spd"
-    library = directory / f"libgenerativeqc_stationary_{name}.so"
+    library = directory / "libgenerativeqc_stationary_force.so"
     metadata = {
-        "binary_sha256": f"binary-{name}",
+        "binary_sha256": "shared-binary",
         "source_identity": f"source-{name}",
         "contract_identity": f"contract-{name}",
         "plan_identity": f"plan-{name}",
@@ -42,8 +75,8 @@ def _fake_loader(
 
 def _layout(root: Path, *, binary_size: int = 10) -> None:
     root.mkdir()
+    (root / "libgenerativeqc_stationary_force.so").write_bytes(b"x" * binary_size)
     for _, _, name, _ in audit.QUALIFIED_STATIONARY_PACKAGE:
-        (root / f"libgenerativeqc_stationary_{name}.so").write_bytes(b"x" * binary_size)
         (root / f"generativeqc_stationary_{name}.json").write_bytes(b"{}\n")
 
 
@@ -62,11 +95,11 @@ def test_package_audit_reports_complete_legacy_and_component_footprint(
 
     count = 2 * len(audit.QUALIFIED_STATIONARY_AOT_PROFILES)
     assert len(result.artifacts) == count
-    assert result.aot_binary_bytes == 10 * count
+    assert result.aot_binary_bytes == 10
     assert result.manifest_bytes == 3 * count
-    assert result.aot_package_bytes == 13 * count
+    assert result.aot_package_bytes == 10 + 3 * count
     assert result.native_library_bytes == 120
-    assert result.aot_to_native_ratio == pytest.approx(10 * count / 120)
+    assert result.aot_to_native_ratio == pytest.approx(10 / 120)
     assert sum(item.component_domain is None for item in result.artifacts) == count // 2
     assert (
         sum(item.component_domain is not None for item in result.artifacts)
@@ -167,25 +200,23 @@ def test_package_audit_rejects_real_loader_integrity_failures(tmp_path: Path) ->
 
     from generativeqc_compiler.common.provenance import file_hash
     from generativeqc_compiler.method.stationary_cuda import (
+        STATIONARY_AOT_BUNDLE_SCHEMA,
         stationary_aot_manifest_integrity,
         stationary_aot_profile_contract_identity,
+        stationary_aot_symbol_prefix,
     )
 
     root = tmp_path / "actual-loader"
     root.mkdir()
+    library = root / "libgenerativeqc_stationary_force.so"
+    library.write_bytes(b"opaque audit fixture")
     for functional, spin, name, component_domain in audit.QUALIFIED_STATIONARY_PACKAGE:
         profile_name = name.removesuffix("_spd")
         profile = audit._qualified_aot_profile(profile_name)
         plan = profile.plan
-        library = root / f"libgenerativeqc_stationary_{name}.so"
-        # These bytes are hashed only, never loaded or executed as native code.
-        library.write_bytes(f"opaque audit fixture {name}".encode())
         metadata = {
-            "schema": (
-                "generativeqc.stationary-cuda-aot.v2"
-                if component_domain is None
-                else "generativeqc.stationary-cuda-aot.v3"
-            ),
+            "schema": STATIONARY_AOT_BUNDLE_SCHEMA,
+            "symbol_prefix": stationary_aot_symbol_prefix(name),
             "functional": functional,
             "spin": spin,
             "plan_identity": plan.identity,
@@ -224,9 +255,8 @@ def test_package_audit_rejects_real_loader_integrity_failures(tmp_path: Path) ->
     result = audit.audit_stationary_aot_directory(root, architecture="sm_120")
     assert len(result.artifacts) == 2 * len(audit.QUALIFIED_STATIONARY_AOT_PROFILES)
     audit.assert_native_cubin_path(result)
-    library = root / "libgenerativeqc_stationary_pbe_uks.so"
     original = library.read_bytes()
-    library.write_bytes(original + b"tampered")
+    library.write_bytes(b"X" + original[1:])
     with pytest.raises(ValueError, match="binary integrity"):
         audit.audit_stationary_aot_directory(root, architecture="sm_120")
     library.write_bytes(original)
@@ -235,4 +265,12 @@ def test_package_audit_rejects_real_loader_integrity_failures(tmp_path: Path) ->
     metadata["contract_identity"] = "foreign-contract"
     manifest.write_text(json.dumps(metadata))
     with pytest.raises(ValueError, match="contract_identity"):
+        audit.audit_stationary_aot_directory(root, architecture="sm_120")
+
+
+def test_package_audit_rejects_old_duplicate_libraries(tmp_path: Path) -> None:
+    root = tmp_path / "mixed"
+    _layout(root)
+    (root / "libgenerativeqc_stationary_pbe_rks.so").write_bytes(b"old sidecar")
+    with pytest.raises(ValueError, match="unexpected stationary CUDA libraries"):
         audit.audit_stationary_aot_directory(root, architecture="sm_120")

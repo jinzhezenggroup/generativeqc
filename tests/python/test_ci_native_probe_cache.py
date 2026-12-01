@@ -105,13 +105,24 @@ def test_probe_overlay_paths_and_namespaces_remain_disjoint_from_master() -> Non
     assert "continue-on-error: true" in inspect
     assert "always()" in inspect
     assert "continue-on-error:" not in steps["Run Python tests with coverage"]
-    shared = steps["Restore shared Linux CPU ccache (Python native)"]
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    python_native = workflow.split("\n  python-native:\n", 1)[1].split(
+        "\n  python:\n", 1
+    )[0]
+    shared = python_native.split(
+        "- name: Restore shared Linux CPU ccache (Python native)", 1
+    )[1].split("\n      - name:", 1)[0]
+    assert "ccache-linux-cpu-v4-" not in _python_job()
     assert "path: ~/.cache/ccache" in shared
     assert "ccache-linux-cpu-v4-" in shared
     assert "ccache-python-probes-" not in shared
     # Neither trusted producer imports the ref-scoped overlay or its fallback.
-    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-    for job in ("master-cpu-cache", "native-cli-artifact", "cuda-compile"):
+    for job in (
+        "master-cpu-cache",
+        "python-native",
+        "native-cli-artifact",
+        "cuda-compile",
+    ):
         section = workflow.split(f"\n  {job}:\n", 1)[1]
         section = re.split(r"\n  [A-Za-z0-9_-]+:\n", section, maxsplit=1)[0]
         assert "ccache-python-probes-" not in section

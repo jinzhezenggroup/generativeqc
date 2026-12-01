@@ -1,0 +1,564 @@
+{
+ "files": {
+  "rmd17_aspirin.npz": {
+   "sha256": "6efe3d2454c1a9215efe2bf271c58084ae556afa188a740ae06955bf43456ee8",
+   "keys": [
+    "coords",
+    "energies",
+    "forces",
+    "nuclear_charges",
+    "old_energies",
+    "old_forces",
+    "old_indices"
+   ],
+   "missing": [],
+   "shapes": {
+    "nuclear_charges": [
+     21
+    ],
+    "coords": [
+     100000,
+     21,
+     3
+    ],
+    "energies": [
+     100000
+    ],
+    "forces": [
+     100000,
+     21,
+     3
+    ],
+    "old_indices": [
+     100000
+    ],
+    "old_energies": [
+     100000
+    ],
+    "old_forces": [
+     100000,
+     21,
+     3
+    ]
+   },
+   "dtypes": {
+    "nuclear_charges": "uint8",
+    "coords": "float64",
+    "energies": "float64",
+    "forces": "float64",
+    "old_indices": "int64",
+    "old_energies": "float64",
+    "old_forces": "float64"
+   },
+   "natoms": 21,
+   "configurations": 100000,
+   "unique_coordinate_sets_1e-8A": 100000,
+   "unique_old_indices": 100000,
+   "finite": true
+  },
+  "rmd17_azobenzene.npz": {
+   "sha256": "4dc8196ea00da789d5b3caefe3d20b4395de04de0747bb6dfb2ccd2422efaba5",
+   "keys": [
+    "coords",
+    "energies",
+    "forces",
+    "nuclear_charges",
+    "old_energies",
+    "old_forces",
+    "old_indices"
+   ],
+   "missing": [],
+   "shapes": {
+    "nuclear_charges": [
+     24
+    ],
+    "coords": [
+     99988,
+     24,
+     3
+    ],
+    "energies": [
+     99988
+    ],
+    "forces": [
+     99988,
+     24,
+     3
+    ],
+    "old_indices": [
+     99988
+    ],
+    "old_energies": [
+     99988
+    ],
+    "old_forces": [
+     99988,
+     24,
+     3
+    ]
+   },
+   "dtypes": {
+    "nuclear_charges": "uint8",
+    "coords": "float64",
+    "energies": "float64",
+    "forces": "float64",
+    "old_indices": "int64",
+    "old_energies": "float64",
+    "old_forces": "float64"
+   },
+   "natoms": 24,
+   "configurations": 99988,
+   "unique_coordinate_sets_1e-8A": 99988,
+   "unique_old_indices": 99988,
+   "finite": true
+  },
+  "rmd17_benzene.npz": {
+   "sha256": "5cd52646f19aea9b10f7287c8973a6f980f78653282d2db5f26a18792e6517ca",
+   "keys": [
+    "coords",
+    "energies",
+    "forces",
+    "nuclear_charges",
+    "old_energies",
+    "old_forces",
+    "old_indices"
+   ],
+   "missing": [],
+   "shapes": {
+    "nuclear_charges": [
+     12
+    ],
+    "coords": [
+     100000,
+     12,
+     3
+    ],
+    "energies": [
+     100000
+    ],
+    "forces": [
+     100000,
+     12,
+     3
+    ],
+    "old_indices": [
+     100000
+    ],
+    "old_energies": [
+     100000
+    ],
+    "old_forces": [
+     100000,
+     12,
+     3
+    ]
+   },
+   "dtypes": {
+    "nuclear_charges": "uint8",
+    "coords": "float64",
+    "energies": "float64",
+    "forces": "float64",
+    "old_indices": "int64",
+    "old_energies": "float64",
+    "old_forces": "float64"
+   },
+   "natoms": 12,
+   "configurations": 100000,
+   "unique_coordinate_sets_1e-8A": 100000,
+   "unique_old_indices": 100000,
+   "finite": true
+  },
+  "rmd17_ethanol.npz": {
+   "sha256": "0824d78c687b8ede25f7162c54c5c6434cfe37f9f859ee8f223c60379d7d5cf9",
+   "keys": [
+    "coords",
+    "energies",
+    "forces",
+    "nuclear_charges",
+    "old_energies",
+    "old_forces",
+    "old_indices"
+   ],
+   "missing": [],
+   "shapes": {
+    "nuclear_charges": [
+     9
+    ],
+    "coords": [
+     100000,
+     9,
+     3
+    ],
+    "energies": [
+     100000
+    ],
+    "forces": [
+     100000,
+     9,
+     3
+    ],
+    "old_indices": [
+     100000
+    ],
+    "old_energies": [
+     100000
+    ],
+    "old_forces": [
+     100000,
+     9,
+     3
+    ]
+   },
+   "dtypes": {
+    "nuclear_charges": "uint8",
+    "coords": "float64",
+    "energies": "float64",
+    "forces": "float64",
+    "old_indices": "int64",
+    "old_energies": "float64",
+    "old_forces": "float64"
+   },
+   "natoms": 9,
+   "configurations": 100000,
+   "unique_coordinate_sets_1e-8A": 100000,
+   "unique_old_indices": 100000,
+   "finite": true
+  },
+  "rmd17_malonaldehyde.npz": {
+   "sha256": "bf4b564f88015603bfbc4c21dc56f6ae28b33ac5b2a05f91cc90102a397034fe",
+   "keys": [
+    "coords",
+    "energies",
+    "forces",
+    "nuclear_charges",
+    "old_energies",
+    "old_forces",
+    "old_indices"
+   ],
+   "missing": [],
+   "shapes": {
+    "nuclear_charges": [
+     9
+    ],
+    "coords": [
+     100000,
+     9,
+     3
+    ],
+    "energies": [
+     100000
+    ],
+    "forces": [
+     100000,
+     9,
+     3
+    ],
+    "old_indices": [
+     100000
+    ],
+    "old_energies": [
+     100000
+    ],
+    "old_forces": [
+     100000,
+     9,
+     3
+    ]
+   },
+   "dtypes": {
+    "nuclear_charges": "uint8",
+    "coords": "float64",
+    "energies": "float64",
+    "forces": "float64",
+    "old_indices": "int64",
+    "old_energies": "float64",
+    "old_forces": "float64"
+   },
+   "natoms": 9,
+   "configurations": 100000,
+   "unique_coordinate_sets_1e-8A": 100000,
+   "unique_old_indices": 100000,
+   "finite": true
+  },
+  "rmd17_naphthalene.npz": {
+   "sha256": "0359330803cf09a90b51e10476c03505b7ecccdb2db1a4b01d69a29179dd0bf6",
+   "keys": [
+    "coords",
+    "energies",
+    "forces",
+    "nuclear_charges",
+    "old_energies",
+    "old_forces",
+    "old_indices"
+   ],
+   "missing": [],
+   "shapes": {
+    "nuclear_charges": [
+     18
+    ],
+    "coords": [
+     100000,
+     18,
+     3
+    ],
+    "energies": [
+     100000
+    ],
+    "forces": [
+     100000,
+     18,
+     3
+    ],
+    "old_indices": [
+     100000
+    ],
+    "old_energies": [
+     100000
+    ],
+    "old_forces": [
+     100000,
+     18,
+     3
+    ]
+   },
+   "dtypes": {
+    "nuclear_charges": "uint8",
+    "coords": "float64",
+    "energies": "float64",
+    "forces": "float64",
+    "old_indices": "int64",
+    "old_energies": "float64",
+    "old_forces": "float64"
+   },
+   "natoms": 18,
+   "configurations": 100000,
+   "unique_coordinate_sets_1e-8A": 100000,
+   "unique_old_indices": 100000,
+   "finite": true
+  },
+  "rmd17_paracetamol.npz": {
+   "sha256": "e8117dfd573d0498abb38ecd7b39a932f23a59f815cb27c9b2a2441aafcb6900",
+   "keys": [
+    "coords",
+    "energies",
+    "forces",
+    "nuclear_charges",
+    "old_energies",
+    "old_forces",
+    "old_indices"
+   ],
+   "missing": [],
+   "shapes": {
+    "nuclear_charges": [
+     20
+    ],
+    "coords": [
+     100000,
+     20,
+     3
+    ],
+    "energies": [
+     100000
+    ],
+    "forces": [
+     100000,
+     20,
+     3
+    ],
+    "old_indices": [
+     100000
+    ],
+    "old_energies": [
+     100000
+    ],
+    "old_forces": [
+     100000,
+     20,
+     3
+    ]
+   },
+   "dtypes": {
+    "nuclear_charges": "uint8",
+    "coords": "float64",
+    "energies": "float64",
+    "forces": "float64",
+    "old_indices": "int64",
+    "old_energies": "float64",
+    "old_forces": "float64"
+   },
+   "natoms": 20,
+   "configurations": 100000,
+   "unique_coordinate_sets_1e-8A": 100000,
+   "unique_old_indices": 100000,
+   "finite": true
+  },
+  "rmd17_salicylic.npz": {
+   "sha256": "8262da3037d275b87e86f5478fe541a9b3ae972218fd052be786518cd8b228f2",
+   "keys": [
+    "coords",
+    "energies",
+    "forces",
+    "nuclear_charges",
+    "old_energies",
+    "old_forces",
+    "old_indices"
+   ],
+   "missing": [],
+   "shapes": {
+    "nuclear_charges": [
+     16
+    ],
+    "coords": [
+     100000,
+     16,
+     3
+    ],
+    "energies": [
+     100000
+    ],
+    "forces": [
+     100000,
+     16,
+     3
+    ],
+    "old_indices": [
+     100000
+    ],
+    "old_energies": [
+     100000
+    ],
+    "old_forces": [
+     100000,
+     16,
+     3
+    ]
+   },
+   "dtypes": {
+    "nuclear_charges": "uint8",
+    "coords": "float64",
+    "energies": "float64",
+    "forces": "float64",
+    "old_indices": "int64",
+    "old_energies": "float64",
+    "old_forces": "float64"
+   },
+   "natoms": 16,
+   "configurations": 100000,
+   "unique_coordinate_sets_1e-8A": 100000,
+   "unique_old_indices": 100000,
+   "finite": true
+  },
+  "rmd17_toluene.npz": {
+   "sha256": "d654cc5035c99ba0a129264a46c8d11b63a6ab85206b5f9e41077d5df3717d2e",
+   "keys": [
+    "coords",
+    "energies",
+    "forces",
+    "nuclear_charges",
+    "old_energies",
+    "old_forces",
+    "old_indices"
+   ],
+   "missing": [],
+   "shapes": {
+    "nuclear_charges": [
+     15
+    ],
+    "coords": [
+     100000,
+     15,
+     3
+    ],
+    "energies": [
+     100000
+    ],
+    "forces": [
+     100000,
+     15,
+     3
+    ],
+    "old_indices": [
+     100000
+    ],
+    "old_energies": [
+     100000
+    ],
+    "old_forces": [
+     100000,
+     15,
+     3
+    ]
+   },
+   "dtypes": {
+    "nuclear_charges": "uint8",
+    "coords": "float64",
+    "energies": "float64",
+    "forces": "float64",
+    "old_indices": "int64",
+    "old_energies": "float64",
+    "old_forces": "float64"
+   },
+   "natoms": 15,
+   "configurations": 100000,
+   "unique_coordinate_sets_1e-8A": 100000,
+   "unique_old_indices": 100000,
+   "finite": true
+  },
+  "rmd17_uracil.npz": {
+   "sha256": "6f5de9bdc2150d58203bf7f853bd57afc14def5a2fe0270825297057748779ce",
+   "keys": [
+    "coords",
+    "energies",
+    "forces",
+    "nuclear_charges",
+    "old_energies",
+    "old_forces",
+    "old_indices"
+   ],
+   "missing": [],
+   "shapes": {
+    "nuclear_charges": [
+     12
+    ],
+    "coords": [
+     100000,
+     12,
+     3
+    ],
+    "energies": [
+     100000
+    ],
+    "forces": [
+     100000,
+     12,
+     3
+    ],
+    "old_indices": [
+     100000
+    ],
+    "old_energies": [
+     100000
+    ],
+    "old_forces": [
+     100000,
+     12,
+     3
+    ]
+   },
+   "dtypes": {
+    "nuclear_charges": "uint8",
+    "coords": "float64",
+    "energies": "float64",
+    "forces": "float64",
+    "old_indices": "int64",
+    "old_energies": "float64",
+    "old_forces": "float64"
+   },
+   "natoms": 12,
+   "configurations": 100000,
+   "unique_coordinate_sets_1e-8A": 100000,
+   "unique_old_indices": 100000,
+   "finite": true
+  }
+ }
+}

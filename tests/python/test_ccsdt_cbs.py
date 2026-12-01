@@ -228,7 +228,6 @@ def test_df_cbs_same_reference_groups_and_force_weights(
 @pytest.mark.parametrize(
     "options,error,match",
     (
-        ({"auxiliary_bases": ("sto-3g", "def2-svp")}, NotImplementedError, "CUDA"),
         (
             {"device": "cuda", "auxiliary_bases": ("sto-3g",)},
             ValueError,
@@ -357,7 +356,7 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
                 self.method = primary
             return results
 
-    monkeypatch.setattr(cbs_module, "_uses_native_cpu_cbs", lambda *_: False)
+    monkeypatch.setattr(cbs_module, "_uses_native_cbs_execution", lambda *_: False)
     monkeypatch.setattr(cbs_module, "Calculator", FakeCalculator)
     return events
 

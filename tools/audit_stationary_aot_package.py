@@ -29,6 +29,7 @@ from generativeqc_compiler.method.stationary_cuda import (
     QUALIFIED_SPD_COMPONENTS,
     QUALIFIED_STATIONARY_AOT_PROFILE_NAMES,
     QUALIFIED_STATIONARY_AOT_PROFILES,
+    STATIONARY_AOT_LIBRARY_STEM,
     _profile_stem,
     _qualified_aot_profile,
     load_stationary_aot_artifact,
@@ -103,6 +104,25 @@ def audit_stationary_aot_directory(
     if type(architecture) is not str or not architecture.startswith("sm_"):
         raise ValueError("architecture must be an sm_XX identity")
 
+    bundle_names = {
+        f"lib{STATIONARY_AOT_LIBRARY_STEM}.so",
+        f"lib{STATIONARY_AOT_LIBRARY_STEM}.dylib",
+        f"{STATIONARY_AOT_LIBRARY_STEM}.dll",
+    }
+    binaries = {
+        path.name
+        for pattern in (
+            "libgenerativeqc_stationary_*.so",
+            "libgenerativeqc_stationary_*.dylib",
+            "generativeqc_stationary_*.dll",
+        )
+        for path in directory.glob(pattern)
+    }
+    if binaries - bundle_names or len(binaries & bundle_names) > 1:
+        raise ValueError(
+            "unexpected stationary CUDA libraries: " + ", ".join(sorted(binaries))
+        )
+
     records = []
     manifest_bytes = 0
     selected = QUALIFIED_STATIONARY_AOT_PROFILE_NAMES if profiles is None else profiles
@@ -148,7 +168,9 @@ def audit_stationary_aot_directory(
             )
         )
 
-    aot_binary_bytes = sum(record.binary_bytes for record in records)
+    aot_binary_bytes = sum(
+        {record.library: record.binary_bytes for record in records}.values()
+    )
     native_bytes = None
     ratio = None
     if native_library is not None:

@@ -109,7 +109,10 @@ For named KS selectors represented by the native program catalog, registry
 discovery obtains the public carrier without rebuilding a compiler graph.
 Corrected programs can have a different registry carrier from their preparation
 carrier. A catalog miss retains explicit discovery for other selectors; a
-missing or failed query is not a miss. Automatic Libxc remains separate.
+missing or failed query is not a miss. Built-in aliases in the `libxc:`
+namespace are first claimed by the selected native registry; a catalog miss
+retains automatic Libxc compiler discovery and its energy-only capability
+boundary.
 For CPU and CUDA KS selectors present in the shared native catalog, the
 selected library resolves the default graph for that backend, including public
 LDA, D4 and composite aliases. Python attaches a detached `MethodIR` view and
@@ -211,11 +214,14 @@ prepared model identities raise before a result is published. Whole-call
 native/query failures raise just as in the single-point boundary. With
 `strict=False`, item failures are returned alongside successful neighbors;
 `status`, `status_message`, `failure_indices` and `succeeded` describe the result.
-A generated force failure preserves its exception type and detail in the
-item's status message. `strict=True` calls `raise_for_failures()` after replay
-and raises `RuntimeError` if any item failed, so that call returns no
-`BatchResult`. Strictness does not make the replay transactional: successful
-neighbors may already have updated warm-start state.
+For a native failure, `status_message` gives the generic status text and
+`status_detail` holds the item's native detail when available. `status_detail`
+is `None` for successful native items and when the library supplies no detail.
+External correction and generated force failures after a successful native replay
+keep their descriptions in `status_message`. `strict=True` calls
+`raise_for_failures()` after replay, which raises `RuntimeError` if any item
+failed and appends available detail in parentheses after each item's status
+message. Successful neighbors may already have updated warm-start state.
 
 Checkpoint load validates corruption before applying any seed. Exact restart
 is the default; `allow_warm` and non-strict compatibility behavior are described
@@ -249,6 +255,10 @@ Preparation requires contextual `supports_batch`. Property selection uses the
 calculator's contextual support and rechecks scientific/derivative resource
 admission when needed; changing requested outputs does not change topology or
 scientific identity. Repeated force calls may rebuild response caches.
+For KS forces, the native prepared owner decides admission per item. An
+admitted item stays native even when a neighbor uses a qualified compatibility
+consumer. A missing native capability query or missing selective execution for
+a mixed batch raises before replay; it does not reroute the whole batch.
 A caller-supplied resource plan must match the prepared systems/model/budget.
 Shell-class and inactive-eigensolver profiling are opt-in CUDA diagnostics;
 requesting an unenabled profile raises. Their collection can copy data and

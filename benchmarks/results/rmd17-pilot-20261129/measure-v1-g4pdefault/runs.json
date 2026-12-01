@@ -1,0 +1,72 @@
+[
+ {
+  "molecule": "aspirin",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 142.8217577934265,
+  "start_unix": 1795944362.8253453
+ },
+ {
+  "molecule": "azobenzene",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 144.77236580848694,
+  "start_unix": 1795944505.6482303
+ },
+ {
+  "molecule": "benzene",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 76.45918941497803,
+  "start_unix": 1795944650.4212058
+ },
+ {
+  "molecule": "ethanol",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 63.43883514404297,
+  "start_unix": 1795944726.881048
+ },
+ {
+  "molecule": "malonaldehyde",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 72.65191888809204,
+  "start_unix": 1795944790.320537
+ },
+ {
+  "molecule": "naphthalene",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 108.2773368358612,
+  "start_unix": 1795944862.973138
+ },
+ {
+  "molecule": "paracetamol",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 134.15494775772095,
+  "start_unix": 1795944971.2512958
+ },
+ {
+  "molecule": "salicylic",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 114.13589835166931,
+  "start_unix": 1795945105.4069545
+ },
+ {
+  "molecule": "toluene",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 88.72808909416199,
+  "start_unix": 1795945219.5435107
+ },
+ {
+  "molecule": "uracil",
+  "engine": "gpu4pyscf",
+  "returncode": 0,
+  "wall_seconds": 98.29517316818237,
+  "start_unix": 1795945308.2722654
+ }
+]

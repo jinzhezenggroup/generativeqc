@@ -69,7 +69,7 @@ void binding_case(unsigned spins, bool dispersion) {
   auto batch = dispersion ? methods::detail::prepare_composed_dft_batch(
                                 *capabilities, context, std::move(systems), descriptor,
                                 GENERATIVEQC_BATCH_ENABLE_WARM_STARTS, nullptr, &named->dispersion,
-                                16U << 20, 0, nullptr)
+                                16U << 20, 0, nullptr, 0)
                           : methods::detail::prepare_dft_batch(
                                 *capabilities, context, std::move(systems), descriptor,
                                 GENERATIVEQC_BATCH_ENABLE_WARM_STARTS);

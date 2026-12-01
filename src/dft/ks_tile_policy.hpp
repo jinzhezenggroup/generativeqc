@@ -41,9 +41,9 @@ constexpr std::size_t automatic_ks_scf_tile(std::size_t requested, bool qualifie
 }
 
 /** Force batching amortizes grid launches even without FP64 matrix hardware.
- * Keep the measured large, all-electron, through-d RKS domain separate from
- * SCF admission. Above 128 atoms the geometry scratch schedule changes; small
- * grids, old/unknown devices and resource promises retain the bounded owner.
+ * Keep the all-electron, through-d RKS domain separate from SCF admission.
+ * The force owner quotes actual tile storage and can retry a bounded tile.
+ * Small grids, old/unknown devices and resource promises keep the bounded tile.
  * The caller preserves explicit SCF inheritance before consulting this policy.
  */
 constexpr std::size_t automatic_ks_force_tile(bool qualified_rks_fp64, bool unconstrained,
@@ -51,8 +51,7 @@ constexpr std::size_t automatic_ks_force_tile(bool qualified_rks_fp64, bool unco
                                               std::size_t atoms, std::size_t nao,
                                               std::size_t points, int compute_major) noexcept {
   return qualified_rks_fp64 && unconstrained && all_electron && maximum_angular <= 2 &&
-                 atoms >= 48 && atoms <= 128 && nao >= 512 && points >= (1U << 19) &&
-                 compute_major >= 8
+                 atoms >= 48 && nao >= 512 && points >= (1U << 19) && compute_major >= 8
              ? 1024
              : 256;
 }

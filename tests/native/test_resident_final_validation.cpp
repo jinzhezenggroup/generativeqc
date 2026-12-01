@@ -7,6 +7,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 #include "runtime/cuda_resources.cuh"
@@ -36,23 +37,25 @@ void analytic_frames(cudaStream_t stream, MatrixLibraryResources library, std::s
   const auto check = runtime::cuda_resource_check;
   const auto matrix = dimension * dimension;
   const auto partial_count = resident_final_validation_partial_count(dimension);
-  runtime::OwnedCudaBuffer<double> input(0, 6 * matrix, stream), values(0, dimension, stream),
-      scratch(0, 4 * (matrix + 2), stream);
+  runtime::OwnedCudaBuffer<double> input(0, 7 * matrix, stream), values(0, dimension, stream),
+      scratch(0, 5 * (matrix + 2), stream);
   runtime::OwnedCudaBuffer<int> info(0, 2, stream);
   runtime::OwnedCudaBuffer<std::uint64_t> generation(0, 1, stream);
   runtime::OwnedCudaBuffer<scf::cuda_df::ValidationPartial> partial(0, partial_count + 2, stream);
-  std::vector<double> host(6 * matrix), energies(dimension);
+  std::vector<double> host(7 * matrix), energies(dimension);
   auto* metric = host.data();
   auto* core = metric + matrix;
   auto* fock = core + matrix;
   auto* coefficients = host.data() + 5 * matrix;
+  auto* orthogonalizer = coefficients + matrix;
   for (std::size_t orbital = 0; orbital < dimension; ++orbital) {
     const double overlap = orbital == 1 ? 4 : 2;
     energies[orbital] = orbital == 0 ? -1.0 : static_cast<double>(orbital) + 2;
     metric[orbital * (dimension + 1)] = overlap;
     core[orbital * (dimension + 1)] = 1;
     fock[orbital * (dimension + 1)] = overlap * energies[orbital];
-    coefficients[orbital * (dimension + 1)] = 1 / std::sqrt(overlap);
+    coefficients[orbital * (dimension + 1)] = orthogonalizer[orbital * (dimension + 1)] =
+        1 / std::sqrt(overlap);
   }
   // Closed-form rotation in a nonidentity metric catches transposed C and
   // column/row-major confusion without either production or oracle eigensolves.
@@ -82,7 +85,7 @@ void analytic_frames(cudaStream_t stream, MatrixLibraryResources library, std::s
   check(cudaMemcpy(generation.get(), &current_generation, sizeof(current_generation),
                    cudaMemcpyHostToDevice));
   constexpr double canary = 43.25;
-  std::vector<double> scratch_host(4 * (matrix + 2), canary);
+  std::vector<double> scratch_host(5 * (matrix + 2), canary);
   check(cudaMemcpy(scratch.get(), scratch_host.data(), scratch_host.size() * sizeof(double),
                    cudaMemcpyHostToDevice));
   std::vector<scf::cuda_df::ValidationPartial> packet_host(partial_count + 2);
@@ -116,7 +119,8 @@ void analytic_frames(cudaStream_t stream, MatrixLibraryResources library, std::s
   std::string detail;
   const auto evaluate = [&] {
     return resident_final_state_products(library, std::span(channels.data(), spin_count), workspace,
-                                         true, .3, diagnostic, detail, &transfers);
+                                         input.get() + 6 * matrix, true, .3, diagnostic, detail,
+                                         &transfers);
   };
   if (!evaluate()) throw std::runtime_error("analytic resident products failed: " + detail);
   require(transfers.device_to_host_bytes == spin_count * sizeof(scf::cuda_df::ValidationPartial) &&
@@ -171,6 +175,9 @@ void analytic_frames(cudaStream_t stream, MatrixLibraryResources library, std::s
   workspace.matrices[0] = const_cast<double*>(channels[0].s);
   rejects(evaluate);
   workspace = saved_workspace;
+  workspace.matrices.back() = input.get() + 6 * matrix;
+  rejects(evaluate);
+  workspace = saved_workspace;
   --workspace.partial_count;
   rejects(evaluate);
   require(transfers.device_to_host_bytes == 0 && transfers.synchronizations == 0,
@@ -203,7 +210,7 @@ void analytic_frames(cudaStream_t stream, MatrixLibraryResources library, std::s
   require(!evaluate(), "nonfinite resident products passed");
   check(cudaMemcpy(scratch_host.data(), scratch.get(), scratch_host.size() * sizeof(double),
                    cudaMemcpyDeviceToHost));
-  for (std::size_t index = 0; index < 4; ++index)
+  for (std::size_t index = 0; index < workspace.matrices.size(); ++index)
     require(scratch_host[index * (matrix + 2)] == canary &&
                 scratch_host[index * (matrix + 2) + matrix + 1] == canary,
             "resident matrix scratch canary changed");
@@ -233,6 +240,67 @@ void analytic_frames(cudaStream_t stream, MatrixLibraryResources library, std::s
   check(cudaStreamSynchronize(stream));
   require(observed_status != 0, "nonfinite stationary weights passed");
 }
+
+void canonical_density_lowdin_metric(MatrixLibraryResources library) {
+  using namespace scf;
+  const auto check = runtime::cuda_resource_check;
+  const auto stream = library.stream_;
+  using Matrix = std::array<double, 4>;
+  runtime::OwnedCudaBuffer<double> input(0, 4 * 4, stream), scratch(0, 5 * 4, stream);
+  runtime::OwnedCudaBuffer<double> values(0, 2, stream);
+  runtime::OwnedCudaBuffer<int> info(0, 1, stream);
+  const auto partial_count = resident_final_validation_partial_count(2);
+  runtime::OwnedCudaBuffer<cuda_df::ValidationPartial> partial(0, partial_count, stream);
+  const solver::FinalStateIdentity identity{
+      {1, 1, 1, 1},
+      1,
+      resolve_fock_build(make_hf_fock_spec(FockSpin::Restricted), FockBackend::Cpu),
+      {1}};
+  solver::FinalStateLimits limits;
+  limits.require_canonicality = true;
+  solver::FinalStateDiagnostic diagnostic;
+  std::string detail;
+  const std::array<double, 2> energies{-1, -.99};
+  check(cudaMemcpy(values.get(), energies.data(), sizeof(energies), cudaMemcpyHostToDevice));
+  check(cudaMemset(info.get(), 0, sizeof(int)));
+  ResidentFinalValidationWorkspace workspace;
+  for (std::size_t i = 0; i < workspace.matrices.size(); ++i)
+    workspace.matrices[i] = scratch.get() + i * 4;
+  workspace.partial = partial.get();
+  workspace.partial_count = partial_count;
+  cuda_df::ValidationInputs channel;
+  channel.n = 2;
+  channel.occupied = 1;
+  channel.weight = 2;
+  channel.s = input.get();
+  channel.h = channel.f = input.get() + 4;
+  channel.d = input.get() + 8;
+  channel.c = input.get() + 12;
+  channel.values = values.get();
+  channel.info = info.get();
+  channel.physical_fock = true;
+  for (const auto [overlap, ao_error, expected] :
+       {std::tuple{1e-8, 1.2e-8, true}, std::tuple{4., .75e-8, false}, std::tuple{1., .75e-8, true},
+        std::tuple{1., 1.2e-8, false}}) {
+    const double root = std::sqrt(overlap);
+    const double sine = ao_error * root / 2;
+    const double cosine = std::sqrt(1 - sine * sine);
+    const std::array<Matrix, 4> host{{{1, 0, 0, overlap},
+                                      {-1, 0, 0, energies[1] * overlap},
+                                      {2 * cosine * cosine, ao_error * cosine, ao_error * cosine,
+                                       2 * (sine / root) * (sine / root)},
+                                      {1, 0, 0, 1 / root}}};
+    check(cudaMemcpy(input.get(), host.data(), sizeof(host), cudaMemcpyHostToDevice));
+    require(resident_final_state_products(library, {&channel, 1}, workspace, channel.c, true, 0,
+                                          diagnostic, detail),
+            "resident Löwdin products failed");
+    require(std::abs(diagnostic.maximum_density_error - root * host[2][1]) < 1e-15,
+            "resident Löwdin maximum differs from the analytic result");
+    require(
+        solver::accept_final_state_products(identity, 2, limits, diagnostic, detail) == expected,
+        "resident Löwdin gate returned the wrong verdict");
+  }
+}
 }  // namespace
 
 int main() {
@@ -250,6 +318,8 @@ int main() {
     for (const auto dimension : {2U, 37U})
       for (const auto spins : {1U, 2U})
         analytic_frames(stream.get(), {stream.get()}, dimension, spins);
+    canonical_density_lowdin_metric(library.view());
+    canonical_density_lowdin_metric({stream.get()});
     std::cout << "resident final-state validation tests passed\n";
     return 0;
   } catch (const std::exception& error) {

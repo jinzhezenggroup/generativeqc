@@ -1668,7 +1668,10 @@ The CUDA frontend forwards GMRES relative/absolute tolerances, restart, iteratio
 reorthogonalization and workspace limits. Native GMRES checks true residuals
 itself; nondefault Python stagnation, residual-frequency or breakdown controls
 are explicitly unsupported, not silently discarded. Response storage plus
-caller device input/output has an independent 2 GiB endpoint cap. Host staging
+caller device input/output has a default 2 GiB endpoint cap. A dense Hessian
+with at least 4 GiB of grid allowance, 3 GiB of integral allowance, and an
+explicit aggregate or per-device `ResourceBudget` can use the available device
+lease beyond that default. Host staging
 and immutable publication share the output budget. `cache` remains a CPU/development
 compatibility argument and does not activate compilation on CUDA.
 The native Hessian bridge respects a device ledger already owned by its prepared
@@ -1678,8 +1681,9 @@ promised to another native provider. The public `ResourceBudget` planner does
 compose SCF and Hessian requests for models already covered by the CUDA KS
 inventory. It conservatively overlaps the declared SCF peak with the host
 direction, output staging/publication and a hard device response allowance
-that includes terminal input/output. The allowance is bounded by the effective
-aggregate and per-device budgets as well as the independent endpoint cap.
+that includes terminal input/output. The allowance is bounded by both effective
+device budgets when present, after reserves and overlapping owners; the default
+endpoint cap stays in force unless the dense opt-in above lifts it.
 Native admission still checks the actual response workspace against that
 allowance. Successful calls report the plan and native allocation ledger in
 `diagnostics["resources"]`; these are not measurements of total process RSS,
@@ -1695,6 +1699,13 @@ ECP terms and is supported for a single system. This energy-only preparation
 inventory does not expand the domain of budgeted force requests.
 Full-range hybrids reserve their K matrices and, for RKS, the fitted occupied
 projection.
+
+The cold Direct r²SCAN RKS reference for a budgeted dense CUDA Hessian can
+reuse exact ERI values across SCF iterations. This optional cache is admitted
+within the standard Direct source policy and the ledger's unpromised capacity;
+it cannot spend memory promised to the Hessian. An unavailable cache keeps the
+incumbent exact Direct build. Any retained values are audited and released
+before the converged reference is handed to the response owner.
 
 The nonlocal inventory covers Direct and fitted r²SCAN+rVV10 and WB97M-V with
 orbital bases through f and fitted auxiliary bases through g, subject to the
@@ -2063,6 +2074,12 @@ Zero right density gives the frozen nuclear grid Fock; nonzero right density
 includes its total directional response. This is not the integral Fock or a
 complete stationary Hessian.
 
+For a wide, dense Hessian, the frozen grid can also retain four density–AO
+product panels. Their actual size is charged to both the grid lease and the
+remaining device budget after the other retained response maps. If either
+budget is too small or the allocation is refused, the grid uses the existing
+uncached contraction.
+
 The ordinary fixed-grid layout remains the default and incurs no nuclear
 storage or traversal. Nuclear admission separately bounds caller arena bytes,
 ordered pair evaluations and compiler-counted materialized affine term visits,
@@ -2121,6 +2138,12 @@ libcint/PySCF values. The standalone probe starts from the native System
 normalizer/AoBasis; actual RKS/UKS Direct/DF owner tests also compare primal H/S
 with the accepted native frame and verify revocation without publication.
 
+For canonical Cartesian monomial records and contiguous generated component
+blocks, each native AO pair uses only its matching integral component. Device
+preparation checks the monomials and their order before accepting the quoted
+schedule. Projection work counts the selected components; spherical expansions
+and noncontiguous component blocks retain the general contraction.
+
 `src/dft/cuda_wb97mv_nuclear_jk.hpp` supplies the separate native ordered-quartet
 J/K nuclear source. Compiler TensorIR VJP/JVP generates the RKS/UKS energy,
 integral weight and its right-density response, four density-incidence Fock
@@ -2163,6 +2186,27 @@ CLI work receipts expose `exact_integral_source_builds`,
 `exact_resident_integral_hits` and `exact_resident_integral_bytes` alongside actual
 primitive-component evaluations. Residency is not a multi-RHS solver or a
 guarantee of endpoint speedup.
+
+For a streamed dense frozen table, the exact J/K owner can build sparse lists
+of active Fock and HVP owners for each projection interval and right atom. It
+uploads each window's lists once and reuses them for its three Cartesian axes.
+Projection emits only the frozen fields. Small groups can fold them in shared
+memory. Larger windows use the existing arena projection slot for the field
+planes and one FP64 partial per incidence. Fock incidences sum in lexicographic
+rest-AO order. HVP incidences sum in quartet-then-center-slot order, combining
+repeated slots for the same atom. This covers spherical d as well as larger
+Cartesian or spherical groups with complete linked integral coverage.
+
+Each nonempty segment has one output-owning warp. The compacted entries retain
+group and incidence order and use a fixed FP64 warp tree. Segment owners are
+32-bit output indices and partial references are 32-bit run-relative offsets.
+A window with a common anchor subtracts the same segment increment from the
+omitted translation column.
+Compaction can change roundoff relative to generic reduction. Checked offsets,
+the batch and workspace allowances, and `max_frozen_owner_bytes` bound the
+device lists and simultaneous host staging. If list construction is refused,
+the window uses the generic reducer with the same integral source and projection
+intervals. The frozen table is private until the enclosing transaction succeeds.
 
 `src/dft/cuda_ks_wb97mv_nuclear_jk.hpp` binds actual accepted D and normalized
 basis/topology from live KS grid/Fock owners. It shares complete WB97M-V model
@@ -2376,7 +2420,11 @@ the two geometry layouts share the geometry cap, and the two XC layouts share
 the grid-response cap. Admit mandatory tiles before growing optional storage.
 
 Full Hessians may additionally retain frozen exact J/K Fock derivatives and
-frozen HVP columns under `max_frozen_exact_bytes` and the aggregate byte budget.
+frozen HVP columns under the aggregate byte budget and any explicit native
+`max_frozen_exact_bytes`. Without an override, ordinary grids retain their
+smaller cache target. A larger wide-grid cache uses spare capacity unless the
+screened dense-only source requires it, in which case the columns are reserved
+before that source is admitted.
 The compiler-AD integral source is traversed once per nuclear coordinate.
 Because exact J/K energy is quadratic in the signed spin densities, its solved
 density contribution is the contraction `F_R(D) : dD`. This retains only
@@ -2384,6 +2432,14 @@ density contribution is the contraction `F_R(D) : dD`. This retains only
 HVPs do not construct this cache. Zero capacity, insufficient aggregate storage
 or optional allocation failure preserves the original directional source passes.
 DF uses this cache only for its exact LR correction; fitted-primary AD is unchanged.
+
+Full Hessians may separately retain Cartesian core and overlap derivatives.
+On a wide grid the default admits that cache by its actual size and the
+remaining device lease. Larger wide-grid caches use slack after other optional
+providers have been considered; ordinary grids retain their smaller defaults.
+An explicit native `max_frozen_core_bytes` limits either layout. Zero,
+insufficient capacity and allocation refusal keep the directional
+one-electron replay.
 
 The exact nuclear source admits a bounded canonical-source tiled schedule when
 the complete ordered schedule exceeds its group, work or arena bound, or when
@@ -2399,6 +2455,24 @@ primitive/projection/reduction bounds apply to the complete action, not per tile
 storage is reserved before admitting tile scratch. Disabling `source_tile` keeps
 the original fail-closed ordered admission. Diagnostics expose source groups,
 streaming tiles, source builds and frozen derivative contractions.
+
+Dense restricted semilocal Hessians with 65–96 AOs can retry the grid planner
+with factored adjoints when the initial layout is refused. The required nuclear
+adjoint allowance uses the shared grid workspace capacity (#3342) for both
+profiles. The ordinary retry retains the `2^34` affine-term limit. The explicit
+wide dense profile requires at least 8 GiB of aggregate response capacity,
+4 GiB of grid-response capacity and 3 GiB of exact-integral capacity. For the
+retry it raises the affine-term limit to `2^37` and permits moving geometry up
+to `2^29` spatial jet values and `2^31` AO primitive terms.
+
+On the same retry with full-range Direct J/K, exact preparation tries the
+ordinary caps first, then the existing certified dense-only route on an
+eligible canonical source refusal. If neither admits the shape, the wide
+profile can retry unscreened with `2^22` canonical sources and ordered groups,
+`2^36` primitive component evaluations and projection terms, and `2^37`
+reduction terms. Batching uses 4096-source tiles, with 384 MiB of batch
+workspace and 96 MiB for the projection tile. The existing grid, integral and
+aggregate arenas still bound all allocations.
 
 Moving-grid preparation can admit the actual shell-derived AO primitive and
 polynomial incidences instead of multiplying every AO by every primitive in the

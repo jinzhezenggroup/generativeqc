@@ -12,8 +12,10 @@ namespace generativeqc::dft::dispersion {
 
 /** Fixed-charge gradient/seed response needs only atom and reference panels. */
 GENERATIVEQC_D4_RESPONSE_HD inline std::size_t d4_direction_workspace_elements(int atoms) {
-  if (atoms < 1 || atoms > kD4MaximumAtoms) return 0;
-  return (12 + 6 * kD4MaximumReferences) * static_cast<std::size_t>(atoms);
+  if (atoms < 1 || atoms > kD4IndexableAtoms) return 0;
+  constexpr auto width = 12 + 6 * kD4MaximumReferences;
+  const auto count = static_cast<std::size_t>(atoms);
+  return count <= static_cast<std::size_t>(-1) / sizeof(double) / width ? width * count : 0;
 }
 
 namespace d4_detail {
@@ -224,9 +226,10 @@ GENERATIVEQC_D4_RESPONSE_HD inline D4Status d4_fixed_charge_direction(
   double* candidate_action = candidate_g + 3 * atoms;
   double* candidate_seed = candidate_action + 3 * atoms;
   double* candidate_seed_dot = candidate_seed + atoms;
-  for (int index = 0; index < 12 * atoms; ++index) workspace[index] = 0;
+  for (std::size_t index = 0; index < 12 * static_cast<std::size_t>(atoms); ++index)
+    workspace[index] = 0;
   double* ref_weights = candidate_seed_dot + atoms;
-  const auto panel = kD4MaximumReferences * atoms;
+  const auto panel = kD4MaximumReferences * static_cast<std::size_t>(atoms);
   WeightDirections weights{ref_weights,
                            ref_weights + panel,
                            ref_weights + 2 * panel,

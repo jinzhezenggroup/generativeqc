@@ -27,13 +27,13 @@ struct Plan {
        const integrals::CudaOneElectronOptions& requested)
       : options(requested) {
     require(shape.atoms == system.atoms.size(), "one-electron atom count differs from basis");
+    const bool spherical = system.basis_representation == core::kSphericalBasis;
+    options.cartesian_monomials = !spherical;
     std::size_t primitive_begin{}, ao_begin{};
     for (const auto& shell : system.shells) {
       const auto angular = static_cast<std::size_t>(shell.angular_momentum);
       require(angular <= 3, "one-electron angular momentum exceeds the linked source limit");
-      const auto count = system.basis_representation == core::kSphericalBasis
-                             ? 2 * angular + 1
-                             : (angular + 1) * (angular + 2) / 2;
+      const auto count = spherical ? 2 * angular + 1 : (angular + 1) * (angular + 2) / 2;
       shells.push_back(
           {shell.atom_index, angular, primitive_begin, shell.primitives.size(), ao_begin, count});
       require(shell.primitives.size() <= SIZE_MAX - primitive_begin && count <= SIZE_MAX - ao_begin,
