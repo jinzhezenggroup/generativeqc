@@ -580,14 +580,22 @@ class PreparedBatch:
             else frozenset()
         )
         direct_host_correction = False
-        if host_resources is not None and dispersion_request is not None:
+        if dispersion_request is not None:
             from .resources_d4 import cpu_native_only_request
 
             direct_host_correction = cpu_native_only_request(dispersion_request)
 
+        bound_direct_3c = (
+            self.resource_plan is not None
+            and direct_host_correction
+            and not self._cpu_df_plan
+            and calculator._density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and calculator._cpu_r2scan3c_catalog_binding() is not None
+        )
+
         self._cpu_direct_host_force_plan = "forces" in direct_host_observables
         self._cpu_direct_host_plan = (
-            host_resources is not None
+            (host_resources is not None or bound_direct_3c)
             and self.resource_plan is not None
             and calculator._device_name == "cpu"
             and request.name == "ks"
@@ -608,6 +616,10 @@ class PreparedBatch:
         )
         if not self._cpu_direct_host_plan:
             self._cpu_direct_host_force_plan = False
+            if bound_direct_3c:
+                raise NotImplementedError(
+                    "bound CPU Direct 3c plans require the native host lease"
+                )
         if host_resources is not None and not (
             self._cpu_df_plan
             or host_hessian_budget
@@ -656,6 +668,7 @@ class PreparedBatch:
         )
         self._context = ctypes.c_void_p()
         self._batch = ctypes.c_void_p()
+        self._owns_context = True
         self._progressive_native_handles_owned = False
         auxiliary_handle = ctypes.c_void_p()
         self._shell_class_profiling = shell_class_profiling
@@ -710,6 +723,22 @@ class PreparedBatch:
                 or self._cpu_df_plan
             ):
                 native_graph = calculator.method_ir
+            if self._cpu_df_plan:
+                import json
+
+                catalog_manifest = json.loads(request.identity.schedule).get(
+                    "cpu_df_catalog_manifest_identity"
+                )
+                if catalog_manifest is not None:
+                    catalog_binding = calculator._cpu_r2scan3c_catalog_binding()
+                    if (
+                        catalog_binding != (native_name, catalog_manifest)
+                        or native_graph is None
+                        or native_graph.manifest_identity != catalog_manifest
+                    ):
+                        raise ValueError(
+                            "CPU fitted 3c resource plan differs from the bound native catalog"
+                        )
             if native_name is not None and calculator._cuda_intrinsic_pbe_d4:
                 # Native catalog admission checks the electronic carrier and
                 # replaces the scientific terms with the certified full graph.
@@ -821,12 +850,23 @@ class PreparedBatch:
                 if native_name is not None:
                     from ._named_ks import prepare_named_batch
 
-                    borrow = (
-                        host_resources._borrow(self._library)
-                        if host_resources is not None
-                        else nullcontext()
+                    # The prepared lease owns the ledger after this local handle
+                    # closes. A caller-supplied shared pool is only borrowed.
+                    pool_scope = (
+                        HostResources(self.resource_plan.peak_bytes["host"])
+                        if bound_direct_3c
+                        and cpu_direct_host_budget
+                        and host_resources is None
+                        else nullcontext(host_resources)
                     )
-                    with borrow as shared:
+                    with (
+                        pool_scope as active_pool,
+                        (
+                            active_pool._borrow(self._library)
+                            if active_pool is not None
+                            else nullcontext()
+                        ) as shared,
+                    ):
                         return prepare_named_batch(
                             self._library,
                             self._context,
@@ -1085,6 +1125,79 @@ class PreparedBatch:
         """Return the number of systems in the open native batch."""
         self._ensure_open()
         return int(self._library.generativeqc_batch_get_system_count(self._batch))
+
+    @classmethod
+    def _from_native_precision_auditor(
+        cls,
+        source: PreparedBatch,
+        batch: ctypes.c_void_p,
+        index: int,
+        atoms: Sequence[Atom],
+        *,
+        audit_role: int,
+        audit_tolerances: tuple[float, float, float],
+    ) -> PreparedBatch:
+        """Wrap one native auditor while borrowing the candidate context.
+
+        The native recipe owns the method plan and moved geometry. This wrapper
+        supplies only the existing result translation and seed-history surface;
+        its close destroys the auditor batch but never the borrowed context.
+        """
+        if (
+            source._batch.value
+            or not source._context.value
+            or source._progressive_native_handles_owned
+            or not batch.value
+        ):
+            raise ValueError(
+                "native auditor requires a suspended live candidate context"
+            )
+        if not 0 <= index < len(source._systems):
+            raise IndexError("native auditor item is outside the candidate fleet")
+        owner = cls.__new__(cls)
+        owner.__dict__.update(source.__dict__)
+        owner._batch = ctypes.c_void_p(batch.value)
+        owner._context = ctypes.c_void_p(source._context.value)
+        owner._owns_context = False
+        owner._progressive_native_handles_owned = False
+        owner._native_context_borrow = source
+        owner._closed = False
+        owner._native_audit_seed_descriptor = (audit_role, audit_tolerances)
+        owner._systems = (tuple(atoms),)
+        owner._charges = (source._charges[index],)
+        owner._multiplicities = (source._multiplicities[index],)
+        owner._atom_counts = (len(atoms),)
+        owner._atomic_numbers = (tuple(atom.atomic_number for atom in atoms),)
+        owner._basis_metadata = (deepcopy(source._basis_metadata[index]),)
+        owner._warm_state = WarmStartState(
+            1, enabled=True, updates=source._warm_state.updates
+        )
+        owner.resource_plan = None
+        owner.resource_diagnostics = None
+        owner._resource_ledger = None
+        owner._resource_prepare = None
+        owner._resource_request_cache = None
+        owner._fixed_ks_resource_replay = None
+        owner._last_statuses = None
+        owner._planned_properties = frozenset(("energy", "forces"))
+        owner._packed_force_plan = False
+        owner._dense_force_plan = False
+        owner._cpu_df_plan = False
+        owner._cpu_df_force_plan = False
+        owner._cpu_direct_host_plan = False
+        owner._cpu_direct_host_force_plan = False
+        owner._cuda_ks_host_plan = False
+        owner._cuda_ks_host_force_plan = False
+        owner._cpu_native_energy_plan = False
+        owner._output_aware_cpu_forces = False
+        owner._host_hessian_workspace_bytes = None
+        owner._hessian_request = None
+        owner._native_dispersion = None
+        owner._intrinsic_dispersion_energy = False
+        owner._dispersion_batch = None
+        owner._stationary_cuda_execution = None
+        owner._snapshot_grid_cache = None
+        return owner
 
     @property
     def atomic_numbers(self) -> tuple[tuple[int, ...], ...]:
@@ -2673,7 +2786,7 @@ class PreparedBatch:
                 self._library.generativeqc_batch_destroy(self._batch)
             self._batch = ctypes.c_void_p()
         if self._context.value:
-            if not self._progressive_native_handles_owned:
+            if self._owns_context and not self._progressive_native_handles_owned:
                 self._library.generativeqc_context_destroy(self._context)
             self._context = ctypes.c_void_p()
         self._progressive_native_handles_owned = False
@@ -2695,6 +2808,8 @@ class PreparedBatch:
         self._ensure_open()
         if self._progressive_native_handles_owned:
             raise RuntimeError("progressive native handles were already transferred")
+        if not self._owns_context:
+            return None
         try:
             same_native_image = os.path.samefile(
                 self._library._name, scheduler_library._name

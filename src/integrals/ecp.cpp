@@ -38,6 +38,8 @@ EcpData ecp_integrals(const core::System& system, unsigned radial, unsigned angu
   if (system.ecp_terms.empty()) return out;
   std::vector<EcpRadialPoint> radii;
   std::vector<EcpSpherePoint> sphere;
+  radii.reserve(radial);
+  sphere.reserve(runtime::size_mul(2 * angular, angular));
   ecp_quadrature(radial, angular, radii, sphere);
   // A radial layer is still the lifetime boundary. Share its potentials and
   // projected AO jets across every pair, independently of radial grid length.
@@ -126,6 +128,24 @@ std::size_t ecp_workspace_capacity(const core::System& system) {
   return gaussian_ecp_supported(system)
              ? std::max(bytes, gaussian_ecp_workspace_capacity(system, true))
              : bytes;
+}
+
+std::size_t checked_ecp_cpu_grid_derivative_capacity(std::size_t aos, std::size_t atoms) {
+  using runtime::size_add;
+  using runtime::size_mul;
+  const auto polar = generated::ecp_refined_polar_points;
+  const auto radial = generated::ecp_refined_radial_points;
+  const auto points = size_mul(2 * polar, polar);
+  const auto slots = size_add(1, size_mul(3, atoms));
+  // Both grids retain value/derivative panels; only the active radial layer
+  // retains AO/projection jets. There is no CUDA radial-tile staging.
+  auto bytes = size_mul(4 * sizeof(double), size_mul(size_mul(aos, aos), slots));
+  bytes = size_add(
+      bytes, size_mul(sizeof(ecp_grid_cpu::Jet), size_mul(aos, size_add(points, projector_count))));
+  bytes = size_add(bytes, size_mul(sizeof(EcpSpherePoint), points));
+  bytes = size_add(bytes, size_mul(sizeof(EcpRadialPoint), radial));
+  bytes = size_add(bytes, size_mul(3 * sizeof(ecp_grid_cpu::AO) + 128, aos));
+  return size_add(bytes, size_add(64 * radial, 4096));
 }
 
 std::size_t ecp_gradient_workspace_capacity(const core::System& system) {
