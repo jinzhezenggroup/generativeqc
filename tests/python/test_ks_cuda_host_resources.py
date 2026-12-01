@@ -292,8 +292,10 @@ def test_host_fleet_does_not_interpret_cuda_nonlocal_subbudget(
     )
 
 
+@pytest.mark.parametrize("memory_budget", [0, 4 << 20], ids=["automatic", "explicit"])
 def test_fitted_host_quote_uses_real_auxiliary_shape_and_selected_cap(
     library: typing.Any,
+    memory_budget: int,
 ) -> None:
     """Calibrate the Python quote against the linked native owner capacity."""
     if not hasattr(library, "generativeqc_resource_prepared_df_fock_cuda_v1"):
@@ -315,15 +317,16 @@ def test_fitted_host_quote_uses_real_auxiliary_shape_and_selected_cap(
         "orbital": basis(2),
         "auxiliary": basis(3),
     }
-    explicit_cap = 4 << 20
     small_auxiliary = resources_ks._native_fitted_fock_inventory(
-        library, item, memory_budget=explicit_cap, exchange=False
+        library, item, memory_budget=memory_budget, exchange=False
     )
     larger_auxiliary = dict(item, auxiliary=basis(6))
     large = resources_ks._native_fitted_fock_inventory(
-        library, larger_auxiliary, memory_budget=explicit_cap, exchange=False
+        library, larger_auxiliary, memory_budget=memory_budget, exchange=False
     )
-    assert small_auxiliary.retained == large.retained == explicit_cap
-    assert small_auxiliary.initial_setup >= explicit_cap
-    assert large.initial_setup > small_auxiliary.initial_setup
+    if memory_budget:
+        assert small_auxiliary.retained == large.retained == memory_budget
+        assert small_auxiliary.initial_setup == large.initial_setup == memory_budget
+    else:
+        assert large.initial_setup > small_auxiliary.initial_setup > 0
     assert large.host > small_auxiliary.host > 0
