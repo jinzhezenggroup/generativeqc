@@ -30,6 +30,7 @@ from generativeqc_compiler.xc.density_work import (
 from generativeqc_compiler.xc.libxc_work import LIBXC_WORK_DOMAIN_VERSION
 
 from .ks_execution import compile_ks_execution_plan
+from .spec import SemilocalXCPrimitive
 from .stationary_cuda import (
     AUTOMATIC_STATIONARY_AOT_PROFILE_NAMES,
     COMPOSITE_STATIONARY_CUDA_EXTERNAL_SOURCES,
@@ -81,7 +82,10 @@ def native_stationary_model(profile: str) -> tuple[int, int, Fraction, Fraction]
     the actual outer X/C weights, including nonstandard hybrid compositions.
     """
     plan = compile_ks_execution_plan(native_stationary_profile(profile).plan.method)
-    functional = plan.semilocal.functional
+    semilocal = plan.semilocal
+    if not isinstance(semilocal, SemilocalXCPrimitive):
+        raise TypeError("packaged CUDA profiles require audited XC components")
+    functional = semilocal.functional
     actual = dict(functional.components)
     if profile.startswith("libxc_"):
         if (
@@ -412,13 +416,16 @@ def native_stationary_shared_contract(profile: str) -> dict:
     selected = _qualified_aot_profile(profile)
     plan = selected.plan
     execution = compile_ks_execution_plan(plan.method)
+    semilocal = execution.semilocal
+    if not isinstance(semilocal, SemilocalXCPrimitive):
+        raise TypeError("shared CUDA profiles require audited XC components")
     # This also rejects unregistered recipes, range terms and corrections.
     native_stationary_model(profile)
     from .stationary_cuda import stationary_aot_profile_weight_programs
 
     return {
         "schema": "generativeqc.stationary-shared-consumer.v1",
-        "ingredients": execution.semilocal.functional.ingredients,
+        "ingredients": semilocal.functional.ingredients,
         "spin_blocks": plan.spin_blocks,
         "sources": stationary_runtime_sources(plan),
         "weights": stationary_aot_profile_weight_programs(profile),

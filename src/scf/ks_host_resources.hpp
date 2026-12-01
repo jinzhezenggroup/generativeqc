@@ -234,12 +234,14 @@ inline std::array<std::uint64_t, 16> ks_host_resources(
            product({16, diis_slots, diis_slots})});
   const auto tile = shape.grid_points < shape.tile_points ? shape.grid_points : shape.tile_points;
   const auto xc_tile =
-      host_xc ? sum({product({8, tile, shape.orbital_aos, shape.first_ao_derivatives ? 4u : 1u}),
-                     product({8, shape.spins, orbital_square}),
-                     shape.first_ao_derivatives
-                         ? dft::gga_panel_bytes(shape.orbital_aos, tile, shape.spins)
-                         : 0})
-              : 0;
+      host_xc
+          ? sum({product({8, dft::host_xc_ao_tile_elements(shape.orbital_aos, tile,
+                                                           shape.first_ao_derivatives ? 1U : 0U)}),
+                 product({8, shape.spins, orbital_square}),
+                 shape.first_ao_derivatives
+                     ? dft::gga_panel_bytes(shape.orbital_aos, tile, shape.spins)
+                     : 0})
+          : 0;
   const auto cache = cpu && shape.first_ao_derivatives && shape.spins == 1 &&
                              shape.grid_points <= ao_cache_bytes / 32 / shape.orbital_aos
                          ? product({32, shape.grid_points, shape.orbital_aos})

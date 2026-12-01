@@ -8,10 +8,18 @@ import sys
 from dataclasses import FrozenInstanceError
 from decimal import Decimal, localcontext
 from fractions import Fraction
+from types import SimpleNamespace
 
 import pytest
+from generativeqc.batch import PreparedBatch
 from generativeqc.extensions import method, xc
 from generativeqc_compiler.common.provenance import canonical_hash
+
+
+def test_compiled_user_xc_refuses_cuda_batch_plan_before_native_work() -> None:
+    calculator = SimpleNamespace(_device_name="cuda", _compiled_user_xc=object())
+    with pytest.raises(NotImplementedError, match="CUDA batch resource plans"):
+        PreparedBatch(calculator, [[("H", (0.0, 0.0, 0.0))]], resource_plan=object())
 
 
 @pytest.mark.parametrize(

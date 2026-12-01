@@ -401,6 +401,7 @@ def _solve_record(
     requested: frozenset[str],
     atom_count: int,
     backend: str,
+    native_tolerances: tuple[float, float, float] | None = None,
 ) -> PrecisionSolve:
     """Check publication and retain only execution-owned semantic work counts.
 
@@ -436,9 +437,15 @@ def _solve_record(
         int("forces" in requested),
         fock_builds,
         result.executed_backend,
-        calculator._energy_tolerance,
-        calculator._density_tolerance,
-        calculator._screening_tolerance,
+        *(
+            native_tolerances
+            if native_tolerances is not None
+            else (
+                calculator._energy_tolerance,
+                calculator._density_tolerance,
+                calculator._screening_tolerance,
+            )
+        ),
     )
 
 
@@ -664,6 +671,23 @@ class PrecisionCalculator:
         with self._lock:
             self._candidate.clear_cache()
 
+    def _reference_tolerances(self, *, tighter: bool) -> dict[str, float]:
+        """Resolve the facade's expected strict and verification tolerances."""
+        scale = 0.1 if tighter else 1.0
+        tolerances = {}
+        for name, ceiling in (
+            ("energy_tolerance", 1e-12),
+            ("density_tolerance", 1e-10),
+            ("screening_tolerance", 1e-14),
+        ):
+            requested = self._options.get(name)
+            tolerances[name] = (
+                min(ceiling, ceiling if requested is None else requested) * scale
+            )
+            if tolerances[name] <= 0:
+                raise ValueError("precision reference tolerance underflowed")
+        return tolerances
+
     def _reference(
         self, *, tighter: bool = False, _host_reservation: tuple | None = None
     ) -> Calculator:
@@ -683,18 +707,7 @@ class PrecisionCalculator:
                     host_reserve_bytes=budget.host_reserve_bytes + reserved_bytes,
                 )
             )
-        scale = 0.1 if tighter else 1.0
-        for name, ceiling in (
-            ("energy_tolerance", 1e-12),
-            ("density_tolerance", 1e-10),
-            ("screening_tolerance", 1e-14),
-        ):
-            requested = options.get(name)
-            options[name] = (
-                min(ceiling, ceiling if requested is None else requested) * scale
-            )
-            if options[name] <= 0:
-                raise ValueError("precision reference tolerance underflowed")
+        options.update(self._reference_tolerances(tighter=tighter))
         return Calculator(**options, precision="fp64")
 
     def prepare_batch(
