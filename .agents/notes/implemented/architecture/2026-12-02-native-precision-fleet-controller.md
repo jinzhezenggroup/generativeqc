@@ -22,6 +22,12 @@ event-progress receipt. Python callbacks execute only the requested backend
 operation and return measured facts; Python checks the receipt and formats the
 result.
 
+The bridge consumes the checked native terminal receipt for each item before
+running a subsequent item's first operation, or at controller return for the
+trailing items. This bounds transient endpoint state to one session. Detached
+outputs and budget diagnostics survive; discarded audits and callback
+tracebacks do not become fleet-wide owners.
+
 The candidate-status buffer is initialized to an invalid sentinel before the
 callback. An omitted status therefore fails closed before any per-item work,
 rather than looking like a successful default-zero status. Recoverable
@@ -85,7 +91,8 @@ after independent items have been processed.
   result outcomes, per-item isolation, fatal propagation, and missing-status
   refusal.
 - `tests/python/test_precision_batch.py` covers existing strict/fast/auto,
-  budget-Fock, seed-history, audit, and per-item failure behavior.
+  budget-Fock, seed-history, audit, and per-item failure behavior, including
+  detached audit lifetime and fatal callback protocol violations.
 - The combined targeted run passed 164 tests. Ruff, clang-format, native API
   contract, runtime ownership, and `git diff --check` passed.
 

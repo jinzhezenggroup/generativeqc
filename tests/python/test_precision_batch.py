@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import weakref
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,9 +16,21 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc import PrecisionCalculator, PrecisionPolicy, ResourceBudget, _native
+from generativeqc import (
+    PrecisionCalculator,
+    PrecisionPolicy,
+    ResourceBudget,
+    _native,
+    _precision_batch,
+)
 from generativeqc import _warm_seed_native as native_seeds
 from generativeqc._precision_batch import _SeedHistory
+from generativeqc._precision_execution import (
+    CandidateRetryPolicy,
+    PrecisionEvent,
+    PrecisionFleetEvent,
+    PrecisionFleetExecution,
+)
 from generativeqc._precision_seed_history import _Receipt
 from generativeqc._precision_seed_lease import (
     AuditSeedRole,
@@ -959,6 +972,82 @@ def test_tighter_verification_never_uses_regular_audit_seed(
         True,
         AuditSeedCapture.SKIP,
     ) in decisions
+
+
+@pytest.mark.parametrize("first_audit", ["met", "rejected", "verification_error"])
+def test_discarded_audit_forces_released_before_next_item(
+    fleet: Any, first_audit: str
+) -> None:
+    calculator = PrecisionCalculator(policy=PrecisionPolicy("fp64", target=ENERGY))
+    force_payload = np.zeros((2, 3))
+    discarded = weakref.ref(force_payload)
+    fleet.fleet_outputs = [
+        [item(0), item(1)],
+        [item(energy=-1.0 if first_audit == "met" else -2.0, forces=force_payload)],
+    ]
+    if first_audit == "rejected":
+        fleet.fleet_outputs.append([item(energy=-3.0)])
+    fleet.fleet_outputs.append([item()])
+    del force_payload
+
+    def observe(_owner: Any, _coords: Any) -> None:
+        if first_audit == "verification_error" and len(fleet.executions) == 3:
+            raise RuntimeError("verification backend failed")
+        if len(fleet.executions) == (3 if first_audit == "met" else 4):
+            assert discarded() is None
+
+    fleet.on_execute = observe
+    with calculator.prepare_batch([ATOMS, ATOMS], warm_start=False) as prepared:
+        result = prepared.execute(properties=("energy", "forces"))
+    assert result.failure_indices == (() if first_audit == "met" else (0,))
+    assert result.items[1].precision_validation.status == "observed_met"
+
+
+@pytest.mark.parametrize(
+    ("malformed_event", "message"),
+    [
+        (None, "omitted the current item index"),
+        (PrecisionEvent.VERIFY, "has no independent auditor"),
+    ],
+)
+def test_callback_protocol_failure_does_not_run_later_item(
+    fleet: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    malformed_event: PrecisionEvent | None,
+    message: str,
+) -> None:
+    controller = _precision_batch.run_precision_fleet
+    seen = []
+
+    def route_bad_callback(
+        library: Any,
+        count: int,
+        retry: CandidateRetryPolicy,
+        operation: Any,
+        **options: Any,
+    ) -> PrecisionFleetExecution:
+        def routed(
+            index: int | None,
+            event: PrecisionEvent | PrecisionFleetEvent,
+            statuses: Any,
+        ) -> int:
+            seen.append((index, event))
+            if index == 0 and event == PrecisionEvent.CLASSIFY:
+                if malformed_event is None:
+                    return operation(None, event, statuses)
+                return operation(index, malformed_event, statuses)
+            return operation(index, event, statuses)
+
+        return controller(library, count, retry, routed, **options)
+
+    monkeypatch.setattr(_precision_batch, "run_precision_fleet", route_bad_callback)
+    calculator = PrecisionCalculator(policy=PrecisionPolicy("fp64", target=ENERGY))
+    fleet.fleet_outputs = [[item(0), item(1)], [item()]]
+    with calculator.prepare_batch([ATOMS, ATOMS]) as prepared:
+        with pytest.raises(RuntimeError, match=message):
+            prepared.execute()
+        assert all(index != 1 for index, _ in seen)
+        assert len(fleet.executions) == 1
 
 
 def test_snapshot_geometry_and_per_item_audit_failure(fleet: Any) -> None:

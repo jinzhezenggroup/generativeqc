@@ -171,7 +171,7 @@ _FleetCallback = ctypes.CFUNCTYPE(
 )
 
 
-class _PrecisionFleetProtocolError(RuntimeError):
+class PrecisionProtocolError(RuntimeError):
     """Distinguish a broken native callback contract from a recoverable item."""
 
 
@@ -217,12 +217,17 @@ def run_precision_fleet(
     operation: Callable[[int | None, PrecisionEvent | PrecisionFleetEvent, Any], int],
     *,
     item_failure_types: tuple[type[BaseException], ...],
+    publish_item: Callable[[int, PrecisionFleetItem], None] | None = None,
 ) -> PrecisionFleetExecution:
     """Run the native item state machine and invoke only its selected operations.
 
     The callback executes one backend operation and returns a classification or
     comparison fact. Native code owns candidate retry, audit/verification order,
     item failure isolation, and final result-source selection.
+
+    If supplied, publish_item consumes each checked terminal receipt, including
+    its exception, before the next item's first operation. The returned receipts
+    then omit consumed exceptions so their tracebacks cannot retain solver state.
     """
     if type(retry_policy) is not CandidateRetryPolicy:
         raise TypeError("retry policy must be a CandidateRetryPolicy")
@@ -257,6 +262,8 @@ def run_precision_fleet(
     attempted_callbacks = [0] * item_count
     completed_callbacks = [0] * item_count
     pending = None
+    candidate_started = False
+    items: list[PrecisionFleetItem] = []
 
     @_FleetCallback
     def callback(
@@ -266,37 +273,50 @@ def run_precision_fleet(
         decision: Any,
         returned_statuses: Any,
     ) -> int:
-        nonlocal pending
+        nonlocal pending, candidate_started
+        if pending is not None:
+            return 2
         if event_value == PrecisionFleetEvent.CANDIDATE_BATCH:
-            if index != 2**32 - 1 or (item_count and not returned_statuses):
-                error = _PrecisionFleetProtocolError(
-                    "native precision-fleet candidate event has invalid output storage"
-                )
-                pending = (type(error), error, None)
-                return 2
             try:
+                if (
+                    candidate_started
+                    or index != 2**32 - 1
+                    or not decision
+                    or (item_count and not returned_statuses)
+                ):
+                    raise PrecisionProtocolError(
+                        "native precision-fleet candidate event has invalid state or output storage"
+                    )
+                candidate_started = True
                 value = operation(
                     None, PrecisionFleetEvent.CANDIDATE_BATCH, returned_statuses
                 )
                 if type(value) is not int or value != 0:
-                    raise _PrecisionFleetProtocolError(
+                    raise PrecisionProtocolError(
                         "candidate-fleet operation returned an invalid decision"
                     )
                 decision[0] = 0
                 return 0
-            except BaseException as error:  # noqa: BLE001 - Never unwind through libffi.
-                if pending is None:
-                    pending = sys.exc_info()
+            except BaseException:  # noqa: BLE001 - Never unwind through libffi.
+                pending = sys.exc_info()
                 return 2
-        if index >= item_count:
-            error = _PrecisionFleetProtocolError(
-                "native precision-fleet index exceeded its item count"
-            )
-            pending = (type(error), error, None)
+        try:
+            if not candidate_started or not len(items) <= index < item_count:
+                raise PrecisionProtocolError(
+                    "native precision-fleet index is outside the active item range"
+                )
+            if not decision or returned_statuses:
+                raise PrecisionProtocolError(
+                    "native precision-fleet item event has invalid output storage"
+                )
+            if publish_item is not None:
+                publish_before(index)
+        except BaseException:  # noqa: BLE001 - Receipt/publication failure is fleet-fatal.
+            pending = sys.exc_info()
             return 2
         try:
             if event_value not in tuple(int(event) for event in PrecisionEvent):
-                raise _PrecisionFleetProtocolError(
+                raise PrecisionProtocolError(
                     "native precision-fleet controller returned an unknown event"
                 )
             event = PrecisionEvent(event_value)
@@ -304,14 +324,14 @@ def run_precision_fleet(
             attempted_callbacks[index] |= event_bit
             value = operation(index, event, None)
             if type(value) is not int or value not in (0, 1):
-                raise _PrecisionFleetProtocolError(
+                raise PrecisionProtocolError(
                     "precision-fleet operation returned an invalid decision"
                 )
             decision[0] = value
             completed_callbacks[index] |= event_bit
             return 0
         except BaseException as error:  # noqa: BLE001 - Never unwind through libffi.
-            if isinstance(error, _PrecisionFleetProtocolError) or not isinstance(
+            if isinstance(error, PrecisionProtocolError) or not isinstance(
                 error, item_failure_types
             ):
                 if pending is None:
@@ -320,38 +340,28 @@ def run_precision_fleet(
             item_errors[index] = error
             return 1
 
-    status = controller(
-        ctypes.byref(context),
-        status_array,
-        callback,
-        None,
-        output,
-    )
-    if pending is not None:
-        raise pending[1].with_traceback(pending[2])
-    _native.check(library, status)
-
-    statuses = tuple(status_array) if status_array is not None else ()
-    if any(status > _native.STATUS_RESOURCE_LIMIT for status in statuses):
-        raise RuntimeError(
-            "native precision-fleet candidate returned an unknown status"
-        )
     allowed_events = (1 << (int(PrecisionEvent.VERIFY) + 1)) - 1
-    items = []
-    for index, receipt in enumerate(output or ()):
+
+    def read_item(index: int) -> PrecisionFleetItem:
+        receipt = output[index]
+        candidate_status = status_array[index]
+        if candidate_status > _native.STATUS_RESOURCE_LIMIT:
+            raise PrecisionProtocolError(
+                "native precision-fleet candidate returned an unknown status"
+            )
         try:
             action = CandidateAction(receipt.action)
             outcome = PrecisionFleetOutcome(receipt.outcome)
         except ValueError as error:
-            raise RuntimeError(
+            raise PrecisionProtocolError(
                 "native precision-fleet controller returned an unknown code"
             ) from error
         expected_action = (
             CandidateAction.VALIDATE
-            if statuses[index] == _native.STATUS_SUCCESS
+            if candidate_status == _native.STATUS_SUCCESS
             else CandidateAction.RETRY_FP64
             if retry_policy == CandidateRetryPolicy.BUDGET_FOCK
-            and statuses[index] == _native.STATUS_NUMERICAL_FAILURE
+            and candidate_status == _native.STATUS_NUMERICAL_FAILURE
             else CandidateAction.PRESERVE_FAILURE
         )
         attempted = receipt.attempted_events
@@ -397,13 +407,38 @@ def run_precision_fleet(
             or (not failed_item and expected_events != completed)
             or (failed_item and action == CandidateAction.PRESERVE_FAILURE)
         ):
-            raise RuntimeError(
+            raise PrecisionProtocolError(
                 "native precision-fleet controller returned an inconsistent receipt"
             )
-        items.append(PrecisionFleetItem(action, outcome, item_errors[index]))
-    if len(items) != item_count:
-        raise RuntimeError("native precision-fleet controller omitted item receipts")
-    return PrecisionFleetExecution(statuses, tuple(items))
+        return PrecisionFleetItem(action, outcome, item_errors[index])
+
+    def publish_before(end: int) -> None:
+        """Read only the native-completed prefix, never the active item."""
+        for index in range(len(items), end):
+            item = read_item(index)
+            if publish_item is not None:
+                publish_item(index, item)
+                item_errors[index] = None
+                item = PrecisionFleetItem(item.action, item.outcome)
+            items.append(item)
+
+    status = controller(
+        ctypes.byref(context),
+        status_array,
+        callback,
+        None,
+        output,
+    )
+    if pending is not None:
+        raise pending[1].with_traceback(pending[2])
+    _native.check(library, status)
+
+    if item_count and not candidate_started:
+        raise PrecisionProtocolError(
+            "native precision fleet omitted the candidate batch operation"
+        )
+    publish_before(item_count)
+    return PrecisionFleetExecution(tuple(status_array or ()), tuple(items))
 
 
 def decide_candidate_action(

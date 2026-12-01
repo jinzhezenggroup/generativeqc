@@ -20,8 +20,10 @@ from ._precision_execution import (
     CandidateRetryPolicy,
     PrecisionEvent,
     PrecisionFleetEvent,
+    PrecisionFleetItem,
     PrecisionFleetOutcome,
     PrecisionOutcome,
+    PrecisionProtocolError,
     require_precision_fleet,
     run_precision_fleet,
 )
@@ -107,7 +109,6 @@ class _PrecisionBatchItem:
 
     operation: Any
     finish: Any
-    solves: list[PrecisionSolve]
 
 
 class _SeedHistory:
@@ -886,7 +887,7 @@ class PreparedPrecisionBatch:
                 else None,
             )
 
-        return _PrecisionBatchItem(operation, finalize, solves)
+        return _PrecisionBatchItem(operation, finalize)
 
     def execute(
         self, coordinates: Any = None, *, strict: bool = False, properties: Any = None
@@ -978,19 +979,26 @@ class PreparedPrecisionBatch:
                     ),
                 )
 
-            sessions: list[_PrecisionBatchItem | None] = [
-                None for _ in range(self.system_count)
-            ]
+            active: tuple[int, _PrecisionBatchItem] | None = None
+            items = []
+            item_failure_types = (
+                RuntimeError,
+                ValueError,
+                TypeError,
+                ArithmeticError,
+                MemoryError,
+                OSError,
+            )
 
             def operate(
                 index: int | None,
                 event: PrecisionEvent | PrecisionFleetEvent,
                 candidate_statuses: Any,
             ) -> int:
-                nonlocal candidate, candidate_seconds, budget
+                nonlocal active, candidate, candidate_seconds, budget
                 if event == PrecisionFleetEvent.CANDIDATE_BATCH:
                     if index is not None:
-                        raise RuntimeError(
+                        raise PrecisionProtocolError(
                             "native precision fleet gave the candidate batch an item index"
                         )
                     candidate_started = perf_counter()
@@ -1009,22 +1017,25 @@ class PreparedPrecisionBatch:
                         else self._calculator._resource_budget
                     )
                     if candidate_statuses is None:
-                        raise RuntimeError(
+                        raise PrecisionProtocolError(
                             "native precision fleet omitted candidate status storage"
                         )
                     if len(candidate.items) != self.system_count:
-                        raise RuntimeError(
+                        raise PrecisionProtocolError(
                             "native candidate fleet returned the wrong item count"
                         )
                     for item_index, candidate_item in enumerate(candidate.items):
                         candidate_statuses[item_index] = int(candidate_item.status)
                     return 0
-                if index is None or not 0 <= index < len(sessions):
-                    raise RuntimeError(
+                if index is None or not 0 <= index < self.system_count:
+                    raise PrecisionProtocolError(
                         "native precision fleet omitted the current item index"
                     )
-                session = sessions[index]
-                if session is None:
+                if candidate is None:
+                    raise PrecisionProtocolError(
+                        "native precision fleet omitted the candidate batch operation"
+                    )
+                if active is None:
                     session = self._validate_item(
                         candidate.items[index],
                         coordinates,
@@ -1033,87 +1044,89 @@ class PreparedPrecisionBatch:
                         reference_factory,
                         audit_calls,
                     )
-                    sessions[index] = session
-                decision = session.operation(event)
+                    active = (index, session)
+                elif index != active[0]:
+                    raise PrecisionProtocolError(
+                        "native precision fleet switched items before publication"
+                    )
+                decision = active[1].operation(event)
                 if event == PrecisionEvent.CLASSIFY:
                     return 1 - decision
                 return decision
 
-            fleet_execution = run_precision_fleet(
+            def publish_failure(original: Any, error: BaseException) -> None:
+                """Record failure diagnostics without retaining solver tracebacks."""
+                validation = (
+                    error.validation
+                    if isinstance(error, PrecisionBudgetError)
+                    else None
+                )
+                if validation is not None:
+                    validation = replace(
+                        validation,
+                        schema_version=2,
+                        endpoint_seconds=None,
+                        timing_scope="shared_batch_endpoint",
+                    )
+                items.append(
+                    replace(
+                        original,
+                        status=_native.STATUS_OUT_OF_MEMORY
+                        if isinstance(error, MemoryError)
+                        else _native.STATUS_NUMERICAL_FAILURE,
+                        status_message=(
+                            f"application precision failed "
+                            f"({type(error).__name__}): {error}"
+                        ),
+                        energy=float("nan"),
+                        forces=None,
+                        converged=False,
+                        precision=None,
+                        precision_validation=validation,
+                        fock_builds=None,
+                    )
+                )
+
+            def publish(index: int, fleet_item: PrecisionFleetItem) -> None:
+                """Detach the selected result and end this item's solver lifetime."""
+                nonlocal active
+                original = candidate.items[index]
+                if fleet_item.outcome == PrecisionFleetOutcome.PRESERVED_FAILURE:
+                    items.append(original)
+                    return
+                session, active = active, None
+                if fleet_item.outcome == PrecisionFleetOutcome.ITEM_FAILED:
+                    if fleet_item.error is None:
+                        raise PrecisionProtocolError(
+                            "native precision fleet failed an item without an exception"
+                        )
+                    publish_failure(original, fleet_item.error)
+                    return
+                if session is None or session[0] != index:
+                    raise PrecisionProtocolError(
+                        "native precision fleet selected an item without operations"
+                    )
+                try:
+                    items.append(session[1].finish(fleet_item.outcome))
+                except PrecisionProtocolError:
+                    raise
+                except item_failure_types as error:
+                    publish_failure(original, error)
+
+            run_precision_fleet(
                 self._calculator._library,
                 self.system_count,
                 CandidateRetryPolicy.BUDGET_FOCK
                 if self._facade._budget_fock
                 else CandidateRetryPolicy.DISABLED,
                 operate,
-                item_failure_types=(
-                    RuntimeError,
-                    ValueError,
-                    TypeError,
-                    ArithmeticError,
-                    MemoryError,
-                    OSError,
-                ),
+                item_failure_types=item_failure_types,
+                publish_item=publish,
             )
             if candidate is None:
-                raise RuntimeError(
+                raise PrecisionProtocolError(
                     "native precision fleet omitted the candidate batch operation"
                 )
-            items = []
-            for original, fleet_item, session in zip(
-                candidate.items, fleet_execution.items, sessions, strict=True
-            ):
-                if fleet_item.outcome == PrecisionFleetOutcome.PRESERVED_FAILURE:
-                    items.append(original)
-                    continue
-                try:
-                    if fleet_item.outcome == PrecisionFleetOutcome.ITEM_FAILED:
-                        raise fleet_item.error or RuntimeError(
-                            "native precision fleet failed an item without an exception"
-                        )
-                    if session is None:
-                        raise RuntimeError(
-                            "native precision fleet selected an item without operations"
-                        )
-                    items.append(session.finish(fleet_item.outcome))
-                except (
-                    RuntimeError,
-                    ValueError,
-                    TypeError,
-                    ArithmeticError,
-                    MemoryError,
-                    OSError,
-                ) as error:
-                    validation = (
-                        error.validation
-                        if isinstance(error, PrecisionBudgetError)
-                        else None
-                    )
-                    if validation is not None:
-                        validation = replace(
-                            validation,
-                            schema_version=2,
-                            endpoint_seconds=None,
-                            timing_scope="shared_batch_endpoint",
-                        )
-                    items.append(
-                        replace(
-                            original,
-                            status=_native.STATUS_OUT_OF_MEMORY
-                            if isinstance(error, MemoryError)
-                            else _native.STATUS_NUMERICAL_FAILURE,
-                            status_message=(
-                                f"application precision failed "
-                                f"({type(error).__name__}): {error}"
-                            ),
-                            energy=float("nan"),
-                            forces=None,
-                            converged=False,
-                            precision=None,
-                            precision_validation=validation,
-                            fock_builds=None,
-                        )
-                    )
             seeds = self._history.snapshots.query(0)
             result = BatchResult(
                 tuple(items),

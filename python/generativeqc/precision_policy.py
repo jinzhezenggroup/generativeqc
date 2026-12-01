@@ -31,6 +31,7 @@ from ._precision_candidate import (
 from ._precision_execution import (
     PrecisionEvent,
     PrecisionOutcome,
+    PrecisionProtocolError,
     require_precision_schedule,
     run_precision_schedule,
 )
@@ -977,7 +978,7 @@ class PrecisionCalculator:
                 candidate = solve(candidate_calculator, "fp64_fallback", "fp64")
                 return 0
             if candidate is None:
-                raise RuntimeError(
+                raise PrecisionProtocolError(
                     "native precision controller has no completed candidate"
                 )
             if event == PrecisionEvent.CLASSIFY:
@@ -996,7 +997,7 @@ class PrecisionCalculator:
                 self._candidate.clear_cache()
                 return 0
             if target is None:
-                raise RuntimeError(
+                raise PrecisionProtocolError(
                     "native precision controller requested an undeclared audit"
                 )
             if event == PrecisionEvent.AUDIT:
@@ -1005,7 +1006,7 @@ class PrecisionCalculator:
                 return int(all(error.met for error in errors))
             if event == PrecisionEvent.VERIFY:
                 if reference is None:
-                    raise RuntimeError(
+                    raise PrecisionProtocolError(
                         "native precision controller has no independent auditor"
                     )
                 rejected = errors
@@ -1021,14 +1022,14 @@ class PrecisionCalculator:
                     target, candidate, verification, library=selected_library
                 )
                 return int(all(error.met for error in errors))
-            raise RuntimeError(
+            raise PrecisionProtocolError(
                 "native precision controller requested an unknown operation"
             )
 
         def finish(outcome: PrecisionOutcome) -> Result:
             if outcome == PrecisionOutcome.QUALIFIED:
                 if publication is None:
-                    raise RuntimeError(
+                    raise PrecisionProtocolError(
                         "native precision controller omitted candidate publication"
                     )
                 return replace(
@@ -1058,7 +1059,7 @@ class PrecisionCalculator:
                 PrecisionOutcome.AUDITED,
                 PrecisionOutcome.VERIFIED,
             ):
-                raise RuntimeError(
+                raise PrecisionProtocolError(
                     "native precision controller returned an invalid outcome"
                 )
             return replace(candidate, precision_validation=validation)
