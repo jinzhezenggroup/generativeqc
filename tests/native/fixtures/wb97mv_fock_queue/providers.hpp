@@ -347,12 +347,18 @@ inline generativeqc_status prepare_cuda_direct_jk_response_pairs(
 inline generativeqc_status retire_cuda_direct_jk_response_values(CudaDirectJkPlan*, std::string&) {
   std::abort();  // No pair-layout lease was admitted.
 }
-struct CudaDirectCoulombRows {
-  const double* values{};
-  std::size_t stride{};
+struct CudaDirectResponseRows {
+  const double* coulomb{};
+  const double* exchange{};
+  const double* ao_transform{};
+  std::size_t order{}, stride{};
 };
-inline CudaDirectCoulombRows cuda_direct_coulomb_rows(const CudaDirectJkPlan*, cudaStream_t) {
+inline CudaDirectResponseRows cuda_direct_response_rows(const CudaDirectJkPlan*, cudaStream_t) {
   return {};
+}
+inline std::size_t cuda_direct_jk_response_pair_order(const CudaDirectJkPlan*, bool, std::size_t,
+                                                      std::size_t) {
+  return 0;
 }
 inline cudaError_t enqueue_cuda_direct_jk_response_pairs(CudaDirectJkPlan*, const double* density,
                                                          double* coulomb, double* exchange) {
@@ -391,7 +397,7 @@ inline generativeqc_status enqueue_cuda_direct_jk_compensated_device(
 }
 }  // namespace scf
 namespace dft {
-enum class SemilocalFamily { Wb97mv, Pbe, R2scan };
+enum class SemilocalFamily { Wb97mv, Pbe, R2scan, B3lyp };
 struct Family {
   SemilocalFamily family;
   unsigned domain_version;

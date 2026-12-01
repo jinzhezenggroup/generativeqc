@@ -107,15 +107,22 @@ generativeqc_status retire_cuda_direct_jk_response_values(CudaDirectJkPlan* plan
 cudaError_t enqueue_cuda_direct_jk_response_pairs(CudaDirectJkPlan* plan, const double* density,
                                                   double* coulomb, double* exchange) noexcept;
 
-/** Borrow immutable FP64 (ij|kl) rows from a pure Coulomb response lease.
- * Both indices are public lower-triangle AO pairs, including diagonals.
- * The stride includes padding; read only actual pairs, on the owning stream. */
-struct CudaDirectCoulombRows {
-  const double* values{};
-  std::size_t stride{};
+/** Stream-bound lease for symmetric-density response in canonical AO coordinates.
+ * The padded rows use lower-triangle pairs. The optional transform is
+ * column-major [public AO, canonical AO]. Exchange rows may be absent. */
+struct CudaDirectResponseRows {
+  const double* coulomb{};
+  const double* exchange{};
+  const double* ao_transform{};
+  std::size_t order{}, stride{};
 };
-CudaDirectCoulombRows cuda_direct_coulomb_rows(const CudaDirectJkPlan* plan,
-                                               cudaStream_t stream) noexcept;
+CudaDirectResponseRows cuda_direct_response_rows(const CudaDirectJkPlan* plan,
+                                                 cudaStream_t stream) noexcept;
+
+/** Quote the canonical values and J or J/K rows that must coexist during build. */
+std::size_t cuda_direct_jk_response_pair_order(const CudaDirectJkPlan* plan, bool include_exchange,
+                                               std::size_t max_bytes,
+                                               std::size_t max_products) noexcept;
 
 /** Replace a complete FP64 LR source by LR + full_scale * Full in place.
  * A bounded temporary source uses the same canonical rows and compiler-owned

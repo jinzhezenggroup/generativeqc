@@ -2697,6 +2697,46 @@ generativeqc_status prepare_cuda_direct_jk_resident_values(
   });
 }
 
+namespace {
+struct ResponsePairLayout {
+  std::size_t order{}, pairs{}, stride{}, values{}, bytes{}, products{};
+};
+
+ResponsePairLayout response_pair_layout(const CudaDirectJkPlan* plan, bool include_exchange,
+                                        std::size_t max_bytes, std::size_t max_products) noexcept {
+  if (!plan || !plan->canonical_pairs || plan->diagnostic.batch_size != 1 ||
+      plan->screening_tolerance != 0.0 || plan->canonical_batch.nbf <= 0)
+    return {};
+  using runtime::checked_multiply;
+  ResponsePairLayout layout;
+  layout.order = plan->canonical_batch.nbf;
+  std::size_t twice_pairs{}, square{}, twice_values{};
+  if (!checked_multiply(layout.order, layout.order + 1, twice_pairs)) return {};
+  layout.pairs = twice_pairs / 2;
+  // The symmetric K writer uses one grid.y entry per output pair.
+  if (include_exchange && layout.pairs > cuda_execution::exchange_pair_grid_y_limit) return {};
+  layout.stride = (layout.pairs + 31) / 32 * 32;
+  if (!checked_multiply(layout.pairs, layout.pairs, square) ||
+      !checked_multiply(square, include_exchange ? 3 : 1, layout.products) ||
+      layout.products > max_products ||
+      !checked_multiply(layout.pairs, layout.pairs + 1, twice_values) ||
+      !checked_multiply(layout.pairs, layout.stride, square) ||
+      !checked_multiply(square, sizeof(double) * (include_exchange ? 2 : 1), layout.bytes) ||
+      layout.bytes > max_bytes)
+    return {};
+  layout.values = twice_values / 2;
+  return layout;
+}
+}  // namespace
+
+std::size_t cuda_direct_jk_response_pair_order(const CudaDirectJkPlan* plan, bool include_exchange,
+                                               std::size_t max_bytes,
+                                               std::size_t max_products) noexcept {
+  const auto layout = response_pair_layout(plan, include_exchange, max_bytes, max_products);
+  return layout.order && layout.values <= (max_bytes - layout.bytes) / sizeof(double) ? layout.order
+                                                                                      : 0;
+}
+
 generativeqc_status prepare_cuda_direct_jk_response_pairs(
     CudaDirectJkPlan* plan, bool include_exchange, std::size_t maximum_bytes,
     std::size_t maximum_products, std::size_t& bytes, std::size_t& product_bound,
@@ -2705,25 +2745,15 @@ generativeqc_status prepare_cuda_direct_jk_response_pairs(
   detail.clear();
   if (!plan || !plan->resident_values || plan->resident_coulomb_pairs ||
       plan->resident_operator != FockOperator::FullRange || plan->resident_omega != 0.0 ||
-      plan->resident_bucket_mask != (1U << 28) - 1 || !plan->resident_bucket_offsets.empty() ||
-      plan->canonical_transform || plan->diagnostic.batch_size != 1 ||
-      plan->canonical_batch.nbf != plan->batch.nbf || plan->screening_tolerance != 0.0 ||
-      plan->diagnostic.nbf < 32)
+      plan->resident_bucket_mask != (1U << 28) - 1 || !plan->resident_bucket_offsets.empty())
     return GENERATIVEQC_STATUS_SUCCESS;
   return direct_jk_guard(plan, detail, [&] {
-    const auto nao = plan->diagnostic.nbf;
-    const auto pairs = direct_jk_product(nao, direct_jk_sum(nao, 1)) / 2;
-    // Exchange row construction uses one grid.y entry per output pair.
-    if (include_exchange && pairs > cuda_execution::exchange_pair_grid_y_limit) return;
-    const auto stride = direct_jk_sum(pairs, 31) / 32 * 32;
-    // This also bounds the odd exchange path for a fully asymmetric density.
-    const auto work = direct_jk_product(direct_jk_product(pairs, pairs), include_exchange ? 3 : 1);
-    const auto plane = direct_jk_product(pairs, stride);
-    const auto required = direct_jk_product(plane, sizeof(double) * (include_exchange ? 2 : 1));
-    if (required > maximum_bytes || work > maximum_products) return;
-    direct_jk_require(
-        plan->resident_value_count == direct_jk_product(pairs, direct_jk_sum(pairs, 1)) / 2,
-        "Coulomb pair layout requires a complete canonical source");
+    const auto layout =
+        response_pair_layout(plan, include_exchange, maximum_bytes, maximum_products);
+    if (!layout.order) return;
+    const auto stride = layout.stride, required = layout.bytes;
+    direct_jk_require(plan->resident_value_count == layout.values,
+                      "response pair layout requires a complete canonical source");
     const auto total = direct_jk_sum(plan->device_bytes, required);
     const auto diagnostic_total = direct_jk_sum(plan->diagnostic.device_bytes, required);
     struct PairLease {
@@ -2757,9 +2787,10 @@ generativeqc_status prepare_cuda_direct_jk_response_pairs(
       }
     direct_jk_require(value_offset == plan->resident_value_count,
                       "Coulomb pair layout did not consume the full canonical source");
-    auto* exchange = include_exchange ? lease.data + plane : nullptr;
+    auto* exchange = include_exchange ? lease.data + layout.pairs * stride : nullptr;
     if (exchange)
-      direct_jk_check(prepare_exchange_pair_rows(plan->stream, lease.data, exchange, stride, nao));
+      direct_jk_check(
+          prepare_exchange_pair_rows(plan->stream, lease.data, exchange, stride, layout.order));
     direct_jk_check(cudaStreamSynchronize(plan->stream));
     const auto old_capacity = plan->allocations.capacity();
     plan->allocations.push_back(lease.data);
@@ -2773,7 +2804,7 @@ generativeqc_status prepare_cuda_direct_jk_response_pairs(
     plan->diagnostic.host_bytes += host_growth;
     plan->diagnostic.host_preparation_bytes += host_growth;
     bytes = required;
-    product_bound = work;
+    product_bound = layout.products;
   });
 }
 
@@ -2900,10 +2931,11 @@ generativeqc_status prepare_cuda_direct_jk_windowed_response_rows(
   });
 }
 
-CudaDirectCoulombRows cuda_direct_coulomb_rows(const CudaDirectJkPlan* plan,
-                                               cudaStream_t stream) noexcept {
-  if (!plan || plan->stream != stream || plan->resident_exchange_pairs) return {};
-  return {plan->resident_coulomb_pairs, plan->resident_pair_stride};
+CudaDirectResponseRows cuda_direct_response_rows(const CudaDirectJkPlan* plan,
+                                                 cudaStream_t stream) noexcept {
+  if (!plan || plan->stream != stream || !plan->resident_coulomb_pairs) return {};
+  return {plan->resident_coulomb_pairs, plan->resident_exchange_pairs, plan->canonical_transform,
+          static_cast<std::size_t>(plan->canonical_batch.nbf), plan->resident_pair_stride};
 }
 
 generativeqc_status retire_cuda_direct_jk_response_values(CudaDirectJkPlan* plan,
@@ -2933,7 +2965,7 @@ generativeqc_status retire_cuda_direct_jk_response_values(CudaDirectJkPlan* plan
 
 cudaError_t enqueue_cuda_direct_jk_response_pairs(CudaDirectJkPlan* plan, const double* density,
                                                   double* coulomb, double* exchange) noexcept {
-  if (!plan || !plan->resident_coulomb_pairs || !density || !coulomb ||
+  if (!plan || !plan->resident_coulomb_pairs || plan->canonical_transform || !density || !coulomb ||
       static_cast<bool>(plan->resident_exchange_pairs) != static_cast<bool>(exchange))
     return cudaErrorInvalidValue;
   if (exchange)

@@ -20,6 +20,22 @@ inline bool charge(std::size_t& remaining, std::initializer_list<std::size_t> fa
 
 inline constexpr auto blas_limit = std::size_t(std::numeric_limits<int>::max());
 
+inline constexpr std::size_t transition_tile_points(bool complete, std::size_t order) noexcept {
+  return complete && order <= 128 ? 64 : 128;
+}
+
+/** Screen launch-dominated Direct setup only when ordinary small column replay
+ * is available. Before charging J/K, repairs or a factor, XC must enqueue at
+ * least one update per transition tile. Compare that floor with the generous
+ * proxy of a full rotation span per Hessian RHS; this is not a time estimate. */
+inline bool direct_projection_amortized(std::size_t order, std::size_t points,
+                                        std::size_t rotations, std::size_t rhs,
+                                        bool cheap_column_replay) noexcept {
+  if (!points || !rotations || !rhs) return false;
+  const auto tiles = 1 + (points - 1) / transition_tile_points(true, order);
+  return !cheap_column_replay || rotations > tiles / rhs;
+}
+
 // Bound both the AO-to-MO jet transform and the transition Gram construction.
 // Neither an unusually small active space nor a small grid authorizes an
 // unchecked AO panel or BLAS extent.

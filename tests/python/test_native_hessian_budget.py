@@ -57,6 +57,7 @@ def _translation_unit(source: str) -> str:
 CudaKsWb97mvHessianWork CudaKsWb97mvHessian::work() const noexcept {
   auto result = impl_->receipt;
   result.grid = impl_->grid.work();
+  result.induced = impl_->induced.work();
   result.one_electron = impl_->one_electron.work();
   if (impl_->has_exact) result.exact = impl_->exact.work();
   return result;
@@ -65,6 +66,7 @@ CudaKsWb97mvHessianWork CudaKsWb97mvHessian::work() const noexcept {
 """
     return (
         '#include "providers.hpp"\n'
+        '#include "dft/cuda_ks_projection_capacity.hpp"\n'
         + helpers
         + audit
         + "\n}\n"

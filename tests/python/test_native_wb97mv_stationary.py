@@ -66,6 +66,8 @@ def _native(
     unbatched: bool = False,
     batch_chunked: bool = False,
     physical_cpks: bool = False,
+    projected_cpks: bool = False,
+    automatic_cpks: bool = False,
     fp32_cpks: bool = False,
     serial_one_electron: bool = False,
     serial_grid: bool = False,
@@ -107,6 +109,8 @@ def _native(
     mode += "-unbatched" if unbatched else ""
     mode += "-batch-chunked" if batch_chunked else ""
     mode += "-physical-cpks" if physical_cpks else ""
+    mode += "-projected-cpks" if projected_cpks else ""
+    mode += "-automatic-cpks" if automatic_cpks else ""
     mode += "-fp32-cpks" if fp32_cpks else ""
     mode += "-serial-one-electron" if serial_one_electron else ""
     mode += "-serial-grid" if serial_grid else ""
@@ -1830,6 +1834,64 @@ def test_semilocal_cuda_d_orbital_hessian_against_independent_energies(
     # the finer pair; keep the same matrix tolerance as the small fixtures.
     _qualify_benchmark_matrix(
         result, method_case=method_case, fitted=fitted, steps=(0.002, 0.001)
+    )
+
+
+@pytest.mark.parametrize("spherical", (False, True), ids=("cartesian", "spherical"))
+def test_complete_hybrid_direct_cpks_projection(spherical: bool) -> None:
+    """Gate signed exact K, AO frame transport, and the small-factor proposal."""
+    pytest.importorskip("pyscf")
+    result = _native(
+        1,
+        False,
+        spherical,
+        False,
+        True,
+        orbital_angular=2,
+        method_case="b3lyp",
+        projected_cpks=True,
+    )
+    physical = _native(
+        1,
+        False,
+        spherical,
+        False,
+        True,
+        orbital_angular=2,
+        method_case="b3lyp",
+        projected_cpks=True,
+        physical_cpks=True,
+    )
+    assert 0 < result["cpks_operator_columns"] < 2048
+    assert result["direct_projection_products"] > 0
+    assert result["cpks_proposal_seeds"] > 0
+    assert result["cpks_physical_checks"] >= result["directions"]
+    assert (
+        not physical["cpks_operator_bytes"]
+        and not physical["direct_projection_products"]
+    )
+    automatic = _native(
+        1,
+        False,
+        spherical,
+        False,
+        True,
+        orbital_angular=2,
+        method_case="b3lyp",
+        projected_cpks=True,
+        automatic_cpks=True,
+    )
+    assert automatic["cpks_operator_bytes"] > 0
+    assert not automatic["direct_projection_products"]
+    assert not automatic["cpks_proposal_seeds"]
+    np.testing.assert_allclose(
+        automatic["hessian"], physical["hessian"], atol=2e-8, rtol=0
+    )
+    np.testing.assert_allclose(
+        result["hessian"], physical["hessian"], atol=2e-8, rtol=0
+    )
+    _qualify_benchmark_matrix(
+        result, method_case="b3lyp", spherical=spherical, steps=(0.002, 0.001)
     )
 
 

@@ -4,6 +4,10 @@ int main() {
   using namespace generativeqc;
   {
     namespace capacity = dft::projection_capacity;
+    assert(!capacity::direct_projection_amortized(7, 4096, 6, 6, true));
+    assert(!capacity::direct_projection_amortized(8, 4096, 7, 6, true));
+    assert(capacity::direct_projection_amortized(8, 4096, 7, 12, true));
+    assert(capacity::direct_projection_amortized(90, 40000, 1449, 45, false));
     constexpr std::size_t order = 260, atoms = 26, occupied = 13, points = 19968, tile = 128;
     constexpr std::size_t rotations = occupied * (order - occupied), coordinates = 3 * atoms;
     constexpr auto grid_terms = points * (4 * order * order + 5 * rotations * rotations);
@@ -45,6 +49,35 @@ int main() {
     assert(stub::allocation_attempts == 0);
   }
   token.strict_physical_fock = true;
+  {
+    stub::direct_projection = true;
+    stub::points = 4096;
+    dft::CudaKsWb97mvHessianOptions options;
+    options.max_frozen_exact_bytes = 0;
+    options.max_frozen_core_bytes = 0;
+    options.grid.replay_nuclear_maps = false;
+    options.one_electron.parallel_streams = 0;
+    std::string detail;
+    for (const bool force : {false, true}) {
+      dft::CudaKsWb97mvHessian owner;
+      const auto mode = force ? Mode::dense_only_force_projection_for_testing : Mode::dense_only;
+      assert(owner.prepare(batch, 0, token, mode, options, detail) == GENERATIVEQC_STATUS_SUCCESS);
+      const auto work = owner.work();
+      assert(work.cpks_operator_bytes > 0);
+      assert((work.induced.transition_workspace_bytes > 0) == force);
+    }
+    options.max_resident_cpks_bytes = 0;
+    {
+      dft::CudaKsWb97mvHessian owner;
+      assert(owner.prepare(batch, 0, token, Mode::dense_only_force_projection_for_testing, options,
+                           detail) == GENERATIVEQC_STATUS_SUCCESS);
+      const auto work = owner.work();
+      assert(!work.cpks_operator_bytes && !work.induced.transition_workspace_bytes);
+    }
+    assert(stub::live_bytes == 0 && stub::allocations.empty());
+    stub::points = 8;
+    stub::direct_projection = false;
+  }
   {
     // A screened Cartesian provider can serve a dense matrix, but must not be
     // published in an owner that promises arbitrary-direction actions.
