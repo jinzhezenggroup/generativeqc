@@ -10,6 +10,7 @@
 #include <new>
 #include <vector>
 
+#include "runtime/resource_cuda.cuh"
 #include "scf/cuda_eigensolver_policy.hpp"
 
 namespace generativeqc::scf {
@@ -76,11 +77,11 @@ struct ProbeResources {
     if (graph != nullptr) (void)cudaGraphDestroy(graph);
     if (parameters != nullptr) (void)cusolverDnDestroyParams(parameters);
     if (solver != nullptr) (void)cusolverDnDestroy(solver);
-    (void)cudaFree(device_workspace);
-    (void)cudaFree(replay_count);
-    (void)cudaFree(info);
-    (void)cudaFree(eigenvalues);
-    (void)cudaFree(matrices);
+    (void)runtime::resource_cuda_free(device_workspace);
+    (void)runtime::resource_cuda_free(replay_count);
+    (void)runtime::resource_cuda_free(info);
+    (void)runtime::resource_cuda_free(eigenvalues);
+    (void)runtime::resource_cuda_free(matrices);
     if (stream != nullptr) (void)cudaStreamDestroy(stream);
     // A provider that rejects capture invalidates only its private stream, but
     // CUDA also retains that status as the calling thread's last error.
@@ -106,7 +107,9 @@ bool record_solver_failure(XsyevBatchedGraphProbeResult& result, XsyevBatchedGra
 }
 
 bool allocate_probe(void** pointer, std::size_t bytes, XsyevBatchedGraphProbeResult& result) {
-  const cudaError_t error = cudaMalloc(pointer, bytes);
+  // The private stream and exact graph qualification do not exempt these
+  // explicit numeric buffers from the enclosing prepared-plan ledger.
+  const cudaError_t error = runtime::resource_cuda_malloc(pointer, bytes);
   return error == cudaSuccess ||
          record_cuda_failure(result, XsyevBatchedGraphProbeStage::allocate_probe_data, error);
 }

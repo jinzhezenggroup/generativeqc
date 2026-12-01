@@ -40,6 +40,11 @@ def capacity_probe(
     (directory / "cuda_runtime_api.h").write_text(
         "#pragma once\nusing cudaStream_t=void*; using cudaGraph_t=void*; "
         "using cudaGraphExec_t=void*; using cudaError_t=int; constexpr int cudaSuccess=0;\n"
+        "constexpr cudaError_t cudaErrorMemoryAllocation=2, cudaErrorInvalidDevice=101;\n"
+        "cudaError_t cudaGetDevice(int*);\n"
+        "cudaError_t cudaSetDevice(int);\n"
+        "cudaError_t cudaGetLastError();\n"
+        "const char* cudaGetErrorString(cudaError_t);\n"
     )
     (directory / "cuda_runtime.h").write_text(
         '#pragma once\n#include "cuda_runtime_api.h"\n'

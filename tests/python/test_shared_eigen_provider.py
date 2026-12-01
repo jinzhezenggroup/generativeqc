@@ -322,6 +322,11 @@ def _workspace_consumer_regions() -> str:
     )
     parts = [
         workspace.replace("CudaResources::", "RhfResources::"),
+        "namespace { namespace eigen_provider = shared;",
+        _definition(
+            rhf, "eigen_provider::EigenWorkspaceResult prepare_hf_eigen_workspace("
+        ),
+        "} // namespace",
         RHF_WORKSPACE_PREFIX,
     ]
     parts.append(_definition(rhf, "if (first_setup && provider_eigen_context) {"))

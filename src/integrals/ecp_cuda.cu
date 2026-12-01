@@ -8,6 +8,7 @@
 #include "generated_ecp_ao.cuh"
 #include "integrals/ecp_cuda.hpp"
 #include "molecule/basis.hpp"
+#include "runtime/bounded_workspace.hpp"
 #include "runtime/resource_cuda.cuh"
 
 namespace generativeqc::integrals {
@@ -146,30 +147,44 @@ struct Arena {
     return static_cast<T*>(pointer);
   }
 };
+constexpr auto index_limit = static_cast<std::size_t>(std::numeric_limits<int>::max());
+
+std::size_t ecp_panel_stride(const core::System& system, std::size_t aos, bool derivatives) {
+  // Generated matrix/coordinate offsets are signed ints. Enforce that actual
+  // representability constraint rather than a historical molecular-size cap.
+  // The convergence kernel indexes both local/nonlocal panels, including
+  // rounded-up launch lanes, with signed int arithmetic.
+  constexpr auto panel_limit = (index_limit - 127) / 2;
+  const auto atoms = system.atoms.size();
+  // Values still pass signed center indices to the contraction kernel, but
+  // only derivatives append three matrix panels per atom.
+  if (!atoms || atoms - 1 > index_limit || !aos || aos > panel_limit / aos ||
+      (derivatives && atoms > (panel_limit / (aos * aos) - 1) / 3) || system.ecp_terms.empty() ||
+      system.ecp_terms.size() > index_limit)
+    throw std::invalid_argument(
+        "ECP CUDA matrix/coordinate offsets exceed the generated index type");
+  return aos * aos * (1 + (derivatives ? 3 * atoms : 0));
+}
+
+unsigned ecp_radial_tile(std::size_t aos, std::size_t nodes, unsigned radial, unsigned polar) {
+  const auto width = std::max<std::size_t>(nodes, projector_count);
+  if (!nodes || aos > (index_limit - 127) / width)
+    throw std::overflow_error("ECP angular staging exceeds the generated index type");
+  return std::min<std::size_t>(std::min(radial, generated::ecp_cuda_radial_tile(aos, polar)),
+                               (index_limit - 127) / (aos * width));
+}
+
 void run(const core::System& system, unsigned radial, unsigned polar, bool derivatives,
          cudaStream_t stream, EcpData* export_result, double* hcore, const double* density,
          double* forces, bool convergence = false, double derivative_scale = 1.0) {
   const auto n = molecule::ao_count(system);
-  // Generated matrix/coordinate offsets are signed ints. Enforce that actual
-  // representability constraint rather than a historical molecular-size cap.
-  const auto limit = static_cast<std::size_t>(std::numeric_limits<int>::max());
-  // The convergence kernel indexes both local/nonlocal panels, including
-  // rounded-up launch lanes, with signed int arithmetic.
-  const auto panel_limit = (limit - 127) / 2;
-  const auto atoms = system.atoms.size();
-  // Values still pass signed center indices to the contraction kernel, but
-  // only derivatives append three matrix panels per atom.
-  if (!atoms || atoms - 1 > limit || !n || n > panel_limit / n ||
-      (derivatives && atoms > (panel_limit / (n * n) - 1) / 3) || system.ecp_terms.empty() ||
-      system.ecp_terms.size() > limit)
-    throw std::invalid_argument(
-        "ECP CUDA matrix/coordinate offsets exceed the generated index type");
+  const auto stride = ecp_panel_stride(system, n, derivatives);
   std::vector<AO> aos;
   std::vector<Primitive> primitives;
   for (const auto& shell : system.shells) {
     const auto& atom = system.atoms[shell.atom_index];
     const auto offset = primitives.size();
-    if (shell.primitives.size() > limit || offset > limit - shell.primitives.size())
+    if (shell.primitives.size() > index_limit || offset > index_limit - shell.primitives.size())
       throw std::overflow_error("ECP primitive offsets exceed the generated index type");
     for (const auto& p : shell.primitives) primitives.push_back({p.exponent, p.coefficient});
     for (const auto& expansion :
@@ -193,8 +208,8 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
       aos.push_back(ao);
     }
   }
-  const int ncoord = derivatives ? static_cast<int>(atoms * 3) : 0;
-  const std::size_t size = n * n, stride = size * (1 + ncoord);
+  const int ncoord = derivatives ? static_cast<int>(system.atoms.size() * 3) : 0;
+  const std::size_t size = n * n;
   // The compiler schedule bounds staging independently of radial grid length.
   Arena arena{stream, {}};
   auto daos = arena.allocate(aos.size(), aos.data());
@@ -205,12 +220,8 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
     std::vector<EcpRadialPoint> radial_grid;
     std::vector<EcpSpherePoint> sphere;
     ecp_quadrature(nr, na, radial_grid, sphere);
-    if (sphere.empty() || sphere.size() > limit || n > (limit - 127) / sphere.size() ||
-        n > (limit - 127) / projector_count)
-      throw std::overflow_error("ECP angular staging exceeds the generated index type");
+    unsigned tile = ecp_radial_tile(n, sphere.size(), nr, na);
     const int nq = sphere.size();
-    unsigned tile = std::min(nr, generated::ecp_cuda_radial_tile(n, na));
-    tile = std::min<std::size_t>(tile, (limit - 127) / (n * std::max(nq, projector_count)));
     Arena grid{stream, {}};
     auto dsphere = grid.allocate(sphere.size(), sphere.data());
     auto dradii = grid.allocate(radial_grid.size(), radial_grid.data());
@@ -292,6 +303,48 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
   check(cudaStreamSynchronize(stream));
 }
 }  // namespace
+
+EcpCudaAddCapacity quote_ecp_cuda_add(const core::System& system, bool derivatives) {
+  if (system.ecp_terms.empty()) return {};
+  using runtime::size_add;
+  using runtime::size_mul;
+  const auto aos = molecule::ao_count(system);
+  const auto stride = ecp_panel_stride(system, aos, derivatives);
+  std::size_t primitives{};
+  for (const auto& shell : system.shells) {
+    primitives = size_add(primitives, shell.primitives.size());
+    if (primitives > index_limit)
+      throw std::overflow_error("ECP primitive offsets exceed the generated index type");
+    for (const auto& expansion :
+         molecule::ao_expansions(shell.angular_momentum, system.basis_representation))
+      if (expansion.size() > 3)
+        throw std::invalid_argument("ECP AO expansion exceeds validated domain");
+  }
+  const auto ao_bytes =
+      size_add(size_mul(aos, sizeof(AO)), size_mul(primitives, sizeof(Primitive)));
+  const auto metadata =
+      size_add(ao_bytes, size_mul(system.ecp_terms.size(), sizeof(core::EcpTerm)));
+  const auto output = size_mul(stride, 4 * sizeof(double));  // local/nonlocal, coarse/refined
+  const auto grid = [&](unsigned radial, unsigned polar) {
+    const auto nodes = size_mul(2, size_mul(polar, polar));
+    const auto tile = ecp_radial_tile(aos, nodes, radial, polar);
+    const auto grid_data =
+        size_add(size_mul(nodes, sizeof(EcpSpherePoint)), size_mul(radial, sizeof(EcpRadialPoint)));
+    const auto staging =
+        size_mul(size_mul(tile, aos), size_mul(nodes + projector_count, sizeof(Four)));
+    // The host also keeps the temporary roots and quadrature weights. Allow
+    // for vector growth in the packers, not a second copy of the device panels.
+    return EcpCudaAddCapacity{size_add(grid_data, staging),
+                              size_add(size_mul(4, grid_data), size_mul(radial + polar, 64))};
+  };
+  const auto coarse = grid(generated::ecp_coarse_radial_points, generated::ecp_coarse_polar_points);
+  const auto fine = grid(generated::ecp_refined_radial_points, generated::ecp_refined_polar_points);
+  return {size_add(size_add(metadata, output),
+                   std::max({coarse.device_bytes, fine.device_bytes, sizeof(int)})),
+          size_add(size_mul(4, ao_bytes),
+                   std::max(coarse.host_staging_bytes, fine.host_staging_bytes))};
+}
+
 generativeqc_status ecp_integrals_cuda(int device, const core::System& system, unsigned radial,
                                        unsigned polar, bool derivatives, EcpData& output,
                                        std::string& detail, bool convergence) {

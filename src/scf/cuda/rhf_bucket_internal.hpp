@@ -14,6 +14,7 @@
 #include "scf/cuda/topology.hpp"
 #include "scf/cuda_batch.hpp"
 #include "scf/diis_work.hpp"
+#include "scf/hf_cuda_resources.hpp"
 
 namespace generativeqc::scf {
 
@@ -266,12 +267,57 @@ generativeqc_status query_hf_cuda_target(
 cuda_policy::HfMatrixProfileContext query_hf_cuda_matrix_profile_context(
     const runtime::CudaTargetInfo& target);
 
+/** First-page sizing from the bounded Direct owner. Device bytes include the
+ * arena and tile validator only; host bytes include the packed batch and
+ * retained queue only. This is not a total budget or a resource lease. */
+struct DirectHfArenaQuote {
+  std::size_t explicit_device_bytes{};
+  std::size_t packed_host_bytes{};
+  std::size_t descriptor_capacity{};
+  bool matrix_provider{};
+};
+
+/** Run the ordinary cold packing and layout policies without allocating the
+ * numerical owner, probing an eigensolver, capturing a graph, or executing SCF. */
+generativeqc_status quote_hf_cuda_bucket_arena(const std::vector<core::System>& systems,
+                                               const ScfOptions& options, int device_id,
+                                               bool unrestricted, DirectHfArenaQuote& result);
+
+/** Explicit numeric provider bytes, excluding opaque handles/graphs. The
+ * startup probe runs before the bucket arena is acquired; its peak is not
+ * concurrent with the retained workspace of this same cold owner. */
+struct DirectHfEigenWorkspaceQuote {
+  std::size_t retained_device_bytes{};
+  std::size_t retained_host_bytes{};
+  std::size_t probe_device_bytes{};
+  std::size_t probe_host_bytes{};
+  bool solver_provider_possible{};
+};
+
+/** Query the explicit solver workspace envelope without running a solve or
+ * allocating the probe matrices. Refusal means no shape-only quote is known. */
+generativeqc_status quote_hf_cuda_eigen_workspace(std::size_t nbf, std::size_t systems,
+                                                  bool unrestricted, int device_id,
+                                                  DirectHfEigenWorkspaceQuote& result);
+
+/** Append one cold Direct bucket, including serialized ECP and guess scratch.
+ * The declared allowances only apply to selected provider domains. Neither
+ * this estimate nor a NumericCap bounds CUDA context or process RSS.
+ */
+generativeqc_status append_hf_cuda_bucket_resources(
+    const std::vector<core::System>& systems, const ScfOptions& options, int device_id,
+    bool unrestricted, std::optional<std::uint64_t> retained_provider_allowance,
+    std::optional<std::uint64_t> probe_provider_allowance, CudaDirectHfFleetResources& fleet,
+    CudaDirectHfFleetResources::Lifetime lifetime =
+        CudaDirectHfFleetResources::Lifetime::RetainedBucket);
+
 /** Internal direct-HF numerical driver consumed by the bucket lifecycle owner. */
 std::vector<RhfBucketItem> execute_hf_cuda_bucket_driver(
     CudaRhfBucketPlan& plan, const cuda_execution::HostBatch& host,
     const std::vector<core::System>& systems, const ScfOptions& options, int device_id,
     bool unrestricted, bool shell_class_profiling, bool inactive_eigensolver_profiling,
     const runtime::CudaTargetInfo& direct_target,
-    std::vector<initial_guess::PreliminaryDiagnostic>* seed_diagnostics = nullptr);
+    std::vector<initial_guess::PreliminaryDiagnostic>* seed_diagnostics = nullptr,
+    DirectHfArenaQuote* arena_quote = nullptr);
 
 }  // namespace generativeqc::scf

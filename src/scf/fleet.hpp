@@ -2,6 +2,7 @@
 #define GENERATIVEQC_SCF_FLEET_HPP
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -20,6 +21,7 @@
 namespace generativeqc::scf {
 
 struct CudaRhfBucketPlan;
+struct CudaDirectHfCapacity;
 class PreparedFockPlan;
 
 /**
@@ -44,6 +46,13 @@ class FleetPlan {
   std::vector<FleetItemResult> execute(
       const std::vector<std::optional<std::vector<double>>>& coordinates,
       bool compute_forces = true);
+
+  /** Internal cold quote at the prepared coordinates. Opaque provider
+   * allowances are distinct from numeric storage; nullopt uses native policy.
+   * Unsupported routes preserve output; this is not a whole-endpoint lease. */
+  [[nodiscard]] generativeqc_status quote_cuda_direct_resources(
+      bool compute_forces, std::optional<std::uint64_t> retained_provider_allowance,
+      std::optional<std::uint64_t> probe_provider_allowance, CudaDirectHfCapacity& output) const;
 
   void clear_warm_starts();
 
@@ -109,6 +118,8 @@ class FleetPlan {
   }
 
  private:
+  [[nodiscard]] std::size_t execution_bucket_end(std::size_t begin) const noexcept;
+
   std::vector<core::System> systems_;
   generativeqc_method method_{GENERATIVEQC_METHOD_RHF};
   ScfOptions options_;

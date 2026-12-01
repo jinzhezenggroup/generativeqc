@@ -8,14 +8,18 @@
 #include <vector>
 
 #include "generated_direct_resident_psss_schedule.cuh"
+#include "integrals/ecp_cuda.hpp"
 #include "molecule/basis.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/resource_usage.hpp"
 #include "scf/cuda/direct_constants.hpp"
 #include "scf/cuda/direct_tile_validation.hpp"
 #include "scf/cuda/eigensolver_types.hpp"
+#include "scf/cuda/hf_initial_guess.hpp"
 #include "scf/cuda/reference_eri_policy.hpp"
 #include "scf/cuda/rhf_bucket_internal.hpp"
 #include "scf/cuda/rhf_policy.hpp"
+#include "scf/cuda/runtime_support.hpp"
 #include "scf/cuda/topology.hpp"
 #include "scf/fock_build.hpp"
 
@@ -411,7 +415,8 @@ std::vector<RhfBucketItem> run_hf_cuda_bucket_cached(
     CudaRhfBucketPlan** plan, const std::vector<core::System>& systems,
     const ScfOptions& requested_options,
     const std::vector<const std::vector<double>*>& initial_densities, int device_id,
-    bool unrestricted, bool shell_class_profiling, bool inactive_eigensolver_profiling) {
+    bool unrestricted, bool shell_class_profiling, bool inactive_eigensolver_profiling,
+    DirectHfArenaQuote* arena_quote = nullptr) {
   std::unique_lock<std::recursive_mutex> provider_guard;
   if (auto owner = requested_options.reference_provider_initialization_owner) {
     provider_guard = owner->acquire_borrow_lock();
@@ -513,6 +518,13 @@ std::vector<RhfBucketItem> run_hf_cuda_bucket_cached(
     std::vector<RhfBucketItem> outputs(systems.size());
     fill_global_failure(outputs, GENERATIVEQC_STATUS_INVALID_ARGUMENT);
     return outputs;
+  }
+  if (arena_quote) {
+    CudaRhfBucketPlan cold_plan{};
+    cold_plan.persistent_eri_enabled = allow_persistent_eri;
+    return execute_hf_cuda_bucket_driver(cold_plan, candidate, systems, options, device_id,
+                                         unrestricted, false, false, topology_target, nullptr,
+                                         arena_quote);
   }
   double mixed_precision_fock_threshold = 0.0;
   bool mixed_precision_fock = false;
@@ -711,6 +723,90 @@ std::vector<RhfBucketItem> run_hf_cuda_bucket_cached(
 }
 
 }  // namespace
+
+generativeqc_status quote_hf_cuda_bucket_arena(const std::vector<core::System>& systems,
+                                               const ScfOptions& options, int device_id,
+                                               bool unrestricted, DirectHfArenaQuote& result) {
+  if (systems.empty()) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (options.export_physical_reference || options.reference_provider_initialization_owner ||
+      options.reference_provider_initialization_intent || options.reference_provider_initialization)
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  runtime::CudaDeviceScope device(device_id, std::nothrow);
+  if (device.status() != cudaSuccess) return cuda_execution::cuda_status(device.status());
+  CudaRhfBucketPlan* uncached = nullptr;
+  DirectHfArenaQuote staged{};
+  const auto items = run_hf_cuda_bucket_cached(
+      &uncached, systems, options, std::vector<const std::vector<double>*>(systems.size(), nullptr),
+      device_id, unrestricted, false, false, &staged);
+  const auto restore = device.restore();
+  if (restore != cudaSuccess) return cuda_execution::cuda_status(restore);
+  if (items.front().status == GENERATIVEQC_STATUS_SUCCESS) result = staged;
+  return items.front().status;
+}
+
+generativeqc_status append_hf_cuda_bucket_resources(
+    const std::vector<core::System>& systems, const ScfOptions& options, int device_id,
+    bool unrestricted, std::optional<std::uint64_t> retained_provider_allowance,
+    std::optional<std::uint64_t> probe_provider_allowance, CudaDirectHfFleetResources& fleet,
+    CudaDirectHfFleetResources::Lifetime lifetime) {
+  if (systems.empty()) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  try {
+    using cuda_hf_capacity::product;
+    using cuda_hf_capacity::sum;
+    const auto aos = molecule::ao_count(systems.front());
+    const auto spins = product(systems.size(), unrestricted ? 2u : 1u);
+    DirectHfArenaQuote arena;
+    const auto arena_status =
+        quote_hf_cuda_bucket_arena(systems, options, device_id, unrestricted, arena);
+    if (arena_status != GENERATIVEQC_STATUS_SUCCESS) return arena_status;
+    DirectHfEigenWorkspaceQuote eigen;
+    const auto eigen_status =
+        quote_hf_cuda_eigen_workspace(aos, systems.size(), unrestricted, device_id, eigen);
+    if (eigen_status != GENERATIVEQC_STATUS_SUCCESS) return eigen_status;
+    std::uint64_t force_publication_host = 0;
+    if (options.compute_forces) {
+      // The device force scratch is part of the arena. Bound the simultaneous
+      // host transfer and detached result vectors separately.
+      for (const auto& system : systems) {
+        force_publication_host =
+            sum({force_publication_host, product(system.atoms.size(), 2 * 3 * sizeof(double))});
+      }
+    }
+    std::uint64_t transient_device = 0, transient_host = 0;
+    // A cold seed borrows the target arena/solver and releases its host
+    // working matrices per item. ECP value/force staging is also serialized.
+    for (const auto& system : systems) {
+      const auto ecp = integrals::quote_ecp_cuda_add(system, options.compute_forces);
+      transient_device = std::max<std::uint64_t>(transient_device, ecp.device_bytes);
+      transient_host = std::max<std::uint64_t>(transient_host, ecp.host_staging_bytes);
+      if (options.preliminary_guess) {
+        transient_host = std::max<std::uint64_t>(
+            transient_host, hf_cuda_cold_seed_host_bytes(system, *options.preliminary_guess));
+      }
+    }
+    const ReferenceProviders retained{arena.matrix_provider, eigen.solver_provider_possible};
+    const auto retained_allowance =
+        retained.mask()
+            ? retained_provider_allowance.value_or(provider_initialization_allowance({}, retained))
+            : 0;
+    const auto probe_allowance = eigen.probe_device_bytes
+                                     ? probe_provider_allowance.value_or(
+                                           provider_initialization_allowance({}, {false, true}))
+                                     : 0;
+    fleet.append({aos, spins, arena.packed_host_bytes, arena.explicit_device_bytes,
+                  eigen.retained_host_bytes, eigen.retained_device_bytes, eigen.probe_host_bytes,
+                  eigen.probe_device_bytes, retained_allowance, probe_allowance,
+                  force_publication_host, transient_host, transient_device},
+                 lifetime);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (const std::overflow_error&) {
+    return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  } catch (const std::bad_alloc&) {
+    return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  } catch (const std::invalid_argument&) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+}
 
 std::vector<RhfBucketItem> run_rhf_cuda_bucket_cached(
     CudaRhfBucketPlan** plan, const std::vector<core::System>& systems, const ScfOptions& options,

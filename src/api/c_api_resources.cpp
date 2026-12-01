@@ -17,6 +17,7 @@
 #include "dft/scf_diagnostic.hpp"
 #include "generated_ecp_ao.cuh"
 #include "integrals/s_integrals.hpp"
+#include "methods/batch_capabilities.hpp"
 #include "methods/dft_method.hpp"
 #include "methods/dft_method_preparation.hpp"
 #include "methods/method.hpp"
@@ -30,6 +31,7 @@
 #include "scf/cuda_batch.hpp"
 #include "scf/density_fitting.hpp"
 #include "scf/df_fock_capacity.hpp"
+#include "scf/fleet.hpp"
 #include "scf/hf_cuda_resources.hpp"
 #include "scf/hf_df_resources.hpp"
 #include "scf/hf_host_resources.hpp"
@@ -1626,6 +1628,35 @@ int generativeqc_resource_hf_cuda_fleet_v1(const std::uint64_t* shapes, std::siz
     return 0;
   } catch (...) {
     return -1;
+  }
+}
+
+/** Quote a cold Direct CUDA HF fleet at its prepared topology. This can query
+ * the live solver; never run it inside a leased execution, mutate the owner,
+ * or publish a partial inventory. Opaque allowances are reported separately. */
+GENERATIVEQC_API generativeqc_status generativeqc_resource_hf_cuda_prepared_quote_v1(
+    const generativeqc_batch* batch, unsigned forces, std::uint64_t* output, std::size_t count) {
+  if (!batch || !batch->context || !batch->plan || forces > 1 || !output || count != 7)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  try {
+    using namespace generativeqc;
+    std::lock_guard lock(batch->context->mutex);
+    const auto& lifecycle = batch->plan->execution_lifecycle();
+    if (lifecycle.running() || lifecycle.closed() || runtime::active_device_resource_ledger)
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    const auto* owner = dynamic_cast<const methods::BatchHfProjection*>(batch->plan.get());
+    if (!owner) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    scf::CudaDirectHfCapacity quote;
+    const auto status = owner->projection_fleet().quote_cuda_direct_resources(
+        forces != 0, std::nullopt, std::nullopt, quote);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    const std::array result{quote.resident_host, quote.resident_device, quote.resident_allowance,
+                            quote.retry_host,    quote.retry_device,    quote.host_peak,
+                            quote.device_peak};
+    std::copy(result.begin(), result.end(), output);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(nullptr);
   }
 }
 

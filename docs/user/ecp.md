@@ -195,12 +195,11 @@ core counts, channel parameters and atom mappings; geometry changes rebuild
 one-electron terms. The [radial-schedule decision](../../.agents/notes/implemented/performance/2026-09-18-ecp-radial-batching.md)
 records ordering, bounded fallback and endpoint qualification.
 
-CUDA HF resource inventory v1 remains limited to at most 16 public AOs (and
-its existing DIIS/layout constraints). Orbital-f support does not enlarge that
-inventory: larger supported calculations can execute without an explicit
-budget, but resource estimation reports `unsupported` and `require_feasible()`
-raises. The f budget/replay gate uses a 16-AO spherical fixture; larger f
-endpoint measurements qualify numerical execution only.
+The shape-only CUDA HF resource inventory covers up to 16 public AOs. A
+calculator can quote larger Direct CUDA HF calculations, including ECP, from
+the prepared topology on a live device. The normal orbital and ECP domain
+checks still apply. See [resource planning](../maintainer/resource_planning.md)
+for the difference between shape-only and prepared capacity queries.
 
 Direct RHF/UHF and the bounded Python CUDA semilocal DFT path below provide
 complete first forces. Standalone HF ECP density fitting remains explicitly
@@ -346,11 +345,9 @@ the full potential and the same potential with f coefficients set to zero.
 This protects the physical f channel from silent omission or relabeling.
 The local g label does not imply a g orbital or nonlocal g capability.
 
-The 23-AO AuH fixture exceeds the CUDA budget inventory's 16-public-AO limit.
-Numerical CUDA singlepoints and changed-geometry replay run without an explicit
-budget; resource estimation and explicit-budget preparation must reject that
-domain. CPU replay retains its planned budget. This qualification does not
-extend CUDA resource support or claim a device-memory bound for AuH.
+The 23-AO AuH fixture uses the prepared Direct HF resource quote on CUDA.
+Changed-geometry replay admits against the declared host and device inventory;
+CPU replay retains its planned host budget.
 Au uses tighter SCF stopping criteria (`energy_tolerance=1e-12`,
 `density_tolerance=1e-10`, at most 200 iterations). The reference must converge
 to the same energy from minao, one-electron and atomic initial guesses. The
