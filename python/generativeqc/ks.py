@@ -43,6 +43,9 @@ from generativeqc_compiler.method import (
     d4_composite_method_identifiers,
     resolve_method,
 )
+from generativeqc_compiler.method.host_range_point import (
+    find_point as find_host_range_point,
+)
 from generativeqc_compiler.method.native_carriers import (
     electronic_carrier,
 )
@@ -57,6 +60,7 @@ from generativeqc_compiler.xc.automatic_semilocal import (
     automatic_scf_domain,
 )
 from generativeqc_compiler.xc.density_work import DENSITY_WORK_DOMAIN
+from generativeqc_compiler.xc.host_range_point import DOMAIN as HOST_RANGE_DOMAIN
 from generativeqc_compiler.xc.spec import (
     CATALOG,
     FunctionalSpec,
@@ -77,6 +81,7 @@ _NATIVE_SCF_DOMAINS = frozenset(
         SPLIT_HYBRID_SCF_DOMAIN,
         AUTOMATIC_SCF_DOMAIN,
         DENSITY_WORK_DOMAIN,
+        HOST_RANGE_DOMAIN,
     )
 )
 
@@ -478,7 +483,9 @@ def _native_execution_plan(method_ir: typing.Any) -> typing.Any:
     if range_terms:
         operators = {term.operator for term in range_terms}
         omegas = {term.omega for term in range_terms}
-        if len(range_terms) != 2 or operators != {"short-range", "long-range"}:
+        if (
+            len(range_terms) != 2 or operators != {"short-range", "long-range"}
+        ) and find_host_range_point(plan) is None:
             raise NotImplementedError(
                 "native KS range separation requires one short- and one long-range exchange contribution"
             )
@@ -1007,6 +1014,17 @@ def _native_semilocal_record(method_ir: typing.Any) -> typing.Mapping[str, typin
     if _is_pbe_d4_composition(method_ir):
         return _curated_semilocal_record(_native_pbe_d4_semilocal(method_ir))
     plan = _native_execution_plan(method_ir)
+    host_range = find_host_range_point(plan)
+    if host_range is not None:
+        return {
+            "code": host_range.code,
+            "coefficient_policy": "exact",
+            "scf_domain": HOST_RANGE_DOMAIN,
+            "cpu_stationary_force_profiles": (),
+            "molecular_nonlocal_domain": False,
+            "stationary_ecp_gradient": False,
+            "stationary_second_order": False,
+        }
     return _curated_semilocal_record(
         plan.semilocal.functional, plan=plan, method_ir=method_ir
     )
@@ -1044,16 +1062,14 @@ def ks_coefficients(method_ir: typing.Any) -> typing.Any:
             # Exact point programs own their internal component coefficients.
             # Native outer X/C scales stay unity.
             exchange_scale = correlation_scale = Fraction(1)
-    if not plan.exchange:
-        fock_exchange = Fraction(0)
-    elif len(plan.exchange) == 1:
-        fock_exchange = plan.exchange[0].fock_coefficient
-    else:
-        fock_exchange = next(
+    fock_exchange = next(
+        (
             term.fock_coefficient
             for term in plan.exchange
-            if term.operator == "short-range"
-        )
+            if term.operator in ("short-range", "full-range")
+        ),
+        Fraction(0),
+    )
     values = tuple(
         float(value) for value in (exchange_scale, correlation_scale, fock_exchange)
     )
@@ -1078,6 +1094,13 @@ def ks_range_exchange_parameters(method_ir: typing.Any) -> typing.Any:
         return None
     operators = {term.operator for term in range_terms}
     omegas = {term.omega for term in range_terms}
+    if (
+        len(range_terms) == 1
+        and operators == {"long-range"}
+        and find_host_range_point(plan) is not None
+    ):
+        (long,) = range_terms
+        return 0.0, float(long.coefficient), float(long.omega)
     if len(range_terms) != 2 or operators != {"short-range", "long-range"}:
         raise NotImplementedError(
             "native KS range separation requires one short- and one long-range exchange contribution"
@@ -1450,7 +1473,11 @@ def profiled_ks_options(
 
 
 def native_ks_options(
-    options: typing.Any, *, library: typing.Any = None, backend: int = 0
+    options: typing.Any,
+    *,
+    library: typing.Any = None,
+    backend: int = 0,
+    cpu_ao_cache_bytes: int | None = None,
 ) -> typing.Any:
     """Lower one compiler KS execution plan into the current semantic C ABI.
 
@@ -1461,6 +1488,9 @@ def native_ks_options(
     import ctypes
 
     from . import _native
+
+    if options.exchange_provider is not None and cpu_ao_cache_bytes is not None:
+        raise ValueError("an explicit exchange provider cannot use a CPU AO cache")
 
     grid = options.grid
     if grid is None:
@@ -1518,16 +1548,21 @@ def native_ks_options(
         )
         nonlocal_descriptor._radii_owner = nonlocal_radii
 
-    def bind_nonlocal_grid(descriptor: typing.Any) -> None:
-        """Retain every borrowed grid field through native preparation."""
+    def bind_execution_controls(descriptor: typing.Any) -> None:
+        """Bind explicit capacity and retain the optional grid through prepare."""
         if nonlocal_descriptor is not None:
             descriptor.nonlocal_grid_version = 1
             descriptor.nonlocal_grid = ctypes.pointer(nonlocal_descriptor)
             descriptor._nonlocal_grid_owner = nonlocal_descriptor
 
+        if cpu_ao_cache_bytes is not None:
+            descriptor.ao_cache_bytes = cpu_ao_cache_bytes
+
     descriptor_type = (
         _native.ExchangeProviderKsOptionsDescriptor
         if options.exchange_provider is not None
+        else _native.CpuAoCacheKsOptionsDescriptor
+        if cpu_ao_cache_bytes is not None
         else _native.NonlocalGridKsOptionsDescriptor
         if split_grid
         else _native.ApplicationPrecisionKsOptionsDescriptor
@@ -1559,7 +1594,7 @@ def native_ks_options(
     descriptor._radii_owner = radii
     if options.exchange_provider == "cosx-v1":
         descriptor.exchange_provider = 1
-    bind_nonlocal_grid(descriptor)
+    bind_execution_controls(descriptor)
     if options._precision_budget is not None:
         descriptor.application_energy_budget = options._precision_budget[0]
         descriptor.application_max_force_budget = options._precision_budget[1]
@@ -1667,7 +1702,7 @@ def native_ks_options(
     descriptor._components_owner = components
     descriptor._exchange_owner = exchange_terms
     descriptor._radii_owner = radii
-    bind_nonlocal_grid(descriptor)
+    bind_execution_controls(descriptor)
     if descriptor_type is not _native.KsOptionsDescriptor:
         prefix = _native.KsOptionsDescriptor.from_buffer(descriptor)
         prefix._extension_owner = descriptor

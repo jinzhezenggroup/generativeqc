@@ -74,9 +74,13 @@ def _assert_cpu_work_and_cache_lifecycle(workflow: str) -> None:
     assert seed.index(f"      - name: {builds[0]}\n") < seed.index(
         f"      - name: {builds[1]}\n"
     )
-    for name in builds:
+    for name, command in zip(
+        builds,
+        ("cmake --build", "bash .github/scripts/ci_build_python_native.sh"),
+        strict=True,
+    ):
         block = seed_step(name)
-        assert "cmake --build" in block
+        assert command in block
         assert "if:" not in block and "continue-on-error:" not in block
         assert seed.index(f"      - name: {name}\n") < seed.index(
             f"      - name: {complete_name}\n"
@@ -387,18 +391,17 @@ def test_python_diagnostics_survive_job_timeout_without_masking_tests(
     )
     assert "continue-on-error: true" in receipt
     assert "timeout-minutes: 2" in receipt
-    assert "path: .artifacts/" in receipt
+    assert ".artifacts/\n" in receipt
     assert "include-hidden-files: true" in receipt
     assert "retention-days: 14" in receipt
 
 
 def test_python_ci_shards_the_known_long_tail_without_invalidating_ccache() -> None:
     path = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
-    section = (
-        path.read_text()
-        .split("\n  python:\n", 1)[1]
-        .split("\n  upload-coverage:\n", 1)[0]
+    producer, consumers = (
+        path.read_text().split("\n  python-native:\n", 1)[1].split("\n  python:\n", 1)
     )
+    section = consumers.split("\n  cpu-benchmark:\n", 1)[0]
     # The large Bash selector is sourced to keep the CI step below 21K.
     # Combine both source files for the policy assertions below.
     section += (
@@ -431,18 +434,14 @@ def test_python_ci_shards_the_known_long_tail_without_invalidating_ccache() -> N
     assert "coverage-report-python-${{ matrix.shard }}" in section
     assert "benchmark-debug-${{ github.run_id }}-${{ matrix.shard }}" in section
     cache_line = next(
-        line for line in section.splitlines() if "key: ccache-linux-cpu-v4-" in line
+        line for line in producer.splitlines() if "key: ccache-linux-cpu-v4-" in line
     )
     assert "'tests/**'" not in cache_line
     assert "'tests/python/**'" not in cache_line
-    assert "-DGENERATIVEQC_BUILD_TESTS=OFF" in section
-    assert "-DGENERATIVEQC_PYTHON_WHEEL=ON" in section
-    assert "-DPython3_EXECUTABLE=" in section
-    assert 'GENERATIVEQC_ENABLE_CUDA: "OFF"' in section
+    assert 'GENERATIVEQC_ENABLE_CUDA: "OFF"' in producer
     assert 'cache-suffix: "python-cpu-v1"' in section
     assert "prune-cache: true" in section
     assert 'if not item.lstrip().startswith("nvidia-")' in section
-    assert "--no-deps --no-build-isolation -Cbuild-dir=build" in section
     assert ".venv-gfn2-build" not in section
     for path_name in (
         "test_cc_complete_gradient.py",

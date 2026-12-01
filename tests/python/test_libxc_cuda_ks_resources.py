@@ -140,6 +140,7 @@ def final_model_admission(
 #include "dft/cosx_ks_model.hpp"
 #include "dft/cuda_xc_point_program.hpp"
 #include "dft/global_hybrid_fock.hpp"
+#include "dft/host_range_program.hpp"
 #include "dft/ks_final_state.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
 #include "dft/semilocal_family.hpp"
@@ -150,6 +151,8 @@ def final_model_admission(
 namespace generativeqc::dft {
 void validate_grid_spec(const GridSpec&) {}
 namespace generated {
+// This automatic-LibXC fixture has no linked host range points.
+std::span<const HostRangePoint> host_range_points() noexcept { return {}; }
 struct AutomaticLibxcEntry {
   const SemilocalPointProgram* program{};
   explicit operator bool() const { return program != nullptr; }

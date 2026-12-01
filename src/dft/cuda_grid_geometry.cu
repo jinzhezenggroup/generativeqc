@@ -32,6 +32,8 @@ static_assert(sizeof(PartitionPair) == 9 * sizeof(double));
 // The full-width warp packs complementary switches to fit in 48 KiB. The
 // smaller specialization keeps its direct lookup for the prefix/suffix loops.
 constexpr std::size_t unpacked_cartesian_atoms = 30;
+// Small center sets need not reserve the full pair tables in each warp block.
+constexpr std::size_t narrow_cartesian_atoms = 8;
 // Both product planes and all radial jets fit in 48 KiB for this extent.
 constexpr std::size_t shared_wide_cartesian_atoms = 36;
 // Leave room for the static scalars below under the default 48 KiB block
@@ -55,8 +57,9 @@ struct CartesianPair {
 };
 static_assert(sizeof(CartesianPair) == 13 * sizeof(double));
 bool batched_cartesian(const CudaGridGeometryShape& shape, const CudaGridGeometryOptions& options) {
+  // The warp sweep dispatches one block per point along grid.x, not grid.y.
   return options.cache_cartesian_weights && shape.atoms > 1 &&
-         shape.atoms <= cuda_grid_cartesian_atoms && shape.points <= 65535 &&
+         shape.atoms <= cuda_grid_cartesian_atoms && shape.points <= INT_MAX &&
          9 * shape.atoms + 1 <= 12 * shape.nao &&
          13 * (shape.atoms - 1) <= 8 * std::min(shape.points, options.point_tile);
 }
@@ -643,7 +646,8 @@ __device__ bool dual_scaled_product(RightDual& running, long long& exponent, Rig
  * Move the point with its owner by assigning the negative sum of fixed-point
  * center derivatives to that owner (translation of the entire system).
  */
-template <bool compact, bool packed_pairs = false, bool wide = false, bool block_local = false>
+template <bool compact, bool packed_pairs = false, bool wide = false, bool block_local = false,
+          std::size_t unpacked_atoms = unpacked_cartesian_atoms>
 __global__ void cartesian_partition_rows(
     CudaGridGeometryShape shape, CudaGridGeometryOptions options, const double* centers,
     const double* points, const double* weights, const double* atomic_weights,
@@ -669,7 +673,7 @@ __global__ void cartesian_partition_rows(
   constexpr auto shared_atoms = block_local    ? shared_wide_cartesian_atoms
                                 : wide         ? std::size_t{1}
                                 : packed_pairs ? cuda_grid_cartesian_atoms
-                                               : unpacked_cartesian_atoms;
+                                               : unpacked_atoms;
   constexpr auto shared_slots = wide && !block_local ? 1 : shared_atoms * shared_atoms;
   constexpr auto slope_slots = packed_pairs ? 1 : shared_slots;
   constexpr auto product_slots = wide ? shared_atoms : 1;
@@ -1196,6 +1200,12 @@ cudaError_t launch_cartesian_rows(CudaGridGeometryShape shape, CudaGridGeometryO
         shape, options, reference.basis, reference.points, reference.weights,
         reference.atomic_weights, reference.atom_offsets, reference.atomic_radii != nullptr, pairs,
         column, rows, accepted, right_weights);
+  else if (shape.atoms <= narrow_cartesian_atoms)
+    cartesian_partition_rows<compact, false, false, false, narrow_cartesian_atoms>
+        <<<static_cast<unsigned>(shape.points), 32, 0, stream>>>(
+            shape, options, reference.basis, reference.points, reference.weights,
+            reference.atomic_weights, reference.atom_offsets, reference.atomic_radii != nullptr,
+            pairs, column, rows, accepted, right_weights);
   else
     cartesian_partition_rows<compact><<<static_cast<unsigned>(shape.points), 32, 0, stream>>>(
         shape, options, reference.basis, reference.points, reference.weights,
@@ -1531,8 +1541,9 @@ cudaError_t CudaGridGeometryResponse::partition(const double* left, const double
   const auto* basis = reference_.basis;
   auto* weights = output ? output : reinterpret_cast<double*>(base + plan.candidate_weights);
   const auto scratch_per_atom = local_threads * lane_scratch;
+  // The block-local kernel reuses its lane scratch across the admitted point
+  // range. Grid-stride coverage keeps the launch bounded independently of it.
   if (shape_.atoms <= shared_limit / scratch_per_atom &&
-      (shape_.points <= 16384 || (accepted && shape_.points <= 65535)) &&
       options_.point_tile == CudaGridGeometryOptions{}.point_tile) {
     const auto bytes = shape_.atoms * scratch_per_atom;
     partition_geometry<true><<<grid(shape_.points, local_threads), local_threads, bytes, stream>>>(

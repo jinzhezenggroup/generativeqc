@@ -124,6 +124,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_batch_get_device_resources](#native-c-generativeqc-batch-get-device-resources)
 - [generativeqc_batch_destroy](#native-c-generativeqc-batch-destroy)
 - [generativeqc_batch_get_system_count](#native-c-generativeqc-batch-get-system-count)
+- [generativeqc_batch_get_item_failure_detail_v1](#native-c-generativeqc-batch-get-item-failure-detail-v1)
 - [generativeqc_batch_get_last_shell_class_profile](#native-c-generativeqc-batch-get-last-shell-class-profile)
 - [generativeqc_batch_get_last_ppps_queue_profile](#native-c-generativeqc-batch-get-last-ppps-queue-profile)
 - [generativeqc_batch_get_last_eigensolver_diagnostics](#native-c-generativeqc-batch-get-last-eigensolver-diagnostics)
@@ -2689,7 +2690,8 @@ GENERATIVEQC_API generativeqc_status generativeqc_ks_d3_resource_query_v1 ( gene
 **Behavior.** Query the capacities of KS's retained per-system D3 correction owners.
 
 **Inputs.** A CPU_REFERENCE or CUDA selector, nonempty uint32 atom counts, and an ABI-headed
-output are required. Every item must satisfy the production D3 atom bound.
+output are required. Each item's Cartesian replay extent (`3 * atom_count`) must fit
+`uint32_t`; native allocation and fleet byte extents must also fit.
 
 **Outputs.** Publishes summed host/device/table/workspace capacities. maximum_bytes is the
 minimum aggregate dispersion cap under the named batch's equal-per-item budget rule;
@@ -3552,6 +3554,33 @@ Return the number of original input systems in this prepared batch.
 
 **Execution.** Synchronous; serialize calls involving the same owner/context, including queries
 and destruction. No concurrent execute/query or destroy/use is supported.
+
+(native-c-generativeqc-batch-get-item-failure-detail-v1)=
+## generativeqc_batch_get_item_failure_detail_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_batch_get_item_failure_detail_v1 ( const generativeqc_batch * batch , uint32_t index , char * detail , size_t detail_capacity , size_t * required_size ) ;
+```
+
+**Behavior.** Read a failed item's native detail from the latest completed batch replay.
+
+**Inputs.** A live batch, zero-based original input index, caller-owned byte buffer and capacity,
+and a nonnull required_size. Use NULL and zero capacity to query the size without copying.
+
+**Outputs.** Writes the required byte count including the NUL terminator when detail is available.
+SUCCESS copies the full string when a buffer is supplied.
+
+**Errors.** NOT_IMPLEMENTED means no detail is available and sets required_size to zero.
+INVALID_ARGUMENT means invalid pointers, index, or capacity. A short buffer stays unchanged
+and required_size reports the needed capacity.
+
+**Lifetime.** Every replay invalidates the previous detail, including a replay rejected during
+validation. Copied text belongs to the caller and survives replay and destruction.
+
+**Execution.** Synchronous; serialize queries, both calls of a size-query/copy pair, and all
+other operations involving the same batch or context.
 
 (native-c-generativeqc-batch-get-last-shell-class-profile)=
 ## generativeqc_batch_get_last_shell_class_profile
@@ -6499,7 +6528,7 @@ selects the force schedule independently with automatic SCF tiling.
 Source: [ks.hpp](../../include/generativeqc/ks.hpp)
 
 ```cpp
-inline Calculation prepare_named_ks ( Context & context , const System & system , generativeqc_method_descriptor method , const std :: string & name , KsGrid grid = { } , std :: uint64_t nonlocal_bytes = 256 ull < < 20 , std :: uint64_t dispersion_bytes = 256 ull < < 20 , const char * identity = nullptr , std :: optional < KsGrid > nonlocal_grid = std :: nullopt , std :: uint64_t packed_eri_bytes = 0 , std :: uint64_t cpu_df_host_bytes = 0 , generativeqc_property_flags cpu_df_host_properties = 0 , const generativeqc_host_resources * host_resources = nullptr , generativeqc_ks_exchange_provider exchange_provider = GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT )
+inline Calculation prepare_named_ks ( Context & context , const System & system , generativeqc_method_descriptor method , const std :: string & name , KsGrid grid = { } , std :: uint64_t nonlocal_bytes = 256 ull < < 20 , std :: uint64_t dispersion_bytes = 256 ull < < 20 , const char * identity = nullptr , std :: optional < KsGrid > nonlocal_grid = std :: nullopt , std :: uint64_t packed_eri_bytes = 0 , std :: uint64_t cpu_df_host_bytes = 0 , generativeqc_property_flags cpu_df_host_properties = 0 , const generativeqc_host_resources * host_resources = nullptr , std :: uint64_t shell_eri_cache_bytes = 0 , generativeqc_ks_exchange_provider exchange_provider = GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT )
 ```
 
 **Behavior.** Prepare a catalog KS graph, including range exchange, nonlocal correlation and
@@ -6514,6 +6543,9 @@ zero keeps the ordinary provider. Forces still use the prepared derivative owner
 cpu_df_host_bytes and cpu_df_host_properties optionally admit a named CPU
 semilocal DF-J calculation against an effective modeled host limit. Pass
 host_resources to additionally reserve from a shared cap.
+shell_eri_cache_bytes opts into screened CPU shell-direct values instead;
+it caps cached ERIs, cannot be combined with packed storage or host leases,
+and does not authorize new derivative properties.
 exchange_provider explicitly selects a versioned full-range K provider;
 COSX-v1 uses CUDA RI-J and a separate, fixed COSX grid for qualified global hybrids.
 

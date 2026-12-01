@@ -274,7 +274,7 @@ void verify_public_hybrid(int device, bool unrestricted, bool b3lyp) {
                                         b3lyp ? (unrestricted ? "b3lyp-uks" : "b3lyp-rks")
                                               : (unrestricted ? "pbe0-uks" : "pbe0-rks"),
                                         public_grid, 0, 0, nullptr, std::nullopt, 0, 0, 0, nullptr,
-                                        GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1);
+                                        0, GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1);
     auto result = calculation.execute(properties);
     // Calculation::execute throws on nonconvergence.
     require(result.executed_backend == GENERATIVEQC_BACKEND_CUDA,

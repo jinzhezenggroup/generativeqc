@@ -416,6 +416,12 @@ class NonlocalGridKsOptionsDescriptor(ApplicationPrecisionKsOptionsDescriptor):
     ]
 
 
+class CpuAoCacheKsOptionsDescriptor(NonlocalGridKsOptionsDescriptor):
+    """Exact CPU RKS AO cache allowance copied into the prepared owner."""
+
+    _fields_ = [("ao_cache_bytes", ctypes.c_uint64)]
+
+
 class InitialGuessOptionsDescriptor(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
@@ -1789,6 +1795,14 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
     library.generativeqc_batch_destroy.argtypes = [ctypes.c_void_p]
     library.generativeqc_batch_get_system_count.argtypes = [ctypes.c_void_p]
     library.generativeqc_batch_get_system_count.restype = ctypes.c_uint32
+    library.generativeqc_batch_get_item_failure_detail_v1.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_char),
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    library.generativeqc_batch_get_item_failure_detail_v1.restype = ctypes.c_int
     library.generativeqc_batch_get_last_shell_class_profile.argtypes = [
         ctypes.c_void_p,
         ctypes.POINTER(ShellClassProfileEntry),

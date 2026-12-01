@@ -4,7 +4,6 @@
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -20,9 +19,11 @@
 #include "dft/grid.hpp"
 #include "dft/nonlocal_correlation/vv10_integration.hpp"
 #include "dft/nonlocal_correlation/vv10_runtime.hpp"
+#include "dft/rks_ao_cache_policy.hpp"
 #include "dft/semilocal_family.hpp"
 #include "dft/xc.hpp"
 #include "runtime/df_progress_trace.hpp"
+#include "runtime/host_cache_budget.hpp"
 #include "runtime/resource_usage.hpp"
 #include "scf/fock_build.hpp"
 #include "scf/fock_prepared.hpp"
@@ -634,8 +635,13 @@ ScfResult run_rks(
          (correction.spec.exchange.approximation == FockApproximation::DensityFitted &&
           strategy.spec.exchange.approximation == FockApproximation::DensityFitted)) &&
         correction.spec.exchange.op == FockOperator::LongRange;
-    if (!primary_exchange || !correction_exchange)
-      throw std::invalid_argument("RSH RKS requires full-range primary K plus a matched LR owner");
+    // LC functionals can have exactly zero short-range HF exchange; their
+    // exact LR owner and Coulomb-only primary are still a complete Fock plan.
+    const bool no_short_range = !strategy.spec.exchange.present &&
+                                strategy.backend == FockBackend::Cpu &&
+                                correction.spec.exchange.approximation == FockApproximation::Exact;
+    if ((!primary_exchange && !no_short_range) || !correction_exchange)
+      throw std::invalid_argument("RSH RKS requires a matched primary and LR owner");
   }
   if (system.electron_count <= 0 || system.electron_count % 2 || system.multiplicity != 1)
     throw std::invalid_argument(std::string(method_name) +
@@ -740,19 +746,14 @@ ScfResult run_rks(
   // Repeated CPU SCF builds see an immutable geometry/grid. Retain the complete
   // order-1 AO grid only when its exact FP64 footprint is bounded; larger
   // workloads keep the existing tile-streaming recomputation path.
-  constexpr std::size_t kCpuRksAoCacheMaximumBytes = 64ULL * 1024ULL * 1024ULL;
-  std::optional<dft::RksAoCache> ao_cache;
-  if (evaluate_xc.cached_direct) {
-    const auto cache_bytes = dft::rks_ao_cache_bytes(basis, grid, ks.ao_order);
-    if (cache_bytes <= kCpuRksAoCacheMaximumBytes) {
-      try {
-        ao_cache.emplace(dft::prepare_rks_ao_cache(basis, grid, ks.ao_order));
-      } catch (const std::bad_alloc&) {
-        // Optional retention must not make the existing streamed path unavailable.
-        ao_cache.reset();
-      }
-    }
-  }
+  const auto ao_cache = dft::try_rks_ao_cache(
+      evaluate_xc.cached_direct != nullptr, options.cpu_rks_ao_cache_bytes,
+      [&] { return dft::rks_ao_cache_bytes(basis, grid, ks.ao_order); },
+      [](std::size_t bytes) {
+        return bytes <= defaults::legacy_cpu_rks_ao_cache_bytes ||
+               bytes <= runtime::automatic_host_cache_bytes();
+      },
+      [&] { return dft::prepare_rks_ao_cache(basis, grid, ks.ao_order); });
   if (incremental_state) {
     constexpr std::size_t kCpuIncrementalXcFeatureCacheMaximumBytes = 64ULL * 1024ULL * 1024ULL;
     incremental_state->retain_anchor_features =
@@ -1180,12 +1181,13 @@ ScfResult run_r2scan_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis
 ScfResult run_semilocal_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
                             const dft::MolecularGrid& grid, const ScfOptions& options,
                             const dft::SemilocalPointProgram& program,
-                            const std::vector<double>* initial_density) {
+                            const std::vector<double>* initial_density,
+                            const PreparedFockPlan* long_range_correction) {
   dft::validate_semilocal_point_program(program);
   if (program.domain_version == 5U)
     throw std::invalid_argument("density-work RKS requires an explicit restricted point program");
-  return run_rks(plan, nullptr, basis, grid, options, initial_density, RksXcEvaluator(program),
-                 program.identifier, nullptr);
+  return run_rks(plan, long_range_correction, basis, grid, options, initial_density,
+                 RksXcEvaluator(program), program.identifier, nullptr);
 }
 
 ScfResult run_semilocal_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis,

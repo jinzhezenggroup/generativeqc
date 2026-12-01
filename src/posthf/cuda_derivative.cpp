@@ -10,6 +10,7 @@
 
 #include "molecule/basis.hpp"
 #include "posthf/capacity.hpp"
+#include "posthf/weighted_eri_stage.hpp"
 #include "scf/cuda_weighted_eri.hpp"
 
 namespace generativeqc::posthf {
@@ -144,24 +145,15 @@ generativeqc_status contract_weighted_eri_shell_derivative_cuda(
     if (validation != GENERATIVEQC_STATUS_SUCCESS) return validation;
 
     constexpr std::size_t record_bytes = sizeof(scf::CudaWeightedEriPrimitive);
-    constexpr std::size_t result_bytes = 2 * sizeof(scf::CudaWeightedEriResult);
     auto fixed_bytes = checked_add(checked_mul(std::size_t{12}, sizeof(double)), record_bytes);
     fixed_bytes = checked_add(
         fixed_bytes, checked_mul(expansion_terms, sizeof(molecule::CartesianExpansionTerm)));
-    if (stage_budget <= checked_add(fixed_bytes, result_bytes)) {
-      detail = "weighted ERI shell-gradient stage budget is too small";
+    WeightedEriRecordStage<scf::CudaWeightedEriPrimitive, sizeof(scf::CudaWeightedEriResult)>
+        records(stage_budget, fixed_bytes);
+    if (!records.can_hold_record()) {
+      detail = "weighted ERI shell-gradient stage budget cannot hold one record";
       return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
     }
-    const auto capacity = std::min<std::size_t>(
-        4096, (stage_budget - fixed_bytes - result_bytes) / (2 * record_bytes));
-    if (!capacity) {
-      detail = "weighted ERI shell-gradient cannot hold one record";
-      return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
-    }
-    const auto record_storage = checked_mul(capacity, record_bytes);
-    const auto consumer_budget = stage_budget - fixed_bytes - record_storage;
-    std::vector<scf::CudaWeightedEriPrimitive> records;
-    records.reserve(capacity);
     std::vector<scf::CudaWeightedEriResult> output;
     std::array<double, 12> candidate{};
     generativeqc_status status = GENERATIVEQC_STATUS_SUCCESS;
@@ -171,8 +163,8 @@ generativeqc_status contract_weighted_eri_shell_derivative_cuda(
       using Clock = std::chrono::steady_clock;
       const auto started = diagnostic ? Clock::now() : Clock::time_point{};
       status = scf::contract_cuda_weighted_eri_primitives(device_id, records.data(), records.size(),
-                                                          1, consumer_budget, false, output,
-                                                          consumer_diagnostic, detail);
+                                                          1, records.consumer_budget(), false,
+                                                          output, consumer_diagnostic, detail);
       if (status != GENERATIVEQC_STATUS_SUCCESS) return;
       if (diagnostic) {
         diagnostic->primitive_records += records.size();
@@ -192,7 +184,7 @@ generativeqc_status contract_weighted_eri_shell_derivative_cuda(
     };
     status = emit_shell_records(system, selected, weights,
                                 [&](const auto& record) -> generativeqc_status {
-                                  if (records.size() == capacity) flush();
+                                  if (!records.prepare_append()) flush();
                                   if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
                                   records.push_back(record);
                                   return GENERATIVEQC_STATUS_SUCCESS;
@@ -296,7 +288,9 @@ struct CudaEriDerivativeBatch::Impl {
     const auto available = budget - fixed_bytes;
     constexpr auto tile_bytes =
         sizeof(std::array<std::size_t, 4>) + 2 * sizeof(scf::CudaWeightedEriResult);
-    tile_capacity = std::min<std::size_t>(256, available / 8 / tile_bytes);
+    // Keep one eighth for output tiles so shallow quartets can share a flush
+    // without starving the primitive upload for heavily contracted shells.
+    tile_capacity = available / 8 / tile_bytes;
     if (tile_capacity < 2) {
       tile_capacity = 0;
       return;

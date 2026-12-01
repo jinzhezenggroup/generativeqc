@@ -32,9 +32,13 @@ std::size_t cuda_resident_grid_bytes(std::size_t points, std::size_t topology_at
 }
 
 std::size_t cuda_quadrature_bytes(std::size_t atoms, std::size_t points) {
-  const auto layout = q::layout(atoms, points);
-  // Shape-only admission covers every supported rule family. Unique-element
-  // xyz/weight tables cannot exceed the complete atom-expanded raw grid.
+  // Keep the shape-only lease stable across grid families. Treutler's raw
+  // xyz/weight tables need at most 4 * points. A tensor angular rule (p, z)
+  // needs 5*p + 3*z plus two radial inputs, at most 4*p*z + 4 for p >= 1,
+  // z >= 3. Charge it to one shell using the rule; other shells need only
+  // their two radial inputs. The fixed reserve covers the <= 12 extra doubles
+  // for the at most three distinct rules; radial output order stays <= 512.
+  const auto layout = q::layout(atoms, points, 512, 256, 1024);
   const auto rules = q::product(4, points);
   const auto metadata = q::sum(q::product(atoms, atoms), q::sum(q::product(2, atoms), 1));
   return q::sum(q::sum(layout.device_bytes, cuda_resident_grid_bytes(points, atoms)),
@@ -45,43 +49,24 @@ MolecularGrid MolecularGrid::from_cuda(const core::System& system, GridSpec spec
                                        bool retain_device) {
   MolecularGrid result(system, spec, Deferred{});
   const bool treutler = spec.version == 4;
-  const auto per_atom = treutler ? 0 : grid_points_per_atom(spec);
-  const auto l = q::layout(system.atoms.size(), grid_point_count(system, spec));
-  const auto [rn, rw] = legendre_rule(treutler ? 1 : spec.radial_points);
-  const auto [zn, zw] = legendre_rule(treutler ? 1 : spec.angular_polar);
-  // These small shared quadrature tables are input rules, not a CPU molecular
-  // grid. The generated kernels own coordinates and every partition weight.
-  std::vector<double> input(l.radial, 0.0);
-  for (std::size_t a = 0; a < l.atoms; ++a) {
-    std::copy(system.atoms[a].position.begin(), system.atoms[a].position.end(),
-              input.begin() + 3 * a);
-    const double radius = spec.element_radii[system.atoms[a].atomic_number];
-    input[3 * l.atoms + a] = radius > 0.0 ? radius : 1.0;
-  }
-  std::copy(rn.begin(), rn.end(), input.begin() + l.rules);
-  std::copy(rw.begin(), rw.end(), input.begin() + l.rules + 512);
-  std::copy(zn.begin(), zn.end(), input.begin() + l.rules + 1024);
-  std::copy(zw.begin(), zw.end(), input.begin() + l.rules + 1280);
+  if (system.atoms.empty()) throw std::invalid_argument("invalid CUDA quadrature shape");
+  const auto points = grid_point_count(system, spec);
+  const auto per_atom = treutler ? 0 : points / system.atoms.size();
+  const auto radial_order = treutler ? 0 : spec.radial_points;
   q::PrunedShells pruned{};
-  std::size_t polar_entries = spec.angular_polar;
-  std::vector<std::pair<std::size_t, std::size_t>> azimuth_rules{{spec.angular_azimuth, 0}};
-  if (spec.version == 3) {
+  using Rule = std::pair<std::size_t, std::size_t>;
+  std::map<Rule, Rule> rules;
+  std::size_t polar_entries{}, azimuth_entries{};
+  if (!treutler) {
     const auto shells = grid_angular_shells(spec);
-    std::map<std::pair<std::size_t, std::size_t>, std::pair<std::size_t, std::size_t>> rules;
-    std::size_t azimuth_entries = 0, point_begin = 0;
-    polar_entries = 0;
-    azimuth_rules.clear();
+    std::size_t point_begin{};
     pruned.points_per_atom = per_atom;
     for (std::size_t radial = 0; radial < shells.size(); ++radial) {
       const auto shape = shells[radial];
-      if (!rules.contains(shape)) {
-        const auto [nodes, weights] = legendre_rule(shape.first);
-        std::copy(nodes.begin(), nodes.end(), input.begin() + l.rules + 1024 + polar_entries);
-        std::copy(weights.begin(), weights.end(), input.begin() + l.rules + 1280 + polar_entries);
-        rules.emplace(shape, std::pair{polar_entries, azimuth_entries});
-        azimuth_rules.emplace_back(shape.second, azimuth_entries);
-        polar_entries += shape.first;
-        azimuth_entries += shape.second;
+      const auto [rule, inserted] = rules.try_emplace(shape, Rule{polar_entries, azimuth_entries});
+      if (inserted) {
+        polar_entries = q::sum(polar_entries, shape.first);
+        azimuth_entries = q::sum(azimuth_entries, shape.second);
       }
       if (radial == 0 || shape != shells[radial - 1]) {
         const auto band = pruned.bands++;
@@ -90,14 +75,34 @@ MolecularGrid MolecularGrid::from_cuda(const core::System& system, GridSpec spec
         pruned.point_begin[band] = point_begin;
         pruned.polar_count[band] = shape.first;
         pruned.azimuth_count[band] = shape.second;
-        pruned.polar_offset[band] = rules.at(shape).first;
-        pruned.azimuth_offset[band] = rules.at(shape).second;
+        pruned.polar_offset[band] = rule->second.first;
+        pruned.azimuth_offset[band] = rule->second.second;
       }
-      point_begin += q::product(shape.first, shape.second);
+      point_begin = q::sum(point_begin, q::product(shape.first, shape.second));
     }
     pruned.point_begin[pruned.bands] = point_begin;
-    if (polar_entries > 256 || azimuth_entries > 1024 || point_begin != per_atom)
-      throw std::logic_error("radial-v1 exceeded its bounded angular tables");
+    if (point_begin != per_atom) throw std::logic_error("quadrature rule count mismatch");
+  }
+  const auto l =
+      q::layout(system.atoms.size(), points, radial_order, polar_entries, azimuth_entries);
+  // Input rule tables contain only atom data and separable Legendre factors.
+  // Coordinates and Becke weights are evaluated by the generated CUDA kernels.
+  std::vector<double> input(l.radial, 0.0);
+  for (std::size_t atom = 0; atom < l.atoms; ++atom) {
+    std::copy(system.atoms[atom].position.begin(), system.atoms[atom].position.end(),
+              input.begin() + 3 * atom);
+    const double radius = spec.element_radii[system.atoms[atom].atomic_number];
+    input[3 * l.atoms + atom] = radius > 0.0 ? radius : 1.0;
+  }
+  if (!treutler) {
+    const auto [nodes, weights] = legendre_rule(radial_order);
+    std::copy(nodes.begin(), nodes.end(), input.begin() + l.radial_nodes);
+    std::copy(weights.begin(), weights.end(), input.begin() + l.radial_weights);
+    for (const auto& [shape, offsets] : rules) {
+      const auto [nodes, weights] = legendre_rule(shape.first);
+      std::copy(nodes.begin(), nodes.end(), input.begin() + l.polar_nodes + offsets.first);
+      std::copy(weights.begin(), weights.end(), input.begin() + l.polar_weights + offsets.first);
+    }
   }
   result.points_.resize(q::product(3, l.points));
   result.weights_.resize(l.points);
@@ -181,16 +186,16 @@ MolecularGrid MolecularGrid::from_cuda(const core::System& system, GridSpec spec
                           rule_offsets.size() * sizeof(uint64_t), cudaMemcpyHostToDevice,
                           stream.get()));
   } else {
-    q::radial_kernel<<<q::blocks(l.atoms * spec.radial_points), 128, 0, stream.get()>>>(
-        l.atoms, spec.radial_points, data + 3 * l.atoms, data + l.rules, data + l.rules + 512,
+    q::radial_kernel<<<q::blocks(l.atoms * radial_order), 128, 0, stream.get()>>>(
+        l.atoms, radial_order, data + 3 * l.atoms, data + l.radial_nodes, data + l.radial_weights,
         data + l.radial);
     check(cudaGetLastError());
     q::polar_kernel<<<q::blocks(polar_entries), 128, 0, stream.get()>>>(
-        polar_entries, data + l.rules + 1024, data + l.rules + 1280, data + l.polar);
+        polar_entries, data + l.polar_nodes, data + l.polar_weights, data + l.polar);
     check(cudaGetLastError());
-    for (const auto& [count, offset] : azimuth_rules) {
-      q::azimuth_kernel<<<q::blocks(count), 128, 0, stream.get()>>>(count,
-                                                                    data + l.azimuth + 3 * offset);
+    for (const auto& [shape, offsets] : rules) {
+      q::azimuth_kernel<<<q::blocks(shape.second), 128, 0, stream.get()>>>(
+          shape.second, data + l.azimuth + 3 * offsets.second);
       check(cudaGetLastError());
     }
   }

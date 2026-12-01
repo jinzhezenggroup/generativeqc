@@ -141,20 +141,24 @@ DensityFittingTilePlan plan_values_for(FockOccupiedProjectionReservation reserva
     unit += r"""
 DfValueStorageOptions allocated_storage;
 bool allocated_retained = false;
+std::optional<std::size_t> allocated_metric_workspace;
 generativeqc_status create_cuda_density_fitting_jk_plan_from_source(
     int, CudaDensityFittingIntegralSource**, std::size_t, std::size_t, std::size_t,
     const std::vector<double>&, double, std::size_t, std::size_t,
     CudaDensityFittingJkPlan**, std::vector<CudaDensityFittingMetricDiagnostic>&,
-    std::string&, bool retain, DfValueStorageOptions storage, std::size_t automatic_rank) {
+    std::string&, bool retain, DfValueStorageOptions storage, std::size_t automatic_rank,
+    std::optional<std::size_t> metric_workspace) {
   assert(automatic_rank == 0); // KS owns Cocc; this is not the RHF factor owner.
   allocated_storage = storage;
   allocated_retained = retain;
+  allocated_metric_workspace = metric_workspace;
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 void checked(generativeqc_status status, const std::string&) {
   assert(status == GENERATIVEQC_STATUS_SUCCESS);
 }
-void allocate(const DensityFittingTilePlan& tiles) {
+void allocate(const DensityFittingTilePlan& tiles,
+              std::optional<std::size_t> metric_workspace = {}) {
   int device=0;
   CudaDensityFittingIntegralSource* raw_source=nullptr;
   CudaDensityFittingJkPlan* raw_plan=nullptr;
@@ -199,6 +203,7 @@ scf::Capture method_prepare(core::System system_, NativeKsExecutionPlan executio
   const int device = 0;
   std::optional<core::System> auxiliary;
   const std::optional<scf::CpuPackedEriPreparation> packed_eri;
+  const std::optional<scf::CpuShellEriPreparation> shell_eri;
 """
     unit += (
         method[fock_start:fock_end]
@@ -349,6 +354,13 @@ int main(int argc, char** argv) {
     assert(pure.automatic_rhf_rank == 0 && pure.peak_workspace_bytes <= budget);
     allocate(pure);
     assert(allocated_retained && allocated_storage.rank_capacity == 0);
+    assert(!allocated_metric_workspace);
+    // A streamed retry must carry its quoted limit through the same allocator call.
+    constexpr std::size_t quote = 4096;
+    const auto streamed = plan_quoted_streamed_density_fitting_tiles(24,24,1U<<30,0,quote);
+    assert(!streamed.stores_full_three_center);
+    allocate(streamed, quote);
+    assert(!allocated_retained && allocated_metric_workspace == quote);
     for (int kind = 0; kind < 4; ++kind) {
       auto excluded = j_only;
       if (kind == 0) excluded.spec.spin = FockSpin::Unrestricted;

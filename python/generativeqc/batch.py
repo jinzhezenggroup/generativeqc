@@ -91,6 +91,7 @@ class BatchItemResult:
     dispersion: object | None = None
     initial_guess: dict | None = None
     precision_validation: PrecisionValidation | None = None
+    status_detail: str | None = None
 
     @property
     def succeeded(self) -> bool:
@@ -129,12 +130,15 @@ class BatchResult:
         return not self.failure_indices
 
     def raise_for_failures(self) -> None:
-        """Raise RuntimeError listing each failed item index and status message."""
-        failures = [
-            f"{item.index}: {item.status_message}"
-            for item in self.items
-            if not item.succeeded
-        ]
+        """Raise RuntimeError listing failed indices, messages and available details."""
+        failures = []
+        for item in self.items:
+            if item.succeeded:
+                continue
+            message = f"{item.index}: {item.status_message}"
+            if item.status_detail is not None:
+                message += f" ({item.status_detail})"
+            failures.append(message)
         if failures:
             raise RuntimeError("batched item failures: " + "; ".join(failures))
 
@@ -374,6 +378,7 @@ class PreparedBatch:
         dispersion_request = None
         resource_native_name = None
         native_graph = calculator._dispersion_method_ir
+        request = None
         if (
             resource_plan is not None
             or calculator._resource_budget is not None
@@ -538,14 +543,22 @@ class PreparedBatch:
                 self.resource_plan.budget.limits().get("host", MAX_BYTES),
                 host_hessian_workspace_bytes,
             )
+        cuda_host_observables = frozenset(
+            request.identity.observables if request is not None else ()
+        )
         self._cuda_ks_host_plan = (
-            host_resources is not None
+            request is not None
+            and host_resources is not None
             and self._resource_ledger is not None
             and request.name == "ks"
-            and frozenset(request.identity.observables) == {"energy"}
+            and "energy" in cuda_host_observables
+            and cuda_host_observables <= {"energy", "forces"}
             and dispersion_request is None
             and _hessian_request is None
             and _cold_rks_fock is None
+        )
+        self._cuda_ks_host_force_plan = (
+            self._cuda_ks_host_plan and "forces" in cuda_host_observables
         )
         direct_host_observables = (
             frozenset(request.identity.observables)
@@ -729,11 +742,21 @@ class PreparedBatch:
                         raise NotImplementedError(
                             "shared CUDA KS host resources require a Direct LDA/PBE descriptor"
                         )
-                    prepare_host = getattr(
+                    prepare_host_v2 = getattr(
+                        self._library,
+                        "generativeqc_internal_ks_batch_prepare_with_host_device_v2",
+                        None,
+                    )
+                    prepare_host_v1 = getattr(
                         self._library,
                         "generativeqc_internal_ks_batch_prepare_with_host_device_v1",
                         None,
                     )
+                    if prepare_host_v2 is None and self._cuda_ks_host_force_plan:
+                        raise NotImplementedError(
+                            "native shared CUDA KS force host preparation is unavailable"
+                        )
+                    prepare_host = prepare_host_v2 or prepare_host_v1
                     if prepare_host is None:
                         raise NotImplementedError(
                             "native shared CUDA KS host preparation is unavailable"
@@ -747,12 +770,17 @@ class PreparedBatch:
                         ctypes.c_void_p,
                         ctypes.c_void_p,
                         ctypes.c_uint64,
-                        ctypes.POINTER(ctypes.c_void_p),
                     ]
+                    if prepare_host_v2 is not None:
+                        prepare_host.argtypes.extend(
+                            [ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+                        )
+                    else:
+                        prepare_host.argtypes.append(ctypes.POINTER(ctypes.c_void_p))
                     prepare_host.restype = ctypes.c_int
                     limit = self.resource_plan.budget.limits().get("host", MAX_BYTES)
                     with host_resources._borrow(self._library) as shared:
-                        return prepare_host(
+                        arguments = (
                             self._context,
                             handle_array,
                             count,
@@ -761,8 +789,14 @@ class PreparedBatch:
                             self._resource_ledger.handle,
                             shared,
                             limit,
-                            ctypes.byref(self._batch),
                         )
+                        if prepare_host_v2 is not None:
+                            return prepare_host(
+                                *arguments,
+                                int(self._cuda_ks_host_force_plan),
+                                ctypes.byref(self._batch),
+                            )
+                        return prepare_host(*arguments, ctypes.byref(self._batch))
                 if native_name is not None:
                     from ._named_ks import prepare_named_batch
 
@@ -1661,7 +1695,33 @@ class PreparedBatch:
 
             candidate = revalidate_resource_plan(candidate, library=self._library)
             candidate.require_feasible()
+            if current.identity.backend == "cpu" and current.name == "ks":
+                from .resources_ks import selected_cpu_ao_cache_bytes
+
+                prepared_cache = selected_cpu_ao_cache_bytes(self.resource_plan)
+                requested_cache = selected_cpu_ao_cache_bytes(candidate)
+                if prepared_cache is not None and requested_cache != prepared_cache:
+                    raise MemoryError(
+                        "requested CPU forces change the prepared AO cache allowance; "
+                        "prepare a new batch for both properties"
+                    )
         return current, candidate
+
+    def _item_failure_detail(self, index: int) -> str | None:
+        """Copy the native detail, if published, from the current replay."""
+        getter = self._library.generativeqc_batch_get_item_failure_detail_v1
+        size = ctypes.c_size_t()
+        required = ctypes.byref(size)
+        status = getter(self._batch, index, None, 0, required)
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        _native.check(self._library, status)
+        capacity = size.value
+        buffer = ctypes.create_string_buffer(capacity)
+        _native.check(
+            self._library, getter(self._batch, index, buffer, capacity, required)
+        )
+        return buffer.value.decode("utf-8", errors="replace") or None
 
     def execute(
         self,
@@ -1705,10 +1765,13 @@ class PreparedBatch:
 
         if properties is None and (
             self._host_hessian_workspace_bytes is not None
-            or self._cuda_ks_host_plan
             or self._cpu_hybrid_energy_plan
         ):
             properties = ("energy",)
+        elif properties is None and self._cuda_ks_host_plan:
+            properties = (
+                ("energy", "forces") if self._cuda_ks_host_force_plan else ("energy",)
+            )
         if (
             properties is None
             and self.resource_plan is not None
@@ -1741,7 +1804,11 @@ class PreparedBatch:
             raise ValueError(f"unsupported properties: {names}")
         unsupported = requested - self._calculator._capabilities.supported_properties
         compute_forces = "forces" in requested
-        if compute_forces and self._cuda_ks_host_plan:
+        if (
+            compute_forces
+            and self._cuda_ks_host_plan
+            and not self._cuda_ks_host_force_plan
+        ):
             raise NotImplementedError(
                 "force replay is outside the admitted CUDA KS host budget"
             )
@@ -1789,6 +1856,14 @@ class PreparedBatch:
             public_dft_forces and self._native_dft_force_eligible(index)
             for index in range(count)
         )
+        if (
+            compute_forces
+            and self._cuda_ks_host_force_plan
+            and not all(native_dft_forces)
+        ):
+            raise NotImplementedError(
+                "shared CUDA KS force plans require native force support for every item"
+            )
         if compute_forces and self._packed_force_plan and not all(native_dft_forces):
             raise NotImplementedError(
                 "packed force plans cannot replay with compatibility derivatives"
@@ -2070,6 +2145,7 @@ class PreparedBatch:
             ):
                 _native.check(self._library, count_status)
             succeeded = output.status == _native.STATUS_SUCCESS
+            detail = None if succeeded else self._item_failure_detail(index)
             dispersion = (
                 None if correction_results is None else correction_results[index]
             )
@@ -2244,6 +2320,7 @@ class PreparedBatch:
                     if count_status == _native.STATUS_SUCCESS
                     else None,
                     status_message=message,
+                    status_detail=detail,
                     energy=total_energy,
                     forces=forces,
                     converged=bool(output.converged),
