@@ -136,6 +136,86 @@ def test_calculator_binds_catalog_libxc_alias_without_offline_resolution(
     assert actual.energy == pytest.approx(reference.e_tot, abs=1e-8, rel=0)
 
 
+@pytest.mark.parametrize("selector", ["pbe-rks", "b3lyp-d3(bj)-rks"])
+def test_native_calculator_projects_default_functional_from_catalog_graph(
+    library: ctypes.CDLL,
+    monkeypatch: pytest.MonkeyPatch,
+    selector: str,
+) -> None:
+    """Selected graph data owns the default functional and correction identity."""
+    from generativeqc import Calculator, ks
+    from generativeqc._named_ks import resolve_named_model
+    from generativeqc_compiler.dft.grid import GridPolicy
+
+    native_model = resolve_named_model(library, selector, _native.BACKEND_CPU_REFERENCE)
+    assert native_model is not None
+    expected = next(
+        primitive.functional
+        for primitive in native_model.graph.primitives
+        if isinstance(primitive, ks.SemilocalXCPrimitive)
+    )
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("selected native KS graph re-entered compiler functional lookup")
+
+    monkeypatch.setattr(ks, "functional", forbidden)
+    monkeypatch.setattr(ks, "resolve_ks_method", forbidden)
+    monkeypatch.setattr(GridPolicy, "resolve", forbidden)
+    calculator = Calculator(method=selector, basis="sto-3g", initial_guess=None)
+
+    assert calculator.ks_options.functional == expected
+    if selector == "b3lyp-d3(bj)-rks":
+        assert calculator._dispersion_method_ir.identity == native_model.graph.identity
+        assert calculator.ks_options.method_ir.identity != native_model.graph.identity
+    else:
+        assert calculator.method_ir.identity == native_model.graph.identity
+        result = calculator.singlepoint(
+            [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))],
+            properties=("energy",),
+        )
+        assert result.converged
+        assert result.executed_backend == "cpu_reference"
+
+
+def test_native_catalog_default_projection_preserves_explicit_composition(
+    library: ctypes.CDLL,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit compiler MethodIR remains an option, not a native default."""
+    from generativeqc import Calculator, KsOptions, _named_ks
+    from generativeqc_compiler.method import resolve_method
+
+    resolve_named_model = _named_ks.resolve_named_model
+    native_model = resolve_named_model(
+        library, "pbe-rks", _native.BACKEND_CPU_REFERENCE
+    )
+    explicit = resolve_method("PBE0")
+    assert native_model is not None
+    selected_models: list[Any] = []
+
+    def record_selection(
+        selected_library: ctypes.CDLL, selector: str, backend: int
+    ) -> Any:
+        selected = resolve_named_model(selected_library, selector, backend)
+        selected_models.append(selected)
+        return selected
+
+    monkeypatch.setattr(_named_ks, "resolve_named_model", record_selection)
+
+    calculator = Calculator(
+        method="pbe-rks",
+        basis="sto-3g",
+        ks_options=KsOptions(composition=explicit),
+        initial_guess=None,
+    )
+
+    assert len(selected_models) == 1
+    assert selected_models[0] is not None
+    assert selected_models[0].graph.identity == native_model.graph.identity
+    assert calculator.method_ir.identity == explicit.identity
+    assert calculator.ks_options.method_ir.identity == explicit.identity
+
+
 def test_native_libxc_catalog_miss_retains_dynamic_compiler_boundary(
     library: ctypes.CDLL,
 ) -> None:

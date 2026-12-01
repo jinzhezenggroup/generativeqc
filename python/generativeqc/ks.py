@@ -1149,6 +1149,20 @@ def resolve_ks_method(method: typing.Any) -> typing.Any:
     return method_ir, _named_functional(method_ir, identifier)
 
 
+def _catalog_graph_functional(method_ir: MethodIR) -> FunctionalSpec:
+    """Project the default semilocal model from an authenticated catalog graph."""
+    semilocal = tuple(
+        primitive
+        for primitive in method_ir.primitives
+        if isinstance(primitive, SemilocalXCPrimitive)
+    )
+    if len(semilocal) != 1:
+        raise RuntimeError(
+            "native KS catalog graph must contain exactly one semilocal primitive"
+        )
+    return semilocal[0].functional
+
+
 def _named_functional(method_ir: MethodIR, identifier: str) -> FunctionalSpec:
     """Project only the named default; user composition is validated separately."""
     spin = method_ir.spin
@@ -1333,9 +1347,9 @@ def resolve_ks_options(
             native_named_ir = electronic_projection
     if _named_graph is not None:
         if _preserve_named_declaration and _automatic_libxc_prefix(method) is None:
-            # Stable declarations preserve their published functional identity.
-            # The native receipt still supplies and validates the scientific graph.
-            expected = _named_functional(named_ir, named_ir.identifier)
+            # The authenticated graph preserves its exact declaration identity.
+            # Do not reopen the compiler's name catalog after native selection.
+            expected = _catalog_graph_functional(named_ir)
         elif named_pbe_d4:
             expected = _native_pbe_d4_semilocal(named_ir)
         else:
