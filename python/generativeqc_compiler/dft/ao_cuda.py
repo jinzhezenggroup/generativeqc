@@ -1286,7 +1286,9 @@ def emit_native_xc_contraction_kernels(
         .replace("@COMPENSATED_TOTALS@", emit_compensated_xc_totals())
         .replace(
             "@POINT_DISPATCH@",
-            emit_native_xc_point_dispatch() + "\n" + emit_native_xc_point_batch_plan(),
+            emit_native_xc_point_dispatch()
+            + "\n"
+            + emit_native_xc_point_batch_plan(matrix_schedule),
         )
         + emit_native_xc_matrix_schedule(
             matrix_schedule, density_source=_NATIVE_XC_CONTRACTION_KERNELS

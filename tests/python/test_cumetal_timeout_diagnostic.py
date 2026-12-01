@@ -117,63 +117,25 @@ def test_diagnostic_refuses_stale_evidence(tmp_path: Path) -> None:
         _diagnostic()["diagnose"](tmp_path, {})
 
 
-@pytest.mark.parametrize("timeout,node", ((False, 0), (True, 0), (True, 1)))
-def test_only_real_rhf_gate_timeout_sets_workflow_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timeout: bool, node: int
+@pytest.mark.parametrize("timeout", (False, True))
+def test_required_gate_reports_timeout_or_child_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    timeout: bool,
 ) -> None:
     runner = runpy.run_path(str(RUNNER), run_name="cumetal_gate_test")
     main = runner["main"]
     runtime = main.__globals__
     monkeypatch.setitem(runtime, "MODE", "gate")
-    monkeypatch.setitem(
-        runtime, "selected_nodeids", lambda: [runner["GATE_NODEIDS"][node]]
-    )
+    nodeid = runner["GATE_NODEIDS"][0]
+    monkeypatch.setitem(runtime, "selected_nodeids", lambda: [nodeid])
     monkeypatch.setitem(runtime, "Path", lambda _: tmp_path / "endpoint.xml")
     monkeypatch.setitem(runtime, "stream_process", lambda *_: (1, "", timeout))
-    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "github-output"))
     with pytest.raises(SystemExit) as error:
         main()
     assert error.value.code == 1
-    output = tmp_path / "github-output"
-    assert output.exists() == (timeout and node == 0)
-    if output.exists():
-        assert output.read_text() == "rhf_timed_out=true\n"
-
-
-def test_workflow_timeout_diagnostic_is_one_shot_separate_and_same_cache() -> None:
-    workflow = WORKFLOW.read_text()
-    gate = workflow.split("- name: Run bounded CuMetal QC endpoint gate", 1)[1].split(
-        "\n      - name:", 1
-    )[0]
-    diagnostic = workflow.split("- name: Diagnose one CuMetal RHF timeout", 1)[1].split(
-        "\n      - name:", 1
-    )[0]
-    for condition in (
-        "failure()",
-        "github.event_name == 'pull_request'",
-        "github.event.pull_request.number == 1997",
-        "github.event.action == 'synchronize'",
-        "github.event.before == 'de9eebb88be4d7ded840a35541daff2ce43a7a44'",
-        "github.run_attempt == 1",
-        "steps.qc_gate.outcome == 'failure'",
-        "steps.qc_gate.outputs.rhf_timed_out == 'true'",
-    ):
-        assert condition in diagnostic
-    assert "continue-on-error: true" in diagnostic
-    assert "timeout-minutes: 4" in diagnostic
-    assert "continue-on-error" not in gate
-    assert 'CUMETAL_CUDA_TEST_TIMEOUT_SECONDS: "90"' in gate
-    assert 'CUMETAL_CUDA_SUITE_BUDGET_SECONDS: "300"' in gate
-    for key in ("CUMETAL_PTX_BACKEND", "CUMETAL_FP64_MODE", "CUMETAL_CACHE_DIR"):
-        gate_value = next(
-            line.strip() for line in gate.splitlines() if f"{key}:" in line
-        )
-        assert gate_value in diagnostic
-    artifact = workflow.split(
-        "- name: Preserve one-shot CuMetal timeout diagnostic", 1
-    )[1].split("\n      - name:", 1)[0]
-    assert "always()" in artifact and "retention-days: 1" in artifact
-    assert "name: cumetal-timeout-diagnostic-only" in artifact
+    assert f"{'TIMEOUT' if timeout else 'FAILED'}: {nodeid}" in capsys.readouterr().err
 
 
 def test_master_cache_saves_remain_read_only_on_merge_groups_and_precede_gate() -> None:

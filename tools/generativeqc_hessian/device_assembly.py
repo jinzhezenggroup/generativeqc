@@ -80,15 +80,23 @@ class CudaHVPAccumulator:
         natoms: int,
         device_id: int = 0,
         budget_bytes: int = 8 << 20,
+        max_nuclear_pairs: int | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._handle = ct.c_void_p()
-        if type(natoms) is not int or not 0 < natoms <= 4096:
-            raise ValueError("natoms must be a positive bounded integer")
+        if type(natoms) is not int or not 0 < natoms <= min(
+            2**32, ct.c_size_t(-1).value
+        ):
+            raise ValueError("natoms must fit the compact uint32 atom index range")
         if type(device_id) is not int or not 0 <= device_id < 2**31:
             raise ValueError("device_id must be a nonnegative int32")
         if type(budget_bytes) is not int or not 0 < budget_bytes < 2**63:
             raise ValueError("budget_bytes must be a positive int64")
+        if max_nuclear_pairs is None:
+            max_nuclear_pairs = 16_777_216  # Same default as native CUDA KS Hessians.
+        if type(max_nuclear_pairs) is not int or not 0 <= max_nuclear_pairs < 2**64:
+            raise ValueError("max_nuclear_pairs must be a uint64")
+        self._max_nuclear_pairs = max_nuclear_pairs
         if file_hash(artifact.library) != artifact.metadata["binary_sha256"]:
             raise ValueError("CUDA HVP assembly binary hash mismatch")
         self.natoms = natoms
@@ -114,12 +122,13 @@ class CudaHVPAccumulator:
             ct.POINTER(ct.c_size_t),
             *tail,
         ]
-        lib.generativeqc_hvp_assembly_reset_nuclear_v1.argtypes = [
+        lib.generativeqc_hvp_assembly_reset_nuclear_v2.argtypes = [
             ct.c_void_p,
             _DOUBLE,
             _DOUBLE,
             _DOUBLE,
             ct.c_size_t,
+            ct.c_uint64,
             *tail,
         ]
         lib.generativeqc_hvp_assembly_add_dense_v1.argtypes = [
@@ -161,9 +170,9 @@ class CudaHVPAccumulator:
                 ct.byref(self._handle),
             )
 
-    def _call(self, name: str, *args: typing.Any) -> None:
+    def _call(self, name: str, *args: typing.Any, version: int = 1) -> None:
         detail = ct.create_string_buffer(2048)
-        status = getattr(self._library, f"generativeqc_hvp_assembly_{name}_v1")(
+        status = getattr(self._library, f"generativeqc_hvp_assembly_{name}_v{version}")(
             *args, detail, len(detail)
         )
         if status:
@@ -178,6 +187,7 @@ class CudaHVPAccumulator:
     def reset_nuclear(
         self, coordinates: typing.Any, charges: typing.Any, direction: typing.Any
     ) -> None:
+        """Reset the device result if the ordered inputs and pair budget admit it."""
         with self._lock:
             self._ensure_open()
             coords = np.ascontiguousarray(coordinates, dtype=np.float64)
@@ -199,6 +209,8 @@ class CudaHVPAccumulator:
                 _pointer(z),
                 _pointer(vector),
                 self.natoms,
+                self._max_nuclear_pairs,
+                version=2,
             )
 
     def add_device(self, device_pointer: int, *, coefficient: float = 1.0) -> None:
@@ -226,8 +238,8 @@ class CudaHVPAccumulator:
             self._ensure_open()
             if type(device_pointer) is not int or device_pointer <= 0:
                 raise ValueError("compact device contribution pointer must be positive")
-            indices = np.ascontiguousarray(output_indices, dtype=np.uint32)
-            atoms = np.ascontiguousarray(center_atoms, dtype=np.uint32)
+            indices = np.asarray(output_indices)
+            atoms = np.asarray(center_atoms)
             if (
                 indices.ndim != 1
                 or not 1 <= indices.size <= 12
@@ -235,6 +247,16 @@ class CudaHVPAccumulator:
                 or not 1 <= atoms.size <= 4
             ):
                 raise ValueError("invalid compact HVP mapping")
+            # Reject wraparound before the native layer checks the compact bounds.
+            for mapping in (indices, atoms):
+                if mapping.dtype != np.uint32 and (
+                    not np.issubdtype(mapping.dtype, np.integer)
+                    or int(mapping.min()) < 0
+                    or int(mapping.max()) > np.iinfo(np.uint32).max
+                ):
+                    raise ValueError("invalid compact HVP mapping")
+            indices = np.ascontiguousarray(indices, dtype=np.uint32)
+            atoms = np.ascontiguousarray(atoms, dtype=np.uint32)
             self._call(
                 "scatter",
                 self._handle,

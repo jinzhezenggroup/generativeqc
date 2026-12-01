@@ -602,19 +602,21 @@ The C API also exposes
 {ref}`generativeqc_cbs_execute_v1 <native-c-generativeqc-cbs-execute-v1>` for
 callers that already own validated native system and method descriptors. The
 Python `CCSDTCBSCalculator` uses this sequential transaction for conventional
-CPU RHF/UHF CBS without an external `ResourceBudget`. It consumes the native
+CPU and CUDA RHF/UHF CBS without an external `ResourceBudget`. It consumes the native
 schedule, prepares and releases one group owner at a time, copies fixed and
 variable-length diagnostics before release, and publishes only a complete
 native composition. Existing per-group convergence and correlation-memory
 budgets remain in force. It also admits CPU correlation-fitted open-shell
 UHF/UMP2/UCCSD(T) groups with a conventional UHF reference; this path uses the
 same sequential native transaction and retains the auxiliary-basis identities
-in result metadata.
+in result metadata. CUDA fitted workflows without an external `ResourceBudget`
+use that same transaction for conventional or fitted HF references. The
+convergence receipt distinguishes a mixed CC/Lambda request from measured FP32
+execution, including when the native owner declines the warmup.
 
 CPU fitted CBS does not admit restricted fitted CCSD(T), fitted HF references,
-or external host `ResourceBudget` objects. CUDA fitted workflows and all other
-resource-budgeted facade calls retain their prior group-by-group path; this
-migration does not expand those domains. Basis identity/family attestations
+or external host `ResourceBudget` objects. Other facade calls with an external
+`ResourceBudget` retain the prior group-by-group path. Basis identity/family attestations
 still belong to the caller, and this API does not certify CBS accuracy or add a
 CLI workflow.
 

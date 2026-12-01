@@ -102,6 +102,10 @@ an aggregate host shortage still rejects the plan. Older libraries missing
 capacity queries. This does not change the CLI's default core start or
 fitted/CUDA planning.
 
+Hückel uses the checked per-system estimate as its default local cap. An
+explicit smaller cap skips an oversized seed and removes its reservation;
+a whole-endpoint budget still needs to cover every admitted seed.
+
 With an already-loaded library exposing `generativeqc_resource_compose_v1`,
 runtime `plan_resources(..., library=library)`, calculator estimation and
 budgeted preparation use the shared C++ resource composition engine. The native
@@ -449,6 +453,16 @@ and is available in CPU-only libraries. CUDA host bounds include independent
 solver, matrix and structured binding reservations; host-unfused XC matrices
 are retained, while setup and host XC tiles are serialized workspace. CUDA
 shapes do not inherit CPU integral fourth powers or through-g admission.
+
+The selected-inventory Direct CUDA KS host lease also authenticates the
+physical Direct LDA/PBE descriptor before copying topology. Energy plans retain
+energy-only semantics. A force plan additionally requires native prepared
+force support for every item, charges each force controller's native
+`CudaStationaryCapacity::ao_map_host_bytes`, and reserves the `3*Natom` double
+force output as serialized workspace. The force request uses an additive
+private prepare bridge; older libraries retain the energy-only bridge. Neither
+route admits Hessians, fitted providers, corrections, or Python compatibility
+force consumers.
 
 Python supplies its snapshot-grid and force-consumer retained allowances once
 per fleet; they coexist with every preparation and replay. The energy-only

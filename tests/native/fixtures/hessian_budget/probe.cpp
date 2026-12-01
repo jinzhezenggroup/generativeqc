@@ -1,5 +1,39 @@
+#include "dft/cuda_ks_projection_capacity.hpp"
+
 int main() {
   using namespace generativeqc;
+  {
+    namespace capacity = dft::projection_capacity;
+    constexpr std::size_t order = 260, atoms = 26, occupied = 13, points = 19968, tile = 128;
+    constexpr std::size_t rotations = occupied * (order - occupied), coordinates = 3 * atoms;
+    constexpr auto grid_terms = points * (4 * order * order + 5 * rotations * rotations);
+    constexpr auto metric_terms =
+        coordinates * order * order +
+        points * (28 * order * order + 4 * order * occupied + 5 * rotations * coordinates);
+    constexpr auto metric_bytes = sizeof(double) * (rotations * coordinates + 3 * order * order +
+                                                    32 * order * tile + 5 * coordinates * tile) +
+                                  sizeof(int) * (atoms + 2);
+    assert(capacity::fitted_grid(order, occupied, points, 5, grid_terms));
+    assert(!capacity::fitted_grid(order, occupied, points, 5, grid_terms - 1));
+    constexpr std::size_t auxiliary = 640;
+    constexpr auto coulomb_terms =
+        auxiliary * (order * order + order * order * occupied + order * rotations +
+                     auxiliary * rotations + rotations * rotations);
+    assert(capacity::fitted_coulomb(order, occupied, auxiliary, coulomb_terms));
+    assert(!capacity::fitted_coulomb(order, occupied, auxiliary, coulomb_terms - 1));
+    capacity::Metric plan;
+    assert(!capacity::metric(order, atoms, occupied, points, tile, metric_terms, metric_bytes - 1,
+                             plan));
+    assert(!capacity::metric(order, atoms, occupied, points, tile, metric_terms - 1, metric_bytes,
+                             plan));
+    assert(!capacity::metric(capacity::blas_limit / 3 + 1, atoms, occupied, points, tile,
+                             metric_terms, metric_bytes, plan));
+    assert(plan.bytes == 0);
+    assert(
+        capacity::metric(order, atoms, occupied, points, tile, metric_terms, metric_bytes, plan));
+    assert(plan.coordinates == coordinates && plan.rotations == rotations &&
+           plan.bytes == metric_bytes);
+  }
   methods::PreparedBatch batch;
   dft::CudaKsFinalStateToken token;
   using Mode = dft::CudaKsWb97mvHessianMode;
@@ -31,6 +65,40 @@ int main() {
     }
     assert(stub::live_bytes == 0);
     stub::canonical_source_limit = false;
+  }
+  {
+    dft::CudaKsWb97mvHessianOptions options;
+    options.max_resident_cpks_bytes = 0;
+    options.max_frozen_exact_bytes = 0;
+    options.max_frozen_core_bytes = 0;
+    std::string detail;
+    const auto prepare_and_measure = [&] {
+      dft::CudaKsWb97mvHessian owner;
+      assert(owner.prepare(batch, 0, token, Mode::dense_only, options, detail) ==
+             GENERATIVEQC_STATUS_SUCCESS);
+      const auto work = owner.work();
+      assert(work.device_bytes == stub::live_bytes);
+      return work;
+    };
+    const auto replay = prepare_and_measure();
+    assert(stub::point_arena_request == 0 && stub::allocations.empty());
+    stub::moving_jacobian = true;
+    const auto retained = prepare_and_measure();
+    const auto larger_arena = stub::point_arena_request;
+    assert(larger_arena > 0 && stub::allocations.empty());
+    assert(retained.grid.workspace_bytes ==
+           replay.grid.workspace_bytes + stub::moving_jacobian_bytes);
+    assert(retained.device_bytes == replay.device_bytes + stub::moving_jacobian_bytes);
+
+    stub::point_arena_request = 0;
+    stub::refuse_point_arena = true;
+    const auto fallback = prepare_and_measure();
+    assert(stub::point_arena_request == larger_arena);
+    assert(fallback.grid.workspace_bytes == replay.grid.workspace_bytes);
+    assert(fallback.device_bytes == replay.device_bytes);
+    assert(stub::live_bytes == 0 && stub::allocations.empty());
+    stub::moving_jacobian = stub::refuse_point_arena = false;
+    stub::point_arena_request = 0;
   }
   {
     stub::df = true;

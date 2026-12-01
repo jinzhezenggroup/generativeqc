@@ -112,6 +112,9 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         generativeqc_batch_get_last_fock_builds=Mock(
             return_value=_native.STATUS_NOT_IMPLEMENTED
         ),
+        generativeqc_batch_get_item_failure_detail_v1=Mock(
+            return_value=_native.STATUS_NOT_IMPLEMENTED
+        ),
         generativeqc_batch_get_scf_diagnostic=Mock(
             return_value=_native.STATUS_NOT_IMPLEMENTED
         ),

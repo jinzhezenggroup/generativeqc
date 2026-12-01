@@ -197,8 +197,10 @@ planner/source tests alone do not qualify a GPU endpoint.
 
 Native compilation requires a C++/CUDA toolchain and a verified compiler-cache
 launcher. `cache`, `max_bytes`, `max_work`, `max_nodes` and `compile_timeout`
-control artifacts, resources and finite compiler lifetime. Forward and
-derivative programs pass the same backend admission. Native CPU supports float64
+control artifacts, resources and finite compiler lifetime. `max_nodes` is a
+positive signed 64-bit budget (default 4096); increasing it does not increase
+the byte, work, or compiler-time budgets. Forward and derivative programs
+pass the same backend admission. Native CPU supports float64
 contractions, shape/index transforms, reductions and finite-domain `exp`, `log`,
 `sqrt` and exact `pow`; CUDA admits float32 and float64 for these scalar functions.
 The materializing CPU backend also accepts one-byte Boolean inputs, constants,
@@ -277,6 +279,36 @@ control tensors; unary plus does not turn them into numeric data.
 `moveaxis`, `flip`, `roll` and `repeat`. `expand_dims` accepts the 2025.12 multi-axis tuple
 form, and `permute_dims` accepts negative axes; all reuse existing TensorIR
 reshape, transpose, broadcast and gather semantics.
+
+Captured `concat` and `stack` accept a static list or tuple of 1–64 generic
+arrays. `concat` joins on a signed axis (`None` flattens each input in row-major
+order); the other dimensions must match. `stack` inserts a signed axis and
+requires identical input shapes. Empty dimensions are allowed. The reference
+backend accepts Boolean-only inputs or finite real inputs with float32/float64
+promotion. Native CPU forward execution accepts Boolean-only or float64-only
+joins; float64 supports first-order JVP and VJP. Explicit native CUDA accepts
+finite float32/float64, including explicit promotion, and first-order JVP/VJP;
+it rejects Boolean joins. Scientific index domains are not reinterpreted.
+
+Captured `linalg.diagonal` and `linalg.trace` operate on the last two axes of
+real arrays. Generic matrices may be rectangular or batched and take a static
+signed `offset`; off-matrix diagonals are empty and sum to zero. The static
+gather is limited to 65,536 diagonal entries per matrix. Scientific matrices
+require zero offset and identical row/column index domains. A generic trace
+accepts an explicit real `dtype`; that cast must also be admitted by the chosen
+backend. `linalg.outer` takes two real vectors. The `linalg` aliases for
+`matmul`, `matrix_transpose`, `tensordot` and `vecdot` follow their top-level
+capture contracts. Solvers, decompositions and FFT remain eager-only.
+
+Ordinary `compile(backend="cuda")` uses explicit host input/output staging.
+For a `PreparedResident` TensorIR plan, `upload_cuda_dlpack(resident, name,
+source)` instead accepts an exact-shape, exact-dtype CUDA float32/float64 producer
+through CuPy. Both devices must match, and storage must be aligned and
+C-contiguous. The resident stream waits on the DLPack consumer stream, stages an
+explicit device-to-device copy, and finishes before the call returns. No host
+array is copied or retained. The existing resident finite/symmetry checks run
+before executing the program. This does not expose the resident output arena as
+DLPack or change eager CPU support.
 
 Captured `repeat` accepts a static nonnegative Python integer count and a signed
 axis, or `axis=None` to flatten in row-major order. Scalar inputs use `axis=None`.
@@ -779,10 +811,12 @@ second order binds directional gradient sources to existing response solvers. A 
 compiled owner's source bindings; it is not a standalone TensorIR executable
 with only the user's original inputs.
 
-Configuration requires a nonempty tuple of at most 256 nuclei, a valid
-method-specific electron/spin occupation, an admitted Gaussian basis, float64
-coordinates, finite positive tolerances and bounded iteration counts. Restricted
-RHF specifically requires a positive even electron count and singlet multiplicity.
+Configuration requires a nonempty tuple of nuclei whose count fits the native
+system descriptor, a valid method-specific electron/spin occupation, an admitted
+Gaussian basis, float64 coordinates, finite positive tolerances and bounded
+iteration counts. The tensor and scientific owners independently admit the actual
+shape and resource demand; the frontend imposes no fixed nucleus ceiling.
+Restricted RHF requires a positive even electron count and singlet multiplicity.
 Scientifically annotated coordinates must use complete, spin-independent `atom`
 and `cartesian` index spaces; matching AO/orbital extents do not authorize a
 nuclear-coordinate binding. These domains survive native snapshots and AD.
@@ -790,11 +824,14 @@ Density fitting, unrestricted methods and ECPs are admitted *only* when the
 selected native Calculator supports the exact requested basis, backend and
 analytic derivative; the generic interface does not create missing scientific
 capabilities. Nested molecular dependencies in geometry remain unsupported.
-Capture admits at most 16 distinct molecular sources. Native
-nonconvergence, basis/derivative/resource errors propagate without publication
-or fallback. `resource_budget` is the existing `ResourceBudget` for native method
-preflight; the compiler's `max_bytes`/`max_work`/`max_nodes` bound **tensor algebra**,
-not the independent SCF/J/K endpoint's work or resident memory.
+For each specialization, capture checks the combined source geometry graphs
+against `max_nodes`, and the source metadata and numeric snapshots against
+`max_bytes`, independently of the tensor algebra plan. Repeated identical
+sources share one record; there is no fixed limit on distinct sources. Native
+nonconvergence and basis, derivative, or resource errors propagate without
+publication or fallback. `resource_budget` remains the `ResourceBudget` for
+native method preflight. The compiler budgets do not bound native SCF/J/K work
+or resident memory.
 
 `backend="cuda"` must be selected on both `MolecularModel` and `compile`/AD, with the same
 logical `device`. The interface stages host coordinates/results, not resident

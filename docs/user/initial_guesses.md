@@ -233,9 +233,11 @@ Changing the policy of an existing prepared batch requires preparing a new batch
 ## Bounds and fallback
 
 `maximum_numeric_bytes` bounds the preliminary phase's numeric payload using a
-conservative preflight. Its 256 MiB default is an **additional-phase** limit,
-not a process-RSS or whole-calculation budget. Object headers, allocator/BLAS
-storage and the retained target owner are outside that narrow cap.
+conservative preflight. MINAO and Hückel default to the checked per-system
+preparation bound, so a fixed byte cap does not exclude larger bases. HF and
+LDA default to 256 MiB. An explicit positive cap still skips preparation
+when it is below the estimate. Object headers, allocator/BLAS storage and the
+retained target owner are outside this cap.
 
 For a whole-endpoint host budget, use the ordinary `ResourceBudget`. For
 HF/LDA the planner conservatively composes the complete preparation inventory

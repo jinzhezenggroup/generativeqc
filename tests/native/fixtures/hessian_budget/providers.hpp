@@ -17,13 +17,28 @@
 #include "dft/hessian_aot.hpp"
 #include "generated_dispersion_scalar.hpp"
 
+namespace stub {
+inline bool moving_jacobian = false, refuse_point_arena = false;
+inline std::size_t point_arena_request{};
+inline constexpr std::size_t moving_jacobian_bytes = 1024;
+}  // namespace stub
+
 namespace generativeqc::runtime {
 /** Route the owner's ledger-aware allocation calls through the same instrumented
- * host CUDA double as its mocked providers. Real ledger admission is tested
- * separately at the public CUDA endpoint. */
+ * host CUDA double as its mocked providers. The double has no host ledger, so
+ * it only simulates device allocation failures. */
+inline cudaError_t resource_cuda_malloc(void** output, std::size_t bytes,
+                                        bool* host_oom = nullptr) {
+  if (host_oom) {
+    *host_oom = false;
+    stub::point_arena_request = bytes;
+    if (stub::refuse_point_arena) return cudaErrorMemoryAllocation;
+  }
+  return cudaMalloc(output, bytes);
+}
 template <class T>
 inline cudaError_t resource_cuda_malloc(T** output, std::size_t bytes) {
-  return cudaMalloc(reinterpret_cast<void**>(output), bytes);
+  return resource_cuda_malloc(reinterpret_cast<void**>(output), bytes);
 }
 inline cudaError_t resource_cuda_free(void* pointer) { return cudaFree(pointer); }
 namespace cuda_trace {
@@ -169,6 +184,10 @@ cudaError_t cuda_wb97mv_grid_workspace(const CudaWb97mvGridShape&, const CudaWb9
   bytes = o.replay_nuclear_maps && o.max_workspace_bytes >= stub::grid_parallel()
               ? stub::grid_parallel()
               : stub::grid_scalar();
+  if (stub::moving_jacobian && o.replay_nuclear_maps &&
+      o.max_point_linearization_bytes >= stub::moving_jacobian_bytes &&
+      o.max_workspace_bytes - bytes >= stub::moving_jacobian_bytes)
+    bytes += stub::moving_jacobian_bytes;
   return cudaSuccess;
 }
 CudaWb97mvGridResponse::CudaWb97mvGridResponse() = default;

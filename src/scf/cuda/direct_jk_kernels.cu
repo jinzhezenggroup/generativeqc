@@ -509,11 +509,12 @@ __global__ void store_coulomb_pair_rows(const std::int32_t* pairs, CanonicalPair
                                         std::size_t first_begin, std::size_t first_count,
                                         std::size_t second_begin, std::size_t second_count,
                                         bool same_bucket, std::size_t count, const double* source,
-                                        double* rows, std::size_t stride) {
+                                        double* rows, std::size_t stride, std::size_t work_begin) {
   for (std::size_t index = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; index < count;
        index += std::size_t(blockDim.x) * gridDim.x) {
     std::size_t first{}, second{};
-    canonical_pair_indices(index, first_count, second_count, same_bucket, pair_rows, first, second);
+    canonical_pair_indices(work_begin + index, first_count, second_count, same_bucket, pair_rows,
+                           first, second);
     first += first_begin;
     second += second_begin;
     if (pair_rows.order) {
@@ -1457,14 +1458,15 @@ void launch_store_coulomb_pair_rows(cudaStream_t stream, const std::int32_t* pai
                                     CanonicalPairRows pair_rows, std::size_t first_begin,
                                     std::size_t first_count, std::size_t second_begin,
                                     std::size_t second_count, bool same_bucket, std::size_t count,
-                                    const double* source, double* rows, std::size_t stride) {
+                                    const double* source, double* rows, std::size_t stride,
+                                    std::size_t work_begin) {
   if (!count) return;
   constexpr unsigned threads = 128;
   const auto blocks =
       static_cast<unsigned>(std::min<std::size_t>((count + threads - 1) / threads, 4096));
-  store_coulomb_pair_rows<<<blocks, threads, 0, stream>>>(pairs, pair_rows, first_begin,
-                                                          first_count, second_begin, second_count,
-                                                          same_bucket, count, source, rows, stride);
+  store_coulomb_pair_rows<<<blocks, threads, 0, stream>>>(
+      pairs, pair_rows, first_begin, first_count, second_begin, second_count, same_bucket, count,
+      source, rows, stride, work_begin);
 }
 
 void launch_coulomb_pair_action(cudaStream_t stream, const double* rows, std::size_t stride,

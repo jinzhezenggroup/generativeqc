@@ -5,17 +5,17 @@ from __future__ import annotations
 import ctypes as ct
 import itertools
 import json
+import os
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc_compiler.integral.factorized_matrix import emit_factorized_matrix_cpu
-from generativeqc_compiler.integral.factorized_second import emit_factorized_second
 from generativeqc_compiler.integral.one_electron_cpu import emit_one_electron_cpu
 from generativeqc_compiler.integral.one_electron_mixed import (
     emit_one_electron_mixed_cpu,
@@ -27,10 +27,6 @@ from generativeqc_compiler.method.host_hessian_aot import (
 )
 from generativeqc_compiler.method.spec import resolve_method
 
-from tools.generate_factorized_second import (
-    emit_first_cpu_source,
-    emit_value_cpu_source,
-)
 from tools.generate_host_nuclear_integrals import generate
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,16 +46,16 @@ def _method(spins: int) -> bytes:
     ).identity.encode()
 
 
-def test_map_generation_requires_the_declared_projection_and_no_runtime(
-    tmp_path: Path,
-) -> None:
-    """An exact linked closure is required without importing runtime or oracles."""
+def test_map_generation_requires_the_declared_projection() -> None:
+    """A missing integral-direction leaf must not produce a partial map."""
     payload = json.loads((ROOT / "manifests/host_hessian_aot_b3lyp.json").read_text())
     payload["arrays"] = ["xc", "coefficient_response"]
     with pytest.raises(ValueError, match="explicit integral_direction leaf"):
         generate(payload)
-    inventory = ROOT / "manifests/host_hessian_aot_b3lyp.json"
-    output = tmp_path / "maps.hpp"
+
+
+def _run_build_generator(tool: str, *arguments: str | Path) -> None:
+    """Generate actual probe inputs without importing runtime or oracle packages."""
     script = (
         "import importlib.abc, runpy, sys\n"
         "class Guard(importlib.abc.MetaPathFinder):\n"
@@ -67,52 +63,22 @@ def test_map_generation_requires_the_declared_projection_and_no_runtime(
         "  if fullname.split('.')[0] in {'generativeqc', 'pyscf', 'cupy', 'torch'}:\n"
         "   raise RuntimeError('forbidden build-time dependency: ' + fullname)\n"
         "sys.meta_path.insert(0, Guard())\n"
-        f"sys.argv = ['generator', '--inventory', {str(inventory)!r}, '--output', {str(output)!r}]\n"
-        f"runpy.run_path({str(ROOT / 'tools/generate_host_nuclear_integrals.py')!r}, run_name='__main__')\n"
+        "sys.argv = sys.argv[1:]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
     )
     subprocess.run(
-        [sys.executable, "-I", "-c", script],
+        [sys.executable, "-I", "-c", script, str(ROOT / "tools" / tool), *arguments],
         check=True,
         capture_output=True,
         text=True,
         timeout=120,
     )
-    assert output.read_text() == generate(json.loads(inventory.read_text()))
 
 
-def test_factorized_source_generation_has_no_runtime_or_oracle_dependency(
-    tmp_path: Path,
-) -> None:
-    """Actual build-only generation works in an isolated import-guarded process."""
-    output = tmp_path / "factorized.hpp"
-    first_output = tmp_path / "factorized_first.cpp"
-    value_output = tmp_path / "factorized_value.cpp"
-    matrix_output = tmp_path / "factorized_matrix.cpp"
-    script = (
-        "import importlib.abc, runpy, sys\n"
-        "class Guard(importlib.abc.MetaPathFinder):\n"
-        " def find_spec(self, fullname, path=None, target=None):\n"
-        "  if fullname.split('.')[0] in {'generativeqc', 'pyscf', 'cupy', 'torch'}:\n"
-        "   raise RuntimeError('forbidden build-time dependency: ' + fullname)\n"
-        "sys.meta_path.insert(0, Guard())\n"
-        f"sys.argv = ['generator', '--output', {str(output)!r}, '--first-output', {str(first_output)!r}, '--value-output', {str(value_output)!r}, '--matrix-output', {str(matrix_output)!r}]\n"
-        f"runpy.run_path({str(ROOT / 'tools/generate_factorized_second.py')!r}, run_name='__main__')\n"
-    )
-    subprocess.run(
-        [sys.executable, "-I", "-c", script],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    assert output.read_text() == emit_factorized_second()
-    assert matrix_output.read_text() == emit_factorized_matrix_cpu()
-
-
-@pytest.fixture(scope="module")
-def native(tmp_path_factory: Any, required_native_cxx: Any, policy_library: Any) -> Any:
+def _build_native_probe(
+    directory: Path, compiler: Any, core: Path, *, jobs: int = 1
+) -> Path:
     """Compile current consumer, shared S/T/V and selected exact Graph leaves."""
-    directory = tmp_path_factory.mktemp("host-nuclear-integrals")
     payload = json.loads((ROOT / "manifests/host_hessian_aot_b3lyp.json").read_text())
     payload["arrays"] = ["xc", "coefficient_response", "integral_direction"]
     inventory = parse_inventory(payload)
@@ -123,19 +89,33 @@ def native(tmp_path_factory: Any, required_native_cxx: Any, policy_library: Any)
         sources.append(source)
     registry = directory / "registry.cpp"
     registry.write_text(emit_registry(inventory))
-    (directory / "host_nuclear_integral_maps.hpp").write_text(generate(payload))
+    probe_inventory = directory / "host_nuclear_integrals.json"
+    probe_inventory.write_text(json.dumps(payload))
+    _run_build_generator(
+        "generate_host_nuclear_integrals.py",
+        "--inventory",
+        probe_inventory,
+        "--output",
+        directory / "host_nuclear_integral_maps.hpp",
+    )
     (directory / "generated_one_electron_cpu.hpp").write_text(emit_one_electron_cpu())
-    (directory / "host_factorized_second.hpp").write_text(emit_factorized_second())
     first_source = directory / "host_factorized_first.cpp"
-    first_source.write_text(emit_first_cpu_source())
     value_source = directory / "host_factorized_value.cpp"
-    value_source.write_text(emit_value_cpu_source())
     matrix_source = directory / "host_factorized_matrix.cpp"
-    matrix_source.write_text(emit_factorized_matrix_cpu())
+    _run_build_generator(
+        "generate_factorized_second.py",
+        "--output",
+        directory / "host_factorized_second.hpp",
+        "--first-output",
+        first_source,
+        "--value-output",
+        value_source,
+        "--matrix-output",
+        matrix_source,
+    )
     mixed_source = directory / "one_electron_mixed.cpp"
     mixed_source.write_text(emit_one_electron_mixed_cpu())
-    core = Path(policy_library._name).resolve()
-    library = required_native_cxx.build_shared(
+    return compiler.build_shared(
         [
             first_source,
             value_source,
@@ -146,7 +126,7 @@ def native(tmp_path_factory: Any, required_native_cxx: Any, policy_library: Any)
             ROOT / "src/dft/host_nuclear_integrals.cpp",
             ROOT / "tests/native/host_nuclear_integrals_probe.cpp",
         ],
-        directory / "integrals.so",
+        directory / "integrals.pending.so",
         compile_args=[
             "-std=c++20",
             "-O2",
@@ -162,7 +142,25 @@ def native(tmp_path_factory: Any, required_native_cxx: Any, policy_library: Any)
         ],
         link_args=[str(core), "-Wl,-rpath," + str(core.parent)],
         compile_timeout=600,
+        jobs=jobs,
     )
+
+
+@pytest.fixture(scope="module")
+def native(
+    compiled_probe: Any,
+    required_native_cxx: Any,
+    policy_library: Any,
+) -> Any:
+    """Share one immutable probe per local xdist run; load it in each worker."""
+    core = Path(policy_library._name).resolve()
+
+    def build(directory: Path) -> Path:
+        compiler = replace(required_native_cxx, base_dir=directory.parent)
+        jobs = min(4, int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1")))
+        return _build_native_probe(directory, compiler, core, jobs=jobs)
+
+    library = compiled_probe("host-nuclear-integrals", build)
     loaded = ct.CDLL(str(library))
     loaded.host_integral_error.restype = ct.c_char_p
     loaded.host_integral_create.argtypes = [

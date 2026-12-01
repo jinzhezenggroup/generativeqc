@@ -80,12 +80,20 @@ def test_binary_request_rejects_ambiguous_selectors(
     assert policy.request(setting) == -1
 
 
-@pytest.mark.parametrize("atoms", [0, 1, 24, 32, 33, 48, 96, 128, 129, 1 << 40])
+_EXPONENT_ATOM_LIMIT = ((1 << 31) - 2) // 1074
+
+
+@pytest.mark.parametrize(
+    "atoms",
+    [0, 1, 32, 96, 128, 129, _EXPONENT_ATOM_LIMIT, _EXPONENT_ATOM_LIMIT + 1, 1 << 40],
+)
 def test_binary_admission_cannot_acquire_storage_or_alias_primitive(
     policy: ct.CDLL, atoms: int
 ) -> None:
     for phased, centers, primitive in product((False, True), repeat=3):
-        expected = 0 < atoms <= 128 and phased and centers and not primitive
+        expected = (
+            0 < atoms <= _EXPONENT_ATOM_LIMIT and phased and centers and not primitive
+        )
         assert policy.eligible(atoms, phased, centers, primitive) == expected
 
 
@@ -142,14 +150,15 @@ def test_scaled_policy_is_an_authenticated_checkout_and_wheel_input() -> None:
     assert (root / asset).is_file()
 
 
-def test_scaled_resource_bound_does_not_extend_the_stationary_atom_domain() -> None:
+def test_wider_stationary_cooperation_keeps_phased_storage_optional() -> None:
+    """Shared-memory cooperation does not itself reserve global phase storage."""
     from generativeqc_compiler.common.cuda_target import cuda_target_info
     from generativeqc_compiler.method.stationary_resources import (
         plan_stationary_cuda_resources,
     )
 
     shape = {
-        "atoms": 128,
+        "atoms": 129,
         "aos": 4,
         "primitives": 4,
         "points": 256,
@@ -158,8 +167,17 @@ def test_scaled_resource_bound_does_not_extend_the_stationary_atom_domain() -> N
         "sources": 8,
         "target": cuda_target_info("sm_120"),
         "budget_bytes": 256 << 20,
-        "phased_becke": True,
     }
-    assert plan_stationary_cuda_resources(**shape).phased_becke_bytes > 0
-    with pytest.raises(ValueError, match="atoms exceeds resource caps"):
-        plan_stationary_cuda_resources(**{**shape, "atoms": 129})
+    bounded = plan_stationary_cuda_resources(**shape)
+    assert bounded.becke_threads_per_point > 1
+    assert bounded.phased_becke_bytes == 0
+
+    phased = plan_stationary_cuda_resources(**shape, phased_becke=True)
+    assert phased.phased_becke_bytes > 0
+    assert phased.geometry_lanes == bounded.geometry_lanes == shape["points"]
+    assert phased.becke_shared_bytes == bounded.becke_shared_bytes
+
+    tight = plan_stationary_cuda_resources(
+        **{**shape, "budget_bytes": phased.allocation_bytes - 1}, phased_becke=True
+    )
+    assert tight == bounded
