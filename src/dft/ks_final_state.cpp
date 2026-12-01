@@ -104,9 +104,9 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                                     ? nullptr
                                     : semilocal_family_metadata_from_code(model.functional);
   if (!split_hybrid && !point_program && !family_metadata) return false;
-  const auto family =
-      split_hybrid ? SemilocalFamily::R2scan
-                   : (point_program ? SemilocalFamily::Lda : family_metadata->family);
+  const auto family = split_hybrid
+                          ? SemilocalFamily::R2scan
+                          : (point_program ? SemilocalFamily::Lda : family_metadata->family);
   const bool scalable_semilocal =
       family_metadata && family_metadata->component_coefficients_are_native_scales;
   const bool wb97mv = family_metadata && family == SemilocalFamily::Wb97mv;

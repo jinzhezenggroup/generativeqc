@@ -333,8 +333,8 @@ std::unique_ptr<PreparedBatch> prepare_batch(
                         "named KS resources require a DFT carrier");
     return detail::prepare_composed_dft_batch(
         definition.provider.domain, context, std::move(systems), descriptor, flags, auxiliary_basis,
-        dispersion, dispersion_bytes, cpu_packed_eri_bytes, cold_damping,
-        cpu_shell_eri_cache_bytes, std::move(user_point));
+        dispersion, dispersion_bytes, cpu_packed_eri_bytes, cold_damping, cpu_shell_eri_cache_bytes,
+        std::move(user_point));
   }
   return definition.prepare_batch(definition.provider.domain, context, std::move(systems),
                                   descriptor, flags, auxiliary_basis);

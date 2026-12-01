@@ -344,9 +344,9 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
     if (user_point) {
       // CPU AO capacity controls storage, not the admitted XC composition.
       const bool base_options = ks_input->struct_size == sizeof(generativeqc_ks_options);
-      const bool ao_cache_only =
-          ao_cache_options && ao_cache_options->base.version == 0 &&
-          ao_cache_options->base.reserved == 0 && ao_cache_options->base.grid == nullptr;
+      const bool ao_cache_only = ao_cache_options && ao_cache_options->base.version == 0 &&
+                                 ao_cache_options->base.reserved == 0 &&
+                                 ao_cache_options->base.grid == nullptr;
       if ((!base_options && !ao_cache_only) ||
           ks_input->spin_channels != legacy_plan->spin_channels ||
           ks_input->semilocal_component_count || ks_input->exchange_term_count ||

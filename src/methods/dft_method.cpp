@@ -4566,8 +4566,8 @@ std::unique_ptr<PreparedBatch> prepare_composed_dft_batch(
     std::uint64_t cpu_shell_eri_cache_bytes,
     std::shared_ptr<const dft::SemilocalPointProgram> user_point) {
   return prepare_ks_batch(capabilities, context, std::move(systems), descriptor, flags,
-                         auxiliary_basis, dispersion, maximum_bytes, cpu_packed_eri_bytes,
-                         cold_damping, cpu_shell_eri_cache_bytes, std::move(user_point));
+                          auxiliary_basis, dispersion, maximum_bytes, cpu_packed_eri_bytes,
+                          cold_damping, cpu_shell_eri_cache_bytes, std::move(user_point));
 }
 
 }  // namespace generativeqc::methods::detail
