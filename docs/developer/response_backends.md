@@ -108,8 +108,11 @@ performing a second final-state export. Coulomb compatibility statistics report 
 traffic. Borrowed SCF/eigensolver storage, preparation temporaries, host arrays
 and solver workspace, CUDA context and library-private memory are outside the
 retained response device budget. The generic `solve(response, ...)` compatibility
-adapter and blocked/recycled `solve_many` still own host orbital/Krylov vectors;
-their existence does not change the native scalar endpoint's transfer contract.
+adapter, blocked `solve_many`, and recycled calls outside the native host
+admission gate still own host orbital/Krylov vectors; their existence does not
+change the native scalar endpoint's transfer contract. Eligible automatic CPU
+recycled schedules use the native response sequence controller, while their
+method callbacks and result publication remain Python-owned.
 This increment does not qualify resident CPKS density/W reconstruction, nuclear
 RHS preparation, molecular HVP/Hessian, or complete endpoint performance.
 Native results do not export an Arnoldi basis/history or infer separately timed
@@ -175,9 +178,11 @@ non-RHF resident operators are not qualified and fail closed.
 all three strategies; each solution is still returned on the host. Block Arnoldi
 uses the same vector-engine operations as scalar GMRES: twice-reorthogonalized
 thin QR followed by an SVD of its small factor determines the new range. Neither
-a long host block nor Gram normal equations are constructed. The initial
-sequential/recycled RHS-rank diagnostic still runs a value-only host SVD on
-already-host API inputs; small projected block factors also stay on the host.
+a long host block nor Gram normal equations are constructed. The initial rank
+diagnostic remains a value-only host SVD for blocked solves and recycled calls
+outside the native host admission gate; small projected block factors also
+stay on the host. Eligible automatic recycled CPU requests run their rank
+diagnostic inside the native controller.
 
 An automatic recycled space follows the selected vector engine and releases its
 retained leases on every exit. For reuse across calls, pass

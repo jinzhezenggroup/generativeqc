@@ -755,7 +755,10 @@ membership. The CPU point bridge remains unscaled semilocal; CUDA also requires
 generated component-scaling capability for non-unit X/C weights and admits
 authenticated full-range exact exchange. CUDA `solve` defaults to the native
 resident single-RHS endpoint; explicit `solve_resident` requires CUDA. Generic
-`solve(response, ...)` and blocked/recycled `solve_many` retain host vectors.
+`solve(response, ...)`, blocked `solve_many`, and recycled calls outside the
+native host admission gate retain host vectors. Eligible automatic CPU recycled
+`solve_many` calls use the native sequence controller; Python continues to own
+their validated physical callbacks and result publication.
 Tau, range-separated exchange, nonlocal, DF and ECP response sources remain
 unsupported. This is not blanket support for arbitrary functionals or spin.
 See [native response backend boundaries](../developer/response_backends.md).

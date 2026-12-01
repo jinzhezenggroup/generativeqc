@@ -36,8 +36,10 @@ native LDA/PBE RKS state to those owners using an exact J-only `FockPlan`.
 `tools/generativeqc_response` retains compatibility exports, UKS/spin-specific
 adapters and response backends not yet migrated. Eligible CPU host Krylov solves use the shared native GMRES controller; eligible
 CPU recycle-vector storage, projection and replacement use the native recycle
-owner described below. Python retains method callbacks and multi-RHS scheduling,
-and selected operator backends execute native J/K. This split
+owner described below. Eligible automatic CPU sequential and recycled
+multi-RHS schedules also run in native response controllers; Python retains
+method callbacks, explicit/unsupported compatibility schedules, and selected
+operator backends execute native J/K. This split
 lets downstream property, Hessian, and correlated-gradient code reuse one
 scientific owner without making installed runtime code depend on repository
 `tools.*`.
@@ -303,7 +305,9 @@ storage is charged by batch admission and method-owned scratch is separate.
 Positive-dimensional CPU host-vector calls to `solve` use the shared C++
 `response::solve_gmres` controller when the installed library exposes the public
 response protocol. This also covers the individual solves in sequential and
-recycled `solve_many`. The C++ owner performs Arnoldi orthogonalization,
+recycled `solve_many`. For eligible automatic recycled calls, the native
+sequence controller also owns RHS-rank diagnosis, prefix admission,
+projection/replacement, and solve ordering. The C++ owner performs Arnoldi orthogonalization,
 right-preconditioned Givens solves, true-residual acceptance and bounded storage
 admission; method-specific physical actions and live-reference checks retain
 their existing owners. See the [native API](../reference/native_api.md#response-controller)
@@ -319,9 +323,11 @@ scheduling is also native: the controller streams an admitted prefix through
 the existing bound response owner, then publishes workspace refusals for the
 remaining tail without applying its operators. It validates live leases even
 for zero RHS and refused requests. Eligible CPU recycle-space projection and
-replacement use the native owner described below. Recycled/block scheduling
-and the value-only RHS-rank SVD remain Python-owned; this is not a complete
-native molecular Hessian/HVP endpoint.
+replacement use the native owner described below. The eligible automatic CPU
+recycled schedule and its value-only RHS-rank diagnostic are native as well.
+Blocked solves and recycled calls outside the native host admission gate retain
+their bounded Python schedule; this is not a complete native molecular
+Hessian/HVP endpoint.
 
 The sequence bridge borrows validated FP64 RHS storage read-only, supporting
 positive element-aligned strides and repeated columns. A noncontiguous column
@@ -445,10 +451,11 @@ errors never retry Python arithmetic.
 Native telemetry measures owned numeric arrays, including failed attempts;
 caller copies, Python/allocator bookkeeping and physical provider storage have
 separate lifetimes and budgets. This is not complete physical endpoint resource
-authority. Eligible CPU host GMRES uses the shared native controller; outer
-RHS/recycled/block scheduling, value-only rank SVD, method-specific equations and
-full stationary molecular HVP assembly retain their documented Python/compatibility
-owners. CUDA/resident engines are not
+authority. Eligible CPU host GMRES uses the shared native controller. Blocked
+scheduling, method-specific equations and full stationary molecular HVP assembly
+retain their documented Python/compatibility owners. Eligible automatic recycled
+CPU scheduling and rank diagnosis use the native response controller.
+CUDA/resident engines are not
 admitted by this CPU cutover.
 
 ### Actual-path evidence and residency boundaries

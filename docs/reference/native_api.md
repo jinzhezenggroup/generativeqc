@@ -228,8 +228,22 @@ a later callback failure; the caller-owned summary is written only on API
 success. Inspect individual convergence/reasons, not just API status.
 Solution/basis retention is charged to the schedule; publisher history copies,
 object bookkeeping and physical providers have independent budgets. This is
-not the atomic retaining native batch policy, block/recycled GMRES, or full
-molecular response/HVP assembly.
+not the atomic retaining native batch policy, block GMRES, or full molecular
+response/HVP assembly.
+
+`generativeqc_response_recycled_sequence_solve_v1` owns the automatic
+call-local recycled schedule for independent FP64 RHS columns. It performs
+RHS-rank diagnosis, response-numeric workspace admission, ordered GMRES solves,
+recycle projection/replacement and true-residual acceptance before publishing
+each result through the synchronous callback. Its caller supplies validated
+scientific action and lease-validation callbacks; it retains no input, callback
+or recycle state after return. The callback's result view expires when the
+callback returns, so retained arrays must be copied. Per-request diagnostics may
+reflect already-published prefix work if a later callback fails, while the
+summary is written only on API success. The schedule bounds its own numeric
+storage, not physical operator/provider allocations. See the
+[response architecture](../developer/response.md#installed-solver-policies)
+for the narrower Python admission gate and compatibility paths.
 
 ## Native basis projection
 
