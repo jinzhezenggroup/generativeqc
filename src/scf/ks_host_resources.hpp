@@ -11,7 +11,9 @@
 #include "dft/host_force_resources.hpp"
 #include "integrals/packed_spherical_eri.hpp"
 #include "scf/cuda/eigensolver_types.hpp"
+#include "scf/default_controls.hpp"
 #include "scf/eigensolver_workspace.hpp"
+#include "scf/ks_cuda_schedule_host_capacity.hpp"
 #include "tensor/cuda_binding_resources.hpp"
 
 namespace generativeqc::scf {
@@ -96,7 +98,8 @@ inline std::uint64_t cpu_ks_packed_value_bytes(std::uint64_t orbital_aos) {
  * Invalid topology and overflow throw before returning a partial inventory.
  */
 inline std::array<std::uint64_t, 16> ks_host_resources(
-    const KsHostResourceShape& shape, KsHostExecution execution = KsHostExecution::cpu) {
+    const KsHostResourceShape& shape, KsHostExecution execution = KsHostExecution::cpu,
+    std::uint64_t ao_cache_bytes = defaults::legacy_cpu_rks_ao_cache_bytes) {
   using Bytes = std::uint64_t;
   constexpr Bytes maximum = std::numeric_limits<std::int64_t>::max();
   const auto sum = [](std::initializer_list<Bytes> values) {
@@ -140,11 +143,11 @@ inline std::array<std::uint64_t, 16> ks_host_resources(
   if (forces && (shape.nonlocal_correlation || shape.maximum_angular > 3))
     throw std::invalid_argument("CPU KS force inventory requires local XC and s/p/d/f topology");
   const auto& df = shape.cpu_df;
-  if (df &&
-      (!cpu || packed_eri || shape.nonlocal_correlation || shape.ecp_terms || shape.ecp_workspace ||
-       shape.maximum_angular > 3 || !df->aos || df->cartesian_aos < df->aos || !df->shells ||
-       df->shells > df->aos || df->primitives < df->shells || df->maximum_angular > 3))
-    throw std::invalid_argument("CPU DF KS inventory requires all-electron s/p/d/f topology");
+  if (df && (!cpu || packed_eri || shape.nonlocal_correlation ||
+             ((shape.ecp_terms != 0) != (shape.ecp_workspace != 0)) || shape.maximum_angular > 3 ||
+             !df->aos || df->cartesian_aos < df->aos || !df->shells || df->shells > df->aos ||
+             df->primitives < df->shells || df->maximum_angular > 3))
+    throw std::invalid_argument("CPU DF KS inventory requires a valid s/p/d/f topology");
   const auto orbital_square = product({shape.orbital_aos, shape.orbital_aos});
   const auto cartesian_square = product({shape.cartesian_aos, shape.cartesian_aos});
   const auto orbital_fourth = cpu && !df ? product({orbital_square, orbital_square}) : 0;
@@ -233,9 +236,8 @@ inline std::array<std::uint64_t, 16> ks_host_resources(
       host_xc ? sum({product({8, tile, shape.orbital_aos, shape.first_ao_derivatives ? 4u : 1u}),
                      product({8, shape.spins, orbital_square})})
               : 0;
-  constexpr Bytes cache_cap = 64 << 20;
   const auto cache = cpu && shape.first_ao_derivatives && shape.spins == 1 &&
-                             shape.grid_points <= cache_cap / 32 / shape.orbital_aos
+                             shape.grid_points <= ao_cache_bytes / 32 / shape.orbital_aos
                          ? product({32, shape.grid_points, shape.orbital_aos})
                          : 0;
   const auto nonlocal_work = shape.nonlocal_correlation
@@ -269,7 +271,10 @@ inline std::array<std::uint64_t, 16> ks_host_resources(
                       product({8, shape.atoms, shape.atoms}), product({64, shape.atoms}), 8});
   Bytes setup = 0;
   if (df) {
-    setup = sum({df_setup, quadrature, basis});
+    // The one-electron ECP builder runs during preparation. The retained
+    // H'/S' panels are already charged to the provider; the streamed force
+    // consumes those panels instead of rebuilding the ECP operator.
+    setup = sum({df_setup, quadrature, basis, shape.ecp_workspace});
   } else if (cpu) {
     // Both spherical value sources use the same shell-quartet visitor. Keep
     // the ordinary setup allowance; only the retained value extent changes.
@@ -290,12 +295,12 @@ inline std::array<std::uint64_t, 16> ks_host_resources(
   } else {
     const auto pairs = product({shape.shells, sum({shape.shells, 1})}) / 2;
     quadrature = sum({quadrature, product({8, sum({product({4, shape.atoms}), 2 * (512 + 256)})})});
-    setup =
-        sum({product({2048, sum({1, shape.atoms, shape.shells, shape.primitives, shape.orbital_aos,
-                                 shape.cartesian_aos, pairs, product({pairs, pairs})})}),
-             product({64, sum({cartesian_square, orbital_square,
-                               product({shape.orbital_aos, shape.cartesian_aos})})}),
-             quadrature, basis, shape.ecp_workspace});
+    setup = sum({product({2048, sum({1, shape.atoms, shape.shells, shape.primitives,
+                                     shape.orbital_aos, shape.cartesian_aos})}),
+                 cuda_ks_shell_schedule_host_capacity(pairs),
+                 product({64, sum({cartesian_square, orbital_square,
+                                   product({shape.orbital_aos, shape.cartesian_aos})})}),
+                 quadrature, basis, shape.ecp_workspace});
   }
   return {metadata,
           grid,
@@ -335,10 +340,12 @@ class KsHostFleetResources {
         workspace_(checked_sum(0, workspace_floor)),
         peak_(checked_sum(retained_, workspace_)) {}
 
-  std::array<std::uint64_t, 16> append(const KsHostResourceShape& shape, std::uint64_t copies = 1,
-                                       KsHostExecution execution = KsHostExecution::cpu) {
+  std::array<std::uint64_t, 16> append(
+      const KsHostResourceShape& shape, std::uint64_t copies = 1,
+      KsHostExecution execution = KsHostExecution::cpu,
+      std::uint64_t ao_cache_bytes = defaults::legacy_cpu_rks_ao_cache_bytes) {
     if (!copies) throw std::invalid_argument("KS fleet repetition must be positive");
-    const auto item = ks_host_resources(shape, execution);
+    const auto item = ks_host_resources(shape, execution, ao_cache_bytes);
     auto next_totals = totals_;
     for (std::size_t index = 0; index < next_totals.size(); ++index)
       next_totals[index] = checked_sum(next_totals[index], checked_product(copies, item[index]));

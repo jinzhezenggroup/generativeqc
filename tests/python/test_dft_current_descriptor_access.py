@@ -37,6 +37,7 @@ def test_current_dft_descriptor_readers_compile_and_keep_defaults(
     unit = tmp_path / "descriptor.cpp"
     unit.write_text(
         r"""
+#include "generativeqc/generativeqc.h"
 #include <array>
 #include <cassert>
 #include <climits>
@@ -47,9 +48,6 @@ def test_current_dft_descriptor_readers_compile_and_keep_defaults(
 #include <stdexcept>
 #include <string_view>
 #include <vector>
-constexpr unsigned GENERATIVEQC_ABI_VERSION=1;
-constexpr int GENERATIVEQC_STATUS_ABI_MISMATCH=2,GENERATIVEQC_STATUS_NOT_IMPLEMENTED=3,GENERATIVEQC_STATUS_INVALID_ARGUMENT=4;
-constexpr unsigned GENERATIVEQC_XC_EXECUTION_DEVICE_FUSED=0,GENERATIVEQC_XC_EXECUTION_HOST_UNFUSED=1;
 struct MethodError:std::runtime_error { MethodError(int,const char* m):std::runtime_error(m){} };
 struct NativeKsExecutionPlan {bool nonlocal_correlation=false;};
 const char* expected_scf_domain(const NativeKsExecutionPlan&) {return "current-domain";}
@@ -76,32 +74,21 @@ namespace scf {struct ScfOptions {
  bool automatic_xc_tile_points=false;
  XcExecutionSchedule xc_execution_schedule=XcExecutionSchedule::DeviceFused;
 };}
-struct generativeqc_ks_options {
- std::size_t struct_size=sizeof(generativeqc_ks_options); unsigned abi_version=1;
- const char* scf_domain="current-domain"; std::uint64_t tile_points=37, force_tile_points=0;
- unsigned xc_execution_schedule=GENERATIVEQC_XC_EXECUTION_HOST_UNFUSED;
- unsigned grid_version=2,radial_points=7,angular_polar=5,angular_azimuth=9,partition_iterations=4;
- double coincident_tolerance=1e-10; const double* element_radii=nullptr; std::size_t element_radius_count=0;
-};
-struct generativeqc_ks_nonlocal_grid_options {
- generativeqc_ks_options base;
- double energy{},maximum_force{},rms_force{};
- std::uint32_t version=1,reserved=0;
- const generativeqc_ks_options* grid=nullptr;
-};
-struct generativeqc_method_descriptor {
- std::size_t struct_size=sizeof(generativeqc_method_descriptor);
- const generativeqc_ks_options* ks_options=nullptr;
-};
 """
         + grid
         + r"""
 int main() {
- generativeqc_method_descriptor d; scf::ScfOptions options; NativeKsExecutionPlan plan;
+ generativeqc_method_descriptor d{}; scf::ScfOptions options; NativeKsExecutionPlan plan;
  auto defaults=ks_grid_options(d,options,plan);
  assert(defaults==dft::default_grid_spec() && options.xc_tile_points==256);
  assert(options.automatic_xc_tile_points);
- generativeqc_ks_options input; d.ks_options=&input;
+ generativeqc_ks_options input{};
+ input.struct_size=sizeof(input); input.abi_version=GENERATIVEQC_ABI_VERSION;
+ input.scf_domain="current-domain"; input.tile_points=37;
+ input.xc_execution_schedule=GENERATIVEQC_XC_EXECUTION_HOST_UNFUSED;
+ input.grid_version=2; input.radial_points=7; input.angular_polar=5;
+ input.angular_azimuth=9; input.partition_iterations=4; input.coincident_tolerance=1e-10;
+ d.ks_options=&input;
  auto copied=ks_grid_options(d,options,plan);
  assert(copied.version==2 && copied.radial_points==7 && options.xc_tile_points==37);
  assert(!options.automatic_xc_tile_points);
@@ -120,7 +107,7 @@ int main() {
  for(int mode=0;mode<6;++mode) {
   auto bad=input;
   if(mode==0)bad.struct_size=0;
-  if(mode==1)bad.abi_version=0;
+  if(mode==1)bad.abi_version=GENERATIVEQC_ABI_VERSION+1;
   if(mode==2)bad.scf_domain="wrong";
   if(mode==3)bad.tile_points=static_cast<std::uint64_t>(INT_MAX)+1;
   if(mode==4)bad.xc_execution_schedule=9;
@@ -136,6 +123,9 @@ int main() {
     )
     binary = tmp_path / "descriptor"
     native_cxx.build_executable(
-        [unit], binary, compile_args=["-std=c++20", "-O0"], compile_timeout=30
+        [unit],
+        binary,
+        compile_args=["-std=c++20", "-O0", f"-I{ROOT / 'include'}"],
+        compile_timeout=30,
     )
     subprocess.run([str(binary)], check=True, timeout=10)

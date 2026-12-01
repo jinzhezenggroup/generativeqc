@@ -14,6 +14,7 @@
 #include "core/types.hpp"
 #include "dft/application_precision.hpp"
 #include "dft/global_hybrid_fock.hpp"
+#include "dft/host_range_program.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
 #include "dft/xc.hpp"
 #include "generated_method_parameters.hpp"
@@ -114,12 +115,43 @@ std::optional<SemilocalAdmission> admit_curated_semilocal(const generativeqc_ks_
   return std::nullopt;
 }
 
-SemilocalAdmission admit_semilocal(const generativeqc_ks_options& input) {
+const dft::generated::HostRangePoint* admit_host_range(const generativeqc_ks_options& input) {
+  if (input.has_nonlocal_correlation || input.semilocal_range_omega <= 0) return nullptr;
+  for (const auto& entry : dft::generated::host_range_points()) {
+    if (input.semilocal_range_omega != entry.omega ||
+        input.semilocal_component_count != entry.components.size() ||
+        input.exchange_term_count != (entry.sr == 0 ? 1U : 2U))
+      continue;
+    if (!std::ranges::all_of(entry.components, [&](const auto& term) {
+          return semilocal_component(input, term.component_id) == term.coefficient;
+        }))
+      continue;
+    bool short_range = entry.sr == 0, long_range = false;
+    for (unsigned index = 0; index < input.exchange_term_count; ++index) {
+      const auto& term = input.exchange_terms[index];
+      if (term.omega != entry.omega) break;
+      if (term.operator_kind == GENERATIVEQC_KS_EXCHANGE_SHORT_RANGE &&
+          term.coefficient == entry.sr)
+        short_range = true;
+      if (term.operator_kind == GENERATIVEQC_KS_EXCHANGE_LONG_RANGE && term.coefficient == entry.lr)
+        long_range = true;
+    }
+    if (short_range && long_range) return &entry;
+  }
+  return nullptr;
+}
+
+SemilocalAdmission admit_semilocal(const generativeqc_ks_options& input,
+                                   generativeqc_backend backend) {
   if (!input.semilocal_components || !input.semilocal_component_count)
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                       "KS execution plan requires semilocal components");
   if (!std::isfinite(input.semilocal_range_omega) || input.semilocal_range_omega < 0.0)
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT, "invalid semilocal range parameter");
+
+  if (backend == GENERATIVEQC_BACKEND_CPU_REFERENCE)
+    if (const auto* entry = admit_host_range(input))
+      return {dft::SemilocalFamily::Pbe, 1, 1, entry->code, false, entry->program};
 
   if (auto curated = admit_curated_semilocal(input)) return *curated;
 
@@ -171,6 +203,7 @@ SemilocalAdmission admit_semilocal(const generativeqc_ks_options& input) {
 }
 
 std::string_view expected_scf_domain(const NativeKsExecutionPlan& plan) noexcept {
+  if (dft::generated::host_range_point(plan.functional)) return dft::generated::kHostRangeDomain;
   if (plan.automatic_program)
     return ks_scf_domain_version(plan) == 5U ? dft::generated::kAutomaticDensityLibxcScfDomain
                                              : dft::generated::kAutomaticLibxcScfDomain;
@@ -196,10 +229,10 @@ bool ks_is_unrestricted(const NativeKsExecutionPlan& plan) noexcept {
 }
 
 bool ks_is_range_pbe(const NativeKsExecutionPlan& plan, const scf::ScfOptions& options) noexcept {
-  return plan.range_exchange && plan.semilocal_family == dft::SemilocalFamily::Pbe &&
-         !plan.nonlocal_correlation && options.semilocal_exchange_scale == 1 &&
-         options.semilocal_correlation_scale == 1 && plan.range_omega > 0 &&
-         plan.short_range_exchange != plan.long_range_exchange;
+  return plan.range_exchange && !plan.automatic_program &&
+         plan.semilocal_family == dft::SemilocalFamily::Pbe && !plan.nonlocal_correlation &&
+         options.semilocal_exchange_scale == 1 && options.semilocal_correlation_scale == 1 &&
+         plan.range_omega > 0 && plan.short_range_exchange != plan.long_range_exchange;
 }
 
 std::uint32_t ks_scf_domain_version(const NativeKsExecutionPlan& plan) noexcept {
@@ -259,9 +292,19 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
       throw MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH, "KS execution-plan ABI mismatch");
     if (ks_input->struct_size != sizeof(generativeqc_ks_options) &&
         ks_input->struct_size != sizeof(generativeqc_ks_precision_options) &&
-        ks_input->struct_size != sizeof(generativeqc_ks_nonlocal_grid_options))
+        ks_input->struct_size != sizeof(generativeqc_ks_nonlocal_grid_options) &&
+        ks_input->struct_size != sizeof(generativeqc_ks_cpu_ao_cache_options))
       throw MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH,
                         "unknown or incomplete KS options extension");
+    if (ks_input->struct_size == sizeof(generativeqc_ks_cpu_ao_cache_options)) {
+      const auto& capacity =
+          *reinterpret_cast<const generativeqc_ks_cpu_ao_cache_options*>(ks_input);
+      if (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
+          capacity.ao_cache_bytes > std::numeric_limits<std::size_t>::max())
+        throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                          "invalid CPU KS AO cache allowance");
+      options.cpu_rks_ao_cache_bytes = static_cast<std::size_t>(capacity.ao_cache_bytes);
+    }
     if (ks_input->struct_size >= sizeof(generativeqc_ks_precision_options)) {
       const auto& application =
           *reinterpret_cast<const generativeqc_ks_precision_options*>(ks_input);
@@ -286,7 +329,7 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
     if ((ks_input->spin_channels != 1 && ks_input->spin_channels != 2) ||
         (ks_input->exchange_terms == nullptr) != (ks_input->exchange_term_count == 0))
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT, "invalid compiler KS execution plan");
-    semilocal = admit_semilocal(*ks_input);
+    semilocal = admit_semilocal(*ks_input, backend);
     execution_plan = {ks_input->spin_channels, semilocal.family, true,
                       descriptor.method == GENERATIVEQC_METHOD_PBE_D4_RKS};
     execution_plan.functional = semilocal.functional;
@@ -401,7 +444,9 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
     if (full_range && (short_range || long_range))
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "KS execution cannot mix full- and range-separated exchange");
-    if ((short_range == nullptr) != (long_range == nullptr))
+    if ((short_range && !long_range) ||
+        (long_range && !short_range &&
+         !dft::generated::host_range_point(execution_plan.functional)))
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "range-separated exchange requires short- and long-range terms");
     if (short_range &&
@@ -415,13 +460,13 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
       execution_plan.full_range_exchange = full_range->coefficient;
       fock.exchange.present = full_range->coefficient != 0.0;
       fock.exchange.coefficient = full_range->fock_coefficient;
-    } else if (short_range) {
+    } else if (long_range) {
       execution_plan.range_exchange = true;
-      execution_plan.short_range_exchange = short_range->coefficient;
+      execution_plan.short_range_exchange = short_range ? short_range->coefficient : 0.0;
       execution_plan.long_range_exchange = long_range->coefficient;
-      execution_plan.range_omega = short_range->omega;
-      fock.exchange.present = short_range->coefficient != 0.0;
-      fock.exchange.coefficient = short_range->fock_coefficient;
+      execution_plan.range_omega = long_range->omega;
+      fock.exchange.present = short_range && short_range->coefficient != 0.0;
+      fock.exchange.coefficient = short_range ? short_range->fock_coefficient : 0.0;
     }
 
     if (ks_input->has_nonlocal_correlation > 1)
@@ -639,7 +684,7 @@ dft::GridSpec ks_grid_options(const generativeqc_method_descriptor& descriptor,
     throw std::invalid_argument("invalid KS XC tile points");
   options.automatic_xc_tile_points = input.tile_points == 0;
   options.xc_tile_points = input.tile_points ? input.tile_points : 256;
-  if (input.force_tile_points > 4096)
+  if (input.force_tile_points > static_cast<std::uint64_t>(INT_MAX))
     throw std::invalid_argument("invalid KS stationary force tile points");
   options.xc_force_tile_points = input.force_tile_points;
   switch (input.xc_execution_schedule) {
@@ -670,8 +715,11 @@ dft::GridSpec ks_grid_options(const generativeqc_method_descriptor& descriptor,
     }
   }
   dft::validate_grid_spec(grid);
-  if (input.struct_size == sizeof(generativeqc_ks_nonlocal_grid_options)) {
+  if (input.struct_size >= sizeof(generativeqc_ks_nonlocal_grid_options)) {
     const auto& extension = *reinterpret_cast<const generativeqc_ks_nonlocal_grid_options*>(&input);
+    if (input.struct_size == sizeof(generativeqc_ks_cpu_ao_cache_options) && !extension.grid &&
+        extension.version == 0 && extension.reserved == 0)
+      return grid;
     if (extension.version != 1 || extension.reserved != 0 || !extension.grid ||
         extension.grid->struct_size != sizeof(generativeqc_ks_options))
       throw MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH, "invalid nonlocal grid extension");

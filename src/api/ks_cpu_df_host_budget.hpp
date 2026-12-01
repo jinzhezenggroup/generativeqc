@@ -54,6 +54,7 @@ class CpuKsHostAdmission {
     spins_ = plan.spin_channels;
     diis_ = options.diis_history;
     iterations_ = options.max_iterations;
+    ao_cache_bytes_ = options.cpu_rks_ao_cache_bytes;
     tile_ = std::max(options.xc_tile_points,
                      forces() ? options.stationary_tile_points() : std::size_t{0});
   }
@@ -97,6 +98,7 @@ class CpuKsHostAdmission {
     diis_ = options.diis_history;
     iterations_ = options.max_iterations;
     tile_ = options.xc_tile_points;
+    ao_cache_bytes_ = options.cpu_rks_ao_cache_bytes;
     force_has_exact_exchange_ = named.program->exchange_count != 0;
   }
 
@@ -108,10 +110,10 @@ class CpuKsHostAdmission {
       if (derivative_workspace_ && forces() && !saddle_ecp_forces_)
         throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                                    "CPU Hessian host force reservation requires all electrons");
-      if (!derivative_workspace_)
+      if (!derivative_workspace_ && !auxiliary)
         throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                                   "CPU DF KS host admission excludes effective core potentials");
-      validate_host_hessian_system(system, hessian_identity_);
+                                   "CPU DF KS ECP host admission requires an explicit auxiliary");
+      if (derivative_workspace_) validate_host_hessian_system(system, hessian_identity_);
       if (generativeqc_resource_ecp_workspace_v1(orbital.aos, orbital.cartesian_aos,
                                                  system.atoms.size(), orbital.primitives,
                                                  system.ecp_terms.size(), 0, &ecp_workspace))
@@ -150,7 +152,7 @@ class CpuKsHostAdmission {
                    orbital.primitives, spins_, orbital.maximum_angular, system.ecp_terms.size(),
                    dft::grid_point_count(system, grid_), grid_.radial_points, grid_.angular_polar,
                    tile_, diis_, iterations_, first_ao_derivatives_, false, ecp_workspace, fit},
-                  1, scf::cpu_ks_host_execution(packed_, forces()));
+                  1, scf::cpu_ks_host_execution(packed_, forces()), ao_cache_bytes_);
     if (direct_d3_) append_direct_d3(system);
     if (reserve_seed_restore_)
       seed_restore_workspace_ = cpu_seed_restore_bytes(system, orbital.aos, ecp_workspace);
@@ -263,7 +265,7 @@ class CpuKsHostAdmission {
   bool saddle_ecp_forces_{};
   std::uint64_t remaining_packed_bytes_{};
   dft::GridSpec grid_;
-  std::uint64_t spins_{}, diis_{}, iterations_{}, tile_{};
+  std::uint64_t spins_{}, diis_{}, iterations_{}, tile_{}, ao_cache_bytes_{};
   bool first_ao_derivatives_{};
   bool force_has_exact_exchange_{};
   std::size_t seed_restore_workspace_{};
