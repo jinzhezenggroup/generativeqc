@@ -178,12 +178,12 @@ is available only through a borrowed native test/profiler observer, not a user
 performance switch. These changes do not establish 100-atom endpoint parity.
 See the [scheduling decision](../../.agents/notes/implemented/performance/2026-10-01-default-screened-through-f.md).
 
-The consumer has explicit limits of 128 atoms, 1024 AOs, four million quadrature
-points, and angular momentum through f for the WB97M-V geometry composition.
-The generic stationary integral-descriptor fallback remains qualified through
-d shells. Additional derivative numeric storage is
-bounded by 1 GiB device and 2 GiB host capacity; admission can fail below the
-shape limits when its conservative inventory exceeds these allowances.
+The composite WB97M-V force planner admits the actual atom, AO, and grid shape
+against the geometry and integral owners' workspace, indexing and launch
+requirements. Its 1 GiB device and 2 GiB host allowances bound the additional
+derivative storage. A shape that does not fit after tiling can still be refused.
+The geometry composition supports angular momentum through f; the generic
+stationary integral-descriptor fallback remains qualified through d shells.
 `KsOptions.nonlocal_memory_budget_bytes` defaults to 1 GiB and bounds the
 nonlocal provider separately. Capacity is allocated for the actual grid, not
 preallocated to this limit. An explicit smaller cap remains a hard limit. The
