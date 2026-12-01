@@ -102,6 +102,10 @@ def test_only_exact_snapshots_are_recognized_without_loading_native(
     for name in ("STO_3G", "def2-svp", "def2-tzvp", "6-31G(d,p)", "AUG_CC_PVTZ"):
         for representation in ("cartesian", "spherical"):
             basis = _model_resolution.snapshot_basis(name, representation)
+            assert (
+                basis.provenance.source
+                == "generativeqc/data/basis_pack.json; Basis Set Exchange"
+            )
             assert _model_resolution._bundled_basis_name(basis) == basis.name
             assert (
                 _model_resolution._bundled_basis_name(

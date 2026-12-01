@@ -5,8 +5,9 @@
 The data in `data/basis_pack.json`, also compiled into the
 native library and command-line executable, is derived from MolSSI Basis Set
 Exchange.
-The source pack records its upstream version and contains the H-Ar subset of
-STO-3G, def2-SVP, and def2-TZVP. Its BSD-3-Clause license is retained in
+The source pack records its upstream version. See the
+[generated Gaussian basis catalog](docs/reference/basis_catalog.md) for the
+full list and element coverage. Its BSD-3-Clause license is retained in
 `LICENSES/bse-data-BSD-3-Clause.txt` and installed with every native SDK/CLI
 build under
 `share/generativeqc/licenses/` (or the configured CMake data directory).

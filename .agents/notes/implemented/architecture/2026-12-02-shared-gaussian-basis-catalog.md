@@ -21,6 +21,13 @@ CCSD(T) reference evidence binds the exact original three records and pack
 metadata through the original serialization; new entries must not change that
 evidence identity.
 
+The basis record's provenance source names the installed wheel resource
+`generativeqc/data/basis_pack.json`, not the source checkout layout. Native
+basis records and Python snapshots must agree on that string as well as the
+full pack checksum. The two exporter receipts and the shared fixture-definition
+receipt approve only the exact post-move source bytes; the historical hashes
+and numerical archives remain unchanged.
+
 ## Evidence
 
 BSE 0.11 regeneration preserves all three previous records and rejects an alias

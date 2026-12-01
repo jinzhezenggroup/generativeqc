@@ -21,7 +21,7 @@ from .basis import BasisProvenance, BasisSet, BasisShell, ElementBasis, load_bas
 from .elements import checked_integer
 from .profiles import canonical_hash
 
-_BUNDLED_BASIS_SOURCE = "data/basis_pack.json; Basis Set Exchange"
+_BUNDLED_BASIS_SOURCE = "generativeqc/data/basis_pack.json; Basis Set Exchange"
 
 
 def _basis_pack_resource() -> resources.abc.Traversable:
