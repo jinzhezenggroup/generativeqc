@@ -1,0 +1,138 @@
+# Transition1x DFT label-production pilot: measurement protocol
+
+Status: draft, not frozen. The measure block has not been run. Items marked
+**open** are fixed before the first measure process starts, and this file is
+committed in that state.
+
+## Question
+
+How closely do GenerativeQC and GPU4PySCF 1.9.0 agree with each other and with
+the published Transition1x labels at ωB97X/6-31G(d), and how many
+quality-controlled energy-and-force labels does each produce per H100 hour?
+
+## Data
+
+- Schreiner, Bhowmik, Vegge, Busk and Winther, *Sci. Data* 9, 779 (2022),
+  DOI `10.1038/s41597-022-01870-w`; figshare `10.6084/m9.figshare.19614657.v4`,
+  file `Transition1x.h5`, 6,623,929,000 bytes, MD5
+  `faab0413cf6b042b6d50e6272dea9a8c` (equal to the figshare record), SHA-256
+  `6a20f8a3f49c50d462270d10d4c44ca102e788072e2096a91d70b5a0f598b629`.
+  The figshare API lists the data licence as MIT.
+- Label provenance: ORCA 5.0.2 driven by ASE 3.22.1 (paper, Code
+  availability). The author script `scripts/neb.py` passes
+  `orcasimpleinput="wB97X 6-31G(d)"` and no block input, so ASE 3.22.1 writes
+  `! engrad wB97X 6-31G(d)` and `%scf maxiter 200 end`. ASE stores
+  `E_h * Hartree` in eV and `-gradient * Hartree / Bohr` in eV/Å with its
+  CODATA 2014 constants. The analyses convert labels back with those factors.
+- ORCA 5.0 switches RIJCOSX on by default for hybrid functionals (FACCTS ORCA
+  5.0 tutorial). The auxiliary basis ORCA picks for a Pople basis, its default
+  grid, the SCF thresholds of an `engrad` job and the definition behind the
+  `wB97X` keyword were not confirmed from a primary source, and ORCA was not
+  run in this pilot.
+- `prep/inventory.py` found 10,073 reactions, 9,624,594 configurations, 171
+  formulas, float64 arrays, all finite, 4 to 23 atoms. Every reaction has
+  `n = 10 + 8k` configurations (106 to 6,794, median 562): the first saved
+  NEB iteration holds ten images and each later one the eight interior images.
+
+## Streams and sample (`prep/sample.py`, manifest schema 3)
+
+- One stream is one reaction: a fixed atom list, configurations in the order
+  of the published array.
+- Bins by atom count: 4–9, 10–11, 12–13, 14–15, 16–17, 18–23.
+- Measure block: 60 streams, allocated to bins in proportion to their
+  published configurations with at least four per bin (5, 9, 13, 15, 11, 7).
+  Reactions are drawn with probability proportional to their number of
+  configurations (randomly ordered systematic sampling). Within a reaction, 20
+  configurations are drawn by systematic sampling over the published order.
+  Every published configuration of a bin therefore has the same inclusion
+  probability. 1,200 configurations in total.
+- Tune block: 12 streams (two per bin) drawn the same way from the remaining
+  reactions, plus the reactant, product and stored transition state of each.
+  It sets gates and reproduces the protocol. It is not used for estimates.
+- Extension block: 48 streams (eight per bin), reserved.
+- Blocks are disjoint by reaction. Seed 20261201.
+- Every stream names its relaxed reactant as a warm-up structure.
+
+## Engines and arms
+
+Both engines receive the same Bohr coordinates, the same BSE 6-31G(d) snapshot
+in the spherical representation, Treutler/Becke grids of the same level,
+analytic forces with grid response, one math thread, a fresh process and
+empty kernel caches per stream.
+
+| Arm | Coulomb and exchange | GenerativeQC | GPU4PySCF 1.9.0 |
+| --- | --- | --- | --- |
+| Direct | exact J and K | `density_fitting="none"` | no `density_fit` |
+| DF | fitted J and K, def2-universal-JKFIT snapshot | `density_fitting="cuda"` | `density_fit(auxbasis=...)` |
+
+The two arms are reported in full and side by side. A throughput statement in
+the paper either holds in both arms or names the arm it is limited to.
+
+**Open**: grid level, stopping thresholds and thread count, each chosen on the
+tune block and recorded here with its evidence.
+
+## Timing
+
+- The stream process computes the warm-up structure first; it is recorded and
+  never counted.
+- Steady state: the 20 sampled configurations, wall time around each
+  energy-and-force call.
+- Whole process: interpreter entry to the last production record (import,
+  construction, warm-up and the 20 configurations). With 20 configurations
+  per stream this overstates the start-up share of a real reaction and is
+  reported as such.
+- Arm order rotates with the stream index.
+
+## Quality gates
+
+G1 converged; G2 energy and forces finite; G3 maximum absolute net-force
+component; G4 maximum absolute net-torque component about the centroid. A
+label counts when all four pass. A failed or unconverged attempt keeps its
+time and is not recomputed with other settings.
+
+**Open**: G3 and G4 thresholds, set from the tune block (which includes
+separated-fragment products) and frozen in `stream/gates-measure.json`.
+
+## Estimates (`stream/stream_analyze.py`)
+
+With N_b published configurations and R_b published reactions in bin b, and
+per bin the mean over streams of the stream's mean steady seconds t_b, pass
+fraction p_b and start-up overhead o_b (whole-process seconds minus the summed
+production seconds):
+
+- seconds per attempted label: T = Σ_b (N_b / N) t_b;
+- QC-passed labels per GPU hour: 3600 · (Σ_b (N_b / N) p_b) / T;
+- dataset GPU hours: (Σ_b N_b t_b + Σ_b R_b o_b) / 3600, with both terms shown.
+
+Engine ratios are GenerativeQC over GPU4PySCF within one arm and are ratios of
+these estimates, never means of per-stream or per-bin ratios. Intervals are
+95% percentile intervals from 10,000 bootstrap replicates that resample
+streams within bins, with the same resampled streams for both engines.
+
+The chain sampled → returned → converged → QC-passed, P50 and P90 steady
+seconds, peak device memory and failures are reported per arm and bin.
+
+## Accuracy
+
+Per arm and stream, for QC-passed structures: the energy offset (mean of label
+minus computed), the offset-removed energy deviation and the Cartesian force
+deviation, each as maximum and RMS. The offset-removed deviation is a
+per-structure statistic inside one stream and is not a bound on the energy
+difference between two arbitrary structures. The same statistics are reported
+between the two engines and between the Direct and DF arms of each engine.
+
+## Extension rule
+
+After the measure block, if the 95% interval of the labels-per-GPU-hour ratio
+in either arm has a relative width (upper minus lower, divided by the
+estimate) above 25%, the whole extension block is run with the same settings
+and all 108 streams enter the estimates. The decision uses the interval width
+only.
+
+## Scope of this revision
+
+GenerativeQC `1cb7b7b16` does not run ωB97X on CUDA
+(`NotImplementedError: KS semilocal primitive graph has no qualified native
+lowerer`). Tune-block work at this revision uses GPU4PySCF for ωB97X and both
+engines for B3LYP and ωB97M-V. The measure block waits for the CUDA ωB97X
+endpoint and uses the master revision that carries it.
