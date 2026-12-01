@@ -296,6 +296,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_saddle_correct_v1](#native-c-generativeqc-saddle-correct-v1)
 - [generativeqc_cbs_execute_v1](#native-c-generativeqc-cbs-execute-v1)
 - [generativeqc_cbs_execution_result_release_v1](#native-c-generativeqc-cbs-execution-result-release-v1)
+- [generativeqc_r2scan3c_basis_record_v1](#native-c-generativeqc-r2scan3c-basis-record-v1)
 
 (native-c-generativeqc-ks-nonlocal-grid-version-v1)=
 ## generativeqc_ks_nonlocal_grid_version_v1
@@ -2629,6 +2630,10 @@ GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_with_ho
 **Behavior.** Prepare a linked CPU Direct FP64 KS fleet for energy replay and
 Hessian/HVP. Charge retained providers and serialized primal workspace plus the declared
 derivative workspace against the local effective limit and the supplied shared host ledger.
+For Direct restricted semilocal energy prefixes, native automatic initial guesses
+also charge the sum of seed bytes and the largest serialized preparation scratch.
+Explicit preliminary providers and automatic-seed force/saddle reservations are
+not admitted by this entry point.
 An explicit packed ERI request charges the actual packed value array and independently
 enforces the named descriptor's fleet-wide packed value cap.
 Admitted scalar ECP systems include their conservative setup workspace in the lease.
@@ -7911,3 +7916,33 @@ the result descriptor. Force buffers remain caller-owned.
 **Execution.** Synchronous; releases only detached telemetry and no native calculation owner.
 
 **Units.** Event/operator row counts follow the embedded precision-work detail descriptor.
+
+(native-c-generativeqc-r2scan3c-basis-record-v1)=
+## generativeqc_r2scan3c_basis_record_v1
+
+Source: [method_catalog.h](../../include/generativeqc/method_catalog.h)
+
+```cpp
+GENERATIVEQC_API const char * generativeqc_r2scan3c_basis_record_v1 ( void ) ;
+```
+
+**Behavior.** Return the complete canonical basis DTO owned by the pinned r2SCAN-3c method.
+
+**Inputs.** No arguments or context are required; this query is only for the method-specific
+def2-mTZVPP H-Ar spherical fixed-basis record.
+
+**Outputs.** Returns the exact UTF-8 canonical basis JSON embedded from the source catalog,
+or NULL when the installed method catalog does not contain its matching fixed-basis owner.
+The DTO carries its ordinary canonical basis identity and provenance; this query does not
+use or alter the generic bundled basis-pack checksum.
+
+**Lifetime.** The immutable NUL-terminated string belongs to the loaded library and remains
+valid until that library is unloaded.
+
+**Errors.** Missing or mismatched method ownership returns NULL; no alternate basis is selected.
+
+**Execution.** Synchronous immutable metadata lookup with no context, device, compiler, Python,
+runtime file access, provider initialization or numerical execution.
+
+**Units.** Decimal strings preserve the canonical source values; the record is spherical and
+basis exponents use inverse Bohr squared.

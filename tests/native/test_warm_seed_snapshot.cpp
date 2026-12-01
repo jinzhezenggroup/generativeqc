@@ -3,6 +3,7 @@
 #include <thread>
 
 #include "api/handles.hpp"
+#include "api/precision_paired_seed_lease.h"
 #include "generativeqc/warm_seed.h"
 #include "methods/batch_capabilities.hpp"
 #include "native_test_require.hpp"
@@ -154,4 +155,164 @@ int main() {
   require_test(generativeqc_batch_restore_warm_seeds_v1(nullptr, snapshot.get()) ==
                GENERATIVEQC_STATUS_INVALID_ARGUMENT);
   generativeqc_warm_seed_snapshot_destroy(nullptr);
+
+  {
+    generativeqc_context source_context;
+    generativeqc_batch source;
+    source.context = &source_context;
+    source.atom_counts = {2, 3};
+    source.flags = GENERATIVEQC_BATCH_ENABLE_WARM_STARTS;
+    auto plan = std::make_unique<WithSeeds>();
+    auto* provider = plan.get();
+    source.plan = std::move(plan);
+
+    using History =
+        std::unique_ptr<generativeqc_precision_seed_history,
+                        decltype(&generativeqc_internal_precision_seed_history_destroy_v1)>;
+    const auto make_history = [](uint64_t capacity) {
+      generativeqc_precision_seed_history* handle = nullptr;
+      require_test(generativeqc_internal_precision_seed_history_create_v1(1, capacity, &handle) ==
+                   0);
+      return History(handle, generativeqc_internal_precision_seed_history_destroy_v1);
+    };
+    generativeqc_precision_seed_receipt_v1 receipt{sizeof(receipt), GENERATIVEQC_ABI_VERSION};
+    const auto apply = [&](const History& history, uint32_t action, uint32_t slot,
+                           const char* identity) {
+      return generativeqc_internal_precision_seed_history_apply_v1(
+          history.get(), action, slot, &source, identity, 296, &receipt);
+    };
+    constexpr auto capture = GENERATIVEQC_PRECISION_SEED_CAPTURE;
+    constexpr auto query = GENERATIVEQC_PRECISION_SEED_QUERY;
+    constexpr auto restore = GENERATIVEQC_PRECISION_SEED_RESTORE;
+    constexpr auto drop = GENERATIVEQC_PRECISION_SEED_DROP;
+
+    for (uint64_t capacity : {591, 592}) {
+      auto history = make_history(capacity);
+      require_test(apply(history, capture, 0, "candidate/topology") == 0);
+      require_test(receipt.numeric_bytes == 80 && receipt.identity_matches);
+      provider->forbid_export = capacity == 591;
+      require_test(
+          apply(history, capture, 1, "audit/topology") ==
+          (capacity == 591 ? GENERATIVEQC_STATUS_OUT_OF_MEMORY : GENERATIVEQC_STATUS_SUCCESS));
+      provider->forbid_export = false;
+      require_test(apply(history, query, 1, "audit/topology") == 0);
+      require_test(receipt.present == (capacity == 592));
+      if (capacity == 592) {
+        // Replacing the optional lease cannot borrow its live 80 bytes.
+        provider->forbid_export = true;
+        require_test(apply(history, capture, 1, "audit/new") == GENERATIVEQC_STATUS_OUT_OF_MEMORY);
+        provider->forbid_export = false;
+        require_test(apply(history, query, 1, "audit/topology") == 0 && receipt.identity_matches);
+        require_test(apply(history, drop, 0, nullptr) == 0 && receipt.total_numeric_bytes == 80);
+        require_test(apply(history, capture, 0, "candidate/topology") == 0);
+      }
+    }
+
+    auto history = make_history(672);
+    require_test(apply(history, capture, 0, "candidate/topology") == 0);
+    provider->states[0]->density[0] = 2;
+    require_test(apply(history, capture, 1, "audit/topology") == 0);
+    provider->fail_second_export = true;
+    require_test(apply(history, capture, 1, "audit/new") == GENERATIVEQC_STATUS_OUT_OF_MEMORY);
+    provider->fail_second_export = false;
+    require_test(apply(history, restore, 0, "audit/topology") ==
+                 GENERATIVEQC_STATUS_INVALID_ARGUMENT);
+    require_test(apply(history, restore, 1, "audit/different-topology") ==
+                 GENERATIVEQC_STATUS_INVALID_ARGUMENT);
+    provider->reject_restore = true;
+    require_test(apply(history, restore, 1, "audit/topology") ==
+                 GENERATIVEQC_STATUS_INVALID_ARGUMENT);
+    require_test(apply(history, query, 1, "audit/topology") == 0 && receipt.identity_matches);
+    provider->reject_restore = false;
+    require_test(apply(history, restore, 0, "candidate/topology") == 0);
+    require_test(provider->states[0]->density[0] == 1);
+    require_test(apply(history, restore, 1, "audit/topology") == 0);
+    require_test(provider->states[0]->density[0] == 2 && receipt.total_numeric_bytes == 160);
+  }
+
+  {
+    generativeqc_context source_context;
+    generativeqc_batch source;
+    source.context = &source_context;
+    source.atom_counts = {2, 3};
+    source.flags = GENERATIVEQC_BATCH_ENABLE_WARM_STARTS;
+    auto plan = std::make_unique<WithSeeds>();
+    auto* provider = plan.get();
+    source.plan = std::move(plan);
+
+    generativeqc_precision_seed_history* raw_history = nullptr;
+    require_test(generativeqc_internal_precision_seed_history_create_v1(1, 672, &raw_history) == 0);
+    using History =
+        std::unique_ptr<generativeqc_precision_seed_history,
+                        decltype(&generativeqc_internal_precision_seed_history_destroy_v1)>;
+    History history(raw_history, generativeqc_internal_precision_seed_history_destroy_v1);
+    generativeqc_precision_seed_receipt_v1 seed_receipt{sizeof(seed_receipt),
+                                                        GENERATIVEQC_ABI_VERSION};
+    require_test(generativeqc_internal_precision_seed_history_apply_v1(
+                     history.get(), GENERATIVEQC_PRECISION_SEED_CAPTURE, 0, &source,
+                     "candidate/model", 296, &seed_receipt) == GENERATIVEQC_STATUS_SUCCESS);
+
+    generativeqc_precision_audit_seed_action_v1 action{sizeof(action), GENERATIVEQC_ABI_VERSION};
+    const auto query_action = [&](std::uint32_t slot, std::uint32_t role, const char* identity,
+                                  generativeqc_precision_audit_seed_action_v1* output) {
+      return generativeqc_internal_precision_seed_history_audit_action_v1(history.get(), slot, role,
+                                                                          identity, output);
+    };
+    require_test(query_action(1, GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_AUDIT, "audit/model",
+                              &action) == GENERATIVEQC_STATUS_SUCCESS);
+    require_test(action.policy_version == 1 &&
+                 action.action == GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_COLD);
+
+    provider->states[0]->density[0] = 2;
+    require_test(generativeqc_internal_precision_seed_history_apply_v1(
+                     history.get(), GENERATIVEQC_PRECISION_SEED_CAPTURE, 1, &source, "audit/model",
+                     296, &seed_receipt) == GENERATIVEQC_STATUS_SUCCESS);
+    provider->states[0]->density[0] = 7;
+
+    require_test(query_action(1, GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_AUDIT, "audit/model",
+                              &action) == GENERATIVEQC_STATUS_SUCCESS);
+    require_test(action.action == GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_RESTORE);
+    require_test(provider->states[0]->density[0] == 7);
+    require_test(query_action(1, GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_FALLBACK_VERIFICATION,
+                              "audit/model", &action) == GENERATIVEQC_STATUS_SUCCESS);
+    require_test(action.action == GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_KEEP_COLD);
+    require_test(provider->states[0]->density[0] == 7);
+    require_test(query_action(1, GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_AUDIT, "audit/other-model",
+                              &action) == GENERATIVEQC_STATUS_SUCCESS);
+    require_test(action.action == GENERATIVEQC_PRECISION_AUDIT_SEED_ACTION_DROP_STALE);
+    require_test(provider->states[0]->density[0] == 7);
+
+    require_test(generativeqc_internal_precision_seed_history_apply_v1(
+                     history.get(), GENERATIVEQC_PRECISION_SEED_QUERY, 1, nullptr, "audit/model", 0,
+                     &seed_receipt) == GENERATIVEQC_STATUS_SUCCESS);
+    require_test(seed_receipt.present && seed_receipt.identity_matches &&
+                 seed_receipt.numeric_bytes == 80 && seed_receipt.total_numeric_bytes == 160);
+    require_test(generativeqc_internal_precision_seed_history_apply_v1(
+                     history.get(), GENERATIVEQC_PRECISION_SEED_RESTORE, 1, &source, "audit/model",
+                     0, &seed_receipt) == GENERATIVEQC_STATUS_SUCCESS);
+    require_test(provider->states[0]->density[0] == 2);
+
+    const auto before_error = action;
+    require_test(query_action(0, GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_AUDIT, "candidate/model",
+                              &action) == GENERATIVEQC_STATUS_INVALID_ARGUMENT);
+    require_test(std::memcmp(&action, &before_error, sizeof(action)) == 0);
+    require_test(query_action(2, GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_AUDIT, "audit/model",
+                              &action) == GENERATIVEQC_STATUS_INVALID_ARGUMENT);
+    require_test(std::memcmp(&action, &before_error, sizeof(action)) == 0);
+    require_test(query_action(1, 99, "audit/model", &action) ==
+                 GENERATIVEQC_STATUS_INVALID_ARGUMENT);
+    require_test(std::memcmp(&action, &before_error, sizeof(action)) == 0);
+    require_test(query_action(1, GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_AUDIT, "", &action) ==
+                 GENERATIVEQC_STATUS_INVALID_ARGUMENT);
+    require_test(std::memcmp(&action, &before_error, sizeof(action)) == 0);
+    require_test(query_action(1, GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_AUDIT, nullptr, &action) ==
+                 GENERATIVEQC_STATUS_INVALID_ARGUMENT);
+    require_test(std::memcmp(&action, &before_error, sizeof(action)) == 0);
+    auto incompatible = before_error;
+    ++incompatible.abi_version;
+    const auto before_incompatible = incompatible;
+    require_test(query_action(1, GENERATIVEQC_PRECISION_AUDIT_SEED_ROLE_AUDIT, "audit/model",
+                              &incompatible) == GENERATIVEQC_STATUS_ABI_MISMATCH);
+    require_test(std::memcmp(&incompatible, &before_incompatible, sizeof(incompatible)) == 0);
+  }
 }

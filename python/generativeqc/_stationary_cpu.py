@@ -530,31 +530,16 @@ def complete_rks_gradient_diagnostic(
     ecp_budgets = None
     reduction_budget_bytes = 32 << 20
     range_budget_bytes = 256 << 20
-    method_ir = state._source.method_ir
-    native_direct_candidate = (
-        execution == "native"
-        and component_execution == "native"
-        and not native_fitted_integrals
-        and state._source.backend == "cpu"
-        and not any(
-            isinstance(
-                primitive,
-                (RangeSeparatedExchangePrimitive, NonlocalCorrelationPrimitive),
-            )
-            for primitive in method_ir.primitives
-        )
-    )
     direct_integral_capacity = None
-    if native_direct_candidate:
-        quote = getattr(state._source, "cpu_direct_integral_source_capacity", None)
-        if callable(quote):
-            direct_integral_capacity = quote()
-    native_direct_integrals = direct_integral_capacity is not None
     direct_integral_inventory_bytes = 0
+    if execution == "native" and component_execution == "native":
+        from ._cpu_force_resources import cpu_direct_integral_reservation
+
+        direct_integral_capacity, direct_integral_inventory_bytes = (
+            cpu_direct_integral_reservation(state._source, basis.natom)
+        )
+    native_direct_integrals = direct_integral_capacity is not None
     if native_direct_integrals:
-        # Caller output, immutable copy, and the four work/two bound words.
-        publication_bytes = (2 * 4 * 3 * basis.natom + 6) * 8
-        direct_integral_inventory_bytes = direct_integral_capacity + publication_bytes
         # The legacy bound still gates admission. The prepared owner folds
         # shell symmetry and accounts for its own work; the only remaining
         # primitive records here are the unordered nuclear pairs.
@@ -1162,9 +1147,11 @@ def complete_rks_gradient_diagnostic(
         and nonlocal_budget_bytes
         and state._source.nonlocal_density_policy is not None
     ):
-        compact_nonlocal = state._source.cpu_nonlocal_compat_gradient(
-            tile_points, nonlocal_budget_bytes
-        )
+        options = state._source._batch._calculator._ks_options
+        if nonlocal_budget_bytes <= options.nonlocal_memory_budget_bytes:
+            compact_nonlocal = state._source.cpu_nonlocal_compat_gradient(
+                tile_points, nonlocal_budget_bytes
+            )
     if compact_nonlocal is not None:
         values, usage = compact_nonlocal
         for source, value in zip(

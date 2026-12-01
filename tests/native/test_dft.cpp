@@ -57,6 +57,69 @@ generativeqc::core::System h2() {
   return system;
 }
 
+void check_ao_grid_low_order_jets() {
+  using generativeqc::dft::AoBasis;
+  using generativeqc::molecule::validate_and_normalize;
+  constexpr std::array<double, 12> points{0.1,  -0.2, 0.3,  0.7,     0.4,      -0.6,
+                                          -1.2, 0.8,  0.25, 1.0e100, -1.0e100, 1.0e100};
+  constexpr std::size_t point_count = points.size() / 3;
+  for (auto representation : {GENERATIVEQC_BASIS_CARTESIAN, GENERATIVEQC_BASIS_SPHERICAL}) {
+    generativeqc::core::System system;
+    system.atoms = {{6, {points[0], points[1], points[2]}}};
+    system.basis_representation = representation;
+    for (unsigned angular = 0; angular <= 3; ++angular)
+      system.shells.push_back({0, angular, {{5.0, 0.25}, {0.31, -0.12}, {0.07, 0.85}}});
+    std::string detail;
+    if (validate_and_normalize(system, detail) != GENERATIVEQC_STATUS_SUCCESS)
+      throw std::runtime_error(detail);
+    const AoBasis basis(system);
+    const std::size_t stride = point_count * basis.nao;
+    std::vector<double> values(stride), first(4 * stride), reference(10 * stride);
+    basis.evaluate(points.data(), point_count, 0, 0, basis.nao, values.data(), values.size());
+    basis.evaluate(points.data(), point_count, 1, 0, basis.nao, first.data(), first.size());
+    basis.evaluate(points.data(), point_count, 2, 0, basis.nao, reference.data(), reference.size());
+    const auto same = [](double actual, double expected) {
+      return std::abs(actual - expected) <= 4.0e-15 * (1.0 + std::abs(expected));
+    };
+    require(std::equal(values.begin(), values.end(), reference.begin(), same),
+            "value-only AO tile disagrees with the general jet evaluator");
+    require(std::equal(first.begin(), first.end(), reference.begin(), same),
+            "first-order AO tile disagrees with the general jet evaluator");
+
+    const std::array<std::size_t, 5> selected{0, 2, 3, basis.nao - 2, basis.nao - 1};
+    std::array<double, 4 * point_count * selected.size()> indexed{};
+    basis.evaluate(points.data(), point_count, 1, 0, selected.size(), indexed.data(),
+                   indexed.size(), selected.data());
+    for (std::size_t row = 0; row < 4 * point_count; ++row)
+      for (std::size_t ao = 0; ao < selected.size(); ++ao)
+        require(
+            same(indexed[row * selected.size() + ao], reference[row * basis.nao + selected[ao]]),
+            "selected AO jet differs from its dense tile entry");
+
+    // Differentiate value-only replay at the two off-center points as an
+    // independent check on x/y/z slots and signs, including spherical mixtures.
+    for (std::size_t point : {1U, 2U})
+      for (std::size_t axis = 0; axis < 3; ++axis) {
+        constexpr double step = 1.0e-5;
+        auto shifted = points;
+        std::vector<double> plus(basis.nao), minus(basis.nao);
+        shifted[3 * point + axis] += step;
+        basis.evaluate(shifted.data() + 3 * point, 1, 0, 0, basis.nao, plus.data(), plus.size());
+        shifted[3 * point + axis] -= 2 * step;
+        basis.evaluate(shifted.data() + 3 * point, 1, 0, 0, basis.nao, minus.data(), minus.size());
+        for (std::size_t ao = 0; ao < basis.nao; ++ao) {
+          const double derivative = first[(axis + 1) * stride + point * basis.nao + ao];
+          require(std::abs((plus[ao] - minus[ao]) / (2 * step) - derivative) < 2.0e-9,
+                  "first-order AO jet disagrees with the finite difference");
+        }
+      }
+    for (std::size_t jet = 0; jet < 4; ++jet)
+      for (std::size_t ao = 0; ao < basis.nao; ++ao)
+        require(first[jet * stride + (point_count - 1) * basis.nao + ao] == 0.0,
+                "underflowed AO tail must be zero");
+  }
+}
+
 void stationary_pbe_xc_nuclear_finite_difference() {
   const auto reference = h2();
   const generativeqc::dft::GridSpec grid_spec{1, 8, 6, 12, 3, 1e-12};
@@ -974,6 +1037,7 @@ int main() {
       pbe_tail_rejected = true;
     }
     require(pbe_tail_rejected, "PBE tail-v1 accepted an out-of-domain density");
+    check_ao_grid_low_order_jets();
     stationary_pbe_xc_nuclear_finite_difference();
     stationary_b3lyp_xc_nuclear_finite_difference();
     tiled_b3lyp_potential();

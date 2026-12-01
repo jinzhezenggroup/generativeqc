@@ -186,11 +186,17 @@ std::size_t ks_provider_bytes(const core::System& system, generativeqc_backend b
     // Reserving that optional Coulomb engine here can reject the complete
     // force before allocation, even though the bounded derivative fits. Its
     // core capacity remains charged; only SCF retains the optional J margin.
+    const bool retain_through_f =
+        direct_derivative_order && purpose != KsProviderPurpose::derivative_only &&
+        system.basis_representation == core::kSphericalBasis &&
+        std::any_of(system.shells.begin(), system.shells.end(),
+                    [](const auto& shell) { return shell.angular_momentum == 3U; });
     const auto cartesian_nao =
         purpose == KsProviderPurpose::derivative_only ? molecule::cartesian_ao_count(system) : 0U;
     return scf::cuda_direct_coulomb_device_bytes(
         1, molecule::ao_count(system), system.atoms.size(), system.shells.size(), primitives,
-        direct_derivative_order, purpose == KsProviderPurpose::scf, cartesian_nao);
+        direct_derivative_order, purpose == KsProviderPurpose::scf, cartesian_nao,
+        retain_through_f);
   }
 #else
   (void)direct_derivative_order;
@@ -386,7 +392,8 @@ bool cuda_rsh_provider_compatible(const scf::PreparedFockPlan& provider,
 const dft::CudaStationaryBinding* native_cuda_stationary_binding(
     const NativeKsExecutionPlan& execution_plan, const scf::ScfOptions& options,
     const dft::GridSpec& grid, bool all_electron, std::size_t maximum_angular, std::size_t aos,
-    std::size_t atoms, bool qualify_through_d = false) noexcept {
+    std::size_t atoms, bool qualify_through_d = false,
+    std::optional<core::BasisRepresentation> representation = std::nullopt) noexcept {
   // ECP uses the same variational SCF point for second order, but this binding
   // serves standalone forces; never borrow the old or the new point for them.
   if (execution_plan.generated_split_hybrid && !all_electron) return {};
@@ -440,10 +447,25 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   // FP64 derivatives use the same emitted AO/partition pullback for every
   // linked profile and both spins. Size-dependent optimized schedules remain
   // provider choices; checked capacities, rather than oracle fixture sizes,
-  // determine whether the complete owner fits.
-  // Widen only the energy-derived r²SCAN contract, not other Direct force
-  // profiles or the AUTO/mixed precision acceptance domain.
-  if ((!r2scan_variational && maximum_angular > (exact ? 2U : 3U)) ||
+  // determine whether the complete owner fits. Exact Direct remains through-d
+  // generally. Only the qualified strict spherical PBE RKS profile may reuse
+  // the linked through-f Direct shell derivative source here.
+  const bool exact_spherical_pbe_rks_f =
+      exact && all_electron && maximum_angular == 3 &&
+      execution_plan.semilocal_family == dft::SemilocalFamily::Pbe &&
+      ks_xc_functional_code(execution_plan) ==
+          dft::semilocal_family_code(dft::SemilocalFamily::Pbe) &&
+      execution_plan.spin_channels == 1 && execution_plan.full_range_exchange == 0.0 &&
+      !execution_plan.range_exchange && !execution_plan.nonlocal_correlation &&
+      !execution_plan.automatic_program && !execution_plan.generated_split_hybrid &&
+      !execution_plan.density_fitted_range_exchange && !execution_plan.d4_correction &&
+      !execution_plan.dispersion.kind && !execution_plan.dispersion.composite_profile &&
+      representation && *representation == core::kSphericalBasis &&
+      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
+      options.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+      options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
+  const auto maximum_direct_angular = exact && !exact_spherical_pbe_rks_f ? 2U : 3U;
+  if ((!r2scan_variational && maximum_angular > maximum_direct_angular) ||
       grid.partition_iterations != 3 ||
       (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !application && !budget_force) ||
       !options.resolved_fock_build ||
@@ -568,8 +590,8 @@ std::unique_ptr<runtime::DeviceCapacityReservation> ks_device_capacity_reservati
       primitives = runtime::size_add(primitives, shell.primitives.size());
       angular = std::max(angular, std::size_t{shell.angular_momentum});
     }
-    const auto* binding =
-        native_cuda_stationary_binding(execution_plan, options, grid, true, angular, n, atoms);
+    const auto* binding = native_cuda_stationary_binding(
+        execution_plan, options, grid, true, angular, n, atoms, false, system.basis_representation);
     if (binding &&
         dft::application_gradient_qualification(
             *binding, options.application_precision_budget, n, atoms, angular,
@@ -828,11 +850,12 @@ class KsPreparedState final : public KsSingleOwnerPort {
     }
     const bool composite = execution_plan_.range_exchange || execution_plan_.nonlocal_correlation;
     const bool host_range = dft::generated::host_range_point(execution_plan_.functional) != nullptr;
-    if (composite &&
-        (!scf::native_range_force_available || !execution_plan_.range_exchange ||
-         !range_strategy_ ||
-         (!host_range && (execution_plan_.semilocal_family != dft::SemilocalFamily::Wb97mv ||
-                          !execution_plan_.nonlocal_correlation || !nonlocal_))))
+    if ((execution_plan_.range_exchange &&
+         (!scf::native_range_force_available || !range_strategy_)) ||
+        (execution_plan_.nonlocal_correlation && !nonlocal_) ||
+        (composite && !host_range &&
+         !(execution_plan_.semilocal_family == dft::SemilocalFamily::Wb97mv &&
+           execution_plan_.range_exchange && execution_plan_.nonlocal_correlation)))
       return false;
     // Auto is not itself a derivative provider. Match the actual CPU fit and
     // the existing stationary profile before sharing the explicit fit owner.
@@ -1408,8 +1431,16 @@ class KsPreparedState final : public KsSingleOwnerPort {
     runtime::DeviceCapacityScope capacity_scope(capacity_);
     output.clear();
     work = {};
+    // A generated CPU point with only nonlocal correlation still uses the
+    // ordinary full-range fitted J/K primary. Its VV10 gradient is added later.
+    const bool cpu_nonlocal_only_primary =
+        backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
+        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+        execution_plan_.nonlocal_correlation && !execution_plan_.range_exchange && nonlocal_ &&
+        dft::generated::host_range_point(execution_plan_.functional);
     if (options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE ||
-        ((execution_plan_.range_exchange || execution_plan_.nonlocal_correlation) &&
+        ((execution_plan_.range_exchange ||
+          (execution_plan_.nonlocal_correlation && !cpu_nonlocal_only_primary)) &&
          !allow_mixed_rsh_primary) ||
         (allow_mixed_rsh_primary && !execution_plan_.range_exchange)) {
       detail =
@@ -1631,6 +1662,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     const auto& plan = execution_plan_;
     if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
+        (!ks_is_unrestricted(plan) && plan.automatic_restricted_program) ||
         (!plan.automatic_program &&
          !dft::has_stationary_curated_xc_derivative(plan.semilocal_family)))
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
@@ -2710,7 +2742,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
     for (const auto& shell : system_.shells)
       maximum_angular = std::max(maximum_angular, std::size_t{shell.angular_momentum});
     return native_cuda_stationary_binding(execution_plan_, options_, grid_.spec(), all_electron,
-                                          maximum_angular, basis_.nao, basis_.natom);
+                                          maximum_angular, basis_.nao, basis_.natom, false,
+                                          system_.basis_representation);
   }
 
   /** Both capacity planning and execution consume the same budget/model gate.
@@ -3054,13 +3087,13 @@ class KsPreparedState final : public KsSingleOwnerPort {
       native = ks_is_unrestricted(execution_plan_)
                    ? scf::run_semilocal_uks(fock_, basis_, grid_, execution_options,
                                             *execution_plan_.automatic_program, seed,
-                                            range_correction_.get())
+                                            range_correction_.get(), nonlocal_.get())
                : execution_plan_.automatic_restricted_program
                    ? scf::run_semilocal_rks(fock_, basis_, grid_, execution_options,
                                             *execution_plan_.automatic_restricted_program, seed)
                    : scf::run_semilocal_rks(fock_, basis_, grid_, execution_options,
                                             *execution_plan_.automatic_program, seed,
-                                            range_correction_.get());
+                                            range_correction_.get(), nonlocal_.get());
     } else if (execution_plan_.generated_split_hybrid)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "generated split-global-hybrid CPU KS is unavailable");
@@ -3138,7 +3171,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
       if (range_correction_) identity.model.range_correction = range_correction_->strategy();
       if (nonlocal_) identity.model.nonlocal_correlation = nonlocal_->parameters();
       identity.model.nonlocal_grid = options_.nonlocal_grid_spec;
-      if (dft::semilocal_family_uses_molecular_nonlocal_domain(execution_plan_.semilocal_family))
+      if (dft::semilocal_family_uses_molecular_nonlocal_domain(execution_plan_.semilocal_family) ||
+          (nonlocal_ && dft::generated::host_range_point(execution_plan_.functional)))
         identity.model.nonlocal_density_domain = dft::nlc::Vv10DensityDomain::MolecularV1;
       dft::KsPhysicalState physical{identity,
                                     true,
@@ -4263,11 +4297,11 @@ bool dft_cuda_stationary_model_available(const generativeqc_method_descriptor& d
   return native_cuda_stationary_binding(execution_plan, options, grid, true, 1, 0, 0) != nullptr;
 }
 
-generativeqc_status dft_cuda_stationary_capacity(const generativeqc_method_descriptor& descriptor,
-                                                 std::span<const std::uint64_t> shape,
-                                                 dft::CudaStationaryCapacity& capacity,
-                                                 std::string& detail,
-                                                 std::span<const std::uint32_t> elements) {
+generativeqc_status dft_cuda_stationary_capacity(
+    const generativeqc_method_descriptor& descriptor, std::span<const std::uint64_t> shape,
+    dft::CudaStationaryCapacity& capacity, std::string& detail,
+    std::span<const std::uint32_t> elements,
+    std::optional<core::BasisRepresentation> representation) {
   if (shape.size() != 7 || !shape[0] || !shape[1] || !shape[2] ||
       std::any_of(shape.begin(), shape.end(),
                   [](auto value) { return value > std::numeric_limits<std::size_t>::max(); }) ||
@@ -4279,9 +4313,11 @@ generativeqc_status dft_cuda_stationary_capacity(const generativeqc_method_descr
     NativeKsExecutionPlan execution_plan;
     auto options = dft_options(descriptor, GENERATIVEQC_BACKEND_CUDA, execution_plan);
     const auto grid = ks_grid_options(descriptor, options, execution_plan);
+    // The arena sizes depend on public AO extents, but the choice of binding
+    // can also depend on representation. Preparation checks the System again.
     const auto* binding = native_cuda_stationary_binding(execution_plan, options, grid,
                                                          shape[5] == 0 && shape[6] == 0, shape[4],
-                                                         shape[1], shape[0]);
+                                                         shape[1], shape[0], false, representation);
     if (!binding) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     const auto point_count = [&](const dft::GridSpec& spec) {
       if (spec.version != 4) return runtime::size_mul(shape[0], dft::grid_points_per_atom(spec));

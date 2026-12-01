@@ -730,10 +730,10 @@ generativeqc resources molecule.xyz --method rhf --basis def2-svp \
   --batch 4 --host-bytes 1073741824 --headroom-fraction 0.1
 ```
 
-Resource planning resolves compact basis/spin metadata in C++ and uses native
-allocator-owned scalar layout queries. It never prepares a calculation,
-computes integrals, allocates scientific tensors, probes a device, selects a
-profile or starts Python. Fleet retained capacities are summed; serialized
+Resource planning resolves compact basis/spin metadata in C++ and normally uses
+allocator-owned scalar layout queries without probing a device. Direct CUDA HF
+above 16 public AOs instead prepares the bucket topology and queries the live
+eigensolver's workspace. Neither path runs SCF or starts Python. Fleet retained capacities are summed; serialized
 workspaces are charged once. Byte arithmetic has signed-64-bit overflow checks;
 reserve/headroom use exact integer rounding. Zero caps permit no allocation.
 `--diis-history 0` resolves to the native default of eight history vectors for
@@ -741,7 +741,7 @@ both execution and planning; it does not disable DIIS or erase its capacities.
 
 Inventories cover CPU RHF/UHF including DF, CPU LDA/PBE/PBE0/B3LYP RKS/UKS energy plans,
 linked all-electron LDA/PBE RKS/UKS energy with `--density-fitting cpu` on s/p/d/f
-orbital and auxiliary bases, small conventional CUDA HF, small CUDA DF
+orbital and auxiliary bases, conventional CUDA HF, small CUDA DF
 resident/source/packed alternatives,
 and conventional CUDA KS energy arenas. ECP workspace uses the same generated
 two-grid/radial-batching policy as native execution. Existing ECP-DF, orbital/

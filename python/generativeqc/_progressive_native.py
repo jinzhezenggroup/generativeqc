@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import sys
 import typing
+from dataclasses import dataclass
 from enum import IntEnum
 
 from . import _native
@@ -29,27 +30,26 @@ class HFEvent(IntEnum):
     AUDIT_TARGET = 8
 
 
-def _portable_run(invoke: typing.Callable[[HFEvent], int]) -> None:
-    """Keep the old-library schedule explicit, without discovering a library."""
-    invoke(HFEvent.PREPARE_SOURCE)
-    try:
-        source = invoke(HFEvent.EXECUTE_SOURCE)
-        invoke(HFEvent.PREPARE_TARGET)
-        try:
-            if source:
-                invoke(HFEvent.PROJECT)
-            target = invoke(HFEvent.EXECUTE_TARGET)
-            retained = invoke(HFEvent.RETAIN_TARGET) if target == 3 else 0
-        finally:
-            invoke(HFEvent.CLOSE_TARGET)
-    finally:
-        invoke(HFEvent.CLOSE_SOURCE)
-    if retained:
-        invoke(HFEvent.AUDIT_TARGET)
+@dataclass(frozen=True)
+class HFOperationResult:
+    """Callback flags and an optional explicit prepared-handle transfer."""
+
+    flags: int = 0
+    native_owner: typing.Any = None
+
+
+class _HFOperationOutputV2(ctypes.Structure):
+    """Version-two callback output; non-null handles transfer ownership."""
+
+    _fields_ = [
+        ("flags", ctypes.c_uint32),
+        ("batch", ctypes.c_void_p),
+        ("context", ctypes.c_void_p),
+    ]
 
 
 def run_hf_schedule(library: typing.Any, operation: typing.Callable) -> str:
-    """Execute native policy or missing-symbol compatibility, never on refusal.
+    """Run the required native stage and prepared-owner lifetime controller.
 
     ``operation(event, exception_info)`` returns flags and must close its owner
     when asked, including when an earlier operation failed. Cleanup receives the
@@ -57,7 +57,7 @@ def run_hf_schedule(library: typing.Any, operation: typing.Callable) -> str:
     """
     pending = None
 
-    def invoke(event: HFEvent) -> int:
+    def invoke(event: HFEvent) -> int | HFOperationResult:
         nonlocal pending
         try:
             return operation(event, pending or (None, None, None))
@@ -66,37 +66,88 @@ def run_hf_schedule(library: typing.Any, operation: typing.Callable) -> str:
                 pending = sys.exc_info()
             raise
 
-    query = getattr(library, "generativeqc_progressive_hf_run_v1", None)
-    if query is None:
-        try:
-            _portable_run(invoke)
-        except BaseException:
-            if pending is not None:
-                raise pending[1].with_traceback(pending[2]) from None
-            raise
-        return "portable-compatibility"
+    query_v2 = getattr(library, "generativeqc_progressive_hf_run_v2", None)
+    query_v1 = getattr(library, "generativeqc_progressive_hf_run_v1", None)
+    if query_v2 is None and query_v1 is None:
+        raise RuntimeError(
+            "selected native library lacks the progressive HF execution protocol; "
+            "install a matching native library"
+        )
+    transfer_count = 0
+    if query_v2 is not None:
+        callback_type_v2 = ctypes.CFUNCTYPE(
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(_HFOperationOutputV2),
+        )
 
-    callback_type = ctypes.CFUNCTYPE(
-        ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)
-    )
+        @callback_type_v2
+        def callback(_state: int | None, event: int, output: typing.Any) -> int:
+            nonlocal transfer_count
+            try:
+                response = invoke(HFEvent(event))
+                if isinstance(response, HFOperationResult):
+                    flags = response.flags
+                    transfer = response.native_owner
+                else:
+                    flags = response
+                    transfer = None
+                output.contents.flags = flags
+                if transfer is not None:
+                    if event not in (HFEvent.PREPARE_SOURCE, HFEvent.PREPARE_TARGET):
+                        raise ValueError(
+                            "prepared handles may transfer only during prepare"
+                        )
+                    output.contents.batch = transfer.batch
+                    output.contents.context = transfer.context
+                    transfer.commit()
+                    transfer_count += 1
+                return 0
+            except BaseException:  # noqa: BLE001 - Never unwind through libffi.
+                return 1
 
-    @callback_type
-    def callback(_state: int | None, event: int, output: typing.Any) -> int:
-        try:
-            output[0] = invoke(HFEvent(event))
-            return 0
-        except BaseException:  # noqa: BLE001 - Exceptions must never unwind through libffi.
-            return 1
+        query_v2.argtypes = [
+            callback_type_v2,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.c_size_t,
+        ]
+        query_v2.restype = ctypes.c_int
+        query = query_v2
+        callback_handle = callback
+    else:
+        callback_type_v1 = ctypes.CFUNCTYPE(
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+        )
 
-    query.argtypes = [
-        callback_type,
-        ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_uint64),
-        ctypes.c_size_t,
-    ]
-    query.restype = ctypes.c_int
+        @callback_type_v1
+        def callback(_state: int | None, event: int, output: typing.Any) -> int:
+            try:
+                response = invoke(HFEvent(event))
+                output[0] = (
+                    response.flags
+                    if isinstance(response, HFOperationResult)
+                    else response
+                )
+                return 0
+            except BaseException:  # noqa: BLE001 - Never unwind through libffi.
+                return 1
+
+        query_v1.argtypes = [
+            callback_type_v1,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.c_size_t,
+        ]
+        query_v1.restype = ctypes.c_int
+        query = query_v1
+        callback_handle = callback
     receipt = (ctypes.c_uint64 * 2)()
-    status = query(callback, None, receipt, len(receipt))
+    status = query(callback_handle, None, receipt, len(receipt))
     if pending is not None:
         raise pending[1].with_traceback(pending[2])
     _native.check(library, status)
@@ -125,4 +176,6 @@ def run_hf_schedule(library: typing.Any, operation: typing.Callable) -> str:
         raise RuntimeError(
             "native progressive HF controller returned an inconsistent receipt"
         )
-    return "native-v1"
+    if query_v2 is None:
+        return "native-v1"
+    return "native-v2-paired" if transfer_count == 2 else f"native-v2-{transfer_count}"
