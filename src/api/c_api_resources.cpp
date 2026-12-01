@@ -14,6 +14,7 @@
 #include "dft/dispersion/d3_runtime.hpp"
 #include "dft/dispersion/d4_runtime.hpp"
 #include "dft/grid.hpp"
+#include "dft/host_force_resources.hpp"
 #include "dft/scf_diagnostic.hpp"
 #include "generated_ecp_ao.cuh"
 #include "integrals/s_integrals.hpp"
@@ -528,6 +529,21 @@ GENERATIVEQC_API int generativeqc_resource_ks_cpu_compat_force_inventory_v1(
                              size_mul(range_sources * labels * labels * labels * labels, staging));
     }
 
+    std::size_t nonlocal_bytes = 0;
+    if (nonlocal_correlation) {
+      // The existing per-point allowance covers traversal arrays and the pair
+      // plan. Also reserve the AO jet tile, its scratch, and the Becke workspace.
+      const auto ao_tile = size_mul(10, size_mul(aos, std::min(tile_points, grid_points)));
+      const auto becke = size_add(generativeqc::dft::partition_derivative_elements(atoms), 1);
+      // Four native XYZ blocks, plus two copies of three published XYZ blocks
+      // and the two-word caller receipt (see cpu_nonlocal_compat_gradient).
+      const auto components = size_add(size_mul(30, atoms), 2);
+      const auto geometry = size_add(size_add(size_mul(4, aos), becke), components);
+      nonlocal_bytes = size_mul(
+          sizeof(double),
+          size_add(size_add(size_mul(40, grid_points), square), size_add(ao_tile, geometry)));
+    }
+
     // Snapshot/export copies and previous XC tile stay live across phases.
     const std::array<std::uint64_t, 9> blocks{
         size_add(size_mul(64, snapshot),
@@ -541,9 +557,7 @@ GENERATIVEQC_API int generativeqc_resource_ks_cpu_compat_force_inventory_v1(
         32U << 20,
         ecp,
         size_mul(192, size_mul(atoms, size_add(square, integral_terms))),
-        nonlocal_correlation
-            ? size_mul(8, size_add(size_add(size_mul(40, grid_points), square), size_mul(3, atoms)))
-            : 0};
+        nonlocal_bytes};
     constexpr auto maximum_bytes =
         static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
     if (std::ranges::any_of(blocks, [](auto bytes) { return bytes > maximum_bytes; })) return 6;
