@@ -968,6 +968,8 @@ class NativeKsSnapshot:
             return None
         if type(atom_count) is not int or atom_count < 1:
             raise ValueError("Direct derivative atom count must be positive")
+        if atom_count != self.metadata[3]:
+            raise ValueError("Direct derivative atom count does not match the snapshot")
         if type(maximum_bytes) is not int or maximum_bytes < 1:
             raise ValueError("Direct derivative budget must be positive")
         capacity = self.cpu_direct_integral_source_capacity()
@@ -1040,6 +1042,8 @@ class NativeKsSnapshot:
         """Bind the live Direct range pair; decline only before selecting a quote."""
         if self.backend != "cpu" or self.density_fitted:
             return None
+        if type(atom_count) is not int or atom_count != self.metadata[3]:
+            raise ValueError("Direct derivative atom count does not match the snapshot")
         quote = getattr(
             self._library, "generativeqc_ks_snapshot_cpu_direct_range_capacity_v1", None
         )
@@ -2379,6 +2383,8 @@ class NativeKsSnapshot:
         )
         if status == _native.STATUS_NOT_IMPLEMENTED:
             return None
+        if status == _native.STATUS_OUT_OF_MEMORY:
+            raise MemoryError("compact CPU ECP exceeds its workspace reservation")
         _native.check(self._library, status, context=self._batch._context)
         self.check_current()
         workspace, dense, published, reported_spins, provider = map(int, receipt)
