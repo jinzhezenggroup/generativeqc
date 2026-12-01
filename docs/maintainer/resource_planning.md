@@ -204,9 +204,9 @@ The private ABI validates a complete inventory before either sizing or full
 publication. Invalid schemas, topology, byte-domain overflow, overlapping
 input/output/error buffers and insufficient sub-budgets leave capacity output
 unchanged. It allocates linear topology/plan metadata, not scientific arrays,
-and neither probes nor initializes CUDA. Only a missing fleet symbol enables
-the isolated old-library Python compatibility composer; native refusal or
-malformed output never retries Python capacity arithmetic. These declared
+and neither probes nor initializes CUDA. A missing fleet symbol, native
+refusal or malformed output cannot admit a CUDA DF plan through Python
+capacity arithmetic. These declared
 bounds do not establish complete allocator/provider/lease/RSS authority or
 qualify a new scientific backend or property.
 
@@ -299,12 +299,13 @@ also retains incumbent admission; this is a bounded fallback under the same
 cap. It does not authorize an unbudgeted retry or expand supported properties.
 In particular, public CUDA DF KS forces remain unsupported.
 
-The Python adapter uses this public preparation and snapshot path whenever the
-matching native preparation symbol exists, without frontend observation/binding
-control. Only absence of that symbol selects the explicit old-library path;
-partial ABIs, refused creation/preparation, or inconsistent diagnostics never
-retry an unbudgeted path. CPU resource-aware preparation is unsupported rather
-than silently running without the requested device owner.
+The Python adapter requires this public preparation and snapshot path for
+budgeted CUDA calculations and batches, without frontend observation/binding
+control. A missing or incomplete ABI, refused creation/preparation, or
+inconsistent diagnostics fails without retrying with a private ledger or
+ordinary prepare. Standalone allocation instrumentation is not a prepared
+device owner. CPU resource-aware preparation is unsupported rather than silently
+running without a requested device owner.
 
 This establishes native ownership of the admitted numeric capacity, not complete
 provider-internal allocation coverage, global physical-memory authority, RSS
@@ -398,17 +399,17 @@ selection and admission use the separately discovered native composition owner
 described above; prepared leases remain frontend-owned. Native fleet sizing is
 not complete endpoint/RSS allocation accounting.
 
-Direct CUDA RHF/UHF plans with a discovered
-`generativeqc_resource_hf_cuda_fleet_v1` obtain host bounds, retained device
+Direct CUDA RHF/UHF plans require
+`generativeqc_resource_hf_cuda_fleet_v1` for host bounds, retained device
 arenas and serialized retry composition from the same allocation-free C++ owner
 as the native CLI. The topology-aware allocator v2 and ECP queries remain the
 leaf authorities; composition never constructs a CUDA provider or context.
 Ragged fleets sum retained host/device capacities and preserve the conservative
 retry `max(arena) + max(ecp_workspace)`, including maxima from different items.
 The entire fleet is validated before publication, and homogeneous CLI batches
-apply multiplicity exactly once. Schedule identity names native fleet ownership;
-only an absent symbol permits portable compatibility. Native refusal, overflow
-or inconsistent publication never restarts Python arithmetic. This does not
+apply multiplicity exactly once. Schedule identity names native fleet ownership.
+A missing ABI, refusal, overflow or inconsistent publication never starts
+portable composition. This does not
 change density-fitted HF, scientific admission, prepared lease ownership or the
 exclusion of provider/allocator retention and complete simultaneously-live RSS.
 

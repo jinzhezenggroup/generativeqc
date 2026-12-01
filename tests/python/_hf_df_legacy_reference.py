@@ -1,8 +1,8 @@
-"""Compatibility composition for libraries without the native CUDA DF owner.
+"""Historical CUDA DF capacity composition for the differential tests only.
 
-Only absence of the versioned fleet symbol admits this historical path. Native
-refusal or malformed publication must never dispatch here. New resource policy
-belongs in the shared C++ owner, not in this old-library compatibility adapter.
+This reference uses the old scalar quotes and independently assembles bucket
+lifetimes in Python. It is not an admission path and must not acquire new
+production resource policies.
 """
 
 import json
@@ -10,16 +10,15 @@ import os
 import typing
 from dataclasses import asdict
 
+from generativeqc.resources_df import (
+    density_fitting_diis_bytes,
+    density_fitting_source_bytes,
+    density_fitting_tile_plan,
+)
 from generativeqc_compiler.common.resources import (
     ResourceCandidate,
     ResourceEstimate,
     checked_bytes,
-)
-
-from .resources_df import (
-    density_fitting_diis_bytes,
-    density_fitting_source_bytes,
-    density_fitting_tile_plan,
 )
 
 

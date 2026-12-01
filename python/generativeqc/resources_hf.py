@@ -568,53 +568,19 @@ def _small_cuda_item_inventory(
     }
 
 
-def _portable_small_cuda_item_inventory(
-    item: typing.Any, capacities: typing.Any
-) -> dict[str, int]:
-    """Compatibility-only host bound for an absent native fleet symbol."""
-    orbital = item["orbital"]
-    pairs = orbital["shells"] * (orbital["shells"] + 1) // 2
-    # Four copies allow vector growth, HostBatch staging, the cached topology
-    # and the temporary cold retry retained alongside a warm bucket. At most
-    # 16 shells reach this route; PSSS metadata is bounded by pair^2 records.
-    metadata = 2048 * (
-        1
-        + item["atoms"]
-        + orbital["shells"]
-        + orbital["primitives"]
-        + orbital["nbf"]
-        + orbital["cartesian_nbf"]
-        + pairs
-        + pairs * pairs
-    )
-    host = (
-        4 * capacities["host_staging"]
-        + metadata
-        + 8 * item["spins"] * orbital["nbf"] ** 2 * 64
-        + 8 * 3 * item["atoms"] * 16
-    )
-    ecp_workspace = capacities["ecp_workspace"]
-    return {
-        "arena": capacities["arena"],
-        "host": checked_bytes(host + ecp_workspace),
-        "ecp_workspace": ecp_workspace,
-    }
-
-
 def _native_cuda_fleet_inventory(
     library: typing.Any,
     items: typing.Sequence[typing.Any],
     capacities: typing.Sequence[typing.Any],
-) -> tuple[tuple[dict[str, int], ...], int, int, int] | None:
+) -> tuple[tuple[dict[str, int], ...], int, int, int]:
     """Marshal allocator/ECP leaves to the shared native direct-HF fleet owner.
 
-    Missing-symbol compatibility is distinct from native refusal. The owner
-    retains the independent arena/ECP retry maxima without creating a CUDA
-    context; Python only validates publication and presents named capacities.
+    The required owner retains the independent arena/ECP retry maxima without
+    creating a CUDA context. The facade only validates and presents the quote.
     """
     query = getattr(library, "generativeqc_resource_hf_cuda_fleet_v1", None)
     if query is None:
-        return None
+        raise NotImplementedError("native CUDA HF fleet inventory is required")
     dimensions = []
     for item, capacity in zip(items, capacities, strict=True):
         orbital = item["orbital"]
@@ -934,7 +900,9 @@ def hf_resource_request(
                 )
                 for item in items
             )
-            native_inventory = _native_cuda_fleet_inventory(library, items, inventories)
+            inventories, resident, retry, host = _native_cuda_fleet_inventory(
+                library, items, inventories
+            )
         except ValueError as error:
             if "budget" not in str(error):
                 raise
@@ -945,19 +913,6 @@ def hf_resource_request(
             return ResourceRequest(
                 name, identity, (), cuda_exclusions, unsupported_reason=str(error)
             )
-        if native_inventory is None:
-            inventories = tuple(
-                _portable_small_cuda_item_inventory(item, capacity)
-                for item, capacity in zip(items, inventories, strict=True)
-            )
-            resident = checked_bytes(sum(row["arena"] for row in inventories))
-            retry = checked_bytes(
-                max(row["arena"] for row in inventories)
-                + max(row["ecp_workspace"] for row in inventories)
-            )
-            host = checked_bytes(sum(row["host"] for row in inventories))
-        else:
-            inventories, resident, retry, host = native_inventory
         candidate = ResourceCandidate(
             "cuda-small-resident",
             "resident",

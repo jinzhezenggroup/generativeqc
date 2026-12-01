@@ -372,15 +372,12 @@ def test_missing_system_query_does_not_guess_capacity_policy() -> None:
 
 
 @pytest.mark.parametrize("version,transport", [(1, 4), (2, 6)])
-def test_shape_v1_resource_planner_obeys_native_system_policy(
+def test_uncomposed_cpu_seed_planner_obeys_native_system_policy(
     monkeypatch: pytest.MonkeyPatch, version: int, transport: int
 ) -> None:
     """An eligible element/population must not override a native Hcore decision."""
     library = _native.load_library(device="cpu")
     monkeypatch.setattr(library, DEFAULT_QUERY, PolicyQuery(transport))
-    monkeypatch.setattr(
-        library, "generativeqc_resource_preliminary_cpu_shape_v2", None, raising=False
-    )
     monkeypatch.setattr(_native, "load_library", lambda *args, **kwargs: library)
     calc = Calculator("rhf", "sto-3g", device="cpu")
     systems = [[("He", (0, 0, 0))]]
@@ -388,7 +385,12 @@ def test_shape_v1_resource_planner_obeys_native_system_policy(
     topology = json.loads(target.identity.topology)
     topology["items"][0]["orbital"]["ecp_terms"] = 1
     target = replace(
-        target, identity=replace(target.identity, topology=json.dumps(topology))
+        target,
+        identity=replace(
+            target.identity,
+            topology=json.dumps(topology),
+            provider="uncomposed-provider-for-policy-test",
+        ),
     )
     query = SystemPolicyQuery(0)
     monkeypatch.setattr(

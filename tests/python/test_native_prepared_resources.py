@@ -69,20 +69,24 @@ def test_native_ownership_preserves_failure_evidence_and_capacity_checks() -> No
 
 
 @pytest.mark.parametrize("kind", ["batch", "calculation"])
-def test_only_missing_native_prepare_symbol_allows_compatibility(kind: str) -> None:
-    ledger = NativeDeviceLedger.__new__(NativeDeviceLedger)
-    ledger.library = SimpleNamespace()
-    assert ledger.native_prepare(kind) is None
-    setattr(
-        ledger.library, f"generativeqc_{kind}_prepare_with_device_resources", forbidden
+@pytest.mark.parametrize("missing", ["prepare", "get", "read", "create", "destroy"])
+def test_incomplete_prepared_abi_never_creates_a_private_ledger(
+    kind: str, missing: str
+) -> None:
+    symbols = {
+        "prepare": f"generativeqc_{kind}_prepare_with_device_resources",
+        "get": f"generativeqc_{kind}_get_device_resources",
+        "read": "generativeqc_device_resources_read",
+        "create": "generativeqc_device_resources_create",
+        "destroy": "generativeqc_device_resources_destroy",
+    }
+    library = SimpleNamespace(
+        **{name: forbidden for key, name in symbols.items() if key != missing},
+        generativeqc_resource_ledger_create_from_buffers_v1=forbidden,
+        generativeqc_resource_ledger_create_v1=forbidden,
     )
-    with pytest.raises(RuntimeError, match="incomplete"):
-        ledger.native_prepare(kind)
-    setattr(ledger.library, f"generativeqc_{kind}_get_device_resources", forbidden)
-    ledger.library.generativeqc_device_resources_read = forbidden
-    ledger.library.generativeqc_device_resources_create = forbidden
-    ledger.library.generativeqc_device_resources_destroy = forbidden
-    assert ledger.native_prepare(kind) is forbidden
+    with pytest.raises(RuntimeError, match="required native prepared resource ABI"):
+        NativeDeviceLedger(library, inventory_plan(), prepared_kind=kind)
 
 
 def prepared_ledger(
