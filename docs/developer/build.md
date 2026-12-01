@@ -102,6 +102,9 @@ cmake --preset cuda-dev-fast -DCMAKE_CUDA_ARCHITECTURES=89-real
 cmake --build --preset cuda-dev-fast
 ```
 
+The fast development preset skips the automatic Libxc CUDA catalog and its
+generated force bindings. To work on the catalog in a development build, add
+`-DGENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT=ON` at configuration time.
 Use `cuda-release` with the same target option for performance measurements.
 `cuda-release-cli` inherits this generic release preset and enables the full
 native CLI distribution. For reproducibility, a compatible device may opt into
