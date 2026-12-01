@@ -4775,6 +4775,15 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
   if (execution_plan.user_point && std::any_of(systems.begin(), systems.end(), has_ecp))
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "user XC requires an all-electron system");
+  if (execution_plan.user_point &&
+      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+      (!auxiliary || has_ecp(*auxiliary) ||
+       auxiliary->basis_representation != core::kCartesianBasis ||
+       std::ranges::any_of(systems, [](const auto& system) {
+         return system.basis_representation != core::kCartesianBasis;
+       })))
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "user XC DF-J requires all-electron Cartesian orbital and auxiliary bases");
   if (execution_plan.cosx_v1) {
     const auto supported_basis = [&](const core::System& system, std::size_t maximum_aos) {
       return !has_ecp(system) && system.atoms.size() <= 16 &&
