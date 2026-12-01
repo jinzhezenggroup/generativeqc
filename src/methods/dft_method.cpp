@@ -3526,6 +3526,44 @@ class KsPreparedBatch final : public PreparedBatch,
 
   std::size_t size() const noexcept override { return systems_.size(); }
 
+  std::size_t replay_input_bytes() const noexcept {
+    // Only value inputs (and static linked XC program descriptors) may outlive
+    // the calculation. In particular, do not snapshot provider owners or hooks.
+    if (options_.nonlocal_grid || options_.hooks || options_.reference_provider_initialization ||
+        options_.reference_provider_initialization_intent ||
+        options_.reference_provider_initialization_owner)
+      return 0;
+    try {
+      using runtime::size_add;
+      using runtime::size_mul;
+      const auto system_bytes = [](const core::System& system) {
+        auto bytes = runtime::vector_capacities(system.atoms, system.shells, system.ecp_terms);
+        for (const auto& shell : system.shells)
+          bytes = size_add(bytes, size_mul(shell.primitives.capacity(), sizeof(core::Primitive)));
+        return bytes;
+      };
+      // Upper bound for the recipe's fixed closure and nested copied inputs.
+      auto bytes = size_add(sizeof(KsPreparedBatch), runtime::vector_capacities(systems_));
+      for (const auto& system : systems_) bytes = size_add(bytes, system_bytes(system));
+      if (auxiliary_) bytes = size_add(bytes, system_bytes(*auxiliary_));
+      return bytes;
+    } catch (const std::overflow_error&) {
+      return 0;
+    }
+  }
+
+  KsBatchReplay stage_replay() const {
+    return [capabilities = capabilities_, systems = systems_, execution = execution_plan_,
+            options = options_, grid = grid_spec_, backend = backend_, device = device_,
+            warm = warm_enabled_, auxiliary = auxiliary_,
+            packed_bytes = packed_eri_ ? packed_eri_->maximum_bytes : 0, cold = cold_damping_,
+            streamed = require_streamed_cpu_df_, shell_eri = shell_eri_] {
+      return std::make_unique<KsPreparedBatch>(capabilities, systems, execution, options, grid,
+                                               backend, device, warm, auxiliary, packed_bytes,
+                                               cold ? &*cold : nullptr, streamed, shell_eri);
+    };
+  }
+
   generativeqc_status dispersion_diagnostic(std::size_t index,
                                             generativeqc_d3_runtime_diagnostic* d3,
                                             generativeqc_d4_runtime_diagnostic* d4) const override {
@@ -4345,6 +4383,16 @@ class KsPreparedBatch final : public PreparedBatch,
 };
 
 }  // namespace
+
+std::size_t ks_batch_replay_bytes(const PreparedBatch& batch) noexcept {
+  const auto* ks = dynamic_cast<const KsPreparedBatch*>(&batch);
+  return ks ? ks->replay_input_bytes() : 0;
+}
+
+KsBatchReplay stage_ks_batch_replay(const PreparedBatch& batch) {
+  const auto* ks = dynamic_cast<const KsPreparedBatch*>(&batch);
+  return ks ? ks->stage_replay() : KsBatchReplay{};
+}
 
 Result adapt_dft_result(scf::ScfResult native, generativeqc_backend backend) {
   return adapt_result(std::move(native), backend);

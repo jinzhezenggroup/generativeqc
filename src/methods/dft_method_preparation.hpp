@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 #include "dft/grid.hpp"
@@ -20,7 +21,16 @@ struct RestrictedSemilocalPointProgram;
 struct CudaStationaryBinding;
 }  // namespace generativeqc::dft
 
+namespace generativeqc::methods {
+class PreparedBatch;
+}
+
 namespace generativeqc::methods::detail {
+
+/** A detached, provider-free replay of the original resolved KS request. */
+using KsBatchReplay = std::function<std::unique_ptr<PreparedBatch>()>;
+std::size_t ks_batch_replay_bytes(const PreparedBatch& batch) noexcept;
+KsBatchReplay stage_ks_batch_replay(const PreparedBatch& batch);
 
 // Internal KS admission result, not a public method/ABI descriptor. Only
 // preparation may construct it; prepared owners consume a frozen copy.

@@ -221,6 +221,63 @@ def test_cpu_precision_history_complete_audits_match_pyscf() -> None:
         calculator.clear_cache()
 
 
+@pytest.mark.parametrize("clear", (False, True))
+def test_ks_candidate_replays_without_python_preparation(
+    backend: str, clear: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An aborted reconstruction keeps the original recipe and independent seeds."""
+    target = TargetAccuracy(
+        (ObservableTarget("energy", "absolute", "Eh", absolute=1e-8),)
+    )
+    calculator = PrecisionCalculator(
+        method="pbe-rks",
+        device=backend,
+        initial_guess=None,
+        ks_options=KsOptions(grid=GridSpec(12, 6, 12), tile_points=31),
+        policy=PrecisionPolicy("fp64", target=target),
+    )
+    try:
+        with calculator.prepare_batch(SYSTEMS) as batch:
+            cold = batch.execute(strict=True, properties=("energy",))
+            assert all(
+                item.precision_validation.solve_count == 2 for item in cold.items
+            )
+            assert batch._owner is None
+            dormant = batch._replay_owner
+            assert dormant is not None and not dormant._batch.value
+            recipe_bytes = batch._history.replay_bytes
+            assert 0 < recipe_bytes < batch._history.host_bytes[0]
+
+            if clear:
+                batch.clear_warm_starts()
+                assert batch._history.host_bytes[0] == recipe_bytes
+            batch.set_warm_start_updates(False)
+            monkeypatch.setattr(batch._calculator, "prepare_batch", forbidden)
+            with pytest.raises(RuntimeError, match="GENERATIVEQC error"):
+                batch._history.snapshots.resume(
+                    dormant, b"stale-model", present=not clear, updates=False
+                )
+            assert not dormant._batch.value
+
+            symbol = "generativeqc_internal_precision_seed_history_resume_v1"
+            with monkeypatch.context() as failure:
+                failure.setattr(
+                    dormant._library, symbol, lambda *_: _native.STATUS_OUT_OF_MEMORY
+                )
+                with pytest.raises(MemoryError, match="resource capacity"):
+                    batch.execute(strict=True, properties=("energy",))
+                assert batch._owner is None and not dormant._batch.value
+                assert batch._history.replay_bytes == recipe_bytes
+
+            replayed = batch.execute(strict=True, properties=("energy",))
+            for first, second in zip(cold.items, replayed.items, strict=True):
+                assert second.warm_start_used is not clear
+                assert second.energy == pytest.approx(first.energy, abs=1e-10)
+                assert second.precision_validation.solve_count == 2
+    finally:
+        calculator.clear_cache()
+
+
 def test_malformed_capture_receipt_releases_native_handle() -> None:
     released = []
 
