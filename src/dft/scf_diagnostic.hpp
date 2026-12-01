@@ -79,5 +79,7 @@ struct ScfDiagnostic {
    * these counters were not measured, rather than evidence of zero work. */
   std::array<std::uint64_t, 6> nonlocal_work{};
   std::vector<ScfIteration> history;
+  /** Actual integer root following, distinct from shifted proposal stabilization. */
+  bool root_followed{};
 };
 }  // namespace generativeqc::dft

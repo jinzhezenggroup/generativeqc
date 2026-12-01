@@ -62,6 +62,7 @@
 #include "scf/preliminary_guess.hpp"
 #include "scf/reference/mean_field.hpp"
 #include "scf/rks_cold_fock.hpp"
+#include "scf/solver/root_following.hpp"
 #include "scf/stationary_integral_gradient.hpp"
 #include "scf/types.hpp"
 
@@ -1180,8 +1181,14 @@ class KsPreparedState final : public KsSingleOwnerPort {
     const auto x = scf::reference::symmetric_orthogonalizer(ints.overlap, ints.nbf);
     std::vector<scf::reference::EigenResult> spins;
     spins.reserve(current.identity.model.spins);
-    for (const auto& fock : cpu_physical_->fock)
-      spins.push_back(scf::reference::generalized_eigen(fock, x, ints.nbf));
+    for (std::size_t spin = 0; spin < cpu_physical_->fock.size(); ++spin) {
+      auto frame = scf::reference::generalized_eigen(cpu_physical_->fock[spin], x, ints.nbf);
+      if (cpu_physical_->root_followed)
+        frame = scf::solver::follow_occupied_root(std::move(frame), cpu_physical_->density[spin],
+                                                  ints.overlap,
+                                                  current.identity.determinant.occupied[spin]);
+      spins.push_back(std::move(frame));
+    }
     dft::KsFinalStateCandidate candidate{current.identity,
                                          current.identity.determinant.factor.density_generation,
                                          true, std::move(spins)};
@@ -3331,7 +3338,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
                                     std::move(focks),
                                     native.dft_diagnostic.components,
                                     native.energy,
-                                    native.dft_diagnostic.physical_residual};
+                                    native.dft_diagnostic.physical_residual,
+                                    native.dft_diagnostic.root_followed};
       cpu_physical_ = std::move(physical);
       if (seed && spins == 2) {
         // A warm UKS proposal may pass the SCF step gate while its latest

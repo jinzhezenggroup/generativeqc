@@ -37,4 +37,12 @@ bool validate_eigen_frame(const std::vector<double>& matrix, const std::vector<d
                           EigenFrameDiagnostic& diagnostic, std::string& detail,
                           bool require_eigen_residual = true,
                           const initial_guess::MatrixProductOperation& products = {});
+/** Check the same physical eigenpair gates with energy ordering within, not
+ * across, the integer-occupied and virtual blocks of a root-followed frame. */
+bool validate_occupation_ordered_eigen_frame(const std::vector<double>& matrix,
+                                             const std::vector<double>& overlap,
+                                             const std::vector<double>& values,
+                                             const std::vector<double>& coefficients, std::size_t n,
+                                             std::size_t occupied, EigenFrameDiagnostic& diagnostic,
+                                             std::string& detail, bool require_eigen_residual);
 }  // namespace generativeqc::scf::solver

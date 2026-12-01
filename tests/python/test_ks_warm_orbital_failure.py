@@ -72,6 +72,7 @@ def orbital_probe(
 #include <stdexcept>
 #include <string>
 #include "scf/coulomb_exchange_work.hpp"
+#include "scf/solver/occupation_policy.hpp"
 constexpr int cudaMemcpyDeviceToDevice = 3;
 int copies = 0, fail_copy = 0, fences = 0;
 int cudaMemcpyAsync(void* target, const void* source, std::size_t bytes, int kind, void*) {
@@ -136,6 +137,8 @@ struct Owner {
   bool confirm_nonlocal_stationary_density = false;
   bool confirm_direct_stationary_density = false;
   bool early_final_probe_ran = false;
+  bool root_restart = false;
+  generativeqc::scf::solver::OpenShellRootFollowing root_following;
   double warm_energy = -41.0, warm_energy_correction = -0x1p-42;
   struct {
     double electronic_energy = -2569.0, electronic_energy_correction = 0x1p-43;

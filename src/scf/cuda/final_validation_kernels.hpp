@@ -40,6 +40,8 @@ struct ValidationInputs {
   // KS exports these operator buffers as row-major; C remains column-major.
   // Preserve tiny allowed asymmetries instead of treating A and A^T as equal.
   bool transposed_operators{};
+  // A root-followed KS frame is energy-ordered within each occupation block.
+  bool occupation_ordered{};
 };
 // J/K use the existing row-major provider layout; validation uses column major.
 void launch_validation_fock(cudaStream_t stream, std::size_t n, const double* hcore,

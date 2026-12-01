@@ -67,12 +67,13 @@ bool order_eigenpairs(std::vector<double>& eigenvalues, std::vector<double>& coe
   return true;
 }
 
-bool validate_eigen_frame(const std::vector<double>& matrix, const std::vector<double>* overlap,
-                          const std::vector<double>& values,
-                          const std::vector<double>& coefficients, std::size_t n,
-                          EigenFrameDiagnostic& diagnostic, std::string& detail,
-                          bool require_eigen_residual,
-                          const initial_guess::MatrixProductOperation& products) {
+static bool validate_eigen_frame_impl(const std::vector<double>& matrix,
+                                      const std::vector<double>* overlap,
+                                      const std::vector<double>& values,
+                                      const std::vector<double>& coefficients, std::size_t n,
+                                      std::size_t first_virtual, EigenFrameDiagnostic& diagnostic,
+                                      std::string& detail, bool require_eigen_residual,
+                                      const initial_guess::MatrixProductOperation& products) {
   const auto finite = [](const auto& values) {
     return std::all_of(values.begin(), values.end(),
                        [](double value) { return std::isfinite(value); });
@@ -83,7 +84,8 @@ bool validate_eigen_frame(const std::vector<double>& matrix, const std::vector<d
     return false;
   }
   if (n == 0 || n > std::numeric_limits<std::size_t>::max() / n || matrix.size() != n * n ||
-      coefficients.size() != n * n || values.size() != n || (overlap && overlap->size() != n * n)) {
+      coefficients.size() != n * n || values.size() != n || first_virtual > n ||
+      (overlap && overlap->size() != n * n)) {
     detail = "DF eigensolver returned invalid frame dimensions";
     return false;
   }
@@ -92,7 +94,10 @@ bool validate_eigen_frame(const std::vector<double>& matrix, const std::vector<d
     detail = "DF eigensolver returned nonfinite frame inputs or outputs";
     return false;
   }
-  const auto unordered = std::is_sorted_until(values.begin(), values.end());
+  const auto boundary = values.begin() + first_virtual;
+  const auto first_unordered = std::is_sorted_until(values.begin(), boundary);
+  const auto unordered =
+      first_unordered == boundary ? std::is_sorted_until(boundary, values.end()) : first_unordered;
   if (unordered != values.end()) {
     const auto position = static_cast<std::size_t>(unordered - values.begin());
     std::ostringstream message;
@@ -144,6 +149,26 @@ bool validate_eigen_frame(const std::vector<double>& matrix, const std::vector<d
     return false;
   }
   return accept_eigen_frame(diagnostic, detail, require_eigen_residual);
+}
+
+bool validate_eigen_frame(const std::vector<double>& matrix, const std::vector<double>* overlap,
+                          const std::vector<double>& values,
+                          const std::vector<double>& coefficients, std::size_t n,
+                          EigenFrameDiagnostic& diagnostic, std::string& detail,
+                          bool require_eigen_residual,
+                          const initial_guess::MatrixProductOperation& products) {
+  return validate_eigen_frame_impl(matrix, overlap, values, coefficients, n, n, diagnostic, detail,
+                                   require_eigen_residual, products);
+}
+
+bool validate_occupation_ordered_eigen_frame(const std::vector<double>& matrix,
+                                             const std::vector<double>& overlap,
+                                             const std::vector<double>& values,
+                                             const std::vector<double>& coefficients, std::size_t n,
+                                             std::size_t occupied, EigenFrameDiagnostic& diagnostic,
+                                             std::string& detail, bool require_eigen_residual) {
+  return validate_eigen_frame_impl(matrix, &overlap, values, coefficients, n, occupied, diagnostic,
+                                   detail, require_eigen_residual, {});
 }
 
 bool accept_eigen_frame(const EigenFrameDiagnostic& diagnostic, std::string& detail,

@@ -1,0 +1,6 @@
+{
+  "path": "src/scf/solver/occupation_policy.hpp",
+  "role": "scientific",
+  "subsystem": "scf_tensor",
+  "reason": "Shared CPU and CUDA SCF proposal policy for identifying an unstable near-frontier occupation and ranking trial orbitals by occupied-projector overlap; physical acceptance remains with the final-state owner."
+}

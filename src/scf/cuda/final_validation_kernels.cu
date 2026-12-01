@@ -59,10 +59,12 @@ __global__ void eigen_kernel(ValidationInputs in, const double* fc, const double
     const auto operator_index = in.transposed_operators ? row * in.n + column : k;
     const double rhs = sc[k] * in.values[column], residual = fc[k] - rhs;
     const double metric = gram[k] - (row == column ? 1.0 : 0.0);
+    const bool expect_ordered = column && (!in.occupation_ordered || column != in.occupied);
     r.invalid |= !isfinite(in.f[operator_index]) || !isfinite(in.c[k]) ||
                  !isfinite(in.s[operator_index]) || !isfinite(in.values[column]) ||
                  !isfinite(fc[k]) || !isfinite(sc[k]) || !isfinite(gram[k]) || !isfinite(rhs) ||
-                 !isfinite(residual) || (column && in.values[column] < in.values[column - 1]);
+                 !isfinite(residual) ||
+                 (expect_ordered && in.values[column] < in.values[column - 1]);
     if (in.expected_density && (!isfinite(in.d[operator_index]) ||
                                 in.d[operator_index] != in.expected_density[operator_index]))
       r.invalid |= validation_input_failure;

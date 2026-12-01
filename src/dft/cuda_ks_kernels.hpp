@@ -24,6 +24,7 @@ struct Scalars {
   // Snapshot admission checks the largest AO commutator entry, not its RMS.
   double maximum_residual{};
   double orbital_gradient{};
+  double frontier_gap{};
   double electrons[2]{}, grid_electrons[2]{};
   double energy_change{};
   int failure{};
@@ -57,6 +58,16 @@ void cold_start_fock(cudaStream_t stream, std::size_t elements, const double* ph
 void stabilize_uks_proposal(cudaStream_t stream, std::size_t n, const double* overlap,
                             const double* occupied_projector, const std::uint8_t* enabled,
                             double* proposal_fock);
+/** Inspect the sorted Aufbau spectrum without transferring orbital arrays. */
+void uks_frontier_gap(cudaStream_t stream, std::size_t dimension, int alpha, int beta,
+                      const double* energies, const std::uint8_t* enabled, Scalars* output);
+/** Move the integer-occupied root first in column-major SCF storage. Two
+ * spin-by-dimension scratch vectors are borrowed from the caller. */
+void follow_uks_root(cudaStream_t stream, std::size_t dimension, int alpha, int beta,
+                     const double* metric_coefficients, const double* projected_coefficients,
+                     const double* coefficients, const double* energies,
+                     const std::uint8_t* enabled, double* scores, double* selected,
+                     double* ordered_coefficients, double* ordered_energies);
 void diagnostics(cudaStream_t stream, std::size_t n, unsigned spins, const double* density,
                  const double* proposal, const double* residual, const double* hcore,
                  const double* overlap, const double* coulomb, const double* exchange,
