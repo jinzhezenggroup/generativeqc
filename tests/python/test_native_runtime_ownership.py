@@ -364,8 +364,8 @@ def test_intentional_python_is_not_native_runtime_delivery(
 def test_compatibility_cannot_be_reclassified_as_a_wrapper(
     delivery: dict, inventory: dict
 ) -> None:
-    row = next(row for row in delivery["rows"] if row["state"] == "compatibility")
-    row["python_roles"] = ["wrapper"]
+    row = next(row for row in delivery["rows"] if row["python_roles"] == ["wrapper"])
+    row["state"] = "compatibility"
     with pytest.raises(ValueError, match="compatibility needs its own Python role"):
         validate_delivery(delivery, inventory)
 

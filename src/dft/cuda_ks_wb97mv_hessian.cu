@@ -273,7 +273,7 @@ struct DenseAssemblyAudit {
 };
 
 const char* rhs_failure_reason(int flags) {
-  if (flags & cuda_grid_cartesian_repair_exhausted)
+  if (flags == cuda_grid_cartesian_repair_exhausted)
     return "Cartesian moving-grid repair work exhausted";
   if (flags & cuda_grid_geometry_invalid)
     return "Cartesian moving-grid geometry failed its device audit";
@@ -847,7 +847,8 @@ struct CudaKsWb97mvHessian::Impl {
   }
   cudaError_t compute(CudaKsWb97mvHessianResult& result, bool repeated_rhs = false,
                       std::size_t column = SIZE_MAX,
-                      response::CudaCpksDenseReplay* cpks_replay = nullptr) {
+                      response::CudaCpksDenseReplay* cpks_replay = nullptr,
+                      bool allow_cartesian_column = true, bool* repair_exhausted = nullptr) {
     // The first column includes one-time CPKS setup; the middle column samples
     // steady work. Disabled traces do not enqueue events or alter capture.
     namespace trace = runtime::cuda_trace;
@@ -943,7 +944,7 @@ struct CudaKsWb97mvHessian::Impl {
         repeated_rhs && column < coordinates && !separate && grid.admits_cartesian_mixed();
     CudaGridGeometryCartesianView cartesian_column;
     CudaGridGeometryDirectionView right_motion;
-    if (cartesian_mixed && grid.admits_cartesian_mixed(coordinates)) {
+    if (allow_cartesian_column && cartesian_mixed && grid.admits_cartesian_mixed(coordinates)) {
       error = geometry.enqueue_private_cartesian_column(
           at(direction), column, cartesian_column, at<int>(status_offset), stream, &right_motion,
           grid.private_becke_activity());
@@ -1029,6 +1030,8 @@ struct CudaKsWb97mvHessian::Impl {
           return error != cudaSuccess ? error : synchronized;
         const auto transaction_status = transaction_flags[0] | transaction_flags[1];
         if (transaction_status) {
+          if (repair_exhausted)
+            *repair_exhausted = transaction_status == cuda_grid_cartesian_repair_exhausted;
           result.failure_check = rhs_failure_reason(transaction_status);
           return cudaErrorInvalidValue;
         }
@@ -1698,7 +1701,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
                                   shape.spins == 1 && !owner->has_df && !owner->fock.correction;
       status = admit_cuda_hessian_exact_jk(
           exact_options, allow_screened, wide_factored_exact,
-          [&](const auto& limits, CudaWb97mvJkAdmissionFailure* failure) {
+          [&](auto limits, CudaWb97mvJkAdmissionFailure* failure) {
             if (owner->frozen_exact) {
               // An unsuccessful screened attempt left only its reserved table.
               check(runtime::resource_cuda_free(owner->frozen_exact));
@@ -1706,7 +1709,31 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
               owner->remaining += owner->receipt.frozen_exact_bytes;
               owner->receipt.device_bytes -= std::exchange(owner->receipt.frozen_exact_bytes, 0);
             }
-            return owner->exact.prepare(batch, item, expected, limits, detail, false, failure);
+            const auto prepared =
+                owner->exact.prepare(batch, item, expected, limits, detail, false, failure);
+            if (prepared != GENERATIVEQC_STATUS_SUCCESS ||
+                !owner->exact.work().frozen_multi_right_bytes)
+              return prepared;
+
+            // The unscreened multi-right sweep needs a private table. If it
+            // cannot coexist with this source, retry with the same admission limits.
+            const auto source_bytes = owner->exact.work().workspace_bytes;
+            auto allocation = cudaErrorMemoryAllocation;
+            bool host_oom{};
+            if (source_bytes <= owner->remaining &&
+                frozen_bytes <= owner->remaining - source_bytes) {
+              allocation = runtime::resource_cuda_malloc(
+                  reinterpret_cast<void**>(&owner->frozen_exact), frozen_bytes, &host_oom);
+              if (allocation == cudaErrorMemoryAllocation && !host_oom) (void)cudaGetLastError();
+            }
+            if (allocation == cudaErrorMemoryAllocation && !host_oom) {
+              limits.max_frozen_multi_right_bytes = 0;
+              return owner->exact.prepare(batch, item, expected, limits, detail, false, failure);
+            }
+            check(allocation);
+            owner->charge(frozen_bytes);
+            owner->receipt.frozen_exact_bytes = frozen_bytes;
+            return prepared;
           },
           [&](auto limits) {
             // A derivative-only schedule is not a fallback for arbitrary HVPs.
@@ -1761,6 +1788,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     require(owner->one_electron.work().device_bytes >= core_bytes,
             "one-electron preparation differs from its mandatory reservation");
     owner->charge(owner->one_electron.work().device_bytes - core_bytes);
+    bool arena_host_oom{};
     const auto allocate_arena = [&] {
       if (dense && options.grid.replay_nuclear_maps) {
         auto point_options = owner->options.grid;
@@ -1775,9 +1803,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
             point_grid_bytes > owner->grid_bytes) {
           Layout point_layout{owner->grid_offset};
           point_layout.reserve(point_grid_bytes, 1);
-          bool host_oom{};
           const auto allocation =
-              runtime::resource_cuda_malloc(&owner->arena, point_layout.bytes, &host_oom);
+              runtime::resource_cuda_malloc(&owner->arena, point_layout.bytes, &arena_host_oom);
           if (allocation == cudaSuccess) {
             owner->charge(point_layout.bytes - owner->bytes);
             owner->bytes = point_layout.bytes;
@@ -1785,13 +1812,25 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
             owner->options.grid = point_options;
             return cudaSuccess;
           }
-          if (allocation != cudaErrorMemoryAllocation || host_oom) return allocation;
+          if (allocation != cudaErrorMemoryAllocation || arena_host_oom) return allocation;
           (void)cudaGetLastError();
         }
       }
-      return runtime::resource_cuda_malloc(&owner->arena, owner->bytes);
+      return runtime::resource_cuda_malloc(&owner->arena, owner->bytes, &arena_host_oom);
     };
-    check(allocate_arena());
+    const auto arena_allocation = allocate_arena();
+    if (arena_allocation == cudaErrorMemoryAllocation && !arena_host_oom &&
+        options.exact.max_frozen_multi_right_bytes && owner->frozen_exact &&
+        owner->exact.work().frozen_multi_right_bytes) {
+      // Even the replay arena did not fit. Drop the mixed source and table
+      // before replanning: their charge affected the grid and one-electron leases.
+      (void)cudaGetLastError();
+      auto fallback = options;
+      fallback.exact.max_frozen_multi_right_bytes = 0;
+      owner.reset();
+      return prepare(batch, item, expected, mode, fallback, detail);
+    }
+    check(arena_allocation);
     std::vector<double> charges;
     for (const auto& atom : owner->fock.primary->system().atoms)
       charges.push_back(atom.ionic_charge());
@@ -2214,7 +2253,22 @@ cudaError_t CudaKsWb97mvHessian::apply(const double* direction, double* output, 
 }
 cudaError_t CudaKsWb97mvHessian::hessian(double* output, cudaStream_t stream,
                                          CudaKsWb97mvHessianResult& result) noexcept {
+  bool repair_exhausted = false;
+  auto error = hessian_attempt(output, stream, result, true, repair_exhausted);
+  // A failed attempt has drained its private candidate. Only capacity exhaustion
+  // can replay it, once, without the optional Cartesian column cache.
+  if (error == cudaErrorInvalidValue && repair_exhausted)
+    error = hessian_attempt(output, stream, result, false, repair_exhausted);
+  if (impl_) impl_->receipt.completed_directions += result.completed_directions;
+  return error;
+}
+
+cudaError_t CudaKsWb97mvHessian::hessian_attempt(double* output, cudaStream_t stream,
+                                                 CudaKsWb97mvHessianResult& result,
+                                                 bool allow_cartesian_column,
+                                                 bool& repair_exhausted) noexcept {
   result = {};
+  repair_exhausted = false;
   if (!impl_ || impl_->mode == CudaKsWb97mvHessianMode::action_only)
     return cudaErrorInvalidResourceHandle;
   try {
@@ -2258,6 +2312,8 @@ cudaError_t CudaKsWb97mvHessian::hessian(double* output, cudaStream_t stream,
           runtime::cuda_trace::TraceShape{1, owner.grid_reference.shape().nao,
                                           owner.full_df.nuclear.shape().naux, true, false});
     if (direct_trace) {
+      if (!allow_cartesian_column)
+        runtime::cuda_trace::trace_counter("hessian_cartesian_repair_retries", 1);
       const auto work = owner.induced.work();
       runtime::cuda_trace::trace_counter("resident_pair_bytes", work.resident_pair_bytes);
       runtime::cuda_trace::trace_counter("resident_source_evaluations",
@@ -2273,9 +2329,13 @@ cudaError_t CudaKsWb97mvHessian::hessian(double* output, cudaStream_t stream,
       DenseAssemblyAudit columns{};
       auto read = cudaMemcpyAsync(&columns, audit, sizeof(columns), cudaMemcpyDeviceToHost, stream);
       if (read == cudaSuccess) read = cudaStreamSynchronize(stream);
-      if (read != cudaSuccess) return pending == cudaSuccess ? read : pending;
+      if (read != cudaSuccess) {
+        repair_exhausted = false;
+        return pending == cudaSuccess ? read : pending;
+      }
       result.completed_directions = columns.completed;
-      owner.receipt.completed_directions += columns.completed;
+      if (columns.failed && columns.failed != cuda_grid_cartesian_repair_exhausted)
+        repair_exhausted = false;
       if (deferred_cpks && columns.cpks.last.code) {
         owner.cpks_operator.collect_dense(columns.cpks);
         if (!owner.operator_matrix) owner.receipt.cpks_strict_iterations += columns.cpks.iterations;
@@ -2290,8 +2350,15 @@ cudaError_t CudaKsWb97mvHessian::hessian(double* output, cudaStream_t stream,
         gmres.operator_actions = 2 * last.iterations;
         gmres.preconditioner_actions = last.iterations;
         if (columns.cpks.upstream_flags) {
+          // Ignore only the assembly marker emitted by CPKS, not generic
+          // numerical failures in this receipt or another column.
+          const auto other_failures = columns.failed & ~(response::cuda_cpks_dense_column_rejected |
+                                                         cuda_grid_cartesian_repair_exhausted);
+          const auto upstream_flags = columns.cpks.upstream_flags | other_failures;
+          repair_exhausted =
+              pending == cudaSuccess && upstream_flags == cuda_grid_cartesian_repair_exhausted;
           result.status = CudaKsWb97mvHessianStatus::failed;
-          result.failure_check = rhs_failure_reason(columns.cpks.upstream_flags);
+          result.failure_check = rhs_failure_reason(upstream_flags);
           return pending == cudaSuccess ? cudaErrorInvalidValue : pending;
         }
         if (columns.cpks.failure != response::CudaCpksStatus::running) {
@@ -2304,9 +2371,10 @@ cudaError_t CudaKsWb97mvHessian::hessian(double* output, cudaStream_t stream,
       }
       if (!columns.failed) return pending;
       result.status = CudaKsWb97mvHessianStatus::failed;
-      if (columns.failed & cuda_grid_cartesian_repair_exhausted)
+      if (columns.failed == cuda_grid_cartesian_repair_exhausted) {
+        if (pending == cudaSuccess) repair_exhausted = true;
         result.failure_check = "Cartesian moving-grid repair work exhausted";
-      else if (columns.completed != owner.coordinates)
+      } else if (columns.completed != owner.coordinates)
         result.failure_check = "Hessian column failed its device transaction audit";
       else
         result.failure_check = "nonfinite or nonsymmetric assembled Hessian";
@@ -2318,8 +2386,8 @@ cudaError_t CudaKsWb97mvHessian::hessian(double* output, cudaStream_t stream,
       unit<<<maps::blocks(owner.coordinates), 128, 0, stream>>>(owner.at(owner.direction),
                                                                 owner.coordinates, coordinate);
       if ((error = cudaGetLastError()) != cudaSuccess ||
-          (error = owner.compute(result, true, coordinate,
-                                 deferred_cpks ? &cpks_replay : nullptr)) != cudaSuccess ||
+          (error = owner.compute(result, true, coordinate, deferred_cpks ? &cpks_replay : nullptr,
+                                 allow_cartesian_column, &repair_exhausted)) != cudaSuccess ||
           !result.converged())
         return collect_columns(error);
       result.status = CudaKsWb97mvHessianStatus::failed;

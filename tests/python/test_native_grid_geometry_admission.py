@@ -99,6 +99,27 @@ int main() {
   options.max_ao_primitive_terms = 20 * shape.points * shape.nao * shape.primitives * 3;
   assert(cuda_grid_geometry_workspace(shape, options, uniform) == cudaSuccess);
   assert(uniform == nonuniform);
+
+  const CudaGridGeometryOptions defaults;
+  CudaGridGeometryShape large_grid{8, 16, 8, 65'535, 0, 16};
+  Layout batched;
+  assert(layout(large_grid, defaults, batched));
+  assert(batched_cartesian(large_grid, defaults) && !batched.wide_tile);
+  ++large_grid.points;
+  Layout tiled;
+  assert(layout(large_grid, defaults, tiled));
+  assert(tiled.wide_shared && tiled.wide_tile > 0 && tiled.wide_tile < large_grid.points);
+  assert(tiled.resident_points == large_grid.points);
+  std::size_t bytes{};
+  assert(cuda_grid_geometry_workspace(large_grid, defaults, bytes) == cudaSuccess);
+  assert(bytes == tiled.bytes && bytes <= defaults.max_workspace_bytes);
+
+  auto constrained = defaults;
+  constrained.max_workspace_bytes = bytes - 1;
+  Layout fallback;
+  assert(layout(large_grid, constrained, fallback));
+  assert(!fallback.wide_tile && batched_cartesian(large_grid, constrained));
+  assert(fallback.bytes <= constrained.max_workspace_bytes);
 }
 """
     )
