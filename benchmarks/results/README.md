@@ -150,7 +150,6 @@ homogeneous fixed-topology batch; GPU4PySCF 1.8.1 retains one warm object per
 system and invokes its single-system interface sequentially inside the same
 batch timing boundary.
 
-<!-- BEGIN GENERATED PARITY TABLE -->
 ## Historical 96/192-AO parity snapshot
 
 This snapshot records VibeQC source `a5473bf`, with five interleaved warm
@@ -164,7 +163,6 @@ samples per engine. The 192-AO batch-4 artifact is retained in Git history.
 | 192 | 4 | [`rtx5090-a5473bf-water-octamer-s4-def2-svp-spherical-b4`](https://github.com/jinzhezenggroup/generativeqc/blob/ba2307029540fd8eb24c56b8c53bbd882a1d601a/benchmarks/results/rtx5090-a5473bf-water-octamer-s4-def2-svp-spherical-b4.json) | `a5473bf` | 5 | 10558.560 ms / 7401.350 ms | unavailable (unmatched) | n/a | 1.27e-11 Eh | 2.44e-10 Eh/bohr |
 
 When a shared branch exists, the speed gate uses its iteration-matched median. Otherwise the ordinary median is explicitly labeled unmatched and remains a timing observation rather than a parity claim.
-<!-- END GENERATED PARITY TABLE -->
 
 ## Issue #41 384-AO direct parity
 
