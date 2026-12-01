@@ -1,6 +1,6 @@
 """Compare protocol-variant records with the published Transition1x labels (run on qz CPU).
 
-Usage: python -I protocol_analyze.py LABELS.json RECORDS.jsonl OUTPUT.json [REFERENCE_VARIANT]
+Usage: python -I protocol_analyze.py LABELS.json RECORDS.jsonl[,MORE.jsonl] OUTPUT.json [REFERENCE_VARIANT]
 
 Units. The labels were written by ASE 3.22.1 (``ase.units``, CODATA 2014) as
 ``E_h * Hartree`` in eV and ``-gradient * Hartree / Bohr`` in eV/Angstrom.
@@ -47,30 +47,37 @@ def stats(values: np.ndarray) -> dict:
 def compare(target_e: np.ndarray, target_f: list, e: np.ndarray, f: list) -> dict:
     d = target_e - e
     offset = float(d.mean())
-    df = np.concatenate([(np.asarray(a) - np.asarray(b)).ravel() for a, b in zip(target_f, f, strict=True)])
-    return {"offset": offset, "energy_centered": stats(d - offset), "force": stats(df), "structures": int(len(e))}
+    out = {"offset": offset, "energy_centered": stats(d - offset), "force": None, "structures": int(len(e))}
+    if all(a is not None and b is not None for a, b in zip(target_f, f, strict=True)):
+        out["force"] = stats(np.concatenate([(np.asarray(a) - np.asarray(b)).ravel()
+                                             for a, b in zip(target_f, f, strict=True)]))
+    return out
 
 
 def pooled(rows: list[dict]) -> dict:
     n_e = sum(r["energy_centered"]["n"] for r in rows)
-    n_f = sum(r["force"]["n"] for r in rows)
-    return {
+    out = {
         "streams": len(rows), "structures": sum(r["structures"] for r in rows),
         "offset_min": min(r["offset"] for r in rows), "offset_max": max(r["offset"] for r in rows),
         "energy_centered_max_abs": max(r["energy_centered"]["max_abs"] for r in rows),
         "energy_centered_rms": math.sqrt(sum(r["energy_centered"]["rms"] ** 2 * r["energy_centered"]["n"] for r in rows) / n_e),
         "energy_centered_rms_worst_stream": max(r["energy_centered"]["rms"] for r in rows),
-        "force_max_abs": max(r["force"]["max_abs"] for r in rows),
-        "force_rms": math.sqrt(sum(r["force"]["rms"] ** 2 * r["force"]["n"] for r in rows) / n_f),
-        "force_rms_worst_stream": max(r["force"]["rms"] for r in rows),
+        "force_max_abs": None, "force_rms": None, "force_rms_worst_stream": None,
     }
+    forces = [r["force"] for r in rows if r["force"] is not None]
+    if forces:
+        n_f = sum(f["n"] for f in forces)
+        out.update(force_max_abs=max(f["max_abs"] for f in forces),
+                   force_rms=math.sqrt(sum(f["rms"] ** 2 * f["n"] for f in forces) / n_f),
+                   force_rms_worst_stream=max(f["rms"] for f in forces))
+    return out
 
 
 def main(labels_path: str, records_path: str, output: str, reference: str = "sph-direct-l3") -> None:
     labels = json.loads(Path(labels_path).read_text())
     by = defaultdict(lambda: defaultdict(dict))  # variant -> stream -> id -> row
     counts = defaultdict(lambda: defaultdict(int))
-    for line in Path(records_path).read_text().splitlines():
+    for line in "\n".join(Path(p).read_text() for p in records_path.split(",")).splitlines():
         row = json.loads(line)
         counts[row["variant"]][row["status"] if row["status"] != "returned" or row["converged"] else "not_converged"] += 1
         if row["status"] == "returned" and row["converged"]:

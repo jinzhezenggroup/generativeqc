@@ -14,6 +14,7 @@ Usage: python -I run_streams.py CAMPAIGN_CONFIG.json INPUT_DIR BASIS_DIR BLOCK M
 G4P_CONV is 'default' or 'CONV_TOL:CONV_TOL_GRAD' for the GPU4PySCF arms.
 RESIDUALS=1 adds the post-call GPU4PySCF residual diagnostics (tune only).
 WARMUP=1 computes each stream's uncounted warm-up structure first (measure).
+THREADS=<n> replaces the single math thread for every arm (thread check only).
 """
 
 from __future__ import annotations
@@ -46,6 +47,9 @@ def main() -> int:
             name = stream.replace("/", "__")
             out = out_root / f"{name}--{arm.replace(':', '-')}"
             env = {**os.environ, **config["environment"], **config["arm_environment"][engine]}
+            if os.environ.get("THREADS"):
+                for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+                    env[key] = os.environ["THREADS"]
             # Every arm starts from cold, empty per-process kernel caches.
             env["CUPY_CACHE_DIR"] = str(out) + "-cupy-cache"
             if engine == "gqc":

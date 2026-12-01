@@ -128,15 +128,22 @@ def arm_report(streams: dict) -> dict:
 
 
 def pair_difference(a: dict, b: dict) -> dict:
-    de, df, n = [], [], 0
+    """Differences a - b over structures both arms passed; energies also with the per-stream mean removed."""
+    de, dc, df, n = [], [], [], 0
     for name in a.keys() & b.keys():
         ra = {r["id"]: r for r in a[name]["production"] if r["passed"]}
         rb = {r["id"]: r for r in b[name]["production"] if r["passed"]}
-        for sid in ra.keys() & rb.keys():
-            n += 1
-            de.append(abs(ra[sid]["energy"] - rb[sid]["energy"]))
-            df.append(float(np.abs(np.asarray(ra[sid]["forces_eh_per_bohr"]) - np.asarray(rb[sid]["forces_eh_per_bohr"])).max()))
+        common = sorted(ra.keys() & rb.keys())
+        if not common:
+            continue
+        n += len(common)
+        d = np.array([ra[sid]["energy"] - rb[sid]["energy"] for sid in common])
+        de += np.abs(d).tolist()
+        dc += np.abs(d - d.mean()).tolist()
+        df += [float(np.abs(np.asarray(ra[sid]["forces_eh_per_bohr"]) - np.asarray(rb[sid]["forces_eh_per_bohr"])).max())
+               for sid in common]
     return {"common_passed": n, "energy_max_abs": max(de) if de else None, "energy_p50": q(de, 0.5),
+            "energy_stream_centered_max_abs": max(dc) if dc else None,
             "force_component_max_abs": max(df) if df else None, "force_component_p50_of_structure_max": q(df, 0.5)}
 
 
@@ -200,7 +207,9 @@ def dataset_estimate(reports: dict, manifest: dict, block: str) -> dict:
 
     point = {a: estimate(a) for a in arms}
     keys = ("seconds_per_attempted_label", "labels_per_gpu_hour_steady", "dataset_gpu_hours")
-    pairs = [(a, b) for a in arms for b in arms if a < b and a.split("-")[1:] == b.split("-")[1:]]
+    # Ratios are always GenerativeQC over GPU4PySCF within one Coulomb/exchange treatment.
+    pairs = [(a, b) for a in arms for b in arms
+             if a.startswith("gqc-") and b.startswith("gpu4pyscf-") and a.split("-")[1:] == b.split("-")[1:]]
     draws = {a: {k: np.zeros(BOOTSTRAP) for k in keys} for a in arms}
     rng = np.random.Generator(np.random.PCG64(BOOTSTRAP_SEED))
     for i in range(BOOTSTRAP):

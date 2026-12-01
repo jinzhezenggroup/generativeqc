@@ -2,7 +2,8 @@
 
 wB97X (Libxc HYB_GGA_XC_WB97X) restricted KS on the tune streams, for a fixed
 set of variants that separate the d-function representation, the Coulomb and
-exchange treatment, the grid level and the 6-31G(d) data source. Writes one
+exchange treatment (exact J/K, fitted J/K, fitted J with exact K), the grid
+level and the 6-31G(d) data source. Writes one
 JSON line per (sample, variant) with the energy in Eh and forces in Eh/Bohr;
 published labels are not read here.
 
@@ -28,7 +29,11 @@ VARIANTS = {
     "sph-direct-l5": (False, None, 5, "bse"),
     "sph-dfjk-l3": (False, "bse-def2-universal-jkfit-v1.json.xz", 3, "bse"),
     "sph-direct-l3-pyscf631gs": (False, None, 3, "pyscf"),
+    "sph-rij-exactk-l3": (False, "bse-def2-universal-jfit-v1.json.xz", 3, "bse"),
 }
+# Fitted Coulomb with exact exchange (density_fit(only_dfj=True)). GPU4PySCF 1.9.0
+# has no only_dfj handling in its gradient modules, so these variants are energy only.
+ONLY_DFJ = {"sph-rij-exactk-l3"}
 CONV_TOL = 1e-10
 
 
@@ -66,18 +71,22 @@ def main(input_dir: str, basis_dir: str, output: str, *selected: str) -> None:
                 try:
                     mf = rks.RKS(mol, xc=XC)
                     if aux:
-                        mf = mf.density_fit(auxbasis=bse_inputs.pyscf_basis(bse_inputs.read(basis / aux), present))
+                        mf = mf.density_fit(auxbasis=bse_inputs.pyscf_basis(bse_inputs.read(basis / aux), present),
+                                            only_dfj=name in ONLY_DFJ)
                     mf.grids.level = level
                     mf.conv_tol = CONV_TOL
                     energy = float(mf.kernel())
-                    grad = mf.nuc_grad_method()
-                    grad.grid_response = True
-                    gradient = cp.asnumpy(grad.kernel())
+                    forces = None
+                    if name not in ONLY_DFJ:
+                        grad = mf.nuc_grad_method()
+                        grad.grid_response = True
+                        forces = (-cp.asnumpy(grad.kernel())).tolist()
                     cp.cuda.runtime.deviceSynchronize()
                     row.update(status="returned", converged=bool(mf.converged),
                                cycles=int(getattr(mf, "cycles", -1)), nlc=str(getattr(mf, "nlc", "")),
+                               only_dfj=bool(getattr(mf, "only_dfj", False)),
                                grid_points=int(len(mf.grids.weights)), energy_hartree=energy,
-                               forces_hartree_per_bohr=(-gradient).tolist())
+                               forces_hartree_per_bohr=forces)
                 except Exception as error:  # recorded, not retried
                     row.update(status="failed", error_type=type(error).__name__, error=str(error)[:2000])
                 row["seconds"] = time.perf_counter() - tick
