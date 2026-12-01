@@ -1638,8 +1638,7 @@ int stationary_geometry_resident_chunk_v1(
   const auto admission = guarded(owner, error, size, [&] {
     if (!owner || !grid || !points || !weights || !raw || !evaluate || !borrow || !density ||
         !stream || !count || !tile_points || tile_points > owner->points ||
-        (jets != 1 && jets != 4) ||
-        (restricted_point != 0 && restricted_point != 1) ||
+        (jets != 1 && jets != 4) || (restricted_point != 0 && restricted_point != 1) ||
         1 + (count - 1) / tile_points > 4096 ||
         !stationary_grid_span(*owner, begin, count, points_per_atom) ||
         begin + count > SIZE_MAX / (3 * sizeof(double)))
