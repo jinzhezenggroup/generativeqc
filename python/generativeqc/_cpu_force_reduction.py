@@ -38,7 +38,7 @@ def packaged_force_reduction(
     if budget_bytes < native_bytes.value + caller_bytes:
         raise MemoryError("native CPU force reduction exceeds its host reservation")
 
-    # Existing diagnostic component arrays are contiguous. Borrow their buffers
+    # Borrow aligned, contiguous component buffers
     # rather than retaining a second full source panel beside the native candidate.
     values = [components[source] for source in sources]
     for source, value in zip(sources, values, strict=True):
@@ -46,8 +46,11 @@ def packaged_force_reduction(
             value.shape != (atoms, 3)
             or value.dtype != np.float64
             or not value.flags.c_contiguous
+            or not value.flags.aligned
         ):
-            raise ValueError(f"invalid contiguous float64 force component: {source}")
+            raise ValueError(
+                f"expected an aligned, contiguous float64 component: {source}"
+            )
     pointers = (_DOUBLE_POINTER * len(sources))(
         *(value.ctypes.data_as(_DOUBLE_POINTER) for value in values)
     )
