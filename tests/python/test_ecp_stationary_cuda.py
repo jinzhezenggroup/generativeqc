@@ -169,6 +169,7 @@ def test_ecp_complete_cuda_gradient_analytic_fd_and_live_owner(
 def test_cuda_ecp_grid_uses_live_density_with_fallback_integrals(
     spin: int, compiler: typing.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Exercise the grid density lease while the integral fallback is in use."""
     from generativeqc_compiler.dft.cuda import CudaGrid
 
     atoms, record, _ = fixture(spin=spin, representation="cartesian")
@@ -191,6 +192,12 @@ def test_cuda_ecp_grid_uses_live_density_with_fallback_integrals(
         def forbid_upload(*args: typing.Any) -> typing.NoReturn:
             pytest.fail("selected resident AO-grid density retried through the host")
 
+        monkeypatch.setattr(
+            type(state._source),
+            "has_cuda_ecp_integral_complement",
+            False,
+            raising=False,
+        )
         with monkeypatch.context() as patch:
             patch.setattr(CudaGrid, "set_density", forbid_upload)
             resident = diagnostic(state, basis, compiler)
@@ -208,6 +215,9 @@ def test_cuda_ecp_grid_uses_live_density_with_fallback_integrals(
             )
             host = diagnostic(state, basis, compiler)
 
+        assert (
+            resident.work["stationary_integral_derivative_route"] == "bounded-ao-task"
+        )
         assert resident.work["grid_density_source"] == "exact-final-scf-device-binding"
         assert resident.work["grid_density_h2d_bytes"] == 0
         assert host.work["grid_density_source"] == "host-snapshot-density"
