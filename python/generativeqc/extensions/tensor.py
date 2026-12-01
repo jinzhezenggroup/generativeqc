@@ -127,6 +127,7 @@ class CompiledTensorProgram:
         return self
 
     def __exit__(self, *exc: object) -> None:
+        """Close the compiled handle on context exit without suppressing exceptions."""
         self.close()
 
     def inspect(self) -> dict[str, typing.Any]:
