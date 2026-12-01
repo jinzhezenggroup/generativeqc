@@ -400,11 +400,16 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   // ECP uses the same variational SCF point for second order, but this binding
   // serves standalone forces; never borrow the old or the new point for them.
   if (execution_plan.generated_split_hybrid && !all_electron) return {};
-  // Automatic graphs retain all-electron Direct s/p FP64 admission. Neither an
-  // artifact nor a curated method's precision/large-angular receipt widens it.
+  // The custom point module supplies feature derivatives only. Its qualified
+  // Cartesian through-d geometry/integral owner does not widen named automatic
+  // programs or the spherical custom domain.
+  const auto point_angular_limit =
+      execution_plan.user_point && representation && *representation == core::kCartesianBasis ? 2U
+                                                                                              : 1U;
   if (execution_plan.automatic_program &&
       (!all_electron || options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
-       maximum_angular > 1 || options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
+       maximum_angular > point_angular_limit ||
+       options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused))
     return {};
   const bool application =
@@ -427,7 +432,6 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   const bool composite = execution_plan.range_exchange || execution_plan.nonlocal_correlation;
   const auto exact = options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE;
   const auto functional = ks_xc_functional_code(execution_plan);
-  if (execution_plan.user_point && maximum_angular > 1) return {};
   auto work_domain = ks_scf_domain_version(execution_plan);
   const bool revised_nonlocal =
       all_electron && execution_plan.nonlocal_correlation && !execution_plan.range_exchange &&
