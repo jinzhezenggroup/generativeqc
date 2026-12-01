@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from generativeqc_compiler.dft.ao_axis import spatial_jet_products
+from generativeqc_compiler.integral.expr import RematerializationPolicy
 
 if TYPE_CHECKING:
     from conftest import NativeCxx
@@ -31,6 +33,7 @@ def ao_probe(tmp_path_factory: pytest.TempPathFactory, native_cxx: NativeCxx) ->
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <bit>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -61,6 +64,35 @@ struct AoBasis {
         + evaluate
         + r"""
 using Component = molecule::Component;
+template<unsigned Order>
+void check_ordered_products() {
+  using Axis = std::array<double, Order+1>;
+  constexpr unsigned slots = (Order+1)*(Order+2)*(Order+3)/6;
+  const auto check = [](double radial, const Axis& xs, const Axis& ys, const Axis& zs) {
+    std::array<double, slots> expected, actual;
+    for(unsigned slot=0;slot<slots;++slot) expected[slot] = slot%2 ? -0.0 : 0.125;
+    actual = expected;
+    unsigned slot = 0;
+    for(unsigned degree=0;degree<=Order;++degree)
+      for(const auto& powers:molecule::cartesian_components(degree))
+        expected[slot++] += ((radial*xs[powers[0]])*ys[powers[1]])*zs[powers[2]];
+    generativeqc::dft::generated_ao::accumulate_spatial_jets(radial,xs,ys,zs,actual);
+    for(unsigned index=0;index<slots;++index)
+      assert(std::bit_cast<std::uint64_t>(actual[index]) ==
+             std::bit_cast<std::uint64_t>(expected[index]));
+  };
+  const auto axis_values = [](double value) {
+    Axis values;
+    for(unsigned index=0;index<=Order;++index) values[index] = value*(index+1);
+    return values;
+  };
+  // Reassociation of these products can overflow, resurrect an underflowed
+  // prefix, or lose a negative zero even though every input is finite.
+  check(1e-230,axis_values(1e230),axis_values(1e230),axis_values(1.0));
+  check(1e-250,axis_values(1e-100),axis_values(1e200),axis_values(1e100));
+  check(-0.0,axis_values(0.3),axis_values(0.7),axis_values(1.1));
+  check(-1.3,axis_values(0.3),axis_values(-0.7),axis_values(1.1));
+}
 long double axis(unsigned l,unsigned d,long double alpha,long double x) {
   // Direct Leibniz rule with explicit Gaussian derivatives through order 3;
   // independent of the production repeated polynomial differentiation.
@@ -109,6 +141,13 @@ int main(int argc,char** argv) {
   const unsigned order=std::atoi(argv[1]);
   const bool expanded=std::atoi(argv[2]);
   const unsigned mode=std::atoi(argv[3]);
+  if(mode==18) {
+    check_ordered_products<0>();
+    check_ordered_products<1>();
+    check_ordered_products<2>();
+    check_ordered_products<3>();
+    return 0;
+  }
   auto b=fixture(expanded);
   std::vector<double> points={0,0,0, .1,-.2,.3, 1.1,.7,-.9, -2.1,.5,1.7};
   std::vector<std::size_t> ids;
@@ -210,7 +249,7 @@ int main(int argc,char** argv) {
 
 @pytest.mark.parametrize("order", range(4))
 @pytest.mark.parametrize("expanded", [False, True])
-@pytest.mark.parametrize("mode", [0, 1])
+@pytest.mark.parametrize("mode", [0, 1, 6, 7, 8, 9])
 def test_ao_jets_match_independent_leibniz(
     ao_probe: Path, order: int, expanded: bool, mode: int
 ) -> None:
@@ -221,6 +260,21 @@ def test_ao_jets_match_independent_leibniz(
     )
 
 
-@pytest.mark.parametrize("mode", [2, 3, 4, 5])
+@pytest.mark.parametrize("mode", [2, 3, 4, 5, 12])
 def test_underflow_empty_and_invalid_inputs(ao_probe: Path, mode: int) -> None:
     subprocess.run([str(ao_probe), "3", "1", str(mode)], check=True, timeout=10)
+
+
+def test_generated_products_preserve_binary64_order(ao_probe: Path) -> None:
+    """Compare every generated slot against independent serial FP64 products."""
+    subprocess.run([str(ao_probe), "3", "1", "18"], check=True, timeout=10)
+
+
+@pytest.mark.parametrize("order", [1, 2, 3])
+def test_spatial_jet_lowering_shares_multiply_work(order: int) -> None:
+    """Require reduced scalar work, independent of source spelling or names."""
+    graph, roots = spatial_jet_products(order)
+    plan = graph.materialization_plan(
+        roots, RematerializationPolicy.inline_single_use_values()
+    )
+    assert plan.arithmetic_operation_count < 3 * len(roots)
