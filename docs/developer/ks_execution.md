@@ -28,11 +28,15 @@ also retain 256. An automatically enlarged owner that cannot allocate storage
 retries preparation once at 256; other failures propagate. A positive integer
 always preserves the explicit SCF request.
 
-Nonlocal CUDA calculations retain their separate policy for large device-fused,
-strict-FP64 RKS with gradient-dependent XC on full-rate FP64 matrix devices,
-requiring at least 512 AOs, 524288 grid points and 1 GiB free device memory:
-density-fitted owners use 512 SCF points and Direct owners 1024. Other nonlocal
-owners, including low-rate FP64 devices, retain 256.
+Larger automatic nonlocal CUDA SCF tiles require unconstrained, device-fused FP64 RKS
+with gradient-dependent XC, full-rate FP64 matrix acceleration and at least
+1 GiB of free device memory. Below 512 AOs, Direct and fitted owners use
+1024 SCF points at any grid size within this domain, with no application
+precision budget. Their automatic force tile stays at 256. At 512 AOs and
+524288 grid points or above, fitted owners use 512 SCF points and Direct owners
+use 1024 SCF points when the force tile is also automatic. Other nonlocal
+SCF owners default to 256. The SCF tile sizes AO panels on both XC grids when
+separate quadratures are used. Resident VV10 pair work is scheduled independently.
 
 `force_tile_points` independently bounds CUDA stationary-force batches. An
 explicit bound is a positive signed 32-bit point count, subject to the force

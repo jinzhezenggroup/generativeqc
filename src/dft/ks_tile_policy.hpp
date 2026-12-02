@@ -31,9 +31,9 @@ constexpr bool compact_gga_grid(std::size_t nao, std::size_t points) noexcept {
  * Semilocal XC defaults to 1024 points. A fitted pure GGA with a compact AO
  * panel can use 2048 on a full-rate FP64 device. Numeric resource promises
  * retain their quoted 256-point owner.
- * Nonlocal work keeps its separately measured full-rate-FP64 policy: fitted
- * owners use 512 points and strict fused Direct owners 1024. CPU callers do not
- * consult this CUDA policy.
+ * Qualified nonlocal work on full-rate FP64 devices uses 1024 below 512 AOs.
+ * The large nonlocal branch uses 512 fitted or 1024 Direct points. CPU callers
+ * do not consult this CUDA policy.
  */
 constexpr std::size_t automatic_ks_scf_tile(std::size_t requested, bool qualified_rks_fp64,
                                             bool unconstrained, std::size_t nao, std::size_t points,
@@ -46,10 +46,12 @@ constexpr std::size_t automatic_ks_scf_tile(std::size_t requested, bool qualifie
       return 2048;
     return 1024;
   }
-  if (!qualified_rks_fp64 || !unconstrained || nao < 512 || points < (1U << 19) ||
+  if (!qualified_rks_fp64 || !unconstrained ||
       !runtime::cuda_fp64_matrix_acceleration_supported(compute_major, fp32_fp64_ratio))
     return 256;
-  return nonlocal && fitted ? 512 : 1024;
+  if (nao < 512) return 1024;
+  if (points < (1U << 19)) return 256;
+  return fitted ? 512 : 1024;
 }
 
 /** Force batching amortizes grid launches even without FP64 matrix hardware.

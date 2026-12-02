@@ -65,7 +65,8 @@ int main() {
             ((0, 0, 0, 768, 1 << 20, 0, 12, 64), 256),
             ((0, 1, 1, 768, 1 << 20, 1, 12, 64), 256),
             ((0, 0, 1, 768, 1 << 20, 1, 8, 2), 256),
-            ((0, 1, 1, 511, 1 << 20, 1, 8, 2), 256),
+            # Small qualified nonlocal owners on full-rate FP64 devices.
+            ((0, 1, 1, 511, 1 << 20, 1, 8, 2), 1024),
         ]
     )
     cases = [((*row, 1, 0), expected) for row, expected in cases]
@@ -203,7 +204,7 @@ int main() {
 def test_nonlocal_scf_tiles_distinguish_fitted_and_direct_owners(
     tmp_path: Path, required_native_cxx: NativeCxx
 ) -> None:
-    """Full-rate FP64 nonlocal owners: fitted panels keep 512, strict Direct uses 1024."""
+    """Small FP64 owners use 1024; large owners retain their fitted/Direct policy."""
     unit = tmp_path / "nonlocal_tiles.cpp"
     unit.write_text(
         r"""
@@ -228,19 +229,29 @@ int main() {
             "-I" + str(Path(__file__).resolve().parents[2] / "src"),
         ),
     )
-    eligible = (0, 1, 1, 768, 1 << 20, 9, 2)
-    cases = [
-        ((*eligible, 1), 512),
-        ((*eligible, 0), 1024),
-        # Explicit requests, unqualified owners and low-rate FP64 devices are unchanged.
-        ((256, 1, 1, 768, 1 << 20, 9, 2, 0), 256),
-        ((0, 0, 1, 768, 1 << 20, 9, 2, 0), 256),
-        ((0, 1, 0, 768, 1 << 20, 9, 2, 0), 256),
-        ((0, 1, 1, 511, 1 << 20, 9, 2, 0), 256),
-        ((0, 1, 1, 768, (1 << 19) - 1, 9, 2, 0), 256),
-        ((0, 1, 1, 768, 1 << 20, 12, 64, 0), 256),
-        ((0, 1, 1, 768, 1 << 20, 7, 2, 0), 256),
-    ]
+    cases = []
+    for fitted, large_tile in ((0, 1024), (1, 512)):
+        cases.extend(
+            [
+                ((0, 1, 1, 122, 1 << 17, 9, 2, fitted), 1024),
+                ((0, 1, 1, 122, 583_326, 9, 2, fitted), 1024),
+                ((0, 1, 1, 511, 1 << 19, 9, 2, fitted), 1024),
+                ((0, 1, 1, 512, 1 << 19, 9, 2, fitted), large_tile),
+                ((0, 1, 1, 512, (1 << 19) - 1, 9, 2, fitted), 256),
+            ]
+        )
+        for nao in (122, 768):
+            cases.extend(
+                [
+                    ((256, 1, 1, nao, 1 << 20, 9, 2, fitted), 256),
+                    ((2048, 1, 1, nao, 1 << 20, 9, 2, fitted), 2048),
+                    ((0, 0, 1, nao, 1 << 20, 9, 2, fitted), 256),
+                    ((0, 1, 0, nao, 1 << 20, 9, 2, fitted), 256),
+                    ((0, 1, 1, nao, 1 << 20, 12, 64, fitted), 256),
+                    ((0, 1, 1, nao, 1 << 20, 7, 2, fitted), 256),
+                    ((0, 1, 1, nao, 1 << 20, 9, 0, fitted), 256),
+                ]
+            )
     result = subprocess.run(
         [str(executable)],
         input="".join(" ".join(map(str, row)) + "\n" for row, _ in cases),
