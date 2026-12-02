@@ -157,9 +157,7 @@ def controls(
 
 def configuration(library: Any, facts: RouteFacts) -> Configuration:
     """Read the native attempt plan without interpreting its model policy."""
-    context = _RouteContext(
-        ct.sizeof(_RouteContext), _native.ABI_VERSION, int(facts)
-    )
+    context = _RouteContext(ct.sizeof(_RouteContext), _native.ABI_VERSION, int(facts))
     result = _RouteResult(ct.sizeof(_RouteResult), _native.ABI_VERSION)
     query = _query(
         library, "generativeqc_internal_precision_facade_route_query_v1", _ROUTE
@@ -170,9 +168,11 @@ def configuration(library: Any, facts: RouteFacts) -> Configuration:
     try:
         route, transport = Route(result.route), Transport(result.transport)
         names = {_native.PRECISION_FP64: "fp64", _native.PRECISION_AUTO: "auto"}
-        attempts = tuple(names[mode] for mode in result.modes[:result.attempt_count])
+        attempts = tuple(names[mode] for mode in result.modes[: result.attempt_count])
     except (ValueError, KeyError) as error:
-        raise RuntimeError("native precision facade returned an invalid route") from error
+        raise RuntimeError(
+            "native precision facade returned an invalid route"
+        ) from error
     if (
         not _header(result)
         or result.attempt_count > 2

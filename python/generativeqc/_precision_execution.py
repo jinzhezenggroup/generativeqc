@@ -336,11 +336,15 @@ def run_precision_fleet(
                     )
             elif event_value in tuple(int(event) for event in PrecisionEvent):
                 event = PrecisionEvent(event_value)
-                if event in (
-                    PrecisionEvent.FP64_FALLBACK,
-                    PrecisionEvent.AUDIT,
-                    PrecisionEvent.VERIFY,
-                ) and not suspension_succeeded:
+                if (
+                    event
+                    in (
+                        PrecisionEvent.FP64_FALLBACK,
+                        PrecisionEvent.AUDIT,
+                        PrecisionEvent.VERIFY,
+                    )
+                    and not suspension_succeeded
+                ):
                     raise PrecisionProtocolError(
                         "native precision fleet launched an independent owner before suspension"
                     )

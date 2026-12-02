@@ -192,8 +192,8 @@ extern "C" generativeqc_status generativeqc_internal_precision_facade_controls_q
   if (!generativeqc::runtime::precision_facade_controls(copied.role, copied.override_mask, defaults,
                                                         requested, controls))
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-  generativeqc_internal_precision_facade_controls_result_v1 result{sizeof(result),
-                                                                    GENERATIVEQC_ABI_VERSION, {}};
+  generativeqc_internal_precision_facade_controls_result_v1 result{
+      sizeof(result), GENERATIVEQC_ABI_VERSION, {}};
   std::copy(controls.begin(), controls.end(), result.controls);
   *output = result;
   return GENERATIVEQC_STATUS_SUCCESS;

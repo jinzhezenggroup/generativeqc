@@ -317,17 +317,17 @@ void native_fleet_owns_item_transitions() {
                                             bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_CLASSIFY)) &&
               items[0].completed_events == items[0].attempted_events,
           "qualified candidate did not finish through native classification");
-  require(
-      items[1].action == GENERATIVEQC_PRECISION_CANDIDATE_ACTION_RETRY_FP64 &&
-          items[1].outcome == GENERATIVEQC_INTERNAL_PRECISION_FLEET_VERIFIED &&
-          items[1].attempted_events == (bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_SUSPEND_CANDIDATE) |
-                                        bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_FP64_FALLBACK) |
-                                        bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_CLASSIFY) |
-                                        bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_RELEASE) |
-                                        bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_AUDIT) |
-                                        bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_VERIFY)) &&
-          items[1].completed_events == items[1].attempted_events,
-      "retry/audit/verification selection was not native-owned");
+  require(items[1].action == GENERATIVEQC_PRECISION_CANDIDATE_ACTION_RETRY_FP64 &&
+              items[1].outcome == GENERATIVEQC_INTERNAL_PRECISION_FLEET_VERIFIED &&
+              items[1].attempted_events ==
+                  (bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_SUSPEND_CANDIDATE) |
+                   bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_FP64_FALLBACK) |
+                   bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_CLASSIFY) |
+                   bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_RELEASE) |
+                   bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_AUDIT) |
+                   bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_VERIFY)) &&
+              items[1].completed_events == items[1].attempted_events,
+          "retry/audit/verification selection was not native-owned");
   require(items[2].action == GENERATIVEQC_PRECISION_CANDIDATE_ACTION_PRESERVE_FAILURE &&
               items[2].outcome == GENERATIVEQC_INTERNAL_PRECISION_FLEET_PRESERVED_FAILURE &&
               items[2].attempted_events == 0 && items[2].completed_events == 0,

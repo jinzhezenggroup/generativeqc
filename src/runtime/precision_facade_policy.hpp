@@ -11,12 +11,14 @@ namespace generativeqc::runtime {
 
 /** Shared strict reference recipe and model-default merge. Tolerances are
  * solver controls, never residual-to-observable error estimates. */
-inline bool precision_facade_controls(
-    std::uint32_t role, std::uint32_t override_mask, const std::array<double, 3>& defaults,
-    const std::array<double, 3>& requested, std::array<double, 3>& controls) noexcept {
+inline bool precision_facade_controls(std::uint32_t role, std::uint32_t override_mask,
+                                      const std::array<double, 3>& defaults,
+                                      const std::array<double, 3>& requested,
+                                      std::array<double, 3>& controls) noexcept {
   if (role > GENERATIVEQC_INTERNAL_PRECISION_CONTROLS_VERIFY || override_mask > 7) return false;
   constexpr std::array<double, 3> strict{1e-12, 1e-10, 1e-14};
-  const auto& ceilings = role == GENERATIVEQC_INTERNAL_PRECISION_CONTROLS_DEFAULT ? defaults : strict;
+  const auto& ceilings =
+      role == GENERATIVEQC_INTERNAL_PRECISION_CONTROLS_DEFAULT ? defaults : strict;
   std::array<double, 3> selected{};
   for (unsigned i = 0; i < selected.size(); ++i) {
     if (!std::isfinite(ceilings[i]) || ceilings[i] <= 0) return false;
@@ -36,8 +38,12 @@ inline bool precision_facade_controls(
 inline generativeqc_internal_precision_facade_route_result_v1 precision_facade_route(
     std::uint32_t flags) noexcept {
   generativeqc_internal_precision_facade_route_result_v1 result{
-      sizeof(result), GENERATIVEQC_ABI_VERSION, GENERATIVEQC_INTERNAL_PRECISION_KEEP,
-      GENERATIVEQC_INTERNAL_PRECISION_TRANSPORT_NONE, 0, {}};
+      sizeof(result),
+      GENERATIVEQC_ABI_VERSION,
+      GENERATIVEQC_INTERNAL_PRECISION_KEEP,
+      GENERATIVEQC_INTERNAL_PRECISION_TRANSPORT_NONE,
+      0,
+      {}};
   const auto has = [flags](auto bit) { return (flags & bit) != 0; };
   const auto append = [&](auto mode) { result.modes[result.attempt_count++] = mode; };
   const bool method = has(GENERATIVEQC_INTERNAL_PRECISION_ROUTE_METHOD_TRANSPORT);

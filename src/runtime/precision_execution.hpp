@@ -97,8 +97,9 @@ inline generativeqc_status run_precision_fleet_execution(
 
     const auto suspend_candidate = [&] {
       if (candidate_suspended) return;
-      const auto event = suspension_failed ? GENERATIVEQC_INTERNAL_PRECISION_FLEET_SUSPENSION_FAILURE
-                                           : GENERATIVEQC_INTERNAL_PRECISION_FLEET_SUSPEND_CANDIDATE;
+      const auto event = suspension_failed
+                             ? GENERATIVEQC_INTERNAL_PRECISION_FLEET_SUSPENSION_FAILURE
+                             : GENERATIVEQC_INTERNAL_PRECISION_FLEET_SUSPEND_CANDIDATE;
       invoke(event, false);
       if (suspension_failed && !item_failed && !fatal) {
         fatal = true;

@@ -183,9 +183,10 @@ def test_native_fleet_owns_one_suspension_and_sticky_failure(library: Any) -> No
                 statuses[item] = _native.STATUS_SUCCESS
         elif event == PrecisionEvent.CLASSIFY:
             return int(index != 2)
-        elif event == PrecisionFleetEvent.SUSPEND_CANDIDATE:
-            raise MemoryError("shared suspension")
-        elif event == PrecisionFleetEvent.SUSPENSION_FAILURE:
+        elif (
+            event == PrecisionFleetEvent.SUSPEND_CANDIDATE
+            or event == PrecisionFleetEvent.SUSPENSION_FAILURE
+        ):
             raise MemoryError("shared suspension")
         return 0
 
