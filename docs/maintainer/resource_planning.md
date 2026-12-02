@@ -108,7 +108,12 @@ a whole-endpoint budget still needs to cover every admitted seed.
 
 With an already-loaded library exposing `generativeqc_resource_compose_v1`,
 runtime `plan_resources(..., library=library)`, calculator estimation and
-budgeted preparation use the shared C++ resource composition engine. The native
+budgeted preparation use the shared C++ resource composition engine. Overlapped
+derivative headroom uses the companion native transactions
+`generativeqc_resource_compose_host_workspace_v1` (CPU Hessian/HVP) and
+`generativeqc_resource_compose_device_workspace_v1` (CUDA Hessian/HVP, including
+wide opt-in ceiling lifting across aggregate and per-device effective limits),
+failing closed if the selected library lacks the required query. The native
 CLI uses that same owner for effective caps, peak accounting and supported
 alternative selection; its `composition_inventory` metadata identifies the
 engine separately from the CLI's endpoint-inventory scope.
