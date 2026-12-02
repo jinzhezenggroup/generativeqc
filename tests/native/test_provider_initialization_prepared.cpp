@@ -140,6 +140,13 @@ CpuPreliminaryInventory cpu_direct_preliminary_inventory(const core::System&,
                                                          const PreliminaryOptions&, bool) {
   std::abort();
 }
+CpuPreliminaryInventory cpu_direct_preliminary_inventory(const CpuPreliminaryBasisShape&,
+                                                         const PreliminaryOptions&,
+                                                         std::span<const std::int32_t>,
+                                                         std::span<const HuckelShellShape>, int,
+                                                         std::int64_t, unsigned, bool, unsigned) {
+  std::abort();
+}
 }  // namespace initial_guess
 }  // namespace generativeqc::scf
 
