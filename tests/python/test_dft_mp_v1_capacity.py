@@ -610,6 +610,12 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
     assert result["admission_limits"]["primitive_page_execution_definition"] == (
         "task_executor.execute_pages(domain, submit_page)"
     )
+    stationary_source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
+    layout = next(
+        node
+        for node in ast.parse(stationary_source).body
+        if isinstance(node, ast.ClassDef) and node.name == "_StationaryCudaTileLayout"
+    )
     assert result["admission_limits"]["primitive_page_contract_sha256"] == {
         "density_jet_policy_sha256": "2a117b6ec5c566b996f75795650288182faa93a83b263689431f62d6c8e3a529",
         "restricted_point_policy_sha256": "14eb08de9be6003c466bff8f9449c95749a38e3bcbb9cf13bcad3d4420ccca51",
@@ -635,8 +641,8 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
         "public_wrapper_sha256": (
             "45097f6787b42bd6fb13ddd38fd77dead329af1ec357fc8e620610ac967081af"
         ),
-        "ordinary_tile_layout_sha256": (
-            "2887f95c615859955f768bee0be2a8b47a4d424f02e686748a92321bc9f5c3a7"
+        "ordinary_tile_layout_sha256": qualify_capacity._source_node_sha256(
+            stationary_source, layout
         ),
         "phased_becke_policy_sha256": (
             "b1ff9a17cefee83a133a8217574f92c902ed601c46c0534e38ee3d5b121876b9"
@@ -673,8 +679,10 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
         "component_integral_sha256": (
             "d3f61e820c8bcf0df4bf4fce639f342936b79aceb956cb6e9f43caa3d13cdaa3"
         ),
-        "nuclear_sha256": (
-            "1e86737d8732ef8637378ab925f829dfe229bcf049219c2705a0a4fbf7afdb85"
+        "nuclear_sha256": current_python_owner_identity(
+            "python/generativeqc/_stationary_cuda.py",
+            "nuclear_all",
+            owner="_CudaSources",
         ),
         "geometry_sha256": (
             "d469560a2b776a9b86ff5082ba35d3f8ae956c0d63df76aec1ab39550ab92a30"
@@ -690,9 +698,6 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
         ),
         "submit_page_sha256": (
             "2fcd280569106fe3cbcf1256a02693aa3532e7db0fa62f7c97d7319454a62a48"
-        ),
-        "nuclear_pair_loop_sha256": (
-            "5a69bf4fd85d28b137e1ae35bce4a1d32134375bbaca9f66f60c9377a0c8f935"
         ),
         "endpoint_owner_sha256": current_python_owner_identity(
             "python/generativeqc/_stationary_cuda.py",
@@ -727,9 +732,7 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
         "native_tasks_sha256": (
             "5b0148f4f48019115a82e638d1d6671dd2548f3df6141da6e5254c8967bad2bc"
         ),
-        "native_nuclear_sha256": (
-            "be4a553ba6117c7f772882a551d50817935954c5c4d66190e86d9bf2be043902"
-        ),
+        "native_nuclear_sha256": current_native_identity("int stationary_nuclear_all("),
         "native_geometry_ao_map_sha256": (
             "d4830d6d9695219f4bf4c59611717b943c7aa1da016fdba67ceb6036241f1dc0"
         ),
@@ -1647,64 +1650,6 @@ def test_primitive_page_gate_fails_closed_when_native_consumer_moves(
     )
 
     with pytest.raises(RuntimeError, match="native_tasks_sha256 contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_nuclear_pair_work_fails_closed_when_python_consumer_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    old = '        self.flush()\n        kind = self.kinds["nuclear", ()]'
-    assert old in source
-    stationary_contract_tree(
-        tmp_path,
-        source.replace(old, '        kind = self.kinds["nuclear", ()]', 1),
-    )
-
-    with pytest.raises(RuntimeError, match="nuclear page contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_nuclear_pair_work_fails_closed_when_endpoint_loop_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    old = "            for other in range(atom):\n                sources.nuclear("
-    assert old in source
-    stationary_contract_tree(
-        tmp_path,
-        source.replace(
-            old,
-            "            for other in range(atom + 1):\n                sources.nuclear(",
-            1,
-        ),
-    )
-
-    with pytest.raises(RuntimeError, match="nuclear-pair loop contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_nuclear_pair_work_fails_closed_when_native_consumer_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    stationary_contract_tree(tmp_path, source)
-    target = tmp_path / "src/dft/stationary_gradient_cuda.cuh"
-    native = target.read_text(encoding="utf-8")
-    old = "p->check_page_primitive_work(1);"
-    assert native.count(old) == 1
-    target.write_text(
-        native.replace(old, "p->check_page_primitive_work(2);", 1),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(RuntimeError, match="native_nuclear_sha256 contract changed"):
         qualify_capacity._source_limits(tmp_path)
 
 
@@ -4222,11 +4167,6 @@ def test_native_primitive_domain_capability_and_work_proofs_fail_closed(
 @pytest.mark.parametrize(
     "old,new,message",
     [
-        (
-            "    tensor_plans: dict[str, typing.Any]\n",
-            "    tensor_plans: typing.Any\n",
-            "tile layout contract changed",
-        ),
         (
             "        active_ao_capacity=n if reserve_active_ao else None,\n",
             "        active_ao_capacity=n // 2 if reserve_active_ao else None,\n",

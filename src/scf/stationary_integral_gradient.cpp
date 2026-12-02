@@ -106,7 +106,8 @@ bool cpu_stationary_direct_force_work_admitted(const core::System& system, bool 
 }
 
 std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System& system,
-                                                             bool hybrid, bool unrestricted) {
+                                                             bool hybrid, bool unrestricted,
+                                                             bool include_ecp_residual) {
   using runtime::size_add;
   using runtime::size_mul;
   const auto basis = molecule::ao_count(system);
@@ -123,14 +124,14 @@ std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System&
                size_mul(size_add(largest_quartet, 12), hybrid ? 2 : 1));
   const auto offsets = size_mul(size_add(system.shells.size(), 1), sizeof(std::size_t));
   return size_add(size_add(size_mul(elements, sizeof(double)), offsets),
-                  integrals::ecp_gradient_workspace_capacity(system));
+                  include_ecp_residual ? integrals::ecp_gradient_workspace_capacity(system) : 0);
 }
 
 CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     const PreparedFockPlan& target, std::span<const double> density,
     std::span<const double> weighted_density, std::size_t maximum_numeric_bytes,
     std::span<const double> beta_density, std::span<const double> beta_weighted_density,
-    CpuStationaryForceScreening screening) {
+    CpuStationaryForceScreening screening, bool include_ecp_residual) {
   const auto& strategy = target.strategy();
   const bool hybrid = strategy.spec.exchange.present;
   const auto exact = [](const FockTermSpec& term) {
@@ -162,8 +163,8 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     throw std::invalid_argument("stationary Direct D/W is inconsistent or nonfinite");
   // Admit before allocating offsets or weights. The checked-grid ECP fallback
   // uses the same producer-specific bound here as in preparation.
-  const auto capacity =
-      cpu_stationary_direct_integral_gradient_capacity(system, hybrid, unrestricted);
+  const auto capacity = cpu_stationary_direct_integral_gradient_capacity(
+      system, hybrid, unrestricted, include_ecp_residual);
   if (capacity > maximum_numeric_bytes) throw std::bad_alloc();
   runtime::host_trace::Region trace("cpu_direct_stationary_integrals", nbf);
   std::vector<std::size_t> offsets;
@@ -217,7 +218,7 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     const auto hcore = [&] {
       runtime::host_trace::Region phase("cpu_stationary_hcore", nbf);
       return integrals::contract_weighted_one_electron_derivative(system, zeros, hcore_weights,
-                                                                  false);
+                                                                  false, include_ecp_residual);
     }();
     const auto pulay = [&] {
       runtime::host_trace::Region phase("cpu_stationary_pulay", nbf);
@@ -366,63 +367,160 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
   runtime::df_progress::number("owned_numeric_capacity_bytes", result.numeric_capacity);
   return result;
 }
-std::vector<double> cpu_stationary_range_correction(const PreparedFockPlan& target,
-                                                    const ResolvedFockBuild& correction,
-                                                    std::span<const double> density,
-                                                    std::span<const double> beta_density,
-                                                    std::size_t maximum_bytes) {
-  const auto& term = correction.spec.exchange;
-  const auto& primary = target.strategy();
-  const dft::AoBasis basis(target.system());
-  const auto n = basis.nao, matrix = n * n, nc = 3 * basis.natom;
-  const bool uks = primary.spec.spin == FockSpin::Unrestricted;
-  if (!native_range_force_available || !std::isfinite(term.omega) || term.omega <= 0.0 ||
-      correction.backend != FockBackend::Cpu || correction.spec.coulomb.present ||
-      correction.spec.spin != primary.spec.spin || !term.present ||
-      term.op != FockOperator::LongRange || term.approximation != FockApproximation::Exact ||
-      !std::isfinite(term.coefficient) || density.size() != matrix ||
-      (uks ? beta_density.size() != matrix : !beta_density.empty()) ||
-      !cpu_stationary_direct_force_work_admitted(target.system(), true, 0, 1))
-    throw std::invalid_argument("native CPU range force exceeds its operator/work domain");
-  constexpr std::size_t tile = 256;
+
+std::size_t cpu_stationary_exact_lr_gradient_capacity(std::size_t atoms) {
+  constexpr std::size_t quartet_page = 256;
+  const auto coordinates = runtime::size_mul(atoms, 3);
+  const auto published_and_partial =
+      runtime::size_mul(runtime::size_mul(coordinates, 3), sizeof(double));
+  const auto indices = runtime::size_mul(4 * quartet_page, sizeof(std::int64_t));
+  const auto weights = runtime::size_mul(quartet_page, sizeof(double));
+  return runtime::size_add(published_and_partial, runtime::size_add(indices, weights));
+}
+
+namespace {
+CpuStationaryExactLrGradient cpu_stationary_exact_range_correction(
+    const dft::AoBasis& basis, std::span<const double> density,
+    std::span<const double> beta_density, unsigned spins, double resolved_coefficient, double omega,
+    std::size_t maximum_numeric_bytes, bool short_range) {
+  constexpr std::size_t quartet_page = 256;
+  if (!native_range_force_available || !basis.natom || !basis.nao || !basis.nprimitive ||
+      (spins != 1 && spins != 2) || !std::isfinite(resolved_coefficient) || !std::isfinite(omega) ||
+      omega <= 0.0 || !maximum_numeric_bytes ||
+      (spins == 1 ? !beta_density.empty()
+                  : beta_density.size() != runtime::size_mul(basis.nao, basis.nao)))
+    throw std::invalid_argument("invalid prepared exact LR derivative inputs");
+  const auto matrix = runtime::size_mul(basis.nao, basis.nao);
+  if (density.size() != matrix ||
+      !std::all_of(density.begin(), density.end(),
+                   [](double value) { return std::isfinite(value); }) ||
+      !std::all_of(beta_density.begin(), beta_density.end(),
+                   [](double value) { return std::isfinite(value); }))
+    throw std::invalid_argument("prepared exact LR density shape or values are invalid");
+  if (basis.nao > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()))
+    throw std::overflow_error("prepared exact LR AO index exceeds int64");
+
+  const auto coordinates = runtime::size_mul(basis.natom, 3);
+  if (cpu_stationary_exact_lr_gradient_capacity(basis.natom) > maximum_numeric_bytes)
+    throw std::bad_alloc();
+  CpuStationaryExactLrGradient result;
+  result.sources.resize(coordinates);
+  std::vector<double> partial(coordinates);
   std::vector<std::int64_t> indices;
-  std::vector<double> weights, result(nc), partial(nc);
-  indices.reserve(4 * tile);
-  weights.reserve(tile);
-  // The generic range consumer owns one transactional molecular candidate
-  // until the page succeeds; include it in this caller's live byte envelope.
-  const auto bytes = runtime::add_capacity(
-      runtime::vector_capacities(basis.packed, indices, weights, result, partial),
-      runtime::size_mul(nc, sizeof(double)));
-  if (bytes > maximum_bytes) throw std::bad_alloc();
-  runtime::sample_cpu_capacity(bytes);
-  auto submit = [&] {
+  std::vector<double> weights;
+  indices.reserve(4 * quartet_page);
+  weights.reserve(quartet_page);
+  const auto measured_capacity =
+      runtime::size_add(runtime::vector_capacities(result.sources, partial, indices, weights),
+                        runtime::size_mul(coordinates, sizeof(double)));
+  if (measured_capacity > maximum_numeric_bytes) throw std::bad_alloc();
+  result.numeric_capacity = measured_capacity;
+  runtime::sample_cpu_capacity(measured_capacity);
+
+  const auto add_work = [](std::uint64_t& total, std::uint64_t amount) {
+    if (amount > std::numeric_limits<std::uint64_t>::max() - total)
+      throw std::overflow_error("prepared exact LR work count overflow");
+    total += amount;
+  };
+  const auto submit = [&] {
     if (weights.empty()) return;
     std::uint64_t visits[2]{};
-    if (generativeqc_native_range_force_cpu(basis.packed.data(), basis.natom, basis.nprimitive, n,
-                                            indices.data(), weights.data(), weights.size(), false,
-                                            partial.data(), visits, term.omega))
-      throw std::runtime_error("native CPU range derivative failed");
-    for (std::size_t c = 0; c < nc; ++c) result[c] += partial[c];
+    const auto evaluate = short_range ? generativeqc_native_short_range_force_cpu
+                                      : generativeqc_native_range_force_cpu;
+    const auto status =
+        evaluate(basis.packed.data(), basis.natom, basis.nprimitive, basis.nao, indices.data(),
+                 weights.data(), weights.size(), false, partial.data(), visits, omega);
+    if (status != 0) throw std::runtime_error("prepared exact native LR recurrence failed");
+    add_work(result.primitive_records, visits[0]);
+    add_work(result.recurrence_evaluations, visits[1]);
+    for (std::size_t coordinate = 0; coordinate < coordinates; ++coordinate) {
+      result.sources[coordinate] += partial[coordinate];
+      if (!std::isfinite(result.sources[coordinate]))
+        throw std::runtime_error("prepared exact LR gradient is nonfinite");
+    }
     indices.clear();
     weights.clear();
   };
-  for (std::size_t a = 0; a < n; ++a)
-    for (std::size_t b = 0; b < n; ++b)
-      for (std::size_t c = 0; c < n; ++c)
-        for (std::size_t d = 0; d < n; ++d) {
-          // Same ordered exchange cotangent as the full-range provider.
-          double pairing = density[a * n + c] * density[b * n + d];
-          if (uks) pairing += beta_density[a * n + c] * beta_density[b * n + d];
-          const double weight = 0.5 * term.coefficient * pairing;
-          if (weight == 0) continue;
-          indices.insert(indices.end(),
-                         {static_cast<std::int64_t>(a), static_cast<std::int64_t>(b),
-                          static_cast<std::int64_t>(c), static_cast<std::int64_t>(d)});
-          weights.push_back(weight);
-          if (weights.size() == tile) submit();
-        }
+  integrals::for_each_unique_eri_quartet(basis.nao, [&](const auto& quartet) {
+    double canonical_weight = 0.0;
+    integrals::for_each_eri_permutation(quartet, [&](const auto& ordered) {
+      const auto left = ordered[0] * basis.nao + ordered[2];
+      const auto right = ordered[1] * basis.nao + ordered[3];
+      double pairing = density[left] * density[right];
+      if (spins == 2) pairing += beta_density[left] * beta_density[right];
+      const auto contribution = 0.5 * resolved_coefficient * pairing;
+      if (!std::isfinite(contribution))
+        throw std::runtime_error("prepared exact LR cotangent is nonfinite");
+      canonical_weight += contribution;
+      if (!std::isfinite(canonical_weight))
+        throw std::runtime_error("prepared exact LR folded cotangent is nonfinite");
+    });
+    for (const auto index : quartet) indices.push_back(static_cast<std::int64_t>(index));
+    weights.push_back(canonical_weight);
+    add_work(result.canonical_ao_quartets, 1);
+    if (weights.size() == quartet_page) submit();
+  });
   submit();
+  if (!std::all_of(result.sources.begin(), result.sources.end(),
+                   [](double value) { return std::isfinite(value); }))
+    throw std::runtime_error("prepared exact LR source is nonfinite");
   return result;
+}
+}  // namespace
+
+CpuStationaryExactLrGradient cpu_stationary_exact_lr_correction(
+    const dft::AoBasis& basis, std::span<const double> density,
+    std::span<const double> beta_density, unsigned spins, double resolved_coefficient, double omega,
+    std::size_t maximum_numeric_bytes) {
+  return cpu_stationary_exact_range_correction(basis, density, beta_density, spins,
+                                               resolved_coefficient, omega, maximum_numeric_bytes,
+                                               false);
+}
+
+bool cpu_stationary_direct_range_available() noexcept { return native_range_force_available; }
+
+std::size_t cpu_stationary_direct_range_capacity(std::size_t atoms) {
+  const auto retained_short = runtime::size_mul(atoms, 3 * sizeof(double));
+  return runtime::size_add(cpu_stationary_exact_lr_gradient_capacity(atoms), retained_short);
+}
+
+std::array<CpuStationaryExactLrGradient, 2> cpu_stationary_direct_range_derivatives(
+    const dft::AoBasis& basis, std::span<const double> density,
+    std::span<const double> beta_density, unsigned spins, double short_coefficient,
+    double long_coefficient, double omega, std::size_t maximum_numeric_bytes) {
+  if (cpu_stationary_direct_range_capacity(basis.natom) > maximum_numeric_bytes)
+    throw std::bad_alloc();
+  auto short_range = cpu_stationary_exact_range_correction(
+      basis, density, beta_density, spins, short_coefficient, omega, maximum_numeric_bytes, true);
+  const auto retained = runtime::vector_bytes(short_range.sources);
+  if (retained >= maximum_numeric_bytes) throw std::bad_alloc();
+  auto long_range =
+      cpu_stationary_exact_lr_correction(basis, density, beta_density, spins, long_coefficient,
+                                         omega, maximum_numeric_bytes - retained);
+  long_range.numeric_capacity = runtime::size_add(long_range.numeric_capacity, retained);
+  runtime::sample_cpu_capacity(long_range.numeric_capacity);
+  return {std::move(short_range), std::move(long_range)};
+}
+
+CpuStationaryExactLrGradient cpu_stationary_range_correction(const PreparedFockPlan& target,
+                                                             const dft::AoBasis& basis,
+                                                             const ResolvedFockBuild& correction,
+                                                             std::span<const double> density,
+                                                             std::span<const double> beta_density,
+                                                             std::size_t maximum_bytes) {
+  const auto& term = correction.spec.exchange;
+  const auto& primary = target.strategy();
+  const auto spin = primary.spec.spin;
+  if (primary.backend != FockBackend::Cpu || correction.backend != FockBackend::Cpu ||
+      (spin != FockSpin::Restricted && spin != FockSpin::Unrestricted) ||
+      basis.natom != target.system().atoms.size() || basis.nao != target.one_electron().nbf ||
+      correction.spec.coulomb.present || correction.spec.spin != primary.spec.spin ||
+      !term.present || term.op != FockOperator::LongRange ||
+      term.approximation != FockApproximation::Exact ||
+      !cpu_stationary_direct_force_work_admitted(target.system(), true, 0, 1))
+    throw std::invalid_argument("native CPU range force exceeds its operator/work domain");
+  return cpu_stationary_exact_lr_correction(basis, density, beta_density,
+                                            spin == FockSpin::Unrestricted ? 2 : 1,
+                                            term.coefficient, term.omega, maximum_bytes);
 }
 }  // namespace generativeqc::scf

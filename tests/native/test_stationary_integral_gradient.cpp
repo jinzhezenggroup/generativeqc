@@ -142,6 +142,57 @@ void ecp_workspace_admission() {
   }
 }
 
+/** Excluding residual ECP from Hcore leaves local/nonlocal diagnostics additive. */
+void ecp_residual_exclusion() {
+  if (!generativeqc::integrals::has_packaged_cpu_eri_shell_derivatives()) return;
+  using namespace generativeqc;
+  core::System system;
+  system.atoms = {{11, {0.13, -0.21, 0.17}, 10}, {1, {-0.42, 0.24, 1.31}}};
+  system.shells = {{0, 0, {{0.8, 1.0}}}, {1, 0, {{0.55, 1.0}}}};
+  system.ecp_terms = {{0, -1, 2, 0.5, 0.2}, {0, 0, 2, 0.7, -0.1}};
+  std::string detail;
+  require(molecule::validate_and_normalize(system, detail) == GENERATIVEQC_STATUS_SUCCESS,
+          "ECP residual exclusion fixture is invalid");
+  auto spec = scf::make_hf_fock_spec(scf::FockSpin::Restricted);
+  spec.derivative_order = 0;
+  const scf::PreparedFockPlan target(system, nullptr,
+                                     scf::resolve_fock_build(spec, scf::FockBackend::Cpu));
+  const std::vector<double> density{0.7, 0.08, 0.08, 0.3};
+  const std::vector<double> weighted{-0.4, 0.02, 0.02, -0.1};
+  const auto evaluate = [&](bool include_ecp) {
+    const auto capacity = scf::cpu_stationary_direct_integral_gradient_capacity(
+        system, spec.exchange.present, false, include_ecp);
+    return scf::cpu_stationary_integral_gradient(target, density, weighted, capacity, {}, {},
+                                                 scf::CpuStationaryForceScreening::Exhaustive,
+                                                 include_ecp);
+  };
+  const auto combined = evaluate(true);
+  const auto bare = evaluate(false);
+  require(combined.numeric_capacity > bare.numeric_capacity,
+          "ECP-excluded route still charges the ECP residual provider");
+  const auto ecp = integrals::checked_ecp_integrals(system, true);
+  const auto coordinates = 3 * system.atoms.size();
+  require(std::equal(combined.sources.begin() + coordinates, combined.sources.end(),
+                     bare.sources.begin() + coordinates),
+          "ECP exclusion changed a source other than Hcore");
+  const auto matrix = density.size();
+  double local_norm = 0.0, nonlocal_norm = 0.0;
+  for (std::size_t coordinate = 0; coordinate < coordinates; ++coordinate) {
+    double local = 0.0, nonlocal = 0.0;
+    for (std::size_t item = 0; item < matrix; ++item) {
+      local += density[item] * ecp.local_derivative[coordinate * matrix + item];
+      nonlocal += density[item] * ecp.nonlocal_derivative[coordinate * matrix + item];
+    }
+    local_norm = std::max(local_norm, std::abs(local));
+    nonlocal_norm = std::max(nonlocal_norm, std::abs(nonlocal));
+    require(std::abs(combined.sources[coordinate] - bare.sources[coordinate] - local - nonlocal) <
+                2e-10,
+            "ECP-excluded Hcore does not retain separate local/nonlocal residuals");
+  }
+  require(local_norm > 1e-12 && nonlocal_norm > 1e-12,
+          "ECP exclusion fixture does not exercise both residual diagnostics");
+}
+
 /** Compare portable two-spin AD/AOT against the independent retained Jet owner.
  * Unequal alpha/beta D/W and nonzero molecular motion expose spin factors and
  * exchange pairing; the recurrence and source weights are separate programs.
@@ -374,6 +425,7 @@ int main() {
     work_admission();
     one_atom_capacity();
     ecp_workspace_admission();
+    ecp_residual_exclusion();
     unrestricted_sources();
     permutation_sources();
     screened_sources();

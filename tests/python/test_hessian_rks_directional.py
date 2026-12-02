@@ -466,6 +466,79 @@ def test_complete_rks_hvp_many_reuses_one_multi_rhs_response(
         )
 
 
+def test_public_rks_hvp_uses_native_recycled_controller(
+    case: typing.Any, tmp_path: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The supported default recycled HVP closes its RHS schedule in native code."""
+    from generativeqc import _native, response_solver
+
+    method, operator, direction, _ = case
+    if method != "lda-rks":
+        pytest.skip("one supported semilocal production method is sufficient")
+    library = _native.optional_response_recycled_sequence_library()
+    assert library is not None, (
+        "the built native library lacks the recycled controller ABI"
+    )
+
+    other = np.roll(direction.reshape(-1), 2).reshape(direction.shape)
+    other /= np.linalg.norm(other)
+    directions = np.stack((direction, other))
+    options = GMRESOptions(atol=1e-12, rtol=1e-11)
+    cache = tmp_path / "shared-runtime"
+    reference = rks_hvp_many(
+        operator,
+        directions,
+        cache=cache,
+        strategy="blocked",
+        solver_options=options,
+    )
+
+    native_calls = []
+
+    class CountedNativeLibrary:
+        def __getattr__(self, name: str) -> typing.Any:
+            return getattr(library, name)
+
+        def generativeqc_response_recycled_sequence_solve_v1(
+            self, descriptor: typing.Any, summary: typing.Any
+        ) -> int:
+            native_calls.append(True)
+            return library.generativeqc_response_recycled_sequence_solve_v1(
+                descriptor, summary
+            )
+
+    monkeypatch.setattr(
+        _native,
+        "optional_response_recycled_sequence_library",
+        lambda: CountedNativeLibrary(),
+    )
+
+    def python_solve_is_not_the_controller(
+        *args: typing.Any, **kwargs: typing.Any
+    ) -> typing.Any:
+        pytest.fail(
+            "the public recycled RKS path re-entered Python's per-RHS solve loop"
+        )
+
+    monkeypatch.setattr(response_solver, "solve", python_solve_is_not_the_controller)
+    actual = rks_hvp_many(
+        operator,
+        directions,
+        cache=cache,
+        solver_options=options,
+    )
+
+    np.testing.assert_allclose(actual.values, reference.values, atol=2e-8, rtol=0)
+    assert actual.diagnostics["strategy"] == "recycled"
+    assert actual.diagnostics["multi_rhs_calls"] == 1
+    assert actual.directional_responses.solve_result.converged
+    assert native_calls == [True]
+    assert all(
+        result.residual_norm < 1e-9
+        for result in actual.directional_responses.solve_result.results
+    )
+
+
 def test_rks_hessian_assembles_raw_columns_in_blocks(
     case: typing.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

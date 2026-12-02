@@ -89,26 +89,26 @@ class StationaryOwner final : public PlainBatch, public KsBatchOwnerPort {
   }
   generativeqc_status read_final_state(std::size_t, const Token&, bool,
       dft::VerifiedKsFinalState&, std::string&) override { std::abort(); }
-  generativeqc_status cuda_full_range_integral_derivatives(std::size_t, const Token&,
-      std::vector<double>&, std::string&) override { std::abort(); }
-  generativeqc_status cuda_integral_gradient_additional_device_bytes(std::size_t, const Token&,
-      std::size_t&, std::string&) override { std::abort(); }
-  generativeqc_status cuda_integral_gradient(std::size_t, const Token&, std::vector<double>&,
-      std::size_t, Work&, std::string&, const Matrices*, const Matrices*, bool) override {
-    std::abort();
-  }
   generativeqc_status cpu_semilocal_compat_gradient(std::size_t, const Token&,
       const Matrices&, std::size_t, std::vector<double>&, std::size_t, std::uint64_t&,
       std::string&) override { std::abort(); }
   generativeqc_status cpu_nonlocal_compat_gradient(std::size_t, const Token&,
       const Matrices&, std::size_t, std::vector<double>&, std::size_t,
       std::array<std::uint64_t, 2>&, std::string&) override { std::abort(); }
+  generativeqc_status cuda_full_range_integral_derivatives(std::size_t, const Token&,
+      std::vector<double>&, std::string&) override { std::abort(); }
+  generativeqc_status cuda_integral_gradient_additional_device_bytes(std::size_t, const Token&,
+      std::size_t&, std::string&) override { std::abort(); }
+  generativeqc_status cuda_integral_gradient(std::size_t, const Token&, std::vector<double>&,
+      std::size_t, Work&, std::string&, const Matrices*, const Matrices*, bool, bool) override {
+    std::abort();
+  }
   generativeqc_status density_fitted_integral_gradient(std::size_t, const Token&,
       const Matrices&, const Matrices&, std::vector<double>&, std::size_t, Work&,
       std::string&) override { std::abort(); }
   generativeqc_status mixed_density_fitted_integral_gradient(std::size_t, const Token&,
       const Matrices&, const Matrices&, std::span<const double>, std::vector<double>&,
-      std::size_t, Work&, std::string&) override { std::abort(); }
+      std::size_t, Work&, std::string&, CpuMixedRangeWork*) override { std::abort(); }
   generativeqc_status resident_orbital_frame(std::size_t, const Token&,
       dft::CudaKsResidentOrbitalFrameBinding&, std::string&, bool) override { std::abort(); }
   generativeqc_status resident_fock_sources(std::size_t, const Token&,

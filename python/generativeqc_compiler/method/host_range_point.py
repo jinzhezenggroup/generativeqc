@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import cache
 
 from .ks_execution import KsExecutionPlan, compile_ks_execution_plan
-from .spec import resolve_method
+from .spec import SemilocalXCPrimitive, resolve_method
 
 _METHODS = (
     "CAM-B3LYP",
@@ -23,8 +23,12 @@ _METHODS = (
     "WB97X-V",
     "B97M-V",
     "GAS22",
+    "WB97X-D3",
+    "WB97X-D",
 )
-_DIRECT_METHODS = frozenset(("WB97", "WB97X", "WB97X-V", "B97M-V", "GAS22"))
+_DIRECT_METHODS = frozenset(
+    ("WB97", "WB97X", "WB97X-V", "B97M-V", "GAS22", "WB97X-D", "WB97X-D3")
+)
 
 
 @dataclass(frozen=True)
@@ -54,10 +58,15 @@ def points() -> tuple[RangePoint, ...]:
 def matches(point: RangePoint, plan: KsExecutionPlan) -> bool:
     """Match a complete range graph; never select a point by display name."""
     canonical = point.plan
-    a, b = plan.semilocal.functional, canonical.semilocal.functional
+    requested, catalog = plan.semilocal, canonical.semilocal
+    if not isinstance(requested, SemilocalXCPrimitive) or not isinstance(
+        catalog, SemilocalXCPrimitive
+    ):
+        return False
+    requested_xc, catalog_xc = requested.functional, catalog.functional
     return (
-        a.components == b.components
-        and a.range_omega == b.range_omega
+        requested_xc.components == catalog_xc.components
+        and requested_xc.range_omega == catalog_xc.range_omega
         and tuple((t.operator, t.coefficient, t.omega) for t in plan.exchange)
         == tuple((t.operator, t.coefficient, t.omega) for t in canonical.exchange)
         and plan.nonlocal_correlation == canonical.nonlocal_correlation
@@ -66,8 +75,10 @@ def matches(point: RangePoint, plan: KsExecutionPlan) -> bool:
 
 def find_point(plan: KsExecutionPlan) -> RangePoint | None:
     """Share exact recipe matching between the native catalog and Python SDK."""
+    semilocal = plan.semilocal
     if (
-        not (plan.semilocal.functional.range_omega or plan.nonlocal_correlation)
+        not isinstance(semilocal, SemilocalXCPrimitive)
+        or not (semilocal.functional.range_omega or plan.nonlocal_correlation)
         or plan.post_scf
     ):
         return None

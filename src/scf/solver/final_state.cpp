@@ -111,12 +111,12 @@ double maximum_orthonormal_density_error(const Matrix& root, const Matrix& recon
   return maximum;
 }
 
-bool validate_final_state(const FinalStateIdentity& current, const Matrix& overlap,
-                          const Matrix& hcore, double nuclear_energy,
-                          const std::vector<Matrix>& density, const PhysicalFockFrame& fock,
-                          const FinalFrameCandidate& orbitals, const FinalStateLimits& limits,
-                          FinalStateDiagnostic& diagnostic, std::string& detail,
-                          const FinalStateOperations* operations, const Matrix* overlap_root) {
+static bool validate_final_state_impl(
+    const FinalStateIdentity& current, const Matrix& overlap, const Matrix& hcore,
+    double nuclear_energy, const std::vector<Matrix>& density, const PhysicalFockFrame& fock,
+    const FinalFrameCandidate& orbitals, const FinalStateLimits& limits,
+    FinalStateDiagnostic& diagnostic, std::string& detail, const FinalStateOperations* operations,
+    const Matrix* overlap_root, bool occupation_ordered) {
   diagnostic = {};
   detail.clear();
   runtime::host_trace::Region trace("final_state_validation", dimension(overlap));
@@ -159,9 +159,15 @@ bool validate_final_state(const FinalStateIdentity& current, const Matrix& overl
     }
     for (std::size_t spin = 0; spin < density.size(); ++spin) {
       const auto& frame = orbitals.spins[spin];
-      if (!validate_eigen_frame(fock.spins[spin], &overlap, frame.values, frame.vectors, n,
-                                diagnostic.eigenframes[spin], detail, require_eigen_residual))
-        return false;
+      const bool valid =
+          occupation_ordered
+              ? validate_occupation_ordered_eigen_frame(fock.spins[spin], overlap, frame.values,
+                                                        frame.vectors, n, current.occupied[spin],
+                                                        diagnostic.eigenframes[spin], detail,
+                                                        require_eigen_residual)
+              : validate_eigen_frame(fock.spins[spin], &overlap, frame.values, frame.vectors, n,
+                                     diagnostic.eigenframes[spin], detail, require_eigen_residual);
+      if (!valid) return false;
       const auto reconstructed =
           reference::density_from_orbitals(frame.vectors, n, current.occupied[spin], weight);
       const auto ds = reference::multiply(density[spin], overlap, n);
@@ -210,6 +216,26 @@ bool validate_final_state(const FinalStateIdentity& current, const Matrix& overl
     diagnostic.energy = physical_energy(hcore, nuclear_energy, density, fock);
   }
   return accept_final_state_products(current, n, limits, diagnostic, detail);
+}
+
+bool validate_final_state(const FinalStateIdentity& current, const Matrix& overlap,
+                          const Matrix& hcore, double nuclear_energy,
+                          const std::vector<Matrix>& density, const PhysicalFockFrame& fock,
+                          const FinalFrameCandidate& orbitals, const FinalStateLimits& limits,
+                          FinalStateDiagnostic& diagnostic, std::string& detail,
+                          const FinalStateOperations* operations, const Matrix* overlap_root) {
+  return validate_final_state_impl(current, overlap, hcore, nuclear_energy, density, fock, orbitals,
+                                   limits, diagnostic, detail, operations, overlap_root, false);
+}
+
+bool validate_occupation_ordered_final_state(
+    const FinalStateIdentity& current, const Matrix& overlap, const Matrix& hcore,
+    double nuclear_energy, const std::vector<Matrix>& density, const PhysicalFockFrame& fock,
+    const FinalFrameCandidate& orbitals, const FinalStateLimits& limits,
+    FinalStateDiagnostic& diagnostic, std::string& detail, const FinalStateOperations* operations,
+    const Matrix* overlap_root) {
+  return validate_final_state_impl(current, overlap, hcore, nuclear_energy, density, fock, orbitals,
+                                   limits, diagnostic, detail, operations, overlap_root, true);
 }
 
 bool accept_final_state_products(const FinalStateIdentity& current, std::size_t dimension,

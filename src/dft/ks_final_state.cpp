@@ -10,6 +10,7 @@
 #include "dft/host_range_program.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
 #include "dft/semilocal_family.hpp"
+#include "dft/xc_user_expression_ks_abi.hpp"
 #include "generated_m06_2x_stationary_host.hpp"
 #include "generated_mn15_stationary_host.hpp"
 #include "libxc_semilocal_cpu/generated_libxc_semilocal_registry.hpp"
@@ -88,6 +89,18 @@ bool valid_model(const KsFinalStateIdentity& identity) {
 #endif
   const auto automatic_entry = generated::automatic_libxc_entry(model.functional);
   const bool automatic_libxc = static_cast<bool>(automatic_entry);
+  const bool user_xc = model.functional == user_expression::kFunctionalCode;
+  if (user_xc) {
+    const auto& expression = model.user_expression_identity;
+    if (expression.size() != 64 ||
+        expression.find_first_not_of("0123456789abcdef") != std::string::npos ||
+        fock.spec.exchange.present ||
+        fock.spec.coulomb.approximation != scf::FockApproximation::Exact ||
+        model.range_correction || model.nonlocal_correlation || model.nonlocal_grid)
+      return false;
+  } else if (!model.user_expression_identity.empty()) {
+    return false;
+  }
   // Detached evidence cannot reopen a product rejected by live preparation.
   // This checks the determinant's occupations, not a display name or a zeroed
   // potential: empty-spin raw-work coefficients remain available to XC users.
@@ -112,13 +125,14 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                          restricted->domain_version == cpu.domain_version));
   }
 #endif
-  const auto* family_metadata = split_hybrid || automatic_libxc || host_range
+  const bool point_program = automatic_libxc || host_range || user_xc;
+  const auto* family_metadata = split_hybrid || point_program
                                     ? nullptr
                                     : semilocal_family_metadata_from_code(model.functional);
-  if (!split_hybrid && !automatic_libxc && !host_range && !family_metadata) return false;
-  const auto family = split_hybrid ? SemilocalFamily::R2scan
-                                   : (automatic_libxc || host_range ? SemilocalFamily::Lda
-                                                                    : family_metadata->family);
+  if (!split_hybrid && !point_program && !family_metadata) return false;
+  const auto family = split_hybrid
+                          ? SemilocalFamily::R2scan
+                          : (point_program ? SemilocalFamily::Lda : family_metadata->family);
   const bool scalable_semilocal =
       family_metadata && family_metadata->component_coefficients_are_native_scales;
   const bool wb97mv = family_metadata && family == SemilocalFamily::Wb97mv;
@@ -188,7 +202,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
            correction.screening_tolerance == fock.screening_tolerance;
   }();
   const std::uint32_t expected_domain_version =
-      host_range        ? host_range->program->domain_version
+      user_xc           ? user_expression::kDomainVersion
+      : host_range      ? host_range->program->domain_version
       : automatic_libxc ? automatic_entry.program->domain_version
       : split_hybrid    ? split_domain
       : (kCudaR2scanVariational && fock.backend == scf::FockBackend::Cuda &&
@@ -417,9 +432,11 @@ bool validate_ks_final_state(const KsFinalStateIdentity& current,
                                             candidate.fock_density_generation,
                                             candidate.physical_origin, candidate.spins};
   scf::solver::FinalStateDiagnostic determinant;
-  if (!scf::solver::validate_final_state(
-          current.determinant, overlap, hcore, physical.components.nuclear, physical.density, fock,
-          orbitals, limits, determinant, detail, operations, overlap_root))
+  const auto validate = current.model.spins == 2 && physical.root_followed
+                            ? scf::solver::validate_occupation_ordered_final_state
+                            : scf::solver::validate_final_state;
+  if (!validate(current.determinant, overlap, hcore, physical.components.nuclear, physical.density,
+                fock, orbitals, limits, determinant, detail, operations, overlap_root))
     return false;
   determinant.energy = component_energy;
   determinant.energy_change = 0;

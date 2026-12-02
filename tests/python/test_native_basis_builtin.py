@@ -37,19 +37,15 @@ def native_context() -> typing.Iterator[tuple[typing.Any, ctypes.c_void_p]]:
 def test_calculator_resolves_orbital_and_auxiliary_aliases(
     native_context: typing.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Use native names before looking up the package's metadata records."""
+    """Use the selected catalog's records for both named basis roles."""
     library, _ = native_context
-    if not hasattr(library, "generativeqc_builtin_basis_resolve_name_v1"):
-        pytest.skip("requires the installed native basis name resolver")
+    if not hasattr(library, "generativeqc_builtin_basis_record_query_v1"):
+        pytest.skip("requires the selected library's basis record query")
     expected = Calculator(
         basis="sto-3g", auxiliary_basis="def2-svp", density_fitting="cpu"
     )
 
-    def canonical_only(name: str, representation: str) -> BasisSet:
-        assert name in ("sto-3g", "def2-svp")
-        return _named_basis_record(name, representation)
-
-    monkeypatch.setattr(_model_resolution, "_named_basis_record", canonical_only)
+    _disable_portable_basis_pack(monkeypatch)
     calculator = Calculator(
         basis="STO_3G", auxiliary_basis="DEF2_SVP", density_fitting="cpu"
     )
@@ -72,11 +68,22 @@ def test_builtin_selector_refuses_missing_resolver_and_pack_mismatch() -> None:
         _basis_builtin.resolve_record(mismatched_library, "sto-3g", "cartesian")
 
 
-def test_hf_resource_alias_uses_installed_catalog_before_python_metadata(
+def _disable_portable_basis_pack(monkeypatch: pytest.MonkeyPatch) -> None:
+    def forbidden_pack(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
+        raise AssertionError(
+            "installed basis record selection reopened the portable pack"
+        )
+
+    monkeypatch.setattr(_model_resolution, "_basis_pack", forbidden_pack)
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", forbidden_pack)
+
+
+def test_hf_resource_alias_uses_installed_catalog_without_python_metadata(
     native_context: typing.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     library, _ = native_context
     expected = _named_basis_record("sto-3g", "cartesian")
+    _disable_portable_basis_pack(monkeypatch)
     native_record = _basis_builtin.resolve_record(library, "STO_3G", "cartesian")
     assert native_record.identity == expected.identity
     assert (
@@ -84,24 +91,14 @@ def test_hf_resource_alias_uses_installed_catalog_before_python_metadata(
         == library.generativeqc_bundled_basis_catalog_sha256().decode("ascii")
     )
 
-    original = _model_resolution._named_basis_record
-    calls = []
-
-    def canonical_only(name: str, representation: str) -> BasisSet:
-        calls.append((name, representation))
-        assert name == "sto-3g"
-        return original(name, representation)
-
-    monkeypatch.setattr(_model_resolution, "_named_basis_record", canonical_only)
-    hf_resource_request(
-        [[("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]],
-        basis="STO_3G",
-        library=library,
-    )
-    assert calls == [("sto-3g", "cartesian")]
+    atoms = [[("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]]
+    alias = hf_resource_request(atoms, basis="STO_3G", library=library)
+    explicit = hf_resource_request(atoms, basis=expected, library=library)
+    assert alias.identity == explicit.identity
+    assert alias.candidates == explicit.candidates
 
 
-def test_ks_resource_alias_uses_installed_catalog_before_python_metadata(
+def test_ks_resource_alias_uses_installed_catalog_without_python_metadata(
     native_context: typing.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Keep KS basis metadata tied to the selected library's canonical pack."""
@@ -109,21 +106,11 @@ def test_ks_resource_alias_uses_installed_catalog_before_python_metadata(
 
     library, _ = native_context
     canonical_record = _named_basis_record("sto-3g", "cartesian")
-    original = _model_resolution._named_basis_record
-    calls = []
-
-    def canonical_only(name: str, representation: str) -> BasisSet:
-        calls.append((name, representation))
-        assert name == "sto-3g"
-        return original(name, representation)
-
-    monkeypatch.setattr(_model_resolution, "_named_basis_record", canonical_only)
+    _disable_portable_basis_pack(monkeypatch)
     atoms = [[("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]]
     alias = ks_resource_request(
         atoms, method="pbe-rks", basis="STO_3G", backend="cpu", library=library
     )
-    assert calls == [("sto-3g", "cartesian")]
-
     canonical = ks_resource_request(
         atoms,
         method="pbe-rks",

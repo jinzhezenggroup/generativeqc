@@ -25,6 +25,13 @@ struct D4ResourceUsage {
   std::uint32_t workspace_slots{};
 };
 
+struct R2scan3cCorrectionResourceUsage {
+  D4ResourceUsage d4;
+  std::uint64_t gcp_host_bytes{};
+  std::uint64_t gcp_device_bytes{};
+  std::uint64_t minimum_maximum_bytes{};
+};
+
 /** Allocation-free capacity for the same bounded ragged schedule as D4Plan.
  * Invalid shapes throw invalid_argument; a budget below the minimum schedule
  * throws bad_alloc. CUDA is a metadata selector even in CPU-only builds.
@@ -39,5 +46,10 @@ D4ResourceUsage d4_resource_usage(generativeqc_backend backend, std::uint64_t sy
  */
 D4ResourceUsage ks_d4_resource_usage(generativeqc_backend backend,
                                      std::span<const std::uint32_t> atom_counts);
+
+/** One bounded D4/gCP pair per item. The aggregate correction cap is the
+ * largest combined item charge times the number of equal budget shares. */
+R2scan3cCorrectionResourceUsage ks_r2scan3c_resource_usage(
+    generativeqc_backend backend, std::span<const std::uint32_t> atom_counts);
 
 }  // namespace generativeqc::dft::dispersion

@@ -42,6 +42,9 @@ from generativeqc_compiler.xc.libxc_work import (
 from generativeqc_compiler.xc.spec import FunctionalSpec
 
 from . import _native
+from ._xc_user_ks import DOMAIN_VERSION as USER_XC_DOMAIN_VERSION
+from ._xc_user_ks import SCF_DOMAIN as USER_XC_SCF_DOMAIN
+from ._xc_user_ks import user_xc
 from .batch import PreparedBatch
 from .ks import (
     SPLIT_HYBRID_SCF_DOMAIN,
@@ -388,7 +391,13 @@ class NativeKsSnapshot:
             self.stationarity_tolerance = allowance.value
             options = self._batch._calculator.ks_options
             functional_code = _native_semilocal_code(options.method_ir)
-            if options.scf_domain == HOST_RANGE_DOMAIN:
+            if user_xc(options.method_ir):
+                if not allow_reference_domain:
+                    raise NotImplementedError(
+                        "user XC snapshots are available for inspection only"
+                    )
+                expected_domain_version = USER_XC_DOMAIN_VERSION
+            elif options.scf_domain == HOST_RANGE_DOMAIN:
                 expected_domain_version = HOST_RANGE_DOMAIN_VERSION
             elif functional_code >= AUTOMATIC_FUNCTIONAL_CODE_BASE:
                 expected_domain_version = {
@@ -936,6 +945,184 @@ class NativeKsSnapshot:
         work["density_fitted_response_resources_included"] = 0
         return immutable(output), MappingProxyType(work)
 
+    def cpu_direct_integral_source_capacity(self) -> int | None:
+        """Quote prepared Direct source/weight storage, excluding recurrence scratch."""
+        if self.backend != "cpu" or self.density_fitted:
+            return None
+        self.check_current()
+        query = getattr(
+            self._library,
+            "generativeqc_ks_snapshot_cpu_direct_integral_gradient_capacity_v1",
+            None,
+        )
+        if query is None:
+            return None
+        query.argtypes = [ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_uint64)]
+        query.restype = ct.c_int
+        capacity = ct.c_uint64()
+        status = query(self._batch._batch, self._handle, ct.byref(capacity))
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        if capacity.value == 0:
+            raise ArithmeticError("native Direct integral quote is empty")
+        return int(capacity.value)
+
+    def cpu_direct_integral_derivatives(
+        self, atom_count: int, maximum_bytes: int
+    ) -> typing.Any:
+        """Publish live CPU Direct H/Pulay/J/K sources without residual ECP."""
+        if self.backend != "cpu" or self.density_fitted:
+            return None
+        if type(atom_count) is not int or atom_count < 1:
+            raise ValueError("Direct derivative atom count must be positive")
+        if atom_count != self.metadata[3]:
+            raise ValueError("Direct derivative atom count does not match the snapshot")
+        if type(maximum_bytes) is not int or maximum_bytes < 1:
+            raise ValueError("Direct derivative budget must be positive")
+        capacity = self.cpu_direct_integral_source_capacity()
+        if capacity is None:
+            return None
+        if capacity > maximum_bytes:
+            raise MemoryError(
+                "CPU Direct integral sources exceed their native reservation"
+            )
+        evaluate = getattr(
+            self._library,
+            "generativeqc_ks_snapshot_cpu_direct_integral_gradient_v1",
+            None,
+        )
+        if evaluate is None:
+            return None
+        self.check_current()
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        output = np.empty((4, atom_count, 3), dtype=np.float64)
+        receipt = (ct.c_uint64 * 4)()
+        bounds = np.empty(2, dtype=np.float64)
+        status = evaluate(
+            self._batch._batch,
+            self._handle,
+            output.ctypes.data_as(ct.POINTER(ct.c_double)),
+            output.size,
+            maximum_bytes,
+            receipt,
+            len(receipt),
+            bounds.ctypes.data_as(ct.POINTER(ct.c_double)),
+            bounds.size,
+        )
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        owned, quartets, primitive_evaluations, screened = map(int, receipt)
+        if (
+            not output.nbytes <= owned <= maximum_bytes
+            or not np.isfinite(output).all()
+            or not np.isfinite(bounds).all()
+            or np.any(bounds < 0)
+        ):
+            raise ArithmeticError("invalid CPU Direct integral receipt")
+        resources = {
+            "direct_integral_native_numeric_capacity_bytes": owned,
+            "direct_integral_shell_quartets": quartets,
+            "direct_integral_primitive_evaluations": primitive_evaluations,
+            "direct_integral_screened_quartets": screened,
+            "direct_integral_omitted_coulomb_bound": float(bounds[0]),
+            "direct_integral_omitted_exchange_bound": float(bounds[1]),
+            "direct_integral_ecp_residual_included": 0,
+        }
+        return immutable(output), MappingProxyType(resources)
+
+    def cpu_direct_range_derivatives(
+        self, atom_count: int, publication_budget_bytes: int
+    ) -> tuple[np.ndarray, dict[str, int]] | None:
+        """Bind the live Direct range pair; decline only before selecting a quote."""
+        if self.backend != "cpu" or self.density_fitted:
+            return None
+        if type(atom_count) is not int or atom_count != self.metadata[3]:
+            raise ValueError("Direct derivative atom count does not match the snapshot")
+        quote = getattr(
+            self._library, "generativeqc_ks_snapshot_cpu_direct_range_capacity_v1", None
+        )
+        evaluate = getattr(
+            self._library, "generativeqc_ks_snapshot_cpu_direct_range_gradient_v1", None
+        )
+        if quote is None or evaluate is None:
+            return None
+        self.check_current()
+        quote.argtypes = [ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_uint64)]
+        quote.restype = ct.c_int
+        capacity = ct.c_uint64()
+        batch = self._batch._batch
+        status = quote(batch, self._handle, ct.byref(capacity))
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        _native.check(self._library, status, context=self._batch._context)
+        # Two blocks, their immutable copy, and the seven receipt words.
+        publication_bytes = (2 * 2 * 3 * atom_count + 7) * 8
+        if (
+            not capacity.value
+            or publication_bytes + capacity.value > publication_budget_bytes
+        ):
+            raise MemoryError("CPU Direct range pair exceeds its native reservation")
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        values = np.empty((2, atom_count, 3), dtype=np.float64)
+        work = (ct.c_uint64 * 7)()
+        status = evaluate(
+            batch,
+            self._handle,
+            capacity.value,
+            values.ctypes.data_as(ct.POINTER(ct.c_double)),
+            values.size,
+            work,
+            len(work),
+        )
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        (
+            capacity_used,
+            short_quartets,
+            short_records,
+            short_visits,
+            long_quartets,
+            long_records,
+            long_visits,
+        ) = map(int, work)
+        if (
+            not values.nbytes <= capacity_used <= capacity.value
+            or not np.isfinite(values).all()
+        ):
+            raise ArithmeticError("invalid native CPU Direct range receipt")
+        return immutable(values), {
+            "direct_range_native_numeric_bytes": capacity_used,
+            "direct_range_publication_bytes": publication_bytes,
+            "direct_range_short_canonical_quartets": short_quartets,
+            "direct_range_long_canonical_quartets": long_quartets,
+            "native_range_primitive_records": short_records + long_records,
+            "native_range_recurrence_evaluations": short_visits + long_visits,
+        }
+
     def mixed_density_fitted_integral_derivatives(
         self,
         atom_count: int,
@@ -1013,6 +1200,89 @@ class NativeKsSnapshot:
             and not self.range_density_fitted,
         )
 
+    @property
+    def has_cuda_ecp_integral_complement(self) -> bool:
+        """Whether the package exports the separate Direct ECP complement."""
+        return callable(
+            getattr(
+                self._library,
+                "generativeqc_ks_snapshot_cuda_ecp_integral_complement_v1",
+                None,
+            )
+        )
+
+    def cpu_mixed_integral_derivatives(
+        self, atom_count: int, maximum_bytes: int, range_maximum_bytes: int
+    ) -> typing.Any:
+        """Consume CPU fitted-primary and exact LR from the live snapshot D."""
+        if (
+            not self.density_fitted
+            or self.backend != "cpu"
+            or self.range_density_fitted
+        ):
+            return None
+        if type(atom_count) is not int or atom_count != self.metadata[3]:
+            raise ValueError(
+                "mixed CPU stationary derivative atom count differs from snapshot"
+            )
+        if any(
+            type(value) is not int or value <= 0
+            for value in (maximum_bytes, range_maximum_bytes)
+        ):
+            raise ValueError(
+                "mixed CPU stationary derivative budgets must be positive integers"
+            )
+        self.check_current()
+        evaluate = getattr(
+            self._library,
+            "generativeqc_ks_snapshot_cpu_mixed_integral_gradient_v1",
+            None,
+        )
+        if evaluate is None:
+            return None
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        output = np.empty((5, atom_count, 3), dtype=np.float64)
+        usage = np.zeros(13, dtype=np.uint64)
+        status = evaluate(
+            self._batch._batch,
+            self._handle,
+            output.ctypes.data_as(ct.POINTER(ct.c_double)),
+            output.size,
+            maximum_bytes,
+            range_maximum_bytes,
+            usage.ctypes.data_as(ct.POINTER(ct.c_uint64)),
+            usage.size,
+        )
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        capacity, quartets, records, recurrence = map(int, usage[9:])
+        if not 0 < capacity <= range_maximum_bytes:
+            raise ArithmeticError("invalid mixed CPU stationary range receipt")
+        return (
+            immutable(output),
+            _integral_source_resources(
+                usage[:9], mixed_rsh_df=True, lazy_lr_device_owner=False
+            ),
+            {
+                "native_range_numeric_bytes": capacity,
+                "native_range_canonical_ao_quartets": quartets,
+                "native_range_primitive_records": records,
+                "native_range_recurrence_evaluations": recurrence,
+            },
+        )
+
     def cuda_integral_derivatives(
         self,
         atom_count: int,
@@ -1020,6 +1290,7 @@ class NativeKsSnapshot:
         *,
         range_exchange: bool,
         combined_two_electron: bool = False,
+        separate_ecp: bool = False,
     ) -> typing.Any:
         """Execute prepared stationary integral sources under the live token.
 
@@ -1029,6 +1300,8 @@ class NativeKsSnapshot:
         Pulay, and total two-electron derivatives. The ordinary v1 export keeps
         independent J/K channels. Missing optional bridges return ``None`` so
         the caller can select a complete bounded owner supported by that library.
+        ``separate_ecp`` selects only effective-charge Hcore, Pulay and J/K;
+        the caller must publish the local and nonlocal ECP rows independently.
         """
         if self.backend != "cuda":
             return None
@@ -1044,10 +1317,21 @@ class NativeKsSnapshot:
             raise ValueError(
                 "combined two-electron derivative requires full-range sources"
             )
+        if type(separate_ecp) is not bool:
+            raise TypeError("separate_ecp must be bool")
+        if separate_ecp and (
+            range_exchange
+            or combined_two_electron
+            or self.density_fitted
+            or self.hamiltonian != "scalar-semilocal-ecp"
+        ):
+            raise ValueError("separate ECP requires the full-range Direct ECP owner")
         self.check_current()
         evaluate = getattr(
             self._library,
-            "generativeqc_ks_snapshot_cuda_integral_gradient_v2"
+            "generativeqc_ks_snapshot_cuda_ecp_integral_complement_v1"
+            if separate_ecp
+            else "generativeqc_ks_snapshot_cuda_integral_gradient_v2"
             if combined_two_electron
             else "generativeqc_ks_snapshot_cuda_integral_gradient_v1",
             None,
@@ -1090,6 +1374,37 @@ class NativeKsSnapshot:
             and bool(getattr(self, "density_fitted", False)),
             lazy_lr_device_owner=range_exchange and not self.range_density_fitted,
         )
+
+    def cpu_nuclear_gradient(self, atom_count: int) -> np.ndarray | None:
+        """Return live +dE_nuclear/dR, or None for an older package."""
+        if type(atom_count) is not int or atom_count < 1:
+            raise ValueError("nuclear gradient atom count must be positive")
+        self.check_current()
+        evaluate = getattr(
+            self._library, "generativeqc_ks_snapshot_cpu_nuclear_gradient_v1", None
+        )
+        if evaluate is None:
+            return None
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        output = np.empty((atom_count, 3), dtype=np.float64)
+        _native.check(
+            self._library,
+            evaluate(
+                self._batch._batch,
+                self._handle,
+                output.ctypes.data_as(ct.POINTER(ct.c_double)),
+                output.size,
+            ),
+            context=self._batch._context,
+        )
+        self.check_current()
+        return output
 
     def cpu_semilocal_compat_gradient(
         self, tile_points: int, maximum_bytes: int
@@ -1645,6 +1960,10 @@ class NativeKsSnapshot:
             grid_wire_receipts["nonlocal"] = nonlocal_grid.transfer_receipt
         self.grid_wire_receipts = MappingProxyType(grid_wire_receipts)
         spec = self.functional
+        expression = user_xc(self.method_ir)
+        functional_identity = (
+            expression.expression.identity if expression else spec.identity
+        )
         composition_identity = (
             {
                 "method_ir": self.method_ir.identity,
@@ -1696,7 +2015,11 @@ class NativeKsSnapshot:
                 f"native-{self.backend}-{coulomb_approximation}-j-"
                 f"{exchange_approximation}-k-fp64"
             )
-        method = self._batch._calculator._method_name
+        method = (
+            f"user-xc:{self.method_ir.identifier}"
+            if expression
+            else self._batch._calculator._method_name
+        )
         provider_payload = {
             "provider": provider_name,
             "owner": owner,
@@ -1711,7 +2034,7 @@ class NativeKsSnapshot:
             model_identity=canonical_hash(
                 {
                     "native_owner": owner,
-                    "functional": spec.identity,
+                    "functional": functional_identity,
                     "scf_domain": self.scf_domain,
                     "grid": grid.identity,
                     **(
@@ -1742,7 +2065,7 @@ class NativeKsSnapshot:
             ),
             grid_identity=grid.identity,
             topology_identity=self.grid_topology_identity,
-            functional_identity=spec.identity,
+            functional_identity=functional_identity,
             # The derivative bridge consumes this exact SCF point model;
             # interior-v1 remains a separate diagnostic contract.
             regularization_identity=canonical_hash({"scf_domain": self.scf_domain}),
@@ -1753,7 +2076,9 @@ class NativeKsSnapshot:
             fock_generation=density_generation,
             orbital_generation=orbital_generation,
             spin=self.method_ir.spin,
-            ingredients=spec.ingredients,
+            ingredients=expression.expression.ingredients
+            if expression
+            else spec.ingredients,
         )
         self._identity, self._arrays, self._residual = (
             identity,
@@ -2062,6 +2387,68 @@ class NativeKsSnapshot:
         observed["workspace_bound_bytes"] += input_bytes
         return immutable(output), observed
 
+    def cpu_ecp_stationary_gradient(
+        self, *, maximum_workspace_bytes: int, publication_budget_bytes: int
+    ) -> tuple[np.ndarray, dict[str, int]] | None:
+        """Return spin-summed ECP atom gradients without exporting AO panels."""
+        self.check_current()
+        evaluate = getattr(
+            self._library, "generativeqc_ks_snapshot_ecp_stationary_gradient_v1", None
+        )
+        if evaluate is None or self.backend != "cpu":
+            return None
+        aos, spins, atoms = self.metadata[1:4]
+        publication = 2 * 6 * atoms * 8 + 5 * 8
+        maximum_size = ct.c_size_t(-1).value
+        if not 0 < maximum_workspace_bytes <= maximum_size:
+            raise ValueError("invalid ECP workspace reservation")
+        if publication > publication_budget_bytes:
+            raise MemoryError("compact ECP exceeds its publication reservation")
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        output = np.empty((2, atoms, 3), dtype=np.float64)
+        receipt = (ct.c_uint64 * 5)()
+        status = evaluate(
+            self._batch._batch,
+            self._handle,
+            maximum_workspace_bytes,
+            output.ctypes.data_as(ct.POINTER(ct.c_double)),
+            output.size,
+            receipt,
+            len(receipt),
+        )
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        if status == _native.STATUS_OUT_OF_MEMORY:
+            raise MemoryError("compact CPU ECP exceeds its workspace reservation")
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        workspace, dense, published, reported_spins, provider = map(int, receipt)
+        if (
+            not output.nbytes <= workspace <= maximum_workspace_bytes
+            or published != output.size
+            or reported_spins != spins
+            or provider not in (1, 2)
+            or dense != (output.size * aos**2 if provider == 1 else 0)
+            or not np.isfinite(output).all()
+        ):
+            raise ArithmeticError("invalid compact CPU ECP gradient receipt")
+        return immutable(output), {
+            "ecp_native_provider_bound_bytes": workspace,
+            "ecp_native_publication_bound_bytes": publication,
+            "ecp_dense_derivative_elements": dense,
+            "ecp_gradient_copy_bytes": output.nbytes,
+            "ecp_native_provider_route": provider,
+        }
+
     def ecp_derivatives(self) -> typing.Any:
         """Backend-specific provider bound to this live owner's exact ECP model.
 
@@ -2099,8 +2486,71 @@ class NativeKsSnapshot:
             raise ArithmeticError("nonfinite native ECP derivatives")
         return immutable(output)
 
+    def cuda_ecp_gradient_capacity(self) -> tuple[int, int] | None:
+        """Quote device scratch and native host staging for the live ECP source."""
+        if self.backend != "cuda" or self.hamiltonian != "scalar-semilocal-ecp":
+            return None
+        query = getattr(
+            self._library,
+            "generativeqc_ks_snapshot_cuda_ecp_gradient_capacity_v1",
+            None,
+        )
+        if query is None:
+            return None
+        self.check_current()
+        query.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_uint64),
+            ct.c_size_t,
+        ]
+        query.restype = ct.c_int
+        capacity = (ct.c_uint64 * 2)()
+        status = query(self._batch._batch, self._handle, capacity, len(capacity))
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        _native.check(self._library, status, context=self._batch._context)
+        self.check_current()
+        device_bytes, host_bytes = map(int, capacity)
+        if min(device_bytes, host_bytes) < 6 * self.metadata[3] * 8:
+            raise ArithmeticError("invalid CUDA ECP gradient capacity")
+        return device_bytes, host_bytes
+
+    def cuda_ecp_gradient(self, maximum_device_bytes: int) -> np.ndarray:
+        """Publish local/nonlocal gradients after the selected native quote."""
+        self.check_current()
+        evaluate = self._library.generativeqc_ks_snapshot_cuda_ecp_gradient_v1
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.c_size_t,
+        ]
+        evaluate.restype = ct.c_int
+        output = np.empty((2, self.metadata[3], 3), dtype=np.float64)
+        _native.check(
+            self._library,
+            evaluate(
+                self._batch._batch,
+                self._handle,
+                output.ctypes.data_as(ct.POINTER(ct.c_double)),
+                output.size,
+                maximum_device_bytes,
+            ),
+            context=self._batch._context,
+        )
+        self.check_current()
+        if not np.isfinite(output).all():
+            raise ArithmeticError("nonfinite native CUDA ECP gradient")
+        return output
+
     def require_derivative_domain(self) -> None:
         """Disallow the incumbent point and response recipes on reference exports."""
+        if self.scf_domain == USER_XC_SCF_DOMAIN:
+            raise NotImplementedError(
+                "user XC derivatives require the prepared native owner"
+            )
         if self.scf_domain == CUDA_R2SCAN_STATIONARY_DOMAIN:
             raise NotImplementedError(
                 "legacy KS derivatives cannot consume the CUDA r2SCAN variational domain"

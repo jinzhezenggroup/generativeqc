@@ -35,6 +35,7 @@
 #include "dft/r2scan_rvv10_model.hpp"
 #include "dft/split_hybrid_cuda_selection.hpp"
 #include "dft/xc.hpp"
+#include "dft/xc_user_expression_ks_abi.hpp"
 #include "generated_libxc_semilocal_cuda_registry.hpp"
 #include "generated_split_hybrid_registry.cuh"
 #include "generativeqc/generativeqc.hpp"
@@ -73,6 +74,7 @@
 #include "scf/mean_field.hpp"
 #include "scf/reference/mean_field.hpp"
 #include "scf/solver/eigen_frame.hpp"
+#include "scf/solver/occupation_policy.hpp"
 #include "scf/solver/proposal_control.hpp"
 #include "xc_cpu_generated.hpp"
 
@@ -385,6 +387,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
   bool is_active{}, is_pending{}, is_failed{}, warm_ready{}, warm_orbitals_ready{}, started{};
   bool warm_updates{true}, device_chunk_mode{};
   bool stabilize_occupations{}, final_closure{}, has_exchange{}, has_range_correction{};
+  scf::solver::OpenShellRootFollowing root_following;
   bool fitted_coulomb{}, fitted_exchange{}, occupied_fitted_factor_ready{};
   // Algebraic cold factors have no canonical generation and cannot lend W/U.
   bool cold_fitted_factor_ready{};
@@ -1023,6 +1026,19 @@ struct CudaKsPlan::Impl : KsStateStorage {
           "CUDA KS structured density failed");
   }
 
+  /** Rank native AO eigenvectors by c^T S D S c. The incoming coefficients
+   * and physical eigenvalues are read-only; return the reordered frame in
+   * effective and, when requested, its paired energies in ordered_values. */
+  void order_uks_orbitals(const double* coefficients, const double* values,
+                          const std::uint8_t* active, double* ordered_values) {
+    multiply_spin(spins, overlap, false, false, coefficients, true, active, tmp2);
+    multiply_spin(spins, density, true, false, tmp2, true, active, effective);
+    cuda_ks_detail::follow_uks_root(stream, n, occupations[0], occupations[1], tmp2, effective,
+                                    coefficients, values, active, eigenvalues, tmp2, effective,
+                                    ordered_values);
+    check(cudaGetLastError());
+  }
+
   void retain_final_fitted_projection() {
     final_fitted_projection_ready = final_occupied_factor_ready = false;
     if (!pending_fitted_occupied || spins != 1 || !warm_orbitals_ready || !occupations[0]) return;
@@ -1176,7 +1192,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
       record_precision_operator(scf::PrecisionOperatorKind::PhysicalResidual,
                                 scf::PrecisionDtype::Fp64, scf::PrecisionArithmeticMode::Strict);
       const std::uint64_t strict_matrix_products =
-          (stabilize_occupations ? 9U : 7U) + pending_residual_matrix_products;
+          (stabilize_occupations || root_following.active() ? 9U : 7U) +
+          pending_residual_matrix_products;
       record_precision_operator(scf::PrecisionOperatorKind::MatrixProduct,
                                 scf::PrecisionDtype::Fp64, scf::PrecisionArithmeticMode::Strict,
                                 strict_matrix_products);
@@ -1195,7 +1212,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       if (!final_closure)
         record_precision_operator(scf::PrecisionOperatorKind::Diis, scf::PrecisionDtype::Fp64,
                                   scf::PrecisionArithmeticMode::Strict);
-      if (stabilize_occupations)
+      if (stabilize_occupations || root_following.active())
         record_precision_operator(scf::PrecisionOperatorKind::OccupationStabilization,
                                   scf::PrecisionDtype::Fp64, scf::PrecisionArithmeticMode::Strict);
       record_precision_operator(scf::PrecisionOperatorKind::Eigensolver, scf::PrecisionDtype::Fp64,
@@ -1682,7 +1699,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
   Impl(const scf::PreparedFockPlan& plan, const AoBasis& basis, const MolecularGrid& grid,
        const scf::ScfOptions& control, std::uint32_t functional, std::size_t tile,
        const scf::ResolvedFockBuild* range, nlc::Vv10Plan* nonlocal, nlc::Vv10DensityDomain domain,
-       CudaXcPreparationBudget xc_budget, const scf::PreparedFockPlan* separate_range_provider)
+       CudaXcPreparationBudget xc_budget, const scf::PreparedFockPlan* separate_range_provider,
+       const CudaXcPointProgram* user_program)
       : provider(plan),
         range_provider(separate_range_provider),
         basis(basis),
@@ -1694,7 +1712,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         range_correction(range ? std::optional<scf::ResolvedFockBuild>(*range) : std::nullopt),
         nonlocal_correlation(nonlocal),
         nonlocal_domain(domain) {
-    automatic_program = generated::automatic_cuda_point_entry(functional);
+    automatic_program =
+        user_program ? user_program : generated::automatic_cuda_point_entry(functional);
     if (!curated_cuda_ks_functional(functional) &&
         !generated::split_hybrid_registered(functional) && !automatic_program)
       throw std::invalid_argument("CUDA KS functional has no qualified device implementation");
@@ -1829,8 +1848,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
         (spins == 1 && (occupations[0] != occupations[1] || provider.system().multiplicity != 1)))
       throw std::invalid_argument("CUDA KS occupations do not match the spin/orbital space");
     // Direct native construction must enforce the public admission boundary as
-    // well. Raw Libxc work coefficients cannot certify empty-spin birth Fock.
-    if (automatic_program && spins == 2 && (!occupations[0] || !occupations[1]))
+    // well. Raw Libxc work coefficients cannot certify empty-spin birth Fock;
+    // explicitly compiled formulas differentiate the original physical inputs.
+    if (automatic_program && functional != user_expression::kFunctionalCode && spins == 2 &&
+        (!occupations[0] || !occupations[1]))
       throw std::invalid_argument(
           "automatic CUDA KS has no empty-spin physical-birth derivative qualification; "
           "both spin occupations must be nonzero");
@@ -1869,9 +1890,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
     if (resident_grid && resident_grid.device != device)
       throw std::invalid_argument("CUDA KS resident grid belongs to a different device");
     const bool borrow_resident_grid = static_cast<bool>(resident_grid);
-    xc_layout = cuda_xc_layout(basis, grid, point_functional(), spins == 2, tile,
-                               CudaXcAoPrecision::Fp64, options.semilocal_exchange_scale,
-                               options.semilocal_correlation_scale, borrow_resident_grid);
+    xc_layout =
+        cuda_xc_layout(basis, grid, point_functional(), spins == 2, tile, CudaXcAoPrecision::Fp64,
+                       options.semilocal_exchange_scale, options.semilocal_correlation_scale,
+                       borrow_resident_grid, user_program);
     if (options.nonlocal_grid)
       nonlocal_xc_layout = cuda_xc_layout(
           basis, nonlocal_grid, semilocal_family_code(SemilocalFamily::Pbe), spins == 2, tile,
@@ -2423,9 +2445,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
       if (!host_unfused) {
         // Device-fused XC setup drains this same stream.
         xc = std::make_unique<CudaXcPlan>(
-            basis, grid, point_functional(), spins == 2, tile, xc_arena, resource.xc_device_bytes,
-            stream, CudaXcAoPrecision::Fp64, options.semilocal_exchange_scale,
-            options.semilocal_correlation_scale, borrow_resident_grid);
+            xc_layout, basis.packed, grid.points(), grid.weights(), xc_arena,
+            resource.xc_device_bytes, stream,
+            borrow_resident_grid ? grid.cuda_view() : CudaMolecularGridView{});
         if (options.nonlocal_grid) {
           resource.xc_device_bytes = sum(resource.xc_device_bytes, nonlocal_xc_layout.device_bytes);
           resource.grid_device_bytes =
@@ -2585,6 +2607,14 @@ struct CudaKsPlan::Impl : KsStateStorage {
                 compact_point_batches, ragged_point_batches);
           resource.xc_device_bytes =
               sum(resource.xc_device_bytes, xc->point_batch_plan().device_bytes);
+        }
+        if (strict_anchor_fp64 && fitted_coulomb && !has_exchange && !has_range_correction &&
+            !nonlocal_correlation && spins == 1 && xc_layout.work_jets == 1 &&
+            compact_gga_grid(xc_layout.nao, xc_layout.npoint) &&
+            !runtime::active_device_resource_ledger && !options.reference_memory_budget_bytes &&
+            options.max_iterations >= 4) {
+          xc->prepare_resident_ao(std::size_t{6} << 30);
+          resource.xc_device_bytes = sum(resource.xc_device_bytes, xc->resident_ao_bytes());
         }
         prepared_ao_work = xc->ao_selection_work();
         prepared_ao_work.requested = select_ao;
@@ -2896,6 +2926,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     final_rejection_detail.clear();
     final_probe_iteration = 0;
     stabilize_occupations = false;
+    root_following = {};
     final_closure = false;
     // A resident, same-model warm proposal already passed the strict physical
     // gates. Re-evaluate it in FP64 before perturbing it with approximate J/K or XC:
@@ -3709,6 +3740,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       // host-side plan facts add no device counter, launch or synchronization.
       const auto& point_batch = xc->point_batch_plan();
       runtime::cuda_trace::trace_counter("xc_point_batch_tiles", point_batch.tiles);
+      runtime::cuda_trace::trace_counter("xc_resident_ao_bytes", xc->resident_ao_bytes());
       runtime::cuda_trace::trace_counter("xc_point_batch_bytes", point_batch.device_bytes);
       runtime::cuda_trace::trace_counter("xc_point_ao_visits", prepared_ao_work.point_ao_visits);
       runtime::cuda_trace::trace_counter("xc_point_ao_square_sum",
@@ -4411,7 +4443,11 @@ struct CudaKsPlan::Impl : KsStateStorage {
       check(eigensolver->launch(spins, tmp2, effective, eigenvalues, solver_info, spin_enabled),
             "CUDA KS eigensolver launch failed");
       multiply(x, false, false, tmp2, true, tmp1);
-      build_density(tmp1, nullptr, enabled, proposal);
+      if (root_following.active()) {
+        order_uks_orbitals(tmp1, nullptr, enabled, nullptr);
+        ++movement.occupation_stabilized_proposals;
+      }
+      build_density(root_following.active() ? effective : tmp1, nullptr, enabled, proposal);
       check(cudaGetLastError());
       cuda_ks_detail::diagnostics(stream, n, spins, density, proposal, residual, hcore, overlap, j,
                                   exchange, exchange_coefficient, range_exchange,
@@ -4420,6 +4456,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
                                   device_nonlocal ? nonlocal_domain_error : nullptr,
                                   device_nonlocal ? nonlocal_pair_error : nullptr, solver_info,
                                   enabled, scalar_records, physical_orbital_check);
+      if (spins == 2 && !stabilize_occupations && !root_following.active())
+        cuda_ks_detail::uks_frontier_gap(stream, n, occupations[0], occupations[1], eigenvalues,
+                                         enabled, scalar_records);
       check(cudaGetLastError());
     } catch (...) {
       cudaStreamSynchronize(stream);
@@ -4543,7 +4582,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     const double history_energy_change = first_strict_energy ? -1.0 : output.energy_change;
     diagnostic.history.push_back({output.iterations, diagnostic.components, history_energy_change,
                                   physical.density_change, physical.residual, diagnostic.electrons,
-                                  stabilize_occupations});
+                                  stabilize_occupations || root_following.active()});
     diagnostic.history.back().nonlocal_operator_scope =
         pending_nonlocal_seed ? 1U : (pending_nonlocal_frozen ? 2U : 0U);
     // The kernel validates electronic components; their host-side sum with
@@ -4576,6 +4615,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         if (phase_source && phase_source->mixed_recurrence()) retire_phase_source(false);
         prepare_phase_source(phase_source_cold);
         stabilize_occupations = false;
+        root_following = {};
         final_closure = false;
         final_corrections = 0;
         is_failed = false;
@@ -4595,11 +4635,23 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // A stationary physical state can still alternate integer occupations.
     // Enable the same 0.1-Eh proposal shift as CPU UKS only after both physical
     // gates pass. A subsequent density-change gate must still pass to finish.
-    if (!final_closure && spins == 2 && output.iterations > 1 &&
+    if (!final_closure && spins == 2 && !root_following.active() && output.iterations > 1 &&
         output.energy_change < options.energy_tolerance &&
         physical.residual < std::min(1e-9, options.density_tolerance) &&
         physical.density_change >= options.density_tolerance)
       stabilize_occupations = true;
+    const bool occupied_stage = occupied_xc_executed && !strict_refinement;
+    const bool mixed_stage = precision_schedule.any_lower_precision() && !strict_refinement;
+    const bool root_restart =
+        !final_closure && spins == 2 && !stabilize_occupations && !mixed_stage && !occupied_stage &&
+        root_following.observe(output.iterations,
+                               output.initial_density_used && output.iterations == 1,
+                               physical.maximum_residual < physical_stationarity_tolerance(),
+                               physical.frontier_gap, physical.density_change, physical.residual);
+    if (root_restart) {
+      check(cudaMemsetAsync(history_count, 0, sizeof(*history_count), stream));
+      check(cudaMemsetAsync(history_head, 0, sizeof(*history_head), stream));
+    }
     const bool has_energy_history =
         output.iterations > 1 || (output.iterations == 1 && warm_energy_baseline);
     refine_incremental_energy(physical.density_change, physical.residual,
@@ -4622,7 +4674,6 @@ struct CudaKsPlan::Impl : KsStateStorage {
     bool converged = orbital_policy ? orbital_ks_converged(stopping, physical.orbital_gradient)
                                     : ordinary_ks_converged(stopping);
     bool early_final_probe_ran = false;
-    const bool occupied_stage = occupied_xc_executed && !strict_refinement;
     // Approximate features are proposals, not a new point-functional contract.
     // Bound their lifetime, then reuse the existing strict target handoff:
     // fresh energy epoch and unchanged publication gates. Old DIIS entries
@@ -4724,7 +4775,6 @@ struct CudaKsPlan::Impl : KsStateStorage {
     const bool strict_final_closure =
         automatic_program || (budget_fock && !budget_final_validation) || incremental_direct_jk ||
         spins == 2 || !provider.system().ecp_terms.empty();
-    const bool mixed_stage = precision_schedule.any_lower_precision() && !strict_refinement;
     // Inner residuals only control how soon to refresh the expensive operator;
     // they are never publication gates. Early fixed-point problems need not be
     // oversolved below their changing VV10-anchor error. The ordinary strict
@@ -4770,6 +4820,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       final_closure = false;
       final_corrections = 0;
       stabilize_occupations = false;
+      root_following = {};
       output.converged = false;
       is_active = !enter_occupied_audit || output.iterations < options.max_iterations;
       if (!experimental_mixed_history && !enter_occupied_audit) {
@@ -4872,6 +4923,11 @@ struct CudaKsPlan::Impl : KsStateStorage {
         warm_energy_correction = physical.electronic_energy_correction;
         warm_xc_totals = {physical.xc, physical.grid_electrons[0], physical.grid_electrons[1]};
         occupied_fitted_factor_ready = false;
+      } else if (is_active && root_restart) {
+        // Admit root following at the last physical determinant, not at the
+        // incompatible Aufbau proposal which triggered the switch.
+        occupied_fitted_factor_ready = false;
+        invalidate_warm_orbitals();
       } else if (is_active &&
                  (confirm_nonlocal_stationary_density || confirm_direct_stationary_density)) {
         if (confirm_nonlocal_stationary_density)
@@ -4885,7 +4941,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       } else if (is_active) {
         check(cudaMemcpyAsync(density, proposal, elements * sizeof(double),
                               cudaMemcpyDeviceToDevice, stream));
-        if (early_final_probe_ran) {
+        if (early_final_probe_ran || root_following.active()) {
           // The rejected proof borrowed tmp1/tmp2/effective/residual. Proposal
           // D has separate storage, but its old eigen scratch is no longer a
           // valid warm orbital frame. The next ordinary sweep rebuilds it.
@@ -5058,6 +5114,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // A snapshot must describe the same XC composition that built its Fock matrix.
     identity.model.semilocal_exchange_scale = options.semilocal_exchange_scale;
     identity.model.semilocal_correlation_scale = options.semilocal_correlation_scale;
+    if (functional == user_expression::kFunctionalCode && automatic_program)
+      identity.model.user_expression_identity = automatic_program->expression_identity;
     return identity;
   }
 
@@ -5101,6 +5159,15 @@ struct CudaKsPlan::Impl : KsStateStorage {
                                 final_spin_enabled),
             "CUDA KS final-state eigensolver launch failed");
       multiply(x, false, false, tmp2, true, final_coefficients);
+      if (root_following.active()) {
+        // Only the occupation ordering changes. Validate the resulting frame
+        // and energy weights against the original physical F[D] and D.
+        order_uks_orbitals(final_coefficients, final_eigenvalues, final_enabled, tmp1);
+        check(cudaMemcpyAsync(final_coefficients, effective, elements * sizeof(double),
+                              cudaMemcpyDeviceToDevice, stream));
+        check(cudaMemcpyAsync(final_eigenvalues, tmp1, spins * n * sizeof(double),
+                              cudaMemcpyDeviceToDevice, stream));
+      }
     }
   }
 
@@ -5198,6 +5265,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       input.info = final_solver_info + spin;
       input.physical_fock = true;
       input.transposed_operators = true;
+      input.occupation_ordered = root_following.active();
     }
     const ResidentFinalValidationWorkspace workspace{
         {tmp1, tmp2, residual, effective, final_validation_root},
@@ -5368,6 +5436,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     physical.components = output.dft_diagnostic.components;
     physical.reported_energy = output.energy;
     physical.physical_residual = output.dft_diagnostic.physical_residual;
+    physical.root_followed = root_following.active();
     candidate.fock_density_generation = final_generation;
     physical.density.resize(spins);
     physical.fock.resize(spins);
@@ -5508,10 +5577,11 @@ CudaKsPlan::CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis,
                        const scf::ResolvedFockBuild* range_correction,
                        nlc::Vv10Plan* nonlocal_correlation, nlc::Vv10DensityDomain nonlocal_domain,
                        CudaXcPreparationBudget xc_budget,
-                       const scf::PreparedFockPlan* range_provider)
+                       const scf::PreparedFockPlan* range_provider,
+                       const CudaXcPointProgram* user_program)
     : impl_(std::make_unique<Impl>(fock, basis, grid, options, functional_code, tile_points,
                                    range_correction, nonlocal_correlation, nonlocal_domain,
-                                   xc_budget, range_provider)) {}
+                                   xc_budget, range_provider, user_program)) {}
 
 CudaKsPlan::CudaKsPlan(const scf::PreparedFockPlan& fock, const AoBasis& basis,
                        const MolecularGrid& grid, const scf::ScfOptions& options,
@@ -5548,7 +5618,8 @@ std::string CudaKsPlan::failure_detail() const {
          << physical.electrons[0] << ',' << physical.electrons[1] << ')'
          << ", failure_mask=" << physical.failure
          << " (XC=1,JK=2,eigensolver=4,nonfinite=8,range_JK=16,NLC_domain=32,NLC_pair=64)"
-         << ", occupation_stabilized=" << impl_->stabilize_occupations
+         << ", occupation_stabilized="
+         << (impl_->stabilize_occupations || impl_->root_following.active())
          << ", final_closure=" << impl_->final_closure;
   if (!impl_->final_rejection_detail.empty())
     detail << ", last_canonical_probe_iteration=" << impl_->final_probe_iteration

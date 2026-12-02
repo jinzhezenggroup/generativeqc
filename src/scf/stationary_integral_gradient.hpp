@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -7,6 +8,9 @@
 
 namespace generativeqc::core {
 struct System;
+}
+namespace generativeqc::dft {
+class AoBasis;
 }
 
 namespace generativeqc::scf {
@@ -21,10 +25,12 @@ bool cpu_stationary_direct_force_work_admitted(const core::System& system, bool 
                                                std::size_t grid_points,
                                                std::size_t tile_points) noexcept;
 
-/** Shape-only bound used by Direct force replay, including the ECP provider
- * selected for this system. No offsets, matrices or integrals are built. */
+/** Shape-only bound for Direct source/weight storage. ECP workspace is included
+ * only when its residual is contracted into Hcore. No offsets, matrices or
+ * integrals are built; recurrence scratch and allocator overhead are excluded. */
 std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System& system,
-                                                             bool hybrid, bool unrestricted);
+                                                             bool hybrid, bool unrestricted,
+                                                             bool include_ecp_residual = true);
 
 /** Compact hcore, Pulay, Coulomb and exchange positive derivatives, in that order.
  * Capacity covers owned numeric publication/weight buffers, not recurrence
@@ -61,14 +67,40 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     const PreparedFockPlan& target, std::span<const double> density,
     std::span<const double> weighted_density, std::size_t maximum_numeric_bytes,
     std::span<const double> beta_density = {}, std::span<const double> beta_weighted_density = {},
-    CpuStationaryForceScreening screening = CpuStationaryForceScreening::Conservative);
+    CpuStationaryForceScreening screening = CpuStationaryForceScreening::Conservative,
+    bool include_ecp_residual = true);
 
-/** Add the operator-matched LR correction to the exchange source of a full-range
- * baseline. Uses the compiler's shared CPU/CUDA Cartesian recurrence, with
- * bounded public-AO batches and no rank-four derivative tensor. */
-std::vector<double> cpu_stationary_range_correction(const PreparedFockPlan& target,
-                                                    const ResolvedFockBuild& correction,
-                                                    std::span<const double> density,
-                                                    std::span<const double> beta_density,
-                                                    std::size_t maximum_bytes);
+/** CPU exact-LR cotangent for a prepared Direct or fitted primary. The
+ * resolved Fock coefficient already incorporates the spin convention.
+ * The bounded canonical AO page reuses the packaged erf derivative leaf. */
+struct CpuStationaryExactLrGradient {
+  std::vector<double> sources;
+  std::size_t numeric_capacity{};
+  std::uint64_t canonical_ao_quartets{}, primitive_records{}, recurrence_evaluations{};
+};
+
+std::size_t cpu_stationary_exact_lr_gradient_capacity(std::size_t atoms);
+CpuStationaryExactLrGradient cpu_stationary_exact_lr_correction(
+    const dft::AoBasis& basis, std::span<const double> density,
+    std::span<const double> beta_density, unsigned spins, double resolved_coefficient, double omega,
+    std::size_t maximum_numeric_bytes);
+
+/** Direct range pair: publish the separate erfc and erf terms in that order.
+ * The two coefficients already incorporate the resolved spin convention. */
+bool cpu_stationary_direct_range_available() noexcept;
+std::size_t cpu_stationary_direct_range_capacity(std::size_t atoms);
+std::array<CpuStationaryExactLrGradient, 2> cpu_stationary_direct_range_derivatives(
+    const dft::AoBasis& basis, std::span<const double> density,
+    std::span<const double> beta_density, unsigned spins, double short_coefficient,
+    double long_coefficient, double omega, std::size_t maximum_numeric_bytes);
+
+/** Validate the prepared primary/range model before applying the exact LR
+ * correction. The consumer borrows the primary's persistent AO basis rather
+ * than rebuilding its frame or retaining a rank-four derivative tensor. */
+CpuStationaryExactLrGradient cpu_stationary_range_correction(const PreparedFockPlan& target,
+                                                             const dft::AoBasis& basis,
+                                                             const ResolvedFockBuild& correction,
+                                                             std::span<const double> density,
+                                                             std::span<const double> beta_density,
+                                                             std::size_t maximum_bytes);
 }  // namespace generativeqc::scf

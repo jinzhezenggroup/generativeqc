@@ -44,7 +44,9 @@
    "original_sha256": "8fc167415471f2bc437a589a7a423ed4132ca2f619f18c6d226b1c697de16c1c",
    "published_bytes": 125010,
    "published_sha256": "7586b17df50d13d0700bd4665d2f3fda1270c4a23ff1b08b093a8b9d71191c08",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 27340,
+   "stored_sha256": "7ff47c121f8fe95cd96500e2c4ebf58fc300e27028c494327f01cdd3a5207eb2"
   },
   {
    "path": "gpu/received/measure-v1/benzene-full_df/records.jsonl",
@@ -53,7 +55,9 @@
    "original_sha256": "2ec7c71c0325802533906eaa0cbde17aba0c3839a3cbd6aa72e3f9dcda9a7606",
    "published_bytes": 124963,
    "published_sha256": "b154963dc60ef2bb3949be662a311c54f27e922e94233d1d248374f5a6cbc0dc",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 27232,
+   "stored_sha256": "439fc766f795b1a15f5d7b39d04aeb267087f64482b1674cd8adcc2654260426"
   },
   {
    "path": "gpu/received/measure-v1/ethanol-corr_df/records.jsonl",
@@ -62,7 +66,9 @@
    "original_sha256": "8c2a14bd0f8a9d668f188a1b5f5ccbc7f991b4afc19a9bf6fed6e1641bbc117f",
    "published_bytes": 114877,
    "published_sha256": "e52d2b8b7300a94801045768f7666ce5c6c9d16454781919133da0b5392c42ca",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 23504,
+   "stored_sha256": "8916147d5d838c3781d47f6791b419d7b6439855758474f5435030652fbf9e79"
   },
   {
    "path": "gpu/received/measure-v1/ethanol-full_df/records.jsonl",
@@ -71,7 +77,9 @@
    "original_sha256": "a549bd6a7960e1c74c61b153983eb58751ae5c6c9eb9cc0dfd575fa131e41bf5",
    "published_bytes": 114753,
    "published_sha256": "4162b387951d5f0acbba763a3e5d3646ea828a9732935c3446821070463127ca",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 23412,
+   "stored_sha256": "690f8152ac9b579af4e76170691adf2ca8511f890b74224ed6255988e7f46361"
   },
   {
    "path": "gpu/received/measure-v1/malonaldehyde-corr_df/records.jsonl",
@@ -80,7 +88,9 @@
    "original_sha256": "2445623a8c6a48442a8ab2633e190734f205139d88c2540838adcca9d089abd2",
    "published_bytes": 114780,
    "published_sha256": "e7caaba46aa184e4e6b2b237c38f7c6a09ff357a92d7e9161a9330e869a8802f",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 23368,
+   "stored_sha256": "6b9d70694f76791a1ed7a16edf82529883a2bae56e5d822a9c4d6c2c4b0a0330"
   },
   {
    "path": "gpu/received/measure-v1/malonaldehyde-full_df/records.jsonl",
@@ -89,7 +99,9 @@
    "original_sha256": "04e9db3bdc4c41a69846920a3ed07e9bc6da0a16c90f451b6ca74bae6c9b5ed0",
    "published_bytes": 114792,
    "published_sha256": "4c94df2b09eafabbbe42dbf05f30f5a4179c6f570fc13584a81f448da76a92d4",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 23356,
+   "stored_sha256": "3441cf6c35533a3afe9112c05dffa020cef1159d9735f52972c0f431453ff946"
   },
   {
    "path": "gpu/received/measure-v1/toluene-corr_df/records.jsonl",
@@ -98,7 +110,9 @@
    "original_sha256": "37d200e673b5755e7c5695145d10d4da786204b42377cab192f3ddd76074a10f",
    "published_bytes": 134683,
    "published_sha256": "aa92f5889d07f6c8b837b983ebfe3a9d9e9300ce646eca69c857e2fa6350813c",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 31332,
+   "stored_sha256": "3ba60a05e3505fe4829ff46002a637c8e930cd416bece00fdee132430713f98c"
   },
   {
    "path": "gpu/received/measure-v1/toluene-full_df/records.jsonl",
@@ -107,7 +121,9 @@
    "original_sha256": "41ef0b60f7494342d5c1f8088297a693b424ad41bce33b429c69294de69d7341",
    "published_bytes": 134611,
    "published_sha256": "ac65a39ce4fd6d3389fa027cfd3f10ffaefb3b1aef0faf0b9dd6f2b130484f6b",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 31296,
+   "stored_sha256": "1333088cb44ccf169e45832402aa1c1f1030dab0d4da5e40ed99f803a577ed65"
   },
   {
    "path": "gpu/received/tune-v1/benzene-corr_df/records.jsonl",
@@ -116,7 +132,9 @@
    "original_sha256": "86c5fed5763d646b74925aa7e544113eb5d67008e60946db8258cc491e491098",
    "published_bytes": 7511,
    "published_sha256": "f3253a87f20455053d9eb3b0c026ae0ce6e28e43dea34ad9142df61a9b4bc47f",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 2072,
+   "stored_sha256": "7ee72037d76525230b2107eb99c9a52e786b0442a344c159e87651054278759e"
   },
   {
    "path": "gpu/received/tune-v1/benzene-full_df/records.jsonl",
@@ -125,7 +143,9 @@
    "original_sha256": "aa9c526a95445fe9193a196464bea930aafa602a3fba0887fe609281eb5fce9b",
    "published_bytes": 7480,
    "published_sha256": "5f3a7045e0556dfa29a9060ffcf2420c63fe596e87a7c949ebd77f9cd781e11c",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 2060,
+   "stored_sha256": "46e608cf3ee3af636912b4536507d6edcf0a4cc91a0a4abc595e7e0450c78dd0"
   },
   {
    "path": "gpu/received/tune-v1/ethanol-corr_df/records.jsonl",
@@ -134,7 +154,9 @@
    "original_sha256": "a48d77647311218982c97b5660f234c82087c0bf7e096915c3f163b40bbdb5e2",
    "published_bytes": 6915,
    "published_sha256": "1da4a8e12cd59f0dc792ed03be2cdb51ce204bd1e86bcf8fd51049356a5b5881",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 1864,
+   "stored_sha256": "940ea2f9dd5558529b17fcd1414796f137680e96f14f03f10259264cc0ee2f6a"
   },
   {
    "path": "gpu/received/tune-v1/ethanol-full_df/records.jsonl",
@@ -143,7 +165,9 @@
    "original_sha256": "0084165db7e09f752b4f44e34640fca0eeec12414398ff98e20b8b2cba949e3e",
    "published_bytes": 6909,
    "published_sha256": "8fa5aa6a0c46fcbdb14b673559076ed20e4cce7b848d128f6f544793242835fa",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 1872,
+   "stored_sha256": "1de6eb8e729dc3fe68fdbd3ba8f28cb27c9bb2baf9d138c52fddc5d9e45285b4"
   },
   {
    "path": "gpu/received/tune-v1/malonaldehyde-corr_df/records.jsonl",
@@ -152,7 +176,9 @@
    "original_sha256": "4fc7c60f5181d30669bfc89176a8ca6528d74b4ca1c39c01d020ccd677cb396b",
    "published_bytes": 6893,
    "published_sha256": "0138ac6acf610c049b8f824f7f3a0cdda3487cc029a40af28c7fdc20cf48ab11",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 1860,
+   "stored_sha256": "24af6c0e9722ce70412790ec487f95d2888c6991047d4dc21f280b750406354b"
   },
   {
    "path": "gpu/received/tune-v1/malonaldehyde-full_df/records.jsonl",
@@ -161,7 +187,9 @@
    "original_sha256": "1b87776bccc0a8fb2c50766f34abc5fa4d332af6a2aabae55c144c6862f3a7ae",
    "published_bytes": 6902,
    "published_sha256": "8bb1892ab4f35fe08cab6fbe46f71587e656ce6c5125b29a8289eed57a0166fc",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 1840,
+   "stored_sha256": "02aca57c078390d68827b9e938bebe510f4780538599c48360e3fb00a24a1d96"
   },
   {
    "path": "gpu/received/tune-v1/toluene-corr_df/records.jsonl",
@@ -170,7 +198,9 @@
    "original_sha256": "99a9bef1d1a1f9c8a313be308299bdf1d990999833fd34cf0f0605b1060279a0",
    "published_bytes": 8067,
    "published_sha256": "1f82be00e4090eea488f3675d7e18967787ba52f3332b1e3a81d214818da799f",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 2264,
+   "stored_sha256": "f9e4573eca2f17ae7fc2447e3cddca48a455ff7f81f0b9c4f67d7e864d671efe"
   },
   {
    "path": "gpu/received/tune-v1/toluene-full_df/records.jsonl",
@@ -179,7 +209,9 @@
    "original_sha256": "cc8cfdabb0e4f1bc1121e985da492aebda660a73a8f21f43d8c672a878e418a6",
    "published_bytes": 8075,
    "published_sha256": "18efb57f8b419a8e89baba5bb6b664166c338f935e399b8aced5bf0917a7c6f4",
-   "transform": "field subset"
+   "transform": "field subset",
+   "stored_bytes": 2260,
+   "stored_sha256": "f9d799c4d9bae5b68efa929688a11ff9e33f801acd2668a2ea67ce93d167d793"
   },
   {
    "path": "cpu/received/out/meas-benzene-1/records.jsonl",
@@ -188,7 +220,9 @@
    "original_sha256": "745bef0a82d726aca3a5a0c3a12a2fc5a80c1135bb6e51a7fe6c8e4652642ac9",
    "published_bytes": 34571,
    "published_sha256": "745bef0a82d726aca3a5a0c3a12a2fc5a80c1135bb6e51a7fe6c8e4652642ac9",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 10448,
+   "stored_sha256": "cc759389671491f9db97123f3a7801e3c89f7044873eacc99cd1d6dee795bbd7"
   },
   {
    "path": "cpu/received/out/meas-benzene-2/records.jsonl",
@@ -197,7 +231,9 @@
    "original_sha256": "3e686fdbbff423d732a2c2381aacfbe1b22de6be9389de6397a0d7cd112973b0",
    "published_bytes": 34526,
    "published_sha256": "3e686fdbbff423d732a2c2381aacfbe1b22de6be9389de6397a0d7cd112973b0",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 10372,
+   "stored_sha256": "b8d41a319fb648b9537b6dbc07042ac94242834efd919c1a38ae949b61bc29c1"
   },
   {
    "path": "cpu/received/out/meas-ethanol-1/records.jsonl",
@@ -206,7 +242,9 @@
    "original_sha256": "4ed351c9a19ca29811bffb83552ed43ab68d041622a46b4e33c52dd7ed1a943d",
    "published_bytes": 15162,
    "published_sha256": "4ed351c9a19ca29811bffb83552ed43ab68d041622a46b4e33c52dd7ed1a943d",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 4612,
+   "stored_sha256": "18ec7bbb9d3a9058ac6c3126233a3fbf311731f568de5e8ee566ae53bd98b0b7"
   },
   {
    "path": "cpu/received/out/meas-ethanol-2/records.jsonl",
@@ -215,7 +253,9 @@
    "original_sha256": "61dc220a7e307f85a433594ba00c1a6d9a751745434985b0019f53d26bd24e49",
    "published_bytes": 15190,
    "published_sha256": "61dc220a7e307f85a433594ba00c1a6d9a751745434985b0019f53d26bd24e49",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 4592,
+   "stored_sha256": "2f25ebdbdc0097cd9a24d0d64b4c96554cabef669a1e8dc644a7e939e0efae11"
   },
   {
    "path": "cpu/received/out/meas-ethanol-3/records.jsonl",
@@ -224,7 +264,9 @@
    "original_sha256": "ca63239886e88196ed30f66aa3f0052aedd5d487cf47c45dba761a7340f17a43",
    "published_bytes": 15200,
    "published_sha256": "ca63239886e88196ed30f66aa3f0052aedd5d487cf47c45dba761a7340f17a43",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 4600,
+   "stored_sha256": "3137ac42d823c8c4f0c47353099f7ca372d8c03e4708301edaefd075ef85e955"
   },
   {
    "path": "cpu/received/out/meas-ethanol-4/records.jsonl",
@@ -233,7 +275,9 @@
    "original_sha256": "2e905cadbd421a01f136c721171508769a72f87e765a1c288b83bd64d2984f24",
    "published_bytes": 12866,
    "published_sha256": "2e905cadbd421a01f136c721171508769a72f87e765a1c288b83bd64d2984f24",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 3936,
+   "stored_sha256": "cc85f79c27882d773e9da3cc3f9312d2cd42cf45893f6ae347223c0870f65baf"
   },
   {
    "path": "cpu/received/out/meas-malonaldehyde-1/records.jsonl",
@@ -242,7 +286,9 @@
    "original_sha256": "3b7fabd27735ed951e8869bd063c72c61aefeea2f15d854790cd05e6b6d40da1",
    "published_bytes": 58427,
    "published_sha256": "3b7fabd27735ed951e8869bd063c72c61aefeea2f15d854790cd05e6b6d40da1",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 16288,
+   "stored_sha256": "06ce4aea10173ffce315d074c4cf9e3cd79387b6ff39a8404b89be8ec8317b39"
   },
   {
    "path": "cpu/received/out/meas-toluene-1/records.jsonl",
@@ -251,7 +297,9 @@
    "original_sha256": "b464d0efce89772032aed1b5b7f2d075fddf873beed246b67f948734fb5c2ec6",
    "published_bytes": 20564,
    "published_sha256": "b464d0efce89772032aed1b5b7f2d075fddf873beed246b67f948734fb5c2ec6",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 6696,
+   "stored_sha256": "5cc6d1e88019fe6363921a15f580503013cc963a752aa9364012bb3f3801ae50"
   },
   {
    "path": "cpu/received/out/meas-toluene-2/records.jsonl",
@@ -260,7 +308,9 @@
    "original_sha256": "12dd3f11217f17ef9c3ee1748cc96cc63a0bdc70e16d891b14272bff77554d74",
    "published_bytes": 20525,
    "published_sha256": "12dd3f11217f17ef9c3ee1748cc96cc63a0bdc70e16d891b14272bff77554d74",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 6636,
+   "stored_sha256": "71eaea0fbc2b39ff2cb1392b557b9c214c61caf0a57638bb65aab73f81ce7149"
   },
   {
    "path": "cpu/received/out/meas-toluene-3/records.jsonl",
@@ -269,7 +319,9 @@
    "original_sha256": "2fbc6962099b89b8fdb4613d45a16d97d9ecb81871fba998b1e885a65c0aa876",
    "published_bytes": 20590,
    "published_sha256": "2fbc6962099b89b8fdb4613d45a16d97d9ecb81871fba998b1e885a65c0aa876",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 6708,
+   "stored_sha256": "d676d82e0b8a48b2b62468367b9b017e3d825df5368ece8522ba80dd0d10d42c"
   },
   {
    "path": "cpu/received/out/meas-toluene-4/records.jsonl",
@@ -278,7 +330,9 @@
    "original_sha256": "d75bc9a6d0055fc5ecc9deb3fe8a17ba458ed3afbb8d28362d069083ba0e4719",
    "published_bytes": 17384,
    "published_sha256": "d75bc9a6d0055fc5ecc9deb3fe8a17ba458ed3afbb8d28362d069083ba0e4719",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 5704,
+   "stored_sha256": "bad0dab5138622503c2c9f2c3aef14aa7e09312b30b24c222f631fa4e46d008b"
   },
   {
    "path": "cpu/received/out/tune-benzene/records.jsonl",
@@ -287,7 +341,9 @@
    "original_sha256": "678a65294b25dc2825d533557d5062ba92d8a85bc18c351aef08036d0e333917",
    "published_bytes": 2762,
    "published_sha256": "678a65294b25dc2825d533557d5062ba92d8a85bc18c351aef08036d0e333917",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 1212,
+   "stored_sha256": "f52db8a933457a123ec91b61934117c79ca83a6d7b5bbef582d36eb09fcdd41a"
   },
   {
    "path": "cpu/received/out/tune-ethanol/records.jsonl",
@@ -296,7 +352,9 @@
    "original_sha256": "7398ca96ffdf346b9fc772e80ef4b959c874cafff552684c429cda6acd4092f3",
    "published_bytes": 2338,
    "published_sha256": "7398ca96ffdf346b9fc772e80ef4b959c874cafff552684c429cda6acd4092f3",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 1036,
+   "stored_sha256": "c1b120d55f9707e03f2133c6c878756043c9819825398de2bb04fc1ab2678a09"
   },
   {
    "path": "cpu/received/out/tune-malonaldehyde/records.jsonl",
@@ -305,7 +363,9 @@
    "original_sha256": "2b3b29ea5a2a7b8a7ca6c6eac62c6b100faf6c33c977f0a4c4de6a3c62ebeec5",
    "published_bytes": 2346,
    "published_sha256": "2b3b29ea5a2a7b8a7ca6c6eac62c6b100faf6c33c977f0a4c4de6a3c62ebeec5",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 1036,
+   "stored_sha256": "3547ff813f145a111703b4bb15db9e9b6f163b340d092ac4b5abd72696c125c1"
   },
   {
    "path": "cpu/received/out/tune-toluene/records.jsonl",
@@ -314,7 +374,9 @@
    "original_sha256": "d7bb38d883275911502f90a96c0d107d771ecc0962154d2192428baa482d97a9",
    "published_bytes": 3171,
    "published_sha256": "d7bb38d883275911502f90a96c0d107d771ecc0962154d2192428baa482d97a9",
-   "transform": "byte copy"
+   "transform": "byte copy",
+   "stored_bytes": 1372,
+   "stored_sha256": "e04e269b13e5d47a990d038421ed7422e05ee2b8d9d981bef5f6b643b6c53c2d"
   }
  ]
 }

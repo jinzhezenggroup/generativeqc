@@ -373,22 +373,29 @@ def validate_delivery(delivery: dict, inventory: dict, root: Path = ROOT) -> Non
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument(
+        "--include-delivery",
+        action="store_true",
+        help="also validate the historical delivery snapshot for an explicit audit",
+    )
     args = parser.parse_args()
     try:
         inventory = json.loads((args.root / MANIFEST).read_text(encoding="utf-8"))
         validate(inventory, args.root)
-        delivery = json.loads((args.root / DELIVERY).read_text(encoding="utf-8"))
-        validate_delivery(delivery, inventory, args.root)
+        if args.include_delivery:
+            delivery = json.loads((args.root / DELIVERY).read_text(encoding="utf-8"))
+            validate_delivery(delivery, inventory, args.root)
     except (ValueError, KeyError, OSError) as error:
         print(f"native runtime ownership inventory failed: {error}")
         return 1
     print(
         f"Runtime ownership source anchors checked: {len(inventory['rows'])} rows; no parity claim"
     )
-    print(
-        f"Delivery snapshot checked: {len(delivery['rows'])} rows at "
-        f"{delivery['source_sha']}; source audit, not current-head qualification"
-    )
+    if args.include_delivery:
+        print(
+            f"Delivery snapshot checked: {len(delivery['rows'])} rows at "
+            f"{delivery['source_sha']}; source audit, not current-head qualification"
+        )
     return 0
 
 

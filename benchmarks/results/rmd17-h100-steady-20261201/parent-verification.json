@@ -1,0 +1,309 @@
+{
+  "parent": "f990ad1a7b285d3dd8b76e555cdbcbb659e4d93f",
+  "candidate": "867003a4f2526ef653ab5e2cdc71ad94c6ec2670",
+  "historical": "99443e1d8cf06f43cf01b93d88e8b03a347ce132",
+  "bounds": {
+    "energy_eh": 1e-08,
+    "force_eh_bohr": 1e-06
+  },
+  "molecules": {
+    "aspirin": {
+      "candidate_vs_parent": {
+        "energy_eh": 1.5916157281026244e-12,
+        "force_eh_bohr": 1.226752033289813e-11,
+        "over_limit_ids": []
+      },
+      "parent_vs_historical": {
+        "energy_eh": 9.890754881780595e-11,
+        "force_eh_bohr": 5.062291421831233e-06,
+        "over_limit_ids": [
+          "rmd17:51198",
+          "rmd17:96552",
+          "rmd17:90423",
+          "rmd17:33836",
+          "rmd17:30118",
+          "rmd17:94219",
+          "rmd17:61100",
+          "rmd17:32374",
+          "rmd17:82232"
+        ]
+      },
+      "candidate_vs_historical": {
+        "energy_eh": 9.868017514236271e-11,
+        "force_eh_bohr": 5.062293289004316e-06,
+        "over_limit_ids": [
+          "rmd17:51198",
+          "rmd17:96552",
+          "rmd17:90423",
+          "rmd17:33836",
+          "rmd17:30118",
+          "rmd17:94219",
+          "rmd17:61100",
+          "rmd17:32374",
+          "rmd17:82232"
+        ]
+      }
+    },
+    "azobenzene": {
+      "candidate_vs_parent": {
+        "energy_eh": 2.0463630789890885e-12,
+        "force_eh_bohr": 1.5109580253636068e-11,
+        "over_limit_ids": []
+      },
+      "parent_vs_historical": {
+        "energy_eh": 8.287770469905809e-11,
+        "force_eh_bohr": 1.7561976128344092e-06,
+        "over_limit_ids": [
+          "rmd17:55546",
+          "rmd17:34073",
+          "rmd17:26781",
+          "rmd17:51459",
+          "rmd17:62153",
+          "rmd17:45366"
+        ]
+      },
+      "candidate_vs_historical": {
+        "energy_eh": 8.321876521222293e-11,
+        "force_eh_bohr": 1.7561979675784212e-06,
+        "over_limit_ids": [
+          "rmd17:55546",
+          "rmd17:34073",
+          "rmd17:26781",
+          "rmd17:51459",
+          "rmd17:62153",
+          "rmd17:45366"
+        ]
+      }
+    },
+    "benzene": {
+      "candidate_vs_parent": {
+        "energy_eh": 0.0,
+        "force_eh_bohr": 1.4210854715202004e-13,
+        "over_limit_ids": []
+      },
+      "parent_vs_historical": {
+        "energy_eh": 6.011191544530448e-11,
+        "force_eh_bohr": 1.2392172124009448e-06,
+        "over_limit_ids": [
+          "rmd17:58820"
+        ]
+      },
+      "candidate_vs_historical": {
+        "energy_eh": 6.011191544530448e-11,
+        "force_eh_bohr": 1.2392172008546254e-06,
+        "over_limit_ids": [
+          "rmd17:58820"
+        ]
+      }
+    },
+    "ethanol": {
+      "candidate_vs_parent": {
+        "energy_eh": 0.0,
+        "force_eh_bohr": 4.796163466380676e-14,
+        "over_limit_ids": []
+      },
+      "parent_vs_historical": {
+        "energy_eh": 0.0,
+        "force_eh_bohr": 6.217248937900877e-14,
+        "over_limit_ids": []
+      },
+      "candidate_vs_historical": {
+        "energy_eh": 0.0,
+        "force_eh_bohr": 5.684341886080802e-14,
+        "over_limit_ids": []
+      }
+    },
+    "malonaldehyde": {
+      "candidate_vs_parent": {
+        "energy_eh": 0.0,
+        "force_eh_bohr": 9.681144774731365e-14,
+        "over_limit_ids": []
+      },
+      "parent_vs_historical": {
+        "energy_eh": 0.0,
+        "force_eh_bohr": 9.947598300641403e-14,
+        "over_limit_ids": []
+      },
+      "candidate_vs_historical": {
+        "energy_eh": 0.0,
+        "force_eh_bohr": 8.171241461241152e-14,
+        "over_limit_ids": []
+      }
+    },
+    "naphthalene": {
+      "candidate_vs_parent": {
+        "energy_eh": 1.7621459846850485e-12,
+        "force_eh_bohr": 1.1354028828236551e-11,
+        "over_limit_ids": []
+      },
+      "parent_vs_historical": {
+        "energy_eh": 1.1658585208351724e-10,
+        "force_eh_bohr": 2.510360526120081e-06,
+        "over_limit_ids": [
+          "rmd17:88240",
+          "rmd17:56673",
+          "rmd17:12114",
+          "rmd17:23123",
+          "rmd17:35554",
+          "rmd17:33659",
+          "rmd17:72148",
+          "rmd17:89000",
+          "rmd17:56465",
+          "rmd17:19923",
+          "rmd17:74745",
+          "rmd17:21041",
+          "rmd17:44707",
+          "rmd17:35089",
+          "rmd17:4851"
+        ]
+      },
+      "candidate_vs_historical": {
+        "energy_eh": 1.1726797310984693e-10,
+        "force_eh_bohr": 2.5103595091557906e-06,
+        "over_limit_ids": [
+          "rmd17:88240",
+          "rmd17:56673",
+          "rmd17:12114",
+          "rmd17:23123",
+          "rmd17:35554",
+          "rmd17:33659",
+          "rmd17:72148",
+          "rmd17:89000",
+          "rmd17:56465",
+          "rmd17:19923",
+          "rmd17:74745",
+          "rmd17:21041",
+          "rmd17:44707",
+          "rmd17:35089",
+          "rmd17:4851"
+        ]
+      }
+    },
+    "paracetamol": {
+      "candidate_vs_parent": {
+        "energy_eh": 1.4779288903810084e-12,
+        "force_eh_bohr": 6.693312570860144e-12,
+        "over_limit_ids": []
+      },
+      "parent_vs_historical": {
+        "energy_eh": 8.071765478234738e-11,
+        "force_eh_bohr": 3.418755163853149e-06,
+        "over_limit_ids": [
+          "rmd17:73509",
+          "rmd17:23168",
+          "rmd17:52842"
+        ]
+      },
+      "candidate_vs_historical": {
+        "energy_eh": 8.003553375601768e-11,
+        "force_eh_bohr": 3.418755050832445e-06,
+        "over_limit_ids": [
+          "rmd17:73509",
+          "rmd17:23168",
+          "rmd17:52842"
+        ]
+      }
+    },
+    "salicylic": {
+      "candidate_vs_parent": {
+        "energy_eh": 4.547473508864641e-13,
+        "force_eh_bohr": 1.7559287357471476e-11,
+        "over_limit_ids": []
+      },
+      "parent_vs_historical": {
+        "energy_eh": 9.185896487906575e-11,
+        "force_eh_bohr": 5.879843460121492e-06,
+        "over_limit_ids": [
+          "rmd17:37004",
+          "rmd17:89412",
+          "rmd17:127",
+          "rmd17:42581",
+          "rmd17:68553",
+          "rmd17:55404",
+          "rmd17:81982",
+          "rmd17:79187",
+          "rmd17:11497"
+        ]
+      },
+      "candidate_vs_historical": {
+        "energy_eh": 9.174527804134414e-11,
+        "force_eh_bohr": 5.879843559597475e-06,
+        "over_limit_ids": [
+          "rmd17:37004",
+          "rmd17:89412",
+          "rmd17:127",
+          "rmd17:42581",
+          "rmd17:68553",
+          "rmd17:55404",
+          "rmd17:81982",
+          "rmd17:79187",
+          "rmd17:11497"
+        ]
+      }
+    },
+    "toluene": {
+      "candidate_vs_parent": {
+        "energy_eh": 0.0,
+        "force_eh_bohr": 1.5987211554602254e-13,
+        "over_limit_ids": []
+      },
+      "parent_vs_historical": {
+        "energy_eh": 5.2807536121690646e-11,
+        "force_eh_bohr": 1.9645654854016925e-06,
+        "over_limit_ids": [
+          "rmd17:73243",
+          "rmd17:98927",
+          "rmd17:46287"
+        ]
+      },
+      "candidate_vs_historical": {
+        "energy_eh": 5.2807536121690646e-11,
+        "force_eh_bohr": 1.9645654791844436e-06,
+        "over_limit_ids": [
+          "rmd17:73243",
+          "rmd17:98927",
+          "rmd17:46287"
+        ]
+      }
+    },
+    "uracil": {
+      "candidate_vs_parent": {
+        "energy_eh": 0.0,
+        "force_eh_bohr": 2.362554596402333e-13,
+        "over_limit_ids": []
+      },
+      "parent_vs_historical": {
+        "energy_eh": 9.57243173616007e-11,
+        "force_eh_bohr": 5.974092422977861e-06,
+        "over_limit_ids": [
+          "rmd17:34297",
+          "rmd17:40747",
+          "rmd17:51591",
+          "rmd17:98591",
+          "rmd17:43362",
+          "rmd17:49310",
+          "rmd17:73140",
+          "rmd17:38068"
+        ]
+      },
+      "candidate_vs_historical": {
+        "energy_eh": 9.57243173616007e-11,
+        "force_eh_bohr": 5.974092473381987e-06,
+        "over_limit_ids": [
+          "rmd17:34297",
+          "rmd17:40747",
+          "rmd17:51591",
+          "rmd17:98591",
+          "rmd17:43362",
+          "rmd17:49310",
+          "rmd17:73140",
+          "rmd17:38068"
+        ]
+      }
+    }
+  },
+  "all_matched_parent_passed": true,
+  "all_historical_exceptions_reproduced_by_parent": true,
+  "all_cross_engine_and_repeat_passed": true,
+  "all_ten_lead": true
+}

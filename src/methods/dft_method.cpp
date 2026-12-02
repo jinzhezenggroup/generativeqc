@@ -18,6 +18,7 @@
 #include "dft/cuda_hessian_semilocal_model.hpp"
 #include "dft/cuda_ks_final_validation_policy.hpp"
 #include "dft/cuda_spd_force_policy.hpp"
+#include "dft/dispersion/chg_pair.hpp"
 #include "dft/dispersion/d3_runtime.hpp"
 #include "dft/dispersion/d4_runtime.hpp"
 #include "dft/dispersion/gcp_r2scan3c.hpp"
@@ -51,6 +52,8 @@
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/resource_ledger.hpp"
 #include "runtime/resource_usage.hpp"
+#include "scf/df_fock_capacity.hpp"
+#include "scf/df_source_capacity.hpp"
 #include "scf/fock_precision.hpp"
 #include "scf/fock_prepared.hpp"
 #include "scf/initial_guess/density.hpp"
@@ -60,6 +63,7 @@
 #include "scf/preliminary_guess.hpp"
 #include "scf/reference/mean_field.hpp"
 #include "scf/rks_cold_fock.hpp"
+#include "scf/solver/root_following.hpp"
 #include "scf/stationary_integral_gradient.hpp"
 #include "scf/types.hpp"
 
@@ -133,6 +137,7 @@ unsigned ks_direct_derivative_order(const scf::ResolvedFockBuild& strategy,
       return term.present && term.approximation == scf::FockApproximation::Exact;
     };
     if (exact(strategy.spec.coulomb) || exact(strategy.spec.exchange)) {
+      if (plan.user_point) return plan.user_stationary ? 1U : 0U;
       // Match the allocation-free planner. An energy-only package must not
       // retain derivative sources absent from its declared J-only inventory.
       return plan.automatic_program
@@ -399,11 +404,16 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   // ECP uses the same variational SCF point for second order, but this binding
   // serves standalone forces; never borrow the old or the new point for them.
   if (execution_plan.generated_split_hybrid && !all_electron) return {};
-  // Automatic graphs retain all-electron Direct s/p FP64 admission. Neither an
-  // artifact nor a curated method's precision/large-angular receipt widens it.
+  // The custom point module supplies feature derivatives only. Its qualified
+  // Cartesian through-d geometry/integral owner does not widen named automatic
+  // programs or the spherical custom domain.
+  const auto point_angular_limit =
+      execution_plan.user_point && representation && *representation == core::kCartesianBasis ? 2U
+                                                                                              : 1U;
   if (execution_plan.automatic_program &&
       (!all_electron || options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
-       maximum_angular > 1 || options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
+       maximum_angular > point_angular_limit ||
+       options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused))
     return {};
   const bool application =
@@ -450,8 +460,8 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   // linked profile and both spins. Size-dependent optimized schedules remain
   // provider choices; checked capacities, rather than oracle fixture sizes,
   // determine whether the complete owner fits. Exact Direct remains through-d
-  // generally. Only the qualified strict spherical PBE RKS profile may reuse
-  // the linked through-f Direct shell derivative source here.
+  // generally. Only the qualified strict spherical PBE RKS and WB97M-V
+  // profiles may reuse the linked through-f Direct shell derivative source.
   const bool exact_spherical_pbe_rks_f =
       exact && all_electron && maximum_angular == 3 &&
       execution_plan.semilocal_family == dft::SemilocalFamily::Pbe &&
@@ -466,7 +476,21 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
       options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
       options.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
       options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
-  const auto maximum_direct_angular = exact && !exact_spherical_pbe_rks_f ? 2U : 3U;
+  const bool exact_spherical_wb97mv_f =
+      exact && all_electron && maximum_angular == 3 &&
+      execution_plan.semilocal_family == dft::SemilocalFamily::Wb97mv &&
+      functional == dft::semilocal_family_code(dft::SemilocalFamily::Wb97mv) &&
+      execution_plan.range_exchange && execution_plan.nonlocal_correlation &&
+      !execution_plan.automatic_program && !execution_plan.generated_split_hybrid &&
+      !execution_plan.density_fitted_range_exchange && !execution_plan.d4_correction &&
+      !execution_plan.dispersion.kind && !execution_plan.dispersion.composite_profile &&
+      execution_plan.full_range_exchange == 0.0 && representation &&
+      *representation == core::kSphericalBasis &&
+      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
+      options.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+      options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
+  const auto maximum_direct_angular =
+      exact && !exact_spherical_pbe_rks_f && !exact_spherical_wb97mv_f ? 2U : 3U;
   if ((!r2scan_variational && maximum_angular > maximum_direct_angular) ||
       grid.partition_iterations != 3 ||
       (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !application && !budget_force) ||
@@ -513,7 +537,9 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
       composite ? execution_plan.nonlocal_parameters.coefficient : 0.0,
       composite ? execution_plan.nonlocal_parameters.variant : dft::nlc::Vv10Variant::vv10};
   if (composite && exchange != execution_plan.short_range_exchange) return {};
-  const auto* binding = dft::cuda_stationary_binding(model);
+  const auto* binding = execution_plan.user_point ? execution_plan.user_stationary.get()
+                                                  : dft::cuda_stationary_binding(model);
+  if (binding && binding->model != model) return {};
   if (application &&
       (!binding ||
        !dft::application_gradient_qualification(
@@ -533,6 +559,19 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
  * and insufficient caps retain the incumbent admission path. This is a numeric
  * and declared-provider bound, not a CUDA-context/opaque-runtime measurement.
  */
+#if GENERATIVEQC_HAS_CUDA
+/** Use the same resolved full-range DF capacity for both resource ledgers. */
+scf::PreparedFockDeviceCapacity ks_fitted_provider_capacity(const core::System& orbital,
+                                                            const core::System* auxiliary,
+                                                            const scf::ScfOptions& options,
+                                                            const NativeKsExecutionPlan& plan) {
+  const auto& strategy = *options.resolved_fock_build;
+  return scf::prepared_fock_device_capacity(
+      orbital, auxiliary, strategy, ks_fitted_provider_budget(options, plan, false), 0, 1,
+      ks_fitted_projection_reservation(orbital, plan, strategy));
+}
+#endif
+
 std::unique_ptr<runtime::DeviceCapacityReservation> ks_device_capacity_reservation(
     const std::vector<core::System>& systems, const NativeKsExecutionPlan& execution_plan,
     const scf::ScfOptions& options, const dft::GridSpec& grid, generativeqc_backend backend,
@@ -607,11 +646,13 @@ std::unique_ptr<runtime::DeviceCapacityReservation> ks_device_capacity_reservati
                                 KsProviderPurpose::mandatory_scf)
             : 0;
     const auto aux = ks_auxiliary_for_system(system, auxiliary);
-    const auto fock = scf::prepared_fock_device_capacity(
-        system, aux ? &*aux : nullptr, strategy,
-        direct ? direct : ks_fitted_provider_budget(options, execution_plan, false), direct,
-        approximation == scf::FockApproximation::DensityFitted ? 1U : 0U,
-        ks_fitted_projection_reservation(system, execution_plan, strategy));
+    const auto fock =
+        approximation == scf::FockApproximation::DensityFitted
+            ? ks_fitted_provider_capacity(system, aux ? &*aux : nullptr, options, execution_plan)
+            : scf::prepared_fock_device_capacity(
+                  system, aux ? &*aux : nullptr, strategy,
+                  direct ? direct : ks_fitted_provider_budget(options, execution_plan, false),
+                  direct, 0U, ks_fitted_projection_reservation(system, execution_plan, strategy));
     const auto xc = dft::cuda_xc_layout_shape(
         atoms, primitives, n, points, ks_xc_functional_code(execution_plan),
         execution_plan.spin_channels == 2, options.xc_tile_points, false,
@@ -774,14 +815,20 @@ class KsPreparedState final : public KsSingleOwnerPort {
         if (unconstrained && !execution_plan_.nonlocal_correlation) {
           options_.xc_tile_points = dft::automatic_ks_scf_tile(0, fitted_rks_fp64, true, basis_.nao,
                                                                grid_.point_count(), false, 0, 0);
-          // Match the qualified explicit tile in both consumers, not just SCF.
-          // Automatic allocation failures retain the bounded 256-point retries.
+          // Set the ordinary force tile before refining the SCF schedule.
           if (automatic_force) {
             options_.xc_force_tile_points = options_.xc_tile_points;
             automatic_force_tile_enlarged_ = options_.xc_force_tile_points > 256;
           }
-        } else if ((fitted_rks_fp64 || (automatic_force && fused_rks_fp64)) && unconstrained &&
-                   basis_.nao >= 512 && grid_.point_count() >= (1U << 19)) {
+        }
+        const bool compact_gga =
+            fitted_rks_fp64 && !metadata.requires_tau && !execution_plan_.nonlocal_correlation &&
+            !execution_plan_.range_exchange && execution_plan_.full_range_exchange == 0.0 &&
+            dft::compact_gga_grid(basis_.nao, grid_.point_count());
+        const bool large_nonlocal = execution_plan_.nonlocal_correlation &&
+                                    (fitted_rks_fp64 || (automatic_force && fused_rks_fp64)) &&
+                                    basis_.nao >= 512 && grid_.point_count() >= (1U << 19);
+        if (unconstrained && (compact_gga || large_nonlocal)) {
           runtime::CudaTargetInfo target;
           char device_name[256]{};
           auto status = runtime::cuda_device_facts(device, target, device_name);
@@ -796,25 +843,24 @@ class KsPreparedState final : public KsSingleOwnerPort {
             status = cudaMemGetInfo(&available, &total);
             if (status != cudaSuccess)
               throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(status));
-            std::size_t maximum_angular{};
-            for (const auto& shell : system_.shells)
-              maximum_angular = std::max(maximum_angular, std::size_t{shell.angular_momentum});
-            const bool all_electron =
-                system_.ecp_terms.empty() &&
-                std::none_of(system_.atoms.begin(), system_.atoms.end(),
-                             [](const auto& atom) { return atom.ecp_core != 0; });
-            // Nonlocal SCF panels admit strict fused RKS owners with or without
-            // fitting; fitted panels keep their 512-point policy. Force batching
-            // admits the same owner independently of fitting.
-            options_.xc_tile_points = dft::automatic_ks_scf_tile(
-                0, fused_rks_fp64, available >= (1ULL << 30), basis_.nao, grid_.point_count(),
-                execution_plan_.nonlocal_correlation, target.compute_capability_major,
-                target.fp32_fp64_ratio, fitted_rks_fp64);
-            if (automatic_force && admitted_cuda_stationary_binding() &&
+            const bool headroom = available >= (1ULL << 30);
+            if (headroom || large_nonlocal)
+              options_.xc_tile_points = dft::automatic_ks_scf_tile(
+                  0, fused_rks_fp64, headroom, basis_.nao, grid_.point_count(), large_nonlocal,
+                  target.compute_capability_major, target.fp32_fp64_ratio, fitted_rks_fp64,
+                  compact_gga);
+            if (large_nonlocal && automatic_force && admitted_cuda_stationary_binding() &&
                 !application_gradient_qualification()) {
+              std::size_t maximum_angular{};
+              for (const auto& shell : system_.shells)
+                maximum_angular = std::max(maximum_angular, std::size_t{shell.angular_momentum});
+              const bool all_electron =
+                  system_.ecp_terms.empty() &&
+                  std::none_of(system_.atoms.begin(), system_.atoms.end(),
+                               [](const auto& atom) { return atom.ecp_core != 0; });
               options_.xc_force_tile_points = dft::automatic_ks_force_tile(
-                  fused_rks_fp64, available >= (1ULL << 30), all_electron, maximum_angular,
-                  basis_.natom, basis_.nao, grid_.point_count(), target.compute_capability_major);
+                  fused_rks_fp64, headroom, all_electron, maximum_angular, basis_.natom, basis_.nao,
+                  grid_.point_count(), target.compute_capability_major);
               automatic_force_tile_enlarged_ = options_.xc_force_tile_points > 256;
             }
           }
@@ -824,7 +870,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
         return std::make_unique<dft::CudaKsPlan>(
             fock_, basis_, grid_, options_, ks_xc_functional_code(execution_plan_),
             options_.xc_tile_points, range, nonlocal_.get(), domain, dft::CudaXcPreparationBudget{},
-            range_correction_.get());
+            range_correction_.get(),
+            execution_plan_.user_point ? execution_plan_.user_point->cuda_program : nullptr);
       };
       try {
         cuda_ = prepare_cuda();
@@ -911,8 +958,17 @@ class KsPreparedState final : public KsSingleOwnerPort {
     const bool ordinary_uncorrected_auto_fit =
         ordinary_fp64 && strategy.precision == scf::FockPrecision::Float64 &&
         !execution_plan_.dispersion.kind && !execution_plan_.d4_correction;
+    // The bound 3c program uses the same stationary DF-J and geometry-only
+    // correction owners whether the caller selected CPU fitting or resolved it.
+    const bool fitted_r2scan3c = ordinary_fp64 &&
+                                 strategy.precision == scf::FockPrecision::Float64 &&
+                                 !spec.exchange.present &&
+                                 execution_plan_.semilocal_family == dft::SemilocalFamily::R2scan &&
+                                 execution_plan_.dispersion.composite_profile == 1 && d4_ &&
+                                 d4_->profile() == dft::dispersion::D4EEQProfile::r2scan3c;
     const bool automatic_cpu_fit =
-        (ordinary_df_j || (composite && !host_range) || ordinary_uncorrected_auto_fit) &&
+        (ordinary_df_j || (composite && !host_range) || ordinary_uncorrected_auto_fit ||
+         fitted_r2scan3c) &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
         strategy.backend == scf::FockBackend::Cpu && (!system_has_ecp || automatic_cpu_df_j_ecp);
     if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
@@ -1126,8 +1182,14 @@ class KsPreparedState final : public KsSingleOwnerPort {
     const auto x = scf::reference::symmetric_orthogonalizer(ints.overlap, ints.nbf);
     std::vector<scf::reference::EigenResult> spins;
     spins.reserve(current.identity.model.spins);
-    for (const auto& fock : cpu_physical_->fock)
-      spins.push_back(scf::reference::generalized_eigen(fock, x, ints.nbf));
+    for (std::size_t spin = 0; spin < cpu_physical_->fock.size(); ++spin) {
+      auto frame = scf::reference::generalized_eigen(cpu_physical_->fock[spin], x, ints.nbf);
+      if (cpu_physical_->root_followed)
+        frame = scf::solver::follow_occupied_root(std::move(frame), cpu_physical_->density[spin],
+                                                  ints.overlap,
+                                                  current.identity.determinant.occupied[spin]);
+      spins.push_back(std::move(frame));
+    }
     dft::KsFinalStateCandidate candidate{current.identity,
                                          current.identity.determinant.factor.density_generation,
                                          true, std::move(spins)};
@@ -1701,6 +1763,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     const auto& plan = execution_plan_;
     if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
+        (!ks_is_unrestricted(plan) && plan.automatic_restricted_program) ||
         (!plan.automatic_program &&
          !dft::has_stationary_curated_xc_derivative(plan.semilocal_family)))
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
@@ -1773,6 +1836,23 @@ class KsPreparedState final : public KsSingleOwnerPort {
       detail = "native stationary integral source token is stale";
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     }
+    const auto add_exact_cpu_range = [&](std::vector<double>& primary) {
+      const auto retained = runtime::vector_bytes(primary);
+      if (retained >= maximum_bytes) throw std::bad_alloc();
+      if (!range_strategy_ || density.empty() || density.size() > 2)
+        throw std::invalid_argument(
+            "native CPU range force has no prepared strategy or spin state");
+      const auto beta =
+          density.size() == 2 ? std::span<const double>(density[1]) : std::span<const double>();
+      const auto range = scf::cpu_stationary_range_correction(
+          fock_, basis_, *range_strategy_, density[0], beta, maximum_bytes - retained);
+      const auto coordinates = range.sources.size();
+      if (primary.size() != runtime::size_mul(4, coordinates))
+        throw std::runtime_error("native CPU range force source shape mismatch");
+      for (std::size_t coordinate = 0; coordinate < coordinates; ++coordinate)
+        primary[3 * coordinates + coordinate] += range.sources[coordinate];
+      return runtime::size_add(retained, range.numeric_capacity);
+    };
     if (options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE) {
       // Mixed CUDA response must select its owner before any primary response
       // runs: the primary consumes the final one-shot fitted projection. The
@@ -1788,17 +1868,14 @@ class KsPreparedState final : public KsSingleOwnerPort {
       if (fitted_status != GENERATIVEQC_STATUS_SUCCESS || !execution_plan_.range_exchange)
         return fitted_status;
       if (backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE) {
-        const auto correction =
-            execution_plan_.density_fitted_range_exchange
-                ? range_correction_->retained_energy_derivative(
-                      density[0], density.size() == 2 ? density[1] : std::vector<double>{})
-                : scf::cpu_stationary_range_correction(fock_, *range_strategy_, density[0],
-                                                       density.size() == 2
-                                                           ? std::span<const double>(density[1])
-                                                           : std::span<const double>{},
-                                                       maximum_bytes);
-        for (std::size_t c = 0; c < correction.size(); ++c)
-          output[3 * correction.size() + c] += correction[c];
+        if (execution_plan_.density_fitted_range_exchange) {
+          const auto correction = range_correction_->retained_energy_derivative(
+              density[0], density.size() == 2 ? density[1] : std::vector<double>{});
+          for (std::size_t coordinate = 0; coordinate < correction.size(); ++coordinate)
+            output[3 * correction.size() + coordinate] += correction[coordinate];
+        } else {
+          work[3] = std::max<std::uint64_t>(work[3], add_exact_cpu_range(output));
+        }
         return GENERATIVEQC_STATUS_SUCCESS;
       }
       // CUDA mixed sources use their resident native controller instead.
@@ -1825,13 +1902,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
         fock_, density[0], weighted_density[0], maximum_bytes,
         spins == 2 ? std::span<const double>(density[1]) : empty,
         spins == 2 ? std::span<const double>(weighted_density[1]) : empty);
-    if (execution_plan_.range_exchange) {
-      const auto range = scf::cpu_stationary_range_correction(
-          fock_, *range_strategy_, density[0],
-          spins == 2 ? std::span<const double>(density[1]) : empty, maximum_bytes);
-      for (std::size_t c = 0; c < range.size(); ++c)
-        candidate.sources[3 * range.size() + c] += range[c];
-    }
+    if (execution_plan_.range_exchange)
+      candidate.numeric_capacity =
+          std::max(candidate.numeric_capacity, add_exact_cpu_range(candidate.sources));
     work[3] = candidate.numeric_capacity;
     output = std::move(candidate.sources);
     detail.clear();
@@ -1998,7 +2071,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       std::size_t maximum_bytes, std::array<std::uint64_t, 9>& work, std::string& detail,
       const std::vector<scf::reference::Matrix>* cached_density,
       const std::vector<scf::reference::Matrix>* cached_weighted_density,
-      std::span<const double> cpu_lr_correction = {}) {
+      std::span<const double> cpu_lr_correction = {}, CpuMixedRangeWork* cpu_range = nullptr) {
     if (has_energy_only_df_capacity_promise()) {
       output.clear();
       work = {};
@@ -2051,6 +2124,14 @@ class KsPreparedState final : public KsSingleOwnerPort {
         expected.identity.model.spins == (p.spin == scf::FockSpin::Restricted ? 1U : 2U);
     if (!matched) {
       detail = "mixed RSH-DF primary/LR correction have incompatible resolved Fock identities";
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
+    if (cpu_range && (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
+                      execution_plan_.density_fitted_range_exchange ||
+                      c.exchange.approximation != scf::FockApproximation::Exact ||
+                      !scf::native_range_force_available ||
+                      !scf::cpu_stationary_direct_force_work_admitted(system_, true, 0, 1))) {
+      detail = "native CPU mixed RSH-DF source requires a packaged exact LR correction";
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     }
     const auto nc = 3 * system_.atoms.size();
@@ -2124,9 +2205,24 @@ class KsPreparedState final : public KsSingleOwnerPort {
       return GENERATIVEQC_STATUS_SUCCESS;
     }
     if (backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE) {
-      // CPU executes the compiler-owned ordered LR contraction in bounded
-      // tiles. Only its compact weighted result crosses this private bridge;
-      // provider identity and DF/SR/LR recomposition are shared with CUDA.
+      scf::CpuStationaryExactLrGradient native_lr;
+      if (cpu_range) {
+        dft::CudaKsFinalStateToken current;
+        const auto status = final_state_token(current, detail);
+        if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+        if (current != expected || !cpu_lr_correction.empty() ||
+            cached_density->size() != expected.identity.model.spins) {
+          detail = "native CPU mixed RSH-DF density snapshot is stale or inconsistent";
+          return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+        }
+        const auto beta = cached_density->size() == 2
+                              ? std::span<const double>(cached_density->at(1))
+                              : std::span<const double>();
+        native_lr = scf::cpu_stationary_exact_lr_correction(
+            basis_, cached_density->front(), beta, expected.identity.model.spins,
+            c.exchange.coefficient, c.exchange.omega, cpu_range->maximum_bytes);
+        cpu_lr_correction = native_lr.sources;
+      }
       if (cpu_lr_correction.size() != nc) {
         detail = "mixed RSH-DF CPU source requires one compact LR correction";
         return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
@@ -2148,6 +2244,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
         detail = "mixed RSH-DF CPU source token changed during response";
         return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
       }
+      if (cpu_range)
+        cpu_range->usage = {native_lr.numeric_capacity, native_lr.canonical_ao_quartets,
+                            native_lr.primitive_records, native_lr.recurrence_evaluations};
       detail.clear();
       return GENERATIVEQC_STATUS_SUCCESS;
     }
@@ -2278,7 +2377,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       std::size_t maximum_bytes, std::array<std::uint64_t, 9>& work, std::string& detail,
       const std::vector<scf::reference::Matrix>* cached_density = nullptr,
       const std::vector<scf::reference::Matrix>* cached_weighted_density = nullptr,
-      bool combined_two_electron = false) {
+      bool combined_two_electron = false, bool separate_ecp = false) {
     if (has_energy_only_df_capacity_promise()) {
       output.clear();
       work = {};
@@ -2287,8 +2386,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
     }
     runtime::DeviceCapacityScope capacity_scope(capacity_);
 #if GENERATIVEQC_HAS_CUDA
-    if (!cuda_ || !system_.ecp_terms.empty()) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    if (!cuda_ || separate_ecp != !system_.ecp_terms.empty())
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     const bool fitted = options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE;
+    if (separate_ecp && (fitted || execution_plan_.range_exchange || combined_two_electron))
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     if (fitted && execution_plan_.range_exchange && !combined_two_electron)
       return mixed_rsh_df_integral_gradient(expected, output, maximum_bytes, work, detail,
                                             cached_density, cached_weighted_density);
@@ -2404,7 +2506,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
       status = scf::execute_prepared_cuda_stationary_one_electron_pair(
           fock_.cuda_direct_source(), resident_weights.density, resident_weights.weighted_density,
           resident_weights.matrix_elements, bytes, hcore, pulay, detail, &one);
-    if (status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED)
+    // The retained Direct pair uses ionic charges and does not add the residual
+    // ECP operator. The generic pair includes it in Hcore, so it cannot back
+    // the explicitly separated publication.
+    if (status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED && !separate_ecp)
       status = scf::execute_cuda_stationary_one_electron_pair(
           device, system_, {}, {}, scf::cuda_policy::one_electron_derivative_mapping_requested(),
           bytes, hcore, pulay, detail, &one, resident_weights.density,
@@ -2415,7 +2520,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       integral_response_cache_.clear();
       if (retry_without_cache)
         return cuda_integral_gradient(expected, output, maximum_bytes, work, detail, cached_density,
-                                      cached_weighted_density, combined_two_electron);
+                                      cached_weighted_density, combined_two_electron, separate_ecp);
       return status;
     }
     work[2] = std::max<std::uint64_t>(work[2], one.device_bytes);
@@ -2680,7 +2785,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
     const auto status = cuda_->final_state_token(token, detail);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     const auto* point =
-        dft::generated::automatic_cuda_point_entry(ks_xc_functional_code(execution_plan_));
+        execution_plan_.user_point
+            ? execution_plan_.user_point->cuda_program
+            : dft::generated::automatic_cuda_point_entry(ks_xc_functional_code(execution_plan_));
     if (!point) return GENERATIVEQC_STATUS_INTERNAL_ERROR;
     const auto* binding = admitted_cuda_stationary_binding();
     const bool completed = binding && stationary_controller_ && last_native_force_token_ &&
@@ -2699,7 +2806,12 @@ class KsPreparedState final : public KsSingleOwnerPort {
                         binding ? binding->consumer_profile : "",
                         point->polarized_executable_identity,
                         point->restricted_executable_identity};
-    value.artifact_owners = {point, binding,
+    // The private user binding is heap-owned. Identify the loaded force
+    // module by its constructor callback, not by that copied descriptor.
+    const void* force_artifact = binding;
+    if (binding && execution_plan_.user_point)
+      force_artifact = reinterpret_cast<const void*>(binding->create);
+    value.artifact_owners = {point, force_artifact,
                              completed && binding->point_program
                                  ? reinterpret_cast<const void*>(point->launch_stationary)
                                  : reinterpret_cast<const void*>(point->launch),
@@ -2982,7 +3094,12 @@ class KsPreparedState final : public KsSingleOwnerPort {
   }
 
   void apply_dispersion(Result& result) {
-    if ((!d4_ && !d3_) || !result.convergence.converged) return;
+    if (!result.convergence.converged) return;
+    if (execution_plan_.dispersion.kind == 4) {
+      apply_chg(result);
+      return;
+    }
+    if (!d4_ && !d3_) return;
     std::vector<double> coordinates;
     coordinates.reserve(3 * system_.atoms.size());
     for (const auto& atom : system_.atoms)
@@ -3059,6 +3176,40 @@ class KsPreparedState final : public KsSingleOwnerPort {
                           "nonfinite complete native r2SCAN-3c correction");
       result.dispersion->composite = std::move(combined);
     }
+  }
+
+  /** Add the CHG geometry correction after the stationary electronic force. */
+  void apply_chg(Result& result) const {
+    namespace chg = dft::dispersion::chg;
+    DispersionResult correction{0.0, 0.0, {}, {}, "chg-wb97x-d-v1"};
+    const bool want_gradient = !result.forces.empty();
+    if (want_gradient) correction.gradient.resize(result.forces.size());
+    for (std::size_t first = 0; first < system_.atoms.size(); ++first) {
+      const auto& a = system_.atoms[first];
+      for (std::size_t second = 0; second < first; ++second) {
+        const auto& b = system_.atoms[second];
+        const double dx = a.position[0] - b.position[0];
+        const double dy = a.position[1] - b.position[1];
+        const double dz = a.position[2] - b.position[2];
+        const double distance = std::hypot(dx, dy, dz);
+        if (!std::isfinite(distance) || distance <= 0)
+          throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
+                            "CHG dispersion requires finite, distinct atom positions");
+        const auto value = chg::pair(a.atomic_number, b.atomic_number, distance, want_gradient);
+        correction.two_body_energy += value.energy;
+        if (!want_gradient) continue;
+        const std::array displacement{dx, dy, dz};
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+          const double gradient = value.radial_gradient * (displacement[axis] / distance);
+          correction.gradient[3 * first + axis] += gradient;
+          correction.gradient[3 * second + axis] -= gradient;
+        }
+      }
+    }
+    result.energy += correction.two_body_energy;
+    for (std::size_t index = 0; index < result.forces.size(); ++index)
+      result.forces[index] -= correction.gradient[index];
+    result.dispersion = std::move(correction);
   }
 
   generativeqc_status dispersion_diagnostic(generativeqc_d3_runtime_diagnostic* d3,
@@ -3216,6 +3367,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
       if (range_correction_) identity.model.range_correction = range_correction_->strategy();
       if (nonlocal_) identity.model.nonlocal_correlation = nonlocal_->parameters();
       identity.model.nonlocal_grid = options_.nonlocal_grid_spec;
+      if (execution_plan_.user_point)
+        identity.model.user_expression_identity = execution_plan_.user_point->expression_identity;
       if (dft::semilocal_family_uses_molecular_nonlocal_domain(execution_plan_.semilocal_family) ||
           (nonlocal_ && dft::generated::host_range_point(execution_plan_.functional)))
         identity.model.nonlocal_density_domain = dft::nlc::Vv10DensityDomain::MolecularV1;
@@ -3225,7 +3378,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
                                     std::move(focks),
                                     native.dft_diagnostic.components,
                                     native.energy,
-                                    native.dft_diagnostic.physical_residual};
+                                    native.dft_diagnostic.physical_residual,
+                                    native.dft_diagnostic.root_followed};
       cpu_physical_ = std::move(physical);
       if (seed && spins == 2) {
         // A warm UKS proposal may pass the SCF step gate while its latest
@@ -3353,6 +3507,24 @@ class KsPreparedState final : public KsSingleOwnerPort {
       if (p.charge_cn_cutoff != 25.0)
         throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "unsupported D4 charge-CN cutoff");
     }
+    auto maximum_bytes = execution_plan_.dispersion.kind ? execution_plan_.dispersion_maximum_bytes
+                                                         : 256ull * 1024ull * 1024ull;
+    std::uint64_t gcp_device_bytes = 0;
+    if (execution_plan_.dispersion.composite_profile == 1) {
+      // Each item gets an equal share of the fleet cap. Preflight the complete
+      // correction even for E-only requests, before either owner allocates.
+      if (system_.atoms.size() > std::numeric_limits<std::uint32_t>::max())
+        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                          "native r2SCAN-3c exceeds the per-item atom domain");
+      const auto atoms = static_cast<std::uint32_t>(system_.atoms.size());
+      const auto layout =
+          dft::dispersion::ks_r2scan3c_resource_usage(backend_, std::span(&atoms, 1));
+      if (maximum_bytes < layout.minimum_maximum_bytes)
+        throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                          "native r2SCAN-3c correction exceeds maximum_bytes");
+      gcp_device_bytes = layout.gcp_device_bytes;
+      maximum_bytes -= layout.gcp_host_bytes + gcp_device_bytes;
+    }
     std::vector<std::uint32_t> offsets{0, static_cast<std::uint32_t>(system_.atoms.size())};
     std::vector<std::int32_t> atomic_numbers;
     std::vector<double> coordinates;
@@ -3364,27 +3536,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
     }
     generativeqc_status status = GENERATIVEQC_STATUS_INTERNAL_ERROR;
     std::string detail;
-    auto maximum_bytes = execution_plan_.dispersion.kind ? execution_plan_.dispersion_maximum_bytes
-                                                         : 256ull * 1024ull * 1024ull;
-    if (execution_plan_.dispersion.composite_profile == 1) {
-      // Reserve the complete gCP receipt even for an energy-only execution, so
-      // later force requests cannot exceed the admitted correction budget.
-      // D4's diagnostic reports its remaining component budget independently.
-      auto extra_bytes = dft::dispersion::r2scan3c_gcp_host_bytes(system_.atoms.size());
 #if GENERATIVEQC_HAS_CUDA
-      if (backend_ == GENERATIVEQC_BACKEND_CUDA)
-        extra_bytes += dft::dispersion::GcpCudaPlan::numeric_bytes(system_.atoms.size());
+    if (gcp_device_bytes)
+      gcp_cuda_ =
+          std::make_unique<dft::dispersion::GcpCudaPlan>(device, atomic_numbers, gcp_device_bytes);
 #endif
-      if (maximum_bytes <= extra_bytes)
-        throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
-                          "native r2SCAN-3c correction exceeds maximum_bytes");
-      maximum_bytes -= extra_bytes;
-#if GENERATIVEQC_HAS_CUDA
-      if (backend_ == GENERATIVEQC_BACKEND_CUDA)
-        gcp_cuda_ =
-            std::make_unique<dft::dispersion::GcpCudaPlan>(device, atomic_numbers, extra_bytes);
-#endif
-    }
     d4_ = dft::dispersion::D4Plan::prepare(
         backend_, device, std::move(offsets), std::move(atomic_numbers),
         std::vector<double>{static_cast<double>(system_.charge)}, std::move(coordinates),
@@ -3538,16 +3694,127 @@ class KsPreparedBatch final : public PreparedBatch,
     }
   }
 
+  bool audit_eligible(std::size_t index) const noexcept {
+    const bool unrestricted = ks_is_unrestricted(execution_plan_);
+    const auto& dispersion = execution_plan_.dispersion;
+    const bool supported_dispersion =
+        dispersion.kind == 0 || ((dispersion.kind == 1 || dispersion.kind == 2) &&
+                                 dispersion.s9 == 0.0 && dispersion.composite_profile == 0);
+    if (index >= systems_.size() || backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
+        !warm_enabled_ || execution_plan_.spin_channels != (unrestricted ? 2u : 1u) ||
+        execution_plan_.range_exchange || execution_plan_.nonlocal_correlation ||
+        execution_plan_.d4_correction || !supported_dispersion ||
+        execution_plan_.automatic_program || execution_plan_.automatic_restricted_program ||
+        execution_plan_.generated_split_hybrid || execution_plan_.full_range_exchange != 0.0 ||
+        execution_plan_.short_range_exchange != 0.0 || execution_plan_.long_range_exchange != 0.0 ||
+        execution_plan_.range_omega != 0.0 ||
+        (execution_plan_.semilocal_family != dft::SemilocalFamily::Lda &&
+         execution_plan_.semilocal_family != dft::SemilocalFamily::Pbe) ||
+        ks_xc_functional_code(execution_plan_) !=
+            dft::semilocal_family_code(execution_plan_.semilocal_family) ||
+        options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
+        options_.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
+        // Rebuild only deterministic native Hückel starts; never copy a candidate density.
+        (options_.preliminary_guess &&
+         options_.preliminary_guess->kind != scf::initial_guess::PreliminaryKind::Huckel) ||
+        options_.incremental_direct_jk || options_.incremental_direct_jk_auto || options_.hooks ||
+        options_.reference_provider_initialization ||
+        options_.reference_provider_initialization_intent ||
+        options_.reference_provider_initialization_owner || options_.nonlocal_grid_spec ||
+        options_.semilocal_exchange_scale != 1.0 || options_.semilocal_correlation_scale != 1.0 ||
+        !options_.resolved_fock_build || auxiliary_ || packed_eri_ || shell_eri_ || cold_damping_ ||
+        require_streamed_cpu_df_ ||
+        !(items_[index].prepared_properties & GENERATIVEQC_PROPERTY_FORCES))
+      return false;
+
+    const auto& strategy = *options_.resolved_fock_build;
+    const auto& spec = strategy.spec;
+    const auto& coulomb = spec.coulomb;
+    const auto spin = unrestricted ? scf::FockSpin::Unrestricted : scf::FockSpin::Restricted;
+    if (strategy.backend != scf::FockBackend::Cpu ||
+        strategy.precision != scf::FockPrecision::Float64 || spec.spin != spin ||
+        !coulomb.present || coulomb.coefficient != 1.0 ||
+        coulomb.op != scf::FockOperator::FullRange || coulomb.omega != 0.0 ||
+        coulomb.approximation != scf::FockApproximation::Exact || coulomb.cosx.version != 0 ||
+        spec.exchange.present)
+      return false;
+
+    const auto& system = systems_[index];
+    // The qualified open-shell seed is a doublet; higher multiplicities and
+    // broken-symmetry singlets retain the existing independent preparation.
+    return system.electron_count > 0 && system.multiplicity == (unrestricted ? 2u : 1u) &&
+           system.ecp_terms.empty() &&
+           std::ranges::all_of(system.atoms, [](const auto& atom) { return atom.ecp_core == 0; });
+  }
+
+  bool audit_fleet_eligible() const noexcept {
+    for (std::size_t index = 0; index < systems_.size(); ++index)
+      if (!audit_eligible(index)) return false;
+    return true;
+  }
+
   KsBatchReplay stage_replay() const {
-    return [capabilities = capabilities_, systems = systems_, execution = execution_plan_,
-            options = options_, grid = grid_spec_, backend = backend_, device = device_,
-            warm = warm_enabled_, auxiliary = auxiliary_,
-            packed_bytes = packed_eri_ ? packed_eri_->maximum_bytes : 0, cold = cold_damping_,
-            streamed = require_streamed_cpu_df_, shell_eri = shell_eri_] {
-      return std::make_unique<KsPreparedBatch>(capabilities, systems, execution, options, grid,
-                                               backend, device, warm, auxiliary, packed_bytes,
-                                               cold ? &*cold : nullptr, streamed, shell_eri);
+    struct RecipeInputs {
+      Capabilities capabilities;
+      std::vector<core::System> systems;
+      NativeKsExecutionPlan execution;
+      scf::ScfOptions options;
+      dft::GridSpec grid;
+      generativeqc_backend backend;
+      int device;
+      bool warm;
+      std::optional<core::System> auxiliary;
+      std::uint64_t packed_bytes;
+      std::optional<scf::RksColdFockDamping> cold;
+      bool streamed;
+      std::optional<scf::CpuShellEriPreparation> shell_eri;
     };
+    auto inputs = std::make_shared<const RecipeInputs>(RecipeInputs{
+        capabilities_, systems_, execution_plan_, options_, grid_spec_, backend_, device_,
+        warm_enabled_, auxiliary_, packed_eri_ ? packed_eri_->maximum_bytes : 0, cold_damping_,
+        require_streamed_cpu_df_, shell_eri_});
+
+    KsBatchReplay replay;
+    replay.prepare = [inputs] {
+      return std::make_unique<KsPreparedBatch>(
+          inputs->capabilities, inputs->systems, inputs->execution, inputs->options, inputs->grid,
+          inputs->backend, inputs->device, inputs->warm, inputs->auxiliary, inputs->packed_bytes,
+          inputs->cold ? &*inputs->cold : nullptr, inputs->streamed, inputs->shell_eri);
+    };
+    if (audit_fleet_eligible()) {
+      replay.prepare_auditor = [inputs](std::size_t index, std::uint32_t role,
+                                        std::span<const double> coordinates,
+                                        KsAuditControls& output) {
+        if (index >= inputs->systems.size() || role > 1)
+          throw std::invalid_argument("invalid native KS audit recipe request");
+        auto system = inputs->systems[index];
+        if (coordinates.size() != runtime::size_mul(system.atoms.size(), 3) ||
+            std::any_of(coordinates.begin(), coordinates.end(),
+                        [](double value) { return !std::isfinite(value); }))
+          throw std::invalid_argument("native KS audit coordinates are malformed");
+        for (std::size_t atom = 0; atom < system.atoms.size(); ++atom)
+          std::copy_n(coordinates.data() + 3 * atom, 3, system.atoms[atom].position.begin());
+
+        auto options = inputs->options;
+        constexpr std::array<double, 3> ceilings{1.0e-12, 1.0e-10, 1.0e-14};
+        double* controls[] = {&options.energy_tolerance, &options.density_tolerance,
+                              &options.screening_tolerance};
+        for (std::size_t control = 0; control < ceilings.size(); ++control) {
+          if (!std::isfinite(*controls[control]) || *controls[control] <= 0.0)
+            throw std::invalid_argument("native KS audit source controls are invalid");
+          *controls[control] = std::min(*controls[control], ceilings[control]);
+          if (role == 1) *controls[control] *= 0.1;
+        }
+        options.precision_mode = GENERATIVEQC_PRECISION_FP64;
+        output = {role, options.energy_tolerance, options.density_tolerance,
+                  options.screening_tolerance};
+        return std::make_unique<KsPreparedBatch>(
+            inputs->capabilities, std::vector<core::System>{std::move(system)}, inputs->execution,
+            std::move(options), inputs->grid, inputs->backend, inputs->device, true, std::nullopt,
+            0, nullptr, false, std::nullopt);
+      };
+    }
+    return replay;
   }
 
   generativeqc_status dispersion_diagnostic(std::size_t index,
@@ -4223,11 +4490,12 @@ class KsPreparedBatch final : public PreparedBatch,
       const std::vector<scf::reference::Matrix>& density,
       const std::vector<scf::reference::Matrix>& weighted_density,
       std::span<const double> lr_correction, std::vector<double>& output, std::size_t maximum_bytes,
-      std::array<std::uint64_t, 9>& work, std::string& detail) override {
+      std::array<std::uint64_t, 9>& work, std::string& detail,
+      CpuMixedRangeWork* cpu_range) override {
     if (index < items_.size() && items_[index].plan)
-      return items_[index].plan->mixed_rsh_df_integral_gradient(expected, output, maximum_bytes,
-                                                                work, detail, &density,
-                                                                &weighted_density, lr_correction);
+      return items_[index].plan->mixed_rsh_df_integral_gradient(
+          expected, output, maximum_bytes, work, detail, &density, &weighted_density, lr_correction,
+          cpu_range);
     output.clear();
     detail = "KS batch item has no prepared final-state owner";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
@@ -4238,11 +4506,11 @@ class KsPreparedBatch final : public PreparedBatch,
       std::size_t maximum_bytes, std::array<std::uint64_t, 9>& work, std::string& detail,
       const std::vector<scf::reference::Matrix>* cached_density = nullptr,
       const std::vector<scf::reference::Matrix>* cached_weighted_density = nullptr,
-      bool combined_two_electron = false) override {
+      bool combined_two_electron = false, bool separate_ecp = false) override {
     if (index < items_.size() && items_[index].plan)
       return items_[index].plan->cuda_integral_gradient(
           expected, output, maximum_bytes, work, detail, cached_density, cached_weighted_density,
-          combined_two_electron);
+          combined_two_electron, separate_ecp);
     detail = "KS batch item has no prepared final-state owner";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
@@ -4380,6 +4648,41 @@ KsBatchReplay stage_ks_batch_replay(const PreparedBatch& batch) {
   return ks ? ks->stage_replay() : KsBatchReplay{};
 }
 
+std::size_t cuda_ks_fitted_df_j_fock_host_capacity(const core::System& orbital,
+                                                   const core::System* auxiliary,
+                                                   const scf::ScfOptions& options,
+                                                   const NativeKsExecutionPlan& plan, bool forces) {
+#if GENERATIVEQC_HAS_CUDA
+  // Both semilocal models prepare the same full-range Coulomb provider with
+  // the first-order DF source retained, even in an energy-only batch.
+  const auto capacity = ks_fitted_provider_capacity(orbital, auxiliary, options, plan);
+  auto host_bytes = scf::prepared_df_fock_host_capacity(
+      scf::df_source_capacity::shape(orbital),
+      scf::df_source_capacity::shape(auxiliary ? *auxiliary : orbital),
+      capacity.retained_response_bytes);
+  if (forces) {
+    const auto shape = scf::df_source_capacity::shape(orbital);
+    host_bytes = runtime::size_add(
+        host_bytes, scf::cuda_ks_one_electron_capacity(shape.cartesian_aos, shape.atoms,
+                                                       shape.shells, shape.primitives));
+  }
+  return host_bytes;
+#else
+  (void)orbital;
+  (void)auxiliary;
+  (void)options;
+  (void)plan;
+  (void)forces;
+  throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                    "fitted CUDA host capacity requires a CUDA-enabled library");
+#endif
+}
+
+bool ks_batch_audit_eligible(const PreparedBatch& batch, std::size_t index) noexcept {
+  const auto* ks = dynamic_cast<const KsPreparedBatch*>(&batch);
+  return ks && ks->audit_eligible(index);
+}
+
 Result adapt_dft_result(scf::ScfResult native, generativeqc_backend backend) {
   return adapt_result(std::move(native), backend);
 }
@@ -4476,7 +4779,8 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     generativeqc_batch_flags flags, const core::System* auxiliary_basis,
     const named_ks::Dispersion* dispersion = nullptr, std::uint64_t dispersion_bytes = 0,
     std::uint64_t cpu_packed_eri_bytes = 0, const scf::RksColdFockDamping* cold_damping = nullptr,
-    std::uint64_t cpu_shell_eri_cache_bytes = 0) {
+    std::uint64_t cpu_shell_eri_cache_bytes = 0,
+    std::shared_ptr<const dft::SemilocalPointProgram> user_point = {}) {
   constexpr generativeqc_batch_flags supported_flags =
       GENERATIVEQC_BATCH_ENABLE_WARM_STARTS | GENERATIVEQC_BATCH_DISABLE_KS_EXPORT;
   if ((flags & ~supported_flags) != 0)
@@ -4487,11 +4791,36 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "DFT CUDA backend is not built");
 #endif
   NativeKsExecutionPlan execution_plan;
-  auto options = dft_options(descriptor, context.requested_backend, execution_plan);
+  auto options =
+      dft_options(descriptor, context.requested_backend, execution_plan, std::move(user_point));
   if (execution_plan.cosx_v1 && (systems.size() != 1 || dispersion || cpu_packed_eri_bytes ||
                                  runtime::active_device_resource_ledger))
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "COSX-v1 requires one uncorrected system without a shared device ledger");
+#if GENERATIVEQC_HAS_CUDA
+  if (execution_plan.user_point && context.requested_backend == GENERATIVEQC_BACKEND_CUDA) {
+    // The shared staged worker contains only integral weights and geometry.
+    // Bind our point before construction; never update the static registry.
+    for (const auto* candidate : dft::cuda_stationary_bindings()) {
+      if (!candidate->bind_point || !candidate->point_program ||
+          candidate->point_program->ingredient_mask != execution_plan.user_point->ingredient_mask ||
+          candidate->spin_blocks != execution_plan.spin_channels ||
+          candidate->model.full_range_exchange != 0 || candidate->model.range_omega != 0 ||
+          candidate->model.nonlocal_coefficient != 0 || candidate->model.partition_iterations != 3)
+        continue;
+      auto binding = std::make_shared<dft::CudaStationaryBinding>(*candidate);
+      binding->profile = "user-expression";
+      binding->source_identity = binding->consumer_identity;
+      binding->model.functional = ks_xc_functional_code(execution_plan);
+      binding->model.domain_version = ks_scf_domain_version(execution_plan);
+      binding->point_program = execution_plan.user_point->cuda_program;
+      binding->method_identity = execution_plan.user_point->expression_identity;
+      binding->plan_identity = execution_plan.user_point->cuda_program->source_identity;
+      execution_plan.user_stationary = std::move(binding);
+      break;
+    }
+  }
+#endif
   if (cold_damping) {
     if (systems.size() != 1 || context.requested_backend != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
         ks_is_unrestricted(execution_plan) || !execution_plan.compiler_resolved ||
@@ -4515,31 +4844,45 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
   options.certify_ks_export = !disable_export;
   if (dispersion) {
     if (!dispersion_bytes || execution_plan.d4_correction || dispersion->kind < 1 ||
-        dispersion->kind > 3)
+        dispersion->kind > 4)
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "invalid or duplicate KS dispersion owner");
     if (options.precision_mode != GENERATIVEQC_PRECISION_FP64)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "named dispersion requires strict FP64");
     execution_plan.dispersion = *dispersion;
-    if (dispersion->composite_profile == 0) {
+    if (dispersion->kind == 4) {
+      if (context.requested_backend != GENERATIVEQC_BACKEND_CPU_REFERENCE)
+        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "CHG requires the host KS backend");
+      for (const auto& system : systems) {
+        if (!std::ranges::all_of(system.atoms, [](const auto& atom) {
+              return dft::dispersion::chg::supports(atom.atomic_number);
+            }))
+          throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                            "CHG dispersion has element parameters only for H through Xe");
+        // The constexpr pair kernel needs no resident tables or pair list.
+        if (system.atoms.size() > dispersion_bytes / systems.size() / (3 * sizeof(double)))
+          throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                            "CHG gradient exceeds its equal-share correction budget");
+      }
+    } else {
+      using namespace dft::dispersion;
+      const auto backend = context.requested_backend;
       std::vector<std::uint32_t> atom_counts;
       atom_counts.reserve(systems.size());
       for (const auto& system : systems) {
         const auto count = system.atoms.size();
-        if (dispersion->kind == 3 ? !dft::dispersion::d4_runtime_atom_count_indexable(
-                                        context.requested_backend, count)
-                                  : count > dft::dispersion::kD3ReplayAtomLimit)
+        if (dispersion->kind == 3 ? !d4_runtime_atom_count_indexable(backend, count)
+                                  : count > kD3ReplayAtomLimit)
           throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                             "dispersion topology exceeds the provider's atom indexing range");
         atom_counts.push_back(static_cast<std::uint32_t>(count));
       }
       const auto correction_cap =
-          dispersion->kind == 3
-              ? dft::dispersion::ks_d4_resource_usage(context.requested_backend, atom_counts)
-                    .maximum_bytes
-              : dft::dispersion::ks_d3_resource_usage(context.requested_backend, atom_counts)
-                    .maximum_bytes;
+          dispersion->kind != 3 ? ks_d3_resource_usage(backend, atom_counts).maximum_bytes
+          : dispersion->composite_profile == 1
+              ? ks_r2scan3c_resource_usage(backend, atom_counts).minimum_maximum_bytes
+              : ks_d4_resource_usage(backend, atom_counts).maximum_bytes;
       if (dispersion_bytes < correction_cap)
         throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                           "KS dispersion fleet exceeds its equal-share correction budget");
@@ -4566,6 +4909,9 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
            std::any_of(system.atoms.begin(), system.atoms.end(),
                        [](const auto& atom) { return atom.ecp_core != 0; });
   };
+  if (execution_plan.user_point && std::any_of(systems.begin(), systems.end(), has_ecp))
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "user XC requires an all-electron system");
   if (execution_plan.cosx_v1) {
     const auto supported_basis = [&](const core::System& system, std::size_t maximum_aos) {
       return !has_ecp(system) && system.atoms.size() <= 16 &&
@@ -4806,10 +5152,11 @@ std::unique_ptr<PreparedBatch> prepare_composed_dft_batch(
     generativeqc_batch_flags flags, const core::System* auxiliary_basis,
     const named_ks::Dispersion* dispersion, std::uint64_t maximum_bytes,
     std::uint64_t cpu_packed_eri_bytes, const scf::RksColdFockDamping* cold_damping,
-    std::uint64_t cpu_shell_eri_cache_bytes) {
+    std::uint64_t cpu_shell_eri_cache_bytes,
+    std::shared_ptr<const dft::SemilocalPointProgram> user_point) {
   return prepare_ks_batch(capabilities, context, std::move(systems), descriptor, flags,
                           auxiliary_basis, dispersion, maximum_bytes, cpu_packed_eri_bytes,
-                          cold_damping, cpu_shell_eri_cache_bytes);
+                          cold_damping, cpu_shell_eri_cache_bytes, std::move(user_point));
 }
 
 }  // namespace generativeqc::methods::detail

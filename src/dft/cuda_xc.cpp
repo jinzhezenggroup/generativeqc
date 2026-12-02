@@ -102,7 +102,8 @@ CudaXcFastPathCapabilities cuda_xc_fast_path_capabilities(std::uint32_t function
 CudaXcLayout cuda_xc_layout(const AoBasis& basis, const MolecularGrid& grid,
                             std::uint32_t functional, bool unrestricted, std::size_t tile_points,
                             CudaXcAoPrecision ao_precision, double exchange_scale,
-                            double correlation_scale, bool borrow_resident_grid) {
+                            double correlation_scale, bool borrow_resident_grid,
+                            const CudaXcPointProgram* user_program) {
   // Equal dimensions alone cannot bind a grid to its current geometry/basis.
   const AoBasis grid_basis(grid.system());
   if (basis.nao != grid_basis.nao || basis.natom != grid_basis.natom ||
@@ -112,15 +113,23 @@ CudaXcLayout cuda_xc_layout(const AoBasis& basis, const MolecularGrid& grid,
     throw std::invalid_argument("CUDA XC requested a resident grid from a host-only owner");
   return cuda_xc_layout_shape(basis.natom, basis.nprimitive, basis.nao, grid.point_count(),
                               functional, unrestricted, tile_points, false, ao_precision,
-                              exchange_scale, correlation_scale, borrow_resident_grid);
+                              exchange_scale, correlation_scale, borrow_resident_grid,
+                              user_program);
 }
 
 CudaXcLayout cuda_xc_layout_shape(std::size_t atoms, std::size_t primitives, std::size_t nao,
                                   std::size_t points, std::uint32_t functional, bool unrestricted,
                                   std::size_t tile_points, bool response,
                                   CudaXcAoPrecision ao_precision, double exchange_scale,
-                                  double correlation_scale, bool borrow_resident_grid) {
-  const auto program = cuda_xc_program_traits(functional);
+                                  double correlation_scale, bool borrow_resident_grid,
+                                  const CudaXcPointProgram* user_program) {
+  const auto program =
+      user_program
+          ? CudaXcProgramTraits{user_program->functional_code == functional && user_program->launch,
+                                user_program->ingredient_mask != 1,
+                                user_program->ingredient_mask == 15,
+                                {}}
+          : cuda_xc_program_traits(functional);
   if (!atoms || !primitives || !nao || !points || !tile_points || tile_points > INT_MAX ||
       atoms > INT_MAX || primitives > INT_MAX || nao > INT_MAX || !program.supported)
     throw std::invalid_argument("invalid CUDA XC resource shape");
@@ -165,6 +174,7 @@ CudaXcLayout cuda_xc_layout_shape(std::size_t atoms, std::size_t primitives, std
                    response,
                    ao_precision};
   out.borrowed_grid = borrow_resident_grid;
+  out.user_program = user_program;
   out.fast_paths = program.fast_paths;
   std::size_t elements = out.packed_elements;
   if (!out.borrowed_grid)
@@ -187,6 +197,7 @@ CudaXcLayout cuda_xc_layout_shape(std::size_t atoms, std::size_t primitives, std
 }
 
 CudaXcExecutionCapabilities cuda_xc_execution_capabilities(const CudaXcLayout& layout) {
+  if (layout.user_program) return {};
   const auto program =
       cuda_xc_detail::resolve_point_capabilities(layout.functional, layout.response);
   const bool physical =
@@ -276,8 +287,12 @@ CudaXcPlan::CudaXcPlan(CudaXcLayout layout, const std::vector<double>& packed_ba
     : layout_(cuda_xc_layout_shape(layout.natom, layout.nprimitive, layout.nao, layout.npoint,
                                    layout.functional, layout.spins == 2, layout.tile_points,
                                    layout.response, layout.ao_precision, layout.exchange_scale,
-                                   layout.correlation_scale, layout.borrowed_grid)),
-      point_binding_(cuda_xc_detail::resolve_point_binding(layout_.functional, layout_.response)),
+                                   layout.correlation_scale, layout.borrowed_grid,
+                                   layout.user_program)),
+      point_binding_(
+          layout_.user_program
+              ? CudaXcPointBinding{layout_.user_program->launch, nullptr, layout_.user_program}
+              : cuda_xc_detail::resolve_point_binding(layout_.functional, layout_.response)),
       arena_(arena),
       arena_bytes_(arena_bytes),
       stream_(stream) {
@@ -549,6 +564,61 @@ void CudaXcPlan::prepare_point_batches(std::size_t requested_tiles, std::size_t 
   runtime::df_progress::Scope::number("compact_nonempty_tiles", plan.compact_nonempty_tiles);
   runtime::df_progress::Scope::number("compact_large_tiles", plan.compact_large_tiles);
   runtime::df_progress::Scope::number("max_active", ao_selection_work().max_active);
+}
+
+void CudaXcPlan::prepare_resident_ao(std::size_t device_budget) {
+  check_device();
+  if (evaluation_started_ || resident_ao_)
+    throw std::logic_error("resident AO preparation requires an unused XC owner");
+  if (!point_batch_arena_ || !layout_.local_ao || layout_.response || layout_.jets != 4 ||
+      layout_.ao_precision != CudaXcAoPrecision::Fp64)
+    return;
+  const auto bytes_per_visit = layout_.jets * sizeof(double);
+  const auto capacity = device_budget / bytes_per_visit;
+  std::size_t visits{};
+  for (std::size_t tile = 0; tile + 1 < ao_offsets_.size(); ++tile) {
+    const auto count = std::min(layout_.tile_points, layout_.npoint - tile * layout_.tile_points);
+    const auto active = ao_offsets_[tile + 1] - ao_offsets_[tile];
+    if (active > (capacity - visits) / count) return;
+    visits += active * count;
+  }
+  if (!visits) return;
+  const auto bytes = visits * bytes_per_visit;
+  std::size_t available{}, total{};
+  check(cudaMemGetInfo(&available, &total));
+  if (bytes > available / 8) return;
+  cudaStreamCaptureStatus capture{};
+  check(cudaStreamIsCapturing(stream_, &capture));
+  if (capture != cudaStreamCaptureStatusNone)
+    throw std::invalid_argument("resident AO preparation cannot capture");
+  double* storage{};
+  bool host_oom{};
+  const auto status =
+      runtime::resource_cuda_malloc(reinterpret_cast<void**>(&storage), bytes, &host_oom);
+  if (status == cudaErrorMemoryAllocation) {
+    if (host_oom) throw std::bad_alloc();
+    const auto pending = cudaGetLastError();
+    if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation) check(pending);
+    return;
+  }
+  check(status);
+  try {
+    check(cudaMemsetAsync(error_, 0, sizeof(int), stream_));
+    cuda_xc_detail::populate_selected_ao(layout_, stream_, basis_, points_, ao_offsets_, ao_ids_,
+                                         storage, error_);
+    int error{};
+    check(cudaMemcpyAsync(&error, error_, sizeof(int), cudaMemcpyDeviceToHost, stream_));
+    check(cudaStreamSynchronize(stream_));
+    if (error) throw std::runtime_error("nonfinite selected XC AO panel");
+  } catch (...) {
+    cudaStreamSynchronize(stream_);
+    runtime::resource_cuda_free(storage);
+    throw;
+  }
+  resident_ao_ = storage;
+  resident_ao_bytes_ = bytes;
+  transfers_.output_d2h_bytes += sizeof(int);  // setup validation result
+  ++transfers_.synchronizations;
 }
 
 void CudaXcPlan::prepare_potential(std::size_t provider_budget, std::uint64_t expected_replays) {
@@ -835,6 +905,7 @@ CudaXcPlan::~CudaXcPlan() {
   cudaGetDevice(&previous);
   cudaSetDevice(device_);
   cudaStreamSynchronize(stream_);
+  if (resident_ao_) generativeqc::runtime::resource_cuda_free(resident_ao_);
   if (point_batch_arena_) generativeqc::runtime::resource_cuda_free(point_batch_arena_);
   if (spatial_grid_) generativeqc::runtime::resource_cuda_free(spatial_grid_);
   cudaSetDevice(previous);
@@ -1122,7 +1193,8 @@ void CudaXcPlan::enqueue_impl(const double* density, const double* direction, st
         ao_offsets_, ao_ids_, density_execution_provider(phase), potential_binding_.get(),
         point_batch_plan_,
         mixed_point ? cuda_xc_detail::mixed_pbe_point_batch_launcher() : point_batch_launcher_,
-        point_batch_arena_, occupied);
+        point_batch_arena_, occupied,
+        execution_layout.ao_precision == CudaXcAoPrecision::Fp64 ? resident_ao_ : nullptr);
   } catch (const generativeqc_tensor::DeviceAllocationError&) {
     // The generated executor has a separate exception vocabulary. Translate at
     // this native owner boundary so both single-point and batch APIs preserve it.

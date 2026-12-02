@@ -102,7 +102,8 @@ std::unique_ptr<PreparedCalculation> prepare_composed_dft_calculation(const Capa
 std::unique_ptr<PreparedBatch> prepare_composed_dft_batch(const Capabilities&,core::ContextState&,
  std::vector<core::System>,const generativeqc_method_descriptor&,generativeqc_batch_flags,
  const core::System*,const named_ks::Dispersion*,std::uint64_t,std::uint64_t,
- const scf::RksColdFockDamping*,std::uint64_t) {std::abort();}
+ const scf::RksColdFockDamping*, std::uint64_t,
+ std::shared_ptr<const dft::SemilocalPointProgram>) {std::abort();}
 }
 """
         + definition("void validate_option_family(")

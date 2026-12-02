@@ -32,6 +32,12 @@ struct BasisExpansionCapacity {
   std::size_t shell_count{}, primitive_count{}, ao_count{}, buffer_bytes{}, ecp_term_count{};
 };
 
+/** Immutable exact source record, not an expanded system or capability result. */
+struct BuiltinBasisRecord {
+  std::string_view canonical_name;
+  std::string_view record_json;
+};
+
 /** Canonical JSON checksum of the complete build-time bundled source pack. */
 const char* bundled_basis_catalog_sha256() noexcept;
 
@@ -42,6 +48,8 @@ std::string_view bundled_basis_pack_checksum() noexcept;
 /** Return the immutable canonical name, or an empty view for an unknown selector. */
 std::string_view resolve_builtin_basis_name(std::string_view name) noexcept;
 std::string_view canonical_basis_name(std::string_view name);
+BuiltinBasisRecord builtin_basis_record(std::string_view name,
+                                        generativeqc_basis_representation representation);
 std::vector<std::string_view> bundled_basis_names();
 bool bundled_basis_supports(std::string_view name, int atomic_number);
 

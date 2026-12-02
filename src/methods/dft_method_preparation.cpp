@@ -1,6 +1,7 @@
 #include "methods/dft_method_preparation.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <climits>
 #include <cmath>
@@ -18,6 +19,7 @@
 #include "dft/host_range_program.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
 #include "dft/xc.hpp"
+#include "dft/xc_user_expression_ks_abi.hpp"
 #include "generated_m06_2x_stationary_host.hpp"
 #include "generated_method_parameters.hpp"
 #include "generated_mn15_stationary_host.hpp"
@@ -239,6 +241,7 @@ SemilocalAdmission admit_semilocal(const generativeqc_ks_options& input,
 }
 
 std::string_view expected_scf_domain(const NativeKsExecutionPlan& plan) noexcept {
+  if (plan.user_point) return dft::user_expression::kScfDomain;
   if (ks_scf_domain_version(plan) == dft::kCudaM062XVariationalDomain ||
       ks_scf_domain_version(plan) == dft::kCudaMN15VariationalDomain)
     return "libxc-7.0/split-global-hybrid-v1";
@@ -265,6 +268,39 @@ std::optional<double> incremental_direct_jk_benchmark_density_rms_threshold(cons
 
 bool ks_is_unrestricted(const NativeKsExecutionPlan& plan) noexcept {
   return plan.spin_channels == 2;
+}
+
+bool cuda_ks_fitted_df_j_host_eligible(const generativeqc_method_descriptor& descriptor,
+                                       const NativeKsExecutionPlan& plan,
+                                       const scf::ScfOptions& options) noexcept {
+  const bool canonical_semilocal = (descriptor.method == GENERATIVEQC_METHOD_LDA_RKS &&
+                                    plan.semilocal_family == dft::SemilocalFamily::Lda) ||
+                                   (descriptor.method == GENERATIVEQC_METHOD_PBE_RKS &&
+                                    plan.semilocal_family == dft::SemilocalFamily::Pbe);
+  if (!canonical_semilocal || descriptor.initial_guess || plan.spin_channels != 1 ||
+      plan.d4_correction || plan.dispersion.kind || plan.dispersion.composite_profile ||
+      plan.nonlocal_correlation || plan.range_exchange || plan.density_fitted_range_exchange ||
+      plan.automatic_density_fitted_range_exchange || plan.generated_split_hybrid ||
+      plan.automatic_program || plan.automatic_restricted_program ||
+      plan.full_range_exchange != 0.0 || plan.short_range_exchange != 0.0 ||
+      plan.long_range_exchange != 0.0 || plan.range_omega != 0.0 ||
+      options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CUDA ||
+      options.precision_mode != GENERATIVEQC_PRECISION_FP64 || options.preliminary_guess ||
+      options.incremental_direct_jk || options.incremental_direct_jk_auto ||
+      options.nonlocal_grid_spec ||
+      options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused ||
+      options.application_precision_budget != std::array<double, 3>{} ||
+      options.semilocal_exchange_scale != 1.0 || options.semilocal_correlation_scale != 1.0 ||
+      !options.resolved_fock_build)
+    return false;
+
+  const auto& strategy = *options.resolved_fock_build;
+  const auto& spec = strategy.spec;
+  return strategy.backend == scf::FockBackend::Cuda && spec.spin == scf::FockSpin::Restricted &&
+         spec.derivative_order == 0 && spec.coulomb.present && spec.coulomb.coefficient == 1.0 &&
+         spec.coulomb.op == scf::FockOperator::FullRange && spec.coulomb.omega == 0.0 &&
+         spec.coulomb.approximation == scf::FockApproximation::DensityFitted &&
+         spec.coulomb.cosx.version == 0 && !spec.exchange.present;
 }
 
 bool ks_is_range_pbe(const NativeKsExecutionPlan& plan, const scf::ScfOptions& options) noexcept {
@@ -315,13 +351,25 @@ std::size_t ks_fitted_radial_budget(std::size_t bytes, bool split, bool long_ran
 }
 
 scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
-                            generativeqc_backend backend, NativeKsExecutionPlan& execution_plan) {
+                            generativeqc_backend backend, NativeKsExecutionPlan& execution_plan,
+                            std::shared_ptr<const dft::SemilocalPointProgram> user_point) {
   if (!std::isfinite(descriptor.energy_tolerance) || !std::isfinite(descriptor.density_tolerance) ||
       !std::isfinite(descriptor.screening_tolerance))
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT, "DFT tolerances must be finite");
   scf::ScfOptions options = common_scf_options(descriptor);
 
   const auto legacy_plan = legacy_ks_execution_plan(descriptor.method);
+  if (user_point &&
+      ((backend != GENERATIVEQC_BACKEND_CPU_REFERENCE &&
+        (backend != GENERATIVEQC_BACKEND_CUDA || !user_point->cuda_program)) ||
+       !descriptor.ks_options ||
+       (descriptor.method != GENERATIVEQC_METHOD_LDA_RKS &&
+        descriptor.method != GENERATIVEQC_METHOD_LDA_UKS) ||
+       checked_density_fitting_mode(descriptor) != GENERATIVEQC_DENSITY_FITTING_NONE ||
+       checked_precision_mode(descriptor) != GENERATIVEQC_PRECISION_FP64 ||
+       descriptor.density_fitting_auxiliary_basis || descriptor.initial_guess))
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "user XC requires admitted Direct FP64 KS without preliminary SCF");
   const generativeqc_ks_options* ks_input = nullptr;
   bool cosx_v1 = false;
   SemilocalAdmission semilocal;
@@ -337,6 +385,7 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
         ks_input->struct_size != sizeof(generativeqc_ks_exchange_provider_options))
       throw MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH,
                         "unknown or incomplete KS options extension");
+    const generativeqc_ks_cpu_ao_cache_options* ao_cache_options = nullptr;
     if (ks_input->struct_size == sizeof(generativeqc_ks_exchange_provider_options)) {
       const auto& policy =
           *reinterpret_cast<const generativeqc_ks_exchange_provider_options*>(ks_input);
@@ -354,6 +403,7 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
         throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                           "invalid CPU KS AO cache allowance");
       options.cpu_rks_ao_cache_bytes = static_cast<std::size_t>(capacity.ao_cache_bytes);
+      ao_cache_options = &capacity;
     }
     if (ks_input->struct_size == sizeof(generativeqc_ks_precision_options) ||
         ks_input->struct_size == sizeof(generativeqc_ks_nonlocal_grid_options) ||
@@ -381,14 +431,32 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
     if ((ks_input->spin_channels != 1 && ks_input->spin_channels != 2) ||
         (ks_input->exchange_terms == nullptr) != (ks_input->exchange_term_count == 0))
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT, "invalid compiler KS execution plan");
-    semilocal = admit_semilocal(*ks_input, backend);
+    if (user_point) {
+      // CPU AO capacity controls storage, not the admitted XC composition.
+      const bool base_options = ks_input->struct_size == sizeof(generativeqc_ks_options);
+      const bool ao_cache_only = ao_cache_options && ao_cache_options->base.version == 0 &&
+                                 ao_cache_options->base.reserved == 0 &&
+                                 ao_cache_options->base.grid == nullptr;
+      if ((!base_options && !ao_cache_only) ||
+          ks_input->spin_channels != legacy_plan->spin_channels ||
+          ks_input->semilocal_component_count || ks_input->exchange_term_count ||
+          ks_input->semilocal_range_omega || ks_input->has_nonlocal_correlation)
+        throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                          "user XC cannot be combined with a built-in KS composition");
+      dft::validate_semilocal_point_program(*user_point);
+      semilocal.functional = dft::user_expression::kFunctionalCode;
+      semilocal.automatic_program = user_point.get();
+    } else {
+      semilocal = admit_semilocal(*ks_input, backend);
+    }
     execution_plan = {ks_input->spin_channels, semilocal.family, true,
                       descriptor.method == GENERATIVEQC_METHOD_PBE_D4_RKS};
     execution_plan.functional = semilocal.functional;
     execution_plan.generated_split_hybrid = semilocal.generated_split_hybrid;
     execution_plan.automatic_program = semilocal.automatic_program;
     execution_plan.automatic_restricted_program = semilocal.automatic_restricted_program;
-    if (execution_plan.automatic_program) {
+    execution_plan.user_point = std::move(user_point);
+    if (execution_plan.automatic_program && !execution_plan.user_point) {
       if ((backend != GENERATIVEQC_BACKEND_CPU_REFERENCE && backend != GENERATIVEQC_BACKEND_CUDA) ||
           (ks_input->has_nonlocal_correlation != 0 &&
            !dft::generated::host_range_point(execution_plan.functional)))
@@ -831,9 +899,10 @@ void validate_ks_spin_state(const NativeKsExecutionPlan& execution_plan, const c
   // Automatic providers export interior derivatives at projected Libxc work
   // inputs. At an empty spin these are not derivatives of the original-density
   // weighted energy under a physical spin birth. Preserve that point contract,
-  // but do not advertise a complete CUDA KS Fock for this unqualified boundary.
+  // but don't advertise complete CUDA KS at that boundary. User programs
+  // differentiate the unprojected spin features, including the empty spin.
   if (backend == GENERATIVEQC_BACKEND_CUDA && execution_plan.automatic_program &&
-      system.electron_count == spin_excess)
+      !execution_plan.user_point && system.electron_count == spin_excess)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "automatic CUDA KS has no empty-spin physical-birth derivative "
                       "qualification; both spin occupations must be nonzero");

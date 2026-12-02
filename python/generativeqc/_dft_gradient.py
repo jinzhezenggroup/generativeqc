@@ -134,6 +134,9 @@ class StationaryKsState:
 
     Direct construction is useful for numerical diagnostics and negative tests.
     It does not authorize a stationary derivative, even with consistent arrays.
+    Each spin lists occupied orbitals first. For a root-followed integer state,
+    orbital energies are ascending within each block, not necessarily across
+    the occupied/virtual boundary.
     """
 
     identity: StationaryKsIdentity
@@ -175,6 +178,8 @@ class StationaryKsState:
         allowance; ordinary and response callers retain the strict default.
         Reference callers may inspect the different CUDA r²SCAN SCF domain,
         which has no derivative program in this legacy bridge.
+        ``defer_cpu_grid_wire`` permits a live-only grid when no detached grid
+        is supplied. Materialize it before replay if its arrays are needed later.
         """
         from ._ks_snapshot import NativeKsSnapshot
 
@@ -200,7 +205,12 @@ class StationaryKsState:
 
     @property
     def grid(self) -> typing.Any:
-        """The exact native quadrature, retained independently of batch replay."""
+        """Exact quadrature; an unmaterialized deferred grid needs a live token.
+
+        The default CPU grid, a supplied explicit grid, and a materialized
+        deferred CPU grid keep their points, weights, and owners across replay.
+        Retaining those values does not keep the derivative token current.
+        """
         if self._source is None:
             raise ValueError("state has no native quadrature source")
         return self._source.grid

@@ -9,6 +9,7 @@
 #include "api/handles.hpp"
 #include "api/ks_cpu_df_host_budget.hpp"
 #include "api/provider_initialization_intent.hpp"
+#include "dft/dispersion/d4_resources.hpp"
 #include "dft/grid.hpp"
 #include "integrals/ecp.hpp"
 #include "methods/dft_method_preparation.hpp"
@@ -92,11 +93,13 @@ const Method* find_method(std::string_view) noexcept { std::abort(); }
 const Method* cpu_df_energy_program(std::string_view) noexcept { std::abort(); }
 void electronic_options(const Method&, generativeqc_ks_options&) noexcept { std::abort(); }
 void validate_bound_basis(const Method&, const core::System&) { std::abort(); }
+const Method* cpu_r2scan3c_host_program(std::string_view) noexcept { std::abort(); }
 }  // namespace named_ks
 namespace detail {
 // Any entry into the DF host admission path violates this metadata-only probe.
 scf::ScfOptions dft_options(const generativeqc_method_descriptor&, generativeqc_backend,
-                            NativeKsExecutionPlan&) {
+                            NativeKsExecutionPlan&,
+                            std::shared_ptr<const dft::SemilocalPointProgram>) {
   std::abort();
 }
 dft::GridSpec ks_grid_options(const generativeqc_method_descriptor&, scf::ScfOptions&,
@@ -120,7 +123,8 @@ extern "C" int generativeqc_resource_ecp_workspace_v1(std::size_t, std::size_t, 
 
 namespace generativeqc::scf {
 bool cpu_materialized_df_derivatives_requested() noexcept { std::abort(); }
-std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System&, bool, bool) {
+std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System&, bool, bool,
+                                                             bool) {
   std::abort();
 }
 namespace initial_guess {
@@ -145,6 +149,13 @@ std::size_t ecp_workspace_capacity(const core::System&) { std::abort(); }
 
 namespace generativeqc::dft {
 std::size_t grid_point_count(const core::System&, const GridSpec&) { std::abort(); }
+namespace dispersion {
+// This metadata-only probe must never size the real D4/gCP correction workspace.
+R2scan3cCorrectionResourceUsage ks_r2scan3c_resource_usage(generativeqc_backend,
+                                                           std::span<const std::uint32_t>) {
+  std::abort();
+}
+}  // namespace dispersion
 }  // namespace generativeqc::dft
 
 namespace generativeqc::molecule {

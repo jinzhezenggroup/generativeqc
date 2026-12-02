@@ -511,6 +511,54 @@ class ResidentDeviceAoMapOwner:
             occupancy_declined=self._occupancy_declined,
         )
 
+    @property
+    def supports_stationary_window(self) -> bool:
+        """Only an admitted native map can bypass the per-tile adapter."""
+        return self._ready
+
+    @contextmanager
+    def stationary_window(
+        self, grid: typing.Any, resident: typing.Any, begin: int, count: int
+    ) -> typing.Iterator[bytes]:
+        """Lease the map identity for a span of complete tiles and the domain tail."""
+        domain = self.domain
+        with grid._lock:
+            ResidentAoMapCache._validate_binding(self, grid, domain)
+            end = begin + count
+            if (
+                not self._ready
+                or resident.device != domain.device
+                or resident.points != domain.point_pointer
+                or resident.point_count != domain.point_count
+                or not 0 <= begin < end <= domain.point_count
+                or begin % domain.tile_points
+                or (end != domain.point_count and end % domain.tile_points)
+            ):
+                raise ValueError("invalid resident AO map stationary window")
+            yield self.identity.encode("utf-8")
+
+    def record_stationary_window(
+        self, count: int, summary: typing.Sequence[int]
+    ) -> None:
+        """Fold aggregate native work without visiting AO labels or tile views."""
+        visits, square, total, minimum, maximum, empty, partial = summary
+        tiles = (count - 1) // self.domain.tile_points + 1
+        nao = self._grid.plan.nao
+        work = self._work
+        work["tile_count"] += tiles
+        work["cache_hits"] += tiles * int(not self._discovery_in_endpoint)
+        work["point_ao_visits"] += visits
+        work["point_ao_square_sum"] += square
+        work["dense_point_ao_square_sum"] += count * nao**2
+        work["active_aos_sum"] += total
+        prior = work["active_aos_min"]
+        work["active_aos_min"] = minimum if prior is None else min(prior, minimum)
+        work["active_aos_max"] = max(work["active_aos_max"], maximum)
+        work["empty_tile_count"] += empty
+        if self._producer == "exact-jets-native-bitmask":
+            work["map_compaction_launches"] += partial
+        self._fresh_discovery = False
+
     @contextmanager
     def feature_task(
         self,

@@ -24,6 +24,8 @@ from generativeqc import Calculator, GridSpec, KsOptions, evaluate_d4_correction
         ("wb97x-v", 466),
         ("b97m-v", 254),
         ("gas22", 658),
+        ("wb97x-d3", 399),
+        ("wb97x-d", 471),
     ),
 )
 @pytest.mark.parametrize("charge", (0, 1), ids=("rks", "uks"))
@@ -32,7 +34,8 @@ def test_cpu_range_hybrid_force(functional: str, libxc_id: int, charge: int) -> 
     pyscf = pytest.importorskip("pyscf")
     dft = pytest.importorskip("pyscf.dft")
     pyscf.lib.num_threads(1)
-    distance = 3.05
+    # At the shorter bond the D3 term is smaller than the total E/F tolerances.
+    distance = 4.5 if functional == "wb97x-d3" else 3.05
     atoms = (("Li", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, distance)))
     molecule = pyscf.gto.M(
         atom=atoms, basis="sto-3g", charge=charge, spin=charge, unit="bohr", verbose=0
@@ -63,13 +66,50 @@ def test_cpu_range_hybrid_force(functional: str, libxc_id: int, charge: int) -> 
     result = calculation.singlepoint(
         atoms, charge=charge, multiplicity=charge + 1, properties=("energy", "forces")
     )
-    assert result.energy == pytest.approx(reference.e_tot, abs=2.0e-6, rel=0)
-    assert result.forces is not None
     reference_gradient = reference.nuc_grad_method()
     reference_gradient.grid_response = True
-    np.testing.assert_allclose(
-        result.forces, -reference_gradient.kernel(), atol=4.0e-6, rtol=0
-    )
+    expected_energy = reference.e_tot
+    expected_gradient = reference_gradient.kernel()
+    if functional == "wb97x-d":
+        # Independent transcription of the Psi4 CHG pair expression. Use the
+        # tabulated Li/H values in atomic units and differentiate in R directly.
+        radius = 1.55902394092500 + 1.89161571498900
+        c6 = np.sqrt(2.7925856845186000e1 * 2.4283353778422600)
+        base = 6.0 * (radius / distance) ** 12
+        expected_energy -= c6 / distance**6 / (1 + base)
+        radial = 6 * c6 / distance**7 * (1 - base) / (1 + base) ** 2
+        correction_gradient = np.array([[0.0, 0.0, -radial], [0.0, 0.0, radial]])
+        expected_gradient += correction_gradient
+        assert result.dispersion is not None
+        assert result.dispersion.variant_identity == "chg-wb97x-d-v1"
+        assert result.dispersion.two_body_energy == pytest.approx(
+            -c6 / distance**6 / (1 + base), abs=2e-13, rel=0
+        )
+        np.testing.assert_allclose(
+            result.dispersion.gradient, correction_gradient, atol=2e-12, rtol=0
+        )
+    elif functional == "wb97x-d3":
+        # Independent simple-dftd3 1.6.0 at Li(0,0,0), H(0,0,4.5) bohr:
+        # ZeroDampingParam(s6=1, s8=1, rs6=1.281, rs8=1.094, alp=14, s9=0).
+        # Keep this oracle available in CPU CI without the optional wheel.
+        correction_energy = -2.1424479976657757e-05
+        radial_gradient = 3.990377001167854e-05
+        correction_gradient = np.array(
+            [[0.0, 0.0, radial_gradient], [0.0, 0.0, -radial_gradient]]
+        )
+        expected_energy += correction_energy
+        expected_gradient += correction_gradient
+        assert result.dispersion is not None
+        assert result.dispersion.energy == pytest.approx(
+            correction_energy, abs=2e-13, rel=0
+        )
+        assert result.dispersion.gradient is not None
+        np.testing.assert_allclose(
+            result.dispersion.gradient, correction_gradient, atol=2e-13, rtol=0
+        )
+    assert result.energy == pytest.approx(expected_energy, abs=2.0e-6, rel=0)
+    assert result.forces is not None
+    np.testing.assert_allclose(result.forces, -expected_gradient, atol=4.0e-6, rtol=0)
     step = 2.0e-4
     energies = [
         calculation.singlepoint(
