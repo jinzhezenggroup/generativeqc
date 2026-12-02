@@ -40,6 +40,7 @@ def _fleet_probe_library(
         return 0
 
     return SimpleNamespace(
+        generativeqc_method_from_name=policy_library.generativeqc_method_from_name,
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_ks_options_version=lambda: 1,
         generativeqc_resource_ks_matrix_provider_cuda_v1=matrix,
@@ -53,6 +54,7 @@ def _fleet_probe_library(
             name: getattr(native_probe, name)
             for name in (
                 "generativeqc_resource_ks_cuda_v1",
+                "generativeqc_resource_ks_cuda_v2",
                 "generativeqc_resource_quadrature_cuda_v1",
                 "generativeqc_resource_ledger_create_v1",
                 "generativeqc_resource_ledger_destroy_v1",

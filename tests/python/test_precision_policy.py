@@ -1536,7 +1536,7 @@ def cuda_constructor(
     library = policy_metadata(
         policy_library,
         generativeqc_ks_options_version=lambda: 1,
-        generativeqc_application_precision_version_v1=lambda: 1,
+        generativeqc_application_precision_version_v2=lambda: 2,
         generativeqc_method_available=available,
     )
     monkeypatch.setattr(_native, "load_library", lambda **kwargs: library)

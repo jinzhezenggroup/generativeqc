@@ -272,7 +272,7 @@ def test_split_hybrid_catalog_identity_mismatch_is_not_authorized(
         binding.identifier = graph.identifier.encode("utf-8")
         binding.identity = b"different-native-identity"
         binding.spin = 1
-        binding.correction_role = 0
+        binding.correction_role = 1  # CorrectionRole.NONE
         binding.facade_carrier = 0
         return _native.STATUS_SUCCESS
 

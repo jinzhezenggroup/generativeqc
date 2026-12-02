@@ -484,6 +484,7 @@ def test_deferred_cuda_library_records_the_actual_ecp_owners(
 ) -> None:
     """Implicit and explicit loads retain the same actual sizing provenance."""
     selected = SimpleNamespace(**vars(cuda_layout_library))
+    selected.generativeqc_method_from_name = library.generativeqc_method_from_name
     selected.generativeqc_resource_ks_cuda_host_fleet_v1 = (
         library.generativeqc_resource_ks_cuda_host_fleet_v1
     )
