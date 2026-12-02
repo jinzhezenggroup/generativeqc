@@ -2572,10 +2572,11 @@ def ks_resource_request(
                     "pbe0-uks",
                     "b3lyp-rks",
                     "b3lyp-uks",
+                    "r2scan-rks",
+                    "r2scan-uks",
                 )
                 and precision == "fp64"
                 and model.xc_schedule == "device_fused"
-                and not has_ecp
                 and hasattr(
                     library, "generativeqc_resource_ks_cuda_direct_host_fock_v1"
                 )
@@ -2622,7 +2623,19 @@ def ks_resource_request(
                         "all KS radial Fock host envelopes"
                         if radial_fock
                         else "all KS fitted Fock host envelopes",
-                        checked_bytes(sum(owner.host for owner in fock)),
+                        checked_bytes(
+                            sum(
+                                checked_bytes(
+                                    owner.host
+                                    + (
+                                        0
+                                        if radial_fock
+                                        else _ecp_workspace(item, library=library)
+                                    )
+                                )
+                                for owner, item in zip(fock, items, strict=True)
+                            )
+                        ),
                         "pageable",
                         first_phase,
                         last_phase,
@@ -2638,7 +2651,10 @@ def ks_resource_request(
                         "all KS Direct Fock host envelopes",
                         checked_bytes(
                             sum(
-                                _native_direct_host_fock(library, item)
+                                checked_bytes(
+                                    _native_direct_host_fock(library, item)
+                                    + _ecp_workspace(item, library=library)
+                                )
                                 for item in items
                             )
                         ),

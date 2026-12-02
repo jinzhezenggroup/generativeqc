@@ -2,6 +2,7 @@
 #include <stdexcept>
 
 #include "api/ks_cuda_host_budget.hpp"
+#include "dft/r2scan_rvv10_model.hpp"
 #include "methods/dft_method_preparation.hpp"
 
 namespace {
@@ -56,6 +57,66 @@ void test_exact_tuple() {
   fixture.descriptor.method = GENERATIVEQC_METHOD_PBE_UKS;
   fixture.plan.semilocal_family = dft::SemilocalFamily::Pbe;
   require(fixture.eligible(), "strict fitted PBE-UKS tuple was not admitted");
+
+  fixture.descriptor.method = GENERATIVEQC_METHOD_R2SCAN_RKS;
+  fixture.plan.spin_channels = 1;
+  fixture.plan.semilocal_family = dft::SemilocalFamily::R2scan;
+  fixture.options.resolved_fock_build->spec.spin = scf::FockSpin::Restricted;
+  require(fixture.eligible(), "strict fitted r2SCAN-RKS tuple was not admitted");
+
+  fixture.descriptor.method = GENERATIVEQC_METHOD_R2SCAN_UKS;
+  fixture.plan.spin_channels = 2;
+  fixture.options.resolved_fock_build->spec.spin = scf::FockSpin::Unrestricted;
+  require(fixture.eligible(), "strict fitted r2SCAN-UKS tuple was not admitted");
+
+  // Canonical r2SCAN+rVV10 (DF-J) requires the linked CUDA variational r2SCAN
+  // domain; explicit restricted Huckel cold guess is admitted on fitted RKS.
+  {
+    Fixture rvv10;
+    rvv10.descriptor.method = GENERATIVEQC_METHOD_PBE_RKS;
+    rvv10.plan.semilocal_family = dft::SemilocalFamily::R2scan;
+    rvv10.plan.nonlocal_correlation = true;
+    rvv10.plan.nonlocal_parameters = dft::nlc::kR2scanRvv10;
+    require(rvv10.eligible() == dft::kCudaR2scanVariational,
+            "canonical fitted r2SCAN+rVV10 RKS admission mismatch");
+
+    Fixture pbe_huckel;
+    pbe_huckel.descriptor.method = GENERATIVEQC_METHOD_PBE_RKS;
+    pbe_huckel.plan.semilocal_family = dft::SemilocalFamily::Pbe;
+    generativeqc_initial_guess_options seed{};
+    seed.kind = GENERATIVEQC_INITIAL_GUESS_HUCKEL;
+    pbe_huckel.descriptor.initial_guess = &seed;
+    scf::initial_guess::PreliminaryOptions huckel{};
+    huckel.kind = scf::initial_guess::PreliminaryKind::Huckel;
+    pbe_huckel.options.preliminary_guess = huckel;
+    require(pbe_huckel.eligible(), "fitted restricted Huckel cold guess was not admitted");
+  }
+
+  // Canonical WB97M-V and range-separated PBE (radial DF).
+  {
+    Fixture wb97;
+    wb97.descriptor.method = GENERATIVEQC_METHOD_PBE_RKS;
+    wb97.plan.semilocal_family = dft::SemilocalFamily::Wb97mv;
+    wb97.plan.range_exchange = true;
+    wb97.plan.nonlocal_correlation = true;
+    wb97.plan.short_range_exchange = 0.15;
+    wb97.plan.long_range_exchange = 1.0;
+    wb97.plan.range_omega = 0.3;
+    wb97.options.resolved_fock_build->spec.exchange = {true, -0.075, scf::FockOperator::FullRange,
+                                                       0.0, scf::FockApproximation::DensityFitted};
+    require(wb97.eligible(), "canonical fitted WB97M-V RKS was not admitted");
+
+    Fixture range_pbe;
+    range_pbe.descriptor.method = GENERATIVEQC_METHOD_PBE_UKS;
+    range_pbe.plan.spin_channels = 2;
+    range_pbe.plan.semilocal_family = dft::SemilocalFamily::Pbe;
+    range_pbe.plan.range_exchange = true;
+    range_pbe.plan.short_range_exchange = 0.0;
+    range_pbe.plan.long_range_exchange = 1.0;
+    range_pbe.plan.range_omega = 0.3;
+    range_pbe.options.resolved_fock_build->spec.spin = scf::FockSpin::Unrestricted;
+    require(range_pbe.eligible(), "canonical fitted range-PBE UKS was not admitted");
+  }
 }
 
 void test_fail_closed_variants() {
@@ -128,6 +189,29 @@ void test_fail_closed_variants() {
     fixture.options.resolved_fock_build->spec.coulomb.approximation = scf::FockApproximation::Exact;
     require(!fixture.eligible(), "Direct Coulomb tuple entered fitted admission");
   }
+  {
+    Fixture fixture;
+    generativeqc_initial_guess_options seed{};
+    seed.kind = GENERATIVEQC_INITIAL_GUESS_MINAO;
+    fixture.descriptor.initial_guess = &seed;
+    scf::initial_guess::PreliminaryOptions minao{};
+    minao.kind = scf::initial_guess::PreliminaryKind::Minao;
+    fixture.options.preliminary_guess = minao;
+    require(!fixture.eligible(), "exact-only MINAO guess entered fitted admission");
+  }
+  {
+    Fixture fixture;
+    fixture.descriptor.method = GENERATIVEQC_METHOD_LDA_UKS;
+    fixture.plan.spin_channels = 2;
+    fixture.options.resolved_fock_build->spec.spin = scf::FockSpin::Unrestricted;
+    generativeqc_initial_guess_options seed{};
+    seed.kind = GENERATIVEQC_INITIAL_GUESS_HUCKEL;
+    fixture.descriptor.initial_guess = &seed;
+    scf::initial_guess::PreliminaryOptions huckel{};
+    huckel.kind = scf::initial_guess::PreliminaryKind::Huckel;
+    fixture.options.preliminary_guess = huckel;
+    require(!fixture.eligible(), "unrestricted Huckel guess entered fitted admission");
+  }
 }
 
 void require_direct_host_admission(const generativeqc_method_descriptor& descriptor,
@@ -190,6 +274,26 @@ void test_direct_host_admission_includes_exact_pbe0_rks() {
   direct_pbe0.ks_options = &pbe0;
   // The admitted exact PBE0 RKS composition now shares the Direct lease.
   api::CudaKsHostInventory inventory(direct_pbe0, false);
+
+  generativeqc_method_descriptor direct_r2scan{};
+  direct_r2scan.struct_size = sizeof(direct_r2scan);
+  direct_r2scan.abi_version = GENERATIVEQC_ABI_VERSION;
+  direct_r2scan.method = GENERATIVEQC_METHOD_R2SCAN_RKS;
+  api::CudaKsHostInventory r2scan_inventory(direct_r2scan, false);
+
+  generativeqc_initial_guess_options huckel{};
+  huckel.struct_size = sizeof(huckel);
+  huckel.abi_version = GENERATIVEQC_ABI_VERSION;
+  huckel.kind = GENERATIVEQC_INITIAL_GUESS_HUCKEL;
+  direct_r2scan.initial_guess = &huckel;
+  api::CudaKsHostInventory r2scan_huckel(direct_r2scan, false);
+
+  generativeqc_initial_guess_options minao{};
+  minao.struct_size = sizeof(minao);
+  minao.abi_version = GENERATIVEQC_ABI_VERSION;
+  minao.kind = GENERATIVEQC_INITIAL_GUESS_MINAO;
+  direct_r2scan.initial_guess = &minao;
+  api::CudaKsHostInventory r2scan_minao(direct_r2scan, false);
 }
 
 }  // namespace
