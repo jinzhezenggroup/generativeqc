@@ -92,17 +92,16 @@ void run() {
                           record.record_json_count) == 0,
           "basis aliases did not transport the same exact canonical record");
   record_request.representation = GENERATIVEQC_BASIS_SPHERICAL;
-  require(
-      generativeqc_builtin_basis_record_query_v1(&record_request, &record) ==
-              GENERATIVEQC_STATUS_SUCCESS &&
-          std::string_view(record.record_json, record.record_json_count)
-                  .find("\"representation\":\"spherical\"") != std::string_view::npos &&
-          record_identity(std::string_view(record.record_json, record.record_json_count)) !=
-              record_identity(cartesian_record) &&
-          (record.record_json_count != cartesian_record_result.record_json_count ||
-           std::memcmp(record.record_json, cartesian_record_result.record_json,
-                       record.record_json_count) != 0),
-      "representation was omitted from the basis record identity");
+  require(generativeqc_builtin_basis_record_query_v1(&record_request, &record) ==
+                  GENERATIVEQC_STATUS_SUCCESS &&
+              std::string_view(record.record_json, record.record_json_count)
+                      .find("\"representation\":\"spherical\"") != std::string_view::npos &&
+              record_identity(std::string_view(record.record_json, record.record_json_count)) !=
+                  record_identity(cartesian_record) &&
+              (record.record_json_count != cartesian_record_result.record_json_count ||
+               std::memcmp(record.record_json, cartesian_record_result.record_json,
+                           record.record_json_count) != 0),
+          "representation was omitted from the basis record identity");
   const auto published_record = record;
   record_request.name = "custom-ecp-basis";
   record_request.name_count = std::strlen(record_request.name);
