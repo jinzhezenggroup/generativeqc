@@ -4,12 +4,13 @@
     {
       "name": "cuda-dev-fast",
       "displayName": "CUDA development (fast iteration)",
-      "description": "Explicit CUDA target, portable kernels, Ninja-controlled compile parallelism, and opt-in fast compiler mode.",
+      "description": "Explicit CUDA target, portable kernels, fast compiler mode, and no automatic Libxc catalog by default.",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/cuda-dev-fast",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "GENERATIVEQC_ENABLE_CUDA": "ON",
+        "GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT": "OFF",
         "GENERATIVEQC_AOT_SPLIT_COMPILE_THREADS": "2",
         "GENERATIVEQC_CUDA_SPLIT_COMPILE_THREADS": "2",
         "GENERATIVEQC_CUDA_FAST_COMPILE": "ON",

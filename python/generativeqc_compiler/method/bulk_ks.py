@@ -6,7 +6,7 @@ meta-GGA resolves on CPU/CUDA unless an explicit functional-
 specific defect is present in the Libxc blacklist.
 
 Backend resolution is semantic, not a claim that an installed library packages
-the executor. Native CUDA preparation requires the opt-in static provider and
+the executor. Native CUDA preparation requires the installed static provider and
 its strict-FP64, pure-semilocal execution contract; it never falls back to CPU.
 
 Qualification producers retain a stricter candidate entry point so regression

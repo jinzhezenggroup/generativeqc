@@ -237,7 +237,7 @@ def _capability_identity(record: Mapping[str, Any], source_identity: str) -> str
             "registration": {
                 key: value
                 for key, value in record.items()
-                if key not in ("graph_status", "graph_nodes")
+                if key not in ("graph_status", "graph_nodes", "pointwise_validated")
             },
             "source_identity": source_identity,
             "domain": libxc_bulk.BULK_SEMANTICS,
@@ -326,8 +326,12 @@ def _normalize_stage_evidence(
     return tuple(normalized)
 
 
-def _qualified_stages(evidence: tuple[StageEvidence, ...]) -> tuple[str, ...]:
-    qualified = set(BASE_QUALIFIED_STAGES)
+def _qualified_stages(
+    evidence: tuple[StageEvidence, ...], *, pointwise_validated: bool
+) -> tuple[str, ...]:
+    qualified = set(
+        BASE_QUALIFIED_STAGES if pointwise_validated else ("graph-imported",)
+    )
     by_stage = {item.stage: item for item in evidence}
     for stage in CAPABILITY_STAGES:
         if stage in qualified:
@@ -352,6 +356,9 @@ def _functional_capability(
     stage_evidence = _normalize_stage_evidence(
         identity, evidence, production_profile=production_profile
     )
+    # Older imported rows implicitly had the both-spin fixtures: their absence
+    # prevented those catalogs from importing a registration in the first place.
+    pointwise_validated = record.get("pointwise_validated", True)
     return BulkFunctionalCapability(
         name=record["name"],
         family=record["family"],
@@ -360,8 +367,13 @@ def _functional_capability(
         owner=record["owner"],
         flags=record["flags"],
         identity=identity,
-        qualified_stages=_qualified_stages(stage_evidence),
+        qualified_stages=_qualified_stages(
+            stage_evidence, pointwise_validated=pointwise_validated
+        ),
         stage_evidence=stage_evidence,
+        claim_level=CLAIM_LEVEL if pointwise_validated else "graph-imported",
+        validated_outputs=VALIDATED_OUTPUTS if pointwise_validated else (),
+        evidence=POINTWISE_EVIDENCE if pointwise_validated else "",
     )
 
 
@@ -431,7 +443,7 @@ def claimable_components(
     families: tuple[str, ...] = ("lda", "gga"),
     supported_ingredients: tuple[str, ...] | None = None,
 ) -> tuple[str, ...]:
-    """Return pointwise-qualified IDs within an optionally supported feature set.
+    """Return semilocal Graph IDs within an optionally supported feature set.
 
     The ingredient filter is representation admission only. It does not promote
     production-domain evaluation, molecular SCF, forces, or public methods.
@@ -456,6 +468,7 @@ def claimable_components(
         capability.name
         for capability in available_capabilities()
         if capability.family in requested
+        and "XC_FLAGS_VV10" not in capability.flags
         and (
             supported is None or frozenset(capability.required_ingredients) <= supported
         )

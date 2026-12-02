@@ -27,8 +27,15 @@ from generativeqc_compiler.xc.density_work import (
     DENSITY_WORK_DOMAIN,
     DENSITY_WORK_DOMAIN_VERSION,
 )
+from generativeqc_compiler.xc.host_range_point import (
+    DOMAIN as RANGE_WORK_DOMAIN,
+)
+from generativeqc_compiler.xc.host_range_point import (
+    DOMAIN_VERSION as RANGE_WORK_VERSION,
+)
 from generativeqc_compiler.xc.libxc_work import LIBXC_WORK_DOMAIN_VERSION
 
+from .host_range_point import find_point as find_range_point
 from .ks_execution import compile_ks_execution_plan
 from .spec import SemilocalXCPrimitive
 from .stationary_cuda import (
@@ -48,6 +55,9 @@ from .stationary_cuda import (
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from .ks_execution import KsExchangeContribution, KsExecutionPlan
+    from .nonlocal_correlation import NonlocalCorrelationPrimitive
 
 
 NATIVE_RVV10_PROFILES = ("r2scan_rvv10_rks", "r2scan_rvv10_uks")
@@ -88,6 +98,8 @@ def native_stationary_model(profile: str) -> tuple[int, int, Fraction, Fraction]
     functional = semilocal.functional
     actual = dict(functional.components)
     if profile.startswith("libxc_"):
+        if point := find_range_point(plan):
+            return point.code, RANGE_WORK_VERSION, Fraction(1), Fraction(1)
         if (
             plan.nonlocal_correlation
             or plan.post_scf
@@ -162,7 +174,7 @@ def native_stationary_model(profile: str) -> tuple[int, int, Fraction, Fraction]
 def emit_native_stationary_profile_cuda(
     profile: str,
     *,
-    staged_point: bool = False,
+    staged_point: bool | None = None,
     source_cache: Path | None = None,
     variational_r2scan: bool = False,
     variational_split_hybrid: bool = False,
@@ -176,6 +188,11 @@ def emit_native_stationary_profile_cuda(
     if profile not in NATIVE_STATIONARY_CUDA_PROFILES:
         raise ValueError(f"unsupported native stationary CUDA profile: {profile}")
     selected = native_stationary_profile(profile)
+    range_point = selected.point_model == RANGE_WORK_DOMAIN
+    if staged_point is None:
+        staged_point = range_point
+    if range_point and not staged_point:
+        raise ValueError("native range stationary profiles require staged points")
     revised_nonlocal = profile in NATIVE_RVV10_PROFILES
     variational_r2scan = variational_r2scan or revised_nonlocal
     record = next(
@@ -311,37 +328,22 @@ def emit_native_stationary_profile_cuda(
         domain_literal = split_domain
         domain_header = '#include "dft/split_hybrid_cuda_domain.hpp"\n'
     execution = compile_ks_execution_plan(plan.method)
-    ranged = {
-        term.operator: term
-        for term in execution.exchange
-        if term.operator != "full-range"
-    }
-    sr = ranged.get("short-range")
-    lr = ranged.get("long-range")
-    if (sr is None) != (lr is None) or (
-        sr is not None and lr is not None and sr.omega != lr.omega
-    ):
-        raise ValueError("native stationary range graph requires matched SR/LR")
-    nlc = execution.nonlocal_correlation
+    sr, lr, nlc, radial_terms = _stationary_radial_terms(execution)
+    if sr is not None and (lr is None or sr.omega != lr.omega):
+        raise ValueError("native stationary range graph requires a matching LR term")
     if revised_nonlocal and (
-        nlc is None or nlc.spec.variant != RVV10 or ranged or plan.exchange is not None
+        nlc is None or nlc.spec.variant != RVV10 or lr or plan.exchange is not None
     ):
         raise ValueError("native r2SCAN+rVV10 requires rVV10 without exact exchange")
-    if not revised_nonlocal and bool(ranged) != bool(nlc):
+    if (
+        not revised_nonlocal
+        and bool(lr) != bool(nlc)
+        and not find_range_point(execution)
+    ):
         raise ValueError(
             "native stationary composite requires complete range/VV10 providers"
         )
-    range_values = ", ".join(
-        exact_cuda_literal(value)
-        for value in (
-            sr.coefficient if sr else 0,
-            lr.coefficient if lr else 0,
-            sr.omega if sr else 0,
-            nlc.spec.b if nlc else 0,
-            nlc.spec.c if nlc else 0,
-            nlc.coefficient if nlc else 0,
-        )
-    )
+    range_values = ", ".join(map(exact_cuda_literal, radial_terms))
     # Partition response has no XC or spin dependence. Every admitted native
     # profile shares the existing large-system crossover and resource guards.
     metadata = f"""
@@ -403,6 +405,30 @@ const CudaStationaryBinding& native_stationary_profile_{profile_name}() {{
     )
 
 
+def _stationary_radial_terms(
+    execution: KsExecutionPlan,
+) -> tuple[
+    KsExchangeContribution | None,
+    KsExchangeContribution | None,
+    NonlocalCorrelationPrimitive | None,
+    tuple[Fraction | int, ...],
+]:
+    """Extract the authenticated exchange and nonlocal sources independently."""
+    ranged = {term.operator: term for term in execution.exchange}
+    sr = ranged.get("short-range")
+    lr = ranged.get("long-range")
+    nlc = execution.nonlocal_correlation
+    values = (
+        sr.coefficient if sr else 0,
+        lr.coefficient if lr else 0,
+        lr.omega if lr else 0,
+        nlc.spec.b if nlc else 0,
+        nlc.spec.c if nlc else 0,
+        nlc.coefficient if nlc else 0,
+    )
+    return sr, lr, nlc, values
+
+
 @cache
 def native_stationary_shared_contract(profile: str) -> dict:
     """Authenticate the actual force-consumer ABI independently of XC identity.
@@ -419,7 +445,7 @@ def native_stationary_shared_contract(profile: str) -> dict:
     semilocal = execution.semilocal
     if not isinstance(semilocal, SemilocalXCPrimitive):
         raise TypeError("shared CUDA profiles require audited XC components")
-    # This also rejects unregistered recipes, range terms and corrections.
+    # This also rejects unregistered recipes and unsupported corrections.
     native_stationary_model(profile)
     from .stationary_cuda import stationary_aot_profile_weight_programs
 
@@ -427,7 +453,18 @@ def native_stationary_shared_contract(profile: str) -> dict:
         "schema": "generativeqc.stationary-shared-consumer.v1",
         "ingredients": semilocal.functional.ingredients,
         "spin_blocks": plan.spin_blocks,
-        "sources": stationary_runtime_sources(plan),
+        "sources": stationary_runtime_sources(plan, include_external=True),
+        # Only SR/LR weights are compiled into the correction transport. VV10
+        # parameters are read from each immutable scientific registration.
+        **(
+            {
+                "radial_exchange": tuple(
+                    map(str, _stationary_radial_terms(execution)[3][:2])
+                )
+            }
+            if execution.exchange and execution.exchange[-1].omega
+            else {}
+        ),
         "weights": stationary_aot_profile_weight_programs(profile),
         "reduction": plan.reduction_program(atoms=1).logical_hash,
         "partition_iterations": QUALIFIED_PARTITION_ITERATIONS,
@@ -451,6 +488,10 @@ def emit_native_stationary_profile_cpp(profile: str) -> str:
     # The shared consumer owns integral weights, while each registration must
     # still authenticate the same physical EXX fraction in its public model.
     full_range = exact_cuda_literal(plan.exchange.coefficient if plan.exchange else 0)
+    _, _, _, radial = _stationary_radial_terms(compile_ks_execution_plan(plan.method))
+    range_fields = (
+        ", " + ", ".join(map(exact_cuda_literal, radial)) if any(radial) else ""
+    )
     identity = canonical_hash(
         {
             "schema": "generativeqc.stationary-staged-binding.v1",
@@ -478,7 +519,7 @@ const CudaStationaryBinding& native_stationary_profile_{profile}() {{
     value.source_identity = {json.dumps(identity)};
     value.model = {{{functional}U, {domain}U, {plan.spin_blocks}U,
                     {QUALIFIED_PARTITION_ITERATIONS}U,
-                    {exact_cuda_literal(exchange)}, {exact_cuda_literal(correlation)}, {full_range}}};
+                    {exact_cuda_literal(exchange)}, {exact_cuda_literal(correlation)}, {full_range}{range_fields}}};
     value.point_program = generated::automatic_cuda_point_entry({functional}U);
     return value;
   }}();
@@ -523,6 +564,11 @@ def native_stationary_package_sources(
         raise ValueError("invalid native stationary package profiles")
     if set(fused_profiles) - set(profiles):
         raise ValueError("fused profiles must belong to the selected force package")
+    if any(
+        native_stationary_profile(profile).point_model == RANGE_WORK_DOMAIN
+        for profile in fused_profiles
+    ):
+        raise ValueError("native range stationary profiles require staged points")
     sources = {}
     variational = native_stationary_variational_profiles(
         include_variational_r2scan=include_variational_r2scan,
