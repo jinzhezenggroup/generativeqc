@@ -202,9 +202,7 @@ class NativeD3SecondOrder:
         reference_entries = pairs * D3_REFERENCE_SLOTS**2
         if reference_entries > max_work:
             raise ValueError("D3 table generation exceeds work budget")
-        table_reserve = 32 * 8 * (
-            reference_entries + numbers.size * D3_REFERENCE_SLOTS
-        )
+        table_reserve = 32 * 8 * (reference_entries + numbers.size * D3_REFERENCE_SLOTS)
         if table_reserve >= max_generation_bytes:
             raise MemoryError(
                 "D3 table-generation workspace exceeds max_generation_bytes"
