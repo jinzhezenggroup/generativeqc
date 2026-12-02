@@ -456,3 +456,76 @@ def test_oversized_search_preserves_original_when_no_plan_is_admissible(
     assert plan.program.logical_hash == source.logical_hash
     assert plan.after == plan.before
     assert any(reason in decision.reason for decision in plan.decisions)
+
+
+def test_actionable_producers_are_not_starved_by_opaque_inputs() -> None:
+    """Finite candidate budgets inspect rewriteable producers before opaque inputs."""
+    o = IndexSpace("o", "occupied", 2)
+    v = IndexSpace("v", "virtual", 5)
+    left = _input("left", (v, v))
+    right = _input("right", (v, v))
+    tau = _input("tau", (o, o, v, v))
+    # Add 40 unrelated degree-4 opaque inputs ahead of the rewriteable producer
+    # so topological order alone would exhaust default max_candidates=32.
+    extras = [_input(f"opaque_{i}", (o, o, v, v)) for i in range(40)]
+    dense = einsum("ac,bd->abcd", left, right)
+    ladder = einsum("abcd,ijcd->ijab", dense, tau)
+    outputs = {"ladder": ladder, **{f"keep_{i}": node for i, node in enumerate(extras)}}
+    program = Program(outputs)
+    plan = plan_materializations(program, allow_reassociation=True, max_candidates=4)
+    assert _selected(plan)
+    assert dense not in plan.program.live_nodes
+
+
+def test_evaluation_extents_price_symbolic_fixtures_without_mutating_shapes() -> None:
+    """Symbolic runtime-shape fixtures can price work at representative ratios."""
+    from generativeqc_compiler.cc.doubles import build_ccsd_program
+
+    from tools.generativeqc_cc.oracle import dense_feeds, random_case
+
+    # At (2, 3), v < o^2 causes concrete work to reject W_abef distribution.
+    small = build_ccsd_program(2, 3, form="shared", diagnostics=False)
+    concrete = plan_materializations(small, allow_reassociation=True)
+    assert not _selected(concrete)
+    # Pricing at representative molecular extents (4, 16) selects the exact
+    # distribute-add-einsum rewrite while preserving all (2, 3) TensorSpecs.
+    symbolic = plan_materializations(
+        small,
+        allow_reassociation=True,
+        evaluation_extents={"occupied": 4, "virtual": 16},
+    )
+    selected = _selected(symbolic)
+    assert any(d.rule == "distribute-add-einsum" for d in selected)
+    assert symbolic.after.materialized_bytes < symbolic.before.materialized_bytes
+    assert all(
+        symbolic.program.outputs[name].spec == small.outputs[name].spec
+        for name in small.outputs
+    )
+    assert selected[0].request is not None and selected[0].request.to_payload()[
+        "constraints"
+    ]["evaluation_extents"] == {"occupied": 4, "virtual": 16}
+    feeds = dense_feeds(*random_case(2, 3, 3472))
+    before_out = execute(small, feeds).outputs
+    after_out = execute(symbolic.program, feeds).outputs
+    for name in small.outputs:
+        np.testing.assert_allclose(
+            after_out[name], before_out[name], rtol=2e-13, atol=2e-13
+        )
+
+
+@pytest.mark.parametrize(
+    "extents",
+    [
+        {"unknown": 4},
+        {"occupied": 0},
+        {"occupied": -2},
+        {"occupied": True},
+        [("occupied", 4)],
+    ],
+)
+def test_invalid_evaluation_extents_fail_closed(extents: typing.Any) -> None:
+    program, _ = _ladder()
+    with pytest.raises((TypeError, ValueError)):
+        plan_materializations(program, evaluation_extents=extents)
+    with pytest.raises((TypeError, ValueError)):
+        materialization_footprint(program, evaluation_extents=extents)
