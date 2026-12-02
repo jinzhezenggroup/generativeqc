@@ -636,33 +636,41 @@ def _with_native_cpu_preliminary_resources(
     """Use the runtime's per-item layout without constructing native handles.
 
     The automatic query resolves the provider and its layout together.
-    A selected Direct CPU runtime requires its composed inventory, so a missing
-    ABI cannot change the plan to a separate leaf quote. Offline planning and
-    other providers keep their own sizing contracts; rejected or malformed
-    receipts never restart sizing.
+    Selected Direct and fitted CPU runtimes require their composed inventory,
+    so a missing ABI cannot change the plan to a separate leaf quote. Offline
+    planning and other providers keep their own sizing contracts; rejected or
+    malformed receipts never restart sizing.
     """
     if (
         calculator._library is None
         or request.identity.backend != "cpu"
         or request.identity.precision != "fp64"
-        or calculator._density_fitting_mode != _native.DENSITY_FITTING_NONE
     ):
         return None
     direct_owner = request.identity.provider in (
         "native-hf-direct-v1",
         "native-ks-direct-v1",
     )
+    fitted_owner = request.identity.provider in (
+        "native-hf-df-v1",
+        "native-ks-fitted-v1",
+    )
+    fitted_huckel = fitted_owner and policy.kind == "huckel"
+    if (
+        calculator._density_fitting_mode != _native.DENSITY_FITTING_NONE
+        and not fitted_huckel
+    ):
+        return None
+    cpu_owner = direct_owner or fitted_huckel
     automatic = getattr(calculator, "_automatic_initial_guess", False)
-    if automatic and (not direct_owner or not _uses_native_automatic_cpu(calculator)):
+    if automatic and (not cpu_owner or not _uses_native_automatic_cpu(calculator)):
         return None
     version = 2 if automatic else 1
     symbol = f"generativeqc_resource_preliminary_cpu_shape_v{version}"
     query = getattr(calculator._library, symbol, None)
     if query is None:
-        if direct_owner:
-            raise NotImplementedError(
-                f"Direct CPU preliminary inventory requires {symbol}"
-            )
+        if cpu_owner:
+            raise NotImplementedError(f"CPU preliminary inventory requires {symbol}")
         return None
     from generativeqc_compiler.common.resources import (
         ResourceEstimate,

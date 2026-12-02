@@ -544,6 +544,18 @@ class HostResources {
       handle_{nullptr, generativeqc_host_resources_destroy_v1};
 };
 
+/** @native-contract generativeqc::KsDiagnostics
+ * @behavior Own the last physical KS summary and iteration history copied by Calculation.
+ * @outputs summary carries aggregate diagnostics; iterations contains physical SCF rows in report
+ * order.
+ * @lifetime Values remain valid independently of the Calculation and its Context.
+ * @units Energies are in Hartree; density and residual conventions follow the native records.
+ */
+struct KsDiagnostics {
+  generativeqc_ks_diagnostic summary{};
+  std::vector<generativeqc_ks_iteration> iterations;
+};
+
 /** Native single-system plan; context must outlive it. Unsupported properties
  * fail before
  * execution, and absent forces are represented explicitly. */
@@ -585,9 +597,10 @@ class Calculation {
       check(generativeqc_calculation_prepare(context_, system.get(), &method, &handle_));
   }
   /** @native-contract generativeqc::Calculation::Calculation-host-resources
-   * @behavior Prepare all-electron Direct FP64 CPU RHF/UHF with a shared host lease.
+   * @behavior Prepare qualified FP64 CPU RHF/UHF (Direct all-electron/ECP or all-electron
+   * CPU density-fitted, with admitted preliminary guesses) under a shared host lease.
    * @inputs Supply a live context, system, method descriptor and host cap. The v1 C
-   * admission rules apply; no fitting, ECP, or preliminary guess provider is allowed.
+   * admission rules apply.
    * @lifetime The lease survives closing the metadata handle and ends with the calculation.
    * The context must outlive the calculation.
    * @errors Throws Error with native detail on capacity or preparation failure.
@@ -673,6 +686,34 @@ class Calculation {
     generativeqc_property_flags properties{};
     check(generativeqc_calculation_get_supported_properties_v1(handle_, &properties));
     return properties;
+  }
+
+  /** @native-contract generativeqc::Calculation::ks_diagnostics
+   * @behavior Copy the last completed KS summary and its physical iteration history.
+   * @inputs Live Calculation; non-KS or execution without a completed record returns nullopt.
+   * @outputs Owns the summary and all history rows; no native buffers remain borrowed.
+   * @lifetime The result survives later execution and owner destruction.
+   * @errors Throws Error on query failure other than NOT_IMPLEMENTED; allocation can throw.
+   * @execution Synchronous; serialize with execution and destruction of the same owner.
+   * @units Energies in Hartree; see native descriptor for density and residual semantics.
+   */
+  [[nodiscard]] std::optional<KsDiagnostics> ks_diagnostics() const {
+    KsDiagnostics result;
+    result.summary.struct_size = sizeof(result.summary);
+    result.summary.abi_version = GENERATIVEQC_ABI_VERSION;
+    const auto status =
+        generativeqc_calculation_get_ks_diagnostic(handle_, &result.summary, nullptr, 0);
+    if (status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED) return std::nullopt;
+    check(status);
+    result.iterations.resize(result.summary.history_count);
+    for (auto& record : result.iterations) {
+      record.struct_size = sizeof(record);
+      record.abi_version = GENERATIVEQC_ABI_VERSION;
+    }
+    if (!result.iterations.empty())
+      check(generativeqc_calculation_get_ks_diagnostic(
+          handle_, &result.summary, result.iterations.data(), result.summary.history_count));
+    return result;
   }
 
   /** @native-contract generativeqc::Calculation::initial_guess_diagnostic
@@ -921,6 +962,35 @@ class Batch {
     check(generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1(
         context.get(), handles.data(), static_cast<std::uint32_t>(handles.size()), &method, &name,
         flags, resources.get(), maximum_bytes, properties, &batch.handle_));
+    return batch;
+  }
+
+  /** @native-contract generativeqc::Batch::prepare_with_host_resources
+   * @behavior Own a qualified FP64 CPU RHF/UHF batch under a shared host lease.
+   * @inputs Live CPU context, validated systems, HF method descriptor (Direct all-electron
+   * or scalar ECP, or all-electron CPU density-fitted, plus admitted preliminary guesses),
+   * host pool, local byte cap <= INT64_MAX, and ordinary HF batch flags.
+   * @outputs Returns the owning batch covering energy and analytic force replay.
+   * @lifetime Copies inputs and shares the ledger; destroying resources does not close the batch.
+   * The context must outlive the returned Batch.
+   * @errors Throws Error with native detail on invalid input, unqualified method, or short
+   * capacity; no alternate retry is attempted.
+   * @execution Synchronous preparation; replay serializes with other users of the pool's scratch.
+   * @units Coordinate lengths in Bohr, energies in Hartree, forces in Hartree/Bohr, caps in bytes.
+   */
+  static Batch prepare_with_host_resources(
+      Context& context, std::span<const System* const> systems,
+      const generativeqc_method_descriptor& method, const HostResources& resources,
+      std::uint64_t maximum_bytes,
+      generativeqc_batch_flags flags = GENERATIVEQC_BATCH_ENABLE_WARM_STARTS) {
+    Batch batch;
+    batch.atom_counts_.resize(systems.size());
+    const auto handles = batch.batch_system_handles(systems);
+    const auto status = generativeqc_batch_prepare_with_host_resources_v1(
+        context.get(), handles.data(), static_cast<std::uint32_t>(handles.size()), &method, flags,
+        resources.get(), maximum_bytes, &batch.handle_);
+    if (status != GENERATIVEQC_STATUS_SUCCESS)
+      throw Error(status, generativeqc_context_get_last_detail(context.get()));
     return batch;
   }
 

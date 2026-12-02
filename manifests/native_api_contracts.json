@@ -266,6 +266,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc::Batch::prepare_with_host_resources": {
+      "kind": "cpp-operation",
+      "header": "include/generativeqc/generativeqc.hpp",
+      "signature_sha256": "08ff9588e65e592333a0090702122724683645c263a5cec899d245d97a855bdb",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc::Batch::set_warm_start_updates": {
       "kind": "cpp-operation",
       "header": "include/generativeqc/generativeqc.hpp",
@@ -452,6 +468,22 @@
       "kind": "cpp-operation",
       "header": "include/generativeqc/generativeqc.hpp",
       "signature_sha256": "73b4976eba24fe64903c981e24093c92f0d86b8450711e08b9d6b71c0eee3a22",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc::Calculation::ks_diagnostics": {
+      "kind": "cpp-operation",
+      "header": "include/generativeqc/generativeqc.hpp",
+      "signature_sha256": "81e068cae98db52c33e22fa59bfb06d77a018b5e5e67fe6d4d6a873f8863c0cf",
       "required_facets": [
         "behavior",
         "errors",
@@ -1035,6 +1067,25 @@
       ],
       "fields": [],
       "field_declarations": []
+    },
+    "generativeqc::KsDiagnostics": {
+      "kind": "cpp-type",
+      "header": "include/generativeqc/generativeqc.hpp",
+      "signature_sha256": "f9b8c6a3c59eace22699ec623024d87b1b4a1de3ca01ca7a8148532f34b7bca3",
+      "required_facets": [
+        "behavior",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [
+        "summary",
+        "iterations"
+      ],
+      "field_declarations": [
+        "generativeqc_ks_diagnostic summary { } ;",
+        "std :: vector < generativeqc_ks_iteration > iterations ;"
+      ]
     },
     "generativeqc::System": {
       "kind": "cpp-type",
@@ -1802,6 +1853,22 @@
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",
       "signature_sha256": "388884a6bbf470138796df808025d8ab883e61ac069e7390e122a759ef817e38",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_batch_prepare_with_host_resources_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "729ee046c7cc02c68573b40757ca54389c5e4bb4565c0ea3f5376947f7d698fa",
       "required_facets": [
         "behavior",
         "errors",
@@ -3853,6 +3920,36 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_response_block_solve_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "8314f204555f73a13a51b943b0673ac720e0eea1a245de9bd6ab00d8b7a28ff4",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_response_block_workspace_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "85e165ffb2ac6fced477fd2ff806f35ecb97d2fc298f27534e4f1dc2687ce1c7",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "outputs"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_response_gmres_workspace_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",
@@ -3994,6 +4091,21 @@
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",
       "signature_sha256": "75c25b162ab951df5ebdaaaf1bc9924c41da9c7c388df3e5db0df66158362f23",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_response_recycled_sequence_solve_v2": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "7a223056bbd78503136073bae8549128353d2c0747e4793d6ade96012d41d251",
       "required_facets": [
         "behavior",
         "errors",

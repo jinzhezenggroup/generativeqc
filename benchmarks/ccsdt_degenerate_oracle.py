@@ -1,7 +1,6 @@
 """Pin exact tetrahedral methane with corrected PySCF triples Lambda."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from pyscf.cc import ccsd_t_lambda
 from pyscf.grad import ccsd_t
 
 from benchmarks._retention import raw_output_path
+from tools.basis_pack_provenance import original_basis_pack_sha256
 
 
 def main() -> None:
@@ -19,9 +19,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=raw_output_path, required=True)
     args = parser.parse_args()
-    pack = (
-        Path(__file__).resolve().parents[1] / "python/generativeqc/data/basis_pack.json"
-    )
+    pack = Path(__file__).resolve().parents[1] / "data/basis_pack.json"
     elements = json.loads(pack.read_text())["bases"]["sto-3g"]["elements"]
     basis = {
         gto.mole._symbol(int(z)): [
@@ -67,7 +65,7 @@ def main() -> None:
     record = {
         "schema": "generativeqc.ccsdt-degenerate-oracle.v1",
         "pyscf": pyscf.__version__,
-        "basis_pack_sha256": hashlib.sha256(pack.read_bytes()).hexdigest(),
+        "basis_pack_sha256": original_basis_pack_sha256(pack),
         "units": {"coordinates": "bohr", "energy": "hartree", "forces": "hartree/bohr"},
         "inputs": atoms,
         "orbital_energies": hf.mo_energy.tolist(),

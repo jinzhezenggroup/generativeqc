@@ -251,10 +251,7 @@ def test_complete_wb97mv_native_force_matches_independent_oracle(
     from pyscf.data.elements import charge
 
     pack = json.loads(
-        (
-            Path(__file__).resolve().parents[2]
-            / "python/generativeqc/data/basis_pack.json"
-        ).read_text()
+        (Path(__file__).resolve().parents[2] / "data/basis_pack.json").read_text()
     )
     basis = {
         symbol: [

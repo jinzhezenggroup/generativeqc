@@ -776,6 +776,31 @@ int generativeqc_resource_ks_cuda_rebuild_v1(std::size_t nao, std::size_t atoms,
 #endif
 }
 
+/** Authoritative CPU VV10/rVV10 pair admission query matching Vv10Plan::prepare.
+ * Returns [admission_bytes, retained_bytes] where admission_bytes is the exact
+ * 12-array Vv10Plan::resource_usage requirement checked against nonlocal_limit
+ * and retained_bytes is the 6-array persistent Vv10Plan footprint. */
+GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_cpu_nonlocal_v1(
+    std::size_t points, std::size_t tile_points, std::uint64_t nonlocal_limit,
+    std::uint64_t* output, std::size_t count) {
+  if (!output || count != 2 || !points || points > std::numeric_limits<std::uint32_t>::max() / 3u ||
+      !tile_points || tile_points > std::numeric_limits<std::uint32_t>::max() || !nonlocal_limit)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  try {
+    using namespace generativeqc;
+    const auto vv10 = dft::nlc::Vv10Plan::resource_usage(
+        GENERATIVEQC_BACKEND_CPU_REFERENCE, static_cast<std::uint32_t>(points),
+        static_cast<std::uint32_t>(tile_points), nonlocal_limit);
+    if (vv10.workspace_bytes > nonlocal_limit) return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    const auto retained = runtime::size_mul(static_cast<std::uint64_t>(points), 48u);
+    output[0] = vv10.workspace_bytes;
+    output[1] = retained;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(nullptr);
+  }
+}
+
 /** Canonical r2SCAN+rVV10 or WB97M-V with an optional second grid. The VV10
  * provider bound covers the KS resident pair arena, not the grid/XC lease.
  * The optional extra quadrature peak includes the second retained grid. */
@@ -1756,7 +1781,8 @@ static int ks_cpu_fleet(
     const std::uint64_t* shapes, std::size_t shape_count, std::uint64_t workspace_floor,
     std::uint64_t packed_cap, std::uint64_t* values, std::size_t value_count, bool forces = false,
     bool fitted = false,
-    std::uint64_t ao_cache_bytes = generativeqc::scf::defaults::legacy_cpu_rks_ao_cache_bytes) {
+    std::uint64_t ao_cache_bytes = generativeqc::scf::defaults::legacy_cpu_rks_ao_cache_bytes,
+    bool df_exchange = false) {
   const std::size_t item_width = fitted ? 22 : 17;
   if (!shapes || !shape_count || shape_count % item_width || !values) return -1;
   const auto item_count = shape_count / item_width;
@@ -1785,7 +1811,8 @@ static int ks_cpu_fleet(
               workspace != item.ecp_workspace)
             throw std::invalid_argument("CPU DF KS fleet requires the native ECP workspace");
         }
-        item.cpu_df = scf::CpuKsDfHostShape{shape[17], shape[18], shape[19], shape[20], shape[21]};
+        item.cpu_df = scf::CpuKsDfHostShape{shape[17], shape[18], shape[19],
+                                            shape[20], shape[21], df_exchange};
       }
       return item;
     };
@@ -1862,6 +1889,20 @@ int generativeqc_resource_ks_cpu_df_force_fleet_v1(const std::uint64_t* shapes,
                                                    std::uint64_t* values, std::size_t value_count) {
   if (generativeqc::scf::cpu_materialized_df_derivatives_requested()) return 2;
   return ks_cpu_fleet(shapes, shape_count, workspace_floor, 0, values, value_count, true, true);
+}
+
+/** Distinct CPU DF-JK hybrid fleet capacity (explicit PBE0 RKS/UKS).
+ * Charges CPU exchange application and reverse-weight derivative scratch
+ * without substituting DF-J or Direct ERIs. Return 2 when diagnostic
+ * materialized DF derivatives are requested. */
+GENERATIVEQC_API int generativeqc_resource_ks_cpu_df_jk_fleet_v1(
+    const std::uint64_t* shapes, std::size_t shape_count, std::uint64_t workspace_floor,
+    std::uint32_t native_forces, std::uint64_t ao_cache_bytes, std::uint64_t* values,
+    std::size_t value_count) {
+  if (native_forces > 1 || ao_cache_bytes > std::numeric_limits<std::size_t>::max()) return -1;
+  if (generativeqc::scf::cpu_materialized_df_derivatives_requested()) return 2;
+  return ks_cpu_fleet(shapes, shape_count, workspace_floor, 0, values, value_count,
+                      native_forces != 0, true, ao_cache_bytes, true);
 }
 
 /** Same host shape and transactional output layout, for caller-validated

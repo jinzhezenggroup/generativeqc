@@ -134,6 +134,7 @@ _CPU_PACKED_FORCE_FLEET_SYMBOL = "generativeqc_resource_ks_cpu_packed_force_flee
 _CPU_FORCE_FLEET_SYMBOL = "generativeqc_resource_ks_cpu_force_fleet_v1"
 _CPU_DF_FLEET_SYMBOL = "generativeqc_resource_ks_cpu_df_fleet_v1"
 _CPU_DF_FORCE_FLEET_SYMBOL = "generativeqc_resource_ks_cpu_df_force_fleet_v1"
+_CPU_DF_JK_FLEET_SYMBOL = "generativeqc_resource_ks_cpu_df_jk_fleet_v1"
 
 
 def native_cpu_df_program(request: ResourceRequest) -> bytes | None:
@@ -144,6 +145,8 @@ def native_cpu_df_program(request: ResourceRequest) -> bytes | None:
     if controls.get("fleet_inventory") not in (
         "native-cpu-df-v1",
         "native-cpu-df-force-v1",
+        "native-cpu-df-jk-v1",
+        "native-cpu-df-jk-force-v1",
         "native-cpu-df-r2scan3c-v1",
         "native-cpu-df-r2scan3c-force-v1",
     ):
@@ -226,25 +229,86 @@ def _cpu_host_shape(
     return tuple(checked_bytes(value, "KS host shape") for value in dimensions)
 
 
+def _cpu_nonlocal_admission(
+    library: typing.Any,
+    *,
+    points: int,
+    tile_points: int,
+    limit: int,
+    retained: int,
+) -> int:
+    """Enforce Vv10Plan::prepare's authoritative 12-array CPU admission limit."""
+    query = getattr(library, "generativeqc_resource_ks_cpu_nonlocal_v1", None)
+    if query is None:
+        if library is not None:
+            raise _MissingCpuKsInventory(
+                "selected library lacks the CPU KS nonlocal admission query "
+                "generativeqc_resource_ks_cpu_nonlocal_v1"
+            )
+        required = byte_product(8, points, 12)
+        if required > limit:
+            raise ValueError(
+                "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
+            )
+        return required
+    query.argtypes = [
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.c_size_t,
+    ]
+    query.restype = ctypes.c_int
+    from . import _native
+
+    output = (ctypes.c_uint64 * 2)()
+    status = query(points, tile_points, limit, output, len(output))
+    if status == _native.STATUS_OUT_OF_MEMORY:
+        raise ValueError(
+            "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
+        )
+    if status != _native.STATUS_SUCCESS:
+        raise ValueError("native CPU KS nonlocal admission rejected shape or capacity")
+    admission = checked_bytes(int(output[0]), "KS nonlocal admission")
+    native_retained = checked_bytes(int(output[1]), "KS nonlocal retained")
+    if admission > limit or native_retained != retained:
+        raise ValueError(
+            "native CPU KS nonlocal admission returned inconsistent capacity"
+        )
+    return admission
+
+
 def _cpu_host_result(
     values: typing.Sequence[int],
     model: typing.Any,
     *,
     check_nonlocal_budget: bool = True,
+    item: typing.Any = None,
+    library: typing.Any = None,
 ) -> dict[str, int]:
     """Decode capacities without waiving the explicit nonlocal sub-budget."""
     inventory = {
         key: checked_bytes(value, f"KS {key}")
         for key, value in zip(_CPU_HOST_INVENTORY_KEYS, values, strict=True)
     }
-    if (
-        check_nonlocal_budget
-        and model.has_nonlocal_correlation
-        and inventory["nonlocal_provider"] > model.nonlocal_memory_budget_bytes
-    ):
-        raise ValueError(
-            "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
-        )
+    if check_nonlocal_budget and model.has_nonlocal_correlation:
+        if item is not None:
+            _cpu_nonlocal_admission(
+                library,
+                points=checked_bytes(item["grid_points"], "KS grid points"),
+                tile_points=checked_bytes(model.tile_points or 256, "KS tile points"),
+                limit=checked_bytes(
+                    model.nonlocal_memory_budget_bytes, "KS nonlocal budget"
+                ),
+                retained=inventory["nonlocal_provider"],
+            )
+        elif (
+            byte_product(2, inventory["nonlocal_provider"])
+            > model.nonlocal_memory_budget_bytes
+        ):
+            raise ValueError(
+                "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
+            )
     return inventory
 
 
@@ -273,6 +337,7 @@ def _native_host_fleet_inventory(
     dense_forces: bool = False,
     cpu_fitted: bool = False,
     cpu_fitted_forces: bool = False,
+    cpu_fitted_exchange: bool = False,
     ao_cache_bytes: int | None = None,
     **options: typing.Any,
 ) -> tuple[list[dict[str, int]], dict[str, int], int] | None:
@@ -287,7 +352,9 @@ def _native_host_fleet_inventory(
     if backend not in ("cpu", "cuda"):
         raise ValueError("KS host inventory requires cpu or cuda backend")
     cuda = backend == "cuda"
-    if ao_cache_bytes is not None:
+    if cpu_fitted_exchange:
+        symbol = _CPU_DF_JK_FLEET_SYMBOL
+    elif ao_cache_bytes is not None:
         symbol = "generativeqc_resource_ks_cpu_fleet_v2"
     elif cpu_fitted:
         symbol = (
@@ -367,7 +434,18 @@ def _native_host_fleet_inventory(
         () if dense_forces else (allowance, floor) if cuda else (packed_cap or floor,)
     )
     control_types = [ctypes.c_uint64] * len(controls)
-    if ao_cache_bytes is not None:
+    if cpu_fitted_exchange:
+        controls = (
+            floor,
+            int(cpu_fitted_forces),
+            _CPU_AO_GRID_CACHE_CAP if ao_cache_bytes is None else ao_cache_bytes,
+        )
+        control_types = [
+            ctypes.c_uint64,
+            ctypes.c_uint32,
+            ctypes.c_uint64,
+        ]
+    elif ao_cache_bytes is not None:
         controls = (
             floor,
             packed_cap,
@@ -428,6 +506,8 @@ def _native_host_fleet_inventory(
             values[15 + 16 * index : 31 + 16 * index],
             options["model"],
             check_nonlocal_budget=not cuda,
+            item=items[index],
+            library=library,
         )
         for index in range(len(items))
     ]
@@ -589,16 +669,21 @@ def _item_host_inventory(
     nonlocal_work = 0
     if model.has_nonlocal_correlation:
         # Vv10Plan retains omega/kappa/weighted-density and three local
-        # derivatives: six FP64 arrays. The AO bridge separately owns rho,
-        # grad-rho, vrho/vsigma, one first-derivative AO tile and V_nlc.
+        # derivatives (six FP64 arrays), distinct from Vv10Plan::resource_usage's
+        # 12-array CPU pair admission limit. The AO bridge separately holds rho,
+        # grad-rho(3), vrho/vsigma, screened_weights (seven FP64 arrays), one
+        # first-derivative AO tile and V_nlc in SCF scratch.
         nonlocal_provider = byte_product(8, points, 6)
-        if backend == "cpu" and nonlocal_provider > model.nonlocal_memory_budget_bytes:
+        if (
+            backend == "cpu"
+            and byte_product(8, points, 12) > model.nonlocal_memory_budget_bytes
+        ):
             raise ValueError(
                 "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
             )
         matrix_factor = 3 if spins == 2 else 1
         nonlocal_work = (
-            byte_product(8, points, 6)
+            byte_product(8, points, 7)
             + byte_product(8, min(points, model.tile_points or 256), n, 4)
             + byte_product(8, n2, matrix_factor)
         )
@@ -1472,6 +1557,7 @@ def ks_resource_request(
     _allow_native_dense_forces: bool = True,
     _cpu_df_catalog_program: tuple[bytes, str] | None = None,
     _cpu_direct_3c_catalog_program: tuple[bytes, str] | None = None,
+    _cpu_df_explicit: bool = False,
 ) -> typing.Any:
     """Resolve one complete KS request for the shared global planner.
 
@@ -1664,16 +1750,20 @@ def ks_resource_request(
     fitted_exchange = None
     requires_native_fitted_force = False
     cpu_df_name = None
+    cpu_fitted_exchange = False
     if cpu_fitted:
-        from ._named_ks import select_cpu_df_energy_program
+        from ._named_ks import select_cpu_df_energy_program, select_cpu_df_jk_program
 
         if cpu_fitted_r2scan3c:
             cpu_df_name = _cpu_df_catalog_program[0]
         elif precision == "fp64":
             cpu_df_name = select_cpu_df_energy_program(library, model.method_ir)
+            if cpu_df_name is None and _cpu_df_explicit:
+                cpu_df_name = select_cpu_df_jk_program(library, model.method_ir)
+                cpu_fitted_exchange = cpu_df_name is not None
         if cpu_df_name is None:
             raise NotImplementedError(
-                "CPU DF KS host resource plans require linked FP64 LDA/PBE energy or forces"
+                "CPU DF KS host resource plans require linked FP64 LDA/PBE DF-J or explicit PBE0 DF-JK energy or forces"
             )
     elif _fitted is not None:
         requires_native_fitted_force = (
@@ -2078,6 +2168,12 @@ def ks_resource_request(
                     else "native-cpu-df-r2scan3c-v1"
                 )
                 if cpu_fitted_r2scan3c
+                else (
+                    "native-cpu-df-jk-force-v1"
+                    if cpu_fitted_forces
+                    else "native-cpu-df-jk-v1"
+                )
+                if cpu_fitted_exchange
                 else "native-cpu-df-force-v1"
                 if cpu_fitted_forces
                 else "native-cpu-df-v1"
@@ -2209,6 +2305,7 @@ def ks_resource_request(
                 "dense_forces": dense,
                 "cpu_fitted": cpu_fitted,
                 "cpu_fitted_forces": cpu_fitted_forces,
+                "cpu_fitted_exchange": cpu_fitted_exchange,
                 "diis_history": diis_history,
                 "max_iterations": history_iterations,
                 "requires_first_ao_derivatives": requires_first_ao_derivatives,
@@ -2428,7 +2525,17 @@ def ks_resource_request(
             direct_semilocal_host_fock = (
                 (include_forces or _cuda_energy_only)
                 and _fitted is None
-                and method in ("lda-rks", "lda-uks", "pbe-rks", "pbe-uks")
+                and method
+                in (
+                    "lda-rks",
+                    "lda-uks",
+                    "pbe-rks",
+                    "pbe-uks",
+                    "pbe0-rks",
+                    "pbe0-uks",
+                    "b3lyp-rks",
+                    "b3lyp-uks",
+                )
                 and precision == "fp64"
                 and model.xc_schedule == "device_fused"
                 and not has_ecp

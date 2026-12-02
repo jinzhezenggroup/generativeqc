@@ -520,12 +520,16 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
   const Bytes packed_cap =
       derivative ? derivative->cpu_packed_eri_bytes : options.cpu_packed_eri_bytes;
   const bool ks_forces = ks && options.forces;
+  const bool cpu_ks_df_jk = cpu_program && !derivative && !packed_cap && !options.nonlocal_grid &&
+                            !options.basis_program && !options.initial_guess.kind &&
+                            options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+                            method_generated::cpu_df_jk_program(ks_program->identity) != nullptr;
   const bool cpu_ks_df =
-      cpu_program && !derivative && !packed_cap && !options.nonlocal_grid &&
-      (!options.basis_program || bound_3c) && !options.initial_guess.kind &&
-      (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
-       options.density_fitting == GENERATIVEQC_DENSITY_FITTING_AUTO) &&
-      (bound_3c || method_generated::cpu_df_energy_program(ks_program->identity));
+      cpu_ks_df_jk || (cpu_program && !derivative && !packed_cap && !options.nonlocal_grid &&
+                       (!options.basis_program || bound_3c) && !options.initial_guess.kind &&
+                       (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
+                        options.density_fitting == GENERATIVEQC_DENSITY_FITTING_AUTO) &&
+                       (bound_3c || method_generated::cpu_df_energy_program(ks_program->identity)));
   if (derivative) {
     plan["property"] = derivative->operation;
     if (!cpu_backend || options.batch != 1 || options.forces || !ks ||
@@ -647,9 +651,16 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
       (spins == 1 && unpaired) || static_cast<Bytes>((electrons + unpaired) / 2) > orbital.nbf)
     throw UsageError("invalid electron count, multiplicity or basis spin population");
   const bool fitted = options.density_fitting != GENERATIVEQC_DENSITY_FITTING_NONE;
+  const bool fitted_hf_huckel =
+      fitted && hf && spins == 1 &&
+      options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+      (options.initial_guess.kind == GENERATIVEQC_INITIAL_GUESS_HUCKEL ||
+       options.initial_guess.kind == GENERATIVEQC_INITIAL_GUESS_AUTO_HUCKEL_CPU);
   if (options.initial_guess.kind &&
-      (!cpu_backend || fitted || spins != 1 || options.basis_program)) {
-    plan["diagnostic"] = "initial-guess inventory requires a Direct FP64 CPU RHF/RKS target";
+      (!cpu_backend || (fitted && !fitted_hf_huckel) || spins != 1 || options.basis_program)) {
+    plan["diagnostic"] =
+        "initial-guess inventory requires a Direct FP64 CPU RHF/RKS target or fitted CPU RHF "
+        "Huckel";
     return finish();
   }
   const bool cpu =
@@ -777,12 +788,13 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
         ks_host_shape(orbital, atoms, spins, options, basis.ecp_terms.size(), ecp_workspace, gga);
     if (cpu_ks_df) {
       shape.cpu_df =
-          scf::CpuKsDfHostShape{auxiliary->nbf, auxiliary->cartesian_nbf, auxiliary->shells,
-                                auxiliary->primitives, auxiliary->angular};
+          scf::CpuKsDfHostShape{auxiliary->nbf,        auxiliary->cartesian_nbf, auxiliary->shells,
+                                auxiliary->primitives, auxiliary->angular,       cpu_ks_df_jk};
       shape.tile_points = options.grid.tile_points ? options.grid.tile_points : 256;
       if (ks_forces)
         shape.tile_points = std::max(shape.tile_points, options.grid.force_tile_points);
-      plan["host_fleet_composition"] = "native-declared-capacity";
+      plan["host_fleet_composition"] =
+          cpu_ks_df_jk ? "native-cpu-df-jk-capacity" : "native-declared-capacity";
     }
     if (bound_3c) plan["host_fleet_composition"] = "native-declared-capacity";
     plan["item_inventory"] = ks_inventory(
@@ -1143,18 +1155,15 @@ CpuHostAdmission admit_cpu_host_budget(const RunOptions& options,
                                        const NativeBasisData& expanded_basis, Context* context,
                                        const System* system) {
   const bool bound_3c = cpu_3c_inventory(options);
+  const bool hf =
+      options.method == GENERATIVEQC_METHOD_RHF || options.method == GENERATIVEQC_METHOD_UHF;
+  const bool supported_hf_df =
+      options.density_fitting == GENERATIVEQC_DENSITY_FITTING_NONE ||
+      options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
   if (!options.host_bytes || options.backend != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
-      ((options.method == GENERATIVEQC_METHOD_RHF || options.method == GENERATIVEQC_METHOD_UHF) &&
-       options.density_fitting != GENERATIVEQC_DENSITY_FITTING_NONE) ||
-      (options.basis_program && !bound_3c) || options.owned_device_bytes)
+      (hf && !supported_hf_df) || (options.basis_program && !bound_3c) ||
+      options.owned_device_bytes)
     throw UsageError("run --host-bytes requires a supported FP64 CPU HF or KS inventory");
-  // Use the existing two-spin CPU HF fleet bound for all-electron Direct UHF.
-  // Leave ECP UHF as a planning-only inventory until its run gate is qualified.
-  if (options.method == GENERATIVEQC_METHOD_UHF &&
-      (!expanded_basis.ecp_terms.empty() ||
-       std::any_of(expanded_basis.core_electrons.begin(), expanded_basis.core_electrons.end(),
-                   [](auto core) { return core != 0; })))
-    throw UsageError("run --host-bytes for CPU UHF requires an all-electron basis");
   const auto plan =
       resource_inventory(options, atoms, nullptr, &expanded_basis, std::nullopt, context, system);
   if (plan.at("status") != "feasible")

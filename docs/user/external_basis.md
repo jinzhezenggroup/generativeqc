@@ -3,8 +3,8 @@
 `Calculator` accepts immutable `BasisSet` records, canonical JSON files (`Path`
 or a string ending in `.json`), bundled names, and explicit `Shell` sequences.
 Loading is offline. Element symbols H–Og identify nuclei independently of the
-available basis data; the unchanged bundled STO-3G/def2-SVP/def2-TZVP tables
-cover H–Ar. Existing bundled defaults remain Cartesian.
+available basis data. See the generated [basis catalog](../reference/basis_catalog.md)
+for selectors and element coverage. Bundled defaults remain Cartesian.
 
 Bundled execution uses the same compiled C++ catalog for the Python API, native
 CLI and installed SDK. Python still creates native-free immutable metadata for

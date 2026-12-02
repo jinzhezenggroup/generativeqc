@@ -19,6 +19,8 @@ enum class GmresStatus {
   nonfinite_input,
   nonfinite_operator,
   nonfinite_preconditioner,
+  zero_rhs,
+  rank_deficient_rhs,
 };
 
 /** Stable stopping reasons for diagnostics; convergence remains a true-residual gate. */
@@ -42,6 +44,10 @@ inline const char* gmres_status_name(GmresStatus status) noexcept {
       return "nonfinite_operator";
     case GmresStatus::nonfinite_preconditioner:
       return "nonfinite_preconditioner";
+    case GmresStatus::zero_rhs:
+      return "zero_rhs";
+    case GmresStatus::rank_deficient_rhs:
+      return "rank_deficient_rhs";
   }
   return "unknown";
 }
@@ -112,7 +118,8 @@ struct GmresResult {
   double operator_seconds{};
 
   [[nodiscard]] bool converged() const noexcept {
-    return status == GmresStatus::initial_residual || status == GmresStatus::converged;
+    return status == GmresStatus::initial_residual || status == GmresStatus::converged ||
+           status == GmresStatus::zero_rhs;
   }
 };
 

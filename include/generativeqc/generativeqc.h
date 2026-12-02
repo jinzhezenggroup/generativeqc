@@ -2534,7 +2534,9 @@ enum {
   GENERATIVEQC_RESPONSE_STAGNATION = 6,
   GENERATIVEQC_RESPONSE_NONFINITE_INPUT = 7,
   GENERATIVEQC_RESPONSE_NONFINITE_OPERATOR = 8,
-  GENERATIVEQC_RESPONSE_NONFINITE_PRECONDITIONER = 9
+  GENERATIVEQC_RESPONSE_NONFINITE_PRECONDITIONER = 9,
+  GENERATIVEQC_RESPONSE_ZERO_RHS = 10,
+  GENERATIVEQC_RESPONSE_RANK_DEFICIENT_RHS = 11
 };
 
 typedef struct generativeqc_response_result generativeqc_response_result;
@@ -2792,6 +2794,130 @@ typedef struct generativeqc_response_recycled_sequence_summary_v1 {
 GENERATIVEQC_API generativeqc_status generativeqc_response_recycled_sequence_solve_v1(
     const generativeqc_response_recycled_sequence_descriptor_v1* descriptor,
     generativeqc_response_recycled_sequence_summary_v1* summary);
+
+/** Native-owned recycled multi-RHS controller supporting either an automatic local
+ * recycle space (recycle == NULL) or a caller-owned host recycle handle updated in place
+ * after each converged solve. max_vectors/max_retained_bytes default to 8 / 8 MiB when 0.
+ */
+typedef struct generativeqc_response_recycled_sequence_descriptor_v2 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  generativeqc_response_gmres_descriptor_v1 gmres;
+  generativeqc_response_columns_v1 rhs;
+  uint64_t max_numeric_bytes;
+  generativeqc_response_recycle* recycle;
+  uint64_t expected_generation;
+  uint64_t max_vectors;
+  uint64_t max_retained_bytes;
+  uint64_t* recycled_vector_counts;
+  uint64_t* workspace_bytes;
+  double* recycling_seconds;
+  generativeqc_response_validate_v1 validate;
+  void* validate_data;
+  generativeqc_response_publish_v1 publish;
+  void* publish_data;
+} generativeqc_response_recycled_sequence_descriptor_v2;
+
+/** Caller-owned summary for v2 recycled sequences, including final recycle generation. */
+typedef struct generativeqc_response_recycled_sequence_summary_v2 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  int32_t workspace_limited;
+  int32_t rank_deficient_rhs;
+  uint64_t published_count;
+  uint64_t converged_count;
+  uint64_t operator_actions;
+  uint64_t preconditioner_actions;
+  uint64_t rhs_rank;
+  uint64_t peak_workspace_bytes;
+  uint64_t retained_solution_basis_bytes;
+  uint64_t rank_workspace_bytes;
+  uint64_t staging_peak_bytes;
+  uint64_t final_recycle_generation;
+} generativeqc_response_recycled_sequence_summary_v2;
+
+/** @native-contract generativeqc_response_recycled_sequence_solve_v2
+ * @behavior Run independent RHS GMRES requests in order using either a local bounded
+ * recycle space or a borrowed caller-owned host recycle handle updated after each converged
+ * solve. Rank assessment, workspace admission, projection, replacement and per-RHS control
+ * remain native; physical actions remain caller callbacks with fresh true-residual gates.
+ * @inputs Full-size current-ABI v2 descriptor and initialized summary. When recycle is
+ * nonnull, its dimension must match gmres.dimension and its generation must equal
+ * expected_generation; max_vectors and max_retained_bytes default to 8 and 8 MiB when 0.
+ * @outputs Publishes each result in order and writes summary on API success only, including
+ * final_recycle_generation. Failed/refused solves leave recycle state unchanged.
+ * @lifetime Borrows RHS, callbacks, and optional recycle handle synchronously. Result views
+ * expire at publish return. Earlier converged updates to a borrowed recycle handle persist.
+ * @errors Invalid shapes/strides/generation/options return INVALID_ARGUMENT; bad headers
+ * return ABI_MISMATCH; callback statuses propagate; allocation failures return OUT_OF_MEMORY.
+ * @execution Synchronous CPU response control. No method symmetry, device residency, or
+ * complete endpoint memory accounting is inferred by this controller.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_response_recycled_sequence_solve_v2(
+    const generativeqc_response_recycled_sequence_descriptor_v2* descriptor,
+    generativeqc_response_recycled_sequence_summary_v2* summary);
+
+/** Native-owned block-Arnoldi multi-RHS controller; initialize complete ABI headers.
+ * gmres supplies common tolerances/iterations/flags and the operator action; gmres.rhs,
+ * gmres.initial_guess and gmres.precondition must be NULL (blocked GMRES is unpreconditioned).
+ * rhs is a signed-stride FP64 matrix with dimension rows and one column per request.
+ */
+typedef struct generativeqc_response_block_descriptor_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  generativeqc_response_gmres_descriptor_v1 gmres;
+  generativeqc_response_columns_v1 rhs;
+  uint64_t max_numeric_bytes;
+  generativeqc_response_validate_v1 validate;
+  void* validate_data;
+  generativeqc_response_publish_v1 publish;
+  void* publish_data;
+} generativeqc_response_block_descriptor_v1;
+
+/** Caller-owned summary for block-Arnoldi multi-RHS execution, valid only on API success. */
+typedef struct generativeqc_response_block_summary_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  int32_t workspace_limited;
+  int32_t rank_deficient_rhs;
+  uint64_t published_count;
+  uint64_t converged_count;
+  uint64_t operator_actions;
+  uint64_t rhs_rank;
+  uint64_t peak_workspace_bytes;
+} generativeqc_response_block_summary_v1;
+
+/** @native-contract generativeqc_response_block_workspace_v1
+ * @behavior Query the conservative numeric workspace bound of a block-Arnoldi solve.
+ * @inputs Full-size current-ABI block/GMRES/column descriptors and a nonnull byte output.
+ * Only shape and control metadata are read; data and callback pointers are ignored.
+ * @outputs Writes required numeric bytes on API success only; empty RHS requires zero bytes.
+ * @errors ABI_MISMATCH for headers; INVALID_ARGUMENT for invalid/overflowing controls or
+ * preconditioned requests. No dimension-sized allocation or callback occurs.
+ * @execution Synchronous context-free CPU metadata query.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_response_block_workspace_v1(
+    const generativeqc_response_block_descriptor_v1* descriptor, uint64_t* workspace_bytes);
+
+/** @native-contract generativeqc_response_block_solve_v1
+ * @behavior Solve multiple RHS vectors jointly with native block-Arnoldi, thin-QR/SVD range
+ * factorization, scale-safe SVD least squares, and fresh true-residual convergence gates.
+ * @inputs Full-size current-ABI block descriptor and initialized summary. Nonempty requests
+ * require finite FP64 rhs columns, gmres.apply, and publish; gmres.initial_guess and
+ * gmres.precondition must be NULL. validate is optional.
+ * @outputs Publishes each column result in order (sharing one basis view when requested) and
+ * writes summary on API success only. Budget refusal publishes allocation-free WORKSPACE_LIMIT
+ * diagnostics with zero operator actions.
+ * @lifetime Borrows inputs and callbacks synchronously; published views expire when publish
+ * returns. No native solver handle survives this call.
+ * @errors Header mismatches return ABI_MISMATCH; invalid shapes/options return INVALID_ARGUMENT;
+ * callback statuses propagate; allocation failures return OUT_OF_MEMORY.
+ * @execution Synchronous CPU response control; no method symmetry or device execution is inferred.
+ * @units FP64 vector units belong to the method; workspace bytes bound solver numeric buffers.
+ */
+GENERATIVEQC_API generativeqc_status
+generativeqc_response_block_solve_v1(const generativeqc_response_block_descriptor_v1* descriptor,
+                                     generativeqc_response_block_summary_v1* summary);
 
 /** Query whether a method is currently executable. */
 /** @native-contract generativeqc_method_available
@@ -3761,11 +3887,15 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_prepare(
     const generativeqc_method_descriptor* descriptor, generativeqc_calculation** calculation);
 
 /** @native-contract generativeqc_calculation_prepare_with_host_resources_v1
- * @behavior Prepare one all-electron Direct FP64 CPU RHF/UHF provider with a shared
- * modeled host lease covering energy and analytic force replay. Derive capacity from
- * the actual system and method controls before preparing the provider.
+ * @behavior Prepare one qualified FP64 CPU RHF/UHF provider with a shared modeled host
+ * lease covering Direct (all-electron or scalar ECP) and all-electron CPU density-fitted
+ * energy and analytic force replay, plus admitted preliminary initial guesses. Derive
+ * capacity from the actual system, optional auxiliary basis, and method controls before
+ * preparing the provider.
  * @inputs Follow generativeqc_calculation_prepare descriptor rules and provide a live
- * shared host resource handle. V1 excludes fitting, ECP, and preliminary guess providers.
+ * shared host resource handle. Admits Direct FP64 CPU RHF/UHF (including scalar ECP and
+ * supported preliminary guesses on RHF) and all-electron CPU-fitted FP64 RHF/UHF (Hcore
+ * or Huckel on RHF; Hcore on UHF).
  * @outputs Clears the output slot on entry; success publishes one owning calculation.
  * @lifetime The calculation holds its lease until destruction, even if the host metadata
  * handle is destroyed. No lease survives a failed preparation.
@@ -3856,6 +3986,29 @@ generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1(
     const generativeqc_method_descriptor* descriptor, const generativeqc_named_ks_descriptor* name,
     generativeqc_batch_flags flags, const generativeqc_host_resources* resources,
     uint64_t maximum_bytes, generativeqc_property_flags properties, generativeqc_batch** batch);
+
+/** @native-contract generativeqc_batch_prepare_with_host_resources_v1
+ * @behavior Prepare a qualified FP64 CPU RHF/UHF batch under a shared modeled host lease.
+ * Reserve summed retained state (including retained preliminary seeds) and the largest
+ * serialized workspace across the fleet before copying systems or preparing providers.
+ * @inputs Live CPU context, validated systems, HF method descriptor (Direct all-electron
+ * or scalar ECP, or all-electron CPU density-fitted, plus admitted preliminary guesses),
+ * ordinary HF batch flags, a live host ledger, and a local byte limit <= INT64_MAX.
+ * @outputs Clears batch on entry; publishes one owning batch on success covering energy
+ * and analytic force replay.
+ * @lifetime Copies inputs and retains the shared ledger; destroying the host metadata
+ * handle does not close the batch. The context must outlive the batch.
+ * @errors Rejects unqualified methods/providers with NOT_IMPLEMENTED, short local or
+ * shared budgets with OUT_OF_MEMORY, and invalid inputs/flags with INVALID_ARGUMENT;
+ * refusal publishes no batch or lease and performs no unbudgeted retry.
+ * @execution Synchronous preparation and replay serialize against the shared workspace.
+ * @units Coordinates in Bohr, energies in Hartree, forces in Hartree/Bohr, capacities in bytes.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_with_host_resources_v1(
+    generativeqc_context* context, const generativeqc_system* const* systems, uint32_t system_count,
+    const generativeqc_method_descriptor* descriptor, generativeqc_batch_flags flags,
+    const generativeqc_host_resources* resources, uint64_t maximum_bytes,
+    generativeqc_batch** batch);
 
 /** @native-contract generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1
  * @behavior Prepare a linked CPU Direct FP64 KS fleet for energy replay and

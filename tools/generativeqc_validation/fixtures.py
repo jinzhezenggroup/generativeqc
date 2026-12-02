@@ -90,7 +90,7 @@ def molecular_inputs() -> list[dict]:
         ),
         ("hf-plus-uhf", [9, 1], [[-0.13, 0.22, -0.74], [0.18, -0.09, 1.12]], 1, 2),
     ]
-    pack = json.loads((ROOT / "python/generativeqc/data/basis_pack.json").read_text())
+    pack = json.loads((ROOT / "data/basis_pack.json").read_text())
     elements = pack["bases"]["sto-3g"]["elements"]
     rows = []
     for name, charges, coordinates, charge, multiplicity in cases:

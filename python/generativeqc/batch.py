@@ -629,14 +629,30 @@ class PreparedBatch:
                 raise NotImplementedError(
                     "bound CPU Direct 3c plans require the native host lease"
                 )
+        self._cpu_hf_host_plan = (
+            self.resource_plan is not None
+            and request is not None
+            and request.name == "hf"
+            and request.identity.backend == "cpu"
+            and calculator._device_name == "cpu"
+            and calculator._method in (_native.METHOD_RHF, _native.METHOD_UHF)
+            and calculator._density_fitting_mode
+            in (_native.DENSITY_FITTING_NONE, _native.DENSITY_FITTING_CPU_REFERENCE)
+            and calculator._precision_mode == _native.PRECISION_FP64
+            and (
+                host_resources is not None
+                or self.resource_plan.budget.host_bytes is not None
+            )
+        )
         if host_resources is not None and not (
             self._cpu_df_plan
             or host_hessian_budget
             or self._cpu_direct_host_plan
             or self._cuda_ks_host_plan
+            or self._cpu_hf_host_plan
         ):
             raise NotImplementedError(
-                "shared host resources require a supported CPU KS, CPU Hessian, or CUDA KS energy/force plan"
+                "shared host resources require a supported CPU HF, CPU KS, CPU Hessian, or CUDA KS energy/force plan"
             )
         self._model_signature = calculator._model_signature()
         fixed_cuda_d4 = (
@@ -938,6 +954,49 @@ class PreparedBatch:
                     raise NotImplementedError(
                         "cold RKS Fock damping requires named native KS"
                     )
+                if self._cpu_hf_host_plan:
+                    from generativeqc_compiler.common.resources import MAX_BYTES
+
+                    prepare_hf_host = getattr(
+                        self._library,
+                        "generativeqc_batch_prepare_with_host_resources_v1",
+                        None,
+                    )
+                    if prepare_hf_host is None:
+                        raise NotImplementedError(
+                            "native CPU HF shared host preparation is unavailable"
+                        )
+                    prepare_hf_host.argtypes = [
+                        ctypes.c_void_p,
+                        ctypes.POINTER(ctypes.c_void_p),
+                        ctypes.c_uint32,
+                        ctypes.POINTER(_native.MethodDescriptor),
+                        ctypes.c_uint32,
+                        ctypes.c_void_p,
+                        ctypes.c_uint64,
+                        ctypes.POINTER(ctypes.c_void_p),
+                    ]
+                    prepare_hf_host.restype = ctypes.c_int
+                    limit = self.resource_plan.budget.limits().get("host", MAX_BYTES)
+                    pool_scope = (
+                        HostResources(self.resource_plan.peak_bytes["host"])
+                        if host_resources is None
+                        else nullcontext(host_resources)
+                    )
+                    with (
+                        pool_scope as active_pool,
+                        active_pool._borrow(self._library) as shared,
+                    ):
+                        return prepare_hf_host(
+                            self._context,
+                            handle_array,
+                            count,
+                            ctypes.byref(method),
+                            flags,
+                            shared,
+                            limit,
+                            ctypes.byref(self._batch),
+                        )
                 if self._resource_prepare is not None:
                     return self._resource_prepare(
                         self._context,
@@ -999,6 +1058,7 @@ class PreparedBatch:
                         if host_hessian_budget is not None
                         or self._cuda_ks_host_plan
                         or self._cpu_direct_host_plan
+                        or self._cpu_hf_host_plan
                         else None
                     ),
                 )
@@ -1190,7 +1250,9 @@ class PreparedBatch:
         owner._atomic_numbers = (tuple(atom.atomic_number for atom in atoms),)
         owner._basis_metadata = (deepcopy(source._basis_metadata[index]),)
         owner._warm_state = WarmStartState(
-            1, enabled=True, updates=source._warm_state.updates
+            1,
+            enabled=source._warm_state.enabled,
+            updates=source._warm_state.updates,
         )
         owner.resource_plan = None
         owner.resource_diagnostics = None
@@ -1206,6 +1268,7 @@ class PreparedBatch:
         owner._cpu_df_force_plan = False
         owner._cpu_direct_host_plan = False
         owner._cpu_direct_host_force_plan = False
+        owner._cpu_hf_host_plan = False
         owner._cuda_ks_host_plan = False
         owner._cuda_ks_host_force_plan = False
         owner._cpu_native_energy_plan = False
@@ -2072,46 +2135,31 @@ class PreparedBatch:
                 "profile and an admitted all-electron s/p FP64 context for every item"
             )
         # A force-only metadata mismatch may be resolved by the prepared owner.
-        # CPU reports refusals per item; CUDA still requires fleet-wide admission
-        # to override conservative metadata without a compatibility fallback.
-        prepared_force_support = (
-            any(native_dft_forces)
-            if self._calculator._device_name == "cpu"
-            else all(native_dft_forces)
-        )
+        # Both CPU and CUDA report unqualified force items per slot without
+        # falling back to a Python compatibility controller.
+        prepared_force_support = any(native_dft_forces)
         if unsupported and not (
             unsupported == {"forces"} and public_dft_forces and prepared_force_support
         ):
             raise ValueError(
                 self._calculator._unsupported_properties_message(unsupported)
             )
-        # CPU force requests go to the prepared runtime, including refused
-        # items. Its per-slot status and source-complete publication must not
-        # be replaced by derivatives over a Python-exported final state.
-        cuda_compatibility = (
-            public_dft_forces and self._calculator._device_name == "cuda"
-        )
-        compatibility_forces = tuple(
-            cuda_compatibility and not native for native in native_dft_forces
-        )
-        if self._calculator._compiled_user_xc is not None and any(compatibility_forces):
-            message = "prepared user XC item lacks native analytic forces"
-            if self._calculator._device_name == "cuda":
-                message += "; CUDA requires a matching packaged stationary consumer and an admitted grid/basis"
-            raise NotImplementedError(message)
-        execute_native = self._library.generativeqc_batch_execute
-        if any(compatibility_forces) and any(native_dft_forces):
-            execute_native = getattr(
-                self._library, "generativeqc_ks_batch_execute_selected_forces_v1", None
+        # Public CPU and CUDA DFT force requests go directly to the prepared
+        # native runtime, including refused items. Per-slot status and
+        # source-complete publication must not be replaced by derivatives over
+        # a Python-exported final state or implicit runtime compilation.
+        if (
+            self._calculator._compiled_user_xc is not None
+            and self._calculator._device_name == "cuda"
+            and public_dft_forces
+            and not all(native_dft_forces)
+        ):
+            raise NotImplementedError(
+                "prepared user XC item lacks native analytic forces; "
+                "CUDA requires a matching packaged stationary consumer and an admitted grid/basis"
             )
-            if execute_native is None:
-                raise NotImplementedError(
-                    "native library lacks selective KS batch force execution"
-                )
-        native_compute_forces = tuple(
-            compute_forces and not compatibility
-            for compatibility in compatibility_forces
-        )
+        execute_native = self._library.generativeqc_batch_execute
+        native_compute_forces = (compute_forces,) * count
         if (
             self._hessian_request is not None
             and self._hessian_request.identity.backend == "cuda"
@@ -2270,12 +2318,6 @@ class PreparedBatch:
 
         correction_results = None
         if (
-            self._native_dispersion is not None
-            and any(compatibility_forces)
-            and self._dispersion_batch is None
-        ):
-            self._dispersion_batch = self._native_dispersion.compatibility_owner()
-        if (
             self._dispersion_batch is None
             and self._native_dispersion is None
             and self._intrinsic_dispersion_energy
@@ -2346,11 +2388,7 @@ class PreparedBatch:
             dispersion = (
                 None if correction_results is None else correction_results[index]
             )
-            if (
-                succeeded
-                and self._native_dispersion is not None
-                and not compatibility_forces[index]
-            ):
+            if succeeded and self._native_dispersion is not None:
                 dispersion = self._native_dispersion.result(
                     index, native_compute_forces[index]
                 )
@@ -2359,51 +2397,6 @@ class PreparedBatch:
                 output.status = dispersion.status
                 succeeded = False
                 dispersion_failure_message = f"external correction failed ({dispersion.status}): {dispersion.message}"
-            public_force = None
-            force_work = None
-            force_failure_message = None
-            if succeeded and compatibility_forces[index]:
-                atoms = self._systems[index]
-                if coordinates is not None and coordinates[index] is not None:
-                    xyz = np.asarray(coordinates[index], dtype=np.float64).reshape(
-                        -1, 3
-                    )
-                    atoms = tuple(
-                        Atom(atom.atomic_number, tuple(position))
-                        for atom, position in zip(atoms, xyz, strict=True)
-                    )
-                try:
-                    public_force, force_work = self._public_dft_cuda_force(index, atoms)
-                    if self.resource_diagnostics is not None:
-                        self.resource_diagnostics["generated_force"].append(
-                            {"index": index, "work": force_work}
-                        )
-                except (
-                    RuntimeError,
-                    OSError,
-                    ArithmeticError,
-                    MemoryError,
-                    TypeError,
-                    ValueError,
-                ) as error:
-                    # A missing library or loader failure is an execution
-                    # problem, not evidence that the converged SCF is invalid.
-                    # Keep the cause per item so strict mode and failed-neighbor
-                    # isolation expose the same actionable diagnostic.
-                    if isinstance(error, NotImplementedError):
-                        output.status = _native.STATUS_NOT_IMPLEMENTED
-                    elif isinstance(error, MemoryError):
-                        output.status = _native.STATUS_OUT_OF_MEMORY
-                    elif isinstance(error, (TypeError, ValueError)):
-                        output.status = _native.STATUS_INVALID_ARGUMENT
-                    elif isinstance(error, OSError):
-                        output.status = _native.STATUS_INTERNAL_ERROR
-                    else:
-                        output.status = _native.STATUS_NUMERICAL_FAILURE
-                    force_failure_message = (
-                        f"generated force failed ({type(error).__name__}): {error}"
-                    )
-                    succeeded = False
             physical_residual_rms = None
             scf_getter = getattr(
                 self._library, "generativeqc_batch_get_scf_diagnostic", None
@@ -2417,9 +2410,7 @@ class PreparedBatch:
                     _native.check(self._library, status, context=self._context)
                     physical_residual_rms = diagnostic.physical_residual_rms
             forces = (
-                public_force
-                if succeeded and compatibility_forces[index]
-                else copy_force_array(force_storage[index], self._atom_counts[index])
+                copy_force_array(force_storage[index], self._atom_counts[index])
                 if succeeded and native_compute_forces[index]
                 else None
             )
@@ -2443,8 +2434,6 @@ class PreparedBatch:
             message = (
                 dispersion_failure_message
                 if dispersion_failure_message is not None
-                else force_failure_message
-                if force_failure_message is not None
                 else status_message(self._library, output.status)
             )
             total_energy = output.energy
@@ -2500,10 +2489,6 @@ class PreparedBatch:
                 precision = dict(precision)
                 if not succeeded or forces is None:
                     precision.pop("gradient", None)
-            if succeeded and forces is not None and force_work is not None:
-                gradient_precision = force_work.get("gradient_precision")
-                if gradient_precision is not None:
-                    precision = {**(precision or {}), "gradient": gradient_precision}
             items.append(
                 BatchItemResult(
                     index=index,

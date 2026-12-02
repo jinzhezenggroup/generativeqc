@@ -928,3 +928,292 @@ def test_resumed_native_candidate_reports_item_failure_details() -> None:
         second = prepared.execute([np.zeros(1), None], strict=False)
         assert second.failure_indices == (0,)
         assert second.items[1].succeeded
+
+
+@pytest.mark.parametrize(
+    ("method", "properties"),
+    [
+        ("pbe-rks", ("energy", "forces")),
+        ("pbe-d3(bj)-rks", ("energy", "forces")),
+        ("r2scan-3c", ("energy", "forces")),
+        ("rhf", ("energy", "forces")),
+        ("uhf", ("energy",)),
+    ],
+)
+def test_cold_prepared_precision_batch_uses_native_recipe_without_seeds(
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    properties: tuple[str, ...],
+) -> None:
+    """warm_start=False batches freeze the native recipe and audit/resume without Python fallback."""
+    from generativeqc import GridSpec, KsOptions
+
+    moved = np.asarray(((0.0, 0.0, -0.66), (0.08, 0.0, 0.79)))
+    kwargs: dict[str, Any] = {
+        "method": method,
+        "device": "cpu",
+        "density_fitting": "none",
+        "initial_guess": None,
+        "policy": PrecisionPolicy(
+            "fp64",
+            target=TargetAccuracy(
+                (ObservableTarget("energy", "absolute", "Eh", absolute=1e-7),)
+            ),
+        ),
+    }
+    if method != "r2scan-3c":
+        kwargs["basis"] = "sto-3g"
+    if method not in ("rhf", "uhf"):
+        kwargs["ks_options"] = KsOptions(grid=GridSpec(12, 6, 12))
+
+    facade = PrecisionCalculator(**kwargs)
+    with facade.prepare_batch([H2], warm_start=False, maximum_seed_bytes=0) as prepared:
+        auditor_calls: list[int] = []
+        original_prepare = prepared._history.snapshots.prepare_auditor
+
+        def observe_prepare(*args: Any, **kw: Any) -> Any:
+            auditor_calls.append(args[2])
+            return original_prepare(*args, **kw)
+
+        def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+            pytest.fail(
+                f"cold prepared precision batch for {method} fell back to Python reconstruction"
+            )
+
+        monkeypatch.setattr(
+            prepared._history.snapshots, "prepare_auditor", observe_prepare
+        )
+        monkeypatch.setattr(Calculator, "prepare_batch", forbidden)
+        monkeypatch.setattr(PrecisionCalculator, "_reference", forbidden)
+
+        first = prepared.execute([moved], properties=properties, strict=True)
+        assert first.succeeded
+        assert len(auditor_calls) == 1
+        assert first.precision_validation["seed_bytes_retained"] == 0
+        assert first.precision_validation["audit_calls"][0]["completed"]
+        assert not first.precision_validation["audit_calls"][0]["warm_start_used"]
+        assert prepared._owner is None
+        assert prepared._replay_owner is not None
+
+        # Second execute resumes the cold native candidate via replay.prepare()
+        # and runs another cold native auditor without touching Python Calculator.
+        second = prepared.execute([moved], properties=properties, strict=True)
+        assert second.succeeded
+        assert len(auditor_calls) == 2
+        assert second.precision_validation["seed_bytes_retained"] == 0
+        assert not second.items[0].warm_start_used
+        assert second.items[0].energy == pytest.approx(first.items[0].energy, abs=1e-12)
+        if "forces" in properties:
+            np.testing.assert_allclose(
+                second.items[0].forces, first.items[0].forces, atol=1e-10, rtol=0
+            )
+
+
+@pytest.mark.parametrize(
+    ("method", "profile"),
+    [
+        ("pbe-rks", "fp64"),
+        ("pbe-d3(bj)-rks", "fp64"),
+        ("r2scan-3c", "fp64"),
+        ("rhf", "audit_auto"),
+        ("uhf", "fp64"),
+    ],
+)
+def test_singlepoint_audited_policy_uses_native_frozen_recipe_auditor(
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    profile: str,
+) -> None:
+    """PrecisionCalculator.singlepoint audits via the native frozen recipe, never _reference."""
+    from generativeqc import GridSpec, KsOptions
+    from generativeqc._precision_seed_history import PairedSeedSnapshots
+
+    kwargs: dict[str, Any] = {
+        "method": method,
+        "device": "cpu",
+        "density_fitting": "none",
+        "initial_guess": None,
+        "policy": (
+            PrecisionPolicy(profile)
+            if profile == "audit_auto"
+            else PrecisionPolicy(
+                profile,
+                target=TargetAccuracy(
+                    (ObservableTarget("energy", "absolute", "Eh", absolute=1e-7),)
+                ),
+            )
+        ),
+    }
+    if method != "r2scan-3c":
+        kwargs["basis"] = "sto-3g"
+    if method not in ("rhf", "uhf"):
+        kwargs["ks_options"] = KsOptions(grid=GridSpec(12, 6, 12))
+
+    facade = PrecisionCalculator(**kwargs)
+    auditor_roles: list[int] = []
+    original_prepare = PairedSeedSnapshots.prepare_auditor
+
+    def observe_prepare(self: Any, *args: Any, **kw: Any) -> Any:
+        auditor_roles.append(int(args[3]))
+        return original_prepare(self, *args, **kw)
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail(
+            f"PrecisionCalculator.singlepoint({method}) reconstructed a Python Calculator"
+        )
+
+    monkeypatch.setattr(PairedSeedSnapshots, "prepare_auditor", observe_prepare)
+    monkeypatch.setattr(PrecisionCalculator, "_reference", forbidden)
+    monkeypatch.setattr(Calculator, "__init__", forbidden)
+
+    result = facade.singlepoint(H2, properties=("energy", "forces"))
+    assert result.converged
+    assert result.forces is not None and np.isfinite(result.forces).all()
+    assert auditor_roles == [0]
+    report = result.precision_validation
+    assert report is not None
+    assert report.status == "observed_met"
+    assert report.solve_count == 2
+    assert report.solves[1].role == "fp64_audit"
+    expected_audit = facade._reference_tolerances(tighter=False)
+    assert report.solves[1].energy_tolerance == expected_audit["energy_tolerance"]
+    assert report.solves[1].density_tolerance == expected_audit["density_tolerance"]
+
+
+def test_singlepoint_tight_fallback_verification_uses_distinct_native_auditor_roles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When audit rejects a loose candidate, both audit and tighter verify run natively."""
+    from dataclasses import replace
+
+    from generativeqc import GridSpec, KsOptions
+    from generativeqc._precision_seed_history import PairedSeedSnapshots
+    from generativeqc.batch import PreparedBatch
+
+    facade = PrecisionCalculator(
+        method="pbe-rks",
+        basis="sto-3g",
+        device="cpu",
+        density_fitting="none",
+        initial_guess=None,
+        energy_tolerance=1e-4,
+        density_tolerance=1e-3,
+        ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
+        policy=PrecisionPolicy(
+            "fp64",
+            target=TargetAccuracy(
+                (ObservableTarget("energy", "absolute", "Eh", absolute=1e-11),)
+            ),
+        ),
+    )
+    auditor_roles: list[int] = []
+    original_prepare = PairedSeedSnapshots.prepare_auditor
+    original_execute = PreparedBatch.execute
+    candidate_perturbed = False
+
+    def observe_prepare(self: Any, *args: Any, **kw: Any) -> Any:
+        auditor_roles.append(int(args[3]))
+        return original_prepare(self, *args, **kw)
+
+    def perturb_candidate_once(self: Any, *args: Any, **kw: Any) -> Any:
+        nonlocal candidate_perturbed
+        result = original_execute(self, *args, **kw)
+        if not candidate_perturbed:
+            candidate_perturbed = True
+            return replace(
+                result,
+                items=(
+                    replace(result.items[0], energy=result.items[0].energy + 1e-4),
+                    *result.items[1:],
+                ),
+            )
+        return result
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("fallback verification fell back to Python Calculator")
+
+    monkeypatch.setattr(PairedSeedSnapshots, "prepare_auditor", observe_prepare)
+    monkeypatch.setattr(PreparedBatch, "execute", perturb_candidate_once)
+    monkeypatch.setattr(PrecisionCalculator, "_reference", forbidden)
+    monkeypatch.setattr(Calculator, "__init__", forbidden)
+
+    result = facade.singlepoint(H2, properties=("energy",))
+    assert result.converged
+    report = result.precision_validation
+    assert report is not None
+    assert report.status == "observed_met"
+    assert auditor_roles == [0, 1]
+    assert [solve.role for solve in report.solves] == [
+        "candidate",
+        "fp64_audit",
+        "fp64_fallback_verification",
+    ]
+    tighter = facade._reference_tolerances(tighter=True)
+    assert report.solves[2].energy_tolerance == tighter["energy_tolerance"]
+    assert report.solves[2].density_tolerance == tighter["density_tolerance"]
+    assert report.solves[2].energy_tolerance < report.solves[1].energy_tolerance
+
+
+@pytest.mark.parametrize("method", ["pbe-rks", "pbe0-rks", "rhf"])
+def test_singlepoint_and_cold_batch_native_auditor_on_cuda(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """When CUDA is available, singlepoint and cold batches audit natively without _reference."""
+    import ctypes
+
+    from generativeqc import GridSpec, KsOptions, _native
+    from generativeqc._precision_seed_history import PairedSeedSnapshots
+
+    probe = Calculator(method="rhf", basis="sto-3g", device="cuda")
+    ctx = ctypes.c_void_p()
+    status = probe._library.generativeqc_context_create(
+        ctypes.byref(probe._context_descriptor()), ctypes.byref(ctx)
+    )
+    if status != _native.STATUS_SUCCESS:
+        pytest.skip("CUDA runtime unavailable")
+    probe._library.generativeqc_context_destroy(ctx)
+
+    kwargs: dict[str, Any] = {
+        "method": method,
+        "basis": "sto-3g",
+        "device": "cuda",
+        "density_fitting": "none",
+        "initial_guess": None,
+        "policy": PrecisionPolicy(
+            "audit_auto",
+            target=TargetAccuracy(
+                (ObservableTarget("energy", "absolute", "Eh", absolute=1e-7),)
+            ),
+        ),
+    }
+    if method != "rhf":
+        kwargs["ks_options"] = KsOptions(grid=GridSpec(12, 6, 12))
+
+    facade = PrecisionCalculator(**kwargs)
+    auditor_roles: list[int] = []
+    original_prepare = PairedSeedSnapshots.prepare_auditor
+
+    def observe_prepare(self: Any, *args: Any, **kw: Any) -> Any:
+        auditor_roles.append(int(args[3]))
+        return original_prepare(self, *args, **kw)
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail(f"CUDA {method} precision audit reconstructed Python Calculator")
+
+    monkeypatch.setattr(PairedSeedSnapshots, "prepare_auditor", observe_prepare)
+    monkeypatch.setattr(PrecisionCalculator, "_reference", forbidden)
+
+    sp = facade.singlepoint(H2, properties=("energy", "forces"))
+    assert sp.converged and sp.forces is not None
+    assert sp.precision_validation.status == "observed_met"
+    assert auditor_roles == [0]
+
+    with facade.prepare_batch([H2], warm_start=False, maximum_seed_bytes=0) as batch:
+        batch_result = batch.execute(properties=("energy", "forces"), strict=True)
+        assert batch_result.succeeded
+        assert batch_result.precision_validation["seed_bytes_retained"] == 0
+        assert batch_result.items[0].energy == pytest.approx(sp.energy, abs=1e-8)
+        np.testing.assert_allclose(
+            batch_result.items[0].forces, sp.forces, atol=1e-7, rtol=0
+        )
+        assert auditor_roles == [0, 0]
