@@ -42,7 +42,6 @@ class CpuKsHostAdmission {
     if (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
         (!composite && !methods::named_ks::cpu_df_energy_program(named.program->identity)) ||
         named.selection.cpu_packed_eri_maximum_bytes ||
-        (method.initial_guess && method.initial_guess->kind) ||
         scf::cpu_materialized_df_derivatives_requested())
       throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                                  "CPU DF host admission requires the native semilocal DF-J owner");
@@ -53,6 +52,18 @@ class CpuKsHostAdmission {
         options.precision_mode != GENERATIVEQC_PRECISION_FP64 || options.incremental_direct_jk)
       throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                                  "CPU DF host admission requires ordinary FP64 DF-J replay");
+    if (options.preliminary_guess) {
+      if (composite ||
+          options.preliminary_guess->kind != scf::initial_guess::PreliminaryKind::Huckel ||
+          plan.spin_channels != 1)
+        throw methods::MethodError(
+            GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+            "CPU DF host admission supports only restricted Huckel or Hcore guesses");
+      if (options.preliminary_guess->automatic_cpu)
+        automatic_guess_ = options;
+      else
+        explicit_guess_ = options.preliminary_guess;
+    }
     grid_ = methods::detail::ks_grid_options(method, options, plan);
     first_ao_derivatives_ = plan.semilocal_family != dft::SemilocalFamily::Lda;
     spins_ = plan.spin_channels;
@@ -173,6 +184,7 @@ class CpuKsHostAdmission {
                   1, scf::cpu_ks_host_execution(packed_, forces()), ao_cache_bytes_);
     if (direct_d3_) append_direct_d3(system);
     if (automatic_guess_) append_automatic_guess(system);
+    if (explicit_guess_) append_explicit_guess(system);
     if (reserve_seed_restore_)
       seed_restore_workspace_ = cpu_seed_restore_bytes(system, orbital.aos, ecp_workspace);
     if (cold_damping)
@@ -254,6 +266,13 @@ class CpuKsHostAdmission {
     preliminary_workspace_ = std::max(preliminary_workspace_, guess.workspace_bytes);
   }
 
+  void append_explicit_guess(const core::System& system) {
+    const auto guess =
+        scf::initial_guess::cpu_direct_preliminary_inventory(system, *explicit_guess_, false);
+    fleet_.add_retained(guess.seed_bytes);
+    preliminary_workspace_ = std::max(preliminary_workspace_, guess.workspace_bytes);
+  }
+
   /** Single cold-prepared CPU batch. Restore copies the seed
    * candidate into the batch and validates it on its original geometry. The
    * copy with restored coordinates and RawSource's copy/expansion coexist
@@ -327,6 +346,7 @@ class CpuKsHostAdmission {
   std::size_t seed_restore_workspace_{};
   std::uint64_t damping_workspace_{}, preliminary_workspace_{};
   std::optional<scf::ScfOptions> automatic_guess_;
+  std::optional<scf::initial_guess::PreliminaryOptions> explicit_guess_;
   std::optional<std::uint64_t> correction_cap_;
   std::vector<std::uint32_t> correction_atoms_;
   scf::CpuKsHostFleetResources fleet_;

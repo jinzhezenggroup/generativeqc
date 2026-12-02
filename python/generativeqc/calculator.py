@@ -3633,12 +3633,20 @@ class Calculator:
                     "unqualified KS density-fitting resource plans"
                 )
             correction_graph = self._resource_dispersion_graph()
+            fitted_ks_huckel = (
+                cpu_fitted
+                and cpu_composite_binding is None
+                and self._initial_guess is not None
+                and self._initial_guess.kind == "huckel"
+                and self._ks_options is not None
+                and self._ks_options.method_ir.spin == "unpolarized"
+            )
             if cpu_fitted and (
-                self._initial_guess is not None
+                (self._initial_guess is not None and not fitted_ks_huckel)
                 or (correction_graph is not None and cpu_composite_binding is None)
             ):
                 raise NotImplementedError(
-                    "CPU DF KS host resource plans require Hcore and exclude unsupported corrections"
+                    "CPU DF KS host resource plans require Hcore or restricted Huckel and exclude unsupported corrections"
                 )
             from ._cpu_force_resources import qualified_direct_semilocal_context
             from ._named_ks import has_d4_correction, select_named_program
