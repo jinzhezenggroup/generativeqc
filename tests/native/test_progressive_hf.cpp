@@ -1,10 +1,15 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
+#include "generativeqc/generativeqc.hpp"
 #include "scf/progressive_hf.hpp"
 
 extern "C" generativeqc_status generativeqc_progressive_hf_run_v1(
@@ -280,6 +285,202 @@ void test_shared_context_is_destroyed_once_after_both_batches() {
       run.destroyed == std::vector<std::string>{"target_batch", "source_batch", "source_context"},
       "aliased context was not retained until both batches closed exactly once");
 }
+
+void test_execute_v1_end_to_end_and_transactional_guards() {
+  generativeqc_context_descriptor ctx_desc{};
+  ctx_desc.struct_size = sizeof(ctx_desc);
+  ctx_desc.abi_version = GENERATIVEQC_ABI_VERSION;
+  ctx_desc.backend = GENERATIVEQC_BACKEND_CPU_REFERENCE;
+  generativeqc::Context meta_context(ctx_desc);
+
+  std::array<generativeqc_atom, 2> atoms{{{1, 0.0, 0.0, -0.7}, {1, 0.1, 0.0, 0.7}}};
+  const std::array<double, 6> coords{0.0, 0.0, -0.7, 0.1, 0.0, 0.7};
+
+  auto make_system = [&](const char* basis, int charge, int mult) {
+    generativeqc_system_descriptor desc{};
+    desc.struct_size = sizeof(desc);
+    desc.abi_version = GENERATIVEQC_ABI_VERSION;
+    desc.atoms = atoms.data();
+    desc.atom_count = atoms.size();
+    desc.charge = charge;
+    desc.multiplicity = mult;
+    desc.basis_representation = GENERATIVEQC_BASIS_CARTESIAN;
+    generativeqc_system* raw = nullptr;
+    require(generativeqc_system_create_bundled(meta_context.get(), &desc, basis, nullptr, &raw) ==
+                GENERATIVEQC_STATUS_SUCCESS,
+            "bundled system creation failed");
+    return std::unique_ptr<generativeqc_system, decltype(&generativeqc_system_destroy)>(
+        raw, generativeqc_system_destroy);
+  };
+
+  auto make_method = [](generativeqc_method method, bool fitted, int max_iter, double etol,
+                        double dtol) {
+    generativeqc_method_descriptor desc{};
+    desc.struct_size = sizeof(desc);
+    desc.abi_version = GENERATIVEQC_ABI_VERSION;
+    desc.method = method;
+    desc.max_iterations = max_iter;
+    desc.energy_tolerance = etol;
+    desc.density_tolerance = dtol;
+    desc.diis_history = 8;
+    desc.screening_tolerance = 1e-14;
+    desc.density_fitting_mode =
+        fitted ? GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE : GENERATIVEQC_DENSITY_FITTING_NONE;
+    desc.density_fitting_relative_threshold = 1e-10;
+    desc.precision_mode = GENERATIVEQC_PRECISION_FP64;
+    return desc;
+  };
+
+  // 1. Transactional invalid-argument / ABI checks must leave output untouched.
+  {
+    generativeqc_progressive_hf_result_v1 out{};
+    out.struct_size = sizeof(out);
+    out.abi_version = GENERATIVEQC_ABI_VERSION;
+    out.projection_status = 77u;
+    std::array<unsigned char, sizeof(out)> before{};
+    std::memcpy(before.data(), &out, sizeof(out));
+    require(generativeqc_progressive_hf_execute_v1(nullptr, &out) ==
+                GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+            "null request was accepted");
+    require(std::memcmp(before.data(), &out, sizeof(out)) == 0, "null request mutated output");
+
+    generativeqc_progressive_hf_request_v1 bad_abi{};
+    bad_abi.struct_size = sizeof(bad_abi);
+    bad_abi.abi_version = GENERATIVEQC_ABI_VERSION + 1u;
+    require(
+        generativeqc_progressive_hf_execute_v1(&bad_abi, &out) == GENERATIVEQC_STATUS_ABI_MISMATCH,
+        "ABI mismatch was accepted");
+    require(std::memcmp(before.data(), &out, sizeof(out)) == 0, "ABI mismatch mutated output");
+  }
+
+  // 2. Direct & DF, RHF & UHF full native pipeline including projection and physical audit.
+  for (const auto method : {GENERATIVEQC_METHOD_RHF, GENERATIVEQC_METHOD_UHF}) {
+    const int charge = method == GENERATIVEQC_METHOD_UHF ? 1 : 0;
+    const int mult = method == GENERATIVEQC_METHOD_UHF ? 2 : 1;
+    const std::size_t spins = method == GENERATIVEQC_METHOD_UHF ? 2u : 1u;
+    auto source_sys = make_system("sto-3g", charge, mult);
+    auto target_sys = make_system("def2-svp", charge, mult);
+    // H2 def2-svp Cartesian has 10 AOs (2*(2s + 1p)).
+    const std::size_t nao = 10u;
+
+    for (const bool fitted : {false, true}) {
+      auto source_method = make_method(method, false, 20, 1e-7, 1e-6);
+      auto target_method = make_method(method, fitted, 100, 1e-12, 1e-10);
+      generativeqc_hf_fleet_projection_controls_v1 proj_ctrl{
+          sizeof(proj_ctrl), GENERATIVEQC_ABI_VERSION, 0u, 0u, 1024u, 256u << 20, 1e-10, 1e-8, 1.0};
+      generativeqc_hf_physical_audit_controls_v1 audit_ctrl{
+          sizeof(audit_ctrl),
+          GENERATIVEQC_ABI_VERSION,
+          method == GENERATIVEQC_METHOD_UHF ? 1u : 0u,
+          fitted ? 1u : 0u,
+          8u,
+          0u,
+          256u << 20,
+          1e-14,
+          1e-10};
+
+      std::vector<double> forces(6, -99.0);
+      std::vector<double> density(spins * nao * nao, -99.0);
+      std::vector<double> overlap(nao * nao, -99.0);
+
+      generativeqc_progressive_hf_request_v1 req{};
+      req.struct_size = sizeof(req);
+      req.abi_version = GENERATIVEQC_ABI_VERSION;
+      req.flags = GENERATIVEQC_PROGRESSIVE_HF_COMPUTE_TARGET_FORCES |
+                  GENERATIVEQC_PROGRESSIVE_HF_RUN_PHYSICAL_AUDIT;
+      req.source_context = &ctx_desc;
+      req.source_system = source_sys.get();
+      req.source_method = &source_method;
+      req.target_context = &ctx_desc;
+      req.target_system = target_sys.get();
+      req.target_method = &target_method;
+      req.target_coordinates = coords.data();
+      req.target_coordinate_count = coords.size();
+      req.projection_controls = &proj_ctrl;
+      req.audit_controls = &audit_ctrl;
+      req.target_forces = forces.data();
+      req.target_force_capacity = forces.size();
+      req.target_density = density.data();
+      req.target_density_capacity = density.size();
+      req.audit_overlap = overlap.data();
+      req.audit_overlap_capacity = overlap.size();
+
+      generativeqc_progressive_hf_result_v1 result{};
+      result.struct_size = sizeof(result);
+      result.abi_version = GENERATIVEQC_ABI_VERSION;
+      require(generativeqc_progressive_hf_execute_v1(&req, &result) == GENERATIVEQC_STATUS_SUCCESS,
+              "native progressive HF execute_v1 failed");
+      require(result.source.status == GENERATIVEQC_STATUS_SUCCESS && result.source.converged == 1u,
+              "source stage did not converge");
+      require(result.projection_status == GENERATIVEQC_PROGRESSIVE_PROJECTION_ACCEPTED &&
+                  result.projection_item.accepted == 1u,
+              "native projection was not accepted");
+      require(result.target.status == GENERATIVEQC_STATUS_SUCCESS && result.target.converged == 1u,
+              "target stage did not converge");
+      require(result.target.warm_start_used == 1u && result.target.warm_start_fallback == 0u,
+              "target did not use projected warm start");
+      require(result.target_density_retained == 1u && result.target_ao_count == nao &&
+                  result.target_spin_count == spins,
+              "target density was not retained");
+      require(result.audit_status == GENERATIVEQC_PROGRESSIVE_AUDIT_SUCCEEDED &&
+                  result.audit_fock_builds == 1u && result.audit_maximum_commutator < 1e-10 &&
+                  result.audit_energy_difference < 1e-10,
+              "native physical audit failed");
+      require(result.receipt[0] == ((std::uint64_t{1} << 9u) - 1u) && result.receipt[1] == 15u,
+              "unexpected complete native progressive receipt");
+      require(std::all_of(forces.begin(), forces.end(), [](double v) { return std::isfinite(v); }),
+              "nonfinite target forces");
+    }
+  }
+
+  // 3. Failed source falls back cold; verification budget exhaustion refuses before Fock rebuild.
+  {
+    auto source_sys = make_system("sto-3g", 0, 1);
+    auto target_sys = make_system("def2-svp", 0, 1);
+    auto source_method = make_method(GENERATIVEQC_METHOD_RHF, false, 1, 1e-12, 1e-12);
+    auto target_method = make_method(GENERATIVEQC_METHOD_RHF, false, 100, 1e-12, 1e-10);
+    generativeqc_hf_fleet_projection_controls_v1 proj_ctrl{
+        sizeof(proj_ctrl), GENERATIVEQC_ABI_VERSION, 0u, 0u, 1024u, 256u << 20, 1e-10, 1e-8, 1.0};
+    generativeqc_hf_physical_audit_controls_v1 audit_ctrl{
+        sizeof(audit_ctrl), GENERATIVEQC_ABI_VERSION, 0u, 0u, 8u, 0u, 1u, 1e-14, 1e-10};
+
+    std::vector<double> density(100, 0.0);
+    std::vector<double> overlap(100, -77.0);
+    generativeqc_progressive_hf_request_v1 req{};
+    req.struct_size = sizeof(req);
+    req.abi_version = GENERATIVEQC_ABI_VERSION;
+    req.flags = GENERATIVEQC_PROGRESSIVE_HF_RUN_PHYSICAL_AUDIT;
+    req.source_context = &ctx_desc;
+    req.source_system = source_sys.get();
+    req.source_method = &source_method;
+    req.target_context = &ctx_desc;
+    req.target_system = target_sys.get();
+    req.target_method = &target_method;
+    req.projection_controls = &proj_ctrl;
+    req.audit_controls = &audit_ctrl;
+    req.target_density = density.data();
+    req.target_density_capacity = density.size();
+    req.audit_overlap = overlap.data();
+    req.audit_overlap_capacity = overlap.size();
+
+    generativeqc_progressive_hf_result_v1 result{};
+    result.struct_size = sizeof(result);
+    result.abi_version = GENERATIVEQC_ABI_VERSION;
+    require(generativeqc_progressive_hf_execute_v1(&req, &result) == GENERATIVEQC_STATUS_SUCCESS,
+            "failed-source progressive execute_v1 failed");
+    require(result.source.status != GENERATIVEQC_STATUS_SUCCESS,
+            "1-iteration source unexpectedly converged");
+    require(result.projection_status == GENERATIVEQC_PROGRESSIVE_PROJECTION_SKIPPED_FAILED_SOURCE,
+            "failed source did not skip projection");
+    require(result.target.status == GENERATIVEQC_STATUS_SUCCESS && result.target.converged == 1u &&
+                result.target.warm_start_used == 0u,
+            "target did not converge cold after failed source");
+    require(result.audit_status == GENERATIVEQC_PROGRESSIVE_AUDIT_BUDGET_EXHAUSTED,
+            "1-byte verification cap did not report budget exhaustion");
+    require(std::all_of(overlap.begin(), overlap.end(), [](double v) { return v == -77.0; }),
+            "exhausted audit modified overlap buffer");
+  }
+}
 }  // namespace
 
 int main() {
@@ -292,6 +493,7 @@ int main() {
     test_failed_prepare_rolls_back_transferred_target_and_source();
     test_failed_execution_rolls_back_each_adopted_handle_once();
     test_shared_context_is_destroyed_once_after_both_batches();
+    test_execute_v1_end_to_end_and_transactional_guards();
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

@@ -83,10 +83,11 @@ def test_typed_plan_reaches_exact_target_without_fabricating_accuracy(
         multiplicity=multiplicity,
     )
     assert run.target.converged and run.target.restart_origin == "basis_projection"
-    if method == "rhf" and hasattr(
+    if hasattr(target._library, "generativeqc_progressive_hf_execute_v1"):
+        assert run.diagnostics["execution_owner"] == "native-v3-cpu"
+    elif method == "rhf" and hasattr(
         target._library, "generativeqc_progressive_hf_run_v2"
     ):
-        # The default RHF Hückel preparation keeps the Python cleanup path.
         assert run.diagnostics["execution_owner"] == "native-v2-0"
     assert run.verification.target_established
     assert run.verification.status == "unverified"
@@ -163,11 +164,26 @@ def test_native_schedule_target_energy_and_forces_against_pyscf(
         charge=charge,
         multiplicity=multiplicity,
     )
+    if hasattr(target._library, "generativeqc_progressive_hf_execute_v1"):
+        from generativeqc.batch import PreparedBatch
+
+        def forbidden_stage(*args: Any, **kwargs: Any) -> None:
+            raise AssertionError(
+                "native-v3 progressive HF invoked Python stage orchestration"
+            )
+
+        monkeypatch.setattr(source, "prepare_batch", forbidden_stage)
+        monkeypatch.setattr(target, "prepare_batch", forbidden_stage)
+        monkeypatch.setattr(PreparedBatch, "execute", forbidden_stage)
+        monkeypatch.setattr(controller, "initialize_from", forbidden_stage)
+        monkeypatch.setattr(controller, "_retained_density", forbidden_stage)
     result = run_progressive_hf(
         plan, source, target, ATOMS, charge=charge, multiplicity=multiplicity
     )
     execution_owner = result.diagnostics["execution_owner"]
-    if hasattr(target._library, "generativeqc_progressive_hf_run_v2"):
+    if hasattr(target._library, "generativeqc_progressive_hf_execute_v1"):
+        expected_owner = "native-v3-cpu"
+    elif hasattr(target._library, "generativeqc_progressive_hf_run_v2"):
         expected_owner = "native-v2-1" if fitted else "native-v2-paired"
     else:
         expected_owner = "native-v1"
@@ -227,6 +243,7 @@ def test_missing_execution_protocol_refuses_before_preparing_either_context(
     class OlderLibrary:
         def __getattr__(self, name: str) -> object:
             if name in {
+                "generativeqc_progressive_hf_execute_v1",
                 "generativeqc_progressive_hf_run_v1",
                 "generativeqc_progressive_hf_run_v2",
             }:
@@ -313,3 +330,224 @@ def test_verification_budget_rejects_before_fock_rebuild(
     assert not run.succeeded
     assert run.diagnostics["physical_residual_audit"]["status"] == "unavailable"
     assert "budget" in run.diagnostics["physical_residual_audit"]["reason"]
+
+
+def test_default_auto_guess_and_projected_singlepoint_use_native_controller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Built-in progressive HF with default initial_guess='auto' uses native-v3."""
+    from generativeqc import progressive
+    from generativeqc import progressive_controller as controller
+    from generativeqc.batch import PreparedBatch
+
+    source, target = calculators(method="rhf", fitted=False, seedless=False)
+    if not hasattr(target._library, "generativeqc_progressive_hf_execute_v1"):
+        pytest.skip("requires generativeqc_progressive_hf_execute_v1")
+    problem = TargetProblem.from_calculator(target, ATOMS)
+    plan = make_deterministic_hf_plan(problem, source, target, ATOMS)
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("built-in progressive HF invoked Python stage loop")
+
+    monkeypatch.setattr(source, "prepare_batch", forbidden)
+    monkeypatch.setattr(target, "prepare_batch", forbidden)
+    monkeypatch.setattr(PreparedBatch, "execute", forbidden)
+    monkeypatch.setattr(controller, "initialize_from", forbidden)
+    monkeypatch.setattr(controller, "_retained_density", forbidden)
+    monkeypatch.setattr(controller, "_audit_target_physical_residual_python", forbidden)
+    monkeypatch.setattr(progressive, "initialize_from", forbidden)
+    monkeypatch.setattr(progressive, "_retained_density", forbidden)
+
+    run = run_progressive_hf(plan, source, target, ATOMS)
+    assert run.diagnostics["execution_owner"] == "native-v3-cpu"
+    assert run.target.converged and run.target.restart_origin == "basis_projection"
+    assert run.verification.target_established
+    assert run.diagnostics["physical_residual_audit"]["maximum_commutator"] < 1e-10
+
+    projected = progressive.projected_singlepoint(target, source, ATOMS)
+    assert projected.target.converged
+    assert projected.target.restart_origin == "basis_projection"
+    assert projected.target.energy == pytest.approx(run.target.energy, abs=1e-11)
+
+
+def test_ecp_progressive_hf_runs_native_ecp_physical_audit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scalar ECP enforces all-electron ResolvedModel, runs projected_singlepoint
+    natively (cold fallback), and audits the retained ECP density natively."""
+    import ctypes as ct
+
+    import numpy as np
+    from generativeqc import _hf_physical_native as audit_native
+    from generativeqc import _native, progressive
+    from generativeqc.batch import PreparedBatch
+    from test_ecp import fixture as ecp_fixture
+
+    pyscf = pytest.importorskip("pyscf")
+    atoms, basis, molecule = ecp_fixture()
+    source = Calculator(
+        basis=basis,
+        method="rhf",
+        basis_representation="spherical",
+        initial_guess=None,
+        max_iterations=25,
+        energy_tolerance=1.0e-7,
+        density_tolerance=1.0e-6,
+    )
+    target = Calculator(
+        basis=basis,
+        method="rhf",
+        basis_representation="spherical",
+        initial_guess=None,
+        max_iterations=100,
+        energy_tolerance=1.0e-12,
+        density_tolerance=1.0e-10,
+        screening_tolerance=1.0e-14,
+    )
+    if not hasattr(target._library, "generativeqc_progressive_hf_execute_v1"):
+        pytest.skip("requires generativeqc_progressive_hf_execute_v1")
+    with pytest.raises(NotImplementedError, match="ECP accuracy model"):
+        TargetProblem.from_calculator(
+            target,
+            atoms,
+            accuracy=TargetAccuracy(
+                (ObservableTarget("energy", "absolute", "Eh", absolute=1.0e-8),)
+            ),
+        )
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("ECP projected_singlepoint invoked Python stage loop")
+
+    monkeypatch.setattr(source, "prepare_batch", forbidden)
+    monkeypatch.setattr(target, "prepare_batch", forbidden)
+    monkeypatch.setattr(PreparedBatch, "execute", forbidden)
+
+    run = progressive.projected_singlepoint(target, source, atoms)
+    assert run.diagnostics["status"] == "rejected"
+    assert run.target.converged and run.target.restart_origin == "cold"
+
+    reference = pyscf.scf.RHF(molecule)
+    reference.conv_tol = 1.0e-12
+    reference.conv_tol_grad = 1.0e-10
+    reference.max_cycle = 100
+    reference.kernel()
+    assert reference.converged
+    np.testing.assert_allclose(run.target.energy, reference.e_tot, atol=1.0e-8, rtol=0)
+
+    # Verify the native CPU physical residual audit handles the scalar ECP density.
+    library = target._library
+    assert audit_native._bind(library)
+    context, system = ct.c_void_p(), ct.c_void_p()
+    _native.check(
+        library,
+        library.generativeqc_context_create(
+            ct.byref(target._context_descriptor()), ct.byref(context)
+        ),
+    )
+    try:
+        from generativeqc import Atom
+
+        native_atoms = tuple(Atom.from_value(a) for a in atoms)
+        system = target._create_native_system(context, native_atoms, 0, 1)
+        controls = audit_native._Controls(
+            ct.sizeof(audit_native._Controls),
+            _native.ABI_VERSION,
+            0,
+            0,
+            target._diis_history,
+            0,
+            1 << 30,
+            target._screening_tolerance,
+            target._density_fitting_relative_threshold,
+        )
+        capacity = audit_native._Capacity(
+            ct.sizeof(audit_native._Capacity), _native.ABI_VERSION
+        )
+        assert (
+            library.generativeqc_hf_physical_audit_cpu_query_v1(
+                system, None, ct.byref(controls), ct.byref(capacity)
+            )
+            == 0
+        )
+        density = np.array(run.target_density, dtype=np.float64, order="C", copy=True)
+        overlap = np.empty(capacity.overlap_count, dtype=np.float64)
+        output = audit_native._Result(
+            ct.sizeof(audit_native._Result),
+            _native.ABI_VERSION,
+            overlap.ctypes.data_as(ct.POINTER(ct.c_double)),
+            overlap.size,
+        )
+        assert (
+            library.generativeqc_hf_physical_audit_cpu_v1(
+                context,
+                system,
+                None,
+                ct.byref(controls),
+                density.ctypes.data_as(ct.POINTER(ct.c_double)),
+                density.size,
+                run.target.energy,
+                ct.byref(output),
+            )
+            == 0
+        )
+        assert output.fock_builds == 1
+        assert output.maximum_commutator < 1.0e-8
+        assert output.energy_difference < 1.0e-8
+        np.testing.assert_allclose(output.energy, reference.e_tot, atol=1.0e-8, rtol=0)
+    finally:
+        if system.value:
+            library.generativeqc_system_destroy(system)
+        if context.value:
+            library.generativeqc_context_destroy(context)
+
+
+def test_cuda_progressive_hf_executes_natively(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When CUDA is available, CUDA progressive HF executes and audits natively."""
+    from generativeqc import progressive_controller as controller
+    from generativeqc.batch import PreparedBatch
+
+    source = Calculator(
+        basis="sto-3g",
+        method="rhf",
+        device="cuda",
+        initial_guess=None,
+        max_iterations=25,
+        energy_tolerance=1.0e-7,
+        density_tolerance=1.0e-6,
+    )
+    target = Calculator(
+        basis="def2-svp",
+        method="rhf",
+        device="cuda",
+        initial_guess=None,
+        max_iterations=100,
+        energy_tolerance=1.0e-12,
+        density_tolerance=1.0e-10,
+        screening_tolerance=1.0e-14,
+        target_accuracy=ACCURACY,
+    )
+    try:
+        cold = target.singlepoint(ATOMS)
+    except (NotImplementedError, RuntimeError):
+        pytest.skip("CUDA runtime unavailable")
+    if not hasattr(target._library, "generativeqc_progressive_hf_execute_v1"):
+        pytest.skip("requires generativeqc_progressive_hf_execute_v1")
+    problem = TargetProblem.from_calculator(target, ATOMS)
+    plan = make_deterministic_hf_plan(problem, source, target, ATOMS)
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("CUDA progressive HF invoked Python stage/audit loop")
+
+    monkeypatch.setattr(source, "prepare_batch", forbidden)
+    monkeypatch.setattr(target, "prepare_batch", forbidden)
+    monkeypatch.setattr(PreparedBatch, "execute", forbidden)
+    monkeypatch.setattr(controller, "_audit_target_physical_residual_python", forbidden)
+
+    run = run_progressive_hf(plan, source, target, ATOMS)
+    assert run.diagnostics["execution_owner"] == "native-v3-cuda"
+    assert run.target.converged and run.target.restart_origin == "basis_projection"
+    assert run.verification.target_established
+    assert run.diagnostics["physical_residual_audit"]["maximum_commutator"] < 1e-9
+    assert run.target.energy == pytest.approx(cold.energy, abs=1.0e-9)

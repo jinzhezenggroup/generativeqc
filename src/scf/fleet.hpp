@@ -66,16 +66,18 @@ class FleetPlan {
    * The prepared lifecycle invokes this even for rejected/throwing replays. */
   void invalidate_projection_source() noexcept;
 
-  /** Bound or execute CPU all-electron projection from another prepared fleet.
+  /** Bound or execute all-electron metric projection from another prepared fleet.
    * Coordinates are an explicit target request, with the ordinary prepared
    * geometry used for missing entries. Callers serialize both owners. All
-   * accepted candidates validate before a single no-throw seed commit. */
+   * accepted candidates validate before a single no-throw seed commit.
+   * Setting \p allow_cuda permits CPU/CUDA cross-backend host projection while
+   * keeping the legacy CPU-only C API entrypoint strictly CPU-scoped. */
   [[nodiscard]] fleet_projection::Capacity projection_capacity(
       const FleetPlan& source, const fleet_projection::Coordinates& coordinates,
-      const fleet_projection::Controls& controls) const;
+      const fleet_projection::Controls& controls, bool allow_cuda = false) const;
   [[nodiscard]] fleet_projection::Result initialize_from(
       const FleetPlan& source, const fleet_projection::Coordinates& coordinates,
-      const fleet_projection::Controls& controls);
+      const fleet_projection::Controls& controls, bool allow_cuda = false);
 
   /**
    * Control whether successful executions replace the retained warm guesses.
@@ -148,7 +150,7 @@ class FleetPlan {
   struct ProjectionTransaction;
   [[nodiscard]] ProjectionTransaction project_fleet(
       const FleetPlan& source, const fleet_projection::Coordinates& coordinates,
-      const fleet_projection::Controls& controls, bool execute) const;
+      const fleet_projection::Controls& controls, bool execute, bool allow_cuda = false) const;
   std::optional<CudaRhfShellClassProfile> last_shell_class_profile_;
   std::optional<CudaPppsQueueProfile> last_ppps_queue_profile_;
   std::vector<CudaEigensolverDiagnostic> last_eigensolver_diagnostics_;

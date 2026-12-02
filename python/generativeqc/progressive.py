@@ -356,6 +356,42 @@ def projected_singlepoint(
     """
     atoms = tuple(Atom.from_value(a) for a in atoms)
     started = time.perf_counter()
+    from ._progressive_native import can_execute_natively, execute_progressive_hf
+
+    if can_execute_natively(source, target, policy):
+        from .batch import BatchResult
+
+        native_run = execute_progressive_hf(
+            source,
+            target,
+            atoms,
+            charge=charge,
+            multiplicity=multiplicity,
+            compute_forces="forces" in target._default_properties(batch=True),
+            run_audit=False,
+            maximum_host_bytes=maximum_host_bytes,
+            projection_policy=policy,
+            include_failed_source_projection_item=True,
+        )
+        BatchResult((native_run.target,)).raise_for_failures()
+        if native_run.target_density is None:
+            raise ProjectionRejected("target has no retained converged density")
+        diagnostics = deepcopy(native_run.projection)
+        diagnostics.update(
+            source_seconds=(
+                native_run.source_setup_seconds + native_run.source_execution_seconds
+            ),
+            projection_seconds=native_run.projection_seconds,
+            target_setup_seconds=native_run.target_setup_seconds,
+            target_seconds=native_run.target_execution_seconds,
+            total_seconds=time.perf_counter() - started,
+        )
+        return ProgressiveResult(
+            native_run.target,
+            native_run.source,
+            diagnostics,
+            native_run.target_density,
+        )
     with source.prepare_batch(
         [atoms], charges=[charge], multiplicities=[multiplicity]
     ) as source_batch:
