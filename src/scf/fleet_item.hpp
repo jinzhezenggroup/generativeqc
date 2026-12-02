@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "core/work_budget.hpp"
 #include "generativeqc/generativeqc.hpp"
 #include "scf/types.hpp"
 
@@ -25,10 +26,12 @@ struct FleetItemResult {
  * Callbacks own solver work and diagnostics, not fleet failure policy. Returns
  * false when an exception prevents a complete backend result. */
 template <class Attempt>
-bool execute_fleet_item_attempt(FleetItemResult& item, Attempt&& attempt) {
+bool execute_fleet_item_attempt(FleetItemResult& item, Attempt&& attempt) noexcept {
   try {
     std::forward<Attempt>(attempt)();
     return true;
+  } catch (const core::WorkLimitError&) {
+    item.status = GENERATIVEQC_STATUS_RESOURCE_LIMIT;
   } catch (const std::bad_alloc&) {
     item.status = GENERATIVEQC_STATUS_OUT_OF_MEMORY;
   } catch (const std::invalid_argument&) {
