@@ -2045,8 +2045,9 @@ class Calculator:
             from .d3_hessian import second_order_spec
 
             self._d3_second_order_spec = second_order_spec(self._dispersion_method_ir)
-        # Spherical and corrected CPU semilocal contexts require the exact
-        # native total method, not the older Cartesian electronic fallback.
+        # Public second-order endpoints require an admitted native or explicit
+        # composite owner; never fall back to the legacy Cartesian Python RKS
+        # Hessian controller when the linked native owner is absent.
         public_rks_second_order = (
             self._compiled_user_xc is not None and self._native_cpu_second_order
         ) or (
@@ -2059,8 +2060,7 @@ class Calculator:
                 or cuda_named_correction
             )
             and (
-                self._representation_name == "cartesian"
-                or self._native_cpu_second_order
+                self._native_cpu_second_order
                 or self._composite_rks_second_order
                 or self._cuda_rks_second_order
             )
@@ -4267,23 +4267,23 @@ class Calculator:
 
         from generativeqc_compiler.dft import NativeAO
 
-        from .rks_response import NativeRKSResponse
+        from .composite_rks_hessian import CompositeRKSResponse
 
+        if not self._composite_rks_second_order or self._device_name == "cuda":
+            raise NotImplementedError(
+                "public second-order execution requires a linked native CPU/CUDA owner "
+                "or an admitted CPU composite second-order model"
+            )
         started = time.perf_counter()
-        factory = NativeRKSResponse.from_native
-        options = {}
-        if self._composite_rks_second_order:
-            from .composite_rks_hessian import CompositeRKSResponse
-
-            if type(grid_budget_bytes) is not int or grid_budget_bytes < 1:
-                raise ValueError("grid_budget_bytes must be a positive integer")
-            if type(max_nonlocal_pairs) is not int or max_nonlocal_pairs < 1:
-                raise ValueError("max_nonlocal_pairs must be a positive integer")
-            factory = CompositeRKSResponse.from_native
-            options = {
-                "grid_budget_bytes": grid_budget_bytes,
-                "max_nonlocal_pairs": max_nonlocal_pairs,
-            }
+        if type(grid_budget_bytes) is not int or grid_budget_bytes < 1:
+            raise ValueError("grid_budget_bytes must be a positive integer")
+        if type(max_nonlocal_pairs) is not int or max_nonlocal_pairs < 1:
+            raise ValueError("max_nonlocal_pairs must be a positive integer")
+        factory = CompositeRKSResponse.from_native
+        options = {
+            "grid_budget_bytes": grid_budget_bytes,
+            "max_nonlocal_pairs": max_nonlocal_pairs,
+        }
 
         with self.prepare_batch(
             [atoms],
@@ -4512,20 +4512,8 @@ class Calculator:
                     solver_options=solver_options,
                 ),
             )
-        from .rks_hessian import rks_hvp
-
-        return self._run_public_rks_second_order(
-            native_atoms,
-            charge=charge,
-            multiplicity=multiplicity,
-            operation=lambda operator: rks_hvp(
-                operator,
-                vector,
-                cache=cache,
-                integral_budget_bytes=integral_budget_bytes,
-                solver_options=solver_options,
-                _public_calculator_endpoint=True,
-            ),
+        raise NotImplementedError(
+            "public HVP requires a linked native CPU/CUDA owner or an admitted CPU composite model"
         )
 
     def hessian_vector_products(
@@ -4708,16 +4696,9 @@ class Calculator:
             or recycle_width is not None
             or sequential_width is not None
         )
-        if (
-            self._native_cpu_second_order
-            and (
-                self._representation_name == "spherical"
-                or self._dispersion_method_ir is not None
-            )
-            and not use_native_cpu
-        ):
+        if self._native_cpu_second_order and not use_native_cpu:
             raise NotImplementedError(
-                "spherical or corrected CPU LDA/PBE Hessian requires native scalar or recycled "
+                "CPU LDA/PBE Hessian requires native scalar or recycled "
                 "groups of two through four, or a linked native sequential schedule"
             )
         if max_eri_primitives is not None and not use_native_cpu:
@@ -4839,22 +4820,8 @@ class Calculator:
                     solver_options=solver_options,
                 ),
             )
-        from .rks_hessian import rks_hessian
-
-        return self._run_public_rks_second_order(
-            native_atoms,
-            charge=charge,
-            multiplicity=multiplicity,
-            operation=lambda operator: rks_hessian(
-                operator,
-                block_size=block_size,
-                cache=cache,
-                strategy="recycled" if strategy is None else strategy,
-                output_budget_bytes=output_budget_bytes,
-                integral_budget_bytes=integral_budget_bytes,
-                solver_options=solver_options,
-                _public_calculator_endpoint=True,
-            ),
+        raise NotImplementedError(
+            "public Hessian requires a linked native CPU/CUDA owner or an admitted CPU composite model"
         )
 
     def stable_singlepoint(
