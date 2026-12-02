@@ -1884,7 +1884,8 @@ KS, and SCF auxiliary handle roles and angular limits.
 and a nonnull system output pointer.
 
 **Outputs.** Publishes a newly owned source-only auxiliary system on success; release with
-generativeqc_system_destroy. Failures leave *system unchanged (NULL after initialization).
+generativeqc_system_destroy. Clears *system to NULL on entry whenever system is nonnull,
+so failures publish NULL rather than preserving a previous pointer.
 
 **Lifetime.** Borrows all descriptor arrays synchronously; the returned handle owns detached
 normalized basis data.

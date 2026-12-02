@@ -3084,7 +3084,8 @@ enum {
  * (with zero shell/primitive pointers/counts), a valid GENERATIVEQC_AUXILIARY_ROLE_* value,
  * and a nonnull system output pointer.
  * @outputs Publishes a newly owned source-only auxiliary system on success; release with
- * generativeqc_system_destroy. Failures leave *system unchanged (NULL after initialization).
+ * generativeqc_system_destroy. Clears *system to NULL on entry whenever system is nonnull,
+ * so failures publish NULL rather than preserving a previous pointer.
  * @lifetime Borrows all descriptor arrays synchronously; the returned handle owns detached
  * normalized basis data.
  * @errors ABI_MISMATCH for header versions; INVALID_ARGUMENT for unknown auxiliary_role,
