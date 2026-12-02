@@ -669,6 +669,11 @@ class PreparedBatch:
                     or (native_graph is not None and native_graph.spin == "unpolarized")
                 )
                 and (dispersion_request is None or not basis_has_ecp)
+                and not (
+                    resource_plan is None
+                    and "forces" not in direct_host_observables
+                    and basis_has_ecp
+                )
             )
 
         self._cpu_direct_host_force_plan = "forces" in direct_host_observables
