@@ -2496,7 +2496,17 @@ def ks_resource_request(
             direct_semilocal_host_fock = (
                 (include_forces or _cuda_energy_only)
                 and _fitted is None
-                and method in ("lda-rks", "lda-uks", "pbe-rks", "pbe-uks")
+                and method
+                in (
+                    "lda-rks",
+                    "lda-uks",
+                    "pbe-rks",
+                    "pbe-uks",
+                    "pbe0-rks",
+                    "pbe0-uks",
+                    "b3lyp-rks",
+                    "b3lyp-uks",
+                )
                 and precision == "fp64"
                 and model.xc_schedule == "device_fused"
                 and not has_ecp

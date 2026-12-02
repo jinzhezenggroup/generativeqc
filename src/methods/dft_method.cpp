@@ -4657,10 +4657,10 @@ KsBatchReplay stage_ks_batch_replay(const PreparedBatch& batch) {
   return ks ? ks->stage_replay() : KsBatchReplay{};
 }
 
-std::size_t cuda_ks_fitted_df_j_fock_host_capacity(const core::System& orbital,
-                                                   const core::System* auxiliary,
-                                                   const scf::ScfOptions& options,
-                                                   const NativeKsExecutionPlan& plan, bool forces) {
+std::size_t cuda_ks_fitted_fock_host_capacity(const core::System& orbital,
+                                              const core::System* auxiliary,
+                                              const scf::ScfOptions& options,
+                                              const NativeKsExecutionPlan& plan, bool forces) {
 #if GENERATIVEQC_HAS_CUDA
   // Both semilocal models prepare the same full-range Coulomb provider with
   // the first-order DF source retained, even in an energy-only batch.
