@@ -212,6 +212,9 @@ inline std::array<std::uint64_t, 16> ks_host_resources(
           sum({std::max(reverse, pullback), total_density, product({64, coordinates})});
     }
   }
+  // Vv10Plan retains six point-length FP64 arrays (omega, kappa,
+  // weighted_density, and three local derivatives). This retained footprint is
+  // distinct from Vv10Plan::resource_usage's 12-array CPU pair admission limit.
   const auto nonlocal_provider = shape.nonlocal_correlation ? product({48, shape.grid_points}) : 0;
   Bytes solver = 0;
   if (!cpu && shape.orbital_aos > cuda_execution::kSmallEigensolverLimit) {
@@ -246,10 +249,14 @@ inline std::array<std::uint64_t, 16> ks_host_resources(
                              shape.grid_points <= ao_cache_bytes / 32 / shape.orbital_aos
                          ? product({32, shape.grid_points, shape.orbital_aos})
                          : 0;
-  const auto nonlocal_work = shape.nonlocal_correlation
-                                 ? sum({nonlocal_provider, product({32, tile, shape.orbital_aos}),
-                                        product({8, orbital_square, shape.spins == 2 ? 3u : 1u})})
-                                 : 0;
+  // integrate_vv10_rks holds rho, grad-rho(3), vrho, vsigma, and
+  // screened_weights (7 point-length FP64 arrays = 56 * grid_points) alongside
+  // one first-derivative AO tile and V_nlc.
+  const auto nonlocal_work =
+      shape.nonlocal_correlation
+          ? sum({product({56, shape.grid_points}), product({32, tile, shape.orbital_aos}),
+                 product({8, orbital_square, shape.spins == 2 ? 3u : 1u})})
+          : 0;
   Bytes force_workspace = 0;
   if (forces) {
     // Forces re-diagonalize and authenticate the retained final F[D]. The

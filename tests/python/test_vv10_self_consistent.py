@@ -170,6 +170,105 @@ def test_nonlocal_resource_plan_counts_pair_owner_and_rejects_tiny_budget() -> N
 
 
 @pytest.mark.parametrize("variant", ("vv10", "rvv10"))
+def test_cpu_vv10_pair_admission_quote_and_prepare_parity(variant: str) -> None:
+    """Authoritative 12-array CPU pair admission refuses 4607 and accepts 4608 on 48 points."""
+    graph = _graph(variant, "unpolarized")
+    unbounded = Calculator(
+        method=graph,
+        basis="sto-3g",
+        device="cpu",
+        ks_options=KsOptions(
+            grid=GRID,
+            tile_points=16,
+            nonlocal_memory_budget_bytes=1 << 20,
+        ),
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+    )
+    reference = unbounded.singlepoint(H2, properties=("energy",))
+
+    # 48 grid points (2 atoms * 3 radial * 2 polar * 4 azimuth):
+    # Vv10Plan::resource_usage requires 12 * 8 * 48 = 4608 bytes while retaining
+    # 6 * 8 * 48 = 2304 bytes and charging 7 * 8 * 48 = 2688 bytes (including
+    # screened_weights) into SCF scratch.
+    short = Calculator(
+        method=graph,
+        basis="sto-3g",
+        device="cpu",
+        ks_options=KsOptions(
+            grid=GRID,
+            tile_points=16,
+            nonlocal_memory_budget_bytes=4607,
+        ),
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+    )
+    with pytest.raises(ValueError, match="nonlocal provider workspace exceeds"):
+        short.estimate_resources([H2], properties=("energy",))
+    with pytest.raises(ValueError, match="nonlocal provider workspace exceeds"):
+        estimate_ks_resources(
+            [H2],
+            method="pbe-rks",
+            ks_options=KsOptions(
+                composition=graph,
+                grid=GRID,
+                tile_points=16,
+                nonlocal_memory_budget_bytes=4607,
+            ),
+        )
+    with pytest.raises(RuntimeError, match="VV10 provider workspace exceeds"):
+        short.prepare_batch([H2])
+
+    exact = Calculator(
+        method=graph,
+        basis="sto-3g",
+        device="cpu",
+        ks_options=KsOptions(
+            grid=GRID,
+            tile_points=16,
+            nonlocal_memory_budget_bytes=4608,
+        ),
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+    )
+    plan = exact.estimate_resources([H2], properties=("energy",)).require_feasible()
+    native_quote = estimate_ks_resources(
+        [H2],
+        method="pbe-rks",
+        ks_options=KsOptions(
+            composition=graph,
+            grid=GRID,
+            tile_points=16,
+            nonlocal_memory_budget_bytes=4608,
+        ),
+        library=exact._library,
+    ).require_feasible()
+    portable = estimate_ks_resources(
+        [H2],
+        method="pbe-rks",
+        ks_options=KsOptions(
+            composition=graph,
+            grid=GRID,
+            tile_points=16,
+            nonlocal_memory_budget_bytes=4608,
+        ),
+    ).require_feasible()
+    assert native_quote.peak_bytes == portable.peak_bytes
+    assert native_quote.resident_bytes == portable.resident_bytes
+    for candidate_plan in (plan, native_quote, portable):
+        retained_nonlocal = next(
+            row.bytes
+            for row in candidate_plan.requests[0].candidates[0].estimates
+            if row.name == "all KS host nonlocal_provider"
+        )
+        assert retained_nonlocal == 2304
+
+    with exact.prepare_batch([H2], resource_plan=plan) as batch:
+        observed = batch.execute(strict=True, properties=("energy",)).items[0]
+    assert observed.energy == pytest.approx(reference.energy, abs=1e-12)
+
+
+@pytest.mark.parametrize("variant", ("vv10", "rvv10"))
 @pytest.mark.parametrize(
     ("spin", "selector", "charge", "multiplicity"),
     (
