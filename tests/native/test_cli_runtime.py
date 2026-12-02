@@ -3018,6 +3018,31 @@ class RuntimeTests(unittest.TestCase):
         path.write_text(canonical(corrupted))
         self.assertIn("duplicate JSON key", self.cli("resources", *flags).stderr)
 
+    def test_xyz_header_rejects_negative_wraparound_and_huge_count_without_oom(
+        self,
+    ) -> None:
+        # Negative count must not wrap modulo 2^64 via std::stoull.
+        wrapped = self.root / "wrapped.xyz"
+        wrapped.write_text("-18446744073709551615\nwraparound\nH 0.0 0.0 0.0\n")
+        wrapped_result = self.cli("resources", str(wrapped))
+        self.assertNotEqual(wrapped_result.returncode, 0)
+        self.assertEqual(wrapped_result.stdout, "")
+        self.assertIn("positive atom count", wrapped_result.stderr)
+
+        # Huge header count on a tiny 2-line file must hit EOF cleanly without OOM.
+        huge = self.root / "huge.xyz"
+        huge.write_text("4294967295\nmalformed huge count\n")
+        huge_result = self.cli("resources", str(huge))
+        self.assertNotEqual(huge_result.returncode, 0)
+        self.assertEqual(huge_result.stdout, "")
+        self.assertIn("XYZ ended before all atom records were read", huge_result.stderr)
+
+        # Leading/trailing whitespace (including CRLF) around a valid count still parses.
+        padded = self.root / "padded.xyz"
+        padded.write_text("  2  \r\npadded header\r\nH 0 0 -0.37\r\nH 0 0 0.37\r\n")
+        padded_result = self.cli("resources", str(padded))
+        self.assertEqual(padded_result.returncode, 0, padded_result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

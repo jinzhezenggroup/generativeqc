@@ -374,6 +374,8 @@ function(generativeqc_add_cpu_component_object_targets target)
       generativeqc_eri_cpu_codegen
       generativeqc_one_electron_st_cpu_codegen
       generativeqc_stationary_cpu_dispatch_codegen
+      generativeqc_cpu_coulomb_derivative_codegen
+      generativeqc_nuclear_repulsion_codegen
       generativeqc_df_values_cpu_codegen
       generativeqc_df_derivatives_cpu_codegen
       generativeqc_ecp_codegen)
@@ -399,7 +401,8 @@ function(generativeqc_add_cpu_component_object_targets target)
     CODEGEN
       generativeqc_scf_array_cpu_codegen
       generativeqc_broyden_cpu_codegen
-      generativeqc_stationary_integral_weights_codegen)
+      generativeqc_stationary_integral_weights_codegen
+      generativeqc_native_range_force_codegen)
   generativeqc_add_host_object_component(${target} generativeqc_host_dft
     SOURCES
       src/dft/ao_grid.cpp
@@ -416,12 +419,19 @@ function(generativeqc_add_cpu_component_object_targets target)
       src/dft/nonlocal_correlation/vv10_integration.cpp
     CODEGEN
       generativeqc_xc_cpu_codegen
+      generativeqc_quadrature_codegen
+      generativeqc_dispersion_scalar_codegen
       generativeqc_d3_codegen
       generativeqc_d4_derivative_codegen
       # d4_reference.hpp includes the shared method-parameter constants.
       generativeqc_method_parameters_codegen
       generativeqc_nonlocal_pair_codegen
       generativeqc_libxc_semilocal_cpu_codegen)
+  if(GENERATIVEQC_ENABLE_CUDA)
+    # rks.cpp transitively includes generated_split_hybrid_registry.cuh via
+    # global_hybrid_composition.hpp when CUDA is enabled.
+    add_dependencies(generativeqc_host_dft generativeqc_split_hybrid_registry_codegen)
+  endif()
   generativeqc_add_host_object_component(${target} generativeqc_host_posthf_cc
     SOURCES
       src/cc/solver.cpp
@@ -445,6 +455,7 @@ function(generativeqc_add_cpu_component_object_targets target)
     CODEGEN
       generativeqc_rccsd_cpu_codegen
       generativeqc_uccsd_cpu_codegen
+      generativeqc_nuclear_repulsion_codegen
       generativeqc_df_ao_codegen
       # df_plan.hpp -> hoisted -> core -> native generated headers.
       generativeqc_df_ccsd_native_codegen
