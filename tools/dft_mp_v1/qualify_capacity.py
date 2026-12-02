@@ -2151,6 +2151,8 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
     from generativeqc import _basis_builtin
     from generativeqc import calculator as calculator_module
 
+    from tools.generativeqc_validation.native_registry_stub import install_basis_name_stub
+
     source = (repository / "python/generativeqc/calculator.py").read_text(
         encoding="utf-8"
     )
@@ -2290,6 +2292,110 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
         )
         return native_status
 
+    def capture_template(
+        observed_context: Any,
+        system_pointer: Any,
+        template_pointer: Any,
+        output: Any,
+    ) -> int:
+        """Check the actual element-template ABI against independent basis data."""
+        nonlocal native_seen
+        native_seen = True
+        system = ctypes.cast(
+            system_pointer, ctypes.POINTER(native.SystemDescriptor)
+        ).contents
+        template = ctypes.cast(
+            template_pointer, ctypes.POINTER(native.BasisTemplateDescriptor)
+        ).contents
+        if (
+            expected_route != "template"
+            or observed_context.value != context.value
+            or system.struct_size != ctypes.sizeof(native.SystemDescriptor)
+            or system.abi_version != native.ABI_VERSION
+            or system.atom_count != len(atoms)
+            or system.shell_count
+            or system.primitive_count
+            or system.charge != -1
+            or system.multiplicity != 2
+            or system.basis_representation != expected_representation
+            or tuple(
+                (atom.atomic_number, (atom.x, atom.y, atom.z))
+                for atom in system.atoms[: system.atom_count]
+            )
+            != tuple((atom.atomic_number, atom.position) for atom in atoms)
+            or template.struct_size != ctypes.sizeof(native.BasisTemplateDescriptor)
+            or template.abi_version != native.ABI_VERSION
+        ):
+            raise RuntimeError("native element-template system descriptor changed")
+        elements = tuple(
+            element
+            for element in expected_basis.elements
+            if element.atomic_number in {atom.atomic_number for atom in atoms}
+        )
+        if template.element_count != len(elements):
+            raise RuntimeError("native element-template count changed")
+        shell_offset = exponent_offset = coefficient_offset = term_offset = 0
+        for element, record in zip(
+            elements, template.elements[: template.element_count], strict=True
+        ):
+            potentials = json.loads(element.ecp_data) if element.ecp_core_electrons else ()
+            terms = tuple(
+                (potential["angular_momentum"][0], power, float(exponent), float(coefficient))
+                for potential in potentials
+                for power, exponent, coefficient in zip(
+                    potential["r_exponents"],
+                    potential["gaussian_exponents"],
+                    potential["coefficients"][0],
+                    strict=True,
+                )
+            )
+            if (
+                record.atomic_number != element.atomic_number
+                or record.ecp_core_electrons != element.ecp_core_electrons
+                or record.shell_offset != shell_offset
+                or record.shell_count != len(element.shells)
+                or record.ecp_term_offset != term_offset
+                or record.ecp_term_count != len(terms)
+                or shell_offset + record.shell_count > template.shell_count
+                or term_offset + record.ecp_term_count > template.ecp_term_count
+            ):
+                raise RuntimeError("native element-template element record changed")
+            for shell in element.shells:
+                row = template.shells[shell_offset]
+                exponents = tuple(map(float, shell.exponents))
+                coefficients = tuple(
+                    float(value) for contraction in shell.coefficients for value in contraction
+                )
+                if (
+                    row.angular_momentum != shell.angular_momentum
+                    or row.exponent_offset != exponent_offset
+                    or row.coefficient_offset != coefficient_offset
+                    or row.primitive_count != len(exponents)
+                    or row.contraction_count != len(shell.coefficients)
+                    or exponent_offset + len(exponents) > template.exponent_count
+                    or coefficient_offset + len(coefficients) > template.coefficient_count
+                    or tuple(template.exponents[exponent_offset : exponent_offset + len(exponents)])
+                    != exponents
+                    or tuple(template.coefficients[coefficient_offset : coefficient_offset + len(coefficients)])
+                    != coefficients
+                ):
+                    raise RuntimeError("native element-template shell record changed")
+                shell_offset += 1
+                exponent_offset += len(exponents)
+                coefficient_offset += len(coefficients)
+            for term in terms:
+                row = template.ecp_terms[term_offset]
+                if (row.angular_momentum, row.power, row.exponent, row.coefficient) != term:
+                    raise RuntimeError("native element-template ECP record changed")
+                term_offset += 1
+        if (shell_offset, exponent_offset, coefficient_offset, term_offset) != (
+            template.shell_count, template.exponent_count,
+            template.coefficient_count, template.ecp_term_count,
+        ):
+            raise RuntimeError("native element-template inventory changed")
+        ctypes.cast(output, ctypes.POINTER(ctypes.c_void_p))[0] = returned_system
+        return native_status
+
     def catalog_descriptor(pointer: Any) -> Any:
         nonlocal native_seen
         native_seen = True
@@ -2392,6 +2498,7 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
                     calculator._ks_options = None
                     calculator._library = SimpleNamespace(
                         generativeqc_system_create=capture_system,
+                        generativeqc_system_create_basis_template_v1=capture_template,
                         generativeqc_builtin_basis_query_v1=query_catalog,
                         generativeqc_system_create_builtin_basis_v1=create_catalog,
                         generativeqc_system_create_ecp=capture_ecp,
@@ -2403,6 +2510,7 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
                         ),
                         generativeqc_context_get_last_detail=lambda context: None,
                     )
+                    install_basis_name_stub(calculator._library)
                     for explicit_basis in (None, auxiliary):
                         expected_basis = snapshot_basis(
                             form if explicit_basis is None else explicit_basis,
@@ -2446,6 +2554,8 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
                         expected_route = (
                             "catalog"
                             if expected_basis in (orbital, auxiliary)
+                            else "template"
+                            if isinstance(expected_basis, BasisSet)
                             else "ordinary"
                         )
                         preflight_seen = native_seen = False
@@ -2531,7 +2641,7 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
         calculator._density_fitting_mode = native.DENSITY_FITTING_NONE
         expected_shells = expected_basis.shells_for(atoms)
         expected_options.update(role="orbital", operator="eri", consumer=None)
-        expected_route = "ecp"
+        expected_route = "template"
         calculator._create_native_system(context, atoms, -1, 2)
         calculator._density_fitting_mode = native.DENSITY_FITTING_CUDA
         calculator._create_native_system(context, atoms, -1, 2)
@@ -2548,7 +2658,7 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
             raise RuntimeError("ECP density fitting did not fail closed")
 
         expected_shells = orbital.shells_for(atoms)
-        for basis_form, route in ((orbital, "catalog"), (explicit, "ordinary")):
+        for basis_form, route in ((orbital, "catalog"), (explicit, "template")):
             calculator._basis = expected_basis = basis_form
             expected_route = route
             for charge, multiplicity in ((2**31, 2), (-1, 0)):
