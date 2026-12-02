@@ -8,6 +8,10 @@ from itertools import combinations
 
 import numpy as np
 import pytest
+from generativeqc_compiler.cc.native_support import (
+    iteration_program,
+    iteration_reuse_plan,
+)
 from generativeqc_compiler.common.storage import (
     BufferOp,
     BufferValue,
@@ -25,14 +29,16 @@ from generativeqc_compiler.tensor import (
     execute,
     input_tensor,
     multiply,
+    native_dynamic_common,
+)
+from generativeqc_compiler.tensor import (
+    native_dynamic as dynamic,
 )
 from generativeqc_compiler.tensor.iteration_reuse import analyze_iteration_reuse
 from generativeqc_compiler.tensor.native_arena import (
     SymbolicArenaPlan,
     plan_symbolic_arena,
 )
-
-from tools import generate_rccsd_native as codegen
 
 
 def _input(name: str, extent: str = "points", dtype: str = "float64") -> Node:
@@ -181,30 +187,30 @@ def test_cross_size_candidate_preserves_retained_cache_admission() -> None:
 
 
 def test_native_candidate_scope_is_nested_and_does_not_leak() -> None:
-    program = codegen.iteration_program(2, 3)
-    baseline = codegen._arena_plan(program)
-    with codegen.cross_size_arena_candidate():
-        candidate = codegen._arena_plan(program)
+    program = iteration_program(2, 3)
+    baseline = dynamic.arena_plan(program)
+    with dynamic.cross_size_arena_candidate():
+        candidate = dynamic.arena_plan(program)
         assert len(candidate.slots) < len(baseline.slots)
-        with codegen.cross_size_arena_candidate(False):
-            assert codegen._arena_plan(program) == baseline
-        assert codegen._arena_plan(program) == candidate
-    assert codegen._arena_plan(program) == baseline
+        with dynamic.cross_size_arena_candidate(False):
+            assert dynamic.arena_plan(program) == baseline
+        assert dynamic.arena_plan(program) == candidate
+    assert dynamic.arena_plan(program) == baseline
 
 
 def test_native_candidate_changes_only_storage_not_cpu_or_cuda_arithmetic() -> None:
     """Compare actual emitters, including every original CUDA kernel and launch."""
-    program = codegen.iteration_program(2, 3)
+    program = iteration_program(2, 3)
     original = program.dumps()
 
     def emitted() -> tuple[str, str]:
         return (
-            codegen._cpu_function(program, "probe", "IterationOutputs"),
-            codegen._cuda_program(program, "iteration", "DeviceIterationOutputs"),
+            dynamic.emit_cpu_function(program, "probe", "IterationOutputs"),
+            dynamic.emit_cuda_program(program, "iteration", "DeviceIterationOutputs"),
         )
 
     baseline = emitted()
-    with codegen.cross_size_arena_candidate():
+    with dynamic.cross_size_arena_candidate():
         candidate = emitted()
 
     def arithmetic(source: str) -> str:
@@ -360,12 +366,12 @@ def test_native_generator_is_only_a_domain_binding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Actual native consumers must call the canonical compiler planner."""
-    program = codegen.iteration_program(2, 3)
-    reuse = codegen._iteration_reuse_plan(program)
+    program = iteration_program(2, 3)
+    reuse = iteration_reuse_plan(program)
     expected = plan_symbolic_arena(
         program,
-        dimension_symbol=codegen._dim,
-        execution_nodes=codegen._execution_nodes(program),
+        dimension_symbol=dynamic.dim_expr,
+        execution_nodes=dynamic.execution_nodes(program),
         retained_nodes=reuse.invariant_nodes,
     )
     calls = []
@@ -374,16 +380,14 @@ def test_native_generator_is_only_a_domain_binding(
         calls.append((actual, bindings))
         return expected
 
-    monkeypatch.setattr(codegen, "plan_symbolic_arena", planner)
-    assert (
-        codegen._arena_plan(program, retained_nodes=reuse.invariant_nodes) is expected
-    )
+    monkeypatch.setattr(native_dynamic_common, "plan_symbolic_arena", planner)
+    assert dynamic.arena_plan(program, retained_nodes=reuse.invariant_nodes) is expected
     assert calls == [
         (
             program,
             {
-                "dimension_symbol": codegen._dim,
-                "execution_nodes": codegen._execution_nodes(program),
+                "dimension_symbol": dynamic.dim_expr,
+                "execution_nodes": dynamic.execution_nodes(program),
                 "retained_nodes": reuse.invariant_nodes,
                 "cross_size_reuse": False,
             },

@@ -161,7 +161,7 @@ def test_cpu_cuda_share_schedule_before_emission() -> None:
 
 
 def test_real_ccsd_never_reuses_amplitude_dependents() -> None:
-    from tools.generate_rccsd_native import iteration_program
+    from generativeqc_compiler.cc.native_support import iteration_program
 
     program = iteration_program(2, 3)
     immutable = tuple(
@@ -181,9 +181,8 @@ def test_real_ccsd_never_reuses_amplitude_dependents() -> None:
 
 @pytest.mark.parametrize("shape", [(1, 1), (2, 3), (3, 2), (3, 3)])
 def test_real_ccsd_five_replays_match_bitwise(shape: tuple[int, int]) -> None:
+    from generativeqc_compiler.cc.native_support import iteration_program
     from generativeqc_compiler.tensor import PackedLayout
-
-    from tools.generate_rccsd_native import iteration_program
 
     program = prepare_for_backend(iteration_program(*shape), "cpu")
     immutable = tuple(
@@ -219,7 +218,7 @@ def test_real_ccsd_five_replays_match_bitwise(shape: tuple[int, int]) -> None:
 
 def test_portable_reference_transform_traffic_is_not_contraction_flops() -> None:
     """Qualify logical traffic, without claiming DRAM bytes or device timing."""
-    from tools.generate_rccsd_native import iteration_program
+    from generativeqc_compiler.cc.native_support import iteration_program
 
     program = prepare_for_backend(iteration_program(8, 16), "cuda")
     immutable = tuple(

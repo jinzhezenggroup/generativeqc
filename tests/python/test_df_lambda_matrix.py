@@ -90,11 +90,14 @@ def test_batched_matrix_adjoint_and_factor_rows(
 
 
 def test_runtime_batch_queries_and_gemm_coverage() -> None:
-    from tools.generate_df_lambda import header, matrix_programs
-    from tools.generate_rccsd_native import (
-        _packed_batched_matrix_gemm,
-        _packed_matrix_gemm,
+    from generativeqc_compiler.tensor.native_dynamic import (
+        packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
     )
+    from generativeqc_compiler.tensor.native_dynamic import (
+        packed_matrix_gemm as _packed_matrix_gemm,
+    )
+
+    from tools.generate_df_lambda import header, matrix_programs
 
     programs = matrix_programs()
     assert (
@@ -121,11 +124,14 @@ def test_runtime_batch_queries_and_gemm_coverage() -> None:
 
 def test_lambda_matrix_actions_avoid_redundant_operand_transposes() -> None:
     """Protect reduced seed traffic without changing the independent actions."""
-    from tools.generate_df_lambda import matrix_programs
-    from tools.generate_rccsd_native import (
-        _packed_batched_matrix_gemm,
-        _packed_matrix_gemm,
+    from generativeqc_compiler.tensor.native_dynamic import (
+        packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
     )
+    from generativeqc_compiler.tensor.native_dynamic import (
+        packed_matrix_gemm as _packed_matrix_gemm,
+    )
+
+    from tools.generate_df_lambda import matrix_programs
 
     programs = matrix_programs()
     # The old NN-only layouts used 148/37/64 materialized permutations here.

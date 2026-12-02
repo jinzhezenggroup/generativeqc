@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from generativeqc_compiler.cc.native_support import iteration_program
+from generativeqc_compiler.tensor import native_dynamic as dynamic
 
 from tools import generate_df_ccsd_core, generate_df_ccsd_hoisted
-from tools import generate_rccsd_native as codegen
 
 if TYPE_CHECKING:
     from conftest import NativeCxx
@@ -91,8 +92,8 @@ def test_cumetal_iteration_scalars_match_legacy_serial_lowering(
 ) -> None:
     """Execute every emitted scalar with poisoned CUB and no block primitives."""
     if family == "rccsd":
-        program = codegen._prepare_production(
-            codegen.iteration_program(*codegen.REPRESENTATIVE), "cuda"
+        program = dynamic.prepare_production(
+            iteration_program(*dynamic.REPRESENTATIVE), "cuda"
         )
     elif family == "df_core":
         program = generate_df_ccsd_core.programs()["iteration"]
@@ -106,16 +107,16 @@ def test_cumetal_iteration_scalars_match_legacy_serial_lowering(
     cub.write_text('#error "CuMetal must not include NVIDIA CUB"\n')
     kernels = []
     cases = []
-    for number, node in enumerate(codegen._execution_nodes(program)):
+    for number, node in enumerate(dynamic.execution_nodes(program)):
         if node.spec.indices or node.op not in ("reduce", "einsum"):
             continue
-        current = codegen._cuda_kernel(
+        current = dynamic.emit_cuda_kernel(
             node, number, "current", {}, parallel_scalar_reductions=True
         )
         assert CAPABILITY in current
-        kernels.extend((current, codegen._cuda_kernel(node, number, "legacy", {})))
+        kernels.extend((current, dynamic.emit_cuda_kernel(node, number, "legacy", {})))
         arrays = ",".join(
-            f"make_data({codegen._device_size(source.spec)},{i + 1},mode)"
+            f"make_data({dynamic.device_size_expr(source.spec)},{i + 1},mode)"
             for i, source in enumerate(node.inputs)
         )
         arguments = ",".join(f"data[{i}].data()+1" for i in range(len(node.inputs)))

@@ -18,6 +18,15 @@ from generativeqc_compiler.tensor.iteration_reuse import (
     analyze_iteration_reuse,
     invariant_frontier,
 )
+from generativeqc_compiler.tensor.native_dynamic import (
+    arena_plan as _arena_plan,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    cross_size_arena_candidate,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
 from test_df_cc_lambda import case
 from test_df_lambda_reduction import prepare
 
@@ -28,11 +37,6 @@ from tools.generate_df_lambda import (
     cuda_source,
     header,
     matrix_programs,
-)
-from tools.generate_rccsd_native import (
-    _arena_plan,
-    _cuda_program,
-    cross_size_arena_candidate,
 )
 
 

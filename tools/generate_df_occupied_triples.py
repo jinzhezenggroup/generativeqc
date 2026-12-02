@@ -45,18 +45,25 @@ from generativeqc_compiler.tensor.indexed_cuda_reduction import (
     plan_indexed_reduction,
 )
 from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
-from generativeqc_compiler.tensor.native_lowering import contraction_initializer
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
-
-from tools.generate_rccsd_native import (
-    _cuda_program,
-    _dim,
-    _required_function,
-    _size,
+from generativeqc_compiler.tensor.native_dynamic import (
     add_cross_size_arena_argument,
     cross_size_arena_candidate,
 )
+from generativeqc_compiler.tensor.native_dynamic import (
+    dim_expr as _dim,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    size_expr as _size,
+)
+from generativeqc_compiler.tensor.native_lowering import contraction_initializer
+from generativeqc_compiler.tensor.optimize import prepare_for_backend
+from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
 if typing.TYPE_CHECKING:
     from collections.abc import Mapping
