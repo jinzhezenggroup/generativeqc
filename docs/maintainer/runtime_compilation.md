@@ -2,7 +2,7 @@
 
 This inventory describes the README energy plus analytic-force paths. Routing
 and module families were inspected at source commit
-`bbd41a42764e8d22d15c1348f70a633961d4dcf5`; the
+`9916b99f7838d5da3ce81dffd09f82d848c77fe4`; the
 [canonical source publisher][source-publication] defines the byte contract below.
 This is source inspection, not a compilation-count, first-use latency, GPU execution or
 scientific qualification result. `NOT_OBSERVED` means no calculation-time
@@ -34,7 +34,7 @@ is not silently downgraded. See [public routing][batch] (`execute`,
 | N: native energy and native complete force | Prepared HF/KS SCF, integrals, DF, XC, response and admitted complete stationary-force controllers execute linked code. Native KS force eligibility checks the actual model, shape, precision, grid, Fock provider and bindings; it excludes fitted, range/nonlocal and D4 plans in the inspected CUDA binding rule. | Build-time generated/native C++ and CUDA in `libgenerativeqc`; calculation-time compiler **NOT_OBSERVED** in this traced route. [HF][hf-method], [DFT][dft-method], [generated build][generated-build]. |
 | P: packaged ordinary CUDA stationary force | When native full force is not selected, an all-electron electronic MethodIR with an exact packaged profile loads the matching s/p or s/p/d stationary artifact. Matching includes full exchange composition and spin, not just an XC integer. | [Stationary loader][stationary-compiler] `load_stationary_aot_artifact`; native AO/grid and integral-derivative bridges remain separate. No NVCC discovery on this packaged public route. A declared missing, stale or corrupt package fails closed; it does **not** fall back to JIT. |
 | J: generated ordinary CUDA stationary force | An admitted compatibility force without packaged plan coverage, or the ECP route, generates bounded primitive derivatives plus stationary AO/geometry/Becke contractions. Large admitted native-integral domains can reduce the generated primitive demand to nuclear repulsion; they do not remove the stationary wrapper. | [Stationary compiler][stationary-compiler] `compile_stationary_cuda` writes primitive and wrapper `.cu` files, calls `compile_cuda_object`, then `link_cuda_objects`. NVCC compiles PIC relocatable objects and links a shared library on artifact misses. |
-| C: composite CUDA stationary force | WB97M-V's admitted range-exchange plus VV10 force uses native integral/RSH derivatives, native AO/grid and resident VV10 owners, plus generated nuclear and semilocal geometry/Becke stationary work. A different nonlocal partition-iteration count selects another stationary wrapper identity. | [Composite consumer][composite] calls `compile_stationary_cuda`; its primitive/wrapper/object/link cache is J. Unchanged prepared identities reuse owners; changed identities close and rebuild them, which can still hit persistent artifacts. Current final source assembly is `_canonical_gradient_sum` on already host-resident gradients, **not** an additional TensorIR CUDA reduction compile. |
+| C: composite CUDA stationary force | WB97M-V's admitted range-exchange plus VV10 force uses native integral/RSH derivatives, native AO/grid and resident VV10 owners, plus nuclear and semilocal geometry/Becke stationary work. All-electron canonical WB97M-V (`partition_iterations == 3`) selects the packaged `wb97mv` AOT profile via `composite_stationary_aot_profile` without discovering a compiler; custom Hamiltonians, point models, or partition iteration counts retain bounded JIT. | [Composite consumer][composite] checks `composite_stationary_aot_profile` first (loading the packaged `wb97mv` AOT bundle fail-closed via `load_stationary_aot_artifact`), and calls `compile_stationary_cuda` (or `replay_stationary_cuda` for verified toolchain-free replay) only for unprofiled/custom domains. Unchanged prepared identities reuse owners; changed identities close and rebuild them, which can still hit persistent artifacts. Current final source assembly is `_canonical_gradient_sum` on already host-resident gradients, **not** an additional TensorIR CUDA reduction compile. |
 | T: extra generated tensor CUDA programs | The ordinary ECP compatibility route plans separate local/nonlocal ECP contractions and final reduction. These are conditional additions to J, not ordinary all-electron P requirements. | [Stationary consumer][stationary-consumer] `_plan_stationary_cuda_tile`, `_tensor_execution` → [TensorIR][tensor-execute] `compile_cuda` → NVCC shared compilation on a tensor artifact miss. |
 | G: stand-alone generated CUDA grid | Diagnostic callers that supply no native grid library can compile a generated grid executor. The inspected public CUDA force routes supply the native library instead. | [Stationary consumer][stationary-consumer] chooses `compile_grid` only when `native_grid_library is None`; [grid compiler][grid-execute] owns emission/runtime compilation. Do not count this diagnostic option as a mandatory public endpoint compile. |
 | D: separate r2SCAN-3c corrections | Public construction separates canonical D4 and gCP from the electronic graph; the correction batch adds their energy/force contributions. | [Public constructor][calculator] and [dispersion owner][dispersion]. Native D4 and CPU gCP execution is explicit; calculation-time compilation **NOT_OBSERVED** in these correction consumers. CPU gCP is part of this declared composite contract. |
@@ -67,8 +67,9 @@ it must not be described as all-range fitted exchange. See the
 | r2SCAN-3c | DF | N + D; **NOT_OBSERVED** | P for the admitted electronic graph, native fitted derivatives, then D. This is still a gated complete composite. |
 | M06-2X | Direct | N; **NOT_OBSERVED** | Native full force only under actual model/shape qualification; otherwise P (`m06_2x`, both spins) for admitted all-electron compatibility. Other domains require separate admission. |
 | M06-2X | DF | N; **NOT_OBSERVED** | P (`m06_2x`, both spins) for admitted all-electron compatibility, plus native DF derivatives. |
-| WB97M-V | Direct | N; **NOT_OBSERVED** | C: NVCC primitive/wrapper/object/link misses; native RSH and VV10 derivatives. No ordinary P profile. |
-| WB97M-V | DF | N; **NOT_OBSERVED** | C with the admitted mixed fitted-primary/exact-range source and native DF response; same generated-module family, different scientific/source identities. No implicit switch to exact HF/Direct. |
+| MN15 | Direct / DF | N; **NOT_OBSERVED** | P (`mn15`, both spins, `split:MN15`) in [profile manifest][profile-manifest] for admitted all-electron compatibility (plus native DF derivatives for DF). |
+| WB97M-V | Direct | N; **NOT_OBSERVED** | C: packaged P (`wb97mv`, `libxc-7.0/work-mgga-v1/smooth-lr-a1.35-order16`) for canonical all-electron `partition_iterations == 3` via `composite_stationary_aot_profile` (no NVCC discovery on packaged hit), plus native RSH and VV10 derivatives; custom Hamiltonians/point models/partition counts retain bounded NVCC JIT (`compile_stationary_cuda`). |
+| WB97M-V | DF | N; **NOT_OBSERVED** | C with the admitted mixed fitted-primary/exact-range source and native DF response: packaged `wb97mv` AOT profile when `composite_stationary_aot_profile` matches, otherwise bounded NVCC JIT; different scientific/source identities. No implicit switch to exact HF/Direct. |
 
 The P assignments can be checked without loading a native library or probing a
 GPU: resolve each MethodIR for each spin, apply the public constructor's
@@ -173,14 +174,21 @@ following separates the endpoint artifact owners from that build contract.
 subprocesses. The public compatibility CUDA adapter sets a 600-second invocation
 timeout; CPU adapter construction retains its 300-second default. These are
 per-invocation deadlines, not a complete endpoint or total multi-module compile
-budget. Caller resource/work admission remains mandatory. A cache miss must
-find a verified sccache (0.16.0+) or ccache; an older/unusable sccache can fall
-back to verified ccache. Launcher identity is execution provenance, not an
-extra scientific artifact-key input. Artifact hits do not resolve the launcher,
-but **may still require the actual compiler toolchain**: public C/J routing
-finds NVCC first, and native-runtime/TensorIR caches compute toolchain and host
-compiler facts before lookup. Thus “no compiler-cache launcher needed on hit”
-does not mean “toolkit-free JIT artifact replay.”
+budget. Caller resource/work admission remains mandatory. A cache miss must find a verified sccache (0.16.0+) or ccache; an older/unusable
+sccache can fall back to verified ccache. Launcher identity is execution
+provenance, not an extra scientific artifact-key input. Ordinary `compile_*`
+cache hits do not resolve the compiler-cache launcher, but still compute
+toolchain and host-compiler facts before lookup. For explicit **toolchain-free
+verified replay** of previously built caches, [native-runtime][native-runtime]
+provides `replay_runtime_artifact`, `replay_runtime_bundle`,
+`replay_cuda_object`, and `replay_linked_cuda_runtime`, and
+[stationary-compiler][stationary-compiler] provides `replay_stationary_cuda`:
+these look up the content-addressed `.replay-index` (or an explicit pinned
+`expected_key`), authenticate every semantic field (source/header/object
+hashes, target, flags, libraries, environment, and optional pinned toolchain)
+and binary SHA-256 without invoking `nvcc`, `ptxas`, `gcc`, `c++`, or a
+compiler-cache launcher, returning `None` on a clean miss and failing closed on
+any integrity or identity mismatch.
 
 An artifact's stored `compile_seconds` describes its original build. Replaying
 that metadata does not measure compilation in the current process. Source
