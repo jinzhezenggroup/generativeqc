@@ -357,7 +357,10 @@ def search(tmp_path: Path, workload: dict, monkeypatch: pytest.MonkeyPatch) -> A
         profiles.atomic_json(output, measured)
         return measured
 
-    def install(directory: Path, actual_probe: dict, tools: dict) -> Path:
+    def install(
+        directory: Path, actual_probe: dict, tools: dict, *, device_id: int = 0
+    ) -> Path:
+        assert device_id == args.device_id
         validated = profiles.validate_bundle(directory, actual_probe, tools)
         state.installed.append(validated)
         return directory
