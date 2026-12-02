@@ -1,7 +1,8 @@
 # Libxc functionals and method recipes
 
-GenerativeQC exposes structurally supported imported Libxc semilocal registrations
-without a positive method allow-list.
+Select an imported Libxc registration by name, or use a catalog recipe such
+as PBE0. The registration supplies its own components: `GGA_X_APBE`, for
+example, supplies exchange only.
 
 ## Select a functional
 
@@ -45,6 +46,9 @@ generativeqc methods --libxc
 ```
 
 Add `--json` for machine-readable output.
+
+To supply a functional formula instead of a catalog name, see
+[custom XC expressions](../developer/custom_xc_expressions.md#native-cpu-self-consistent-energy-and-forces).
 
 ## Admission policy
 
@@ -92,13 +96,15 @@ partition response, AO-center derivatives, Pulay terms and Coulomb response.
 The installed package must contain the requested provider and derivative artifacts.
 CUDA builds, including local source builds, compile the complete structurally
 representable automatic Libxc catalog for their selected CUDA architectures by
-default. See the [build guide](../developer/build.md) for package overrides.
-Packaging is not molecular SCF/force qualification for every registration.
-Generated range/VV10 recipes also build both spin layouts of the native
-analytic force by default. The force includes the exact exchange operators
-present in the recipe and the VV10 response, including an independent VV10
-grid when requested. Specialized providers keep their existing products.
-Energy remains the default in one-shot and prepared calls:
+default, and development builds may opt out of automatic CUDA AOT; see the
+[build guide](../developer/build.md) for package overrides. Check the
+qualification report below for measured molecular coverage; packaging is not
+molecular SCF/force qualification for every registration. Generated range/VV10
+recipes also build both spin layouts of the native analytic force by default.
+The force includes the exact exchange operators present in the recipe and the
+VV10 response, including an independent VV10 grid when requested. Specialized
+providers keep their existing products. Energy is the default in one-shot and
+prepared calls. To request forces:
 
 ```python
 calculator = Calculator(method="wb97x-rks", basis="sto-3g", device="cuda")
@@ -107,10 +113,8 @@ result = calculator.singlepoint(atoms, properties=("energy", "forces"))
 
 CUDA automatic forces currently require strict FP64, device-fused XC,
 all-electron s/p bases, Direct J/K, and three partition iterations. Prepared replay
-rechecks the current state and resources; a failed force request cannot become a
-successful energy-only result. CPU force admission also follows the current
-native owner and its resource estimate. The historical small Python stationary
-adapter's fixed atom/AO limits do not describe this native path.
+rechecks the current state and resources. CPU force admission uses the native
+resource estimate. An unsupported force request raises an error.
 
 Backend-neutral `method_capabilities()` remains conservatively energy-only.
 `Calculator.capabilities` and the installed native preparation boundary describe

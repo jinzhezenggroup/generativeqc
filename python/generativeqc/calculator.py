@@ -252,6 +252,7 @@ class Calculator:
         _correlation_convergence_budget: typing.Any = None,
         _correlation_preconvergence: str | None = None,
         _execution_selector: typing.Callable[..., None] | None = None,
+        _selected_library: typing.Any = None,
     ) -> None:
         """Create a calculator, optionally selecting CPU or CUDA DF.
 
@@ -380,7 +381,7 @@ class Calculator:
         automatic_libxc_transport = None
         discovered_native_graph = None
         named_model = None
-        selected_library = None
+        selected_library = _selected_library
         canonical_method = None
         native_method_id = None
 
@@ -405,19 +406,24 @@ class Calculator:
                 raise NotImplementedError(
                     "CUDA user XC requires an explicitly compiled CUDA artifact"
                 )
+            direct = auxiliary_basis is None and (
+                density_fitting is False or str(density_fitting).lower() == "none"
+            )
+            explicit_cpu_df = (
+                device == "cpu"
+                and str(density_fitting).lower() == "cpu"
+                and auxiliary_basis is not None
+            )
             if (
                 str(precision).lower() != "fp64"
-                or not (
-                    density_fitting is False or str(density_fitting).lower() == "none"
-                )
-                or auxiliary_basis is not None
+                or not (direct or explicit_cpu_df)
                 or initial_guess not in (None, "auto")
                 or resource_budget is not None
                 or cpu_packed_eri_maximum_bytes
             ):
                 raise NotImplementedError(
-                    "compiled user XC requires Direct FP64 without preliminary SCF "
-                    "or explicit resource budgets"
+                    "compiled user XC requires Direct FP64 or explicit CPU FP64 DF-J "
+                    "without preliminary SCF or explicit resource budgets"
                 )
             self._automatic_initial_guess = False
             self._initial_guess = None
@@ -434,7 +440,7 @@ class Calculator:
             )
 
             canonical_method = method.lower()
-            if _automatic_libxc_prefix(method) is not None:
+            if _automatic_libxc_prefix(method) is not None and selected_library is None:
                 selected_library = _native.load_library(
                     device=device, device_id=int(device_id)
                 )
@@ -1686,7 +1692,8 @@ class Calculator:
                 == resolve_method("PBE", spin="unpolarized").identity
             )
         density_fitted_force = (
-            density_fitting_mode != _native.DENSITY_FITTING_NONE
+            self._compiled_user_xc is None
+            and density_fitting_mode != _native.DENSITY_FITTING_NONE
             and (self._precision_mode == _native.PRECISION_FP64 or fitted_budget)
             and not basis_has_ecp
             and self._automatic_libxc_name is None

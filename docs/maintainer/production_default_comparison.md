@@ -1,9 +1,9 @@
 # Production-default three-way benchmark
 
-This is the standalone performance benchmark for **three actual user-facing
-modes**, not a numerical-alignment campaign. It does not change production
-settings or reinterpret historical matched-grid README results. Old v2 timing
-receipts are rejected rather than reclassified as new level-3 default data.
+Compare the time to obtain an energy and analytic forces in three public modes:
+GPU4PySCF defaults, GenerativeQC Standard, and GenerativeQC Fast. The runner
+accepts receipts for its default-grid protocol; use the
+[benchmark archive](../../benchmarks/results/README.md) for matched-grid runs.
 
 The only scientific inputs shared between all three arms are the molecule,
 charge/spin, functional, exact orbital basis and direct/non-DF calculation.
@@ -30,23 +30,12 @@ complete prepared-batch timing. Historical receipts keep their original source
 and entry-point identity; this unification does not relabel old measurements or
 establish a speedup.
 
-**All native KS methods**, including PBE0,
-WB97M-V and r2SCAN-3c, resolve an omitted grid to native version-4,
-level-3 Treutler/Ahlrichs radial + Lebedev angular + NWChem pruning,
-with Treutler-adjusted Becke partitions. An omitted VV10 grid inherits
-the XC prescription. Standard and Fast receive **no explicit grid**
-from the benchmark, and must report the actual resolved level-3 grid.
-`GridSpec()` is still the old version-1 tensor quadrature and must not
-be passed to claim a production-default comparison. GPU4PySCF receives
-its own unchanged default level-3 quadrature.
+Standard and Fast omit the explicit grid and report the resolved
+[level-3 XC and VV10 grids](../user/ks_options.md#choose-a-grid). GPU4PySCF
+uses its own level-3 default. Point ordering, tail thresholds, SCF stopping
+rules and force-response settings can differ.
 
-This eliminates the former tensor-vs-Treutler *default rule* mismatch;
-it does not prove the same point ordering/padding, rho thresholds, SCF
-stopping or analytic force-response conventions. Existing independent
-strict energy/force qualification and performance rebenchmarking remain
-necessary.
-
-Supported methods: LDA, PBE, PBE0, r2SCAN, **r2SCAN-3c** and WB97M-V.
+The benchmark accepts LDA, PBE, PBE0, r2SCAN, r2SCAN-3c and WB97M-V.
 
 For r2SCAN-3c, native Standard and Fast use the canonical selector, which
 loads the pinned **def2-mTZVPP** basis, native D4 dispersion and gCP.
@@ -58,10 +47,7 @@ preparation are included in the complete timed GPU4 E+F endpoint.
 The exact independent reference was already used in
 `benchmarks/readme_omol25.py::reference_correction`.
 
-Therefore the r2SCAN-3c comparison is labeled "GPU4PySCF r2SCAN +
-independent CPU D4/gCP", never a native GPU4PySCF r2SCAN-3c selector.
-Only method-defined scientific inputs are shared: neither program
-receives the other's grid, initial guess, density or SCF tolerances.
+The report labels this arm "GPU4PySCF r2SCAN + independent CPU D4/gCP".
 
 ## Scope
 

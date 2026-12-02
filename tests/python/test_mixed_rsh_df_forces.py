@@ -160,6 +160,7 @@ def _assert_public_mixed_df_gate(
         _precision_mode=_native.PRECISION_FP64,
         _basis="sto-3g",
         _automatic_libxc_name=None,
+        _compiled_user_xc=None,
         _dispersion_method_ir=None,
         _ks_options=SimpleNamespace(
             method_ir=method,

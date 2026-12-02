@@ -1,15 +1,13 @@
 # Quick start
 
-After [installation](installation.md), run a small hydrogen-molecule calculation,
-then choose the workflow you need. This example uses RHF with the STO-3G basis
-and explicitly requests energy and analytic forces.
+After [installation](installation.md), calculate the energy and analytic forces
+of H₂ with restricted Hartree–Fock and the STO-3G basis.
 
 ## Calculate energy and forces
 
-The example selects CUDA. For a CPU-only installation, set `device="cpu"`.
-The Python API takes coordinates in **Bohr**, not Ångström; this H₂ geometry
-has a bond length of 1.4 Bohr. See [units](../reference/units.md) before supplying
-a geometry from another program.
+The bond length is 1.4 Bohr. Convert geometries in ångströms to Bohr before
+passing them to Python; see [units](../reference/units.md). Set `device="cuda"`
+to run the same example on a CUDA installation.
 
 ```python
 from generativeqc import Calculator
@@ -18,7 +16,7 @@ atoms = [
     ("H", (0.0, 0.0, -0.7)),
     ("H", (0.0, 0.0,  0.7)),
 ]
-calc = Calculator(method="rhf", basis="sto-3g", device="cuda")
+calc = Calculator(method="rhf", basis="sto-3g", device="cpu")
 result = calc.singlepoint(
     atoms,
     charge=0,
@@ -34,8 +32,8 @@ print(result.forces)  # shape (2, 3), Hartree/Bohr, in input atom order
 systems, choose a compatible unrestricted method and electron state; see
 [charge and spin](../learn/molecules-charge-spin.md).
 
-Forces are minus the energy gradient. A failed or unconverged `singlepoint`
-call raises an exception rather than returning a partial successful result.
+Forces are the negative energy gradient. `singlepoint` raises an exception
+if the calculation fails or does not converge.
 The [calculation contracts](../reference/python_execution_contracts.md)
 define units, failures and result ownership.
 
@@ -49,23 +47,13 @@ print(energy_result.energy)
 assert energy_result.forces is None
 ```
 
-Property defaults vary by method and execution context. Explicit requests make
-application intent clear; an unsupported force request is not silently replaced
-with energy-only execution.
+Property defaults vary by method and execution context. Listing the properties
+explicitly keeps the request the same when you change methods.
 
 ## Choose a method and workflow
 
-Discover registered methods with:
-
-```bash
-generativeqc methods
-generativeqc methods --json
-```
-
-Registration is not a promise that every property, basis or backend combination
-is supported. See [method discovery and support](methods.md) and the generated
-[public method table](../public_methods.md) for canonical identities and declared
-capabilities; check `calc.capabilities` for the selected calculator.
+Use the [methods guide](methods.md) to pick a selector and check what the
+chosen calculation can return.
 
 - Repeated HF calculations or several molecules: [prepared batches](batched_hf.md).
 - Geometry changes and saved state: [checkpoint/restart](checkpoint.md).
