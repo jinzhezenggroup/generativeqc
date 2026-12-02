@@ -84,7 +84,7 @@ def _cuda_r2scan_stationary_catalog_matches(
 
     MethodIR identity hashes the full semantic payload, including spin and any
     composite corrections. The RKS composite keeps its established unsuffixed
-    selector; libraries without a catalog retain the legacy resolver fallback.
+    selector; selected libraries must authenticate the catalog identity.
     """
     from ._named_ks import matches_catalog_method
 
@@ -1287,28 +1287,21 @@ class Calculator:
             if query is not None:
                 query.argtypes, query.restype = [], ctypes.c_uint32
             if query is None or query() != 1:
-                if _correlation_preconvergence != "auto":
-                    raise NotImplementedError(
-                        "native library lacks correlated preconvergence transport"
-                    )
-                # Preserve older libraries' strict or legacy Fast execution;
-                # missing transport is not evidence of mixed work or a failure.
-                self._correlation_preconvergence_fallback = (
-                    "native_execution_transport_unavailable"
+                raise NotImplementedError(
+                    "native library lacks correlated preconvergence transport"
                 )
-            else:
-                self._correlation_preconvergence = _correlation_preconvergence
-                if (
-                    getattr(
-                        self._library,
-                        "generativeqc_calculation_get_cc_precision_v1",
-                        None,
-                    )
-                    is None
-                ):
-                    raise NotImplementedError(
-                        "native library lacks correlated FP32 telemetry"
-                    )
+            self._correlation_preconvergence = _correlation_preconvergence
+            if (
+                getattr(
+                    self._library,
+                    "generativeqc_calculation_get_cc_precision_v1",
+                    None,
+                )
+                is None
+            ):
+                raise NotImplementedError(
+                    "native library lacks correlated FP32 telemetry"
+                )
         from ._context_owner import ContextOwner
 
         self._singlepoint_context = (

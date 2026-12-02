@@ -90,7 +90,9 @@ def bind(library: typing.Any) -> bool:
     query = getattr(library, "generativeqc_hf_fleet_projection_query_v1", None)
     operation = getattr(library, "generativeqc_hf_fleet_initialize_cpu_v1", None)
     if query is None or operation is None:
-        return False
+        raise RuntimeError(
+            "selected native library lacks the current prepared fleet projection protocol"
+        )
     common = [
         ct.c_void_p,
         ct.c_void_p,
