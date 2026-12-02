@@ -1,0 +1,110 @@
+[
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 54.82640838623047,
+  "start_unix": 1796167805.6047423,
+  "cache": "empty",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C2H3N3O/rxn4177",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 56.649091482162476,
+  "start_unix": 1796167860.4322681,
+  "cache": "empty",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C3H4N2O2/rxn6523",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 71.05481839179993,
+  "start_unix": 1796167917.0819747,
+  "cache": "empty",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C3H6O2/rxn0045",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 57.643197774887085,
+  "start_unix": 1796167988.1375008,
+  "cache": "empty",
+  "arm_process_index": 3
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 64.88551092147827,
+  "start_unix": 1796168045.7814586,
+  "cache": "empty",
+  "arm_process_index": 4
+ },
+ {
+  "stream": "C4H6N2O/rxn9681",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 68.41484689712524,
+  "start_unix": 1796168110.6676946,
+  "cache": "empty",
+  "arm_process_index": 5
+ },
+ {
+  "stream": "C5H8O/rxn2470",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 63.94585299491882,
+  "start_unix": 1796168179.0833573,
+  "cache": "empty",
+  "arm_process_index": 6
+ },
+ {
+  "stream": "C4H9NO/rxn0782",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 67.56981015205383,
+  "start_unix": 1796168243.0298617,
+  "cache": "empty",
+  "arm_process_index": 7
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 70.65864205360413,
+  "start_unix": 1796168310.6004033,
+  "cache": "empty",
+  "arm_process_index": 8
+ },
+ {
+  "stream": "C5H9NO/rxn6282",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 73.01211905479431,
+  "start_unix": 1796168381.2597337,
+  "cache": "empty",
+  "arm_process_index": 9
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 74.16254949569702,
+  "start_unix": 1796168454.2725725,
+  "cache": "empty",
+  "arm_process_index": 10
+ },
+ {
+  "stream": "C5H11NO/rxn6130",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 83.44565391540527,
+  "start_unix": 1796168528.4358754,
+  "cache": "empty",
+  "arm_process_index": 11
+ }
+]

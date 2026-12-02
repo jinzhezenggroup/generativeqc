@@ -1,0 +1,87 @@
+{
+ "schema": "t1x-dft-pilot-residuals/1",
+ "default_root": "runs/quick4/resid-wb97x-default",
+ "tight_root": "runs/quick4/resid-wb97x-tight",
+ "reference": {
+  "arm": "gpu4pyscf-df",
+  "settings": {
+   "conv_tol": 1e-12,
+   "conv_tol_grad": 1e-08,
+   "policy": null,
+   "method": null,
+   "xc": "HYB_GGA_XC_WB97X"
+  },
+  "structures": 95,
+  "returned": 95,
+  "converged": 93,
+  "iterations": {
+   "min": 16,
+   "p50": 22.0,
+   "max": 50
+  },
+  "seconds_mean": 3.632328635826707,
+  "residuals": {
+   "final_orbital_gradient_norm": {
+    "n": 95,
+    "p50": 8.686235646281407e-09,
+    "max": 2.277783645700573e-08
+   },
+   "final_orbital_gradient_max": {
+    "n": 95,
+    "p50": 3.213402305812987e-09,
+    "max": 2.0121842726961933e-08
+   },
+   "final_commutator_max": {
+    "n": 95,
+    "p50": 2.009434243999131e-09,
+    "max": 6.1455712845048804e-09
+   }
+  }
+ },
+ "default_arms": {
+  "gpu4pyscf-df": {
+   "settings": {
+    "conv_tol": 1e-09,
+    "conv_tol_grad": null,
+    "policy": null,
+    "method": null,
+    "xc": "HYB_GGA_XC_WB97X"
+   },
+   "structures": 95,
+   "returned": 95,
+   "converged": 95,
+   "iterations": {
+    "min": 9,
+    "p50": 12.0,
+    "max": 18
+   },
+   "seconds_mean": 3.2265574770930567,
+   "residuals": {
+    "final_orbital_gradient_norm": {
+     "n": 95,
+     "p50": 8.027110756792607e-06,
+     "max": 1.7909848888241944e-05
+    },
+    "final_orbital_gradient_max": {
+     "n": 95,
+     "p50": 2.257263273280325e-06,
+     "max": 1.0302887440731468e-05
+    },
+    "final_commutator_max": {
+     "n": 95,
+     "p50": 2.0110193782452157e-06,
+     "max": 5.056918666527209e-06
+    }
+   },
+   "against_reference": {
+    "structures": 93,
+    "energy_max_abs": 1.2303189578233287e-09,
+    "energy_p50_abs": 5.0818016461562365e-11,
+    "force_component_max_abs": 1.0769494938500657e-05,
+    "force_component_rms": 7.04951284056173e-07,
+    "force_structure_max_p50": 1.7515737908979645e-06
+   }
+  }
+ },
+ "between_default_arms": {}
+}

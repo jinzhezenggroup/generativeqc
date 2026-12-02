@@ -1,0 +1,149 @@
+{
+ "schema": "t1x-dft-pilot-residuals/1",
+ "default_root": "runs/quick4/resid-wb97mv-default",
+ "tight_root": "runs/quick4/resid-wb97mv-tight",
+ "reference": {
+  "arm": "gpu4pyscf-df",
+  "settings": {
+   "conv_tol": 1e-12,
+   "conv_tol_grad": 1e-08,
+   "policy": null,
+   "method": null,
+   "xc": "WB97M_V"
+  },
+  "structures": 95,
+  "returned": 95,
+  "converged": 94,
+  "iterations": {
+   "min": 17,
+   "p50": 22.0,
+   "max": 50
+  },
+  "seconds_mean": 7.3382014367533355,
+  "residuals": {
+   "final_orbital_gradient_norm": {
+    "n": 95,
+    "p50": 8.640353500117397e-09,
+    "max": 2.5985025754461853e-08
+   },
+   "final_orbital_gradient_max": {
+    "n": 95,
+    "p50": 2.8627654809675335e-09,
+    "max": 2.282191024145515e-08
+   },
+   "final_commutator_max": {
+    "n": 95,
+    "p50": 2.078176755682115e-09,
+    "max": 6.965263907310337e-09
+   }
+  }
+ },
+ "default_arms": {
+  "gpu4pyscf-df": {
+   "settings": {
+    "conv_tol": 1e-09,
+    "conv_tol_grad": null,
+    "policy": null,
+    "method": null,
+    "xc": "WB97M_V"
+   },
+   "structures": 95,
+   "returned": 95,
+   "converged": 95,
+   "iterations": {
+    "min": 10,
+    "p50": 12.0,
+    "max": 19
+   },
+   "seconds_mean": 5.640006779526409,
+   "residuals": {
+    "final_orbital_gradient_norm": {
+     "n": 95,
+     "p50": 8.449856357144762e-06,
+     "max": 1.78766484104164e-05
+    },
+    "final_orbital_gradient_max": {
+     "n": 95,
+     "p50": 2.717863834728072e-06,
+     "max": 1.0668145121252794e-05
+    },
+    "final_commutator_max": {
+     "n": 95,
+     "p50": 1.9992431911086683e-06,
+     "max": 5.3976852803872075e-06
+    }
+   },
+   "against_reference": {
+    "structures": 94,
+    "energy_max_abs": 1.498165147495456e-09,
+    "energy_p50_abs": 6.491518433904275e-11,
+    "force_component_max_abs": 1.5752754368492106e-05,
+    "force_component_rms": 7.927722012824196e-07,
+    "force_structure_max_p50": 1.6208935552375348e-06
+   }
+  },
+  "gqc-df": {
+   "settings": {
+    "conv_tol": null,
+    "conv_tol_grad": null,
+    "policy": "standard",
+    "method": "wb97m-v-rks",
+    "xc": null
+   },
+   "structures": 95,
+   "returned": 95,
+   "converged": 95,
+   "iterations": {
+    "min": 17,
+    "p50": 21.0,
+    "max": 29
+   },
+   "seconds_mean": 2.133963370068293,
+   "residuals": {
+    "final_energy_change": {
+     "n": 95,
+     "p50": 0.0,
+     "max": 7.358204014757312e-10
+    },
+    "final_density_rms": {
+     "n": 95,
+     "p50": 2.057362700293064e-07,
+     "max": 1.084444651452962e-06
+    },
+    "final_physical_residual_rms": {
+     "n": 95,
+     "p50": 1.8884374228005054e-07,
+     "max": 4.884078866256503e-07
+    },
+    "final_physical_residual_max": {
+     "n": 95,
+     "p50": 1.8884374228005054e-07,
+     "max": 4.884078866256503e-07
+    },
+    "final_density_change_max": {
+     "n": 95,
+     "p50": 2.057362700293064e-07,
+     "max": 1.084444651452962e-06
+    }
+   },
+   "against_reference": {
+    "structures": 94,
+    "energy_max_abs": 1.0286953511240426e-08,
+    "energy_p50_abs": 1.441947006242117e-09,
+    "force_component_max_abs": 1.5202507787304143e-05,
+    "force_component_rms": 1.1884394565874598e-06,
+    "force_structure_max_p50": 1.9836540728901397e-06
+   }
+  }
+ },
+ "between_default_arms": {
+  "gpu4pyscf-df__minus__gqc-df": {
+   "structures": 95,
+   "energy_max_abs": 1.0299629593646387e-08,
+   "energy_p50_abs": 1.587579845363507e-09,
+   "force_component_max_abs": 2.3164461686597804e-05,
+   "force_component_rms": 1.615967442789963e-06,
+   "force_structure_max_p50": 2.7618490685554775e-06
+  }
+ }
+}

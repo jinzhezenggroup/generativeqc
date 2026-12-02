@@ -1,0 +1,434 @@
+[
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 5.504719972610474,
+  "start_unix": 1796165215.8801453,
+  "cache": "persistent",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 22.49595594406128,
+  "start_unix": 1796165221.3860285,
+  "cache": "persistent",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 9.249111413955688,
+  "start_unix": 1796165243.8825805,
+  "cache": "persistent",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 52.3723030090332,
+  "start_unix": 1796165253.1324267,
+  "cache": "persistent",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C2H3N3O/rxn4177",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 10.449181318283081,
+  "start_unix": 1796165305.5055966,
+  "cache": "persistent",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C2H3N3O/rxn4177",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 10.221704006195068,
+  "start_unix": 1796165315.955441,
+  "cache": "persistent",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C2H3N3O/rxn4177",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 45.003793478012085,
+  "start_unix": 1796165326.1779952,
+  "cache": "persistent",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C2H3N3O/rxn4177",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 5.7351226806640625,
+  "start_unix": 1796165371.182684,
+  "cache": "persistent",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C3H4N2O2/rxn6523",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 12.093657493591309,
+  "start_unix": 1796165376.9184935,
+  "cache": "persistent",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C3H4N2O2/rxn6523",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 47.85119915008545,
+  "start_unix": 1796165389.0136857,
+  "cache": "persistent",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C3H4N2O2/rxn6523",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 6.365054368972778,
+  "start_unix": 1796165436.865629,
+  "cache": "persistent",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C3H4N2O2/rxn6523",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 10.508460998535156,
+  "start_unix": 1796165443.231417,
+  "cache": "persistent",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C3H6O2/rxn0045",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 41.76569843292236,
+  "start_unix": 1796165453.7406187,
+  "cache": "persistent",
+  "arm_process_index": 3
+ },
+ {
+  "stream": "C3H6O2/rxn0045",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 5.584801197052002,
+  "start_unix": 1796165495.5071247,
+  "cache": "persistent",
+  "arm_process_index": 3
+ },
+ {
+  "stream": "C3H6O2/rxn0045",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 10.047818422317505,
+  "start_unix": 1796165501.0926533,
+  "cache": "persistent",
+  "arm_process_index": 3
+ },
+ {
+  "stream": "C3H6O2/rxn0045",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 8.583750247955322,
+  "start_unix": 1796165511.1412516,
+  "cache": "persistent",
+  "arm_process_index": 3
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 6.0104382038116455,
+  "start_unix": 1796165519.7257705,
+  "cache": "persistent",
+  "arm_process_index": 4
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 10.612762451171875,
+  "start_unix": 1796165525.737016,
+  "cache": "persistent",
+  "arm_process_index": 4
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 10.398639440536499,
+  "start_unix": 1796165536.3506093,
+  "cache": "persistent",
+  "arm_process_index": 4
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 43.77159237861633,
+  "start_unix": 1796165546.7500029,
+  "cache": "persistent",
+  "arm_process_index": 4
+ },
+ {
+  "stream": "C4H6N2O/rxn9681",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 10.476262331008911,
+  "start_unix": 1796165590.522575,
+  "cache": "persistent",
+  "arm_process_index": 5
+ },
+ {
+  "stream": "C4H6N2O/rxn9681",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 12.488872528076172,
+  "start_unix": 1796165601.0020278,
+  "cache": "persistent",
+  "arm_process_index": 5
+ },
+ {
+  "stream": "C4H6N2O/rxn9681",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 42.75354552268982,
+  "start_unix": 1796165613.4966507,
+  "cache": "persistent",
+  "arm_process_index": 5
+ },
+ {
+  "stream": "C4H6N2O/rxn9681",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 6.571753025054932,
+  "start_unix": 1796165656.25428,
+  "cache": "persistent",
+  "arm_process_index": 5
+ },
+ {
+  "stream": "C5H8O/rxn2470",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 10.579409122467041,
+  "start_unix": 1796165662.8291993,
+  "cache": "persistent",
+  "arm_process_index": 6
+ },
+ {
+  "stream": "C5H8O/rxn2470",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 44.14796710014343,
+  "start_unix": 1796165673.4114723,
+  "cache": "persistent",
+  "arm_process_index": 6
+ },
+ {
+  "stream": "C5H8O/rxn2470",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 6.35151219367981,
+  "start_unix": 1796165717.563179,
+  "cache": "persistent",
+  "arm_process_index": 6
+ },
+ {
+  "stream": "C5H8O/rxn2470",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 10.839661359786987,
+  "start_unix": 1796165723.917512,
+  "cache": "persistent",
+  "arm_process_index": 6
+ },
+ {
+  "stream": "C4H9NO/rxn0782",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 42.982983350753784,
+  "start_unix": 1796165734.760633,
+  "cache": "persistent",
+  "arm_process_index": 7
+ },
+ {
+  "stream": "C4H9NO/rxn0782",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 6.658635377883911,
+  "start_unix": 1796165777.7462456,
+  "cache": "persistent",
+  "arm_process_index": 7
+ },
+ {
+  "stream": "C4H9NO/rxn0782",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 10.73809814453125,
+  "start_unix": 1796165784.408524,
+  "cache": "persistent",
+  "arm_process_index": 7
+ },
+ {
+  "stream": "C4H9NO/rxn0782",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 10.847972869873047,
+  "start_unix": 1796165795.1499496,
+  "cache": "persistent",
+  "arm_process_index": 7
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 7.204084157943726,
+  "start_unix": 1796165806.0011652,
+  "cache": "persistent",
+  "arm_process_index": 8
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 10.934887170791626,
+  "start_unix": 1796165813.208536,
+  "cache": "persistent",
+  "arm_process_index": 8
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 13.235224962234497,
+  "start_unix": 1796165824.146475,
+  "cache": "persistent",
+  "arm_process_index": 8
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 42.143731355667114,
+  "start_unix": 1796165837.3853374,
+  "cache": "persistent",
+  "arm_process_index": 8
+ },
+ {
+  "stream": "C5H9NO/rxn6282",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 10.8766930103302,
+  "start_unix": 1796165879.532091,
+  "cache": "persistent",
+  "arm_process_index": 9
+ },
+ {
+  "stream": "C5H9NO/rxn6282",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 13.606637001037598,
+  "start_unix": 1796165890.412127,
+  "cache": "persistent",
+  "arm_process_index": 9
+ },
+ {
+  "stream": "C5H9NO/rxn6282",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 41.75765776634216,
+  "start_unix": 1796165904.0220199,
+  "cache": "persistent",
+  "arm_process_index": 9
+ },
+ {
+  "stream": "C5H9NO/rxn6282",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 6.941695213317871,
+  "start_unix": 1796165945.7825305,
+  "cache": "persistent",
+  "arm_process_index": 9
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 12.780457258224487,
+  "start_unix": 1796165952.7275066,
+  "cache": "persistent",
+  "arm_process_index": 10
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 40.90368103981018,
+  "start_unix": 1796165965.5112066,
+  "cache": "persistent",
+  "arm_process_index": 10
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 7.3966639041900635,
+  "start_unix": 1796166006.418485,
+  "cache": "persistent",
+  "arm_process_index": 10
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 11.333332538604736,
+  "start_unix": 1796166013.8184118,
+  "cache": "persistent",
+  "arm_process_index": 10
+ },
+ {
+  "stream": "C5H11NO/rxn6130",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 44.99022960662842,
+  "start_unix": 1796166025.166536,
+  "cache": "persistent",
+  "arm_process_index": 11
+ },
+ {
+  "stream": "C5H11NO/rxn6130",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 7.38762354850769,
+  "start_unix": 1796166070.1600611,
+  "cache": "persistent",
+  "arm_process_index": 11
+ },
+ {
+  "stream": "C5H11NO/rxn6130",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 11.494760513305664,
+  "start_unix": 1796166077.5510457,
+  "cache": "persistent",
+  "arm_process_index": 11
+ },
+ {
+  "stream": "C5H11NO/rxn6130",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 13.612775802612305,
+  "start_unix": 1796166089.0494494,
+  "cache": "persistent",
+  "arm_process_index": 11
+ }
+]
