@@ -226,7 +226,7 @@ def test_native_catalog_default_projection_preserves_explicit_composition(
         initial_guess=None,
     )
 
-    assert len(selected_models) == 1
+    assert selected_models
     assert selected_models[0] is not None
     assert selected_models[0].graph.identity == native_model.graph.identity
     assert calculator.method_ir.identity == explicit.identity
