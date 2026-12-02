@@ -1250,7 +1250,9 @@ class PreparedBatch:
         owner._atomic_numbers = (tuple(atom.atomic_number for atom in atoms),)
         owner._basis_metadata = (deepcopy(source._basis_metadata[index]),)
         owner._warm_state = WarmStartState(
-            1, enabled=True, updates=source._warm_state.updates
+            1,
+            enabled=source._warm_state.enabled,
+            updates=source._warm_state.updates,
         )
         owner.resource_plan = None
         owner.resource_diagnostics = None
