@@ -39,6 +39,7 @@ def test_phase_source_begin_failure_is_terminal_and_releases_the_lease(
 #include <vector>
 #include "scf/coulomb_exchange_work.hpp"
 #include "scf/diis_work.hpp"
+#include "scf/solver/occupation_policy.hpp"
 #include <cstring>
 constexpr int GENERATIVEQC_PRECISION_FP64 = 64;
 constexpr int cudaMemcpyDeviceToDevice = 0, cudaMemcpyHostToDevice = 1;
@@ -95,6 +96,7 @@ struct Owner {
   struct Metrics { unsigned replays = 0; };
   struct Executor { Metrics replay_metrics() { return {}; } } solver_region_executor;
   bool is_active = true, started = false, is_failed = true;
+  generativeqc::scf::solver::OpenShellRootFollowing root_following;
   int last_physical = 7;
   std::string final_rejection_detail = "previous failure";
   unsigned final_probe_iteration = 7;
@@ -197,6 +199,7 @@ int main(int argc, char** argv) {
     Owner owner;
     owner.scenario = scenario;
     if (scenario == 3) owner.has_exchange = false;
+    assert(owner.root_following.observe(1, true, true, 0.01, 0.1, 0.0));
     bool thrown = false;
     try { owner.begin(); } catch (...) { thrown = true; }
     assert(thrown);
@@ -207,6 +210,7 @@ int main(int argc, char** argv) {
     assert(owner.diis_work_ready == (scenario == 4));
     if (scenario == 4) assert(owner.diis_work_readback->work.dots == 0);
     assert(owner.is_failed && !owner.is_active);
+    assert(!owner.root_following.active());
     assert(owner.last_physical == 0 && owner.final_rejection_detail.empty() &&
            owner.final_probe_iteration == 0);
     assert(!owner.output.dft_diagnostic.coulomb_exchange_work.complete);
@@ -222,8 +226,10 @@ int main(int argc, char** argv) {
     owner.pending_mixed_nonlocal = true;
     owner.scenario = 0;
     active_scenario = 0;
+    assert(owner.root_following.observe(1, true, true, 0.01, 0.1, 0.0));
     owner.begin();
     assert(!owner.is_failed && owner.is_active && owner.phase_source);
+    assert(!owner.root_following.active());
     assert(owner.diis_work_ready && !owner.diis_work_published);
     assert(owner.previous_work.dots == 0 && owner.previous_work.vector_elements == 0);
     const auto prior_copies = receipt_copies;

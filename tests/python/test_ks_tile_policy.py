@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 def test_automatic_tile_preserves_overrides_and_resource_fallbacks(
     tmp_path: Path, required_native_cxx: NativeCxx
 ) -> None:
-    """CUDA XC defaults to 1024 without a profile, shape or FP64-device gate."""
+    """Exercise ordinary semilocal, compact fitted GGA and bounded defaults."""
     unit = tmp_path / "tiles.cpp"
     unit.write_text(
         r"""
@@ -21,12 +21,13 @@ def test_automatic_tile_preserves_overrides_and_resource_fallbacks(
 #include "dft/ks_tile_policy.hpp"
 int main() {
   std::size_t requested, nao, points;
-  bool fitted, unconstrained, nonlocal;
+  bool qualified, unconstrained, nonlocal, fitted, pure_gga;
   int major, ratio;
-  while (std::cin >> requested >> fitted >> unconstrained >> nao >> points
-                 >> nonlocal >> major >> ratio)
+  while (std::cin >> requested >> qualified >> unconstrained >> nao >> points
+                 >> nonlocal >> major >> ratio >> fitted >> pure_gga)
     std::cout << generativeqc::dft::automatic_ks_scf_tile(
-        requested, fitted, unconstrained, nao, points, nonlocal, major, ratio) << '\n';
+        requested, qualified, unconstrained, nao, points, nonlocal, major, ratio,
+        fitted, pure_gga) << '\n';
 }
 """
     )
@@ -67,6 +68,23 @@ int main() {
             ((0, 1, 1, 511, 1 << 20, 1, 8, 2), 256),
         ]
     )
+    cases = [((*row, 1, 0), expected) for row, expected in cases]
+    compact = (0, 1, 1, 256, 1 << 19, 0, 9, 2, 1, 1)
+    cases.append((compact, 2048))
+    for index, value, expected in (
+        (0, 512, 512),
+        (1, 0, 1024),
+        (2, 0, 256),
+        (3, 257, 1024),
+        (4, (1 << 19) - 1, 1024),
+        (6, 7, 1024),
+        (7, 64, 1024),
+        (8, 0, 1024),
+        (9, 0, 1024),
+    ):
+        row = list(compact)
+        row[index] = value
+        cases.append((tuple(row), expected))
     result = subprocess.run(
         [str(exe)],
         input="".join(" ".join(map(str, row)) + "\n" for row, _ in cases),

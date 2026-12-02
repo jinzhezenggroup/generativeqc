@@ -1910,6 +1910,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_builtin_basis_record_query_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/builtin_basis_record.h",
+      "signature_sha256": "fcd56c00f3a92af79e2ddafb3394a78740080eac9f96cdc2ccf186be68432c33",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_builtin_basis_resolve_name_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",
@@ -3899,6 +3915,21 @@
         "lifetime",
         "outputs",
         "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_response_recycled_sequence_solve_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "75c25b162ab951df5ebdaaaf1bc9924c41da9c7c388df3e5db0df66158362f23",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs"
       ],
       "fields": [],
       "field_declarations": []

@@ -1,49 +1,50 @@
 # Native automatic Libxc qualification
 
+This report tracks **retained numerical evidence**, not which selectors or
+execution paths are available. See [Public methods](../public_methods.md) for
+the selector inventory and [Libxc execution scope](../user/libxc.md#current-execution-scope)
+for backend and property requirements. Missing or stale receipts do not
+disable a selector.
+
 Measured source revision: `fbf57c111c7c885efbc0cd1457e6a7732c9e3d95`.
 Retained measured source inputs: `ba63873931ccffae7d9b2cea01831028f9bcf04a9903b818da76bd1539f64d64`.
 Some retained contexts require targeted revalidation: `True`.
 Retained executed native library SHA-256: `c2d1b725fb754e72d35ca5829ba9a067974703c6a98bc4e4cefb44ea6abc256c`.
 Independent oracle: PySCF 2.14.0 / Libxc 7.0.0.
-Structurally selectable non-curated automatic registrations: 198; registrations without a retained native campaign: 211.
+Evidence inventory: 222 registrations, of which 211 have no retained native campaign.
 
-This offline qualification inventory does not restrict structural public selection.
-The automatic count excludes registrations already owned by curated components.
-Counts apply only to the exact retained native contexts; no response, Hessian,
-HVP, higher-l, mixed/Fast, ECP or DF scope is inferred.
-The `public-method` row counts the optional stronger admission receipt,
-not available public selectors. Its absence does not disable a method.
+## Evidence stages
+
+The `public-method` stage counts an optional qualification receipt and is
+not a count of available methods. These stages provide no blanket response,
+Hessian, HVP, higher-l, mixed/Fast, ECP or DF qualification.
 A successful default check establishes archival consistency only. Use
 `python tools/check_libxc_native_catalog.py --require-current` for representative
 dependency-current paired energy/force acceptance across families, backends and spins.
 
-```text
-Libxc capability summary (222 functionals)
-stage                qualified  ready  blocked
-graph-imported             222      0        0
-pointwise-validated        222      0        0
-compiled-cpu                 0    222       11
-compiled-cuda                0    222       11
-production-domain           11    203        0
-gpu-runtime                  0      0       11
-molecular-scf                0      0       11
-forces                       0      0       11
-response                     0      0        0
-public-method                0      0        0
-public DFT: 0/222
-explicit blockers: 55 across 11 functionals
-```
+| Stage | Qualified | Ready | Blocked |
+| --- | ---: | ---: | ---: |
+| `graph-imported` | 222 | 0 | 0 |
+| `pointwise-validated` | 222 | 0 | 0 |
+| `compiled-cpu` | 0 | 222 | 11 |
+| `compiled-cuda` | 0 | 222 | 11 |
+| `production-domain` | 11 | 203 | 0 |
+| `gpu-runtime` | 0 | 0 | 11 |
+| `molecular-scf` | 0 | 0 | 11 |
+| `forces` | 0 | 0 | 11 |
+| `response` | 0 | 0 | 0 |
+| `public-method` | 0 | 0 | 0 |
 
-| Family | Backend | Spin | Product | Qualified registrations |
-| --- | --- | --- | --- | ---: |
+## Dependency-current coverage
 
-Dependency-current backend/spin lifecycle records: 0.
-Historical measurements remain in the retained campaign; stale receipts are not
-counted as dependency-current admitted contexts. Unchanged dependencies can
-inherit evidence; this does not claim a new binary was measured. Records retain exact
-geometry, grid, precision, binary and derivative scope.
+Backend/spin lifecycle records counted as dependency-current in this snapshot: 0.
+Stale receipts remain in the campaign but do not count here. Unchanged
+dependencies can inherit evidence; this does not claim a new measurement.
+Records retain exact geometry, grid, precision, binary and derivative scope.
 The [manifest](../../manifests/libxc/native-qualification.json) locates the
 compressed machine-readable snapshot and independent numerical receipts.
+
+No energy or force endpoints have dependency-current receipts in this snapshot.
 
 ## Retained executions
 
@@ -103,12 +104,10 @@ ABI, build and unknown shared inputs require compatibility review and targeted r
 | `MGGA_X_LTA` | cpu | energy, forces | changed endpoint dependencies; targeted numerical regression required |
 | `MGGA_X_LTA` | cuda | energy, forces | changed endpoint dependencies; targeted numerical regression required |
 
-## Qualified registrations
-
-| Registration | Backend | Product | Qualified spin layouts |
-| --- | --- | --- | --- |
-
 ## Explicit blockers
+
+These include both structural exclusions and gaps in this evidence snapshot.
+Missing receipts or required revalidation are not runtime exclusions.
 
 - `MGGA_X_EDMGGA`: unsupported-ingredients:laplacian
 - `MGGA_X_GDME_0`: unsupported-ingredients:laplacian

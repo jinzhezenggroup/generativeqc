@@ -152,6 +152,19 @@ bool mixed_matrix_contractions_supported(const CudaXcLayout& layout) {
          fp32_tiled_xc_admitted(layout.nao, layout.tile_points, layout.spins, layout.work_jets);
 }
 
+void populate_selected_ao(const CudaXcLayout& l, cudaStream_t stream, const double* basis,
+                          const double* points, const std::vector<std::size_t>& offsets,
+                          const std::size_t* ids, double* output, int* error) {
+  for (std::size_t begin = 0; begin < l.npoint; begin += l.tile_points) {
+    const auto block = bind_native_ao_grid_block(l, offsets, ids, begin);
+    if (!block.nactive) continue;
+    scheduled_ao(stream, basis, l.natom, l.nprimitive, block.nactive, points + 3 * begin,
+                 block.npoint, l.jets, output, error, block.ao_ids);
+    cuda_check(cudaGetLastError());
+    output += block.nactive * block.npoint * l.jets;
+  }
+}
+
 void enqueue(const CudaXcLayout& l, CudaXcPointLauncher point_launcher, cudaStream_t stream,
              const double* basis, const double* points, const double* weights,
              const double* density, double* ao, double* work, double* features,
@@ -164,7 +177,7 @@ void enqueue(const CudaXcLayout& l, CudaXcPointLauncher point_launcher, cudaStre
              const tensor::PreparedSymmetricProduct* potential_binding,
              const CudaXcPointBatchPlan& point_batch_plan,
              CudaXcPointBatchLauncher point_batch_launcher, double* point_batch_arena,
-             CudaXcOccupiedDensity occupied) {
+             CudaXcOccupiedDensity occupied, const double* resident_ao) {
   const I matrices = l.spins * l.nao * l.nao;
   if ((total_density == nullptr) != (total_gradient == nullptr))
     throw std::invalid_argument("CUDA XC total-density capture requires rho and gradient together");
@@ -198,8 +211,8 @@ void enqueue(const CudaXcLayout& l, CudaXcPointLauncher point_launcher, cudaStre
     cuda_check(cudaGetLastError());
   }
   const auto batch_tiles = point_batch_plan.tiles;
-  auto* batch_ao = batch_tiles > 1 ? point_batch_arena : ao;
-  auto* batch_features = batch_tiles > 1 ? batch_ao + point_batch_plan.ao_elements : features;
+  auto* ao_scratch = batch_tiles > 1 ? point_batch_arena : ao;
+  auto* batch_features = batch_tiles > 1 ? ao_scratch + point_batch_plan.ao_elements : features;
   auto* batch_coefficients =
       batch_tiles > 1 ? batch_features + point_batch_plan.feature_elements : coefficients;
   auto* batch_totals =
@@ -212,6 +225,12 @@ void enqueue(const CudaXcLayout& l, CudaXcPointLauncher point_launcher, cudaStre
        batch_begin += batch_tiles * l.tile_points) {
     const auto batch_count = std::min(batch_tiles * l.tile_points, l.npoint - batch_begin);
     const auto batch_end = batch_begin + batch_count;
+    // Every preceding tile has the full point width, including empty AO maps.
+    // Only the final tile can be short. The CSR prefix therefore locates the
+    // current batch in the resident panels without additional device metadata.
+    const double* batch_ao =
+        resident_ao ? resident_ao + ao_offsets[batch_begin / l.tile_points] * l.tile_points * l.jets
+                    : ao_scratch;
     const bool compact =
         compact_candidate &&
         compact_point_batch_admitted(l, ao_offsets, batch_begin / l.tile_points,
@@ -226,17 +245,17 @@ void enqueue(const CudaXcLayout& l, CudaXcPointLauncher point_launcher, cudaStre
       const I count = block.npoint, active = block.nactive;
       max_active = std::max(max_active, std::size_t(active));
       const auto* ids = block.ao_ids;
-      auto* ao = batch_ao + ao_offset;
+      const auto* ao = batch_ao + ao_offset;
       auto* features = batch_features + (begin - batch_begin) * l.spins * l.feature_terms;
       // Route B changes only AO arithmetic. The AO panel and all downstream
       // density/XC reductions stay FP64 so this is a clean precision ablation.
-      runtime::cuda_trace::TraceRegion ao_region("xc_ao", stream);
-      if (active)
+      if (!resident_ao && active) {
+        runtime::cuda_trace::TraceRegion ao_region("xc_ao", stream);
         scheduled_ao(stream, basis, l.natom, l.nprimitive, active, points + 3 * begin, count,
-                     l.jets, ao, error, ids,
+                     l.jets, ao_scratch + ao_offset, error, ids,
                      l.ao_precision == CudaXcAoPrecision::Fp32ComputeFp64Storage);
-      cuda_check(cudaGetLastError());
-      ao_region.finish();
+        cuda_check(cudaGetLastError());
+      }
       if (compact) {
         ao_offset += count * active * l.jets;
         continue;

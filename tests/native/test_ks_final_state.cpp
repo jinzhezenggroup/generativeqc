@@ -303,6 +303,34 @@ void analytic_rks_and_uks() {
   }
 }
 
+void cpu_uks_inverted_frontier_requires_root_following() {
+  Fixture uks;
+  uks.id.model.spins = 2;
+  uks.id.model.device = -1;
+  uks.id.determinant.model =
+      resolve_fock_build(ks_fock(FockSpin::Unrestricted).spec, FockBackend::Cpu);
+  uks.id.determinant.occupied = {1, 1};
+  uks.physical.density = {{.5, 0, 0, 0}, {.5, 0, 0, 0}};
+  uks.physical.fock.push_back({6, 0, 0, -4});
+  auto beta = uks.candidate.spins.front();
+  beta.values = {3, -1};
+  uks.candidate.spins.push_back(std::move(beta));
+  uks.sync();
+
+  VerifiedKsFinalState state;
+  std::string detail;
+  require(!validate_ks_final_state(uks.id, uks.s, uks.h, uks.physical, uks.candidate, uks.limits,
+                                   true, state, detail),
+          "untracked CPU UKS admitted an inverted frontier");
+  require(
+      detail.find("unordered eigenvalues") != std::string::npos && state.weighted_density.empty(),
+      "untracked CPU UKS did not refuse orbital ordering before publishing W");
+  uks.physical.root_followed = true;
+  require(uks.validate(true, &state),
+          "root-followed CPU UKS rejected a physical inverted frontier");
+  near(state.weighted_density[1][0], 1.5, "root-followed beta W lost its occupied eigenvalue");
+}
+
 void automatic_empty_spin_identity() {
   // A nonorthogonal, exactly solvable two-orbital state isolates model
   // admission from SCF convergence. Validate the same zero-spin shape under
@@ -756,6 +784,7 @@ int main() {
     resident_evidence_contract();
     backend_product_policy();
     analytic_rks_and_uks();
+    cpu_uks_inverted_frontier_requires_root_following();
     automatic_empty_spin_identity();
     cuda_range_exchange_identity();
     cpu_composed_global_hybrid_identity();

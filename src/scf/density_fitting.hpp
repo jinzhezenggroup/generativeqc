@@ -332,9 +332,9 @@ class DensityFittingBudgetError : public std::invalid_argument {
  * method-owned restricted occupation reservation, or a restricted physical
  * Coulomb-only Fock owner. The latter uses rank zero, with no occupied-factor
  * lease. Arbitrary-density callers retain dense storage. Eligible owners can
- * replace streamed values or a resident dense source of at least 1 GiB with
- * one fitted packed owner under the same allowance. The resident crossover
- * additionally preserves the complete requested occupied projection.
+ * replace streamed values with one packed owner under the same allowance.
+ * For resident dense values the work crossover is 128 MiB for Coulomb-only
+ * and 1 GiB for occupied exchange. It preserves the requested projection.
  */
 [[nodiscard]] DensityFittingTilePlan plan_requested_density_fitting_tiles(
     DfPairStorageRequest request, std::size_t batch_size, std::size_t nbf, std::size_t naux,

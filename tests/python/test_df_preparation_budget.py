@@ -469,6 +469,16 @@ int main() {
       DfPairStorageRequest::Automatic,1,96,96,96,0,1ULL<<30,0,true,0,true);
   if (!j_small.stores_full_three_center ||
       j_small.value_storage.pairs != DfPairStorage::Dense) return 23;
+  // Raw J can skip whitening at the resident crossover. The same shape still
+  // needs a fitted tensor for occupied exchange or an arbitrary density owner.
+  const auto middle = [](std::size_t auxiliaries, std::size_t rank, bool authorized) {
+    return plan_requested_density_fitting_tiles(
+        DfPairStorageRequest::Automatic,1,256,auxiliaries,256,rank,4ULL<<30,0,true,0,authorized);
+  };
+  if (middle(255,0,true).value_storage.pairs != DfPairStorage::Dense ||
+      middle(256,0,true).value_storage.pairs != DfPairStorage::SymmetricLowerSingle ||
+      middle(256,32,true).value_storage.pairs != DfPairStorage::Dense ||
+      middle(256,0,false).value_storage.pairs != DfPairStorage::Dense) return 49;
   const auto j_bounded = plan_requested_density_fitting_tiles(
       DfPairStorageRequest::Automatic,1,768,3712,768,0,4ULL<<30,0,true,0,true);
   if (j_bounded.stores_full_three_center ||

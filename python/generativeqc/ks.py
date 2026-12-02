@@ -34,6 +34,7 @@ from generativeqc_compiler.method import (
     D4_METHOD_SUFFIX,
     METHOD_ALIASES,
     METHOD_CATALOG,
+    ChgSpec,
     D3Spec,
     D4Spec,
     DispersionCorrectionPrimitive,
@@ -516,7 +517,7 @@ def _native_pbe_d4_semilocal(method_ir: typing.Any) -> typing.Any:
 
 
 def _dispersion_electronic_projection(method_ir: typing.Any) -> MethodIR | None:
-    """Separate one D3/D4 receipt without changing the electronic graph.
+    """Separate one dispersion receipt without changing the electronic graph.
 
     This projection selects the electronic carrier only. The full MethodIR
     remains authoritative for correction admission and native composition.
@@ -530,7 +531,7 @@ def _dispersion_electronic_projection(method_ir: typing.Any) -> MethodIR | None:
         if isinstance(primitive, DispersionCorrectionPrimitive)
     )
     if len(corrections) != 1 or not isinstance(
-        corrections[0].specification, (D3Spec, D4Spec)
+        corrections[0].specification, (D3Spec, D4Spec, ChgSpec)
     ):
         return None
     return replace(
@@ -783,7 +784,7 @@ def cpu_stationary_all_electron_force_eligible(
         if isinstance(primitive, DispersionCorrectionPrimitive)
     )
     has_dispersion = len(corrections) == 1 and isinstance(
-        corrections[0].specification, (D3Spec, D4Spec)
+        corrections[0].specification, (D3Spec, D4Spec, ChgSpec)
     )
     if dispersion_method_ir is not None and not has_dispersion:
         return False
@@ -1290,6 +1291,7 @@ def resolve_ks_options(
     *,
     _named_graph: MethodIR | None = None,
     _named_policy: "NamedExecutionPolicy | None" = None,
+    _preserve_named_declaration: bool = True,
 ) -> typing.Any:
     """Validate a MethodIR-resolved model before resource/native allocation."""
     if isinstance(options, KsOptions):
@@ -1331,7 +1333,7 @@ def resolve_ks_options(
         if electronic_projection is not None:
             native_named_ir = electronic_projection
     if _named_graph is not None:
-        if _automatic_libxc_prefix(method) is None:
+        if _preserve_named_declaration and _automatic_libxc_prefix(method) is None:
             # Stable declarations preserve their published functional identity.
             # The native receipt still supplies and validates the scientific graph.
             expected = _named_functional(named_ir, named_ir.identifier)

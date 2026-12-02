@@ -21,9 +21,16 @@ constexpr bool automatic_ks_spatial_bisection(bool qualified_rks_fp64, bool unco
          points >= (1U << 19) && compute_major >= 8 && fp32_fp64_ratio > 2;
 }
 
+/** Large grids with compact GGA panels amortize two tile launches at once.
+ * At 256 AOs, four FP64 AO jets for 2048 points occupy at most 16 MiB. */
+constexpr bool compact_gga_grid(std::size_t nao, std::size_t points) noexcept {
+  return nao > 0 && nao <= 256 && points >= (1U << 19);
+}
+
 /** Resolve the public automatic CUDA SCF tile without changing an explicit request.
- * Semilocal XC defaults to 1024 points, including direct/hybrid and consumer-GPU
- * execution. Numeric resource promises retain their quoted 256-point owner.
+ * Semilocal XC defaults to 1024 points. A fitted pure GGA with a compact AO
+ * panel can use 2048 on a full-rate FP64 device. Numeric resource promises
+ * retain their quoted 256-point owner.
  * Nonlocal work keeps its separately measured full-rate-FP64 policy: fitted
  * owners use 512 points and strict fused Direct owners 1024. CPU callers do not
  * consult this CUDA policy.
@@ -31,9 +38,14 @@ constexpr bool automatic_ks_spatial_bisection(bool qualified_rks_fp64, bool unco
 constexpr std::size_t automatic_ks_scf_tile(std::size_t requested, bool qualified_rks_fp64,
                                             bool unconstrained, std::size_t nao, std::size_t points,
                                             bool nonlocal, int compute_major, int fp32_fp64_ratio,
-                                            bool fitted = true) noexcept {
+                                            bool fitted = true, bool pure_gga = false) noexcept {
   if (requested) return requested;
-  if (unconstrained && !nonlocal) return 1024;
+  if (unconstrained && !nonlocal) {
+    if (qualified_rks_fp64 && fitted && pure_gga && compact_gga_grid(nao, points) &&
+        runtime::cuda_fp64_matrix_acceleration_supported(compute_major, fp32_fp64_ratio))
+      return 2048;
+    return 1024;
+  }
   if (!qualified_rks_fp64 || !unconstrained || nao < 512 || points < (1U << 19) ||
       !runtime::cuda_fp64_matrix_acceleration_supported(compute_major, fp32_fp64_ratio))
     return 256;
