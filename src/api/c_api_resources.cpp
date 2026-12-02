@@ -776,6 +776,31 @@ int generativeqc_resource_ks_cuda_rebuild_v1(std::size_t nao, std::size_t atoms,
 #endif
 }
 
+/** Authoritative CPU VV10/rVV10 pair admission query matching Vv10Plan::prepare.
+ * Returns [admission_bytes, retained_bytes] where admission_bytes is the exact
+ * 12-array Vv10Plan::resource_usage requirement checked against nonlocal_limit
+ * and retained_bytes is the 6-array persistent Vv10Plan footprint. */
+GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_cpu_nonlocal_v1(
+    std::size_t points, std::size_t tile_points, std::uint64_t nonlocal_limit,
+    std::uint64_t* output, std::size_t count) {
+  if (!output || count != 2 || !points || points > std::numeric_limits<std::uint32_t>::max() / 3u ||
+      !tile_points || tile_points > std::numeric_limits<std::uint32_t>::max() || !nonlocal_limit)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  try {
+    using namespace generativeqc;
+    const auto vv10 = dft::nlc::Vv10Plan::resource_usage(
+        GENERATIVEQC_BACKEND_CPU_REFERENCE, static_cast<std::uint32_t>(points),
+        static_cast<std::uint32_t>(tile_points), nonlocal_limit);
+    if (vv10.workspace_bytes > nonlocal_limit) return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    const auto retained = runtime::size_mul(static_cast<std::uint64_t>(points), 48u);
+    output[0] = vv10.workspace_bytes;
+    output[1] = retained;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(nullptr);
+  }
+}
+
 /** Nonlocal KS with an optional second grid. The VV10
  * provider bound covers the KS resident pair arena, not the grid/XC lease.
  * The optional extra quadrature peak includes the second retained grid. */

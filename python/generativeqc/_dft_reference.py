@@ -6,9 +6,13 @@ import copy
 import hashlib
 import json
 import re
-from pathlib import Path
+from typing import TYPE_CHECKING
 
-from .profiles import canonical_hash, file_hash
+from ._model_resolution import _basis_pack_resource
+from .profiles import canonical_hash
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 SCHEMA = "generativeqc.dft-reference.v1"
 
@@ -39,9 +43,9 @@ def model(workload: dict) -> dict:
         "reference_gaussian_hash": canonical_hash(
             {"basis": molecule._basis, "ecp": molecule._ecp, "pseudo": molecule._pseudo}
         ),
-        "native_basis_catalog_hash": file_hash(
-            Path(__file__).parent / "data/basis_pack.json"
-        ),
+        "native_basis_catalog_hash": hashlib.sha256(
+            _basis_pack_resource().read_bytes()
+        ).hexdigest(),
         "method": workload["method"],
         "functional": DFT_FUNCTIONALS[workload["method"]],
         "charge": workload["charge"],

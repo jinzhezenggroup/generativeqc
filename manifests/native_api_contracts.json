@@ -146,14 +146,13 @@
       "fields": [],
       "field_declarations": []
     },
-    "generativeqc::Batch::ks_cpu_hvp_batch_minimum_bytes": {
+    "generativeqc::Batch::ks_cpu_hvp_batch": {
       "kind": "cpp-operation",
       "header": "include/generativeqc/generativeqc.hpp",
-      "signature_sha256": "d20b324458ca7115cbd4ff5db29b8cff9bc27aeb2e676a067028881d8a7199bd",
+      "signature_sha256": "85f0da007b51ef8e21b28d954c8b09a545cd054cb6bb77876aa609b47e96cc14",
       "required_facets": [
         "behavior",
         "errors",
-        "execution",
         "inputs",
         "lifetime",
         "outputs",
@@ -162,13 +161,14 @@
       "fields": [],
       "field_declarations": []
     },
-    "generativeqc::Batch::ks_cpu_hvp_batch": {
+    "generativeqc::Batch::ks_cpu_hvp_batch_minimum_bytes": {
       "kind": "cpp-operation",
       "header": "include/generativeqc/generativeqc.hpp",
-      "signature_sha256": "85f0da007b51ef8e21b28d954c8b09a545cd054cb6bb77876aa609b47e96cc14",
+      "signature_sha256": "d20b324458ca7115cbd4ff5db29b8cff9bc27aeb2e676a067028881d8a7199bd",
       "required_facets": [
         "behavior",
         "errors",
+        "execution",
         "inputs",
         "lifetime",
         "outputs",
@@ -254,6 +254,22 @@
       "kind": "cpp-operation",
       "header": "include/generativeqc/generativeqc.hpp",
       "signature_sha256": "85eb74249a89f1963c7d1fd7a79814fa3d2217664e8ba32aa6f83c12a0242623",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc::Batch::prepare_with_host_resources": {
+      "kind": "cpp-operation",
+      "header": "include/generativeqc/generativeqc.hpp",
+      "signature_sha256": "08ff9588e65e592333a0090702122724683645c263a5cec899d245d97a855bdb",
       "required_facets": [
         "behavior",
         "errors",
@@ -1802,6 +1818,22 @@
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",
       "signature_sha256": "388884a6bbf470138796df808025d8ab883e61ac069e7390e122a759ef817e38",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_batch_prepare_with_host_resources_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "729ee046c7cc02c68573b40757ca54389c5e4bb4565c0ea3f5376947f7d698fa",
       "required_facets": [
         "behavior",
         "errors",
@@ -3379,54 +3411,6 @@
       "fields": [],
       "field_declarations": []
     },
-    "generativeqc_ks_hvp_cpu_batch_minimum_bytes_v1": {
-      "kind": "c-function",
-      "header": "include/generativeqc/ks_hessian.h",
-      "signature_sha256": "a3df045938bdc11904dbe6f7568e6712f92891b6d68f2310551372c294feae8f",
-      "required_facets": [
-        "behavior",
-        "errors",
-        "execution",
-        "inputs",
-        "lifetime",
-        "outputs",
-        "units"
-      ],
-      "fields": [],
-      "field_declarations": []
-    },
-    "generativeqc_ks_hvp_cpu_prepared_minimum_bytes_v1": {
-      "kind": "c-function",
-      "header": "include/generativeqc/ks_hessian.h",
-      "signature_sha256": "b6c9ac418106db9f94d76e40188894827c2101d42dc5c5237b7e9a0d1765d6de",
-      "required_facets": [
-        "behavior",
-        "errors",
-        "execution",
-        "inputs",
-        "lifetime",
-        "outputs",
-        "units"
-      ],
-      "fields": [],
-      "field_declarations": []
-    },
-    "generativeqc_ks_hvp_cpu_batch_v1": {
-      "kind": "c-function",
-      "header": "include/generativeqc/ks_hessian.h",
-      "signature_sha256": "cf67c426ca436de8de3913a3561a0fe0055bd6d6600b3c79a65d563c4f79fa42",
-      "required_facets": [
-        "behavior",
-        "errors",
-        "execution",
-        "inputs",
-        "lifetime",
-        "outputs",
-        "units"
-      ],
-      "fields": [],
-      "field_declarations": []
-    },
     "generativeqc_ks_hessian_cuda_v2": {
       "kind": "c-function",
       "header": "include/generativeqc/ks_hessian.h",
@@ -3464,6 +3448,54 @@
         "errors",
         "execution",
         "inputs",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_ks_hvp_cpu_batch_minimum_bytes_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/ks_hessian.h",
+      "signature_sha256": "a3df045938bdc11904dbe6f7568e6712f92891b6d68f2310551372c294feae8f",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_ks_hvp_cpu_batch_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/ks_hessian.h",
+      "signature_sha256": "cf67c426ca436de8de3913a3561a0fe0055bd6d6600b3c79a65d563c4f79fa42",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_ks_hvp_cpu_prepared_minimum_bytes_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/ks_hessian.h",
+      "signature_sha256": "b6c9ac418106db9f94d76e40188894827c2101d42dc5c5237b7e9a0d1765d6de",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
         "outputs",
         "units"
       ],
@@ -3792,6 +3824,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_r2scan3c_basis_record_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/method_catalog.h",
+      "signature_sha256": "da63cf54131c74fb57036fba71fe0524f603c4c598dcde234242a22eb70bf069",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_r2scan3c_gcp_evaluate": {
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",
@@ -3833,6 +3881,36 @@
         "lifetime",
         "outputs",
         "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_response_block_solve_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "8314f204555f73a13a51b943b0673ac720e0eea1a245de9bd6ab00d8b7a28ff4",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_response_block_workspace_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "85e165ffb2ac6fced477fd2ff806f35ecb97d2fc298f27534e4f1dc2687ce1c7",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "outputs"
       ],
       "fields": [],
       "field_declarations": []
@@ -3978,6 +4056,21 @@
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",
       "signature_sha256": "75c25b162ab951df5ebdaaaf1bc9924c41da9c7c388df3e5db0df66158362f23",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_response_recycled_sequence_solve_v2": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "7a223056bbd78503136073bae8549128353d2c0747e4793d6ade96012d41d251",
       "required_facets": [
         "behavior",
         "errors",
@@ -4272,22 +4365,6 @@
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",
       "signature_sha256": "967dedde3cb69b184171cf3232649892335206a92c4815f72252c19ae1f627aa",
-      "required_facets": [
-        "behavior",
-        "errors",
-        "execution",
-        "inputs",
-        "lifetime",
-        "outputs",
-        "units"
-      ],
-      "fields": [],
-      "field_declarations": []
-    },
-    "generativeqc_r2scan3c_basis_record_v1": {
-      "kind": "c-function",
-      "header": "include/generativeqc/method_catalog.h",
-      "signature_sha256": "da63cf54131c74fb57036fba71fe0524f603c4c598dcde234242a22eb70bf069",
       "required_facets": [
         "behavior",
         "errors",

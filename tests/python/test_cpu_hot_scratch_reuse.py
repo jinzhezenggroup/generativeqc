@@ -120,7 +120,11 @@ def test_block_gmres_reuses_one_projected_rhs_buffer(
             rhs_allocations.append(shape)
         return original(shape, *args, **kwargs)
 
+    from generativeqc import _native
+
     with monkeypatch.context() as patch:
+        # Exercise the retained Python compatibility _block_solve path directly.
+        patch.setattr(_native, "optional_response_block_library", lambda: None)
         patch.setattr(np, "zeros", traced_zeros)
         result = response_solver.solve_many(
             operator, rhs, strategy="blocked", options=options

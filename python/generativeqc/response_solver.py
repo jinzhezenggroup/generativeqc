@@ -1777,29 +1777,56 @@ def _solve_many_impl(
             False,
         )
     elif strategy == "blocked":
-        engine = getattr(operator, "_krylov_engine", None)
-        workspace = getattr(engine, "solver_workspace", nullcontext)
-        with workspace():
-            results, actions, peak, rank_deficient = _block_solve(
+        native_block = None
+        if (
+            _native_host_eligible(
+                operator,
+                None,
+                has_consumer=any(consumer is not None for consumer in consumers),
+            )
+            and values.dtype == np.float64
+            and values.flags.aligned
+            and all(stride % values.itemsize == 0 for stride in values.strides)
+        ):
+            from . import _native
+
+            native_block = _native.optional_response_block_library()
+        if native_block is not None:
+            from ._response_native import solve_block
+
+            results, actions, peak, rank, rank_deficient = solve_block(
+                native_block,
                 operator,
                 values,
                 replace(options, max_workspace_bytes=available),
                 collect_basis=collect_basis,
-                solution_consumers=consumers,
             )
+        else:
+            engine = getattr(operator, "_krylov_engine", None)
+            workspace = getattr(engine, "solver_workspace", nullcontext)
+            with workspace():
+                results, actions, peak, rank_deficient = _block_solve(
+                    operator,
+                    values,
+                    replace(options, max_workspace_bytes=available),
+                    collect_basis=collect_basis,
+                    solution_consumers=consumers,
+                )
+            rank = results[0].rank if results else 0
         answer = MultiRHSResult(
             tuple(results),
             strategy,
             time.perf_counter() - started,
             actions,
             input_bytes + peak,
-            results[0].rank if results else 0,
+            rank,
             rank_deficient,
         )
     else:
         use_recycle = strategy == "recycled"
         n, nrhs = values.shape
         native_recycled_sequence = None
+        native_recycled_v2 = None
         if (
             use_recycle
             and recycle is None
@@ -1817,6 +1844,27 @@ def _solve_many_impl(
             native_recycled_sequence = (
                 _native.optional_response_recycled_sequence_library()
             )
+        elif (
+            use_recycle
+            and recycle is not None
+            and recycle._engine is None
+            and recycle._native_allowed
+            and not recycle._vectors
+            and _native_host_eligible(
+                operator,
+                preconditioner,
+                has_consumer=any(consumer is not None for consumer in consumers),
+            )
+            and values.dtype == np.float64
+            and values.flags.aligned
+            and all(stride % values.itemsize == 0 for stride in values.strides)
+            and recycle._native_capacity(n) is not None
+        ):
+            from . import _native
+
+            native_recycled_v2 = (
+                _native.optional_response_recycled_sequence_v2_library()
+            )
         if native_recycled_sequence is not None:
             from ._response_native import solve_recycled_sequence
 
@@ -1828,6 +1876,29 @@ def _solve_many_impl(
                 native_options,
                 preconditioner=preconditioner,
                 collect_basis=collect_basis,
+            )
+            answer = MultiRHSResult(
+                tuple(results),
+                strategy,
+                time.perf_counter() - started,
+                summary.operator_actions,
+                input_bytes + summary.peak_workspace_bytes,
+                summary.rhs_rank,
+                bool(summary.rank_deficient_rhs),
+                dimension=n,
+            )
+        elif native_recycled_v2 is not None:
+            from ._response_native import solve_recycled_sequence_v2
+
+            native_options = replace(options, max_workspace_bytes=available)
+            results, summary = solve_recycled_sequence_v2(
+                native_recycled_v2,
+                operator,
+                values,
+                native_options,
+                preconditioner=preconditioner,
+                collect_basis=collect_basis,
+                recycle=recycle,
             )
             answer = MultiRHSResult(
                 tuple(results),

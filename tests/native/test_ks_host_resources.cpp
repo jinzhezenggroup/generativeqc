@@ -11,6 +11,10 @@
 
 extern "C" int generativeqc_resource_ks_cpu_host_v1(const std::uint64_t*, std::size_t,
                                                     std::uint64_t*, std::size_t);
+extern "C" generativeqc_status generativeqc_resource_ks_cpu_nonlocal_v1(std::size_t, std::size_t,
+                                                                        std::uint64_t,
+                                                                        std::uint64_t*,
+                                                                        std::size_t);
 extern "C" int generativeqc_resource_ks_cpu_fleet_v1(const std::uint64_t*, std::size_t,
                                                      std::uint64_t, std::uint64_t*, std::size_t);
 extern "C" int generativeqc_resource_ks_cpu_fleet_v2(const std::uint64_t*, std::size_t,
@@ -422,8 +426,32 @@ int main() {
   nonlocal[16] = 768;
   require(generativeqc_resource_ks_cpu_host_v1(nonlocal.data(), nonlocal.size(), inventory.data(),
                                                inventory.size()) == 0 &&
-              inventory[11] == 48 * shape[8] && inventory[14] == 33504 + 768,
-          "nonlocal/ECP numeric owners are missing");
+              inventory[11] == 48 * shape[8] && inventory[14] == 33504 + 768 &&
+              inventory[15] ==
+                  415600 + 56 * shape[8] + 32 * shape[11] * shape[1] + 8 * shape[1] * shape[1],
+          "nonlocal/ECP numeric owners or screened-weights SCF scratch are wrong");
+  std::array<std::uint64_t, 2> nonlocal_admission{99, 101};
+  require(generativeqc_resource_ks_cpu_nonlocal_v1(48, 16, 4607, nonlocal_admission.data(),
+                                                   nonlocal_admission.size()) ==
+                  GENERATIVEQC_STATUS_OUT_OF_MEMORY &&
+              nonlocal_admission[0] == 99 && nonlocal_admission[1] == 101,
+          "CPU VV10 pair admission failed to refuse 4607 bytes on 48 points");
+  require(generativeqc_resource_ks_cpu_nonlocal_v1(48, 16, 4608, nonlocal_admission.data(),
+                                                   nonlocal_admission.size()) ==
+                  GENERATIVEQC_STATUS_SUCCESS &&
+              nonlocal_admission[0] == 4608 && nonlocal_admission[1] == 2304,
+          "CPU VV10 pair admission failed at exact 4608-byte cap (6 retained vs 12 limit)");
+  require(generativeqc_resource_ks_cpu_nonlocal_v1(0, 16, 4608, nonlocal_admission.data(), 2) ==
+                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+              generativeqc_resource_ks_cpu_nonlocal_v1(48, 0, 4608, nonlocal_admission.data(), 2) ==
+                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+              generativeqc_resource_ks_cpu_nonlocal_v1(48, 16, 0, nonlocal_admission.data(), 2) ==
+                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+              generativeqc_resource_ks_cpu_nonlocal_v1(48, 16, 4608, nullptr, 2) ==
+                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+              generativeqc_resource_ks_cpu_nonlocal_v1(48, 16, 4608, nonlocal_admission.data(),
+                                                       1) == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "CPU VV10 pair admission accepted invalid arguments");
   for (const auto slot : {0u, 1u, 2u, 3u, 4u, 5u, 8u, 9u, 10u, 11u, 13u}) {
     auto invalid = shape;
     invalid[slot] = 0;

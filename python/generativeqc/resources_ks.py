@@ -227,25 +227,86 @@ def _cpu_host_shape(
     return tuple(checked_bytes(value, "KS host shape") for value in dimensions)
 
 
+def _cpu_nonlocal_admission(
+    library: typing.Any,
+    *,
+    points: int,
+    tile_points: int,
+    limit: int,
+    retained: int,
+) -> int:
+    """Enforce Vv10Plan::prepare's authoritative 12-array CPU admission limit."""
+    query = getattr(library, "generativeqc_resource_ks_cpu_nonlocal_v1", None)
+    if query is None:
+        if library is not None:
+            raise _MissingCpuKsInventory(
+                "selected library lacks the CPU KS nonlocal admission query "
+                "generativeqc_resource_ks_cpu_nonlocal_v1"
+            )
+        required = byte_product(8, points, 12)
+        if required > limit:
+            raise ValueError(
+                "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
+            )
+        return required
+    query.argtypes = [
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.c_size_t,
+    ]
+    query.restype = ctypes.c_int
+    from . import _native
+
+    output = (ctypes.c_uint64 * 2)()
+    status = query(points, tile_points, limit, output, len(output))
+    if status == _native.STATUS_OUT_OF_MEMORY:
+        raise ValueError(
+            "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
+        )
+    if status != _native.STATUS_SUCCESS:
+        raise ValueError("native CPU KS nonlocal admission rejected shape or capacity")
+    admission = checked_bytes(int(output[0]), "KS nonlocal admission")
+    native_retained = checked_bytes(int(output[1]), "KS nonlocal retained")
+    if admission > limit or native_retained != retained:
+        raise ValueError(
+            "native CPU KS nonlocal admission returned inconsistent capacity"
+        )
+    return admission
+
+
 def _cpu_host_result(
     values: typing.Sequence[int],
     model: typing.Any,
     *,
     check_nonlocal_budget: bool = True,
+    item: typing.Any = None,
+    library: typing.Any = None,
 ) -> dict[str, int]:
     """Decode capacities without waiving the explicit nonlocal sub-budget."""
     inventory = {
         key: checked_bytes(value, f"KS {key}")
         for key, value in zip(_CPU_HOST_INVENTORY_KEYS, values, strict=True)
     }
-    if (
-        check_nonlocal_budget
-        and model.has_nonlocal_correlation
-        and inventory["nonlocal_provider"] > model.nonlocal_memory_budget_bytes
-    ):
-        raise ValueError(
-            "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
-        )
+    if check_nonlocal_budget and model.has_nonlocal_correlation:
+        if item is not None:
+            _cpu_nonlocal_admission(
+                library,
+                points=checked_bytes(item["grid_points"], "KS grid points"),
+                tile_points=checked_bytes(model.tile_points or 256, "KS tile points"),
+                limit=checked_bytes(
+                    model.nonlocal_memory_budget_bytes, "KS nonlocal budget"
+                ),
+                retained=inventory["nonlocal_provider"],
+            )
+        elif (
+            byte_product(2, inventory["nonlocal_provider"])
+            > model.nonlocal_memory_budget_bytes
+        ):
+            raise ValueError(
+                "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
+            )
     return inventory
 
 
@@ -429,6 +490,8 @@ def _native_host_fleet_inventory(
             values[15 + 16 * index : 31 + 16 * index],
             options["model"],
             check_nonlocal_budget=not cuda,
+            item=items[index],
+            library=library,
         )
         for index in range(len(items))
     ]
@@ -590,16 +653,21 @@ def _item_host_inventory(
     nonlocal_work = 0
     if model.has_nonlocal_correlation:
         # Vv10Plan retains omega/kappa/weighted-density and three local
-        # derivatives: six FP64 arrays. The AO bridge separately owns rho,
-        # grad-rho, vrho/vsigma, one first-derivative AO tile and V_nlc.
+        # derivatives (six FP64 arrays), distinct from Vv10Plan::resource_usage's
+        # 12-array CPU pair admission limit. The AO bridge separately holds rho,
+        # grad-rho(3), vrho/vsigma, screened_weights (seven FP64 arrays), one
+        # first-derivative AO tile and V_nlc in SCF scratch.
         nonlocal_provider = byte_product(8, points, 6)
-        if backend == "cpu" and nonlocal_provider > model.nonlocal_memory_budget_bytes:
+        if (
+            backend == "cpu"
+            and byte_product(8, points, 12) > model.nonlocal_memory_budget_bytes
+        ):
             raise ValueError(
                 "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
             )
         matrix_factor = 3 if spins == 2 else 1
         nonlocal_work = (
-            byte_product(8, points, 6)
+            byte_product(8, points, 7)
             + byte_product(8, min(points, model.tile_points or 256), n, 4)
             + byte_product(8, n2, matrix_factor)
         )

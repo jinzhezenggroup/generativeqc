@@ -97,7 +97,8 @@ generativeqc methods --compositions --json
 ## Discover bundled Gaussian bases
 
 The native CLI basis catalog is generated at build time from the same bundled
-Basis Set Exchange subset used by the Python frontend:
+Basis Set Exchange subset used by the Python frontend. See the generated
+[basis catalog](../reference/basis_catalog.md) for element and alias coverage:
 
 ```bash
 /opt/generativeqc/bin/generativeqc basis list

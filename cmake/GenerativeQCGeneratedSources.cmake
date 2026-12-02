@@ -114,9 +114,9 @@ macro(generativeqc_register_host_generated_sources target)
     TARGET ${target}
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_cli_basis_pack.py"
     OUTPUTS "${CMAKE_CURRENT_BINARY_DIR}/generated/native_basis_pack.hpp"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc/data/basis_pack.json"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/basis_pack.json"
     ARGS
-      --input "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc/data/basis_pack.json"
+      --input "${CMAKE_CURRENT_SOURCE_DIR}/data/basis_pack.json"
       --output "${CMAKE_CURRENT_BINARY_DIR}/generated/native_basis_pack.hpp"
     COMMENT "Generating shared Python-free native basis catalog")
   generativeqc_register_generated_sources(

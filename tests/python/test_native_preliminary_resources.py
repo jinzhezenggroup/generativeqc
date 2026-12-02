@@ -340,3 +340,156 @@ def test_installed_cli_python_preliminary_capacity_matches(
         )
         assert result.initial_guess["preparation_numeric_capacity"] == required
         trace.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize(
+    "method,extra_kwargs",
+    [
+        ("rhf", {"basis": "sto-3g", "auxiliary_basis": "def2-svp"}),
+        (
+            "lda-rks",
+            {
+                "basis": "sto-3g",
+                "auxiliary_basis": "def2-svp",
+                "ks_options": KsOptions(grid=GridSpec(12, 6, 12)),
+            },
+        ),
+        (
+            "pbe-rks",
+            {
+                "basis": "sto-3g",
+                "auxiliary_basis": "def2-svp",
+                "ks_options": KsOptions(grid=GridSpec(12, 6, 12)),
+            },
+        ),
+    ],
+)
+@pytest.mark.parametrize("automatic", (True, False))
+def test_fitted_cpu_preliminary_inventory_uses_native_composer_and_fails_closed(
+    method: str,
+    extra_kwargs: dict[str, Any],
+    automatic: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fitted CPU HF/KS Huckel quotes use native composed inventory, not split Python."""
+    from generativeqc import initial_guess as guess_module
+
+    kwargs: dict[str, Any] = {
+        "method": method,
+        "device": "cpu",
+        "density_fitting": "cpu",
+        **extra_kwargs,
+    }
+    if not automatic:
+        kwargs["initial_guess"] = InitialGuessSpec("huckel")
+    calc = Calculator(**kwargs)
+    symbol = AUTO_SYMBOL if automatic else SYMBOL
+    assert hasattr(calc._library, symbol)
+
+    def forbidden_split(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("fitted CPU preliminary inventory fell back to split Python sizing")
+
+    monkeypatch.setattr(guess_module, "_huckel_preparation_capacity", forbidden_split)
+    if automatic:
+        monkeypatch.setattr(
+            calc._library,
+            "generativeqc_initial_guess_auto_system_kind_v2",
+            forbidden_split,
+        )
+
+    plan = calc.estimate_resources([H2], properties=("energy",)).require_feasible()
+    schedule = json.loads(plan.requests[0].identity.schedule)
+    expected_owner = (
+        "native-cpu-direct-preliminary-v2"
+        if automatic
+        else "native-cpu-direct-preliminary-v1"
+    )
+    assert schedule["initial_guess_inventory"] == expected_owner
+    assert schedule["initial_guess_dispositions"] == [0]
+    if automatic:
+        assert schedule["initial_guess_resolved_kinds"] == [5]
+
+    core = Calculator(
+        **{**kwargs, "initial_guess": None},
+    )
+    core_peak = (
+        core.estimate_resources([H2], properties=("energy",))
+        .require_feasible()
+        .peak_bytes["host"]
+    )
+    ref_energy = core.singlepoint(H2, properties=("energy",)).energy
+    local = calc.singlepoint(H2, properties=("energy",)).initial_guess[
+        "preparation_numeric_capacity"
+    ]
+    peak = plan.peak_bytes["host"]
+    assert peak == core_peak + local
+
+    # Exact host cap executes cleanly; one byte short refuses without running.
+    below = calc.estimate_resources(
+        [H2], properties=("energy",), budget=ResourceBudget(host_bytes=peak - 1)
+    )
+    with pytest.raises(MemoryError, match="exceed|fits"):
+        below.require_feasible()
+    exact = calc.estimate_resources(
+        [H2], properties=("energy",), budget=ResourceBudget(host_bytes=peak)
+    ).require_feasible()
+    with calc.prepare_batch([H2], resource_plan=exact) as batch:
+        item = batch.execute(strict=True, properties=("energy",)).items[0]
+        assert item.converged
+        assert item.initial_guess["outcome"] == "used"
+        assert item.energy == pytest.approx(ref_energy, abs=2e-9)
+
+    # Missing composed ABI must fail closed rather than restarting Python sizing.
+    monkeypatch.setattr(calc._library, symbol, None)
+    with pytest.raises(NotImplementedError, match=symbol):
+        calc.estimate_resources([H2], properties=("energy",))
+
+    # Rejected receipt must fail closed rather than restarting Python sizing.
+    monkeypatch.setattr(calc._library, symbol, lambda *_args: -1)
+    with pytest.raises(ValueError, match="native CPU preliminary inventory"):
+        calc.estimate_resources([H2], properties=("energy",))
+
+
+def test_fitted_cpu_automatic_ragged_layout_declines_heavy_and_skips_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fitted CPU automatic Huckel handles admitted, budget-skipped, and Z>18 items."""
+    from generativeqc import initial_guess as guess_module
+
+    basis = snapshot_basis("sto-3g")
+    basis = replace(
+        basis,
+        name="fitted-cold-start-fixture",
+        elements=(*basis.elements, ElementBasis(20, basis.by_element[2].shells)),
+    )
+    helium = [("He", (0.0, 0.0, 0.0))]
+    systems = [helium, WATER, [("Ca", (0.0, 0.0, 0.0))]]
+    charges = (0, 0, 18)
+
+    core = Calculator("rhf", basis, density_fitting="cpu", initial_guess=None)
+    target_peak = (
+        core.estimate_resources(systems, charges=charges)
+        .require_feasible()
+        .peak_bytes["host"]
+    )
+    explicit = Calculator(
+        "rhf",
+        basis,
+        density_fitting="cpu",
+        initial_guess=InitialGuessSpec("huckel"),
+    )
+    local = explicit.singlepoint(helium).initial_guess["preparation_numeric_capacity"]
+    calc = Calculator("rhf", basis, density_fitting="cpu")
+    calc._initial_guess = replace(calc.initial_guess, maximum_numeric_bytes=local)
+
+    monkeypatch.setattr(
+        guess_module,
+        "_huckel_preparation_capacity",
+        lambda *_a, **_k: pytest.fail("fitted ragged quote fell back to Python Huckel"),
+    )
+    plan = calc.estimate_resources(systems, charges=charges).require_feasible()
+    schedule = json.loads(plan.requests[0].identity.schedule)
+    assert schedule["initial_guess_inventory"] == "native-cpu-direct-preliminary-v2"
+    assert schedule["initial_guess_dispositions"] == [0, 1, 3]
+    assert schedule["initial_guess_resolved_kinds"] == [5, 5, 0]
+    assert plan.peak_bytes["host"] == target_peak + local
