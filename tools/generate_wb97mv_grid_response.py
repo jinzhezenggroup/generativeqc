@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -23,6 +24,7 @@ from generativeqc_compiler.method.wb97mv_nuclear_grid import (
     nonlocal_field_program,
     nuclear_grid_maps,
 )
+from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
 from generativeqc_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
 
 from tools.generate_df_kernels import write_if_changed
@@ -278,16 +280,18 @@ def generate() -> str:
     """Emit immutable kernels; build-time imports never load a runtime or GPU."""
     fixed_features = grid_maps(shared_contractions=True)["features"]
     moving_features = nuclear_grid_maps(shared_contractions=True)["feature_direction"]
+    grid_schedule = replace(
+        AFFINE_STANDARD_CUDA_POLICY,
+        tiled_matrix_products=False,
+        parallel_scalar_reduction=True,
+        parallel_output_reduction=True,
+    )
     text = [
         emit_affine_cuda(
             grid_maps(),
             namespace="generativeqc_wb97mv_grid_maps",
             extents={"point": "points", "ao": "nao"},
-            fuse_elementwise=True,
-            fuse_contraction_epilogues=True,
-            parallel_scalar_reduction=True,
-            parallel_output_reduction=True,
-            fuse_io=True,
+            schedule=grid_schedule,
             # Every AO feature is a symmetric bilinear in the density. Use
             # the same rounded adjoint for both entries of each AO pair.
             symmetric_outputs={"potential": ("potential",)},
@@ -296,6 +300,7 @@ def generate() -> str:
             grid_maps(),
             namespace="generativeqc_wb97mv_grid_maps",
             extents={"point": "points", "ao": "nao"},
+            schedule=grid_schedule,
         ),
         "namespace generativeqc_wb97mv_grid_ad {",
         _potential_point_product(
