@@ -3737,6 +3737,8 @@ class Calculator:
                         _native.METHOD_LDA_UKS,
                         _native.METHOD_PBE_RKS,
                         _native.METHOD_PBE_UKS,
+                        _native.METHOD_R2SCAN_RKS,
+                        _native.METHOD_R2SCAN_UKS,
                     )
                     and self._density_fitting_mode == _native.DENSITY_FITTING_NONE
                     and self._precision_mode == _native.PRECISION_FP64

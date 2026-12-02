@@ -270,6 +270,13 @@ bool ks_is_unrestricted(const NativeKsExecutionPlan& plan) noexcept {
   return plan.spin_channels == 2;
 }
 
+bool cuda_ks_r2scan_rvv10_model_matches(const NativeKsExecutionPlan& plan,
+                                        const scf::ScfOptions& options) noexcept {
+  return dft::r2scan_rvv10_model_matches(
+      plan.semilocal_family, plan.nonlocal_parameters, options.semilocal_exchange_scale,
+      options.semilocal_correlation_scale, plan.full_range_exchange != 0.0);
+}
+
 bool cuda_ks_fitted_host_eligible(const generativeqc_method_descriptor& descriptor,
                                   const NativeKsExecutionPlan& plan,
                                   const scf::ScfOptions& options) noexcept {
@@ -278,30 +285,61 @@ bool cuda_ks_fitted_host_eligible(const generativeqc_method_descriptor& descript
                            plan.semilocal_family == dft::SemilocalFamily::Lda;
   const bool pbe_carrier = (descriptor.method == GENERATIVEQC_METHOD_PBE_RKS ||
                             descriptor.method == GENERATIVEQC_METHOD_PBE_UKS);
+  const bool r2scan_carrier = (descriptor.method == GENERATIVEQC_METHOD_R2SCAN_RKS ||
+                               descriptor.method == GENERATIVEQC_METHOD_R2SCAN_UKS) &&
+                              plan.semilocal_family == dft::SemilocalFamily::R2scan;
   const bool restricted_carrier = descriptor.method == GENERATIVEQC_METHOD_LDA_RKS ||
-                                  descriptor.method == GENERATIVEQC_METHOD_PBE_RKS;
+                                  descriptor.method == GENERATIVEQC_METHOD_PBE_RKS ||
+                                  descriptor.method == GENERATIVEQC_METHOD_R2SCAN_RKS;
   const bool unrestricted_carrier = descriptor.method == GENERATIVEQC_METHOD_LDA_UKS ||
-                                    descriptor.method == GENERATIVEQC_METHOD_PBE_UKS;
+                                    descriptor.method == GENERATIVEQC_METHOD_PBE_UKS ||
+                                    descriptor.method == GENERATIVEQC_METHOD_R2SCAN_UKS;
   const bool spin_matches_carrier = (restricted_carrier && plan.spin_channels == 1) ||
                                     (unrestricted_carrier && plan.spin_channels == 2);
+  const bool canonical_r2scan_rvv10 =
+      pbe_carrier && plan.nonlocal_correlation && !plan.range_exchange &&
+      dft::r2scan_rvv10_model_matches(
+          plan.semilocal_family, plan.nonlocal_parameters, options.semilocal_exchange_scale,
+          options.semilocal_correlation_scale, plan.full_range_exchange != 0.0);
+  const bool canonical_wb97mv =
+      pbe_carrier && plan.semilocal_family == dft::SemilocalFamily::Wb97mv && plan.range_exchange &&
+      plan.nonlocal_correlation && plan.full_range_exchange == 0.0 && plan.range_omega > 0.0 &&
+      options.semilocal_exchange_scale == 1.0 && options.semilocal_correlation_scale == 1.0;
+  const bool canonical_range_pbe =
+      pbe_carrier && plan.full_range_exchange == 0.0 && ks_is_range_pbe(plan, options);
   const bool canonical_semilocal =
-      lda_carrier || (pbe_carrier && plan.semilocal_family == dft::SemilocalFamily::Pbe &&
-                      plan.full_range_exchange == 0.0);
-  const bool canonical_global_hybrid = pbe_carrier &&
+      !plan.nonlocal_correlation && !plan.range_exchange &&
+      (lda_carrier || r2scan_carrier ||
+       (pbe_carrier && plan.semilocal_family == dft::SemilocalFamily::Pbe &&
+        plan.full_range_exchange == 0.0));
+  const bool canonical_global_hybrid = !plan.nonlocal_correlation && !plan.range_exchange &&
+                                       pbe_carrier &&
                                        (plan.semilocal_family == dft::SemilocalFamily::Pbe ||
                                         plan.semilocal_family == dft::SemilocalFamily::B3lyp) &&
                                        plan.full_range_exchange != 0.0;
-  if ((!canonical_semilocal && !canonical_global_hybrid) || !spin_matches_carrier ||
-      descriptor.initial_guess || plan.d4_correction || plan.dispersion.kind ||
-      plan.dispersion.composite_profile || plan.nonlocal_correlation || plan.range_exchange ||
-      plan.density_fitted_range_exchange || plan.automatic_density_fitted_range_exchange ||
-      plan.generated_split_hybrid || plan.automatic_program || plan.automatic_restricted_program ||
-      plan.short_range_exchange != 0.0 || plan.long_range_exchange != 0.0 ||
-      plan.range_omega != 0.0 ||
+  // Fitted CUDA targets only admit explicit restricted Huckel cold guesses
+  // (MINAO is exact-only; automatic_cpu is CPU-only).
+  const bool explicit_huckel_guess =
+      options.preliminary_guess.has_value() && !options.preliminary_guess->automatic_cpu &&
+      options.preliminary_guess->kind == scf::initial_guess::PreliminaryKind::Huckel &&
+      plan.spin_channels == 1;
+  const bool guess_allowed = (!descriptor.initial_guess && !options.preliminary_guess) ||
+                             (descriptor.initial_guess != nullptr && explicit_huckel_guess);
+  const bool radial_model = canonical_wb97mv || canonical_range_pbe;
+  const bool nonlocal_model = canonical_r2scan_rvv10 || canonical_wb97mv;
+  if ((!canonical_semilocal && !canonical_global_hybrid && !canonical_r2scan_rvv10 &&
+       !radial_model) ||
+      !spin_matches_carrier || !guess_allowed || plan.d4_correction || plan.dispersion.kind ||
+      plan.dispersion.composite_profile || plan.generated_split_hybrid || plan.automatic_program ||
+      plan.automatic_restricted_program || plan.cosx_v1 ||
+      (!radial_model &&
+       (plan.density_fitted_range_exchange || plan.automatic_density_fitted_range_exchange ||
+        plan.short_range_exchange != 0.0 || plan.long_range_exchange != 0.0 ||
+        plan.range_omega != 0.0)) ||
+      (!nonlocal_model && options.nonlocal_grid_spec) ||
       options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CUDA ||
-      options.precision_mode != GENERATIVEQC_PRECISION_FP64 || options.preliminary_guess ||
-      options.incremental_direct_jk || options.incremental_direct_jk_auto ||
-      options.nonlocal_grid_spec ||
+      options.precision_mode != GENERATIVEQC_PRECISION_FP64 || options.incremental_direct_jk ||
+      options.incremental_direct_jk_auto ||
       options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused ||
       options.application_precision_budget != std::array<double, 3>{} ||
       !options.resolved_fock_build)
@@ -317,9 +355,17 @@ bool cuda_ks_fitted_host_eligible(const generativeqc_method_descriptor& descript
       spec.coulomb.approximation != scf::FockApproximation::DensityFitted ||
       spec.coulomb.cosx.version != 0)
     return false;
-  if (canonical_semilocal) {
+  if (canonical_semilocal || canonical_r2scan_rvv10) {
     return options.semilocal_exchange_scale == 1.0 && options.semilocal_correlation_scale == 1.0 &&
            !spec.exchange.present;
+  }
+  if (radial_model) {
+    if (spec.exchange.present) {
+      return spec.exchange.approximation == scf::FockApproximation::DensityFitted &&
+             spec.exchange.op == scf::FockOperator::FullRange && spec.exchange.omega == 0.0 &&
+             spec.exchange.cosx.version == 0 && plan.short_range_exchange != 0.0;
+    }
+    return canonical_range_pbe && plan.short_range_exchange == 0.0;
   }
   return spec.exchange.present &&
          spec.exchange.approximation == scf::FockApproximation::DensityFitted &&
