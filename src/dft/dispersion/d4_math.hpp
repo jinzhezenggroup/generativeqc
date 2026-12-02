@@ -23,6 +23,7 @@ inline constexpr double kMinimumWeightNorm = 1.4916681462400413e-154;
 inline constexpr double kElectronegativityScale = 4.10451;
 inline constexpr double kElectronegativityShift = 19.08857;
 inline constexpr double kElectronegativityWidth = 11.28174;
+inline constexpr double kAtmExponent = 16.0;
 
 struct ChargeScale {
   double value;
@@ -288,7 +289,7 @@ template <bool AbsoluteC6Product = false, bool NeedDerivative = true>
 GENERATIVEQC_D4_MATH_HD inline AtmResponse atm_response(
     double first_second_r2, double first_third_r2, double second_third_r2, double first_second_r0,
     double first_third_r0, double second_third_r0, double first_second_c6, double first_third_c6,
-    double second_third_c6, double s9, double exponent = 16.0) {
+    double second_third_c6, double s9, double exponent = kAtmExponent) {
   double output[7]{};
   if constexpr (AbsoluteC6Product) {
     ::generativeqc::generated::dispersion::atm_absolute<NeedDerivative>(
