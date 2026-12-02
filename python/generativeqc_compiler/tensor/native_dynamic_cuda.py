@@ -652,9 +652,11 @@ def emit_cuda_program(
         raise ValueError(
             "retention storage must contain unique proven invariant values"
         )
-    if reuse_storage_nodes is not None and not set(
-        invariant_frontier(program, reuse_plan)
-    ) <= set(retained):
+    if (
+        reuse_storage_nodes is not None
+        and reuse_plan is not None
+        and not set(invariant_frontier(program, reuse_plan)) <= set(retained)
+    ):
         raise ValueError("retention storage must preserve the invariant frontier")
     plan = arena_plan(program, retained_nodes=retained)
     if elide_native_copy_roundtrips and (
