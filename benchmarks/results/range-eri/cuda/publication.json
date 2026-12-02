@@ -1,0 +1,67 @@
+{
+  "archives": [],
+  "decision": {
+    "reason": "Independent LR/SR, all center derivatives, raw/weighted, translation and multi-step finite-difference gates are retained. No schedule promotion.",
+    "scope": "numerical",
+    "status": "accepted"
+  },
+  "files": [
+    {
+      "bytes": 4473,
+      "path": "evidence.json.gz",
+      "role": "evidence",
+      "sha256": "f7147da527a43aa5a085a077e51f3c9988f476c0a295d158cc94454e6e97fdb5"
+    },
+    {
+      "bytes": 299,
+      "path": "summary.json",
+      "role": "summary",
+      "sha256": "8abe1938558574ea47df6402871d36ff7e533e69665a9584d76c52ac217c1ee8"
+    },
+    {
+      "bytes": 23059,
+      "path": "samples.json.gz",
+      "role": "samples",
+      "sha256": "b2cde75613c4231fe0b291226b3dac59681795a78030436e83f0c0c4ad05b76f"
+    },
+    {
+      "bytes": 2460,
+      "path": "resources.json.xz",
+      "role": "input",
+      "sha256": "1fba8f7580ff6630d7212c75d0b4981baa091648f5e5a358cae5fdc59cdb0d5f"
+    },
+    {
+      "bytes": 14518,
+      "path": "artifacts.json",
+      "role": "input",
+      "sha256": "46fbd93e3b4cec45dab3533d1ce36addbb1f066963dc6cd46dd8c931c9b2493c"
+    }
+  ],
+  "reproduction": {
+    "command": [
+      "srun",
+      "--partition=main",
+      "--gres=gpu:5090:1",
+      "--nodes=1",
+      "--ntasks=1",
+      "--time=00:10:00",
+      "python",
+      "tools/validate_range_eri.py",
+      "--backend",
+      "cuda",
+      "--omega",
+      "0.63",
+      "--samples",
+      "5",
+      "--architecture",
+      "sm_120",
+      "--output",
+      ".artifacts/range-reproduction"
+    ]
+  },
+  "schema": "vibeqc.benchmark-publication.v1",
+  "source": {
+    "dirty": false,
+    "revision": "3ac4bbe6c9e8263b8537290ebd58d94431d94380"
+  }
+}

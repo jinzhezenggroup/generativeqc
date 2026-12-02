@@ -1,0 +1,61 @@
+{
+  "archives": [],
+  "decision": {
+    "reason": "Independent LR/SR, all center derivatives, raw/weighted, translation and multi-step finite-difference gates are retained. No schedule promotion.",
+    "scope": "numerical",
+    "status": "accepted"
+  },
+  "files": [
+    {
+      "bytes": 4516,
+      "path": "evidence.json.gz",
+      "role": "evidence",
+      "sha256": "1fba9a86902eaf9cf24d1c655d5b4973d9e19c4249569a5e8034eb408591ba76"
+    },
+    {
+      "bytes": 298,
+      "path": "summary.json",
+      "role": "summary",
+      "sha256": "d133b55143fdd97697fa9c98d5069263235ae4651483704b48f05c6fc528ed49"
+    },
+    {
+      "bytes": 12676,
+      "path": "samples.json.xz",
+      "role": "samples",
+      "sha256": "0af5e5f2fe9886789dddc7f91a6c95d07cc909eff9625bfc10f7193a1c40c85e"
+    },
+    {
+      "bytes": 2476,
+      "path": "resources.json.xz",
+      "role": "input",
+      "sha256": "c6eb2f7331fd61b1fa4ed0916bf2c0ee2491286fa62448138dec45870319b035"
+    },
+    {
+      "bytes": 6086,
+      "path": "artifacts.json",
+      "role": "input",
+      "sha256": "a468dffef2b8b878a9d092efcecf83ee4dadfb96cc41b8929fe5d83d92b615b3"
+    }
+  ],
+  "reproduction": {
+    "command": [
+      "python",
+      "tools/validate_range_eri.py",
+      "--backend",
+      "cpu",
+      "--omega",
+      "0.63",
+      "--samples",
+      "5",
+      "--architecture",
+      "sm_120",
+      "--output",
+      ".artifacts/range-reproduction"
+    ]
+  },
+  "schema": "vibeqc.benchmark-publication.v1",
+  "source": {
+    "dirty": false,
+    "revision": "3ac4bbe6c9e8263b8537290ebd58d94431d94380"
+  }
+}
