@@ -926,20 +926,22 @@ do not share prepared/estimator state with concurrent workflows.
 `run_progressive_hf` requires the selected target library's native HF execution
 controller. It owns stage order, success-dependent
 projection/density export, reverse-order cleanup and post-cleanup physical-audit
-scheduling. Python callbacks marshal the existing prepared owners; they do not
-replace their scientific kernels. Exceptions never cross the C callback ABI:
-the original exception is re-raised after cleanup, including cancellation.
-`diagnostics["execution_owner"]` reports `native-v1` for the callback-only
-protocol, or `native-v2-*` when the additive synchronous owner-transfer
-protocol is available. V2 adopts only explicitly offered, isolated one-item
-CPU RHF/UHF prepared batch/context pairs from the same native image; batches
-with resource leases, auxiliary providers, custom guesses, profiling, or live
-sidecars retain Python destruction. Native teardown is batch-before-context and
-target-before-source; Python callbacks close their sidecars and clear borrowed
-handles before the native owner destroys them. Other cases continue through the
-existing Python cleanup path. A missing protocol rejects before either prepared
-context is created; a native refusal never retries a Python schedule or loads
-another library. Physical audits outside
+scheduling. For built-in `Calculator` pairs on CPU or CUDA (with or without
+density fitting, preliminary guesses, or scalar ECPs) using the built-in
+projection policy and without external `ResourceBudget` leases, both
+`run_progressive_hf` and `projected_singlepoint` execute end-to-end inside a
+single synchronous native transaction (`generativeqc_progressive_hf_execute_v1`),
+reporting `diagnostics["execution_owner"]` as `native-v3-cpu` or
+`native-v3-cuda` with zero Python stage callbacks. Source and target contexts
+and prepared batches are owned by C++ RAII guards and destroyed in reverse
+order (target batch/context, then source batch/context) strictly before the
+independent fixed-density physical residual audit executes. Custom/duck-typed
+calculators, external resource leases, custom `ProjectionPolicy` subclasses,
+and older libraries retain the synchronous callback protocols (`native-v2-*` or
+`native-v1`), where exceptions never cross the C callback ABI and the original
+exception is re-raised after cleanup, including cancellation. A missing protocol
+rejects before either prepared context is created; a native refusal never
+retries a Python schedule or loads another library. Physical audits outside
 the native provider domain, unbounded final-verification metadata, general
 coarse-to-fine planning and force-aware execution remain separate owners.
 
