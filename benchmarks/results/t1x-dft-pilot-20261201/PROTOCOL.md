@@ -98,12 +98,13 @@ The two arms are reported in full and side by side. A throughput statement in
 the paper either holds in both arms or names the arm it is limited to.
 
 In the Direct arm GPU4PySCF 1.9.0 spends 7 to 10 s per structure from 8 to 19
-atoms. Phase timers and cProfile on an 8-atom and a 19-atom tune structure
-put that time in the exact-exchange build (`gpu4pyscf/scf/jk.py`, `get_k`):
-0.8 to 0.9 s per build, independent of molecule size, against 0.03 to 0.05 s
-for each Coulomb build and XC integration (`protocol/g4p_direct_profile.py`;
-the profile shared the GPU with another process, and the timed B3LYP streams
-give about 0.6 s per SCF cycle). A Direct ratio is quoted with this sentence.
+atoms. Phase timers and cProfile on an 8-atom and a 19-atom tune structure,
+with the GPU to itself, put that time in the exact-exchange build
+(`gpu4pyscf/scf/jk.py`, `get_k`): 0.47 to 0.50 s per build for both sizes
+and for B3LYP and ωB97X, against 0.02 to 0.04 s for each Coulomb build and
+XC integration (`protocol/g4p_direct_profile.py`,
+`tune/quick6/g4p-direct-profile-*.json`). Eight math threads do not change
+it. A Direct ratio is quoted with this sentence.
 
 Grid level: level 3 is the primary condition and level 5 a second condition
 fixed in advance. Both are run in full on the measure block with the same

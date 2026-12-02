@@ -1,0 +1,11 @@
+[
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 73.04351735115051,
+  "start_unix": 1796172767.3784301,
+  "cache": "empty",
+  "arm_process_index": 0
+ }
+]

@@ -1,0 +1,26 @@
+samples 357 max 13271
+samples above 5000 MiB: 157 first/last (1796172880.711, 5899) (1796172911.952, 13271)
+production t1x:C6H12O/rxn5941:0 sec 3.19 it 17 peak(utc) 2287 peak(utc+8) None
+production t1x:C6H12O/rxn5941:9 sec 2.89 it 20 peak(utc) 2291 peak(utc+8) None
+production t1x:C6H12O/rxn5941:127 sec 2.96 it 21 peak(utc) 2257 peak(utc+8) None
+production t1x:C6H12O/rxn5941:292 sec 2.66 it 17 peak(utc) 2293 peak(utc+8) None
+production t1x:C6H12O/rxn5941:457 sec 2.97 it 21 peak(utc) 2291 peak(utc+8) None
+production t1x:C6H12O/rxn5941:622 sec 2.82 it 19 peak(utc) 2291 peak(utc+8) None
+production t1x:C6H12O/rxn5941:787 sec 2.66 it 17 peak(utc) 2293 peak(utc+8) None
+production t1x:C6H12O/rxn5941:952 sec 2.92 it 21 peak(utc) 2443 peak(utc+8) None
+production t1x:C6H12O/rxn5941:1117 sec 2.66 it 17 peak(utc) 2293 peak(utc+8) None
+production t1x:C6H12O/rxn5941:1282 sec 2.71 it 17 peak(utc) 2445 peak(utc+8) None
+production t1x:C6H12O/rxn5941:1447 sec 2.96 it 21 peak(utc) 2291 peak(utc+8) None
+production t1x:C6H12O/rxn5941:1611 sec 2.69 it 17 peak(utc) 2259 peak(utc+8) None
+production t1x:C6H12O/rxn5941:1776 sec 2.93 it 21 peak(utc) 2291 peak(utc+8) None
+production t1x:C6H12O/rxn5941:1941 sec 4.48 it 17 peak(utc) 12991 peak(utc+8) None
+production t1x:C6H12O/rxn5941:2106 sec 2.68 it 17 peak(utc) 13271 peak(utc+8) None
+production t1x:C6H12O/rxn5941:2271 sec 2.95 it 21 peak(utc) 13269 peak(utc+8) None
+production t1x:C6H12O/rxn5941:2436 sec 2.66 it 17 peak(utc) 13271 peak(utc+8) None
+production t1x:C6H12O/rxn5941:2601 sec 2.93 it 21 peak(utc) 13235 peak(utc+8) None
+production t1x:C6H12O/rxn5941:2766 sec 2.88 it 20 peak(utc) 13269 peak(utc+8) None
+production t1x:C6H12O/rxn5941:2931 sec 2.67 it 17 peak(utc) 13271 peak(utc+8) None
+production t1x:C6H12O/rxn5941:3096 sec 2.94 it 21 peak(utc) 13269 peak(utc+8) None
+production t1x:C6H12O/rxn5941:3260 sec 2.66 it 17 peak(utc) 13271 peak(utc+8) None
+production t1x:C6H12O/rxn5941:3294 sec 2.88 it 20 peak(utc) 13269 peak(utc+8) None
+repeat-first t1x:C6H12O/rxn5941:0 sec 2.65 it 17 peak(utc) 13271 peak(utc+8) None

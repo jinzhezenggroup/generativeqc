@@ -1,0 +1,275 @@
+{
+ "schema": "t1x-dft-pilot-g4p-direct-profile/1",
+ "xc": "B3LYP",
+ "gpu4pyscf": "1.9.0",
+ "streams": {
+  "C2H2N4/rxn0834": {
+   "natoms": 8,
+   "ids": [
+    "t1x:C2H2N4/rxn0834:0",
+    "t1x:C2H2N4/rxn0834:9",
+    "t1x:C2H2N4/rxn0834:31"
+   ],
+   "first": {
+    "scf_seconds": 16.78125966154039,
+    "force_seconds": 7.07932835072279,
+    "cycles": 10,
+    "nao": 88
+   },
+   "timed": {
+    "scf_seconds": 5.772983722388744,
+    "force_seconds": 0.6277018934488297,
+    "cycles": 10,
+    "phases": {
+     "NumInt.nr_rks": {
+      "seconds": 0.22957872599363327,
+      "calls": 11
+     },
+     "RKS.eig": {
+      "seconds": 0.013730296865105629,
+      "calls": 10
+     },
+     "RKS.get_hcore": {
+      "seconds": 0.02081182971596718,
+      "calls": 1
+     },
+     "RKS.get_init_guess": {
+      "seconds": 0.03870926983654499,
+      "calls": 1
+     },
+     "RKS.get_j": {
+      "seconds": 0.2445870991796255,
+      "calls": 11
+     },
+     "RKS.get_k": {
+      "seconds": 5.163570953533053,
+      "calls": 11
+     },
+     "RKS.get_ovlp": {
+      "seconds": 0.0066917650401592255,
+      "calls": 1
+     },
+     "RKS.get_veff": {
+      "seconds": 5.658719524741173,
+      "calls": 11
+     }
+    }
+   },
+   "profiled": {
+    "scf_seconds": 6.484362484887242,
+    "force_seconds": 0.6435572449117899,
+    "cycles": 11,
+    "tottime": [
+     "   ncalls  tottime  percall  cumtime  percall filename:lineno(function)",
+     "       12    5.625    0.469    5.669    0.472 jk.py:832(proc)",
+     "        1    0.453    0.453    0.458    0.458 rhf.py:102(proc)",
+     "      138    0.246    0.002    0.246    0.002 {method 'get' of 'cupy._core.core._ndarray_base' objects}",
+     "      108    0.210    0.002    0.210    0.002 {method 'acquire' of '_thread.lock' objects}",
+     "      622    0.041    0.000    0.049    0.000 {method 'nonzero' of 'cupy._core.core._ndarray_base' objects}",
+     "    48650    0.039    0.000    0.039    0.000 __init__.py:514(cast)",
+     "     4505    0.033    0.000    0.035    0.000 {built-in method cupy._core.core.array}",
+     "        3    0.031    0.010    0.031    0.010 {method 'split' of 're.Pattern' objects}",
+     "       12    0.028    0.002    0.028    0.002 {built-in method cupy_backends.cuda.api.runtime.deviceSetLimit}",
+     "        1    0.019    0.019    0.086    0.086 rks.py:417(get_exc_full_response)",
+     "        5    0.018    0.004    0.119    0.024 jk.py:997(_cache_q_cond_and_non0pairs)",
+     "       75    0.016    0.000    0.067    0.001 rsjk.py:1898(<listcomp>)",
+     "        4    0.014    0.004    0.024    0.006 mole.py:1025(generate_shl_pairs)",
+     "     9984    0.014    0.000    0.014    0.000 {method 'malloc' of 'cupy.cuda.memory.MemoryPool' objects}",
+     "      150    0.012    0.000    0.012    0.000 {built-in method cupy._core._routines_manipulation.concatenate_method}",
+     "      402    0.011    0.000    0.012    0.000 {method 'max' of 'cupy._core.core._ndarray_base' objects}",
+     "       12    0.010    0.001    0.011    0.001 j_engine.py:375(_dm_to_Rt)",
+     "      533    0.009    0.000    0.011    0.000 ranges.py:9(arange)",
+     "       12    0.009    0.001    0.013    0.001 j_engine.py:176(proc)",
+     "     2367    0.009    0.000    0.018    0.000 basic.py:13(empty)",
+     "      182    0.008    0.000    0.009    0.000 {method 'dot' of 'cupy._core.core._ndarray_base' objects}",
+     "       12    0.008    0.001    0.008    0.001 {built-in method cupy_backends.cuda.libs.cusolver.xsyevd}",
+     "       32    0.007    0.000    0.008    0.000 {method 'argsort' of 'cupy._core.core._ndarray_base' objects}",
+     "      307    0.007    0.000    0.008    0.000 {built-in method numpy.arange}",
+     "       25    0.007    0.000    6.147    0.246 multi_gpu.py:30(run)",
+     "       80    0.006    0.000    0.007    0.000 {built-in method cupy._core._routines_linalg.matmul}",
+     "       12    0.006    0.000    0.303    0.025 j_engine.py:118(get_j)",
+     "     7740    0.005    0.000    0.005    0.000 _internal.py:262(__init__)",
+     "       11    0.005    0.000    0.007    0.001 hf.py:126(get_grad)",
+     "       14    0.005    0.000    0.005    0.000 {built-in method cupy.cuda.memory._malloc}",
+     "       12    0.005    0.000    0.007    0.001 hf.py:60(make_rdm1)",
+     "       25    0.005    0.000    0.007    0.000 cupy_helper.py:1091(condense)",
+     "      890    0.004    0.000    0.004    0.000 {method 'reshape' of 'cupy._core.core._ndarray_base' objects}",
+     "       81    0.004    0.000    0.036    0.000 _einsum.py:444(einsum)",
+     "     5002    0.004    0.000    0.011    0.000 _internal.py:279(data_as)"
+    ],
+    "cumulative": [
+     "   ncalls  tottime  percall  cumtime  percall filename:lineno(function)",
+     "        1    0.000    0.000    7.128    7.128 g4p_direct_profile_v2.py:58(scf_and_force)",
+     "        1    0.000    0.000    6.484    6.484 hf.py:378(scf)",
+     "        1    0.001    0.001    6.484    6.484 hf.py:208(_kernel)",
+     "       12    0.003    0.000    6.347    0.529 rks.py:62(get_veff)",
+     "       25    0.007    0.000    6.147    0.246 multi_gpu.py:30(run)",
+     "       12    0.000    0.000    5.734    0.478 hf.py:1382(get_k)",
+     "       12    0.000    0.000    5.701    0.475 jk.py:153(get_k)",
+     "       12    0.002    0.000    5.684    0.474 jk.py:795(get_k)",
+     "       12    5.625    0.469    5.669    0.472 jk.py:832(proc)",
+     "        1    0.000    0.000    0.643    0.643 rhf.py:521(kernel)",
+     "        1    0.000    0.000    0.643    0.643 rhf.py:310(grad_elec)",
+     "        1    0.000    0.000    0.581    0.581 rks.py:45(energy_ee)",
+     "        1    0.000    0.000    0.495    0.495 rhf.py:588(jk_energy_per_atom)",
+     "        1    0.000    0.000    0.463    0.463 rhf.py:59(_jk_energy_per_atom)",
+     "        1    0.453    0.453    0.458    0.458 rhf.py:102(proc)",
+     "       12    0.000    0.000    0.331    0.028 hf.py:1369(get_j)",
+     "       12    0.001    0.000    0.317    0.026 j_engine.py:50(get_j)",
+     "       12    0.006    0.000    0.303    0.025 j_engine.py:118(get_j)",
+     "       12    0.001    0.000    0.253    0.021 numint.py:544(nr_rks)",
+     "      138    0.246    0.002    0.246    0.002 {method 'get' of 'cupy._core.core._ndarray_base' objects}",
+     "      108    0.210    0.002    0.210    0.002 {method 'acquire' of '_thread.lock' objects}",
+     "       12    0.000    0.000    0.204    0.017 _base.py:646(__exit__)",
+     "       12    0.000    0.000    0.204    0.017 thread.py:216(shutdown)",
+     "       12    0.000    0.000    0.204    0.017 threading.py:1087(join)",
+     "       12    0.000    0.000    0.204    0.017 threading.py:1125(_wait_for_tstate_lock)",
+     "        5    0.018    0.004    0.119    0.024 jk.py:997(_cache_q_cond_and_non0pairs)",
+     "        1    0.019    0.019    0.086    0.086 rks.py:417(get_exc_full_response)",
+     "       75    0.000    0.000    0.079    0.001 rsjk.py:1892(_group_by_split_points)",
+     "       75    0.016    0.000    0.067    0.001 rsjk.py:1898(<listcomp>)",
+     "        2    0.000    0.000    0.064    0.032 jk.py:426(build)",
+     "        1    0.000    0.000    0.061    0.061 rhf.py:345(_hcore_energy)",
+     "      639    0.001    0.000    0.051    0.000 search.py:177(where)",
+     "        1    0.000    0.000    0.049    0.049 rhf.py:252(_grad_nuc_without_ecp)",
+     "      622    0.001    0.000    0.049    0.000 search.py:120(nonzero)",
+     "      622    0.041    0.000    0.049    0.000 {method 'nonzero' of 'cupy._core.core._ndarray_base' objects}"
+    ]
+   }
+  },
+  "C6H12O/rxn5941": {
+   "natoms": 19,
+   "ids": [
+    "t1x:C6H12O/rxn5941:0",
+    "t1x:C6H12O/rxn5941:9",
+    "t1x:C6H12O/rxn5941:127"
+   ],
+   "first": {
+    "scf_seconds": 6.205326311290264,
+    "force_seconds": 0.8193179294466972,
+    "cycles": 10,
+    "nao": 122
+   },
+   "timed": {
+    "scf_seconds": 6.035470800474286,
+    "force_seconds": 0.703392805531621,
+    "cycles": 10,
+    "phases": {
+     "NumInt.nr_rks": {
+      "seconds": 0.3826105613261461,
+      "calls": 11
+     },
+     "RKS.eig": {
+      "seconds": 0.017271067947149277,
+      "calls": 10
+     },
+     "RKS.get_hcore": {
+      "seconds": 0.021400468423962593,
+      "calls": 1
+     },
+     "RKS.get_init_guess": {
+      "seconds": 0.03895875997841358,
+      "calls": 1
+     },
+     "RKS.get_j": {
+      "seconds": 0.35644506849348545,
+      "calls": 11
+     },
+     "RKS.get_k": {
+      "seconds": 5.15615520440042,
+      "calls": 11
+     },
+     "RKS.get_ovlp": {
+      "seconds": 0.006842717528343201,
+      "calls": 1
+     },
+     "RKS.get_veff": {
+      "seconds": 5.916745405644178,
+      "calls": 11
+     }
+    }
+   },
+   "profiled": {
+    "scf_seconds": 6.083973729982972,
+    "force_seconds": 0.7370529808104038,
+    "cycles": 10,
+    "tottime": [
+     "   ncalls  tottime  percall  cumtime  percall filename:lineno(function)",
+     "       11    5.063    0.460    5.103    0.464 jk.py:832(proc)",
+     "        1    0.455    0.455    0.460    0.460 rhf.py:102(proc)",
+     "       99    0.342    0.003    0.342    0.003 {method 'acquire' of '_thread.lock' objects}",
+     "      124    0.301    0.002    0.301    0.002 {method 'get' of 'cupy._core.core._ndarray_base' objects}",
+     "      622    0.041    0.000    0.048    0.000 {method 'nonzero' of 'cupy._core.core._ndarray_base' objects}",
+     "        1    0.040    0.040    0.175    0.175 rks.py:417(get_exc_full_response)",
+     "    46882    0.037    0.000    0.037    0.000 __init__.py:514(cast)",
+     "     5206    0.034    0.000    0.037    0.000 {built-in method cupy._core.core.array}",
+     "        3    0.030    0.010    0.030    0.010 {method 'split' of 're.Pattern' objects}",
+     "       11    0.025    0.002    0.025    0.002 {built-in method cupy_backends.cuda.api.runtime.deviceSetLimit}",
+     "        5    0.017    0.003    0.116    0.023 jk.py:997(_cache_q_cond_and_non0pairs)",
+     "    11074    0.016    0.000    0.016    0.000 {method 'malloc' of 'cupy.cuda.memory.MemoryPool' objects}",
+     "       75    0.015    0.000    0.066    0.001 rsjk.py:1898(<listcomp>)",
+     "        4    0.015    0.004    0.025    0.006 mole.py:1025(generate_shl_pairs)",
+     "      181    0.013    0.000    0.013    0.000 {built-in method cupy._core._routines_manipulation.concatenate_method}",
+     "      405    0.011    0.000    0.013    0.000 {method 'max' of 'cupy._core.core._ndarray_base' objects}",
+     "     2904    0.010    0.000    0.020    0.000 basic.py:13(empty)",
+     "       42    0.010    0.000    0.010    0.000 {method 'argsort' of 'cupy._core.core._ndarray_base' objects}",
+     "       11    0.009    0.001    0.011    0.001 j_engine.py:375(_dm_to_Rt)",
+     "      532    0.009    0.000    0.011    0.000 ranges.py:9(arange)",
+     "       11    0.009    0.001    0.009    0.001 {built-in method cupy_backends.cuda.libs.cusolver.xsyevd}",
+     "      110    0.009    0.000    0.009    0.000 {built-in method cupy._core._routines_linalg.matmul}",
+     "      199    0.008    0.000    0.009    0.000 {method 'dot' of 'cupy._core.core._ndarray_base' objects}",
+     "       11    0.008    0.001    0.012    0.001 j_engine.py:176(proc)",
+     "      314    0.007    0.000    0.008    0.000 {built-in method numpy.arange}",
+     "     8039    0.006    0.000    0.006    0.000 _internal.py:262(__init__)",
+     "      111    0.006    0.000    0.049    0.000 _einsum.py:444(einsum)",
+     "       23    0.005    0.000    5.581    0.243 multi_gpu.py:30(run)",
+     "       16    0.005    0.000    0.005    0.000 {built-in method cupy.cuda.memory._malloc}",
+     "       11    0.005    0.000    0.353    0.032 j_engine.py:118(get_j)",
+     "     1036    0.005    0.000    0.005    0.000 {method 'reshape' of 'cupy._core.core._ndarray_base' objects}",
+     "       23    0.005    0.000    0.007    0.000 cupy_helper.py:1091(condense)",
+     "     4877    0.005    0.000    0.011    0.000 _internal.py:279(data_as)",
+     "      128    0.005    0.000    0.010    0.000 numint.py:56(eval_ao)",
+     "       10    0.005    0.000    0.007    0.001 hf.py:126(get_grad)"
+    ],
+    "cumulative": [
+     "   ncalls  tottime  percall  cumtime  percall filename:lineno(function)",
+     "        1    0.000    0.000    6.821    6.821 g4p_direct_profile_v2.py:58(scf_and_force)",
+     "        1    0.000    0.000    6.084    6.084 hf.py:378(scf)",
+     "        1    0.001    0.001    6.084    6.084 hf.py:208(_kernel)",
+     "       11    0.003    0.000    5.955    0.541 rks.py:62(get_veff)",
+     "       23    0.005    0.000    5.581    0.243 multi_gpu.py:30(run)",
+     "       11    0.000    0.000    5.168    0.470 hf.py:1382(get_k)",
+     "       11    0.000    0.000    5.134    0.467 jk.py:153(get_k)",
+     "       11    0.002    0.000    5.118    0.465 jk.py:795(get_k)",
+     "       11    5.063    0.460    5.103    0.464 jk.py:832(proc)",
+     "        1    0.000    0.000    0.737    0.737 rhf.py:521(kernel)",
+     "        1    0.000    0.000    0.737    0.737 rhf.py:310(grad_elec)",
+     "        1    0.000    0.000    0.673    0.673 rks.py:45(energy_ee)",
+     "        1    0.000    0.000    0.498    0.498 rhf.py:588(jk_energy_per_atom)",
+     "        1    0.000    0.000    0.465    0.465 rhf.py:59(_jk_energy_per_atom)",
+     "        1    0.455    0.455    0.460    0.460 rhf.py:102(proc)",
+     "       11    0.001    0.000    0.381    0.035 numint.py:544(nr_rks)",
+     "       11    0.000    0.000    0.379    0.034 hf.py:1369(get_j)",
+     "       11    0.001    0.000    0.366    0.033 j_engine.py:50(get_j)",
+     "       11    0.005    0.000    0.353    0.032 j_engine.py:118(get_j)",
+     "       99    0.342    0.003    0.342    0.003 {method 'acquire' of '_thread.lock' objects}",
+     "       11    0.000    0.000    0.336    0.031 _base.py:646(__exit__)",
+     "       11    0.000    0.000    0.336    0.031 thread.py:216(shutdown)",
+     "       11    0.000    0.000    0.336    0.031 threading.py:1087(join)",
+     "       11    0.000    0.000    0.336    0.031 threading.py:1125(_wait_for_tstate_lock)",
+     "      124    0.301    0.002    0.301    0.002 {method 'get' of 'cupy._core.core._ndarray_base' objects}",
+     "        1    0.040    0.040    0.175    0.175 rks.py:417(get_exc_full_response)",
+     "        5    0.017    0.003    0.116    0.023 jk.py:997(_cache_q_cond_and_non0pairs)",
+     "       75    0.000    0.000    0.077    0.001 rsjk.py:1892(_group_by_split_points)",
+     "       75    0.015    0.000    0.066    0.001 rsjk.py:1898(<listcomp>)",
+     "        2    0.000    0.000    0.065    0.033 jk.py:426(build)",
+     "        1    0.000    0.000    0.063    0.063 rhf.py:345(_hcore_energy)",
+     "        1    0.000    0.000    0.051    0.051 rhf.py:252(_grad_nuc_without_ecp)",
+     "      639    0.001    0.000    0.050    0.000 search.py:177(where)",
+     "      111    0.006    0.000    0.049    0.000 _einsum.py:444(einsum)",
+     "      622    0.000    0.000    0.049    0.000 search.py:120(nonzero)"
+    ]
+   }
+  }
+ }
+}
