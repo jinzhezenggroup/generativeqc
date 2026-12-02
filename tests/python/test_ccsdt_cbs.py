@@ -795,11 +795,17 @@ def test_cbs_explicit_basis_and_json_keep_their_compatibility_path(
             policy_library.generativeqc_bundled_basis_catalog_sha256
         ),
     )
-    with pytest.raises(RuntimeError, match="generativeqc_builtin_basis_record_query_v1"):
+    with pytest.raises(
+        RuntimeError, match="generativeqc_builtin_basis_record_query_v1"
+    ):
         cbs_module._basis_snapshot("sto-3g", library=legacy_library)
-    with pytest.raises(RuntimeError, match="generativeqc_builtin_basis_record_query_v1"):
+    with pytest.raises(
+        RuntimeError, match="generativeqc_builtin_basis_record_query_v1"
+    ):
         CBSBasis("sto-3g", 2)._for_selected_library(legacy_library)
-    with pytest.raises(RuntimeError, match="generativeqc_builtin_basis_resolve_name_v1"):
+    with pytest.raises(
+        RuntimeError, match="generativeqc_builtin_basis_resolve_name_v1"
+    ):
         CBSBasis("sto-3g", 2)._for_selected_library(SimpleNamespace())
 
     def forbidden_catalog(*_args: object, **_options: object) -> None:

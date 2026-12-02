@@ -67,7 +67,9 @@ def test_builtin_selector_refuses_incomplete_protocol(
         generativeqc_builtin_basis_resolve_name_v1=lambda *_args: b"sto-3g",
         generativeqc_bundled_basis_catalog_sha256=lambda: b"0" * 64,
     )
-    with pytest.raises(RuntimeError, match="generativeqc_builtin_basis_record_query_v1"):
+    with pytest.raises(
+        RuntimeError, match="generativeqc_builtin_basis_record_query_v1"
+    ):
         _basis_builtin.resolve_record(old_library, "sto-3g", "cartesian")
     old_library.generativeqc_builtin_basis_record_query_v1 = object()
     old_library.generativeqc_bundled_basis_catalog_sha256 = lambda: b"invalid"

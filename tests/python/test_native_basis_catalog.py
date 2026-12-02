@@ -292,9 +292,13 @@ def test_catalog_without_record_query_refuses_portable_metadata(
     monkeypatch.setattr(_model_resolution, "_named_basis_record", forbidden_pack)
     monkeypatch.setattr(_model_resolution, "_basis_pack", forbidden_pack)
     selected = CatalogWithoutRecordQuery()
-    with pytest.raises(RuntimeError, match="generativeqc_builtin_basis_record_query_v1"):
+    with pytest.raises(
+        RuntimeError, match="generativeqc_builtin_basis_record_query_v1"
+    ):
         _basis_builtin.resolve_record(selected, "STO_3G", "spherical")
-    with pytest.raises(RuntimeError, match="generativeqc_builtin_basis_record_query_v1"):
+    with pytest.raises(
+        RuntimeError, match="generativeqc_builtin_basis_record_query_v1"
+    ):
         _basis_builtin.is_catalog_record(expected, library=selected)
 
 
