@@ -146,3 +146,6 @@ gates.
 
 The [shared primitive workspace](2026-12-01-hessian-exact-jk-frozen-sweep.md)
 updates CUDA producer storage while preserving the multi-right and radial orders.
+
+The [wide-lease admission](2026-12-02-hessian-exact-jk-wide-mixed-admission.md) updates the default mixed footprint
+cap for the explicit wide exact J/K retry.
