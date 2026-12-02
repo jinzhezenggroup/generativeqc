@@ -680,12 +680,19 @@ def test_df_rejects_unqualified_precision_and_resource_consumers(
 ) -> None:
     calc = calculator(device)
     assert "forces" in calc.capabilities.supported_properties
-    with pytest.raises(NotImplementedError, match="resource plans"):
-        if device == "cpu":
-            calc.estimate_resources(
+    if device == "cpu":
+        # Default CPU DF-J KS resolves auto -> Hückel, which is admitted by the
+        # native composed preliminary inventory; unsupported corrections refuse.
+        plan = calc.estimate_resources(
+            [WATER], properties=("energy", "forces")
+        ).require_feasible()
+        assert plan.status == "feasible"
+        with pytest.raises(NotImplementedError, match="resource plans"):
+            calculator(device, method="pbe-d3(bj)-rks").estimate_resources(
                 [WATER], properties=("energy", "forces")
             ).require_feasible()
-        else:
+    else:
+        with pytest.raises(NotImplementedError, match="resource plans"):
             calc.estimate_resources([WATER])
     if device == "cuda":
         with pytest.raises(NotImplementedError, match="fp64"):
