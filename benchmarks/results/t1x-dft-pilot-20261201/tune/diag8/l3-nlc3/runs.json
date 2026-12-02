@@ -1,0 +1,74 @@
+[
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gqc:df:energy",
+  "returncode": 0,
+  "wall_seconds": 9.410290718078613,
+  "start_unix": 1796200673.6120672,
+  "cache": "empty",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gpu4pyscf:df:energy",
+  "returncode": 0,
+  "wall_seconds": 22.704637050628662,
+  "start_unix": 1796200683.0339212,
+  "cache": "empty",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gpu4pyscf:df:energy",
+  "returncode": 0,
+  "wall_seconds": 24.993290424346924,
+  "start_unix": 1796200705.7392037,
+  "cache": "empty",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gqc:df:energy",
+  "returncode": 0,
+  "wall_seconds": 11.327836990356445,
+  "start_unix": 1796200730.7333517,
+  "cache": "empty",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gqc:df:energy",
+  "returncode": 0,
+  "wall_seconds": 14.921891927719116,
+  "start_unix": 1796200742.0619502,
+  "cache": "empty",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gpu4pyscf:df:energy",
+  "returncode": 0,
+  "wall_seconds": 29.541670083999634,
+  "start_unix": 1796200756.98465,
+  "cache": "empty",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gpu4pyscf:df:energy",
+  "returncode": 0,
+  "wall_seconds": 28.299801111221313,
+  "start_unix": 1796200786.5271087,
+  "cache": "empty",
+  "arm_process_index": 3
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gqc:df:energy",
+  "returncode": 0,
+  "wall_seconds": 15.47562050819397,
+  "start_unix": 1796200814.8277621,
+  "cache": "empty",
+  "arm_process_index": 3
+ }
+]

@@ -1,0 +1,138 @@
+{
+ "engine": "gpu4pyscf",
+ "method": "wb97mv",
+ "jk": "df",
+ "stream": "C4H6O2/rxn4050",
+ "natoms": 12,
+ "symbols": [
+  "O",
+  "C",
+  "C",
+  "C",
+  "C",
+  "O",
+  "H",
+  "H",
+  "H",
+  "H",
+  "H",
+  "H"
+ ],
+ "settings": {
+  "xc": "WB97M_V",
+  "parsed_xc": {
+   "hybrid": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "components": [
+    [
+     531,
+     1.0
+    ]
+   ]
+  },
+  "jk": "df",
+  "density_fit": "auxbasis from the BSE snapshot",
+  "cart": false,
+  "grids.level": 5,
+  "grid_response": true,
+  "properties": [
+   "energy",
+   "forces"
+  ],
+  "vv10_grid": {
+   "applicable": true,
+   "requested_level": 3,
+   "resolved_level": 3,
+   "point_count_first": 143616
+  },
+  "versions": {
+   "gpu4pyscf": "1.9.3",
+   "pyscf": "2.15.1",
+   "cupy": "14.2.0",
+   "cuda_runtime": 12090
+  },
+  "conv_tol": 1e-09,
+  "conv_tol_grad": null,
+  "grid_points_first": 399360,
+  "nao": 96,
+  "nlc": ""
+ },
+ "gates": {
+  "net_force": 0.0001,
+  "net_torque": 0.001,
+  "note": "tune-block observation gates (same values as the rMD17 tune gates); measure gates are frozen from the Transition1x tune distributions before the measure block"
+ },
+ "required_gates": [
+  "G1_converged",
+  "G2_finite",
+  "G3_net_force",
+  "G4_net_torque"
+ ],
+ "ids_file_sha256": "bab77222887adcc92168ee82feb0be6a9e705027b60c88c8df07cb327c1680d9",
+ "geometries_sha256": "8373e429de6870fb589a7088a4cbe255d9fda566bcd8c75a5accaba477453e93",
+ "orbital_basis_sha256": "8d19174ab887135718eaf4b9bb4614520e3f9891863601c497bc8a3579422b80",
+ "aux_basis_sha256": "a9002b5f4c88749c774209b074493b44d930cad5632f7362639ed4c4f700cb66",
+ "script_sha256": "26be517d3a1334001f319870114c013ac549945cdc079cb9e69d786d214eed7a",
+ "library": null,
+ "library_sha256": null,
+ "host": "gqc-dft-t1x-1201--ff07a1aefba6-mnexjkq7oe",
+ "python": "3.11.16 (main, Sep  1 2026, 14:18:37) [Clang 22.1.3 ]",
+ "process_start_unix": 1796199899.4595864,
+ "threads": {
+  "OMP_NUM_THREADS": "1",
+  "OPENBLAS_NUM_THREADS": "1",
+  "MKL_NUM_THREADS": "1",
+  "NUMEXPR_NUM_THREADS": "1"
+ },
+ "cupy_cache_dir": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/runs/diag8/l5-nlc3/C4H6O2__rxn4050--gpu4pyscf-df-cupy-cache",
+ "import_seconds": 0.07701052911579609,
+ "setup_seconds": 1.3316189087927341,
+ "end_to_end_seconds": 37.60076088644564,
+ "chain": {
+  "sampled": 3,
+  "returned": 3,
+  "converged": 3,
+  "passed_qc": 3
+ },
+ "failures": [],
+ "oom_like_failures": 0,
+ "per_structure_seconds": {
+  "all_p50": 3.3439364545047283,
+  "all_p90": 3.445629969984293,
+  "steady_p50": 3.3439364545047283,
+  "steady_p90": 3.445629969984293,
+  "steady_mean": 3.294397536665201,
+  "first": 3.068202806636691,
+  "warmup": 25.743988228961825
+ },
+ "warmup": {
+  "id": "t1x:C4H6O2/rxn4050:0:warmup",
+  "status": "returned",
+  "seconds": 25.743988228961825,
+  "passed": true
+ },
+ "steady_definition": "all production structures after the warm-up",
+ "production_seconds_sum_all_attempts": 9.883192609995604,
+ "steady_phase_seconds": {
+  "scf": {
+   "p50": 2.6877278983592987,
+   "mean": 2.6482264529913664
+  },
+  "force": {
+   "p50": 0.6465010810643435,
+   "mean": 0.6449344220260779
+  }
+ },
+ "steady_iterations_p50": 12.0,
+ "labels_per_gpu_hour_end_to_end": 287.2282301045986,
+ "labels_per_gpu_hour_steady": 1092.7642945132084,
+ "peak_device_memory_mib_nvidia_smi": 2401,
+ "repeat_first": {
+  "energy_diff": -3.410605131648481e-13,
+  "force_max_diff": 2.7620217224466614e-10,
+  "seconds": 3.089148486033082
+ }
+}
