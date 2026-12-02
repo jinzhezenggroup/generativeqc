@@ -175,7 +175,9 @@ def _promoted(
             record.spin = 2 if spin == "polarized" else 1
             record.correction_role = CorrectionRole.BOUND
             record.facade_carrier = (
-                _native.METHOD_PBE_UKS if spin == "polarized" else _native.METHOD_PBE_RKS
+                _native.METHOD_PBE_UKS
+                if spin == "polarized"
+                else _native.METHOD_PBE_RKS
             )
             record.graph_data = ctypes.addressof(storage)
             record.graph_size = len(payload)

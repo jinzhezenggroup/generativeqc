@@ -2151,7 +2151,9 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
     from generativeqc import _basis_builtin
     from generativeqc import calculator as calculator_module
 
-    from tools.generativeqc_validation.native_registry_stub import install_basis_name_stub
+    from tools.generativeqc_validation.native_registry_stub import (
+        install_basis_name_stub,
+    )
 
     source = (repository / "python/generativeqc/calculator.py").read_text(
         encoding="utf-8"
@@ -2338,9 +2340,16 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
         for element, record in zip(
             elements, template.elements[: template.element_count], strict=True
         ):
-            potentials = json.loads(element.ecp_data) if element.ecp_core_electrons else ()
+            potentials = (
+                json.loads(element.ecp_data) if element.ecp_core_electrons else ()
+            )
             terms = tuple(
-                (potential["angular_momentum"][0], power, float(exponent), float(coefficient))
+                (
+                    potential["angular_momentum"][0],
+                    power,
+                    float(exponent),
+                    float(coefficient),
+                )
                 for potential in potentials
                 for power, exponent, coefficient in zip(
                     potential["r_exponents"],
@@ -2364,7 +2373,9 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
                 row = template.shells[shell_offset]
                 exponents = tuple(map(float, shell.exponents))
                 coefficients = tuple(
-                    float(value) for contraction in shell.coefficients for value in contraction
+                    float(value)
+                    for contraction in shell.coefficients
+                    for value in contraction
                 )
                 if (
                     row.angular_momentum != shell.angular_momentum
@@ -2373,10 +2384,19 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
                     or row.primitive_count != len(exponents)
                     or row.contraction_count != len(shell.coefficients)
                     or exponent_offset + len(exponents) > template.exponent_count
-                    or coefficient_offset + len(coefficients) > template.coefficient_count
-                    or tuple(template.exponents[exponent_offset : exponent_offset + len(exponents)])
+                    or coefficient_offset + len(coefficients)
+                    > template.coefficient_count
+                    or tuple(
+                        template.exponents[
+                            exponent_offset : exponent_offset + len(exponents)
+                        ]
+                    )
                     != exponents
-                    or tuple(template.coefficients[coefficient_offset : coefficient_offset + len(coefficients)])
+                    or tuple(
+                        template.coefficients[
+                            coefficient_offset : coefficient_offset + len(coefficients)
+                        ]
+                    )
                     != coefficients
                 ):
                     raise RuntimeError("native element-template shell record changed")
@@ -2385,12 +2405,19 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
                 coefficient_offset += len(coefficients)
             for term in terms:
                 row = template.ecp_terms[term_offset]
-                if (row.angular_momentum, row.power, row.exponent, row.coefficient) != term:
+                if (
+                    row.angular_momentum,
+                    row.power,
+                    row.exponent,
+                    row.coefficient,
+                ) != term:
                     raise RuntimeError("native element-template ECP record changed")
                 term_offset += 1
         if (shell_offset, exponent_offset, coefficient_offset, term_offset) != (
-            template.shell_count, template.exponent_count,
-            template.coefficient_count, template.ecp_term_count,
+            template.shell_count,
+            template.exponent_count,
+            template.coefficient_count,
+            template.ecp_term_count,
         ):
             raise RuntimeError("native element-template inventory changed")
         ctypes.cast(output, ctypes.POINTER(ctypes.c_void_p))[0] = returned_system
