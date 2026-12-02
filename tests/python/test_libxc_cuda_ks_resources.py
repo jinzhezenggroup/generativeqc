@@ -43,9 +43,14 @@ def derivative_reservation(
         '#include "scf/fock_build.hpp"\n'
         '#include "generativeqc/generativeqc.h"\n'
         '#include "dft/cuda_stationary_binding.hpp"\n'
+        '#include "dft/host_range_program.hpp"\n'
         "using namespace generativeqc;\n"
+        "namespace generativeqc::dft::generated {\n"
+        "std::span<const HostRangePoint> host_range_points() noexcept { return {}; }\n"
+        "}\n"
         "struct NativeKsExecutionPlan {\n"
         "  const void* automatic_program{};\n"
+        "  unsigned functional{196792};\n"
         "  unsigned spin_channels{1};\n"
         "  const void* user_point{};\n"
         "  const void* user_stationary{};\n"

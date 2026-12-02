@@ -131,14 +131,14 @@
         "python/generativeqc_compiler/xc/libxc_maple.py": "908008c9921ef40e60148d91e103941c5d88ca6c28c8c010b853f22bd03e2f9d"
       },
       "generator": "tools/import_libxc_bulk.py",
-      "generator_sha256": "288bc1031383465e72e994bf0cec847dbf5e337ca81698852b031f7eca764164",
+      "generator_sha256": "4981602896ae7b10a1a48f5e0d585d8f2da4c33c9bb8534c0f1e40370612adf5",
       "input_identity_sha256": "f386c54fdf599ab325eb1ed83209e3fc90f6dfcd37a2d0ef589663e57199136f",
       "inputs": [
         "libxc-7.0.0-fulltree"
       ],
       "outputs": {
-        "docs/libxc_bulk_import.md": "63f112df30718c457e14c65ad153a099e851aab5c31f82e5c87b67e75ce89e17",
-        "python/generativeqc_compiler/xc/libxc_bulk_catalog.json": "14329360a0ec49c45b9a1b400c24bda14a13622683cc402ba1d67ddc01ebe271"
+        "docs/libxc_bulk_import.md": "a2998fe219f93d9392ec5284cfda6c3c8e13c435c60bc45b0ac6ac288307f7ce",
+        "python/generativeqc_compiler/xc/libxc_bulk_catalog.json": "55130d982ce05f6c6f6b788ef89b20636e84d0fb298a968ee2df49927c02ba19"
       }
     },
     "libxc-method-metadata": {
@@ -170,7 +170,7 @@
         "python/generativeqc_compiler/xc/rsh_maple.py": "f52b2453d5d0c18c1f54613540bb461a053b27f5b4ca6a77ac6e6000afac0cc1",
         "python/generativeqc_compiler/xc/scan_maple.py": "a1b567789e9f5d246f00189f9e7b5dcdf5fde2d1e069f52db1b343cc7a212cf3",
         "python/generativeqc_compiler/xc/semilocal_family.py": "bba1f8681f6610423a55efa426d61b59c3a10847ffc728d76bab46c8bd0e3636",
-        "python/generativeqc_compiler/xc/spec.py": "df1007470ef68620aa6c45443469205282211006e8f6b654b026e56322ebb8d3",
+        "python/generativeqc_compiler/xc/spec.py": "92fe06ae05cd8710e0e9bfce88cbc71cc1e416a8b724fe82422e29889ad65288",
         "python/generativeqc_compiler/xc/wb97mv_maple.py": "24499cc623efe00533263a47a06c8408313cea8247de3a1420db4161e1cb932d"
       },
       "generator": "python/generativeqc_compiler/xc/libxc_maple.py",

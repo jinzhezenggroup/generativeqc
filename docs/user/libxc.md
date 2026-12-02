@@ -54,9 +54,11 @@ To supply a functional formula instead of a catalog name, see
 
 Automatic semilocal admission is structural and default-allow. An imported
 registration is available when its Graph can be represented with the currently
-supported `rho`, `sigma`, and `tau` ingredients. Registrations that require
-another ingredient are rejected structurally. Adding another representable
-Libxc registration does not require adding it to a positive GenerativeQC method table.
+supported `rho`, `sigma`, and `tau` ingredients. Neither independent pointwise
+fixtures nor molecular qualification receipts are required for execution.
+Registrations that require another ingredient are rejected structurally. Adding
+another representable Libxc registration does not require adding it to a
+positive GenerativeQC method table.
 
 Supported catalog compositions are generated from exact rational MethodSpec
 recipes. Their point evaluator sums component E/vxc inside the shared traversal;
@@ -65,6 +67,12 @@ kernel is required. Each component retains its own worker thresholds and
 derivatives. Imported representations needing unsupported ingredients,
 range-separated exchange or nonlocal correlation still require their respective
 execution providers; importing a formula alone does not supply those operators.
+The generated range/VV10 recipes bind the exact exchange weights, range parameter,
+and VV10 parameters to the point program. For example,
+`Calculator(method="wb97x-rks", device="cuda")` selects the complete ωB97X
+electronic recipe, not just its semilocal component. It is equivalent to
+`libxc-rks:HYB_GGA_XC_WB97X`; use `wb97x-uks` for the unrestricted recipe.
+An unprefixed selector needs the spin suffix, so `wb97x` alone is not accepted.
 
 Zero-spin channels, zero gradients, density tails, and zero tau are not encoded
 as functional-name exclusions. The compiler applies the pinned Libxc work-domain
@@ -86,13 +94,20 @@ mathematics. Explicit analytic forces execute through the prepared native
 stationary owner, with the selected rho/sigma/tau differential, moving-grid
 partition response, AO-center derivatives, Pulay terms and Coulomb response.
 The installed package must contain the requested provider and derivative artifacts.
-Official CUDA wheels and release CLI presets package the complete structurally
-representable automatic Libxc catalog for their selected CUDA architecture(s),
-and development builds may opt out of automatic CUDA AOT. Check the
-qualification report below for measured molecular coverage. Energy is the
-default in one-shot and prepared calls. To request forces:
+CUDA builds, including local source builds, compile the complete structurally
+representable automatic Libxc catalog for their selected CUDA architectures by
+default, and development builds may opt out of automatic CUDA AOT; see the
+[build guide](../developer/build.md) for package overrides. Check the
+qualification report below for measured molecular coverage; packaging is not
+molecular SCF/force qualification for every registration. Generated range/VV10
+recipes also build both spin layouts of the native analytic force by default.
+The force includes the exact exchange operators present in the recipe and the
+VV10 response, including an independent VV10 grid when requested. Specialized
+providers keep their existing products. Energy is the default in one-shot and
+prepared calls. To request forces:
 
 ```python
+calculator = Calculator(method="wb97x-rks", basis="sto-3g", device="cuda")
 result = calculator.singlepoint(atoms, properties=("energy", "forces"))
 ```
 

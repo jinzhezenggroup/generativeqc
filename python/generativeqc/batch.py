@@ -2123,17 +2123,23 @@ class PreparedBatch:
             )
         if (
             public_dft_forces
-            and self._calculator._automatic_libxc_name is not None
             and self._calculator._device_name == "cuda"
             and not all(native_dft_forces)
         ):
+            from .ks import find_host_range_point
+
             # Automatic CUDA force admission belongs to the shared native
             # owner. An unbuilt or unsupported neighbor cannot invoke the
             # historical Python stationary/JIT compatibility path.
-            raise NotImplementedError(
-                "automatic CUDA forces require a packaged native stationary "
-                "profile and an admitted all-electron s/p FP64 context for every item"
-            )
+            if (
+                self._calculator._automatic_libxc_name is not None
+                or find_host_range_point(self._effective_ks_options.execution_plan)
+                is not None
+            ):
+                raise NotImplementedError(
+                    "automatic CUDA forces require a packaged native stationary "
+                    "profile and an admitted all-electron s/p FP64 context for every item"
+                )
         # A force-only metadata mismatch may be resolved by the prepared owner.
         # Both CPU and CUDA report unqualified force items per slot without
         # falling back to a Python compatibility controller.

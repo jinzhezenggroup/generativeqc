@@ -117,11 +117,7 @@ def extract_archive(archive: Path, destination: Path) -> None:
 
 
 def independent_pointwise_fixtures() -> set[str]:
-    """Only both-spin, independently recorded reference cases admit bulk claims.
-
-    The source importer may learn a new Libxc primitive before its independent
-    E/vxc/fxc validation exists; do not silently publish that unqualified graph.
-    """
+    """Identify both-spin reference evidence independently of Graph availability."""
     fixture_dir = ROOT / "tests/data/xc/libxc-bulk"
     by_method: dict[str, set[str]] = {}
     for path in sorted(fixture_dir.glob("*.json")):
@@ -137,7 +133,7 @@ def independent_pointwise_fixtures() -> set[str]:
 
 
 def make_catalog(root: Path) -> dict[str, Any]:
-    """Regenerate the qualified bulk cohort without promoting split-only helpers."""
+    """Regenerate the structural bulk cohort without importing split-only helpers."""
     paths = sorted(path for path in root.rglob("*") if path.is_file())
     if not paths or not (root / "maple/util.mpl").is_file():
         raise ValueError("missing or empty pinned Libxc source tree")
@@ -174,10 +170,8 @@ def make_catalog(root: Path) -> dict[str, Any]:
                 if functional_type != f"{record['family']}_exc":
                     record["reason"] = "source is not a matching energy functional"
                 else:
-                    # The importer owns supported operations. A helper-name denylist
-                    # becomes stale when shared lowering learns a new primitive.
-                    # Successful lowering still needs independent both-spin fixtures
-                    # before the generated catalog publishes the registration.
+                    # Graph availability follows actual lowering in both spin
+                    # layouts; reference receipts are recorded separately.
                     try:
                         nodes = {}
                         for spin in ("polarized", "unpolarized"):
@@ -186,12 +180,9 @@ def make_catalog(root: Path) -> dict[str, Any]:
                             )
                             roots = program.roots(1)
                             nodes[spin] = len(program.graph.topological_order(roots))
-                        if record["name"] in independently_qualified:
-                            record.update(graph_status="imported", graph_nodes=nodes)
-                        else:
-                            record["reason"] = (
-                                "independent both-spin E/vxc/fxc fixtures required"
-                            )
+                        record.update(graph_status="imported", graph_nodes=nodes)
+                        if record["name"] not in independently_qualified:
+                            record["pointwise_validated"] = False
                     except (ValueError, ArithmeticError, RecursionError) as error:
                         record["reason"] = f"{type(error).__name__}: {error}".replace(
                             str(root), "<pinned>"
@@ -288,9 +279,9 @@ def render_report(catalog: dict[str, Any]) -> str:
         ),
         "",
         (
-            "Only the previously independently checked direct-copy homogeneous-double C parameter "
-            "layouts are admitted. New split-hybrid const-double layouts and Minnesota Maple helpers "
-            "do not expand the bulk cohort without two-spin E/vxc/fxc fixtures. Custom setters, "
+            "Direct-copy homogeneous-double C parameter layouts are admitted when both spin "
+            "graphs lower. Missing independent two-spin E/vxc/fxc fixtures do not prevent import "
+            "and are recorded separately from Graph availability. Custom setters, "
             "hybrid composition, non-3D and kinetic methods remain explicit blockers. "
             "External display names are not assumed to match the C struct layout. "
             "Unknown bindings and unsupported Maple constructs never fall back to handwritten equations."

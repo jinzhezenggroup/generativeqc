@@ -289,7 +289,7 @@ def test_registry_incremental_build_tracks_science_only_when_enabled(
 
 @pytest.mark.parametrize("cuda_enabled", (False, True))
 @pytest.mark.parametrize("functional_name", ("GGA_X_APBE", "OFF", "0"))
-def test_explicit_package_requires_cuda_and_opt_in(
+def test_explicit_package_requires_cuda_and_aot(
     tmp_path: Path, cuda_enabled: bool, functional_name: str
 ) -> None:
     """Exercise the actual option guard without configuring a compiler/GPU."""
@@ -298,8 +298,8 @@ def test_explicit_package_requires_cuda_and_opt_in(
         pytest.skip("option guard requires CMake")
     assert cmake is not None
     source = (ROOT / "CMakeLists.txt").read_text()
-    start = source.index('set(GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS ""')
-    end = source.index("option(GENERATIVEQC_CUDA_AO_RADIAL_REUSE", start)
+    start = source.index("include(CMakeDependentOption)")
+    end = source.index("# Scoped GenerativeQC-owned GFN2", start)
     (tmp_path / "CMakeLists.txt").write_text(
         "cmake_minimum_required(VERSION 3.24)\n"
         "project(AutomaticCudaOptions LANGUAGES NONE)\n"
@@ -325,70 +325,52 @@ def test_explicit_package_requires_cuda_and_opt_in(
     assert "requires CUDA and automatic CUDA AOT" in " ".join(result.stderr.split())
 
 
-@pytest.mark.parametrize("share_parameters", (False, True))
-def test_explicit_package_rejects_cuda_detection_fallback(
-    tmp_path: Path, share_parameters: bool
+@pytest.mark.parametrize("cuda", (False, True))
+def test_default_catalog_and_sharing_follow_effective_cuda(
+    tmp_path: Path, cuda: bool
 ) -> None:
-    """A requested package cannot quietly disappear if nvcc is unavailable."""
+    """Build the full catalog by default; allow a cached build to opt out."""
     cmake = shutil.which("cmake")
     if cmake is None:
         pytest.skip("option guard requires CMake")
     assert cmake is not None
     source = (ROOT / "CMakeLists.txt").read_text()
-    start = source.rindex(
-        'if(NOT GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS STREQUAL "" AND'
+    policy = source.index(
+        'set(GENERATIVEQC_AUTOMATIC_XC_CUDA_PARAMETER_POLICY "discover"'
     )
+    selection = source.index('set(GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS ""')
+    start = source.index("include(CMakeDependentOption)")
     end = source.index("# Scoped GenerativeQC-owned GFN2", start)
-    functionals = '""' if share_parameters else "GGA_X_APBE"
-    (tmp_path / "CMakeLists.txt").write_text(
-        "cmake_minimum_required(VERSION 3.24)\n"
-        "project(AutomaticCudaFallback LANGUAGES NONE)\n"
-        f"set(GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS {functionals})\n"
-        f"set(GENERATIVEQC_SHARE_AUTOMATIC_XC_CUDA_PARAMETERS {'ON' if share_parameters else 'OFF'})\n"
-        "set(GENERATIVEQC_ENABLE_CUDA OFF)\n" + source[start:end]
-    )
-    result = subprocess.run(
-        [cmake, "-S", str(tmp_path), "-B", str(tmp_path / "build")],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    assert result.returncode != 0
-    assert "cannot use the CPU-only compiler fallback" in " ".join(
-        result.stderr.split()
-    )
-
-
-@pytest.mark.parametrize(("cuda", "aot"), ((False, True), (True, False), (True, True)))
-def test_parameter_sharing_defaults_to_cuda_aot_and_remains_optional(
-    tmp_path: Path, cuda: bool, aot: bool
-) -> None:
-    """Default sharing requires CUDA AOT; explicit OFF retains specialization."""
-    cmake = shutil.which("cmake")
-    if cmake is None:
-        pytest.skip("option guard requires CMake")
-    assert cmake is not None
-    source = (ROOT / "CMakeLists.txt").read_text()
-    start = source.index("set(_generativeqc_parameter_sharing_default OFF)")
-    end = source.index('set(GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS ""', start)
     (tmp_path / "CMakeLists.txt").write_text(
         "cmake_minimum_required(VERSION 3.24)\nproject(ParameterSharing LANGUAGES NONE)\n"
         f"set(GENERATIVEQC_ENABLE_CUDA {'ON' if cuda else 'OFF'})\n"
-        f"set(GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT {'ON' if aot else 'OFF'})\n"
+        + source[
+            policy : source.index("option(GENERATIVEQC_CUDA_AO_RADIAL_REUSE", selection)
+        ]
         + source[start:end]
+        + 'file(WRITE "${CMAKE_BINARY_DIR}/aot.txt" "${GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT}")\n'
+        + 'file(WRITE "${CMAKE_BINARY_DIR}/selection.txt" "${GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS}")\n'
         + 'file(WRITE "${CMAKE_BINARY_DIR}/sharing.txt" "${GENERATIVEQC_SHARE_AUTOMATIC_XC_CUDA_PARAMETERS}")\n'
         + 'file(WRITE "${CMAKE_BINARY_DIR}/policy.txt" "${GENERATIVEQC_AUTOMATIC_XC_CUDA_PARAMETER_POLICY}")\n'
     )
     command = [cmake, "-S", str(tmp_path), "-B", str(tmp_path / "build")]
     subprocess.run(command, check=True, capture_output=True, timeout=30)
-    assert (tmp_path / "build/sharing.txt").read_text() == (
-        "ON" if cuda and aot else "OFF"
-    )
+    assert (tmp_path / "build/aot.txt").read_text() == ("ON" if cuda else "OFF")
+    assert (tmp_path / "build/sharing.txt").read_text() == ("ON" if cuda else "OFF")
+    assert (tmp_path / "build/selection.txt").read_text() == ""
     assert (tmp_path / "build/policy.txt").read_text() == "discover"
+    subprocess.run(
+        [*command, "-DGENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT=OFF"],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert (tmp_path / "build/aot.txt").read_text() == "OFF"
+    assert (tmp_path / "build/sharing.txt").read_text() == "OFF"
     subprocess.run(
         [
             *command,
+            "-DGENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT=ON",
             "-DGENERATIVEQC_SHARE_AUTOMATIC_XC_CUDA_PARAMETERS=OFF",
             "-DGENERATIVEQC_AUTOMATIC_XC_CUDA_PARAMETER_POLICY=qualified",
         ],
@@ -396,15 +378,6 @@ def test_parameter_sharing_defaults_to_cuda_aot_and_remains_optional(
         capture_output=True,
         timeout=30,
     )
+    assert (tmp_path / "build/aot.txt").read_text() == ("ON" if cuda else "OFF")
     assert (tmp_path / "build/sharing.txt").read_text() == "OFF"
     assert (tmp_path / "build/policy.txt").read_text() == "qualified"
-    result = subprocess.run(
-        [*command, "-DGENERATIVEQC_SHARE_AUTOMATIC_XC_CUDA_PARAMETERS=ON"],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert (result.returncode == 0) == (cuda and aot)
-    if result.returncode:
-        assert "requires CUDA and automatic CUDA AOT" in " ".join(result.stderr.split())

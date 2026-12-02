@@ -284,10 +284,16 @@ def test_real_receipts_reach_multifamily_dag_without_whitelisting(
     assert report["summary"]["qualified_counts"]["public-method"] == 0
     # Evidence is opt-in. Ordinary inventory queries and structural selection
     # must not silently load this machine's native qualification campaign.
-    assert all(
-        c.qualified_stages == ("graph-imported", "pointwise-validated")
-        for c in available_capabilities()
-    )
+    # Structural registration alone does not qualify pointwise numerics.
+    capabilities = available_capabilities()
+    assert capabilities
+    for capability in capabilities:
+        assert "graph-imported" in capability.qualified_stages
+        assert set(capability.qualified_stages) <= {
+            "graph-imported",
+            "pointwise-validated",
+        }
+        assert not capability.stage_evidence
     from generativeqc_compiler.method.bulk_ks import resolve_bulk_ks
 
     assert resolve_bulk_ks("GGA_X_APBE", backend="cuda").method is not None

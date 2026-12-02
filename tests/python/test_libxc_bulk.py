@@ -28,16 +28,13 @@ CASES = [
 ]
 
 
-def test_every_advertised_import_has_an_independent_both_spin_fixture() -> None:
+def test_both_spin_fixtures_are_a_subset_of_structural_imports() -> None:
     imported = set(libxc_bulk.available_functionals())
     assert CATALOG["counts"]["maple_files"] == 285
     assert CATALOG["counts"]["energy_source_files"] == 268
     assert len(imported) == CATALOG["counts"]["graph_imported_registrations"]
     assert "MGGA_X_RSCAN" in imported
-    assert {(case["name"], case["spin"]) for case in CASES} == {
-        (name, spin) for name in imported for spin in ("polarized", "unpolarized")
-    }
-    assert len(CASES) == 2 * len(imported)
+    assert {case["name"] for case in CASES} < imported
 
 
 @pytest.mark.parametrize(
@@ -59,9 +56,11 @@ def test_bulk_physical_energy_gradient_hessian_matches_independent_libxc(
     np.testing.assert_allclose(actual, case["expected"], rtol=2e-9, atol=2e-10)
 
 
-def test_new_nonlocal_maple_graph_is_not_public_without_independent_fixtures() -> None:
-    # B97M-V math can now lower through the same scalar Graph, but VV10 and
-    # complete-model execution require additional qualification.
+def test_imported_nonlocal_graph_does_not_become_an_incomplete_semilocal_method() -> (
+    None
+):
+    from generativeqc_compiler.xc.automatic_semilocal import automatic_registry_entries
+
     record = next(
         entry for entry in CATALOG["registrations"] if entry["name"] == "MGGA_XC_B97M_V"
     )
@@ -70,8 +69,11 @@ def test_new_nonlocal_maple_graph_is_not_public_without_independent_fixtures() -
             record, CATALOG["source_files"], SOURCE, spin=spin
         )
         assert raw.roots(1)
-    assert "MGGA_XC_B97M_V" not in libxc_bulk.available_functionals()
+    assert "MGGA_XC_B97M_V" in libxc_bulk.available_functionals()
     assert "MGGA_XC_B97M_V" not in import_libxc_bulk.independent_pointwise_fixtures()
+    assert "MGGA_XC_B97M_V" not in {
+        entry.name for entry in automatic_registry_entries()
+    }
 
 
 def test_catalog_and_human_report_reproduce_offline() -> None:

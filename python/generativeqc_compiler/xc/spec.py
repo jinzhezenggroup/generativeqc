@@ -320,7 +320,13 @@ class FunctionalSpec:
                     },
                 },
                 "domain": libxc_bulk.BULK_SEMANTICS,
-                "qualification": "pointwise-validated",
+                "qualification": (
+                    "pointwise-validated"
+                    if all(
+                        c["claim_level"] == "pointwise-validated" for c in capabilities
+                    )
+                    else "graph-imported"
+                ),
                 "production_admitted": False,
             }
         special = any(

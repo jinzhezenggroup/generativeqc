@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
+from generativeqc_compiler.method.host_range_point import points as range_points
 from generativeqc_compiler.method.stationary_cuda import (
     AVAILABLE_STATIONARY_AOT_PROFILE_NAMES,
     QUALIFIED_STATIONARY_AOT_PROFILE_NAMES,
@@ -83,12 +84,14 @@ def main() -> None:
             {name.upper() for name in args.functional} if args.functional else None
         )
         entries = automatic_registry_entries()
-        if selected is not None and selected - {entry.name for entry in entries}:
+        ranges = {point.plan.method.identifier: point.code for point in range_points()}
+        codes = {**{entry.name: entry.code for entry in entries}, **ranges}
+        if selected is not None and selected - codes.keys():
             parser.error("unknown automatic semilocal functional selection")
         automatic = ";".join(
-            f"libxc_{entry.code}_{spin}"
-            for entry in entries
-            if selected is None or entry.name in selected
+            f"libxc_{code}_{spin}"
+            for name, code in codes.items()
+            if selected is None or name in selected
             for spin in ("rks", "uks")
         )
         if args.list_automatic_aot_profiles:

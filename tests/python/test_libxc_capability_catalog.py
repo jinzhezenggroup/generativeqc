@@ -32,7 +32,8 @@ def test_capability_summary_counts_exact_evidence_state() -> None:
     assert total == len(summary["functionals"])
     assert summary["stage_order"] == list(libxc_bulk_capabilities.CAPABILITY_STAGES)
     assert summary["qualified_counts"]["graph-imported"] == total
-    assert summary["qualified_counts"]["pointwise-validated"] == total
+    pointwise = libxc_bulk_capabilities.claimable_functionals("pointwise-validated")
+    assert summary["qualified_counts"]["pointwise-validated"] == len(pointwise) < total
     assert summary["qualified_counts"]["compiled-cpu"] == 1
     assert summary["qualified_counts"]["compiled-cuda"] == 0
 

@@ -6,6 +6,7 @@
 #include "dft/nonlocal_correlation/vv10_parameters.hpp"
 #include "dft/xc.hpp"
 #include "generativeqc/generativeqc.h"
+#include "scf/fock_build.hpp"
 
 namespace generativeqc::dft::generated {
 
@@ -28,5 +29,21 @@ inline const HostRangePoint* host_range_point(unsigned code) noexcept {
 }
 
 inline constexpr char kHostRangeDomain[] = "libxc-7.0/range-host-variational-v1";
+
+/** Match the SR/LR energy weights after lowering SR*K + (LR-SR)*K_erf. */
+inline bool range_point_fock_matches(const HostRangePoint& point, const scf::FockBuildSpec& fock,
+                                     const scf::ResolvedFockBuild* correction) noexcept {
+  const double divisor = fock.spin == scf::FockSpin::Restricted ? 2.0 : 1.0;
+  return fock.exchange.present == (point.sr != 0) &&
+         (!fock.exchange.present ||
+          (fock.exchange.op == scf::FockOperator::FullRange && fock.exchange.omega == 0 &&
+           fock.exchange.coefficient == -point.sr / divisor)) &&
+         bool(correction) == (point.omega != 0) &&
+         (!correction ||
+          (correction->spec.exchange.present &&
+           correction->spec.exchange.op == scf::FockOperator::LongRange &&
+           correction->spec.exchange.omega == point.omega &&
+           correction->spec.exchange.coefficient == -(point.lr - point.sr) / divisor));
+}
 
 }  // namespace generativeqc::dft::generated

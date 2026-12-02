@@ -55,9 +55,10 @@ def test_bulk_capability_inventory_is_exact_imported_inventory() -> None:
 
     assert tuple(item.name for item in capabilities) == imported
     assert libxc_bulk_capabilities.claimable_functionals("graph-imported") == imported
-    assert (
-        libxc_bulk_capabilities.claimable_functionals("pointwise-validated") == imported
+    pointwise = set(
+        libxc_bulk_capabilities.claimable_functionals("pointwise-validated")
     )
+    assert pointwise < set(imported)
     assert len(capabilities) == catalog["counts"]["graph_imported_registrations"]
 
     for capability in capabilities:
@@ -65,19 +66,25 @@ def test_bulk_capability_inventory_is_exact_imported_inventory() -> None:
         assert payload["schema"] == "generativeqc.libxc-bulk-capability.v2"
         assert capability.domain == libxc_bulk.BULK_SEMANTICS
         assert capability.spin_layouts == ("polarized", "unpolarized")
-        assert capability.validated_outputs == ("energy", "vxc", "fxc")
         assert capability.source_emitters == ("c", "cuda")
         assert capability.flags
         assert capability.required_ingredients
         assert capability.required_ingredients[0] == "rho"
-        assert capability.claim_level == "pointwise-validated"
-        assert capability.qualified_stages == (
-            "graph-imported",
-            "pointwise-validated",
-        )
-        expected_ready = ["compiled-cpu", "compiled-cuda"]
-        if capability.production_domain_profile.eligible:
-            expected_ready.append("production-domain")
+        if capability.name in pointwise:
+            assert capability.claim_level == "pointwise-validated"
+            assert capability.validated_outputs == ("energy", "vxc", "fxc")
+            assert capability.qualified_stages == (
+                "graph-imported",
+                "pointwise-validated",
+            )
+            expected_ready = ["compiled-cpu", "compiled-cuda"]
+            if capability.production_domain_profile.eligible:
+                expected_ready.append("production-domain")
+        else:
+            assert capability.claim_level == "graph-imported"
+            assert capability.validated_outputs == ()
+            assert capability.qualified_stages == ("graph-imported",)
+            expected_ready = ["pointwise-validated"]
         assert capability.ready_stages == tuple(expected_ready)
         assert capability.public_dft is False
         assert "molecular-scf" in capability.unqualified_stages

@@ -180,6 +180,63 @@ struct {provider_name} {{
 """
 
 
+def emit_range_cuda_provider(
+    identifier: str,
+    code: int,
+    mask: int,
+    version: int,
+    science: str,
+    function: str,
+    *,
+    stationary: bool,
+) -> str:
+    """Launch the shared host-range variational body on physical spin features.
+
+    The traversal embeds RKS as paired physical spins. There is no separately
+    differentiated equal-spin or unpolarized point for these recipes.
+    """
+    feature_terms = {7: 4, 15: 5}[mask]
+    provider = f"range_{code:x}_point_provider"
+    source = "\n".join(
+        (
+            '#include "tensor/cuda_runtime.cuh"',
+            '#include "dft/cuda_xc_point_program.hpp"',
+            "#include <limits>",
+            "#include <stdexcept>",
+            f"namespace generativeqc::dft::cuda_xc_detail::{provider} {{",
+            "using generativeqc_tensor::I;",
+            "using generativeqc_tensor::finite;",
+            emit_device_point_value(shared=True),
+            function,
+            _emit_adapter(provider, f"host_range_{code:x}"),
+            emit_point_traversal(),
+            emit_automatic_point_kernel(),
+            emit_stationary_point_kernel() if stationary else "",
+            _emit_launchers(
+                code,
+                feature_terms,
+                provider,
+                density_only=False,
+                equal_spin_specialization=False,
+                stationary=stationary,
+            ),
+            "}  // namespace",
+        )
+    )
+    identity = canonical_hash({"source": source, "science": science})
+    return (
+        source
+        + f"""
+namespace generativeqc::dft::cuda_xc_detail::{provider} {{
+const CudaXcPointProgram program{{
+    "{identifier}", "{science}", "{identity}", 0x{code:x}U, {mask}U, {version}U,
+    {feature_terms}, &launch, &launch_batch, {{}}, "{science}", nullptr,
+    {"&launch_stationary" if stationary else "nullptr"}}};
+}}
+"""
+    )
+
+
 def emit_automatic_launch_validation(code: int, feature_terms: int) -> str:
     """Keep registration/shape validation common to specialized and shared workers."""
     return f"""
@@ -198,6 +255,17 @@ def _emit_stationary_launcher(
     feature_terms: int, provider_name: str, *, density_only: bool
 ) -> str:
     """Preserve the full physical-spin differential of literal force providers."""
+    restricted = (
+        f"""  if (spins == 1) {{
+    stationary_evaluate_points<{feature_terms}, {provider_name}_equal_spin>
+        <<<generativeqc_tensor::blocks(count, 128), 128, 0, stream>>>(
+            features, count, output, error, producer_error);
+    return;
+  }}
+"""
+        if density_only
+        else ""
+    )
     return f"""
 void launch_stationary(cudaStream_t stream, const double* features, std::size_t count,
                       std::size_t spins, DevicePointValue* output, int* error,
@@ -207,30 +275,48 @@ void launch_stationary(cudaStream_t stream, const double* features, std::size_t 
     throw std::invalid_argument("incompatible automatic stationary point tile");
   // Preserve the force contract: U1 for density-only RKS, P2 otherwise.
   // Equal-spin SCF scheduling must not silently change this point differential.
-  if ({"spins == 1" if density_only else "false"})
-    stationary_evaluate_points<{feature_terms}, {provider_name}_equal_spin>
-        <<<generativeqc_tensor::blocks(count, 128), 128, 0, stream>>>(
-            features, count, output, error, producer_error);
-  else
-    stationary_evaluate_points<{feature_terms}, {provider_name}>
-        <<<generativeqc_tensor::blocks(count, 128), 128, 0, stream>>>(
-            features, count, output, error, producer_error);
+{restricted}  stationary_evaluate_points<{feature_terms}, {provider_name}>
+      <<<generativeqc_tensor::blocks(count, 128), 128, 0, stream>>>(
+          features, count, output, error, producer_error);
 }}
 """
 
 
 def _emit_launchers(
-    code: int, feature_terms: int, provider_name: str, *, density_only: bool
+    code: int,
+    feature_terms: int,
+    provider_name: str,
+    *,
+    density_only: bool,
+    equal_spin_specialization: bool = True,
+    stationary: bool = True,
 ) -> str:
     """CSE selection may not switch density-only RKS back to P2 worker floors."""
     selector = "spins == 1" if density_only else "use_equal_spin_points(spins)"
     validate_selector = (
         "  (void)use_equal_spin_points(spins);\n" if density_only else ""
     )
+
+    def equal_spin_branch(batch: bool, points: str) -> str:
+        if not equal_spin_specialization:
+            return ""
+        return f"""{validate_selector}  if ({selector}) {{
+    automatic_evaluate_points<{feature_terms}, {str(batch).lower()}, {provider_name}_equal_spin>
+        <<<generativeqc_tensor::blocks(count, 128), 128, 0, stream>>>(
+            features, weights, count, spins, coefficients, totals, error,
+            functional, exchange_scale, correlation_scale, {points});
+    return;
+  }}
+"""
+
     return (
         emit_automatic_launch_validation(code, feature_terms)
-        + _emit_stationary_launcher(
-            feature_terms, provider_name, density_only=density_only
+        + (
+            _emit_stationary_launcher(
+                feature_terms, provider_name, density_only=density_only
+            )
+            if stationary
+            else ""
         )
         + f"""
 void launch(cudaStream_t stream, const double* features, const double* weights,
@@ -240,14 +326,7 @@ void launch(cudaStream_t stream, const double* features, const double* weights,
   validate_launch(count, spins, functional, exchange_scale, correlation_scale);
   if (delta) throw std::invalid_argument("automatic CUDA XC response is unavailable");
   if (!count) return;
-{validate_selector}  if ({selector}) {{
-    automatic_evaluate_points<{feature_terms}, false, {provider_name}_equal_spin>
-        <<<generativeqc_tensor::blocks(count, 128), 128, 0, stream>>>(
-            features, weights, count, spins, coefficients, totals, error,
-            functional, exchange_scale, correlation_scale, count);
-    return;
-  }}
-  automatic_evaluate_points<{feature_terms}, false, {provider_name}>
+{equal_spin_branch(False, "count")}  automatic_evaluate_points<{feature_terms}, false, {provider_name}>
       <<<generativeqc_tensor::blocks(count, 128), 128, 0, stream>>>(
           features, weights, count, spins, coefficients, totals, error,
           functional, exchange_scale, correlation_scale, count);
@@ -260,14 +339,7 @@ void launch_batch(cudaStream_t stream, const double* features, const double* wei
   if (!tile_points || tile_points > std::size_t{{std::numeric_limits<I>::max()}})
     throw std::invalid_argument("invalid automatic CUDA XC point tile size");
   if (!count) return;
-{validate_selector}  if ({selector}) {{
-    automatic_evaluate_points<{feature_terms}, true, {provider_name}_equal_spin>
-        <<<generativeqc_tensor::blocks(count, 128), 128, 0, stream>>>(
-            features, weights, count, spins, coefficients, totals, error,
-            functional, exchange_scale, correlation_scale, tile_points);
-    return;
-  }}
-  automatic_evaluate_points<{feature_terms}, true, {provider_name}>
+{equal_spin_branch(True, "tile_points")}  automatic_evaluate_points<{feature_terms}, true, {provider_name}>
       <<<generativeqc_tensor::blocks(count, 128), 128, 0, stream>>>(
           features, weights, count, spins, coefficients, totals, error,
           functional, exchange_scale, correlation_scale, tile_points);
