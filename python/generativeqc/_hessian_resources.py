@@ -14,7 +14,10 @@ from generativeqc_compiler.common.resources import (
     byte_product,
 )
 
-from .resources_planning import plan_native_host_workspace, plan_resources
+from .resources_planning import (
+    plan_native_device_workspace,
+    plan_native_host_workspace,
+)
 
 if TYPE_CHECKING:
     from generativeqc_compiler.common.resources import ResourceBudget, ResourcePlan
@@ -254,27 +257,16 @@ def plan_cuda_hessian(
     )
     prerequisites = (scf,) if correction is None else (scf, correction)
     device = f"device:{calculator._device_id}"
-    limits = budget.limits()
-    device_ceiling = options.device_bytes
-    if options.grid_bytes >= 4 << 30 and options.integral_bytes >= 3 << 30:
-        # Match the wide native grid/integral opt-in. An explicit device lease
-        # may lift the default response cap, but not the overlapping SCF peak.
-        effective_cap = min(
-            (limits[space] for space in ("device", device) if space in limits),
-            default=0,
-        )
-        device_ceiling = max(device_ceiling, effective_cap)
+    wide_opt_in = options.grid_bytes >= 4 << 30 and options.integral_bytes >= 3 << 30
     coordinates = byte_product(3, len(atoms))
     output = byte_product(coordinates, coordinates if dense else 1, 8)
     direction = 0 if dense else byte_product(coordinates, 8)
     # The native arena always retains a separate result candidate. This is
     # only a shape-only floor; native admission sizes the full response.
     minimum = byte_product(2, output) + direction
-    if minimum > device_ceiling:
-        raise MemoryError("native Hessian buffers exceed the endpoint device limit")
     last_phase = _last_phase(prerequisites)
 
-    def request(capacity: int) -> ResourceRequest:
+    def request(capacity: int, effective_ceiling: int) -> ResourceRequest:
         return ResourceRequest(
             HESSIAN_RESOURCE_OWNER,
             ResourceIdentity(
@@ -287,7 +279,7 @@ def plan_cuda_hessian(
                         "scf": scf.identity.identity,
                         "coordinates": coordinates,
                         "controls": {
-                            name: device_ceiling
+                            name: effective_ceiling
                             if name == "device_bytes"
                             else getattr(options, name)
                             for name, _ in options._fields_[2:]
@@ -335,15 +327,16 @@ def plan_cuda_hessian(
             ),
         )
 
-    provisional = plan_resources(
-        (*prerequisites, request(minimum)), budget, library=calculator._library
-    ).require_feasible()
-    peaks = provisional.peak_bytes
-    capacity = device_ceiling
-    for space in ("device", device):
-        if space in limits:
-            capacity = min(capacity, minimum + limits[space] - peaks[space])
-    response = request(capacity)
+    provisional, capacity, effective_ceiling = plan_native_device_workspace(
+        (*prerequisites, request(minimum, options.device_bytes)),
+        budget,
+        device_space=device,
+        floor=minimum,
+        ceiling=options.device_bytes,
+        lift_to_effective_limit=wide_opt_in,
+        library=calculator._library,
+    )
+    response = request(capacity, effective_ceiling)
     plan = replace(
         provisional,
         requests=tuple(

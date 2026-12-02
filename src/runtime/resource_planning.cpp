@@ -243,4 +243,53 @@ HostWorkspaceCapacity select_overlapped_host_workspace(const Composition& mandat
   return {floor + optional, checked_sum(peak, optional)};
 }
 
+std::uint64_t effective_device_workspace_ceiling(
+    const std::vector<std::optional<std::uint64_t>>& limits, std::size_t device_space,
+    std::uint64_t ceiling, bool lift_to_effective_limit) {
+  checked_value(ceiling);
+  if (device_space < kFirstDeviceSpace || device_space >= limits.size())
+    throw std::invalid_argument("overlapped device workspace requires a valid device space");
+  if (!lift_to_effective_limit) return ceiling;
+  const auto& aggregate = limits.at(kDeviceSpace);
+  const auto& specific = limits.at(device_space);
+  std::uint64_t effective_cap = 0;
+  if (aggregate && specific)
+    effective_cap = std::min(*aggregate, *specific);
+  else if (aggregate)
+    effective_cap = *aggregate;
+  else if (specific)
+    effective_cap = *specific;
+  return std::max(ceiling, effective_cap);
+}
+
+DeviceWorkspaceCapacity select_overlapped_device_workspace(const Composition& mandatory,
+                                                           std::size_t device_space,
+                                                           std::uint64_t floor,
+                                                           std::uint64_t ceiling,
+                                                           bool lift_to_effective_limit) {
+  checked_value(floor);
+  checked_value(ceiling);
+  if (device_space < kFirstDeviceSpace || device_space >= mandatory.accounting.peaks.size() ||
+      device_space >= mandatory.limits.size())
+    throw std::invalid_argument("overlapped device workspace requires a valid device space");
+  const auto effective_ceiling = effective_device_workspace_ceiling(
+      mandatory.limits, device_space, ceiling, lift_to_effective_limit);
+  if (mandatory.status != Status::feasible || floor > effective_ceiling)
+    throw std::invalid_argument("overlapped device workspace requires a feasible mandatory floor");
+  const auto device_peak = mandatory.accounting.peaks.at(device_space).bytes;
+  const auto aggregate_peak = mandatory.accounting.peaks.at(kDeviceSpace).bytes;
+  const auto device_limit = mandatory.limits.at(device_space);
+  const auto aggregate_limit = mandatory.limits.at(kDeviceSpace);
+  if (floor > device_peak || floor > aggregate_peak ||
+      (device_limit && device_peak > *device_limit) ||
+      (aggregate_limit && aggregate_peak > *aggregate_limit))
+    throw std::invalid_argument(
+        "overlapped device workspace floor is outside the mandatory device plan");
+  std::uint64_t optional = effective_ceiling - floor;
+  if (aggregate_limit) optional = std::min(optional, *aggregate_limit - aggregate_peak);
+  if (device_limit) optional = std::min(optional, *device_limit - device_peak);
+  return {floor + optional, checked_sum(device_peak, optional),
+          checked_sum(aggregate_peak, optional), effective_ceiling};
+}
+
 }  // namespace generativeqc::runtime::resources

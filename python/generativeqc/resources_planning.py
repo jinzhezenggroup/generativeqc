@@ -44,6 +44,7 @@ def _native_composition(
     query: typing.Any,
     maximum_combinations: int,
     host_workspace: tuple[int, int] | None = None,
+    device_workspace: tuple[str, int, int, bool] | None = None,
 ) -> dict[str, typing.Any]:
     """Marshal caller-labelled spaces; never infer a device or alter a policy.
 
@@ -51,18 +52,22 @@ def _native_composition(
     Aggregate host/device slots cannot directly own buffers. Peak phase zero and
     an absent peak are distinguished in the wire representation.
     """
-    spaces = _BASE_SPACES + tuple(
-        sorted(
-            {f"device:{device}" for device, _ in budget.per_device_bytes}
-            | {
-                estimate.space
-                for request in requests
-                for candidate in request.candidates
-                for estimate in candidate.estimates
-                if estimate.space.startswith("device:")
-            }
+    if host_workspace is not None and device_workspace is not None:
+        raise ValueError(
+            "native resource composition accepts at most one workspace mode"
         )
-    )
+    device_spaces = {f"device:{device}" for device, _ in budget.per_device_bytes} | {
+        estimate.space
+        for request in requests
+        for candidate in request.candidates
+        for estimate in candidate.estimates
+        if estimate.space.startswith("device:")
+    }
+    if device_workspace is not None:
+        if not device_workspace[0].startswith("device:"):
+            raise ValueError("device workspace requires a specific device space")
+        device_spaces.add(device_workspace[0])
+    spaces = _BASE_SPACES + tuple(sorted(device_spaces))
     slots = {space: index for index, space in enumerate(spaces)}
     request_counts = []
     candidates = []
@@ -108,16 +113,28 @@ def _native_composition(
         (ctypes.c_uint64 * len(values))(*values)
         for values in (request_counts, candidates, buffers, limits)
     ]
-    output = (
-        ctypes.c_uint64
-        * (2 + len(requests) + 8 * len(spaces) + (2 if host_workspace else 0))
-    )()
+    trailing = 2 if host_workspace else (4 if device_workspace else 0)
+    output = (ctypes.c_uint64 * (2 + len(requests) + 8 * len(spaces) + trailing))()
     pointer = ctypes.POINTER(ctypes.c_uint64)
+    extra_argtypes: list[typing.Any] = []
+    extra_args: tuple[int, ...] = ()
+    if host_workspace is not None:
+        extra_argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+        extra_args = host_workspace
+    elif device_workspace is not None:
+        device_space, floor, ceiling, lift = device_workspace
+        extra_argtypes = [
+            ctypes.c_size_t,
+            ctypes.c_uint64,
+            ctypes.c_uint64,
+            ctypes.c_uint64,
+        ]
+        extra_args = (slots[device_space], floor, ceiling, int(lift))
     query.argtypes = [pointer, ctypes.c_size_t] * 4 + [
         ctypes.c_size_t,
         ctypes.c_double,
         ctypes.c_uint64,
-        *([ctypes.c_uint64] * 2 if host_workspace else []),
+        *extra_argtypes,
         pointer,
         ctypes.c_size_t,
     ]
@@ -128,12 +145,14 @@ def _native_composition(
         len(spaces),
         budget.headroom_fraction,
         maximum_combinations,
-        *(host_workspace or ()),
+        *extra_args,
         output,
         len(output),
     )
     if status == 3:
         raise MemoryError("native resource composition metadata allocation failed")
+    if status == 4:
+        raise MemoryError("native Hessian buffers exceed the endpoint device limit")
     if status:
         raise ValueError(
             "native resource composition rejected descriptors or integer capacity"
@@ -214,6 +233,36 @@ def _native_composition(
                 "native resource composition returned an invalid workspace cap"
             )
         result["host_workspace_bytes"] = capacity
+    if device_workspace and result["status"] == 0:
+        device_space, floor, ceiling, lift = device_workspace
+        capacity, dev_peak, agg_peak, effective_ceiling = (
+            int(value) for value in output[-4:]
+        )
+        checked_bytes(capacity, "native selected device workspace")
+        checked_bytes(dev_peak, "native selected device peak")
+        checked_bytes(agg_peak, "native selected aggregate device peak")
+        checked_bytes(effective_ceiling, "native effective device ceiling")
+        device_limits = [
+            result["limits"][space]
+            for space in ("device", device_space)
+            if space in result["limits"]
+        ]
+        expected_ceiling = (
+            max(ceiling, min(device_limits, default=0)) if lift else ceiling
+        )
+        if (
+            effective_ceiling != expected_ceiling
+            or not floor <= capacity <= effective_ceiling
+            or dev_peak - result["peak_bytes"].get(device_space, 0) != capacity - floor
+            or agg_peak - result["peak_bytes"].get("device", 0) != capacity - floor
+            or dev_peak > result["limits"].get(device_space, MAX_BYTES)
+            or agg_peak > result["limits"].get("device", MAX_BYTES)
+        ):
+            raise ValueError(
+                "native resource composition returned an invalid device workspace cap"
+            )
+        result["device_workspace_bytes"] = capacity
+        result["device_effective_ceiling_bytes"] = effective_ceiling
     return result
 
 
@@ -263,11 +312,49 @@ def plan_native_host_workspace(
     checked_bytes(floor, "mandatory host workspace")
     checked_bytes(ceiling, "host workspace ceiling")
     plan, capacity = _plan_native_resources(
-        requests, budget, lambda: query, 65536, (floor, ceiling)
+        requests, budget, lambda: query, 65536, host_workspace=(floor, ceiling)
     )
     plan.require_feasible()
-    assert capacity is not None
+    assert isinstance(capacity, int)
     return plan, capacity
+
+
+def plan_native_device_workspace(
+    requests: tuple[ResourceRequest, ...],
+    budget: ResourceBudget,
+    *,
+    device_space: str,
+    floor: int,
+    ceiling: int,
+    lift_to_effective_limit: bool = False,
+    library: typing.Any,
+) -> tuple[ResourcePlan, int, int]:
+    """Quote a device workspace already charged at its floor in every phase.
+
+    The plan describes the mandatory inventory; the caller substitutes the
+    returned cap and effective ceiling in that workspace estimate without
+    changing providers.
+    """
+    query = getattr(library, "generativeqc_resource_compose_device_workspace_v1", None)
+    if query is None:
+        raise NotImplementedError(
+            "native CUDA Hessian lacks shared ResourceBudget admission"
+        )
+    if not device_space.startswith("device:"):
+        raise ValueError("device workspace requires a specific device space")
+    checked_bytes(floor, "mandatory device workspace")
+    checked_bytes(ceiling, "device workspace ceiling")
+    plan, workspace = _plan_native_resources(
+        requests,
+        budget,
+        lambda: query,
+        65536,
+        device_workspace=(device_space, floor, ceiling, bool(lift_to_effective_limit)),
+    )
+    plan.require_feasible()
+    assert isinstance(workspace, tuple)
+    capacity, effective_ceiling = workspace
+    return plan, capacity, effective_ceiling
 
 
 def _plan_native_resources(
@@ -276,7 +363,8 @@ def _plan_native_resources(
     resolve_query: typing.Callable[[], typing.Any],
     maximum_combinations: int,
     host_workspace: tuple[int, int] | None = None,
-) -> tuple[ResourcePlan, int | None]:
+    device_workspace: tuple[str, int, int, bool] | None = None,
+) -> tuple[ResourcePlan, int | tuple[int, int] | None]:
     """Diagnose unsupported inventory before invoking its native composer."""
     if not isinstance(budget, ResourceBudget):
         raise TypeError("a ResourceBudget is required")
@@ -300,7 +388,12 @@ def _plan_native_resources(
             return ResourcePlan(budget, requests, (), status, "; ".join(reasons)), None
     checked_bytes(maximum_combinations, "planning search limit")
     result = _native_composition(
-        requests, budget, resolve_query(), maximum_combinations, host_workspace
+        requests,
+        budget,
+        resolve_query(),
+        maximum_combinations,
+        host_workspace=host_workspace,
+        device_workspace=device_workspace,
     )
     if result["status"] == 2:
         combinations = math.prod(len(request.candidates) for request in requests)
@@ -316,9 +409,17 @@ def _plan_native_resources(
         for request, selection in zip(requests, result["selections"], strict=True)
     )
     if result["status"] == 0:
-        return ResourcePlan(budget, requests, selections, "feasible"), result.get(
+        selected_workspace: int | tuple[int, int] | None = result.get(
             "host_workspace_bytes"
         )
+        if "device_workspace_bytes" in result:
+            selected_workspace = (
+                result["device_workspace_bytes"],
+                result["device_effective_ceiling_bytes"],
+            )
+        return ResourcePlan(
+            budget, requests, selections, "feasible"
+        ), selected_workspace
     failures = {
         space: {
             "peak": result["peak_bytes"].get(space, 0),

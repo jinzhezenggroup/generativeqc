@@ -610,3 +610,61 @@ def test_cpu_complete_endpoint_retains_exact_budget_and_replay() -> None:
     assert below_plan.status == "infeasible"
     with pytest.raises(MemoryError):
         below.prepare_batch([H2], resource_plan=below_plan)
+
+
+def test_native_device_workspace_composition_and_validation(
+    library: typing.Any,
+) -> None:
+    assert hasattr(library, "generativeqc_resource_compose_device_workspace_v1")
+    requests = (
+        request("ks", (candidate("resident", 0, buffer("scf", 64, "device:1", 1, 2)),)),
+        request(
+            "ks-hessian",
+            (
+                candidate(
+                    "bounded-response",
+                    0,
+                    buffer("response", 32, "device:1", 0, 2, kind="workspace"),
+                ),
+            ),
+        ),
+    )
+    budget = ResourceBudget(
+        device_bytes=400,
+        device_reserve_bytes=8,
+        per_device_bytes=((1, 360),),
+        headroom_fraction=0.5,
+    )
+    plan, capacity, effective_ceiling = resources_planning.plan_native_device_workspace(
+        requests,
+        budget,
+        device_space="device:1",
+        floor=32,
+        ceiling=100,
+        lift_to_effective_limit=True,
+        library=library,
+    )
+    assert plan.status == "feasible"
+    assert effective_ceiling == 180
+    assert capacity == 116
+    assert plan.peak_bytes["device:1"] == 96
+
+    def tampered(*args: typing.Any) -> int:
+        status = library.generativeqc_resource_compose_device_workspace_v1(*args)
+        output, count = args[-2], args[-1]
+        if status == 0:
+            output[count - 4] += 1
+        return status
+
+    with pytest.raises(ValueError, match="invalid device workspace cap"):
+        resources_planning.plan_native_device_workspace(
+            requests,
+            budget,
+            device_space="device:1",
+            floor=32,
+            ceiling=100,
+            lift_to_effective_limit=True,
+            library=SimpleNamespace(
+                generativeqc_resource_compose_device_workspace_v1=tampered
+            ),
+        )

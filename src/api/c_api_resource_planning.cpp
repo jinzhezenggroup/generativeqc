@@ -6,12 +6,24 @@
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/resource_planning.hpp"
 
 namespace {
+
+struct HostWorkspaceSpec {
+  std::uint64_t floor{}, ceiling{};
+};
+
+struct DeviceWorkspaceSpec {
+  std::size_t device_space{};
+  std::uint64_t floor{}, ceiling{}, lift_to_effective_limit{};
+};
+
+using WorkspaceSpec = std::variant<std::monostate, HostWorkspaceSpec, DeviceWorkspaceSpec>;
 
 /** Private metadata-only global composition ABI. Input rows are request
  * candidate counts; candidate (cost, lexical rank, buffer count) triples;
@@ -24,7 +36,8 @@ namespace {
  * resident peak, resident phase+1, resident present, minimum peak, effective cap.
  * UINT64_MAX marks absent minima/caps or unselected requests. Nonzero return
  * rejects the whole query without touching output: 1 invalid, 2 overflow,
- * 3 metadata allocation failure. Search-limit status is not allocation failure.
+ * 3 metadata allocation failure, 4 device workspace floor exceeds effective ceiling.
+ * Search-limit status is not allocation failure.
  */
 int compose_wire(const std::uint64_t* request_counts, std::size_t request_count,
                  const std::uint64_t* candidate_values, std::size_t candidate_value_count,
@@ -32,7 +45,7 @@ int compose_wire(const std::uint64_t* request_counts, std::size_t request_count,
                  const std::uint64_t* limit_values, std::size_t limit_value_count,
                  std::size_t space_count, double headroom_fraction,
                  std::uint64_t maximum_combinations, std::uint64_t* values, std::size_t value_count,
-                 std::optional<std::pair<std::uint64_t, std::uint64_t>> workspace) {
+                 const WorkspaceSpec& workspace) {
   using namespace generativeqc::runtime;
   try {
     if (!request_counts || !request_count || !candidate_values || candidate_value_count % 3 ||
@@ -40,8 +53,18 @@ int compose_wire(const std::uint64_t* request_counts, std::size_t request_count,
         (!limit_values && limit_value_count) || !values ||
         space_count < resources::kFirstDeviceSpace)
       return 1;
+    const auto* host_spec = std::get_if<HostWorkspaceSpec>(&workspace);
+    const auto* device_spec = std::get_if<DeviceWorkspaceSpec>(&workspace);
+    constexpr auto max_i64 = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    if (device_spec) {
+      if (device_spec->device_space < resources::kFirstDeviceSpace ||
+          device_spec->device_space >= space_count || device_spec->lift_to_effective_limit > 1)
+        return 1;
+      if (device_spec->floor > max_i64 || device_spec->ceiling > max_i64) return 2;
+    }
+    const std::size_t trailing = host_spec ? 2 : (device_spec ? 4 : 0);
     const auto expected =
-        size_add(size_add(workspace ? 4 : 2, request_count), size_mul(8, space_count));
+        size_add(size_add(size_add(2, trailing), request_count), size_mul(8, space_count));
     if (value_count != expected) return 1;
     const auto output_bytes = size_mul(value_count, sizeof(std::uint64_t));
     for (const auto& input :
@@ -85,10 +108,20 @@ int compose_wire(const std::uint64_t* request_counts, std::size_t request_count,
     const auto result =
         resources::compose(requests, limits, space_count, headroom_fraction, maximum_combinations);
     constexpr auto absent = std::numeric_limits<std::uint64_t>::max();
-    resources::HostWorkspaceCapacity selected_workspace{absent, absent};
-    if (workspace && result.status == resources::Status::feasible)
-      selected_workspace =
-          resources::select_overlapped_host_workspace(result, workspace->first, workspace->second);
+    resources::HostWorkspaceCapacity selected_host{absent, absent};
+    resources::DeviceWorkspaceCapacity selected_device{absent, absent, absent, absent};
+    if (host_spec && result.status == resources::Status::feasible)
+      selected_host =
+          resources::select_overlapped_host_workspace(result, host_spec->floor, host_spec->ceiling);
+    if (device_spec && result.status != resources::Status::search_limit) {
+      const bool lift = device_spec->lift_to_effective_limit != 0;
+      const auto effective_ceiling = resources::effective_device_workspace_ceiling(
+          result.limits, device_spec->device_space, device_spec->ceiling, lift);
+      if (device_spec->floor > effective_ceiling) return 4;
+      if (result.status == resources::Status::feasible)
+        selected_device = resources::select_overlapped_device_workspace(
+            result, device_spec->device_space, device_spec->floor, device_spec->ceiling, lift);
+    }
     values[0] = static_cast<std::uint64_t>(result.status);
     values[1] = result.combinations;
     for (std::size_t index = 0; index < request_count; ++index)
@@ -106,9 +139,14 @@ int compose_wire(const std::uint64_t* request_counts, std::size_t request_count,
       row[6] = result.minima[index].value_or(absent);
       row[7] = result.limits[index].value_or(absent);
     }
-    if (workspace) {
-      values[value_count - 2] = selected_workspace.workspace_bytes;
-      values[value_count - 1] = selected_workspace.host_peak_bytes;
+    if (host_spec) {
+      values[value_count - 2] = selected_host.workspace_bytes;
+      values[value_count - 1] = selected_host.host_peak_bytes;
+    } else if (device_spec) {
+      values[value_count - 4] = selected_device.workspace_bytes;
+      values[value_count - 3] = selected_device.device_peak_bytes;
+      values[value_count - 2] = selected_device.aggregate_device_peak_bytes;
+      values[value_count - 1] = selected_device.effective_ceiling_bytes;
     }
     return 0;
   } catch (const std::bad_alloc&) {
@@ -132,7 +170,7 @@ extern "C" int generativeqc_resource_compose_v1(
   return compose_wire(request_counts, request_count, candidate_values, candidate_value_count,
                       buffer_values, buffer_value_count, limit_values, limit_value_count,
                       space_count, headroom_fraction, maximum_combinations, values, value_count,
-                      std::nullopt);
+                      std::monostate{});
 }
 
 /** Private compose ABI for a fully overlapped pageable workspace. Its floor
@@ -150,5 +188,28 @@ extern "C" int generativeqc_resource_compose_host_workspace_v1(
   return compose_wire(request_counts, request_count, candidate_values, candidate_value_count,
                       buffer_values, buffer_value_count, limit_values, limit_value_count,
                       space_count, headroom_fraction, maximum_combinations, values, value_count,
-                      std::pair{floor, ceiling});
+                      HostWorkspaceSpec{floor, ceiling});
+}
+
+/** Private compose ABI for a fully overlapped device workspace on device_space.
+ * Its floor must already be charged in the input buffers on device_space.
+ * When lift_to_effective_limit is 1, ceiling may rise to the smaller present
+ * effective cap across aggregate device and device_space. Returns 4 without
+ * touching output if floor exceeds the effective ceiling. Otherwise the
+ * original output prefix describes the mandatory plan and the four trailing
+ * slots report workspace cap, adjusted device peak, adjusted aggregate device
+ * peak, and effective ceiling (all absent if the floor cannot fit).
+ */
+extern "C" int generativeqc_resource_compose_device_workspace_v1(
+    const std::uint64_t* request_counts, std::size_t request_count,
+    const std::uint64_t* candidate_values, std::size_t candidate_value_count,
+    const std::uint64_t* buffer_values, std::size_t buffer_value_count,
+    const std::uint64_t* limit_values, std::size_t limit_value_count, std::size_t space_count,
+    double headroom_fraction, std::uint64_t maximum_combinations, std::size_t device_space,
+    std::uint64_t floor, std::uint64_t ceiling, std::uint64_t lift_to_effective_limit,
+    std::uint64_t* values, std::size_t value_count) {
+  return compose_wire(request_counts, request_count, candidate_values, candidate_value_count,
+                      buffer_values, buffer_value_count, limit_values, limit_value_count,
+                      space_count, headroom_fraction, maximum_combinations, values, value_count,
+                      DeviceWorkspaceSpec{device_space, floor, ceiling, lift_to_effective_limit});
 }
