@@ -35,6 +35,9 @@ from generativeqc_compiler.method import (
     resolve_bulk_ks,
     resolve_method,
 )
+from generativeqc_compiler.method.host_range_point import (
+    find_point as find_host_range_point,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -148,6 +151,10 @@ def _promoted(
             else _native.DENSITY_FITTING_NONE
         ),
         _automatic_libxc_name=automatic_name,
+        _cuda_libxc_recipe=(
+            selected_device == "cuda"
+            and find_host_range_point(options.execution_plan) is not None
+        ),
         _dispersion_method_ir=(
             resolve_method(composite, spin=spin) if composite is not None else None
         ),
@@ -186,6 +193,7 @@ def _promoted(
     }
     if blocked == "missing-options":
         owner._ks_options = None
+        owner._cuda_libxc_recipe = False
     elif blocked == "reference-xc":
         options.xc_schedule = "reference"
     elif blocked == "host-unfused":
@@ -198,6 +206,7 @@ def _promoted(
         owner._automatic_libxc_name = "unqualified"
     elif blocked == "unsupported-device":
         owner._device_name = "unsupported"
+        owner._cuda_libxc_recipe = False
     elif blocked == "dispersion":
         owner._dispersion_method_ir = resolve_method("R2SCAN-D4(BJ-EEQ-ATM)", spin=spin)
     elif blocked in ("exchange", "nonlocal"):
