@@ -491,18 +491,31 @@ def test_correlation_auxiliary_retains_scoped_bridge(
     def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
         raise AssertionError("correlation auxiliary used generic admission")
 
+    seen_roles: list[int] = []
+
     class ScopedLibrary:
         def __getattr__(self, name: str) -> typing.Any:
             if name in {
-                "generativeqc_builtin_basis_query_v1",
                 "generativeqc_system_create_builtin_basis_v1",
                 "generativeqc_system_create",
+                "generativeqc_correlation_auxiliary_system_create_v1",
             }:
                 return forbidden
+            if name == "generativeqc_system_create_builtin_auxiliary_v1":
+                target = getattr(library, name)
+
+                def traced(
+                    ctx: typing.Any, desc: typing.Any, role: int, out: typing.Any
+                ) -> int:
+                    seen_roles.append(int(role))
+                    return target(ctx, desc, role, out)
+
+                return traced
             return getattr(library, name)
 
     monkeypatch.setattr(calculator, "_library", ScopedLibrary())
     system = calculator._create_native_system(context, atoms, 0, 2, basis=auxiliary)
+    assert seen_roles == [_native.AUXILIARY_ROLE_CORRELATION]
     try:
         np.testing.assert_allclose(
             overlap(library, context, system, 1), [[1]], atol=2e-14, rtol=0
@@ -569,3 +582,100 @@ def test_offline_basis_stays_native_free(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(_native, "load_library", forbidden)
     assert len(record.shells_for([Atom.from_value(("H", (0, 0, 0)))])) == 1
+
+
+@pytest.mark.parametrize(
+    "role",
+    (
+        _native.AUXILIARY_ROLE_CORRELATION,
+        _native.AUXILIARY_ROLE_KS,
+        _native.AUXILIARY_ROLE_SCF,
+    ),
+)
+def test_builtin_auxiliary_roles_expand_natively_and_reject_invalid_role(
+    native_context: typing.Any,
+    role: int,
+) -> None:
+    """Role-aware builtin auxiliary creation expands natively and enforces role bounds."""
+    library, context = native_context
+    assert _basis_builtin.has_auxiliary_create(library)
+    record = _named_basis_record("def2-tzvp", "spherical")
+    atoms = [
+        Atom.from_value(value)
+        for value in [("O", (0, 0, 0)), ("H", (0, -1.4, 1.1)), ("H", (0, 1.4, 1.1))]
+    ]
+    system = _basis_builtin.create_system(
+        library, context, record, atoms, 0, 1, auxiliary_role=role
+    )
+    try:
+        assert system.value
+        # Source-only auxiliary handles remain forbidden as orbital bases.
+        calc = Calculator(
+            method="rhf", basis="sto-3g", device="cpu", initial_guess=None
+        )
+        method_desc = calc._method_descriptor(None)
+        plan = ctypes.c_void_p()
+        status = library.generativeqc_calculation_prepare(
+            context, system, ctypes.byref(method_desc), ctypes.byref(plan)
+        )
+        assert status == _native.STATUS_NOT_IMPLEMENTED and not plan.value
+    finally:
+        library.generativeqc_system_destroy(system)
+
+    # Unknown role must fail closed with INVALID_ARGUMENT without creating a system.
+    with pytest.raises(RuntimeError, match="GENERATIVEQC error 1"):
+        _basis_builtin.create_system(
+            library, context, record, atoms, 0, 1, auxiliary_role=99
+        )
+
+
+def test_calculator_fitted_auxiliary_avoids_python_shell_expansion(
+    native_context: typing.Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DF calculators expand built-in auxiliary bases natively without Python shell lists."""
+    library, context = native_context
+    calc = Calculator(
+        method="rhf",
+        basis="sto-3g",
+        auxiliary_basis="def2-svp",
+        device="cpu",
+        density_fitting="cpu",
+    )
+    atoms = [
+        Atom.from_value(("H", (0.0, 0.0, 0.0))),
+        Atom.from_value(("H", (0.0, 0.0, 1.4))),
+    ]
+
+    class NoRawAuxiliary:
+        def __getattr__(self, name: str) -> typing.Any:
+            if name in {
+                "generativeqc_correlation_auxiliary_system_create_v1",
+                "generativeqc_ks_auxiliary_system_create_v1",
+                "generativeqc_scf_auxiliary_system_create_v1",
+            }:
+                raise AssertionError(
+                    f"built-in auxiliary used raw shell descriptor path {name}"
+                )
+            return getattr(library, name)
+
+    monkeypatch.setattr(calc, "_library", NoRawAuxiliary())
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            calc,
+            "_shells_for_atoms",
+            lambda *_a, **_k: pytest.fail(
+                "fitted calculator expanded built-in auxiliary basis in Python"
+            ),
+        )
+        aux_handle = calc._create_native_system(
+            context, atoms, 0, 1, basis=calc._auxiliary_basis
+        )
+        library.generativeqc_system_destroy(aux_handle)
+
+    result = calc.singlepoint(
+        [("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.4))],
+        properties=("energy", "forces"),
+    )
+    assert result.converged
+    assert np.isfinite(result.forces).all()

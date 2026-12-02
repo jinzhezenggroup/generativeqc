@@ -372,3 +372,129 @@ def test_selected_template_abi_is_required() -> None:
         RuntimeError, match="generativeqc_system_create_basis_template_v1"
     ):
         calculator.prepare_batch([H2])
+
+
+def test_custom_basis_template_auxiliary_expands_natively_without_python_shells(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Custom BasisSet DF auxiliary templates expand natively via role-aware template ABI."""
+    aux = custom_basis("spherical")
+    calc = Calculator(
+        method="rhf",
+        basis="sto-3g",
+        auxiliary_basis=aux,
+        basis_representation="spherical",
+        device="cpu",
+        density_fitting="cpu",
+    )
+    real_library = calc._library
+
+    class NoRawAuxiliary:
+        def __getattr__(self, name: str) -> Any:
+            if name in {
+                "generativeqc_correlation_auxiliary_system_create_v1",
+                "generativeqc_ks_auxiliary_system_create_v1",
+                "generativeqc_scf_auxiliary_system_create_v1",
+            }:
+                raise AssertionError(
+                    f"custom BasisSet auxiliary used raw shell descriptor path {name}"
+                )
+            return getattr(real_library, name)
+
+    monkeypatch.setattr(calc, "_library", NoRawAuxiliary())
+    context = ctypes.c_void_p()
+    _native.check(
+        real_library,
+        real_library.generativeqc_context_create(
+            ctypes.byref(calc._context_descriptor()), ctypes.byref(context)
+        ),
+    )
+    try:
+        atoms = tuple(Atom.from_value(atom) for atom in WATER)
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                calc,
+                "_shells_for_atoms",
+                lambda *_a, **_k: pytest.fail(
+                    "custom BasisSet auxiliary expanded shells/primitives in Python"
+                ),
+            )
+            aux_handle = calc._create_native_system(
+                context, atoms, 0, 1, basis=calc._auxiliary_basis
+            )
+            real_library.generativeqc_system_destroy(aux_handle)
+    finally:
+        real_library.generativeqc_context_destroy(context)
+
+    result = calc.singlepoint(WATER, properties=("energy", "forces"))
+    assert result.converged
+    assert np.isfinite(result.forces).all()
+
+
+def test_basis_template_auxiliary_rejects_unknown_role_and_ecp() -> None:
+    """Role-aware template auxiliary API rejects invalid roles and ECP auxiliary templates."""
+    calc = Calculator(basis="sto-3g", device="cpu")
+    library = calc._library
+    assert hasattr(library, "generativeqc_system_create_basis_template_auxiliary_v1")
+    context = ctypes.c_void_p()
+    _native.check(
+        library,
+        library.generativeqc_context_create(
+            ctypes.byref(calc._context_descriptor()), ctypes.byref(context)
+        ),
+    )
+    try:
+        atoms = tuple(Atom.from_value(atom) for atom in WATER)
+        atom_array = (_native.AtomDescriptor * len(atoms))(
+            *(
+                _native.AtomDescriptor(atom.atomic_number, *atom.position)
+                for atom in atoms
+            )
+        )
+        sys_desc = _native.SystemDescriptor(
+            struct_size=ctypes.sizeof(_native.SystemDescriptor),
+            abi_version=_native.ABI_VERSION,
+            atoms=atom_array,
+            atom_count=len(atom_array),
+            charge=0,
+            multiplicity=1,
+            basis_representation=_native.BASIS_SPHERICAL,
+        )
+        aux = custom_basis("spherical")
+        source = NativeBasisTemplate.from_basis(aux, atoms)
+        # Valid all-electron custom template must succeed for an explicit role.
+        handle = ctypes.c_void_p()
+        status = library.generativeqc_system_create_basis_template_auxiliary_v1(
+            context,
+            ctypes.byref(sys_desc),
+            ctypes.byref(source.descriptor),
+            _native.AUXILIARY_ROLE_SCF,
+            ctypes.byref(handle),
+        )
+        assert status == _native.STATUS_SUCCESS and handle.value
+        library.generativeqc_system_destroy(handle)
+
+        # Unknown role must fail with INVALID_ARGUMENT and clear the output slot.
+        handle = ctypes.c_void_p(1)
+        status = library.generativeqc_system_create_basis_template_auxiliary_v1(
+            context,
+            ctypes.byref(sys_desc),
+            ctypes.byref(source.descriptor),
+            99,
+            ctypes.byref(handle),
+        )
+        assert status == _native.STATUS_INVALID_ARGUMENT and not handle.value
+
+        # ECP auxiliary template must fail with INVALID_ARGUMENT.
+        ecp_aux = synthetic(7, "spherical", with_ecp=True)
+        ecp_source = NativeBasisTemplate.from_basis(ecp_aux, atoms)
+        status = library.generativeqc_system_create_basis_template_auxiliary_v1(
+            context,
+            ctypes.byref(sys_desc),
+            ctypes.byref(ecp_source.descriptor),
+            _native.AUXILIARY_ROLE_SCF,
+            ctypes.byref(handle),
+        )
+        assert status == _native.STATUS_INVALID_ARGUMENT and not handle.value
+    finally:
+        library.generativeqc_context_destroy(context)

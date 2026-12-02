@@ -73,11 +73,13 @@ capability authorities, serialization, and status handling.
 - [generativeqc_bundled_basis_catalog_sha256](#native-c-generativeqc-bundled-basis-catalog-sha256)
 - [generativeqc_system_create_bundled](#native-c-generativeqc-system-create-bundled)
 - [generativeqc_system_create_basis_template_v1](#native-c-generativeqc-system-create-basis-template-v1)
+- [generativeqc_system_create_basis_template_auxiliary_v1](#native-c-generativeqc-system-create-basis-template-auxiliary-v1)
 - [generativeqc_builtin_basis_count_v1](#native-c-generativeqc-builtin-basis-count-v1)
 - [generativeqc_builtin_basis_name_v1](#native-c-generativeqc-builtin-basis-name-v1)
 - [generativeqc_builtin_basis_resolve_name_v1](#native-c-generativeqc-builtin-basis-resolve-name-v1)
 - [generativeqc_builtin_basis_query_v1](#native-c-generativeqc-builtin-basis-query-v1)
 - [generativeqc_system_create_builtin_basis_v1](#native-c-generativeqc-system-create-builtin-basis-v1)
+- [generativeqc_system_create_builtin_auxiliary_v1](#native-c-generativeqc-system-create-builtin-auxiliary-v1)
 - [generativeqc_system_destroy](#native-c-generativeqc-system-destroy)
 - [generativeqc_system_create_ecp](#native-c-generativeqc-system-create-ecp)
 - [generativeqc_system_ecp_integrals](#native-c-generativeqc-system-ecp-integrals)
@@ -1953,6 +1955,38 @@ compiler, reference-oracle work or new method/backend capability admission.
 
 **Units.** Coordinates and Gaussian/ECP arrays use the existing system/ECP atomic units.
 
+(native-c-generativeqc-system-create-basis-template-auxiliary-v1)=
+## generativeqc_system_create_basis_template_auxiliary_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_system_create_basis_template_auxiliary_v1 ( generativeqc_context * context , const generativeqc_system_descriptor * descriptor , const generativeqc_basis_template_descriptor_v1 * basis , uint32_t auxiliary_role , generativeqc_system * * system ) ;
+```
+
+**Behavior.** Expand element-local general contractions into a role-tagged source-only DF
+auxiliary system without Python shell/primitive expansion. Preserves distinct correlation,
+KS, and SCF auxiliary handle roles and angular limits.
+
+**Inputs.** Live context, full-size current-ABI system and ECP-free basis-template descriptors
+(with zero shell/primitive pointers/counts), a valid GENERATIVEQC_AUXILIARY_ROLE_* value,
+and a nonnull system output pointer.
+
+**Outputs.** Publishes a newly owned source-only auxiliary system on success; release with
+generativeqc_system_destroy. Clears *system to NULL on entry whenever system is nonnull,
+so failures publish NULL rather than preserving a previous pointer.
+
+**Lifetime.** Borrows all descriptor arrays synchronously; the returned handle owns detached
+normalized basis data.
+
+**Errors.** ABI_MISMATCH for header versions; INVALID_ARGUMENT for unknown auxiliary_role,
+ECP terms on an auxiliary basis, malformed inputs, or physical validation failure;
+NOT_IMPLEMENTED for unsupported angular limits; OUT_OF_MEMORY on allocation failure.
+
+**Execution.** Synchronous serialized context use; no files, network, Python, or compiler work.
+
+**Units.** Coordinates and Gaussian exponents use the existing system_create atomic units.
+
 (native-c-generativeqc-builtin-basis-count-v1)=
 ## generativeqc_builtin_basis_count_v1
 
@@ -2086,6 +2120,36 @@ expansion allocation and coordinate reads. This constructs metadata, not energy/
 
 **Units.** Coordinates are Bohr, Gaussian exponents inverse Bohr squared, and the native basis
 normalization contract is unchanged. Raw expansion capacity is not total system/RSS authority.
+
+(native-c-generativeqc-system-create-builtin-auxiliary-v1)=
+## generativeqc_system_create_builtin_auxiliary_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_system_create_builtin_auxiliary_v1 ( generativeqc_context * context , const generativeqc_builtin_basis_descriptor_v1 * descriptor , uint32_t auxiliary_role , generativeqc_system * * system ) ;
+```
+
+**Behavior.** Materialize a named shared AOT basis into a role-tagged source-only DF auxiliary
+system through the existing role-specific normalization owners without Python expansion.
+
+**Inputs.** Live context, versioned builtin basis descriptor, a valid
+GENERATIVEQC_AUXILIARY_ROLE_* value, and a disjoint nonnull system output slot. Optional
+checksum binds exact pack contents; maximum_expansion_bytes bounds raw expansion buffers.
+
+**Outputs.** Publishes a newly owned source-only auxiliary handle on complete success only;
+refusal preserves the caller output slot. Release with generativeqc_system_destroy.
+
+**Lifetime.** Descriptor/atom/name/checksum buffers are borrowed synchronously; the returned
+handle owns detached normalized data.
+
+**Errors.** ABI_MISMATCH for record versions; INVALID_ARGUMENT for unknown auxiliary_role,
+malformed/aliased inputs, checksum mismatch, or validation failure; NOT_IMPLEMENTED for
+unsupported angular limits; OUT_OF_MEMORY below raw expansion capacity or allocation failure.
+
+**Execution.** Synchronous serialized context use; constructs metadata only, never integrals.
+
+**Units.** Coordinates are Bohr, Gaussian exponents inverse Bohr squared.
 
 (native-c-generativeqc-system-destroy)=
 ## generativeqc_system_destroy

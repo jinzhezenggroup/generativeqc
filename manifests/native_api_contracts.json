@@ -4364,10 +4364,42 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_system_create_basis_template_auxiliary_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "c3185b58a3635a7a26568ef12a0ab371d3c37052906ca4320162016064891676",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_system_create_basis_template_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/generativeqc.h",
       "signature_sha256": "8d1affe3ad37c8ab0997e857cdda56ad41bdf5171c1e484438a2e37cd9ac197d",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_system_create_builtin_auxiliary_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/generativeqc.h",
+      "signature_sha256": "487d69ffc44c721cc7e3d22b23811de4ffa5e1efbe0d7812a2981a8c2e36fd9c",
       "required_facets": [
         "behavior",
         "errors",
