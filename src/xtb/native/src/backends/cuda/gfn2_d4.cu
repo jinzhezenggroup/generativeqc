@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "backends/cuda/gfn2_d4.cuh"
+#include "data/parameters/gfn2.hpp"
 #include "dft/dispersion/d4_math.hpp"
 #include "runtime/cuda_atomic.cuh"
 
@@ -25,12 +26,12 @@ constexpr double kCoordinationCutoffSquared =
 constexpr double kTwoBodyCutoffSquared = kGfn2D4TwoBodyCutoffBohr * kGfn2D4TwoBodyCutoffBohr;
 constexpr double kAtmCutoffSquared = kGfn2D4AtmCutoffBohr * kGfn2D4AtmCutoffBohr;
 constexpr double kMinimumDistanceSquared = 1.0e-12;
-constexpr double kDispersionS6 = 1.0;
-constexpr double kDispersionS8 = 2.7;
-constexpr double kDispersionA1 = 0.52;
-constexpr double kDispersionA2 = 5.0;
-constexpr double kDispersionS9 = 5.0;
-constexpr double kAtmExponent = 16.0;
+constexpr double kDispersionS6 = parameters::gfn2::kGlobal.dispersion_s6;
+constexpr double kDispersionS8 = parameters::gfn2::kGlobal.dispersion_s8;
+constexpr double kDispersionA1 = parameters::gfn2::kGlobal.dispersion_a1;
+constexpr double kDispersionA2 = parameters::gfn2::kGlobal.dispersion_a2;
+constexpr double kDispersionS9 = parameters::gfn2::kGlobal.dispersion_s9;
+constexpr double kAtmExponent = d4_math::kAtmExponent;
 constexpr std::int64_t kMaximumInt64 = 9223372036854775807LL;
 
 static_assert(kThreadsPerBlock > 0);
