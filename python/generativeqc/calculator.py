@@ -3223,14 +3223,33 @@ class Calculator:
                     self._library, context, atoms, charge, multiplicity, name, graph
                 )
 
-        correlation_auxiliary = basis is not None and self._auxiliary_basis_consumer(
-            "df_metric"
+        auxiliary_consumer = (
+            self._auxiliary_basis_consumer("df_metric") if basis is not None else None
         )
-        if not correlation_auxiliary and _basis_builtin.is_catalog_record(
-            selected_basis, library=self._library
+        auxiliary_role = (
+            None
+            if auxiliary_consumer is None
+            else (
+                _native.AUXILIARY_ROLE_CORRELATION
+                if auxiliary_consumer in ("correlation_df", "full_df")
+                else (
+                    _native.AUXILIARY_ROLE_SCF
+                    if auxiliary_consumer == "scf_df"
+                    else _native.AUXILIARY_ROLE_KS
+                )
+            )
+        )
+        if _basis_builtin.is_catalog_record(selected_basis, library=self._library) and (
+            auxiliary_role is None or _basis_builtin.has_auxiliary_create(self._library)
         ):
             return _basis_builtin.create_system(
-                self._library, context, selected_basis, atoms, charge, multiplicity
+                self._library,
+                context,
+                selected_basis,
+                atoms,
+                charge,
+                multiplicity,
+                auxiliary_role=auxiliary_role,
             )
         atom_array = (_native.AtomDescriptor * len(atoms))(
             *(
@@ -3238,17 +3257,16 @@ class Calculator:
                 for atom in atoms
             )
         )
-        template_create = getattr(
-            self._library, "generativeqc_system_create_basis_template_v1", None
+        template_symbol = (
+            "generativeqc_system_create_basis_template_auxiliary_v1"
+            if auxiliary_role is not None
+            else "generativeqc_system_create_basis_template_v1"
         )
-        use_template = (
-            isinstance(selected_basis, BasisSet) and not correlation_auxiliary
-        )
+        template_create = getattr(self._library, template_symbol, None)
+        use_template = isinstance(selected_basis, BasisSet)
         if use_template:
             if template_create is None:
-                raise RuntimeError(
-                    "selected native library lacks generativeqc_system_create_basis_template_v1"
-                )
+                raise RuntimeError(f"selected native library lacks {template_symbol}")
             descriptor = _native.SystemDescriptor(
                 struct_size=ctypes.sizeof(_native.SystemDescriptor),
                 abi_version=_native.ABI_VERSION,
@@ -3267,7 +3285,8 @@ class Calculator:
 
             source = NativeBasisTemplate.from_basis(selected_basis, atoms)
             if (
-                source.has_ecp
+                auxiliary_role is None
+                and source.has_ecp
                 and self._density_fitting_mode != _native.DENSITY_FITTING_NONE
                 and not self._supports_fitted_ecp_basis()
                 and self._method not in _CORRELATED_METHODS
@@ -3275,12 +3294,21 @@ class Calculator:
                 raise NotImplementedError(
                     "ECP density-fitting execution is not yet validated"
                 )
-            status = template_create(
-                context,
-                ctypes.byref(descriptor),
-                ctypes.byref(source.descriptor),
-                ctypes.byref(system),
-            )
+            if auxiliary_role is not None:
+                status = template_create(
+                    context,
+                    ctypes.byref(descriptor),
+                    ctypes.byref(source.descriptor),
+                    auxiliary_role,
+                    ctypes.byref(system),
+                )
+            else:
+                status = template_create(
+                    context,
+                    ctypes.byref(descriptor),
+                    ctypes.byref(source.descriptor),
+                    ctypes.byref(system),
+                )
             _native.check(self._library, status, context=context)
             return system
         shells = self._shells_for_atoms(atoms, basis)

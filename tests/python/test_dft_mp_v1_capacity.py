@@ -2078,7 +2078,7 @@ def test_basis_counts_fail_closed_when_production_lowering_moves(
         ),
         (
             "_create_native_system",
-            "isinstance(selected_basis, BasisSet) and not correlation_auxiliary",
+            "isinstance(selected_basis, BasisSet)",
             "False",
         ),
         (

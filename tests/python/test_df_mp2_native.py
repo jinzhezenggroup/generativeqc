@@ -300,20 +300,24 @@ def test_correlation_auxiliary_g_handles_are_source_only(
                 ctypes.byref(owner._context_descriptor()), ctypes.byref(context)
             ),
         )
+        from generativeqc import _basis_builtin
+
+        with pytest.raises(NotImplementedError, match="l<=3"):
+            _basis_builtin.create_system(
+                library, context, owner._auxiliary_basis, atoms, 0, 1
+            )
         with monkeypatch.context() as patch:
             patch.setattr(
-                library,
-                "generativeqc_correlation_auxiliary_system_create_v1",
-                library.generativeqc_system_create,
+                owner,
+                "_shells_for_atoms",
+                lambda *_a, **_k: pytest.fail(
+                    "built-in correlation auxiliary expanded shells in Python"
+                ),
             )
-            with pytest.raises(NotImplementedError, match="l<=3"):
-                owner._create_native_system(
-                    context, atoms, 0, 1, owner._auxiliary_basis
-                )
-        orbital = owner._create_native_system(context, atoms, 0, 1)
-        auxiliary = owner._create_native_system(
-            context, atoms, 0, 1, owner._auxiliary_basis
-        )
+            orbital = owner._create_native_system(context, atoms, 0, 1)
+            auxiliary = owner._create_native_system(
+                context, atoms, 0, 1, owner._auxiliary_basis
+            )
         descriptor = owner._method_descriptor(auxiliary)
         for source_as_orbital in (False, True):
             descriptor.density_fitting_mode = (
