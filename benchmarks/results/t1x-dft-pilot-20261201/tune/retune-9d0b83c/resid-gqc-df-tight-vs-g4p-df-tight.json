@@ -1,0 +1,97 @@
+{
+ "schema": "t1x-dft-pilot-residuals/1",
+ "default_root": "runs/retune-wb97mv-9d0b83c/protocol-gqc-df-tight",
+ "tight_root": "runs/retune-wb97mv-9d0b83c/protocol-gpu4pyscf-df-tight",
+ "reference": {
+  "arm": "gpu4pyscf-df",
+  "settings": {
+   "conv_tol": 1e-12,
+   "conv_tol_grad": 1e-08,
+   "policy": null,
+   "method": null,
+   "xc": "WB97M_V"
+  },
+  "structures": 95,
+  "returned": 95,
+  "converged": 94,
+  "iterations": {
+   "min": 17,
+   "p50": 21.0,
+   "max": 50
+  },
+  "seconds_mean": 7.258366244207871,
+  "residuals": {
+   "final_orbital_gradient_norm": {
+    "n": 95,
+    "p50": 8.587163368729534e-09,
+    "max": 2.598502543813225e-08
+   },
+   "final_orbital_gradient_max": {
+    "n": 95,
+    "p50": 2.6776269738321577e-09,
+    "max": 2.2821910322466242e-08
+   },
+   "final_commutator_max": {
+    "n": 95,
+    "p50": 2.000602461471601e-09,
+    "max": 6.965264316705078e-09
+   }
+  }
+ },
+ "default_arms": {
+  "gqc-df": {
+   "settings": {
+    "conv_tol": null,
+    "conv_tol_grad": null,
+    "policy": "standard",
+    "method": "wb97m-v-rks",
+    "xc": null
+   },
+   "structures": 95,
+   "returned": 95,
+   "converged": 95,
+   "iterations": {
+    "min": 29,
+    "p50": 36.0,
+    "max": 63
+   },
+   "seconds_mean": 2.998973898609218,
+   "residuals": {
+    "final_energy_change": {
+     "n": 95,
+     "p50": 0.0,
+     "max": 0.0
+    },
+    "final_density_rms": {
+     "n": 95,
+     "p50": 5.489030289850691e-12,
+     "max": 1.7208014069646015e-11
+    },
+    "final_physical_residual_rms": {
+     "n": 95,
+     "p50": 2.9432654943873752e-12,
+     "max": 8.179414554098028e-12
+    },
+    "final_physical_residual_max": {
+     "n": 95,
+     "p50": 2.9432654943873752e-12,
+     "max": 8.179414554098028e-12
+    },
+    "final_density_change_max": {
+     "n": 95,
+     "p50": 5.489030289850691e-12,
+     "max": 1.7208014069646015e-11
+    }
+   },
+   "against_reference": {
+    "structures": 94,
+    "energy_max_abs": 1.0335952538298443e-08,
+    "energy_p50_abs": 1.7002150798361981e-09,
+    "force_component_max_abs": 1.7654577799675053e-08,
+    "force_component_rms": 1.7622180680516057e-09,
+    "force_structure_max_p50": 4.429866695687679e-09
+   }
+  }
+ },
+ "between_default_arms": {}
+}
