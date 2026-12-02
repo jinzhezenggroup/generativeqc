@@ -972,7 +972,7 @@ class NativeKsSnapshot:
     def cpu_direct_integral_derivatives(
         self, atom_count: int, maximum_bytes: int
     ) -> typing.Any:
-        """Publish live CPU Direct H/Pulay/J/K sources without residual ECP."""
+        """Publish H/Pulay/J/K without residual ECP or the separate SR/LR leaves."""
         if self.backend != "cpu" or self.density_fitted:
             return None
         if type(atom_count) is not int or atom_count < 1:
