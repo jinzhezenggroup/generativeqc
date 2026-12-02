@@ -1,12 +1,15 @@
 # DFT Hessian and HVP execution contract
 
-This page describes second-order MethodIR source rules and the
-stationary executor, including the bounded public molecular
-endpoint. An available functional or first derivative never implies
-a qualified second-order method/backend combination.
-The [RHF term map](hessian.md) remains the conventional
-Hartree–Fock derivation; [Reference](../reference/capabilities.md)
-is the user-facing source for capability admission.
+The stationary executor assembles analytic Cartesian Hessians and
+Hessian-vector products from the derivative sources declared by MethodIR.
+For public calls and capability checks, use the
+[Hessian user guide](../user/hessians.md). The [RHF term map](hessian.md)
+gives the corresponding Hartree–Fock derivation.
+
+- [Stationary plan](#stationary-dft-plan-and-molecular-execution): primitive rules and the molecular execution boundary.
+- [CPU endpoint](#linked-native-cpu-hessian-endpoint): linked inventory, native CPKS, and generated derivative sources.
+- [ωB97M-V execution](#wb97m-v-compiler-ad-molecular-execution): CUDA AOT selection, stationary composition, and CLI integration.
+- [Qualified execution boundary](#qualified-execution-boundary): the distinction between source planning and supported molecular execution.
 
 ## Stationary DFT plan and molecular execution
 

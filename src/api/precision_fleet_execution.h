@@ -22,7 +22,9 @@ enum {
   GENERATIVEQC_INTERNAL_PRECISION_FLEET_CLASSIFY = 2,
   GENERATIVEQC_INTERNAL_PRECISION_FLEET_RELEASE = 3,
   GENERATIVEQC_INTERNAL_PRECISION_FLEET_AUDIT = 4,
-  GENERATIVEQC_INTERNAL_PRECISION_FLEET_VERIFY = 5
+  GENERATIVEQC_INTERNAL_PRECISION_FLEET_VERIFY = 5,
+  GENERATIVEQC_INTERNAL_PRECISION_FLEET_SUSPEND_CANDIDATE = 7,
+  GENERATIVEQC_INTERNAL_PRECISION_FLEET_SUSPENSION_FAILURE = 8
 };
 
 enum {
@@ -47,9 +49,12 @@ typedef int (*generativeqc_internal_precision_fleet_callback_v1)(void* state, ui
                                                                  uint32_t event, uint32_t* decision,
                                                                  uint32_t* candidate_statuses);
 
-/** @internal-contract generativeqc_internal_precision_fleet_execute_v1
+/** @internal-contract generativeqc_internal_precision_fleet_execute_v2
  * @behavior Invoke the prepared candidate fleet once, then own each candidate's
- * bounded retry/classify/audit/verify state machine in source order.
+ * bounded retry/classify/audit/verify state machine in source order. Suspend
+ * the candidate once before the first independent owner; a failed suspension
+ * is sticky and its failure is delivered to subsequent affected items without
+ * another suspension attempt.
  * @inputs Item count, a disabled or budget-Fock retry policy, and a synchronous
  * event callback. The first callback executes the candidate fleet and supplies
  * its native status per item. Later decisions are only the native candidate
@@ -67,7 +72,7 @@ typedef int (*generativeqc_internal_precision_fleet_callback_v1)(void* state, ui
  * leases are invoked only for native-selected events.
  * @units Status/action/outcome/event values are enum codes; masks are event bits.
  */
-GENERATIVEQC_API generativeqc_status generativeqc_internal_precision_fleet_execute_v1(
+GENERATIVEQC_API generativeqc_status generativeqc_internal_precision_fleet_execute_v2(
     const generativeqc_internal_precision_fleet_context_v1* context, uint32_t* candidate_statuses,
     generativeqc_internal_precision_fleet_callback_v1 callback, void* state,
     generativeqc_internal_precision_fleet_item_v1* output);

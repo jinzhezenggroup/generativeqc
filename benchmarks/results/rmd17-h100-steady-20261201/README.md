@@ -16,6 +16,8 @@ The table gives labels per H100 hour and the GenerativeQC/GPU4PySCF ratio. Stead
 | toluene | 3,447 | 2,453 | 1.405× | 3,263 | 1,946 | 1.677× |
 | uracil | 3,443 | 2,155 | 1.598× | 3,205 | 1,774 | 1.806× |
 
+Weighted by the rMD17 configuration count of each molecule, the whole dataset projects to 1.49× GenerativeQC throughput. See the [dataset projection](../../rmd17_dataset_projection.md).
+
 ## Sources and protocol
 
 - Candidate source `867003a4f2526ef653ab5e2cdc71ad94c6ec2670` ran on NVIDIA H100 80GB HBM3, 700.00 W, node `job-1b029612-a4cb-4413-83ba-1e7c1df98cd2-worker-0`. The loaded library has SHA-256 `e2ed2a0d09667c8e545fd187d6adda4f93045845ff73f05274e2583d5cf8531f`.

@@ -161,6 +161,64 @@ extern "C" generativeqc_status generativeqc_cbs_convergence_query_v1(
   }
 }
 
+extern "C" generativeqc_status generativeqc_cbs_solver_policy_query_v1(
+    const generativeqc_cbs_convergence_descriptor_v1* descriptor,
+    const generativeqc_cbs_solver_overrides_v1* overrides,
+    generativeqc_cbs_solver_policy_v1* output) {
+  if (!descriptor || !overrides || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const auto valid = [](const auto& header) {
+    return header.struct_size >= sizeof(header) && header.abi_version == GENERATIVEQC_ABI_VERSION;
+  };
+  if (!valid(*overrides) || !valid(*output)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  if (overrides->reserved || (overrides->tolerance_mask & ~15U))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  for (unsigned i = 0; i < 4; ++i) {
+    if ((overrides->tolerance_mask & (1U << i)) &&
+        (!std::isfinite(overrides->tolerances[i]) || overrides->tolerances[i] <= 0))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+
+  generativeqc_cbs_solver_policy_v1 result{};
+  result.struct_size = sizeof(result);
+  result.abi_version = GENERATIVEQC_ABI_VERSION;
+  result.max_iterations = 200;
+  result.ccsd_max_iterations = 150;
+  result.convergence.struct_size = sizeof(result.convergence);
+  result.convergence.abi_version = GENERATIVEQC_ABI_VERSION;
+  const auto status = generativeqc_cbs_convergence_query_v1(descriptor, &result.convergence);
+  if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+
+  // The existing CBS workflow has stricter defaults than standalone CC.
+  // A relaxed allowance uses the native ceiling unless the caller requests
+  // a tighter control. Strict profiles retain explicit caller input; the
+  // correlated owner still independently validates its supported ceilings.
+  constexpr std::array strict_defaults{1e-12, 1e-10, 1e-12, 1e-10};
+  auto& limits = result.convergence.limits;
+  result.unrestricted_limits = make_limits(generativeqc::core::CorrelationConvergence{});
+  auto& strict = result.unrestricted_limits;
+  const std::array reported{&limits.energy_tolerance, &limits.density_tolerance,
+                            &limits.ccsd_energy_tolerance, &limits.ccsd_residual_tolerance};
+  const std::array strict_reported{&strict.energy_tolerance, &strict.density_tolerance,
+                                   &strict.ccsd_energy_tolerance, &strict.ccsd_residual_tolerance};
+  for (unsigned i = 0; i < 4; ++i) {
+    double selected = (overrides->tolerance_mask & (1U << i))
+                          ? overrides->tolerances[i]
+                          : (limits.scale > 0 ? *reported[i] : strict_defaults[i]);
+    if (limits.scale > 0) selected = std::min(selected, *reported[i]);
+    // Preserve the canonical-reference export gate and physical residual cap
+    // even at a relaxed budget; neither follows from the energy plateau.
+    if (i == 1) selected = std::min(selected, 1e-11);
+    if (i == 3) selected = std::min(selected, 1e-7);
+    result.restricted_tolerances[i] = selected;
+    *reported[i] = std::min(selected, *reported[i]);
+    // The unrestricted owners do not admit relaxed correlated convergence.
+    result.unrestricted_tolerances[i] = std::min(selected, *strict_reported[i]);
+    *strict_reported[i] = result.unrestricted_tolerances[i];
+  }
+  *output = result;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
 extern "C" generativeqc_status generativeqc_cbs_extrapolation_query_v1(
     const generativeqc_cbs_extrapolation_descriptor_v1* descriptor,
     generativeqc_cbs_extrapolation_plan_v1* output) {

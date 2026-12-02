@@ -125,7 +125,7 @@ def test_missing_precision_fleet_controller_rejects_before_preparation(
     ):
         monkeypatch.setattr(
             facade._candidate._library,
-            "generativeqc_internal_precision_fleet_execute_v1",
+            "generativeqc_internal_precision_fleet_execute_v2",
             None,
         )
         facade.prepare_batch([ATOMS])
@@ -139,7 +139,7 @@ def test_changed_precision_fleet_controller_rejects_before_candidate_work(
     with facade.prepare_batch([ATOMS]) as prepared:
         monkeypatch.setattr(
             facade._candidate._library,
-            "generativeqc_internal_precision_fleet_execute_v1",
+            "generativeqc_internal_precision_fleet_execute_v2",
             None,
         )
         with pytest.raises(
@@ -544,8 +544,8 @@ def fleet(backend: Any, monkeypatch: Any, policy_library: Any) -> Any:
         calculator._library.generativeqc_precision_candidate_action_query_v1 = (
             policy_library.generativeqc_precision_candidate_action_query_v1
         )
-        calculator._library.generativeqc_internal_precision_fleet_execute_v1 = (
-            policy_library.generativeqc_internal_precision_fleet_execute_v1
+        calculator._library.generativeqc_internal_precision_fleet_execute_v2 = (
+            policy_library.generativeqc_internal_precision_fleet_execute_v2
         )
         calculator._library.generativeqc_precision_audit_seed_capture_query_v1 = (
             policy_library.generativeqc_precision_audit_seed_capture_query_v1
