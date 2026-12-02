@@ -1,0 +1,14 @@
+{
+  "revision": "bb066dfaff93a3b644ece1c64928ef153f2b5048",
+  "tree": "d797647de8140eceebe2669d5a53ed5f9a9e2c0d",
+  "fetch_utc": "2026-12-02T17:39:04Z",
+  "source_archive_sha256": "01cbc4d7486e5852b93ed934d472e670f51b4f81b1137a6ac370abdb4deccce9",
+  "native_source_identity": "637e0dc09e25fa4dee121c55f02381a7250c9881e659ef9a9bec5aec21a57f21",
+  "task_files": {
+    "build_task.py": "8afb6e72ce50605dc53a10f45f54e164a4acf82417abc34a2d317823526356b1",
+    "stage_remote.py": "cfc3051690540b19445989e273b2a62bd3736bcd9f18b182e1fa86af250c0d8f"
+  },
+  "protocol": {
+    "use": "Transition1x \u03c9B97M-V re-measurement after #3470"
+  }
+}

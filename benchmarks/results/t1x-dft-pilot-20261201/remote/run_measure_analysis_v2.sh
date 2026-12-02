@@ -73,6 +73,7 @@ failed=0
 run_analysis stream_analyze "$RUN/measure" "$MANIFEST" measure "$OUT/stream_analyze.json" || failed=1
 run_analysis engine_agreement "$RUN/measure" "$OUT/engine_agreement.json" --caps "$CAPS" || failed=1
 run_analysis memory_peaks "$RUN/measure" "$OUT/memory_peaks.json" || failed=1
+# Apply the same dataset-hours rule at either level when the startup pair exists.
 if [ -d "$RUN/startup-empty" ] && [ -d "$RUN/startup-warm" ]; then
   run_analysis startup_analyze "$RUN/startup-empty" "$RUN/startup-warm" "$MANIFEST" tune \
     "$OUT/startup_analyze.json" &&

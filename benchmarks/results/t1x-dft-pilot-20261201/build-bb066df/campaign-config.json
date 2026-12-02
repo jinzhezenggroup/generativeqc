@@ -1,0 +1,39 @@
+{
+  "schema": "generativeqc.t1x-dft-pilot-config.v1",
+  "source": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/source",
+  "source_revision": "bb066dfaff93a3b644ece1c64928ef153f2b5048",
+  "native_source_identity": "637e0dc09e25fa4dee121c55f02381a7250c9881e659ef9a9bec5aec21a57f21",
+  "library_sha256": "cfc4cf2d1459cc0a00b15001880bdbea67d842d4e0943b21fcc5cd57bb195480",
+  "profiles": [
+    "b3lyp_rks",
+    "wb97mv_rks"
+  ],
+  "pci": "0000:19:00.0",
+  "interpreters": {
+    "gqc": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python",
+    "gpu4pyscf": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python"
+  },
+  "environment": {
+    "PYTHONPATH": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/source:/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/source/python",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "SCCACHE_DIR": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/cache/sccache",
+    "PATH": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin:/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin:/opt/generativeqc-reuse/cuda-12.9/bin:/usr/bin:/bin"
+  },
+  "arm_environment": {
+    "gqc": {
+      "GENERATIVEQC_LIBRARY": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/build/libgenerativeqc.so",
+      "GENERATIVEQC_PROFILE": "off",
+      "LD_LIBRARY_PATH": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/build:/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/lib/python3.11/site-packages/scipy_openblas32/lib:/opt/generativeqc-reuse/cuda-12.9/lib64:/opt/generativeqc-reuse/cuda-12.9/targets/x86_64-linux/lib"
+    },
+    "gpu4pyscf": {
+      "PYTHONPATH": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261030-h100-production-15ab-2241/reference-site:/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/source:/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/source/python",
+      "LD_LIBRARY_PATH": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261030-h100-production-15ab-2241/reference-site/cutensor/lib:/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261030-h100-production-15ab-2241/reference-site/gpu4pyscf/lib:/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261030-h100-production-15ab-2241/reference-site/gpu4pyscf/lib/deps/lib:/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/lib/python3.11/site-packages/scipy_openblas32/lib:/opt/generativeqc-reuse/cuda-12.9/lib64:/opt/generativeqc-reuse/cuda-12.9/targets/x86_64-linux/lib"
+    }
+  },
+  "qz_instance_name": null
+}

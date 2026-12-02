@@ -1,0 +1,214 @@
+[
+  {
+    "level": 3,
+    "arm": "gqc-df",
+    "returncode": 0,
+    "stream": "C2H2N4/rxn0834",
+    "grid_points": 103460,
+    "candidate_records": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/smoke/l3/C2H2N4__rxn0834--gqc-df/records.jsonl",
+    "baseline_records": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/runs/retune-wb97mv-9d0b83c/tune-l3/C2H2N4__rxn0834--gqc-df/records.jsonl",
+    "candidate_runs": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/smoke/l3/runs.json",
+    "max_abs_energy_delta": 2.8421709430404007e-13,
+    "max_abs_force_delta": 2.9899638320785016e-11,
+    "mean_seconds": 1.1800062111578882,
+    "baseline_mean_seconds": 1.5325931254774332,
+    "whole_process_seconds": 6.827683242969215,
+    "launcher_wall_seconds": 9.040593147277832,
+    "tile_points_in_records": [
+      null,
+      null,
+      null
+    ],
+    "production": [
+      {
+        "id": "t1x:C2H2N4/rxn0834:0",
+        "energy": -296.2451948022548,
+        "baseline_energy": -296.2451948022547,
+        "abs_energy_delta": 1.1368683772161603e-13,
+        "max_abs_force_delta": 2.9899638320785016e-11,
+        "seconds": 1.713083348236978,
+        "baseline_seconds": 2.048507086932659,
+        "tile_points": null
+      },
+      {
+        "id": "t1x:C2H2N4/rxn0834:9",
+        "energy": -296.2916374916387,
+        "baseline_energy": -296.2916374916387,
+        "abs_energy_delta": 0.0,
+        "max_abs_force_delta": 1.6466827901240322e-11,
+        "seconds": 0.9060190659947693,
+        "baseline_seconds": 1.2404145933687687,
+        "tile_points": null
+      },
+      {
+        "id": "t1x:C2H2N4/rxn0834:31",
+        "energy": -296.2258981815444,
+        "baseline_energy": -296.2258981815441,
+        "abs_energy_delta": 2.8421709430404007e-13,
+        "max_abs_force_delta": 1.1136036537351401e-11,
+        "seconds": 0.9209162192419171,
+        "baseline_seconds": 1.3088576961308718,
+        "tile_points": null
+      }
+    ]
+  },
+  {
+    "level": 3,
+    "arm": "gqc-direct",
+    "returncode": 0,
+    "stream": "C2H2N4/rxn0834",
+    "grid_points": 103460,
+    "candidate_records": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/smoke/l3/C2H2N4__rxn0834--gqc-direct/records.jsonl",
+    "baseline_records": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/runs/retune-wb97mv-9d0b83c/tune-l3/C2H2N4__rxn0834--gqc-direct/records.jsonl",
+    "candidate_runs": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/smoke/l3/runs.json",
+    "max_abs_energy_delta": 1.7053025658242404e-13,
+    "max_abs_force_delta": 7.016609515630989e-13,
+    "mean_seconds": 1.723262022715062,
+    "baseline_mean_seconds": 2.086227154980103,
+    "whole_process_seconds": 7.824277976993471,
+    "launcher_wall_seconds": 10.749446630477905,
+    "tile_points_in_records": [
+      null,
+      null,
+      null
+    ],
+    "production": [
+      {
+        "id": "t1x:C2H2N4/rxn0834:0",
+        "energy": -296.2451524815491,
+        "baseline_energy": -296.2451524815489,
+        "abs_energy_delta": 1.7053025658242404e-13,
+        "max_abs_force_delta": 7.016609515630989e-13,
+        "seconds": 2.2512734411284328,
+        "baseline_seconds": 2.7383418176323175,
+        "tile_points": null
+      },
+      {
+        "id": "t1x:C2H2N4/rxn0834:9",
+        "energy": -296.29160776561054,
+        "baseline_energy": -296.2916077656105,
+        "abs_energy_delta": 5.684341886080802e-14,
+        "max_abs_force_delta": 4.3076653355456074e-13,
+        "seconds": 1.259322642814368,
+        "baseline_seconds": 1.5273692663758993,
+        "tile_points": null
+      },
+      {
+        "id": "t1x:C2H2N4/rxn0834:31",
+        "energy": -296.22586640546143,
+        "baseline_energy": -296.22586640546126,
+        "abs_energy_delta": 1.7053025658242404e-13,
+        "max_abs_force_delta": 5.142553050063725e-13,
+        "seconds": 1.659189984202385,
+        "baseline_seconds": 1.9929703809320927,
+        "tile_points": null
+      }
+    ]
+  },
+  {
+    "level": 5,
+    "arm": "gqc-df",
+    "returncode": 0,
+    "stream": "C2H2N4/rxn0834",
+    "grid_points": 301492,
+    "candidate_records": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/smoke/l5/C2H2N4__rxn0834--gqc-df/records.jsonl",
+    "baseline_records": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/runs/retune-wb97mv-9d0b83c-l5job/tune-l5/C2H2N4__rxn0834--gqc-df/records.jsonl",
+    "candidate_runs": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/smoke/l5/runs.json",
+    "max_abs_energy_delta": 1.1368683772161603e-13,
+    "max_abs_force_delta": 2.226663298188214e-11,
+    "mean_seconds": 1.888257689929257,
+    "baseline_mean_seconds": 3.1488150533211106,
+    "whole_process_seconds": 8.28472157381475,
+    "launcher_wall_seconds": 11.295821189880371,
+    "tile_points_in_records": [
+      null,
+      null,
+      null
+    ],
+    "production": [
+      {
+        "id": "t1x:C2H2N4/rxn0834:0",
+        "energy": -296.24519482648947,
+        "baseline_energy": -296.2451948264896,
+        "abs_energy_delta": 1.1368683772161603e-13,
+        "max_abs_force_delta": 2.226663298188214e-11,
+        "seconds": 2.0907410490326583,
+        "baseline_seconds": 3.657034809992183,
+        "tile_points": null
+      },
+      {
+        "id": "t1x:C2H2N4/rxn0834:9",
+        "energy": -296.29163677510616,
+        "baseline_energy": -296.29163677510616,
+        "abs_energy_delta": 0.0,
+        "max_abs_force_delta": 7.1951333779907145e-12,
+        "seconds": 1.808001241646707,
+        "baseline_seconds": 3.0562027849955484,
+        "tile_points": null
+      },
+      {
+        "id": "t1x:C2H2N4/rxn0834:31",
+        "energy": -296.2258978008124,
+        "baseline_energy": -296.2258978008124,
+        "abs_energy_delta": 0.0,
+        "max_abs_force_delta": 1.5623280447130128e-11,
+        "seconds": 1.7660307791084051,
+        "baseline_seconds": 2.7332075649756007,
+        "tile_points": null
+      }
+    ]
+  },
+  {
+    "level": 5,
+    "arm": "gqc-direct",
+    "returncode": 0,
+    "stream": "C2H2N4/rxn0834",
+    "grid_points": 301492,
+    "candidate_records": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/smoke/l5/C2H2N4__rxn0834--gqc-direct/records.jsonl",
+    "baseline_records": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/runs/retune-wb97mv-9d0b83c-l5job/tune-l5/C2H2N4__rxn0834--gqc-direct/records.jsonl",
+    "candidate_runs": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/smoke/l5/runs.json",
+    "max_abs_energy_delta": 1.7053025658242404e-13,
+    "max_abs_force_delta": 6.021849685566849e-13,
+    "mean_seconds": 2.5848731293032565,
+    "baseline_mean_seconds": 3.723253413976636,
+    "whole_process_seconds": 10.238745498936623,
+    "launcher_wall_seconds": 13.941776990890503,
+    "tile_points_in_records": [
+      null,
+      null,
+      null
+    ],
+    "production": [
+      {
+        "id": "t1x:C2H2N4/rxn0834:0",
+        "energy": -296.2451525059034,
+        "baseline_energy": -296.2451525059033,
+        "abs_energy_delta": 5.684341886080802e-14,
+        "max_abs_force_delta": 6.021849685566849e-13,
+        "seconds": 2.9472477599047124,
+        "baseline_seconds": 4.231520445959177,
+        "tile_points": null
+      },
+      {
+        "id": "t1x:C2H2N4/rxn0834:9",
+        "energy": -296.2916070493048,
+        "baseline_energy": -296.29160704930496,
+        "abs_energy_delta": 1.7053025658242404e-13,
+        "max_abs_force_delta": 3.872457909892546e-13,
+        "seconds": 2.2852766630239785,
+        "baseline_seconds": 3.436023793008644,
+        "tile_points": null
+      },
+      {
+        "id": "t1x:C2H2N4/rxn0834:31",
+        "energy": -296.22586602473314,
+        "baseline_energy": -296.22586602473314,
+        "abs_energy_delta": 0.0,
+        "max_abs_force_delta": 2.9309887850104133e-13,
+        "seconds": 2.522094964981079,
+        "baseline_seconds": 3.5022160029620863,
+        "tile_points": null
+      }
+    ]
+  }
+]

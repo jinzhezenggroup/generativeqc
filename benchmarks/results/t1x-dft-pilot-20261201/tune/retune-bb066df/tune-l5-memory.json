@@ -1,0 +1,750 @@
+{
+  "schema": "t1x-dft-pilot-memory-peaks/1",
+  "root": "runs/retune-wb97mv-bb066df/tune-l5",
+  "arms": {
+    "gpu4pyscf-df": {
+      "max_device_memory_mib_after": 1510,
+      "max_sampled_device_memory_mib": 2765,
+      "streams": {
+        "C2H2N4/rxn0834": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C2H2N4/rxn0834:0",
+          "first_structure_device_memory_mib_after": 1060,
+          "max_device_memory_mib_after": 1098,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2527,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 408,
+              "8": 0
+            }
+          }
+        },
+        "C2H3N3O/rxn4177": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C2H3N3O/rxn4177:0",
+          "first_structure_device_memory_mib_after": 1102,
+          "max_device_memory_mib_after": 1142,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2375,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 430,
+              "8": 0
+            }
+          }
+        },
+        "C3H4N2O2/rxn6523": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C3H4N2O2/rxn6523:0",
+          "first_structure_device_memory_mib_after": 1226,
+          "max_device_memory_mib_after": 1254,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2421,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 522,
+              "8": 0
+            }
+          }
+        },
+        "C3H6O2/rxn0045": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C3H6O2/rxn0045:0",
+          "first_structure_device_memory_mib_after": 1178,
+          "max_device_memory_mib_after": 1184,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2605,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 447,
+              "8": 0
+            }
+          }
+        },
+        "C4H6N2O/rxn9681": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C4H6N2O/rxn9681:0",
+          "first_structure_device_memory_mib_after": 1278,
+          "max_device_memory_mib_after": 1300,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2425,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 520,
+              "8": 0
+            }
+          }
+        },
+        "C4H6O2/rxn4050": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C4H6O2/rxn4050:0",
+          "first_structure_device_memory_mib_after": 1170,
+          "max_device_memory_mib_after": 1228,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2401,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 488,
+              "8": 0
+            }
+          }
+        },
+        "C4H9NO/rxn0782": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C4H9NO/rxn0782:0",
+          "first_structure_device_memory_mib_after": 1232,
+          "max_device_memory_mib_after": 1248,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2697,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 561,
+              "8": 0
+            }
+          }
+        },
+        "C5H10O2/rxn5719": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H10O2/rxn5719:0",
+          "first_structure_device_memory_mib_after": 1430,
+          "max_device_memory_mib_after": 1510,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2479,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 580,
+              "8": 0
+            }
+          }
+        },
+        "C5H11NO/rxn6130": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H11NO/rxn6130:0",
+          "first_structure_device_memory_mib_after": 1264,
+          "max_device_memory_mib_after": 1320,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2479,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 659,
+              "8": 0
+            }
+          }
+        },
+        "C5H8O/rxn2470": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H8O/rxn2470:0",
+          "first_structure_device_memory_mib_after": 1196,
+          "max_device_memory_mib_after": 1202,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2651,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 514,
+              "8": 0
+            }
+          }
+        },
+        "C5H9NO/rxn6282": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H9NO/rxn6282:0",
+          "first_structure_device_memory_mib_after": 1400,
+          "max_device_memory_mib_after": 1430,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2451,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 579,
+              "8": 0
+            }
+          }
+        },
+        "C6H12O/rxn5941": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C6H12O/rxn5941:0",
+          "first_structure_device_memory_mib_after": 1292,
+          "max_device_memory_mib_after": 1316,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2765,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 622,
+              "8": 0
+            }
+          }
+        }
+      }
+    },
+    "gpu4pyscf-direct": {
+      "max_device_memory_mib_after": 2706,
+      "max_sampled_device_memory_mib": 3385,
+      "streams": {
+        "C2H2N4/rxn0834": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C2H2N4/rxn0834:0",
+          "first_structure_device_memory_mib_after": 2410,
+          "max_device_memory_mib_after": 2414,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 3093,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 1106,
+              "8": 0
+            }
+          }
+        },
+        "C2H3N3O/rxn4177": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C2H3N3O/rxn4177:0",
+          "first_structure_device_memory_mib_after": 2446,
+          "max_device_memory_mib_after": 2450,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 3129,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 1305,
+              "8": 0
+            }
+          }
+        },
+        "C3H4N2O2/rxn6523": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C3H4N2O2/rxn6523:0",
+          "first_structure_device_memory_mib_after": 2452,
+          "max_device_memory_mib_after": 2456,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 3135,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 1454,
+              "8": 0
+            }
+          }
+        },
+        "C3H6O2/rxn0045": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C3H6O2/rxn0045:0",
+          "first_structure_device_memory_mib_after": 2510,
+          "max_device_memory_mib_after": 2514,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 3193,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 1107,
+              "8": 0
+            }
+          }
+        },
+        "C4H6N2O/rxn9681": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C4H6N2O/rxn9681:0",
+          "first_structure_device_memory_mib_after": 2492,
+          "max_device_memory_mib_after": 2496,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 3175,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 1206,
+              "8": 0
+            }
+          }
+        },
+        "C4H6O2/rxn4050": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C4H6O2/rxn4050:0",
+          "first_structure_device_memory_mib_after": 2462,
+          "max_device_memory_mib_after": 2466,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 3145,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 1150,
+              "8": 0
+            }
+          }
+        },
+        "C4H9NO/rxn0782": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C4H9NO/rxn0782:0",
+          "first_structure_device_memory_mib_after": 2566,
+          "max_device_memory_mib_after": 2570,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 3249,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 1229,
+              "8": 0
+            }
+          }
+        },
+        "C5H10O2/rxn5719": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H10O2/rxn5719:0",
+          "first_structure_device_memory_mib_after": 2634,
+          "max_device_memory_mib_after": 2706,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 3385,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 1199,
+              "8": 0
+            }
+          }
+        },
+        "C5H11NO/rxn6130": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H11NO/rxn6130:0",
+          "first_structure_device_memory_mib_after": 2560,
+          "max_device_memory_mib_after": 2640,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 3319,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 1355,
+              "8": 0
+            }
+          }
+        },
+        "C5H8O/rxn2470": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H8O/rxn2470:0",
+          "first_structure_device_memory_mib_after": 2498,
+          "max_device_memory_mib_after": 2502,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 3181,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 1179,
+              "8": 0
+            }
+          }
+        },
+        "C5H9NO/rxn6282": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H9NO/rxn6282:0",
+          "first_structure_device_memory_mib_after": 2574,
+          "max_device_memory_mib_after": 2578,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 3257,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 1254,
+              "8": 0
+            }
+          }
+        },
+        "C6H12O/rxn5941": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C6H12O/rxn5941:0",
+          "first_structure_device_memory_mib_after": 2582,
+          "max_device_memory_mib_after": 2586,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 3265,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 1233,
+              "8": 0
+            }
+          }
+        }
+      }
+    },
+    "gqc-df": {
+      "max_device_memory_mib_after": 11646,
+      "max_sampled_device_memory_mib": 13605,
+      "streams": {
+        "C2H2N4/rxn0834": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C2H2N4/rxn0834:0",
+          "first_structure_device_memory_mib_after": 668,
+          "max_device_memory_mib_after": 668,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2149,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 217,
+              "8": 0
+            }
+          }
+        },
+        "C2H3N3O/rxn4177": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C2H3N3O/rxn4177:0",
+          "first_structure_device_memory_mib_after": 668,
+          "max_device_memory_mib_after": 668,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2203,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 226,
+              "8": 0
+            }
+          }
+        },
+        "C3H4N2O2/rxn6523": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C3H4N2O2/rxn6523:0",
+          "first_structure_device_memory_mib_after": 668,
+          "max_device_memory_mib_after": 668,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2367,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 304,
+              "8": 0
+            }
+          }
+        },
+        "C3H6O2/rxn0045": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C3H6O2/rxn0045:0",
+          "first_structure_device_memory_mib_after": 668,
+          "max_device_memory_mib_after": 668,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2133,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 214,
+              "8": 0
+            }
+          }
+        },
+        "C4H6N2O/rxn9681": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C4H6N2O/rxn9681:0",
+          "first_structure_device_memory_mib_after": 668,
+          "max_device_memory_mib_after": 668,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2359,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 315,
+              "8": 0
+            }
+          }
+        },
+        "C4H6O2/rxn4050": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C4H6O2/rxn4050:0",
+          "first_structure_device_memory_mib_after": 668,
+          "max_device_memory_mib_after": 668,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2243,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 272,
+              "8": 0
+            }
+          }
+        },
+        "C4H9NO/rxn0782": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C4H9NO/rxn0782:0",
+          "first_structure_device_memory_mib_after": 668,
+          "max_device_memory_mib_after": 668,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2367,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 346,
+              "8": 0
+            }
+          }
+        },
+        "C5H10O2/rxn5719": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H10O2/rxn5719:0",
+          "first_structure_device_memory_mib_after": 668,
+          "max_device_memory_mib_after": 668,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2469,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 386,
+              "8": 0
+            }
+          }
+        },
+        "C5H11NO/rxn6130": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H11NO/rxn6130:0",
+          "first_structure_device_memory_mib_after": 668,
+          "max_device_memory_mib_after": 668,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2589,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 479,
+              "8": 0
+            }
+          }
+        },
+        "C5H8O/rxn2470": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H8O/rxn2470:0",
+          "first_structure_device_memory_mib_after": 668,
+          "max_device_memory_mib_after": 668,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2283,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 287,
+              "8": 0
+            }
+          }
+        },
+        "C5H9NO/rxn6282": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H9NO/rxn6282:0",
+          "first_structure_device_memory_mib_after": 668,
+          "max_device_memory_mib_after": 668,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 2441,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 388,
+              "8": 0
+            }
+          }
+        },
+        "C6H12O/rxn5941": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C6H12O/rxn5941:0",
+          "first_structure_device_memory_mib_after": 668,
+          "max_device_memory_mib_after": 11646,
+          "first_over_twice_baseline_id": "t1x:C6H12O/rxn5941:1941",
+          "sampler": {
+            "peak_mib": 13605,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 460,
+              "8": 0
+            }
+          }
+        }
+      }
+    },
+    "gqc-direct": {
+      "max_device_memory_mib_after": 19616,
+      "max_sampled_device_memory_mib": 20567,
+      "streams": {
+        "C2H2N4/rxn0834": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C2H2N4/rxn0834:0",
+          "first_structure_device_memory_mib_after": 19616,
+          "max_device_memory_mib_after": 19616,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 20291,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 301,
+              "8": 0
+            }
+          }
+        },
+        "C2H3N3O/rxn4177": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C2H3N3O/rxn4177:0",
+          "first_structure_device_memory_mib_after": 19616,
+          "max_device_memory_mib_after": 19616,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 20311,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 324,
+              "8": 0
+            }
+          }
+        },
+        "C3H4N2O2/rxn6523": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C3H4N2O2/rxn6523:0",
+          "first_structure_device_memory_mib_after": 19616,
+          "max_device_memory_mib_after": 19616,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 20411,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 457,
+              "8": 0
+            }
+          }
+        },
+        "C3H6O2/rxn0045": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C3H6O2/rxn0045:0",
+          "first_structure_device_memory_mib_after": 19616,
+          "max_device_memory_mib_after": 19616,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 20273,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 279,
+              "8": 0
+            }
+          }
+        },
+        "C4H6N2O/rxn9681": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C4H6N2O/rxn9681:0",
+          "first_structure_device_memory_mib_after": 19616,
+          "max_device_memory_mib_after": 19616,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 20445,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 502,
+              "8": 0
+            }
+          }
+        },
+        "C4H6O2/rxn4050": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C4H6O2/rxn4050:0",
+          "first_structure_device_memory_mib_after": 19616,
+          "max_device_memory_mib_after": 19616,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 20347,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 380,
+              "8": 0
+            }
+          }
+        },
+        "C4H9NO/rxn0782": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C4H9NO/rxn0782:0",
+          "first_structure_device_memory_mib_after": 19616,
+          "max_device_memory_mib_after": 19616,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 20397,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 478,
+              "8": 0
+            }
+          }
+        },
+        "C5H10O2/rxn5719": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H10O2/rxn5719:0",
+          "first_structure_device_memory_mib_after": 19616,
+          "max_device_memory_mib_after": 19616,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 20537,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 601,
+              "8": 0
+            }
+          }
+        },
+        "C5H11NO/rxn6130": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H11NO/rxn6130:0",
+          "first_structure_device_memory_mib_after": 19616,
+          "max_device_memory_mib_after": 19616,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 20541,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 684,
+              "8": 0
+            }
+          }
+        },
+        "C5H8O/rxn2470": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H8O/rxn2470:0",
+          "first_structure_device_memory_mib_after": 19616,
+          "max_device_memory_mib_after": 19616,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 20385,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 410,
+              "8": 0
+            }
+          }
+        },
+        "C5H9NO/rxn6282": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C5H9NO/rxn6282:0",
+          "first_structure_device_memory_mib_after": 19616,
+          "max_device_memory_mib_after": 19616,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 20505,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 599,
+              "8": 0
+            }
+          }
+        },
+        "C6H12O/rxn5941": {
+          "memory_field": "device_memory_mib_after",
+          "first_structure_id": "t1x:C6H12O/rxn5941:0",
+          "first_structure_device_memory_mib_after": 19616,
+          "max_device_memory_mib_after": 19616,
+          "first_over_twice_baseline_id": null,
+          "sampler": {
+            "peak_mib": 20567,
+            "timestamp_offset_hours": 0,
+            "record_matches_by_offset_hours": {
+              "0": 629,
+              "8": 0
+            }
+          }
+        }
+      }
+    }
+  }
+}

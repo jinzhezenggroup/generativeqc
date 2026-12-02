@@ -18,12 +18,12 @@ case "$METHOD" in
 esac
 case "$LEVEL" in
   3) EXTRAS=${EXTRAS:-1} ;;
-  5) EXTRAS=${EXTRAS:-0} ;;
+  5) EXTRAS=${EXTRAS:-startup} ;;
   *) echo "unknown XC grid level: $LEVEL" >&2; exit 2 ;;
 esac
 case "$EXTRAS" in
-  0|1) ;;
-  *) echo 'EXTRAS must be 0 or 1' >&2; exit 2 ;;
+  0|startup|1) ;;
+  *) echo 'EXTRAS must be 0, startup, or 1' >&2; exit 2 ;;
 esac
 
 R=${R:-/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201}
@@ -39,14 +39,44 @@ CAPS=$W/stream/caps-measure-$METHOD-l$LEVEL-$TAG.json
 OUT=$R/runs/measure-$METHOD-l$LEVEL-$TAG
 ALL=gqc:df,gpu4pyscf:df,gqc:direct,gpu4pyscf:direct
 
-for input in "$GATES" "$CAPS" "$C"; do
+for input in "$GATES" "$CAPS" "$C" "$B/build-receipts/build.json"; do
   if [ ! -f "$input" ] || [ ! -r "$input" ]; then
     printf 'Missing or unreadable measurement input: %s\n' "$input" >&2
     exit 2
   fi
 done
+# The launcher passes the frozen build identity. The library on disk, the
+# campaign config and the build receipt must all match it before any timing.
+for value in "${EXPECT_LIBRARY_SHA256:-}" "${EXPECT_NATIVE_SOURCE_IDENTITY:-}"; do
+  case "$value" in
+    ''|*[!0-9a-f]*) value= ;;
+  esac
+  if [ "${#value}" -ne 64 ]; then
+    echo 'EXPECT_LIBRARY_SHA256 and EXPECT_NATIVE_SOURCE_IDENTITY must be 64-digit hex' >&2
+    exit 2
+  fi
+done
 mkdir "$OUT" || exit 3
 cd "$B/source" || exit 1
+
+verify_build() {
+  library=$(sha256sum "$B/build/libgenerativeqc.so") || return 1
+  library=${library%% *}
+  recorded=$("$PY" -I -c 'import json, sys
+c, r = (json.load(open(path)) for path in sys.argv[1:])
+print(c["library_sha256"], c["native_source_identity"], r["library_sha256"], r["native_source_identity"])' \
+    "$C" "$B/build-receipts/build.json") || return 1
+  printf 'build_identity library_sha256=%s config/receipt=%s\n' "$library" "$recorded"
+  [ "$recorded" = "$EXPECT_LIBRARY_SHA256 $EXPECT_NATIVE_SOURCE_IDENTITY $EXPECT_LIBRARY_SHA256 $EXPECT_NATIVE_SOURCE_IDENTITY" ] &&
+    [ "$library" = "$EXPECT_LIBRARY_SHA256" ]
+}
+
+if ! verify_build > "$OUT/build-identity.txt" 2>&1; then
+  echo 'build identity does not match the frozen build' >> "$OUT/build-identity.txt"
+  echo 4 > "$OUT/build-identity.exit"
+  exit 4
+fi
+echo 0 > "$OUT/build-identity.exit"
 
 write_context() {
   printf 'utc=' && date -u +%FT%TZ || return 1
@@ -102,9 +132,11 @@ run_step() (
 
 failed=0
 run_step measure "$IN" measure THREADS=1 || failed=1
-if [ "$EXTRAS" = 1 ]; then
+if [ "$EXTRAS" = startup ] || [ "$EXTRAS" = 1 ]; then
   run_step startup-empty "$INS" tune || failed=1
   run_step startup-warm "$INS" tune CACHE_ROOT="$OUT/startup-cache" || failed=1
+fi
+if [ "$EXTRAS" = 1 ]; then
   run_step threads-1 "$INS" tune || failed=1
   run_step threads-8 "$INS" tune THREADS=8 || failed=1
 fi

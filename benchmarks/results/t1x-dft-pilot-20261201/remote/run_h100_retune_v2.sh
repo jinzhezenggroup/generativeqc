@@ -73,21 +73,25 @@ run_step() (
 
 # Each level has its own exclusive claim so the notebook and Job can share OUT.
 # The per-process sampler in dft_stream.py makes the step sampler unnecessary.
+run_l3() {
+  run_step tune-l3 "$IN" 3 default "" "$ALL" 0 || return "$?"
+  # Single-arm tight roots can be used as references by residual_analyze.py.
+  for jk in df direct; do
+    run_step "protocol-gpu4pyscf-$jk-tight" "$INP" 3 "$G4P_TIGHT" "" "gpu4pyscf:$jk" 0 || return "$?"
+    run_step "protocol-gqc-$jk-tight" "$INP" 3 default "$GQC_TIGHT" "gqc:$jk" 0 || return "$?"
+  done
+  run_step protocol-default "$INP" 3 default "" "$ALL" 0
+}
+
 run_level() (
   level=$1
   mkdir "$OUT/l$level.claim" || exit 3
   date -u +%FT%TZ > "$OUT/l$level.started" || exit 1
   failed=0
   if [ "$level" = 3 ]; then
-    run_step tune-l3 "$IN" 3 default "" "$ALL" 0 || failed=1
-    # Single-arm tight roots can be used as references by residual_analyze.py.
-    for jk in df direct; do
-      run_step "protocol-gpu4pyscf-$jk-tight" "$INP" 3 "$G4P_TIGHT" "" "gpu4pyscf:$jk" 0 || failed=1
-      run_step "protocol-gqc-$jk-tight" "$INP" 3 default "$GQC_TIGHT" "gqc:$jk" 0 || failed=1
-    done
-    run_step protocol-default "$INP" 3 default "" "$ALL" 0 || failed=1
+    run_l3 || failed=$?
   else
-    run_step tune-l5 "$IN" 5 default "" "$ALL" 0 || failed=1
+    run_step tune-l5 "$IN" 5 default "" "$ALL" 0 || failed=$?
   fi
   date -u +%FT%TZ > "$OUT/l$level.finished" || exit 1
   printf '%s\n' "$failed" > "$OUT/l$level.exit" || exit 1
@@ -98,9 +102,6 @@ case "$MODE" in
   --l3-only) run_level 3 ;;
   --l5-only) run_level 5 ;;
   --all)
-    failed=0
-    run_level 3 || failed=1
-    run_level 5 || failed=1
-    exit "$failed"
+    run_level 3 && run_level 5
     ;;
 esac

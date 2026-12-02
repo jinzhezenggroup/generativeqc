@@ -1,40 +1,50 @@
 # Transition1x ωB97M-V re-measure
 
 Use the frozen 2026-12-02 protocol in [PROTOCOL.md](../PROTOCOL.md) and the
-[re-measurement addendum](../PROTOCOL-remeasure-draft.md). The commands below
-are for the coordinator after both #3461 changes merge. Use the same project
-root and set the same `TAG`, `METHOD`, `R` and `W` in every notebook and Job.
+[re-measurement addendum](../PROTOCOL-remeasure-draft.md). Build from a
+revision that includes #3470, which enlarges the automatic SCF tile. The
+proposal-grid candidate was rejected on the tune block. Set the same
+`TAG`, `METHOD`, `R` and `W` in every notebook and Job.
 Keep the staged work tree fixed once the freeze is reviewed.
+
+During the first run, both measure Jobs stalled for about 5.6 minutes at
+14:28–14:34 UTC on 2026-12-02 during an unfiltered rsync of qz cache trees
+(`../measure/RESULTS.md`, “Stall”). During any timed re-tune or measure run,
+avoid bulk reads and writes on the qz shared disk, compilation on shared
+paths, and other GPU work on the same card. Use tiny polls of exit files
+and pull only small files. Every rsync from qz must use
+`--exclude='*-cache' --exclude='pytest-cache-*' --exclude=basis`.
 
 ## 1. Pin and stage the build
 
 From the local pilot checkout, use Python 3.11+ and set `CPU_HOST` to the SSH alias for the CPU
-notebook with the shared mount. Fetch master and verify both merges in that
-history. The local candidate commits were `4bee18637` and `5088c7850`. For a
-squash merge, use the corresponding landed commits in the ancestry checks.
+notebook with the shared mount. Fetch master and verify that it contains
+the #3470 merge.
 
 ```sh
 set -eu
 : "${CPU_HOST:?set the CPU notebook SSH alias}"
-: "${PROPOSAL_MERGE:?set the landed proposal-grid commit}"
-: "${TILE_MERGE:?set the landed SCF-tile commit}"
+TILE_MERGE=60dcb8bfc2aa9a03a771f9fd8e91ba409b5d3224
 git fetch origin master
 REV=$(git rev-parse 'FETCH_HEAD^{commit}')
-git merge-base --is-ancestor "$PROPOSAL_MERGE" "$REV"
 git merge-base --is-ancestor "$TILE_MERGE" "$REV"
 TAG=$(git rev-parse --short=7 "$REV")
+FETCH_UTC=$(date -u +%FT%TZ)
 TREE=$(git rev-parse "$REV^{tree}")
 METHOD=wb97mv
 R=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201
 W=$R/work-v8
 B=$R/build-$TAG
 LOCAL_R=benchmarks/results/t1x-dft-pilot-20261201
-STAGE=$(mktemp -d)
+STAGE=$(mktemp -d "$LOCAL_R/.stage-$TAG.XXXXXXXX")
+trap 'rm -rf "$STAGE"' 0
 mkdir "$STAGE/source"
 cp "$LOCAL_R/build-9d0b83c/build_task.py" "$LOCAL_R/build-9d0b83c/stage_remote.py" "$STAGE/"
+# Use the private /tmp socket path set by the notebook launcher.
+sed 's|SCCACHE_SERVER_UDS=str(ROOT / "build-cache.sock"),|SCCACHE_SERVER_UDS=os.environ["SCCACHE_SERVER_UDS"],|' "$LOCAL_R/build-9d0b83c/build_task.py" > "$STAGE/build_task.py"
 git archive --format=tar.gz -o "$STAGE/source.tar.gz" "$REV"
 tar -xf "$STAGE/source.tar.gz" -C "$STAGE/source"
-python3 -B - "$STAGE" "$REV" "$TREE" <<'PY'
+python3 -B - "$STAGE" "$REV" "$TREE" "$FETCH_UTC" <<'PY'
 import hashlib
 import json
 import sys
@@ -52,16 +62,17 @@ def sha(path):
 contract = {
     "revision": sys.argv[2],
     "tree": sys.argv[3],
+    "fetch_utc": sys.argv[4],
     "source_archive_sha256": sha(stage / "source.tar.gz"),
     "native_source_identity": _source_identity(
         source, _inventory(source, source / "cmake/GenerativeQCSourceIdentity.json"),
     ),
     "task_files": {name: sha(stage / name) for name in ("build_task.py", "stage_remote.py")},
-    "protocol": {"use": "Transition1x ωB97M-V re-measurement after #3461"},
+    "protocol": {"use": "Transition1x ωB97M-V re-measurement after #3470"},
 }
 (stage / "source.json").write_text(json.dumps(contract, indent=2) + "\n")
 PY
-ssh "$CPU_HOST" "mkdir '$B' '$W' && mkdir '$W/remote' '$W/stream' && mkdir -p '$R/runs'"
+ssh -n "$CPU_HOST" "test ! -e '$B' && test ! -L '$B' && test ! -e '$W' && test ! -L '$W' && mkdir '$B' && mkdir '$W' && mkdir '$W/remote' '$W/stream' && mkdir -p '$R/runs'"
 scp "$STAGE/build_task.py" "$STAGE/stage_remote.py" "$STAGE/source.json" \
   "$STAGE/source.tar.gz" "$CPU_HOST:$B/"
 scp "$LOCAL_R/remote/"*_v2.sh "$LOCAL_R/remote/make_campaign_config_v2.py" "$CPU_HOST:$W/remote/"
@@ -75,21 +86,64 @@ B=$R/build-$TAG
 "$HOME/.local/bin/python3.11" -I -B "$B/stage_remote.py"
 ```
 
-Run the copied `build_task.py` in the matching H100 **build Job**, using
-the original image, compiler, cache, base reference site and build flags.
+Run the copied `build_task.py` on the existing H100 notebook
+`gqc-dft-t1x-1201` in `分布式训练空间`, using the original image, compiler,
+sccache 0.16.0, base reference site and build flags. The workspace reclaims
+notebooks after three hours below 15% GPU utilization or after 18 hours of
+runtime (`inspire resources policy`). The first build was interrupted by
+auto-reclaim at 17:46 UTC on 2026-12-02 (`inspire notebook events`). The
+coordinator restarted the notebook at 17:57 UTC. The new runtime window
+ends around 11:57 UTC on 2026-12-03. Start L3 promptly after build acceptance
+and smoke.
+
+The retry retains the pinned source, task files and `work-v8`. The original
+`claim`, `build`, `build-receipts` and `build-notebook.stdout` were moved
+under `build-bb066df/interrupted-20261202T1746Z/`. See
+`moved-paths.txt` there for the exact moves.
+
 Budget **about 0.89 H100 card-hours** from the original build receipt's
 configure, build and audit phases. Cache misses can extend this.
 
+Stage the launcher as `$B/build-notebook.sh` through the CPU notebook.
+
 ```sh
-B=$R/build-$TAG
+#!/bin/sh
+set -eu
+B=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PY=/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/python
-"$PY" -I -B -u "$B/build_task.py"
+socket_dir=$(mktemp -d /tmp/t1x-sccache.XXXXXXXX)
+trap 'rm -f "$socket_dir/s"; rmdir "$socket_dir"' 0
+export SCCACHE_SERVER_UDS=$socket_dir/s
+code=0
+"$PY" -I -B -u "$B/build_task.py" || code=$?
+printf '%s\n' "$code" > "$B/build-notebook.exit"
+exit "$code"
+```
+
+Launch through restricted notebook exec with stdin closed.
+
+```sh
+inspire --no-env-file --account default notebook exec gqc-dft-t1x-1201 \
+  --workspace 分布式训练空间 \
+  "nohup sh '$B/build-notebook.sh' > '$B/build-notebook.stdout' 2>&1 < /dev/null &" \
+  2>&1 | grep -v InspireSkill | grep -v -i token
 ```
 
 ## 2. Generate the campaign config on the CPU notebook
 
-Check the build Job's exit and the AOT audit. Use the existing 12-02
-GPU4PySCF 1.9.3 site and its resolved dependency set.
+Check the notebook build's exit, AOT audit and before/after sccache stats.
+Check the latest GPU4PySCF version on PyPI from the CPU notebook. If it is
+newer than 1.9.3, stop. Otherwise use the existing 12-02 GPU4PySCF 1.9.3
+site and its resolved dependency set.
+
+The original generator rejected CMake's standard `libgenerativeqc.so`
+SONAME symlink chain. The corrected generator requires its resolved file
+to stay in the same `build/` directory and records it as `library_file`.
+The SHA-256 changed from
+`98f038663f5d3b58473e8023ce509b5c8fadf578313b112e8c549717d610287c` to
+`71d1929c9714dab8419627f37abad26692fa0ef312300607ef9ae546812c0045`.
+The old generator and `NOTE.txt` are in
+`work-v8/remote/superseded-20261202T1900Z/`.
 
 ```sh
 B=$R/build-$TAG
@@ -118,6 +172,11 @@ overrides cleared.
 
 ## 3. Re-tune on H100
 
+First smoke one short tune stream on the H100 notebook with the GQC DF
+and Direct arms at both levels using `run_streams.py` and `dft_stream.py`.
+Require energies and forces and compare matching structures against the
+`9d0b83c` re-tune.
+
 On the H100 **notebook**, run L3 and its four tight protocol steps plus the
 default protocol pass. Budget **about 3.3 H100 card-hours** including the
 protocol passes (1.70 for the recorded L3 tune processes, about 1.63 for the
@@ -127,7 +186,9 @@ two protocol passes estimated at the default tune rate).
 sh "$W/remote/run_h100_retune_v2.sh" "$TAG" "$METHOD" --l3-only
 ```
 
-Launch L5 as its own single-H100 **Job**. Budget **about 2.1 H100
+Fetch `origin master` again immediately before submitting the L5
+single-H100 **Job** and record the fetched head. Keep the pinned build.
+Budget **about 2.1 H100
 card-hours** from the recorded L5 tune processes.
 
 ```sh
@@ -178,6 +239,10 @@ git add -- "$LOCAL_R/stream/gates-measure-$METHOD-l3-$TAG.json" \
   "$LOCAL_R/stream/gates-measure-$METHOD-l5-$TAG.json" \
   "$LOCAL_R/stream/caps-measure-$METHOD-l3-$TAG.json" \
   "$LOCAL_R/stream/caps-measure-$METHOD-l5-$TAG.json" \
+  "$LOCAL_R/remote/README-remeasure.md" \
+  "$LOCAL_R/remote/run_h100_measure_v2.sh" \
+  "$LOCAL_R/remote/run_h100_retune_v2.sh" \
+  "$LOCAL_R/remote/run_measure_analysis_v2.sh" \
   "$LOCAL_R/PROTOCOL-remeasure-draft.md"
 git diff --cached --check
 git diff --cached --name-only
@@ -188,26 +253,40 @@ git commit -m "benchmarks(t1x): freeze the ωB97M-V re-measurement on $TAG"
 
 Use one H100 per **Job**, with 20 CPUs and 200 GiB on
 `开发区-H100-cuda13.2版本-183核` as in the frozen run. Set the shared
-variables in each Job's entry point. L3 includes the start-up and thread
-pairs and budgets **about 10.3 H100 card-hours** (7.94 measure + 2.33
-extras). L5 budgets **about 9.5 H100 card-hours**.
+variables in each Job's entry point. Both levels include the warm-cache
+start-up pair. L3 also includes the thread pair. From
+`tune/retune-bb066df/tune-l{3,5}-analysis.json`, L3 budgets **about 9.1
+H100 card-hours** (7.11 measure + 4 × 0.506 extras). L5 budgets **about
+9.4** (8.33 measure + 2 × 0.552). The same method gave 7.94 and 9.53 for the
+`9d0b83c` measure steps, which took 7.78 and 10.05 hours. L5 therefore ran
+about 5% over its estimate, so allow about 9.9 for L5 and about 19 in total.
+
+Each Job verifies the frozen build before timing. Pass the library SHA-256 and
+native source identity from the build receipt. The script compares them with
+the library on disk, the campaign config and `build-receipts/build.json`,
+writes `build-identity.txt`, and exits 4 on any mismatch. Fetch
+`origin master` again just before submitting and record the head. Do not
+rebuild. If a commit since `bb066df` targets the performance of this path
+(VV10, the SCF tile policy, RSH Direct or DF Fock builds, or the ωB97M-V
+AOT kernels), stop and report before submitting.
 
 ```sh
-EXTRAS=1 sh "$W/remote/run_h100_measure_v2.sh" "$TAG" "$METHOD" 3
+ID="EXPECT_LIBRARY_SHA256=cfc4cf2d1459cc0a00b15001880bdbea67d842d4e0943b21fcc5cd57bb195480 EXPECT_NATIVE_SOURCE_IDENTITY=637e0dc09e25fa4dee121c55f02381a7250c9881e659ef9a9bec5aec21a57f21"
+env $ID EXTRAS=1 sh "$W/remote/run_h100_measure_v2.sh" "$TAG" "$METHOD" 3
 ```
 
 ```sh
-EXTRAS=0 sh "$W/remote/run_h100_measure_v2.sh" "$TAG" "$METHOD" 5
+env $ID EXTRAS=startup sh "$W/remote/run_h100_measure_v2.sh" "$TAG" "$METHOD" 5
 ```
 
-The tune and measurement budgets use whole-process times in
-`tune/retune-9d0b83c/tune-l{3,5}-analysis.json`. The formal estimates
-project 60 streams × (observed per-stream start-up overhead + first-structure
-time + 20 steady calls), using the tune-stream mean for each arm. The L3
-extras estimate uses four sets of 12 streams with three steady calls and
-cold overhead for all four sets. Actual allocated card-hours include any
-notebook idle time and Job overhead. Tight reference convergence and the
-new build can change the durations.
+The historical tune budgets use whole-process times in
+`tune/retune-9d0b83c/tune-l{3,5}-analysis.json`. For each arm, the formal
+estimate projects 60 streams at the new tune-stream mean of start-up
+overhead plus the first structure and 20 steady calls. Budget the extras at
+12 streams of start-up overhead, the first structure and three steady
+calls per pass, with four passes at L3 and two at L5. The estimate uses
+cold start-up overhead for every pass. Actual allocated card-hours include
+Job overhead.
 
 ## 7. Analyze on the CPU notebook
 

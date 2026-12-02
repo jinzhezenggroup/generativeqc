@@ -34,10 +34,14 @@ def make_config(build: Path, site: Path) -> dict:
     source = build / "source"
     library = build / "build/libgenerativeqc.so"
     gqc = config["arm_environment"]["gqc"]
+    # CMake installs libgenerativeqc.so as a SONAME symlink chain
+    # (.so -> .so.0 -> .so.0.1.0); require that chain to stay in the build directory.
     if (Path(config["source"]) != source or
             Path(gqc["GENERATIVEQC_LIBRARY"]) != library or
-            not source.is_dir() or source.resolve() != source or library.resolve() != library):
+            not source.is_dir() or source.resolve() != source or
+            not library.is_file() or library.resolve().parent != library.parent):
         raise ValueError(f"expected the source and native library under {build}")
+    config["library_file"] = str(library.resolve())
     revision = contract["revision"]
     tag = re.fullmatch(r"build-([0-9a-fA-F]+)", build.name)
     if tag and not revision.startswith(tag[1]):

@@ -1,0 +1,28 @@
+[
+  {
+    "level": 3,
+    "grid_points": 103460,
+    "trace": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/trace/l3.trace.jsonl",
+    "provisional_fock_xc_ao_launch_count_histogram": {
+      "102": 116
+    },
+    "expected_dense_tile_counts": {
+      "256": 405,
+      "1024": 102
+    },
+    "trace_consistent_with_1024": true
+  },
+  {
+    "level": 5,
+    "grid_points": 301492,
+    "trace": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-bb066df/trace/l5.trace.jsonl",
+    "provisional_fock_xc_ao_launch_count_histogram": {
+      "295": 146
+    },
+    "expected_dense_tile_counts": {
+      "256": 1178,
+      "1024": 295
+    },
+    "trace_consistent_with_1024": true
+  }
+]
