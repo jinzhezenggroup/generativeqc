@@ -61,22 +61,34 @@ s/p/d AOT stub and tests a compact d/d window at its exact and one-byte-short
 integral leases. Run
 `python -m pytest -q -s tests/python/test_host_frozen_jk_mixed_admission.py`.
 
-The host census predicts that 6482 will execute 176 mixed windows and zero
-directional windows. Primitive-component visits should drop from 202,994,193
-to 179,649,873. The largest incremental tail rises from 198,911,488 to
-207,640,576 bytes, or about 8.3 MiB. Sample 24151 stays at 207 mixed windows
-and 138,732,315 visits. These numbers describe the planner and semantic work.
+The host census gives 176 mixed windows and zero directional windows for
+6482. Primitive-component visits drop from 202,994,193 to 179,649,873. The
+largest incremental tail rises from 198,911,488 to 207,640,576 bytes, about
+8.3 MiB. Sample 24151 stays at 207 mixed windows and 138,732,315 visits.
 
-On H100, run the native J/K probe through
-`test_frozen_mixed_window_lease_and_raw_columns` and the existing spherical-d
-segmented and multi-right regressions. Compare raw HORM Hessians against a
-source-matched build with the mixed producer disabled and require a maximum
-absolute difference of 1e-12 Eh/bohr^2 for every sample. Re-run 6482, 47464,
-10055 and the 24151 control under the same Direct FP64 B3LYP/6-31G* spherical
-Treutler level 3 settings and the 64/16/32 GiB device/integral/grid leases.
-Record both window counters, primitive visits, frozen-sweep launches and time,
-and paired complete endpoint wall time. CUDA numerical and timing evidence
-requires that run.
+H100 80GB, B3LYP/6-31G* spherical, Direct FP64, Treutler level 3, explicit
+wide lease (64/16/32 GiB device/integral/grid), warm SCF + Hessian. Paired
+fresh processes on master `9d0b83c23` with #3445, without and with this change:
+
+| HORM sample (AOs) | without | with | `exact_primitive_components` |
+| --- | ---: | ---: | --- |
+| 6482 (96) | 32.71 s | 30.50 s | 202,994,193 -> 179,649,873 |
+| 47464 (96) | 31.32 s | 29.45 s | 202,994,193 -> 179,649,873 |
+| 10055 (96) | 31.38 s | 28.94 s | 202,994,193 -> 179,649,873 |
+| 24151 (90) | 25.15 s | 25.57 s | unchanged |
+| 946 (76) | 12.05 s | 12.01 s | unchanged |
+
+- Raw Hessians differ by at most `2.5e-13 Eh/bohr^2`. The other work counters
+  are identical.
+- The 24151 and 946 differences are run-to-run spread: neither sample has an
+  affected window.
+- The measured primitive visits match the host census.
+- Combined with the other #3349 changes, HORM 6836, 14529, 37370 and 29472 also
+  change their `exact_primitive_components` (for example 178,423,974 ->
+  152,052,678 for 6836) and their endpoint times drop by 2.4–2.7 s.
+- The host test, the native J/K probe
+  (`test_frozen_mixed_window_lease_and_raw_columns`), the spherical-d segmented
+  and multi-right regressions and the dense Hessian regressions pass.
 
 ## References
 
