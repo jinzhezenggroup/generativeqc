@@ -131,9 +131,11 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     const PreparedFockPlan& target, std::span<const double> density,
     std::span<const double> weighted_density, std::size_t maximum_numeric_bytes,
     std::span<const double> beta_density, std::span<const double> beta_weighted_density,
-    CpuStationaryForceScreening screening, bool include_ecp_residual) {
+    CpuStationaryForceScreening screening, bool include_ecp_residual,
+    CpuStationaryForceExchange exchange) {
   const auto& strategy = target.strategy();
-  const bool hybrid = strategy.spec.exchange.present;
+  const bool hybrid =
+      strategy.spec.exchange.present && exchange == CpuStationaryForceExchange::PreparedFullRange;
   const auto exact = [](const FockTermSpec& term) {
     return !term.present || (term.approximation == FockApproximation::Exact &&
                              term.op == FockOperator::FullRange && term.omega == 0.0);
@@ -143,8 +145,8 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
       (strategy.spec.spin != FockSpin::Restricted && !unrestricted) ||
       !exact(strategy.spec.coulomb) || !exact(strategy.spec.exchange) ||
       !strategy.spec.coulomb.present || strategy.spec.coulomb.coefficient != 1.0 ||
-      (hybrid && (!std::isfinite(strategy.spec.exchange.coefficient) ||
-                  strategy.spec.exchange.coefficient >= 0.0)))
+      (strategy.spec.exchange.present && (!std::isfinite(strategy.spec.exchange.coefficient) ||
+                                          strategy.spec.exchange.coefficient >= 0.0)))
     throw std::invalid_argument("stationary GGA integral weights disagree with the prepared model");
   const auto& system = target.system();
   if (!cpu_stationary_direct_force_work_admitted(system, hybrid, 0, 1))

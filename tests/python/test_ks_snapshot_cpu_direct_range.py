@@ -1,4 +1,4 @@
-"""Direct CPU SR/LR snapshot gradients against separate libcint oracles."""
+"""Composite CPU Direct snapshot gradients against separate libcint oracles."""
 
 import ctypes as ct
 from pathlib import Path
@@ -57,12 +57,14 @@ def test_live_direct_range_sources_match_independent_operator_derivatives(
         try:
 
             def forbidden(*args: object, **kwargs: object) -> None:
-                pytest.fail(
-                    "admitted Direct range force re-entered the Python recurrence"
-                )
+                pytest.fail("admitted CPU Direct force re-entered Python integrals")
 
+            integral_names = ("one_electron", "overlap_pulay", "coulomb")
             with monkeypatch.context() as patch:
                 patch.setattr(stationary, "RangeExchangeExecutor", forbidden)
+                patch.setattr(
+                    stationary.StationaryGradientPlan, "integral_block", forbidden
+                )
                 result = stationary.complete_rks_gradient_diagnostic(
                     state,
                     basis,
@@ -75,6 +77,12 @@ def test_live_direct_range_sources_match_independent_operator_derivatives(
                 )
             assert result.work["range_exchange_native_route"] == "prepared-cpu-direct"
             assert work["range_exchange_native_route"] == "prepared-cpu-direct"
+            assert work["stationary_integral_derivative_route"] == "prepared-direct-cpu"
+            assert result.work["stationary_native_integral_sources"] == integral_names
+            assert "exact_exchange" not in result.components
+            assert result.work["primitive_records"] == (
+                result.work["range_exchange_primitive_records"] + 1
+            )
             assert work["range_exchange_runtime_compilations"] == 0
             assert (
                 work["direct_range_short_canonical_quartets"]
@@ -88,10 +96,11 @@ def test_live_direct_range_sources_match_independent_operator_derivatives(
             coefficients = (long_coefficient + beta, long_coefficient)
             exchange_prefactor = -0.5 if spin else -0.25
             density = state.density
+            total_density = density.sum(axis=0)
+            weighted_density = state.weighted_density.sum(axis=0)
 
-            def exchange(
-                geometry: np.ndarray, operator: float, coefficient: float
-            ) -> float:
+            def fixed_state_energies(geometry: np.ndarray) -> np.ndarray:
+                """Hold D/W fixed and displace only independent libcint operators."""
                 molecule = gto.M(
                     atom=atoms(geometry),
                     basis=basis_name,
@@ -99,33 +108,51 @@ def test_live_direct_range_sources_match_independent_operator_derivatives(
                     spin=spin,
                     unit="Bohr",
                 )
-                with molecule.with_range_coulomb(operator):
-                    integrals = molecule.intor("int2e")
-                return (
-                    exchange_prefactor
-                    * coefficient
-                    * float(
-                        np.einsum(
+                hcore = molecule.intor("int1e_kin") + molecule.intor("int1e_nuc")
+                energies = [
+                    np.sum(total_density * hcore),
+                    -np.sum(weighted_density * molecule.intor("int1e_ovlp")),
+                    0.5
+                    * np.einsum(
+                        "ab,cd,abcd->",
+                        total_density,
+                        total_density,
+                        molecule.intor("int2e"),
+                        optimize=True,
+                    ),
+                ]
+                for operator, coefficient in zip(
+                    (-omega, omega), coefficients, strict=True
+                ):
+                    with molecule.with_range_coulomb(operator):
+                        integrals = molecule.intor("int2e")
+                    energies.append(
+                        exchange_prefactor
+                        * coefficient
+                        * np.einsum(
                             "sac,sbd,abcd->", density, density, integrals, optimize=True
                         )
                     )
-                )
+                return np.asarray(energies)
 
             names = ("exchange_short_range", "exchange_long_range")
-            for name, operator, coefficient in zip(
-                names, (-omega, omega), coefficients, strict=True
+            expected_sources = np.empty((5, *coordinates.shape))
+            for atom, axis in np.ndindex(coordinates.shape):
+                displacement = np.zeros_like(coordinates)
+                displacement[atom, axis] = 1e-4
+                expected_sources[:, atom, axis] = (
+                    fixed_state_energies(coordinates + displacement)
+                    - fixed_state_energies(coordinates - displacement)
+                ) / 2e-4
+            for name, expected in zip(
+                integral_names + names, expected_sources, strict=True
             ):
-                expected = np.empty_like(coordinates)
-                for index in np.ndindex(coordinates.shape):
-                    displacement = np.zeros_like(coordinates)
-                    displacement[index] = 1e-4
-                    expected[index] = (
-                        exchange(coordinates + displacement, operator, coefficient)
-                        - exchange(coordinates - displacement, operator, coefficient)
-                    ) / 2e-4
                 assert np.linalg.norm(expected) > 1e-5
                 np.testing.assert_allclose(
-                    result.components[name], expected, atol=3e-9, rtol=0
+                    result.components[name],
+                    expected,
+                    atol=3e-9 if name in names else 2e-8,
+                    rtol=0,
                 )
 
             if basis_name == "sto-3g":
@@ -143,6 +170,10 @@ def test_live_direct_range_sources_match_independent_operator_derivatives(
                         max_host_bytes=256 << 20,
                     )
                 assert "range_exchange_native_route" not in fallback.work
+                assert (
+                    fallback.work["stationary_integral_derivative_route"]
+                    == "prepared-direct-cpu"
+                )
                 for name in names:
                     np.testing.assert_allclose(
                         result.components[name],
@@ -150,6 +181,25 @@ def test_live_direct_range_sources_match_independent_operator_derivatives(
                         atol=2e-11,
                         rtol=0,
                     )
+
+            primary_budget = source.cpu_direct_integral_source_capacity()
+            assert primary_budget is not None
+            with pytest.raises(MemoryError):
+                source.cpu_direct_integral_derivatives(
+                    len(coordinates), primary_budget - 1
+                )
+            primary = source.cpu_direct_integral_derivatives(
+                len(coordinates), primary_budget
+            )
+            assert primary is not None
+            primary_values, primary_work = primary
+            assert primary_work["direct_integral_omitted_exchange_bound"] == 0
+            assert primary_work["direct_integral_ecp_residual_included"] == 0
+            np.testing.assert_array_equal(primary_values[3], 0)
+            np.testing.assert_array_equal(
+                primary_values[:3],
+                np.stack([result.components[name] for name in integral_names]),
+            )
 
             budget = ct.c_uint64()
             assert quote(batch._batch, source._handle, ct.byref(budget)) == 0

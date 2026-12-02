@@ -405,6 +405,7 @@ def _admit_work(
         * (n * (n + 1) // 2)
         * (n * (n + 1) // 2 + 1)
         // 2,
+        "range_exchange_primitive_record_bound": range_passes * canonical_records,
         "native_fitted_primary_work_excluded": int(native_fitted_integrals),
         "primitive_record_bound": records,
         "primitive_record_budget": max_primitive_records,
@@ -530,6 +531,11 @@ def complete_rks_gradient_diagnostic(
     ecp_budgets = None
     reduction_budget_bytes = 32 << 20
     range_budget_bytes = 256 << 20
+    method_ir = state._source.method_ir
+    range_source_count = sum(
+        type(primitive) is RangeSeparatedExchangePrimitive
+        for primitive in method_ir.primitives
+    )
     direct_integral_capacity = None
     direct_integral_inventory_bytes = 0
     if execution == "native" and component_execution == "native":
@@ -542,12 +548,16 @@ def complete_rks_gradient_diagnostic(
     if native_direct_integrals:
         # The legacy bound still gates admission. The prepared owner folds
         # shell symmetry and accounts for its own work; the only remaining
-        # primitive records here are the unordered nuclear pairs.
+        # primitive records here are the unordered nuclear pairs and any
+        # independent range leaves (native or compatibility providers).
         work.update(
             legacy_direct_primitive_record_bound=work["primitive_record_bound"],
-            primitive_record_bound=basis.natom * (basis.natom - 1) // 2,
+            primitive_record_bound=basis.natom * (basis.natom - 1) // 2
+            + work["range_exchange_primitive_record_bound"],
             ordered_quartets=0,
-            integral_quartet_passes=0,
+            integral_quartet_passes=range_source_count
+            if work["range_exchange_canonical_quartets"]
+            else 0,
         )
     if max_host_bytes is not None:
         from ._cpu_force_resources import cpu_force_inventory
@@ -872,7 +882,7 @@ def complete_rks_gradient_diagnostic(
             )
         elif np.any(native_direct_integral_components[3] != 0):
             raise RuntimeError(
-                "semilocal Direct stationary source published unexpected K"
+                "Direct stationary source published an undeclared full-range K"
             )
         work.update(
             stationary_integral_derivative_route="prepared-direct-cpu",
