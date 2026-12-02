@@ -340,8 +340,7 @@ class HfPreparedBatch final : public PreparedBatch,
   [[nodiscard]] std::size_t replay_input_bytes() const noexcept {
     if (options_.hooks || options_.reference_provider_initialization ||
         options_.reference_provider_initialization_intent ||
-        options_.reference_provider_initialization_owner || !options_.resolved_fock_build ||
-        !(flags_ & GENERATIVEQC_BATCH_ENABLE_WARM_STARTS))
+        options_.reference_provider_initialization_owner || !options_.resolved_fock_build)
       return 0;
     try {
       using runtime::size_add;
@@ -425,8 +424,8 @@ class HfPreparedBatch final : public PreparedBatch,
                   options.screening_tolerance};
         return std::make_unique<HfPreparedBatch>(
             inputs->capabilities, inputs->backend, inputs->device_id,
-            std::vector<core::System>{std::move(system)}, std::move(options),
-            GENERATIVEQC_BATCH_ENABLE_WARM_STARTS, std::move(auxiliary));
+            std::vector<core::System>{std::move(system)}, std::move(options), inputs->flags,
+            std::move(auxiliary));
       };
     }
     return replay;

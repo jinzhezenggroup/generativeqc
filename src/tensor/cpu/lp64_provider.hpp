@@ -56,7 +56,7 @@ class CpuLinearAlgebraBackend {
   CpuLinearAlgebraBackend() noexcept = default;
 
   [[nodiscard]] bool ready() const noexcept;
-  /* True for any verified lazily-loaded production backend (MKL or OpenBLAS). */
+  /* True for any verified native or statically linked browser provider. */
   [[nodiscard]] bool production() const noexcept;
   /* True only when the loaded production backend is the isolated MKL shim. */
   [[nodiscard]] bool production_mkl() const noexcept;
@@ -80,6 +80,7 @@ class CpuLinearAlgebraBackend {
     kOpenBlasIsolatedLp64,
     kBundledOpenBlasLp64,
     kOpenBlasLp64,
+    kEigenWasmLp64,
     kInternalTestLp64,
   };
 

@@ -581,6 +581,11 @@ def test_cuda_hessian_capabilities_follow_loaded_package(
     library = SimpleNamespace(
         generativeqc_ks_options_version=NativeFunction(lambda: 1),
         generativeqc_method_available=NativeFunction(available),
+        generativeqc_ks_hessian_cpu_version_v1=NativeFunction(lambda: 1),
+        generativeqc_ks_hessian_cpu_method_v1=NativeFunction(lambda _identity: 1),
+        generativeqc_ks_hessian_cpu_v1=NativeFunction(
+            lambda *_: pytest.fail("unexpected CPU Hessian execution")
+        ),
     )
     install_registry_stub(library, frozenset({"energy"}))
     install_initial_guess_default_stub(library)

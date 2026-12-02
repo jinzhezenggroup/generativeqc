@@ -44,9 +44,11 @@ def closure_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include "scf/rks_cold_fock.hpp"
-#include "solver/self_consistent.hpp"
 #include "runtime/df_progress_trace.hpp"
+#include "runtime/web_job_progress.hpp"
+#include "scf/rks_cold_fock.hpp"
+#include "scf/solver/orbital_preview.hpp"
+#include "solver/self_consistent.hpp"
 struct Matrix : std::vector<double> {
  using std::vector<double>::vector;
  std::shared_ptr<int> lifetime;
@@ -57,11 +59,13 @@ struct EnergyComponents { double value{}; };
 }
 namespace runtime {
 namespace df_progress = generativeqc::runtime::df_progress;
+namespace web_job_progress = generativeqc::runtime::web_job_progress;
 template<class... T> std::size_t vector_capacities(const T&...) { return 0; }
 std::size_t vector_bytes(const Matrix&) { return 0; }
 std::size_t add_capacity(std::size_t a, std::size_t b) { return a+b; }
 void sample_cpu_capacity(std::size_t) {}
 }
+namespace orbital_preview = generativeqc::scf::orbital_preview;
 struct DensityFactorIdentity { unsigned generation{}; };
 struct OccupiedDensityFactor { Matrix density; unsigned generation{}; };
 struct IncrementalDiagnostic {
@@ -133,6 +137,7 @@ Result run(unsigned budget, bool incremental_xc, int scenario, unsigned& clears)
  struct { double physical_residual{}; } diagnostic;
  Diis diis;
  struct { Matrix overlap; } ints;
+ const generativeqc::core::System system;
  const std::size_t n=4;
  const std::size_t occupied=1;
  // This provider exercises curated closure; automatic projectors need real native tests.

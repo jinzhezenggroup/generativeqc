@@ -164,6 +164,7 @@ def recorder_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "runtime/web_job_progress.hpp"
 struct Components { double nuclear=1, one_electron=-2, hartree=.4, xc=-.3; };
 struct Row {
  unsigned iteration; Components components;
@@ -174,6 +175,7 @@ struct Result {
  unsigned iterations{},fock_builds{}; double energy{},energy_change{},density_rms{},physical_residual_rms{};
 };
 namespace runtime::df_progress { void number(const char*,unsigned) {} }
+namespace runtime { namespace web_job_progress = generativeqc::runtime::web_job_progress; }
 struct Ks {
  double physical_residual{},density_change{}; Components components;
  std::array<double,2> electrons; std::vector<Row> history;
@@ -203,7 +205,17 @@ int main(int argc,char**argv) {
     path, executable = directory / "recorder.cpp", directory / "recorder"
     path.write_text(program)
     subprocess.run(
-        [cache, compiler, "-std=c++20", "-O0", str(path), "-o", str(executable)],
+        [
+            cache,
+            compiler,
+            "-std=c++20",
+            "-O0",
+            "-I",
+            str(root / "src"),
+            str(path),
+            "-o",
+            str(executable),
+        ],
         check=True,
         capture_output=True,
         text=True,
