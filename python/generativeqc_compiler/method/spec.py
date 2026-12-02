@@ -30,6 +30,7 @@ from generativeqc_compiler.xc.user_expression import UserExpression
 from .basis_binding import BasisBinding, r2scan3c_def2_mtzvpp_h_ar
 from .dispersion import (
     D4_METHOD_SUFFIX,
+    ChgSpec,
     D3Spec,
     D4Spec,
     DispersionCorrectionPrimitive,
@@ -42,6 +43,7 @@ from .dispersion import (
     pbe_d3_zero_spec,
     pbe_d4_eeq_spec,
     r2scan3c_d4_eeq,
+    wb97x_d3_zero_spec,
 )
 from .gcp import GCPSpec, GeometricCounterpoisePrimitive, r2scan3c_gcp
 from .nonlocal_correlation import (
@@ -92,7 +94,7 @@ class MethodSpec:
     long_range_exchange: Fraction = Fraction(0)
     range_omega: Fraction = Fraction(0)
     version: str = METHOD_CATALOG_VERSION
-    dispersion: D3Spec | D4Spec | None = None
+    dispersion: D3Spec | D4Spec | ChgSpec | None = None
     nonlocal_correlation: NonlocalCorrelationSpec | None = None
     basis: BasisBinding | None = None
     gcp: GCPSpec | None = None
@@ -130,9 +132,9 @@ class MethodSpec:
         ):
             raise TypeError("nonlocal correlation requires NonlocalCorrelationSpec")
         if self.dispersion is not None and not isinstance(
-            self.dispersion, (D3Spec, D4Spec)
+            self.dispersion, (D3Spec, D4Spec, ChgSpec)
         ):
-            raise TypeError("dispersion requires a D3Spec or D4Spec")
+            raise TypeError("dispersion requires a D3Spec, D4Spec or ChgSpec")
         if self.basis is not None and not isinstance(self.basis, BasisBinding):
             raise TypeError("basis requires BasisBinding")
         if self.gcp is not None and not isinstance(self.gcp, GCPSpec):
@@ -557,8 +559,10 @@ class MethodIR:
                         operators.append("geometry-d3-bj-atm")
                     else:
                         operators.append("geometry-d3-bj")
-                else:
+                elif isinstance(primitive.specification, D4Spec):
                     operators.append("geometry-d4-bj-eeq")
+                else:
+                    operators.append("geometry-chg-wb97x-d")
             else:
                 operators.append("geometry-gcp")
         result = {
@@ -693,6 +697,11 @@ def _generated_libxc_method_specs() -> dict[str, MethodSpec]:
                 _generated_fraction(b, "VV10 b"),
                 _generated_fraction(c, "VV10 c"),
             )
+        dispersion = None
+        if identifier == "WB97X-D":
+            dispersion = ChgSpec()
+        elif identifier == "WB97X-D3":
+            dispersion = wb97x_d3_zero_spec()
         result[identifier] = MethodSpec(
             identifier,
             components,
@@ -706,6 +715,7 @@ def _generated_libxc_method_specs() -> dict[str, MethodSpec]:
                 record["long_range_exchange"], "long-range exchange"
             ),
             range_omega=_generated_fraction(record["range_omega"], "range omega"),
+            dispersion=dispersion,
             nonlocal_correlation=nonlocal_correlation,
         )
     return result

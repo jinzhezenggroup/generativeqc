@@ -618,6 +618,7 @@ def test_explicit_force_numeric_caps_stay_closed(
         assert 0 < sum(inventory.values()) < CPU_FORCE_HOST_CAP
 
 
+@pytest.mark.parametrize("method", ("pbe-rks", "wb97m-v-rks"))
 @pytest.mark.parametrize(
     ("headroom", "has_quote", "expected"),
     (
@@ -631,6 +632,7 @@ def test_explicit_force_numeric_caps_stay_closed(
 def test_public_cpu_force_admits_the_direct_reservation_before_execution(
     fake_native: typing.Any,
     monkeypatch: pytest.MonkeyPatch,
+    method: str,
     headroom: int,
     has_quote: bool,
     expected: str,
@@ -640,7 +642,8 @@ def test_public_cpu_force_admits_the_direct_reservation_before_execution(
     from generativeqc_compiler import dft
 
     grid = GridSpec(8, 4, 8)
-    calc = Calculator(method="pbe-rks", ks_options=KsOptions(grid=grid))
+    calc = Calculator(method=method, ks_options=KsOptions(grid=grid))
+    plan = calc.ks_options.execution_plan
     basis = SimpleNamespace(
         natom=2, nao=2, nprimitive=6, shells=(SimpleNamespace(angular_momentum=0),)
     )
@@ -657,6 +660,10 @@ def test_public_cpu_force_admits_the_direct_reservation_before_execution(
             basis,
             grid_points=grid.point_count((1, 1)),
             ecp_terms=0,
+            nonlocal_correlation=plan.nonlocal_correlation is not None,
+            range_exchange_sources=sum(
+                term.operator in ("short-range", "long-range") for term in plan.exchange
+            ),
             library=fake_native.library,
         ).values()
     )

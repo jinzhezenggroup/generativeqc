@@ -2,10 +2,12 @@
 #include <span>
 
 #include "api/error.hpp"
+#include "api/precision_fleet_execution.h"
 #include "api/precision_seed_lease.h"
 #include "runtime/observable_comparison.hpp"
 #include "runtime/precision_admission.hpp"
 #include "runtime/precision_execution.hpp"
+#include "runtime/precision_facade_policy.hpp"
 #include "runtime/precision_seed_lease.hpp"
 
 extern "C" GENERATIVEQC_API int32_t generativeqc_internal_precision_seed_lease_bytes_fit_v1(
@@ -84,6 +86,20 @@ extern "C" generativeqc_status generativeqc_precision_execution_run_v1(
   return status;
 }
 
+extern "C" generativeqc_status generativeqc_internal_precision_fleet_execute_v2(
+    const generativeqc_internal_precision_fleet_context_v1* context, uint32_t* candidate_statuses,
+    generativeqc_internal_precision_fleet_callback_v1 callback, void* state,
+    generativeqc_internal_precision_fleet_item_v1* output) {
+  if (!context || !callback) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(context)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  const auto copied = *context;
+  if (copied.retry_policy > GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK ||
+      (copied.item_count && (!candidate_statuses || !output)))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  return generativeqc::runtime::run_precision_fleet_execution(copied, candidate_statuses, callback,
+                                                              state, output);
+}
+
 extern "C" generativeqc_status generativeqc_observable_comparison_query_v1(
     const generativeqc_observable_comparison_context_v1* context, const double* forces,
     const double* reference, generativeqc_observable_comparison_v1* output) {
@@ -160,5 +176,44 @@ extern "C" generativeqc_status generativeqc_precision_admission_query_v1(
   *output = generativeqc::runtime::precision_admission(
       *context, *provenance, *detail, std::span(events, detail->event_count),
       std::span(operators, detail->operator_count));
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+extern "C" generativeqc_status generativeqc_internal_precision_facade_controls_query_v1(
+    const generativeqc_internal_precision_facade_controls_v1* context,
+    generativeqc_internal_precision_facade_controls_result_v1* output) {
+  if (!context || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(context) || !generativeqc::api::valid_descriptor(output))
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  const auto copied = *context;
+  std::array<double, 3> defaults{}, requested{}, controls{};
+  std::copy_n(copied.defaults, 3, defaults.begin());
+  std::copy_n(copied.requested, 3, requested.begin());
+  if (!generativeqc::runtime::precision_facade_controls(copied.role, copied.override_mask, defaults,
+                                                        requested, controls))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  generativeqc_internal_precision_facade_controls_result_v1 result{
+      sizeof(result), GENERATIVEQC_ABI_VERSION, {}};
+  std::copy(controls.begin(), controls.end(), result.controls);
+  *output = result;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+extern "C" generativeqc_status generativeqc_internal_precision_facade_route_query_v1(
+    const generativeqc_internal_precision_facade_route_v1* context,
+    generativeqc_internal_precision_facade_route_result_v1* output) {
+  if (!context || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(context) || !generativeqc::api::valid_descriptor(output))
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  const auto copied = *context;
+  constexpr auto property_flags = GENERATIVEQC_INTERNAL_PRECISION_ROUTE_PROPERTY_QUERY |
+                                  GENERATIVEQC_INTERNAL_PRECISION_ROUTE_MISSING_PROPERTY |
+                                  GENERATIVEQC_INTERNAL_PRECISION_ROUTE_METHOD_TRANSPORT;
+  if (copied.reserved || (copied.flags & ~511U) ||
+      ((copied.flags & GENERATIVEQC_INTERNAL_PRECISION_ROUTE_PROPERTY_QUERY)
+           ? (copied.flags & ~property_flags) != 0
+           : (copied.flags & GENERATIVEQC_INTERNAL_PRECISION_ROUTE_MISSING_PROPERTY) != 0))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  *output = generativeqc::runtime::precision_facade_route(copied.flags);
   return GENERATIVEQC_STATUS_SUCCESS;
 }

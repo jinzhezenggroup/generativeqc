@@ -270,7 +270,13 @@ def _pair_source(*, relative: bool = False) -> str:
     )
 
 
-def _coulomb_source(*, maximum_order: int = 12, qualifier: str = "static") -> str:
+def _coulomb_source(
+    *,
+    maximum_order: int = 12,
+    qualifier: str = "static",
+    output_reference: bool = False,
+    dispatcher_qualifier: str | None = None,
+) -> str:
     algebra = build_coulomb_derivative_algebra(maximum_order)
     graph = algebra.graph
     differentiate = _eri_differentiate(graph, maximum_order + 2)
@@ -286,11 +292,17 @@ def _coulomb_source(*, maximum_order: int = 12, qualifier: str = "static") -> st
             for order in range(maximum_order + 3)
         },
     }
+    result_type = "void" if output_reference else "Jet<3>"
+    result_parameter = ", Jet<3>& result" if output_reference else ""
+    result_argument = ", result" if output_reference else ""
+    result_local = "" if output_reference else " Jet<3> result{};"
+    result_return = "" if output_reference else "return result;"
     cases, functions = [], []
     for orders, value in algebra.roots:
         name = "coulomb_" + "_".join(map(str, orders))
         functions.append(
-            f"{qualifier} Jet<3> {name}(const Geometry& geometry) {{ Jet<3> result{{}};\n"
+            f"{qualifier} {result_type} {name}(const Geometry& geometry{result_parameter}) {{"
+            f"{result_local}\n"
             + _matrix_jet_code(
                 graph,
                 value,
@@ -299,19 +311,20 @@ def _coulomb_source(*, maximum_order: int = 12, qualifier: str = "static") -> st
                 variables,
                 "result",
             )
-            + "\nreturn result; }\n"
+            + f"\n{result_return} }}\n"
         )
         code = 169 * orders[0] + 13 * orders[1] + orders[2]
-        cases.append(f"case {code}: return {name}(geometry);")
+        cases.append(f"case {code}: return {name}(geometry{result_argument});")
+    missing = "result={};" if output_reference else "return {};"
     return (
         "\n".join(functions)
         + f"""
-{qualifier} Jet<3> coulomb_state(unsigned first, unsigned second, unsigned third,
-    const Geometry& geometry) {{
+{dispatcher_qualifier or qualifier} {result_type} coulomb_state(unsigned first, unsigned second, unsigned third,
+    const Geometry& geometry{result_parameter}) {{
   switch (169*first+13*second+third) {{
 """
         + "\n".join(cases)
-        + "\n} return {}; }\n"
+        + f"\n}} {missing} }}\n"
     )
 
 

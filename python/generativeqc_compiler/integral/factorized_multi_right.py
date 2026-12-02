@@ -97,19 +97,27 @@ def emit_factorized_multi_right(*, backend: str) -> str:
         "template<unsigned Dimension> struct Jet { double value, gradient[Dimension], matrix[Dimension*Dimension]; };\n"
         "struct Geometry { double inverse_two_p, inverse_two_q, rho; double difference[3], shifts[4][3], product_scales[4], decay[4][3]; double prefactor, boys[11]; };\n"
         + _pair_source(relative=True)
-        + _coulomb_source(maximum_order=8, qualifier="GQC_MULTI_RIGHT")
+        + _coulomb_source(
+            maximum_order=8,
+            qualifier="GQC_MULTI_RIGHT",
+            output_reference=True,
+            dispatcher_qualifier="GQC_MULTI_RIGHT_INLINE",
+        )
         + _prefactor_source(relative=True)
         + _product_source(prefactor=True)
         + _separable_product_source("add_pair", (1, 1), signed=True)
         + _separable_product_source("add_hermite", (2, 2, 2, 3))
         + """
-GQC_MULTI_RIGHT bool primitive(const unsigned* angular, unsigned component,
-    const double* exponents, const double* centers, const unsigned* masks,
-    unsigned right_atoms, double* output) {
+// Three constant bins and at most eight higher bins across the three axes.
+// CUDA stores this address-taken state in the radial row's shared workspace.
+struct PrimitiveWorkspace { Geometry geometry; Jet<2> coefficients[11]; };
+
+GQC_MULTI_RIGHT bool accumulate(const unsigned* angular, unsigned component,
+    const double* exponents, const double* centers, PrimitiveWorkspace& workspace,
+    Jet<9>& result, double* separation) {
   constexpr unsigned powers[3][6][3]={"""
         + components
         + r"""};
-  if (!right_atoms || right_atoms>3) return false;
   unsigned quantums[4][3]{}, degree=0;
   bool sp=true;
   for (unsigned center=4; center-- > 0;) {
@@ -123,15 +131,14 @@ GQC_MULTI_RIGHT bool primitive(const unsigned* angular, unsigned component,
     for (unsigned axis=0; axis<3; ++axis) quantums[center][axis]=powers[order][selected][axis];
   }
   if (component) return false;
-  Geometry geometry{};
+  auto& geometry=workspace.geometry;
+  // The binder assigns every geometry field and all moments through degree+2.
   constexpr auto full=generativeqc::integrals::CoulombRange::Full;
   using generativeqc::integrals::make_eri_geometry;
   const bool valid=sp ? make_eri_geometry<Geometry,10,0,true>(exponents,centers,degree+2,full,0,geometry)
                       : make_eri_geometry<Geometry,10>(exponents,centers,degree+2,full,0,geometry);
   if (!valid) return false;
-  // Across all three axes there are three constant bins and at most eight
-  // higher bins. Each bin depends on only two pair separation coordinates.
-  Jet<2> coefficients[11];
+  auto* coefficients=workspace.coefficients;
   unsigned orders[3], offsets[3], next=0;
   for (unsigned axis=0; axis<3; ++axis) {
     Jet<1> ab[5], cd[5];
@@ -151,17 +158,25 @@ GQC_MULTI_RIGHT bool primitive(const unsigned* angular, unsigned component,
       }
     next+=orders[axis]+1;
   }
-  Jet<9> result{};
+  result={};
   for (unsigned x=0; x<=orders[0]; ++x)
     for (unsigned y=0; y<=orders[1]; ++y)
-      for (unsigned z=0; z<=orders[2]; ++z)
+      for (unsigned z=0; z<=orders[2]; ++z) {
+        Jet<3> coulomb;
+        coulomb_state(x,y,z,geometry,coulomb);
         add_hermite(result,coefficients[x],coefficients[offsets[1]+y],
-            coefficients[offsets[2]+z],coulomb_state(x,y,z,geometry));
+            coefficients[offsets[2]+z],coulomb);
+      }
   apply_prefactor(gaussian_prefactor(geometry),result);
-  output[0]=result.value;
-  double separation[4];
-  for (unsigned slot=0; slot<4; ++slot) {
+  for (unsigned slot=0; slot<4; ++slot)
     separation[slot]=(slot<2 ? 1 : -1)*geometry.product_scales[slot];
+  return true;
+}
+
+GQC_MULTI_RIGHT bool publish(const Jet<9>& result, const double* separation,
+    const unsigned* masks, unsigned right_atoms, double* output) {
+  output[0]=result.value;
+  for (unsigned slot=0; slot<4; ++slot) {
     const double sign=slot%2 ? -1 : 1;
     for (unsigned axis=0; axis<3; ++axis)
       output[1+3*slot+axis]=sign*result.gradient[2*axis+slot/2]+separation[slot]*result.gradient[6+axis];
@@ -180,10 +195,13 @@ GQC_MULTI_RIGHT bool primitive(const unsigned* angular, unsigned component,
             result.matrix[9*row+2*axis+1]*pair[1]+result.matrix[9*row+6+axis]*diff;
       };
       auto* lane=output+13+12*(3*right+axis);
-      for (unsigned left=0; left<12; ++left) {
-        const auto slot=left/3, left_axis=left%3;
-        const double sign=slot%2 ? -1 : 1;
-        lane[left]=sign*contract(2*left_axis+slot/2)+separation[slot]*contract(6+left_axis);
+      for (unsigned left_axis=0; left_axis<3; ++left_axis) {
+        const double ab=contract(2*left_axis), cd=contract(2*left_axis+1);
+        const double pq=contract(6+left_axis);
+        lane[left_axis]=ab+separation[0]*pq;
+        lane[3+left_axis]=-ab+separation[1]*pq;
+        lane[6+left_axis]=cd+separation[2]*pq;
+        lane[9+left_axis]=-cd+separation[3]*pq;
       }
     }
   }
@@ -191,7 +209,24 @@ GQC_MULTI_RIGHT bool primitive(const unsigned* angular, unsigned component,
     if (!std::isfinite(output[field])) return false;
   return true;
 }
+"""
+        + (
+            r"""
+static bool primitive(const unsigned* angular, unsigned component,
+    const double* exponents, const double* centers, const unsigned* masks,
+    unsigned right_atoms, double* output) {
+  PrimitiveWorkspace workspace;
+  Jet<9> result;
+  double separation[4];
+  return right_atoms && right_atoms<=3 &&
+      accumulate(angular,component,exponents,centers,workspace,result,separation) &&
+      publish(result,separation,masks,right_atoms,output);
 }
+"""
+            if backend == "cpu"
+            else ""
+        )
+        + """}
 #undef GQC_MULTI_RIGHT
 #undef GQC_MULTI_RIGHT_INLINE
 """
@@ -205,15 +240,26 @@ def emit_factorized_multi_right_resident() -> str:
         + r"""
 #include "dft/factorized_hessian_integral.hpp"
 #include <cuda_runtime.h>
+#include <new>
 
 namespace generativeqc::dft::hessian_aot {
 namespace {
-__global__ void factorized_multi_right_kernel(const FactorizedMixedSource* sources,
+namespace mixed = generativeqc::scf::factorized_multi_right;
+constexpr unsigned mixed_threads=32, mixed_producers=16;
+struct MixedFields { double values[mixed_right_fields(3)]; };
+// One producer owns each row. Its coefficients and geometry die before the
+// same shared bytes hold the published fields for the radial fold.
+union MixedRow { mixed::PrimitiveWorkspace workspace; MixedFields fields; };
+
+__global__ __launch_bounds__(mixed_threads,16) void factorized_multi_right_kernel(
+    const FactorizedMixedSource* sources,
     size_t source_count, size_t components, const double* records, double* output,
     unsigned radial_tile, int* status) {
-  constexpr unsigned threads=32, producers=16, maximum_fields=mixed_right_fields(3);
+  constexpr unsigned threads=mixed_threads, producers=mixed_producers;
+  constexpr unsigned maximum_fields=mixed_right_fields(3);
   constexpr unsigned fields_per_thread=(maximum_fields+threads-1)/threads;
-  __shared__ double rows[producers][maximum_fields];
+  __shared__ MixedRow rows[producers];
+  __shared__ mixed::Jet<9> jets[producers];
   if (__syncthreads_or(threadIdx.x==0 && atomicAdd(status,0))) return;
   for (size_t index=blockIdx.x; index<components; index+=gridDim.x) {
     size_t lo=0, hi=source_count;
@@ -235,26 +281,41 @@ __global__ void factorized_multi_right_kernel(const FactorizedMixedSource* sourc
         bool valid=true;
         if (threadIdx.x<active) {
           const auto* record=records+source.records+5*(begin+step+threadIdx.x);
-          auto* row=rows[threadIdx.x];
-          valid=generativeqc::scf::factorized_multi_right::primitive(
-              source.angular,component,record,source.coordinates,source.masks,source.right_atoms,row);
-          if (valid) for (unsigned field=0; field<fields; ++field) row[field]*=record[4];
+          auto& row=rows[threadIdx.x];
+          auto& jet=jets[threadIdx.x];
+          double separation[4];
+          auto* workspace=::new (&row.workspace) mixed::PrimitiveWorkspace;
+          valid=source.right_atoms && source.right_atoms<=3 && mixed::accumulate(
+              source.angular,component,record,source.coordinates,*workspace,jet,separation);
+          if (valid) {
+            auto* published=::new (&row.fields) MixedFields;
+            valid=mixed::publish(jet,separation,source.masks,source.right_atoms,published->values);
+            if (valid)
+              for (unsigned field=0; field<fields; ++field) published->values[field]*=record[4];
+          }
         }
         if (__syncthreads_or(!valid)) {
           if (threadIdx.x==0) atomicExch(status,1);
           return;
         }
-        for (unsigned field=threadIdx.x; field<fields; field+=threads)
-          for (unsigned row=0; row<active; ++row) partial[field/threads]+=rows[row][field];
+        #pragma unroll
+        for (unsigned i=0; i<fields_per_thread; ++i) {
+          const auto field=threadIdx.x+i*threads;
+          if (field<fields)
+            for (unsigned row=0; row<active; ++row) partial[i]+=rows[row].fields.values[field];
+        }
         __syncthreads();
       }
-      for (unsigned field=threadIdx.x; field<fields; field+=threads)
-        total[field/threads]+=partial[field/threads];
+      #pragma unroll
+      for (unsigned i=0; i<fields_per_thread; ++i) total[i]+=partial[i];
       begin+=chunk;
     }
     const auto stride=source.component_end-source.component_begin;
-    for (unsigned field=threadIdx.x; field<fields; field+=threads) {
-      const auto value=total[field/threads];
+    #pragma unroll
+    for (unsigned i=0; i<fields_per_thread; ++i) {
+      const auto field=threadIdx.x+i*threads;
+      if (field>=fields) continue;
+      const auto value=total[i];
       if (!std::isfinite(value)) atomicExch(status,2);
       output[source.output+field*stride+component]=value;
     }
@@ -267,7 +328,7 @@ int launch_factorized_multi_right(const FactorizedMixedSource* sources, size_t s
   if (!sources || !source_count || !components || !records || !output ||
       !radial_tile || radial_tile>64 || !status) return static_cast<int>(cudaErrorInvalidValue);
   const auto blocks=static_cast<unsigned>(components<65535 ? components : 65535);
-  factorized_multi_right_kernel<<<blocks,32,0,stream>>>(
+  factorized_multi_right_kernel<<<blocks,mixed_threads,0,stream>>>(
       sources,source_count,components,records,output,radial_tile,status);
   return static_cast<int>(cudaGetLastError());
 }

@@ -31,8 +31,19 @@ from ._precision_candidate import (
 from ._precision_execution import (
     PrecisionEvent,
     PrecisionOutcome,
+    PrecisionProtocolError,
     require_precision_schedule,
     run_precision_schedule,
+)
+from ._precision_facade import (
+    ControlRole,
+    Route,
+    RouteFacts,
+    Transport,
+    configuration,
+)
+from ._precision_facade import (
+    controls as facade_controls,
 )
 from ._scf_defaults_native import default_controls
 from .accuracy import (
@@ -561,12 +572,13 @@ class PrecisionCalculator:
             # native owners keep their strict defaults. Missing policy support
             # rejects the installation instead of choosing Python defaults. Tight
             # caller values survive both Standard and Fast fallback paths.
-            controls = {}
-            for name, ceiling in default_controls(calculator).items():
-                supplied = self._options.get(name)
-                value = min(ceiling, ceiling if supplied is None else float(supplied))
-                self._options[name] = value
-                controls[name] = value
+            controls = facade_controls(
+                calculator._library,
+                ControlRole.DEFAULT,
+                self._options,
+                defaults=default_controls(calculator),
+            )
+            self._options.update(controls)
             if any(
                 getattr(calculator, "_" + name) != value
                 for name, value in controls.items()
@@ -591,62 +603,60 @@ class PrecisionCalculator:
             from ._precision_native import require_admission
 
             require_admission(calculator)
-            method_transport = getattr(
-                getattr(calculator, "_library", None),
-                "generativeqc_application_precision_version_v2",
-                None,
-            )
-            if device == "cuda" and (
-                calculator._ks_options is not None or method_transport is not None
+        resolved_ks = calculator._ks_options
+        method_transport = getattr(
+            calculator._library, "generativeqc_application_precision_version_v2", None
+        )
+        facts = RouteFacts(0)
+        if policy.budget is not None:
+            facts |= RouteFacts.BUDGET
+        if policy.profile == "audit_auto":
+            facts |= RouteFacts.AUDIT_AUTO
+        if device == "cuda":
+            facts |= RouteFacts.CUDA
+        if resolved_ks is not None:
+            facts |= RouteFacts.KS
+            if (
+                getattr(resolved_ks, "_method_ir", None) is not None
+                and resolved_ks.execution_plan.nonlocal_correlation is not None
             ):
-                fock_controls = _budget_fock_controls(
-                    calculator, policy.budget, requested
-                )
-                resolved_ks = calculator._ks_options
-                nonlocal_scf = (
-                    resolved_ks is not None
-                    and getattr(resolved_ks, "_method_ir", None) is not None
-                    and resolved_ks.execution_plan.nonlocal_correlation is not None
-                )
-                precisions = (
-                    ("auto", "fp64")
-                    if resolved_ks is not None and (fock_controls or not nonlocal_scf)
-                    else ("fp64",)
-                )
-                if method_transport is None:
-                    precisions = ("auto",)
-                # Transport does not confer arithmetic admission. In particular,
-                # strict SCF may still own budget-qualified derivative consumers.
-                for precision in precisions:
-                    try:
-                        configure(
-                            precision,
-                            fock_controls,
-                            policy.budget,
-                            legacy_ks_transport=method_transport is None,
-                        )
-                    except NotImplementedError:
-                        continue
-                    self._candidate_precision = precision
-                    self._budget_native = True
-                    self._budget_fock = bool(fock_controls) and precision == "auto"
-                    self._budget_transport_v2 = method_transport is not None
-                    break
-                else:
-                    self._route_reasons.append(
-                        "application_warmup_unavailable_for_model"
-                    )
-            else:
-                self._route_reasons.append("application_warmup_unavailable_on_backend")
-        if policy.profile == "audit_auto" and policy.budget is None:
-            if device != "cuda":
-                self._route_reasons.append("auto_scf_unavailable_on_backend")
-            else:
+                facts |= RouteFacts.NONLOCAL
+        if method_transport is not None:
+            facts |= RouteFacts.METHOD_TRANSPORT
+        plan = configuration(calculator._library, facts)
+        fock_controls = {}
+        if plan.route == Route.BUDGET_ATTEMPTS:
+            fock_controls = _budget_fock_controls(calculator, policy.budget, requested)
+            if fock_controls:
+                plan = configuration(calculator._library, facts | RouteFacts.FOCK)
+        if plan.route == Route.BUDGET_BACKEND_UNAVAILABLE:
+            self._route_reasons.append("application_warmup_unavailable_on_backend")
+        elif plan.route == Route.AUTO_BACKEND_UNAVAILABLE:
+            self._route_reasons.append("auto_scf_unavailable_on_backend")
+        elif plan.route == Route.BUDGET_ATTEMPTS:
+            for precision in plan.attempts:
                 try:
-                    configure("auto", {})
-                    self._candidate_precision = "auto"
+                    configure(
+                        precision,
+                        fock_controls,
+                        policy.budget,
+                        legacy_ks_transport=plan.transport == Transport.LEGACY_KS,
+                    )
                 except NotImplementedError:
-                    self._route_reasons.append("auto_scf_unavailable_for_model")
+                    continue
+                self._candidate_precision = precision
+                self._budget_native = True
+                self._budget_fock = bool(fock_controls) and precision == "auto"
+                self._budget_transport_v2 = plan.transport == Transport.METHOD
+                break
+            else:
+                self._route_reasons.append("application_warmup_unavailable_for_model")
+        elif plan.route == Route.AUTO_ATTEMPT:
+            try:
+                configure(plan.attempts[0], {})
+                self._candidate_precision = plan.attempts[0]
+            except NotImplementedError:
+                self._route_reasons.append("auto_scf_unavailable_for_model")
 
     @property
     def policy(self) -> PrecisionPolicy:
@@ -673,20 +683,11 @@ class PrecisionCalculator:
 
     def _reference_tolerances(self, *, tighter: bool) -> dict[str, float]:
         """Resolve the facade's expected strict and verification tolerances."""
-        scale = 0.1 if tighter else 1.0
-        tolerances = {}
-        for name, ceiling in (
-            ("energy_tolerance", 1e-12),
-            ("density_tolerance", 1e-10),
-            ("screening_tolerance", 1e-14),
-        ):
-            requested = self._options.get(name)
-            tolerances[name] = (
-                min(ceiling, ceiling if requested is None else requested) * scale
-            )
-            if tolerances[name] <= 0:
-                raise ValueError("precision reference tolerance underflowed")
-        return tolerances
+        return facade_controls(
+            self._candidate._library,
+            ControlRole.VERIFY if tighter else ControlRole.AUDIT,
+            self._options,
+        )
 
     def _reference(
         self, *, tighter: bool = False, _host_reservation: tuple | None = None
@@ -708,7 +709,9 @@ class PrecisionCalculator:
                 )
             )
         options.update(self._reference_tolerances(tighter=tighter))
-        return Calculator(**options, precision="fp64")
+        return Calculator(
+            **options, precision="fp64", _selected_library=self._candidate._library
+        )
 
     def prepare_batch(
         self,
@@ -775,15 +778,23 @@ class PrecisionCalculator:
         candidate_calculator = self._candidate
         candidate_precision = self._candidate_precision
         route_reasons = list(self._route_reasons)
+        facts = RouteFacts.PROPERTY_QUERY
         if requested - candidate_calculator.capabilities.supported_properties:
-            # AUTO can support energies while its force consumer is absent.
-            # Choose FP64 for this request without disabling later AUTO calls.
+            facts |= RouteFacts.MISSING_PROPERTY
+        if self._budget_transport_v2:
+            facts |= RouteFacts.METHOD_TRANSPORT
+        plan = configuration(candidate_calculator._library, facts)
+        if plan.route == Route.PROPERTY_FALLBACK:
             self._candidate.clear_cache()
             candidate_options = dict(self._options)
-            if self._budget_transport_v2:
+            if plan.transport == Transport.METHOD:
                 candidate_options["_application_precision_budget"] = self.policy.budget
-            candidate_calculator = Calculator(**candidate_options, precision="fp64")
-            candidate_precision = "fp64"
+            candidate_precision = plan.attempts[0]
+            candidate_calculator = Calculator(
+                **candidate_options,
+                precision=candidate_precision,
+                _selected_library=candidate_calculator._library,
+            )
             route_reasons.append("auto_properties_unavailable_for_model")
         return candidate_calculator, candidate_precision, route_reasons
 
@@ -916,12 +927,41 @@ class PrecisionCalculator:
         started: float,
         reference_factory: typing.Callable | None = None,
     ) -> typing.Any:
-        """Adapt endpoint owners to the selected native execution controller.
+        """Run one endpoint through the native-selected validation lifecycle."""
+        operation, finish = self._precision_endpoint_operations(
+            candidate_calculator=candidate_calculator,
+            candidate_precision=candidate_precision,
+            requested=requested,
+            route_reasons=route_reasons,
+            model=model,
+            solves=solves,
+            solve=solve,
+            started=started,
+            reference_factory=reference_factory,
+        )
+        outcome = run_precision_schedule(
+            candidate_calculator._library, operation, retry_candidate=self._budget_fock
+        )
+        return finish(outcome)
 
-        Numerical qualification and observable measurement keep their existing
-        owners. Native code alone chooses candidate retry, audit and bounded
-        replacement verification; Python only executes each requested operation
-        and publishes a complete detached validation after receipt checks.
+    def _precision_endpoint_operations(
+        self,
+        *,
+        candidate_calculator: Calculator,
+        candidate_precision: str,
+        requested: frozenset[str],
+        route_reasons: list[str],
+        model: str,
+        solves: list[PrecisionSolve],
+        solve: typing.Callable,
+        started: float,
+        reference_factory: typing.Callable | None = None,
+    ) -> tuple[typing.Callable[[PrecisionEvent], int], typing.Callable]:
+        """Build operation adapters and receipt publication without owning order.
+
+        The native scalar or fleet controller chooses every transition. These
+        closures only run the selected solve, native classification/comparison,
+        cleanup, and detached Python result formatting for the caller's owner.
         """
         target = self.policy.target
         if reference_factory is None:
@@ -948,7 +988,7 @@ class PrecisionCalculator:
                 candidate = solve(candidate_calculator, "fp64_fallback", "fp64")
                 return 0
             if candidate is None:
-                raise RuntimeError(
+                raise PrecisionProtocolError(
                     "native precision controller has no completed candidate"
                 )
             if event == PrecisionEvent.CLASSIFY:
@@ -967,7 +1007,7 @@ class PrecisionCalculator:
                 self._candidate.clear_cache()
                 return 0
             if target is None:
-                raise RuntimeError(
+                raise PrecisionProtocolError(
                     "native precision controller requested an undeclared audit"
                 )
             if event == PrecisionEvent.AUDIT:
@@ -976,7 +1016,7 @@ class PrecisionCalculator:
                 return int(all(error.met for error in errors))
             if event == PrecisionEvent.VERIFY:
                 if reference is None:
-                    raise RuntimeError(
+                    raise PrecisionProtocolError(
                         "native precision controller has no independent auditor"
                     )
                 rejected = errors
@@ -992,42 +1032,49 @@ class PrecisionCalculator:
                     target, candidate, verification, library=selected_library
                 )
                 return int(all(error.met for error in errors))
-            raise RuntimeError(
+            raise PrecisionProtocolError(
                 "native precision controller requested an unknown operation"
             )
 
-        outcome = run_precision_schedule(
-            selected_library, operation, retry_candidate=self._budget_fock
-        )
-        if outcome == PrecisionOutcome.QUALIFIED:
-            if publication is None:
-                raise RuntimeError(
-                    "native precision controller omitted candidate publication"
+        def finish(outcome: PrecisionOutcome) -> Result:
+            if outcome == PrecisionOutcome.QUALIFIED:
+                if publication is None:
+                    raise PrecisionProtocolError(
+                        "native precision controller omitted candidate publication"
+                    )
+                return replace(
+                    candidate,
+                    precision_validation=replace(
+                        publication, endpoint_seconds=perf_counter() - started
+                    ),
                 )
-            return replace(
-                candidate,
-                precision_validation=replace(
-                    publication, endpoint_seconds=perf_counter() - started
-                ),
+            validation = PrecisionValidation(
+                self.policy.profile,
+                target,
+                model,
+                "observed_unmet"
+                if outcome == PrecisionOutcome.REJECTED
+                else "observed_met",
+                tuple(route_reasons),
+                errors,
+                rejected,
+                tuple(solves),
+                perf_counter() - started,
+                budget=self.policy.budget,
+                gradient_admission=gradient_admission,
             )
-        validation = PrecisionValidation(
-            self.policy.profile,
-            target,
-            model,
-            "observed_unmet"
-            if outcome == PrecisionOutcome.REJECTED
-            else "observed_met",
-            tuple(route_reasons),
-            errors,
-            rejected,
-            tuple(solves),
-            perf_counter() - started,
-            budget=self.policy.budget,
-            gradient_admission=gradient_admission,
-        )
-        if outcome == PrecisionOutcome.REJECTED:
-            raise PrecisionBudgetError(validation)
-        return replace(candidate, precision_validation=validation)
+            if outcome == PrecisionOutcome.REJECTED:
+                raise PrecisionBudgetError(validation)
+            if outcome not in (
+                PrecisionOutcome.AUDITED,
+                PrecisionOutcome.VERIFIED,
+            ):
+                raise PrecisionProtocolError(
+                    "native precision controller returned an invalid outcome"
+                )
+            return replace(candidate, precision_validation=validation)
+
+        return operation, finish
 
     def _classify_candidate(
         self,

@@ -17,11 +17,15 @@ from ._named_ks import NativeKsDispersion
 from ._observable_comparison import require_observable_comparison
 from ._precision_candidate import require_candidate_classification
 from ._precision_execution import (
-    CandidateAction,
     CandidateRetryPolicy,
-    decide_candidate_action,
-    require_candidate_action,
-    require_precision_schedule,
+    PrecisionEvent,
+    PrecisionFleetEvent,
+    PrecisionFleetItem,
+    PrecisionFleetOutcome,
+    PrecisionOutcome,
+    PrecisionProtocolError,
+    require_precision_fleet,
+    run_precision_fleet,
 )
 from ._precision_seed_history import PairedSeedSnapshots
 from ._precision_seed_lease import (
@@ -97,6 +101,14 @@ def _native_suspend_admitted(batch: Any) -> bool:
 class _NativeAuditReference:
     owner: PreparedBatch
     tolerances: tuple[float, float, float]
+
+
+@dataclass
+class _PrecisionBatchItem:
+    """Stateful operation adapters for one item under the native fleet owner."""
+
+    operation: Any
+    finish: Any
 
 
 class _SeedHistory:
@@ -334,8 +346,7 @@ class PreparedPrecisionBatch:
                 "application precision ECP model identity is not implemented"
             )
         self._options = dict(options)
-        require_precision_schedule(self._calculator._library)
-        require_candidate_action(self._calculator._library)
+        require_precision_fleet(self._calculator._library)
         require_precision_seed_lease_policy(self._calculator._library)
         require_precision_audit_seed_capture(self._calculator._library)
         require_observable_comparison(self._calculator._library)
@@ -631,12 +642,45 @@ class PreparedPrecisionBatch:
         started: float,
         reference_factory: Any,
         audit_calls: list,
-    ) -> Any:
-        """Isolate item audits, recording setup failures as well as solved work."""
+    ) -> _PrecisionBatchItem:
+        """Prepare operation adapters; native code owns all per-item transitions."""
         index = original.index
+        atoms = self._systems[index]
+        if coordinates is not None and coordinates[index] is not None:
+            atoms = tuple(
+                Atom(atom.atomic_number, tuple(position))
+                for atom, position in zip(
+                    atoms,
+                    coordinates[index].reshape(-1, 3),
+                    strict=True,
+                )
+            )
+        model = self._candidate_model(index, atoms)
+        backend = (
+            "cpu_reference" if self._facade._options["device"] == "cpu" else "cuda"
+        )
         solves = []
         attempt = None
         audit_started = None
+        candidate_failure_recorded = False
+
+        if not original.succeeded:
+            solves.append(
+                PrecisionSolve(
+                    "candidate",
+                    self._precision,
+                    None,
+                    original.iterations,
+                    None,
+                    original.fock_builds,
+                    original.executed_backend,
+                    self._calculator._energy_tolerance,
+                    self._calculator._density_tolerance,
+                    self._calculator._screening_tolerance,
+                    original.status_message,
+                )
+            )
+            candidate_failure_recorded = True
 
         def reference(*, tighter: bool = False) -> Any:
             nonlocal attempt, audit_started
@@ -665,25 +709,22 @@ class PreparedPrecisionBatch:
                 observed = original
                 seconds = None
                 if not observed.succeeded:
-                    # A failed approximate final-state check is still real
-                    # work. Keep its native count (or unknown), then let the
-                    # shared controller perform its one strict retry. Shared
-                    # fleet time cannot be assigned to an individual member.
-                    solves.append(
-                        PrecisionSolve(
-                            role,
-                            precision,
-                            None,
-                            observed.iterations,
-                            None,
-                            observed.fock_builds,
-                            observed.executed_backend,
-                            calculator._energy_tolerance,
-                            calculator._density_tolerance,
-                            calculator._screening_tolerance,
-                            observed.status_message,
+                    if not candidate_failure_recorded:
+                        solves.append(
+                            PrecisionSolve(
+                                role,
+                                precision,
+                                None,
+                                observed.iterations,
+                                None,
+                                observed.fock_builds,
+                                observed.executed_backend,
+                                calculator._energy_tolerance,
+                                calculator._density_tolerance,
+                                calculator._screening_tolerance,
+                                observed.status_message,
+                            )
                         )
-                    )
                     raise RuntimeError(observed.status_message)
                 record = _solve_record(
                     calculator,
@@ -818,32 +859,21 @@ class PreparedPrecisionBatch:
             solves.append(record)
             return observed
 
-        try:
-            atoms = self._systems[index]
-            if coordinates is not None and coordinates[index] is not None:
-                atoms = tuple(
-                    Atom(atom.atomic_number, tuple(position))
-                    for atom, position in zip(
-                        atoms,
-                        coordinates[index].reshape(-1, 3),
-                        strict=True,
-                    )
-                )
-            model = self._candidate_model(index, atoms)
-            backend = (
-                "cpu_reference" if self._facade._options["device"] == "cpu" else "cuda"
-            )
-            result = self._facade._validate_endpoint(
-                candidate_calculator=self._calculator,
-                candidate_precision=self._precision,
-                requested=requested,
-                route_reasons=list(self._reasons),
-                model=model,
-                solves=solves,
-                solve=solve,
-                started=started,
-                reference_factory=reference,
-            )
+        operation, finish = self._facade._precision_endpoint_operations(
+            candidate_calculator=self._calculator,
+            candidate_precision=self._precision,
+            requested=requested,
+            route_reasons=list(self._reasons),
+            model=model,
+            solves=solves,
+            solve=solve,
+            started=started,
+            reference_factory=reference,
+        )
+
+        def finalize(outcome: PrecisionFleetOutcome) -> Any:
+            precision_outcome = PrecisionOutcome(int(outcome))
+            result = finish(precision_outcome)
             return replace(
                 result,
                 precision_validation=replace(
@@ -856,37 +886,8 @@ class PreparedPrecisionBatch:
                 if all(stage.fock_builds is not None for stage in solves)
                 else None,
             )
-        except (
-            RuntimeError,
-            ValueError,
-            TypeError,
-            ArithmeticError,
-            MemoryError,
-            OSError,
-        ) as error:
-            validation = (
-                error.validation if isinstance(error, PrecisionBudgetError) else None
-            )
-            if validation is not None:
-                validation = replace(
-                    validation,
-                    schema_version=2,
-                    endpoint_seconds=None,
-                    timing_scope="shared_batch_endpoint",
-                )
-            return replace(
-                original,
-                status=_native.STATUS_OUT_OF_MEMORY
-                if isinstance(error, MemoryError)
-                else _native.STATUS_NUMERICAL_FAILURE,
-                status_message=f"application precision failed ({type(error).__name__}): {error}",
-                energy=float("nan"),
-                forces=None,
-                converged=False,
-                precision=None,
-                precision_validation=validation,
-                fock_builds=None,
-            )
+
+        return _PrecisionBatchItem(operation, finalize)
 
     def execute(
         self, coordinates: Any = None, *, strict: bool = False, properties: Any = None
@@ -900,8 +901,7 @@ class PreparedPrecisionBatch:
         """
         with self._facade._lock:
             self._ensure_open()
-            require_precision_schedule(self._calculator._library)
-            require_candidate_action(self._calculator._library)
+            require_precision_fleet(self._calculator._library)
             require_precision_seed_lease_policy(self._calculator._library)
             require_precision_audit_seed_capture(self._calculator._library)
             require_observable_comparison(self._calculator._library)
@@ -932,23 +932,10 @@ class PreparedPrecisionBatch:
                 for value in coordinates:
                     if value is not None:
                         value.setflags(write=False)
-            self._resume()
-            if _native_suspend_admitted(self._owner):
-                self._history.snapshots.require_suspend(self._owner._library)
-            resume_seconds = perf_counter() - started
-            candidate_started = perf_counter()
-            candidate = self._owner.execute(
-                coordinates, strict=False, properties=requested
-            )
-            candidate_seconds = perf_counter() - candidate_started
-            self.resource_plan = self._owner.resource_plan
-            self.resource_diagnostics = deepcopy(self._owner.resource_diagnostics)
-            self._transport = self._owner.ks_transport_diagnostics
-            budget = (
-                self.resource_plan.budget
-                if self.resource_plan is not None
-                else self._calculator._resource_budget
-            )
+            resume_seconds = 0.0
+            candidate = None
+            candidate_seconds = 0.0
+            budget = None
             suspension_seconds = 0.0
             suspension_error = None
             audit_calls = []
@@ -960,21 +947,10 @@ class PreparedPrecisionBatch:
                 atoms: Any = None,
                 requested: frozenset[str] | None = None,
             ) -> Any:
-                nonlocal suspension_seconds, suspension_error
-                if suspension_error is not None:
-                    raise suspension_error
-                if self._owner is not None:
-                    began = perf_counter()
-                    try:
-                        # A failed refresh must not expose a stale pre-export
-                        # snapshot as the candidate's final movement total.
-                        self._transport = (None,) * self.system_count
-                        self._suspend_candidate()
-                    except BaseException as error:
-                        suspension_error = error
-                        raise
-                    finally:
-                        suspension_seconds += perf_counter() - began
+                if self._owner is not None or suspension_error is not None:
+                    raise PrecisionProtocolError(
+                        "native precision fleet requested an independent owner before suspension"
+                    )
                 if index is not None and atoms is not None and requested is not None:
                     native = self._prepare_native_auditor(
                         index, atoms, requested, tighter=tighter
@@ -989,27 +965,193 @@ class PreparedPrecisionBatch:
                     ),
                 )
 
+            active: tuple[int, _PrecisionBatchItem] | None = None
             items = []
-            for original in candidate.items:
-                action = decide_candidate_action(
-                    self._calculator._library,
-                    original.status,
-                    CandidateRetryPolicy.BUDGET_FOCK
-                    if self._facade._budget_fock
-                    else CandidateRetryPolicy.DISABLED,
-                )
-                if action == CandidateAction.PRESERVE_FAILURE:
-                    items.append(original)
-                    continue
-                items.append(
-                    self._validate_item(
-                        original,
+            item_failure_types = (
+                RuntimeError,
+                ValueError,
+                TypeError,
+                ArithmeticError,
+                MemoryError,
+                OSError,
+            )
+
+            def operate(
+                index: int | None,
+                event: PrecisionEvent | PrecisionFleetEvent,
+                candidate_statuses: Any,
+            ) -> int:
+                nonlocal active, candidate, candidate_seconds, budget
+                nonlocal resume_seconds, suspension_seconds, suspension_error
+                if event == PrecisionFleetEvent.CANDIDATE_BATCH:
+                    if index is not None:
+                        raise PrecisionProtocolError(
+                            "native precision fleet gave the candidate batch an item index"
+                        )
+                    self._resume()
+                    if _native_suspend_admitted(self._owner):
+                        self._history.snapshots.require_suspend(self._owner._library)
+                    resume_seconds = perf_counter() - started
+                    candidate_started = perf_counter()
+                    candidate = self._owner.execute(
+                        coordinates, strict=False, properties=requested
+                    )
+                    candidate_seconds = perf_counter() - candidate_started
+                    self.resource_plan = self._owner.resource_plan
+                    self.resource_diagnostics = deepcopy(
+                        self._owner.resource_diagnostics
+                    )
+                    self._transport = self._owner.ks_transport_diagnostics
+                    budget = (
+                        self.resource_plan.budget
+                        if self.resource_plan is not None
+                        else self._calculator._resource_budget
+                    )
+                    if candidate_statuses is None:
+                        raise PrecisionProtocolError(
+                            "native precision fleet omitted candidate status storage"
+                        )
+                    if len(candidate.items) != self.system_count:
+                        raise PrecisionProtocolError(
+                            "native candidate fleet returned the wrong item count"
+                        )
+                    for item_index, candidate_item in enumerate(candidate.items):
+                        candidate_statuses[item_index] = int(candidate_item.status)
+                    return 0
+                if index is None or not 0 <= index < self.system_count:
+                    raise PrecisionProtocolError(
+                        "native precision fleet omitted the current item index"
+                    )
+                if candidate is None:
+                    raise PrecisionProtocolError(
+                        "native precision fleet omitted the candidate batch operation"
+                    )
+                if event in (
+                    PrecisionFleetEvent.SUSPEND_CANDIDATE,
+                    PrecisionFleetEvent.SUSPENSION_FAILURE,
+                ):
+                    began = perf_counter()
+                    try:
+                        if event == PrecisionFleetEvent.SUSPENSION_FAILURE:
+                            if suspension_error is None:
+                                raise PrecisionProtocolError(
+                                    "native precision fleet reported no suspension error"
+                                )
+                            raise suspension_error
+                        if self._owner is None:
+                            raise PrecisionProtocolError(
+                                "native precision fleet repeated candidate suspension"
+                            )
+                        # A failed export must not expose stale movement totals.
+                        self._transport = (None,) * self.system_count
+                        self._suspend_candidate()
+                    except BaseException as error:
+                        suspension_error = error
+                        audit_calls.append(
+                            {
+                                "index": index,
+                                "role": "fp64_audit",
+                                "completed": False,
+                                "seconds": perf_counter() - began,
+                                "error": f"{type(error).__name__}: {error}",
+                            }
+                        )
+                        raise
+                    finally:
+                        if event == PrecisionFleetEvent.SUSPEND_CANDIDATE:
+                            suspension_seconds += perf_counter() - began
+                    return 0
+                if active is None:
+                    session = self._validate_item(
+                        candidate.items[index],
                         coordinates,
                         requested,
                         started,
                         reference_factory,
                         audit_calls,
                     )
+                    active = (index, session)
+                elif index != active[0]:
+                    raise PrecisionProtocolError(
+                        "native precision fleet switched items before publication"
+                    )
+                decision = active[1].operation(event)
+                if event == PrecisionEvent.CLASSIFY:
+                    return 1 - decision
+                return decision
+
+            def publish_failure(original: Any, error: BaseException) -> None:
+                """Record failure diagnostics without retaining solver tracebacks."""
+                validation = (
+                    error.validation
+                    if isinstance(error, PrecisionBudgetError)
+                    else None
+                )
+                if validation is not None:
+                    validation = replace(
+                        validation,
+                        schema_version=2,
+                        endpoint_seconds=None,
+                        timing_scope="shared_batch_endpoint",
+                    )
+                items.append(
+                    replace(
+                        original,
+                        status=_native.STATUS_OUT_OF_MEMORY
+                        if isinstance(error, MemoryError)
+                        else _native.STATUS_NUMERICAL_FAILURE,
+                        status_message=(
+                            f"application precision failed "
+                            f"({type(error).__name__}): {error}"
+                        ),
+                        energy=float("nan"),
+                        forces=None,
+                        converged=False,
+                        precision=None,
+                        precision_validation=validation,
+                        fock_builds=None,
+                    )
+                )
+
+            def publish(index: int, fleet_item: PrecisionFleetItem) -> None:
+                """Detach the selected result and end this item's solver lifetime."""
+                nonlocal active
+                original = candidate.items[index]
+                if fleet_item.outcome == PrecisionFleetOutcome.PRESERVED_FAILURE:
+                    items.append(original)
+                    return
+                session, active = active, None
+                if fleet_item.outcome == PrecisionFleetOutcome.ITEM_FAILED:
+                    if fleet_item.error is None:
+                        raise PrecisionProtocolError(
+                            "native precision fleet failed an item without an exception"
+                        )
+                    publish_failure(original, fleet_item.error)
+                    return
+                if session is None or session[0] != index:
+                    raise PrecisionProtocolError(
+                        "native precision fleet selected an item without operations"
+                    )
+                try:
+                    items.append(session[1].finish(fleet_item.outcome))
+                except PrecisionProtocolError:
+                    raise
+                except item_failure_types as error:
+                    publish_failure(original, error)
+
+            run_precision_fleet(
+                self._calculator._library,
+                self.system_count,
+                CandidateRetryPolicy.BUDGET_FOCK
+                if self._facade._budget_fock
+                else CandidateRetryPolicy.DISABLED,
+                operate,
+                item_failure_types=item_failure_types,
+                publish_item=publish,
+            )
+            if candidate is None:
+                raise PrecisionProtocolError(
+                    "native precision fleet omitted the candidate batch operation"
                 )
             seeds = self._history.snapshots.query(0)
             result = BatchResult(

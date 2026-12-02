@@ -138,7 +138,8 @@ and the shared wall-clock budget bound the remaining search. DFT uses neither
 `--coverage` nor `--max-classes`, which belong to HF shell-class selection.
 The baseline keeps native automatic tiling unless an exact local winner is
 already active. Ordinary CUDA semilocal XC, including global hybrids, now
-defaults to 1024-point SCF and force tiles without a profile. CPU and explicit
+defaults to 1024-point SCF and force tiles without a profile. Compact fitted
+GGA panels on large grids can use 2048 SCF points. CPU and explicit
 resource-plan defaults remain bounded at 256; nonlocal CUDA retains its own
 policy. Explicit user tiles and qualified profile overrides still take
 precedence, and automatic allocation failures retain bounded smaller retries.

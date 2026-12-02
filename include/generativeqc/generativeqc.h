@@ -2128,6 +2128,48 @@ GENERATIVEQC_API generativeqc_status
 generativeqc_cbs_convergence_query_v1(const generativeqc_cbs_convergence_descriptor_v1* descriptor,
                                       generativeqc_cbs_convergence_result_v1* output);
 
+/** Explicit caller tolerances, selected by mask; unset slots are ignored.
+ * Order: SCF energy, SCF density, CC energy, CC residual. */
+typedef struct generativeqc_cbs_solver_overrides_v1 {
+  uint32_t struct_size, abi_version, tolerance_mask, reserved;
+  double tolerances[4];
+} generativeqc_cbs_solver_overrides_v1;
+
+/** Detached CBS solver policy. Configured tolerances preserve explicit inputs
+ * and the existing strict/relaxed behavior; convergence.limits and
+ * unrestricted_limits report effective ceilings. No solver state is owned. */
+typedef struct generativeqc_cbs_solver_policy_v1 {
+  uint32_t struct_size, abi_version, max_iterations, ccsd_max_iterations;
+  generativeqc_cbs_convergence_result_v1 convergence;
+  double restricted_tolerances[4], unrestricted_tolerances[4];
+  generativeqc_correlation_limits_v1 unrestricted_limits;
+} generativeqc_cbs_solver_policy_v1;
+
+/** @native-contract generativeqc_cbs_solver_policy_query_v1
+ * @behavior Resolve CBS solver defaults, explicit tighter controls, physical
+ * reference density and CC residual caps, and unrestricted strict admission
+ * together with the native CBS budget allocation.
+ * @inputs Current ABI headers, a CBS convergence descriptor and caller
+ * tolerance overrides. tolerance_mask bits 0 through 3 select the four
+ * tolerances in SCF energy, SCF density, CC energy, CC residual order.
+ * Present tolerances must be finite and positive; reserved must be zero.
+ * @outputs Atomically publishes the allocation, configured restricted and
+ * unrestricted tolerances, effective ceilings for both spin paths and default
+ * iteration counts. Explicit caller iteration counts remain caller controls.
+ * These stopping controls are not an observable-error certificate.
+ * @errors Malformed controls or allocation return INVALID_ARGUMENT;
+ * incompatible ABI headers return ABI_MISMATCH. Errors leave output unchanged.
+ * @lifetime All pointers are borrowed during the call; no state is retained.
+ * Input and output storage may overlap.
+ * @execution Synchronous host-only policy query. No electronic solve,
+ * context, device, compiler or callback.
+ * @units Energies are Hartree; other gates retain their native solver units.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_cbs_solver_policy_query_v1(
+    const generativeqc_cbs_convergence_descriptor_v1* descriptor,
+    const generativeqc_cbs_solver_overrides_v1* overrides,
+    generativeqc_cbs_solver_policy_v1* output);
+
 /** Optional cost metadata for numerical two-stage HF plan admission. */
 enum {
   GENERATIVEQC_HF_PLAN_SOURCE_COST_PRESENT = 1u << 0,
@@ -2685,6 +2727,71 @@ GENERATIVEQC_API generativeqc_status generativeqc_response_sequence_workspace_v1
 GENERATIVEQC_API generativeqc_status generativeqc_response_sequence_solve_v1(
     const generativeqc_response_sequence_descriptor_v1* descriptor,
     generativeqc_response_sequence_summary_v1* summary);
+
+/** Native-owned independent-RHS controller with the existing bounded recycle policy.
+ * gmres supplies common controls/actions; gmres.rhs and gmres.initial_guess are ignored and
+ * gmres.initial_guess must be NULL. rhs is a signed-stride matrix with dimension rows and
+ * one column per request. The recycle space is local to this call and never retains pointers.
+ * Per-request output arrays have rhs.columns entries and are written only as requests publish.
+ */
+typedef struct generativeqc_response_recycled_sequence_descriptor_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  generativeqc_response_gmres_descriptor_v1 gmres;
+  generativeqc_response_columns_v1 rhs;
+  uint64_t max_numeric_bytes;
+  uint64_t* recycled_vector_counts;
+  uint64_t* workspace_bytes;
+  double* recycling_seconds;
+  generativeqc_response_validate_v1 validate;
+  void* validate_data;
+  generativeqc_response_publish_v1 publish;
+  void* publish_data;
+} generativeqc_response_recycled_sequence_descriptor_v1;
+
+/** Output is valid only on API success. Numeric workspace excludes borrowed RHS storage,
+ * physical operator callbacks/providers and allocator/object metadata. */
+typedef struct generativeqc_response_recycled_sequence_summary_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  int32_t workspace_limited;
+  int32_t rank_deficient_rhs;
+  uint64_t published_count;
+  uint64_t converged_count;
+  uint64_t operator_actions;
+  uint64_t preconditioner_actions;
+  uint64_t rhs_rank;
+  uint64_t peak_workspace_bytes;
+  uint64_t retained_solution_basis_bytes;
+  uint64_t rank_workspace_bytes;
+  uint64_t staging_peak_bytes;
+} generativeqc_response_recycled_sequence_summary_v1;
+
+/** @native-contract generativeqc_response_recycled_sequence_solve_v1
+ * @behavior Run independent RHS GMRES requests in order, carrying a bounded native recycle
+ * space between converged solves. Rank diagnostics, admission, projection, replacement and
+ * the per-RHS controller loop stay inside the response owner; physical actions remain the
+ * caller's nonsymmetric method callbacks and every solve accepts only a fresh true residual.
+ * @inputs Full-size current-ABI descriptor and initialized summary. RHS is finite FP64 storage
+ * matching dimension x request count. max_numeric_bytes bounds the response-side workspace
+ * after the caller has accounted for its retained RHS allocation. The nested GMRES workspace
+ * remains an independent per-solve cap. The validate callback is run before numeric work and
+ * at request/publication boundaries.
+ * @outputs Publishes each result in order and writes the summary on API success only. Capacity
+ * refusal returns allocation-free WORKSPACE_LIMIT diagnostics, preserving any admitted prefix.
+ * Per-request recycle-count/workspace/time arrays are caller-owned diagnostics.
+ * @lifetime Borrows arrays and callbacks synchronously. Result views expire when publish
+ * returns; the native recycle space and all staging are destroyed before this function exits.
+ * Earlier callback side effects are not rolled back on later callback failure.
+ * @errors Invalid shapes/strides/options return INVALID_ARGUMENT; bad headers return
+ * ABI_MISMATCH; callback statuses propagate; allocation failures return OUT_OF_MEMORY. A
+ * failed selected native call never retries a Python controller.
+ * @execution Synchronous CPU response control. No method symmetry, physical operator, CUDA
+ * execution or complete endpoint allocation is inferred by this generic controller.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_response_recycled_sequence_solve_v1(
+    const generativeqc_response_recycled_sequence_descriptor_v1* descriptor,
+    generativeqc_response_recycled_sequence_summary_v1* summary);
 
 /** Query whether a method is currently executable. */
 /** @native-contract generativeqc_method_available

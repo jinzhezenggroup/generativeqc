@@ -1,12 +1,15 @@
 # DFT Hessian and HVP execution contract
 
-This page describes second-order MethodIR source rules and the
-stationary executor, including the bounded public molecular
-endpoint. An available functional or first derivative never implies
-a qualified second-order method/backend combination.
-The [RHF term map](hessian.md) remains the conventional
-Hartree–Fock derivation; [Reference](../reference/capabilities.md)
-is the user-facing source for capability admission.
+The stationary executor assembles analytic Cartesian Hessians and
+Hessian-vector products from the derivative sources declared by MethodIR.
+For public calls and capability checks, use the
+[Hessian user guide](../user/hessians.md). The [RHF term map](hessian.md)
+gives the corresponding Hartree–Fock derivation.
+
+- [Stationary plan](#stationary-dft-plan-and-molecular-execution): primitive rules and the molecular execution boundary.
+- [CPU endpoint](#linked-native-cpu-hessian-endpoint): linked inventory, native CPKS, and generated derivative sources.
+- [ωB97M-V execution](#wb97m-v-compiler-ad-molecular-execution): CUDA AOT selection, stationary composition, and CLI integration.
+- [Qualified execution boundary](#qualified-execution-boundary): the distinction between source planning and supported molecular execution.
 
 ## Stationary DFT plan and molecular execution
 
@@ -1839,18 +1842,23 @@ acceptance gates still apply. Other affine-lowering consumers retain the
 materializing/ordered schedule unless they explicitly select these options.
 
 Full native CUDA Hessians may retain a bounded CPKS operator in occupied–virtual
-space. Columns are physical native CUDA actions on unit rotations; subsequent
-columns still use GMRES with the requested controls. The final physical Fock
-is used to recompute the compiler-generated stationarity residual, which must
-pass the original unpreconditioned tolerance before D/W publication. A cached
+space. A complete builder projects compatible local XC and integral operators
+directly into that space. The bounded unit-rotation builder otherwise uses
+physical native CUDA actions, with a partial XC seed when available. Columns
+not accepted from a factor proposal use GMRES with the requested controls. The
+final physical Fock recomputes the compiler-generated stationarity residual,
+which must pass the original unpreconditioned tolerance before D/W publication. A cached
 matvec residual alone cannot qualify a solution. The cache borrows the exact
 live frame/provider/device/stream and must be reset before replacing them.
 The unit-column cache remains subordinate to its response and aggregate budgets.
 When the FP64 complete projection passes its separate grid and integral work
-checks, the matrix can use the remaining aggregate device lease. If the
-complete builder cannot retain scratch, its matrix lease is released instead
-of building one unit rotation at a time. Setting `max_resident_cpks_bytes` to
-zero, insufficient capacity or an optional allocation failure retains ordinary
+checks, the matrix can use the remaining aggregate device lease. A complete
+Direct builder that cannot retain its rows or scratch can use a unit-column
+cache only if it independently fits the replay work and memory bounds.
+Otherwise the matrix lease is released. A bounded FP64 Cholesky factor may
+propose a starting solution but does not replace the residual gate. Setting
+`max_resident_cpks_bytes` to zero, insufficient capacity or an optional
+allocation failure retains ordinary
 physical GMRES. For the strict
 FP64 Direct Cartesian LDA/PBE RKS domain, the default dense solve reuses one
 stream-bound graph with or without the cached operator. The per-column true
@@ -1970,6 +1978,14 @@ a third panel. Byte, work, or allocation refusal keeps the canonical replay.
 This lease is not used by standalone HVPs, DF, UKS, range-separated exchange,
 or ordinary energy and forces. The CLI reports its retained bytes and aggregate
 product bound separately from exact integral evaluations.
+The dense-only FP64 builder also accepts those rows in the canonical AO
+frame, provided fixed-point XC exposes compatible transition features and
+the row build and two tiled half transforms fit the declared work and memory
+bounds. For spherical orbitals it transforms only the MO coefficients and
+keeps an independent canonical physical AO replay. The projection contracts
+the signed full-range `J + exchange_coefficient * K` specified by the accepted
+Fock graph. This path does not project fitted exchange, range corrections, or
+nonlocal XC.
 For admitted single-system DF sources, a read-only source seam borrows
 the immutable raw-integral source and actual whitening operator. Raw values are
 generated directly into separate response storage without device switching or

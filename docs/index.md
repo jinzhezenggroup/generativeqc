@@ -1,6 +1,7 @@
 # GenerativeQC documentation
 
-Choose a guide based on what you want to do:
+Start with [installation](user/installation.md) and the
+[first energy-and-force calculation](user/quickstart.md).
 
 - [Learn quantum chemistry](learn/index.md) — charge, spin, basis sets, SCF, DFT and derivatives.
 - [User Guide](user/index.md) — installation, methods and calculations.
@@ -11,16 +12,7 @@ Choose a guide based on what you want to do:
 
 ## Build the documentation
 
-From the repository root:
-
-```console
-python -m pip install -r docs/requirements.txt
-python -m sphinx -b html docs docs/_build/html
-```
-
-The generated HTML is in `docs/_build/html/`. The [Python API](reference/api.md)
-and [method table](public_methods.md) are generated from the code. Machine-readable
-outputs retain their existing paths; see [generated files](maintainer/generated-files.md).
+See [build and check the documentation](maintainer/generated-files.md#build-and-check-the-documentation).
 
 ```{toctree}
 :hidden:
@@ -33,15 +25,4 @@ reference/index
 developer/index
 maintainer/index
 agent/index
-```
-
-```{toctree}
-:hidden:
-:maxdepth: 1
-:caption: Generated and root reference
-
-public_methods
-libxc_bulk_import
-libxc_maple_coverage
-cuda_ownership/README
 ```

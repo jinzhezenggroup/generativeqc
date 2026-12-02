@@ -289,7 +289,6 @@ struct ActionCounts {
 // flag. The generated maps must never clear a previous Direct failure.
 constexpr unsigned status_count = 3;
 constexpr std::size_t minimum_windowed_direct_row_nao = 97;
-constexpr std::size_t transition_tile_points = 128;
 constexpr std::uint64_t transition_product_limit = 64ULL << 30;
 // A wide FP64 semilocal operator can reuse this projection across every
 // Cartesian solve; keep its one-time dense work independently bounded.
@@ -298,6 +297,7 @@ constexpr std::uint64_t complete_fitted_product_limit = 40ULL << 40;
 // Keep the one-time fitted Coulomb seed independently bounded.
 constexpr std::uint64_t fitted_coulomb_work_limit = 160ULL << 30;
 constexpr std::uint64_t transition_correction_limit = 2ULL << 20;
+constexpr std::uint64_t complete_direct_correction_limit = 32ULL << 20;
 constexpr std::size_t direct_transform_tile = 64;
 constexpr std::size_t direct_occupied_tile = 16;
 constexpr std::uint64_t direct_transform_product_limit = 1ULL << 40;
@@ -390,17 +390,19 @@ __global__ void gather_fitted_slice(const double* raw, double* slice, std::size_
     slice[index] = raw[index * naux + auxiliary];
 }
 
-/** Expand one symmetric AO matrix per tile entry. The input has one
- * contiguous packed AO triangle per slice (an AO pair or an OV rotation). */
-__global__ void unpack_coulomb_slices(const double* input, double* output, std::size_t stride,
-                                      std::size_t nao, std::size_t elements) {
+/** Expand the packed AO triangle of each slice. On the first transform the
+ * signed J/K combination is formed in registers, not as a third row table. */
+__global__ void unpack_response_slices(const double* input, const double* exchange,
+                                       double exchange_scale, double* output, std::size_t stride,
+                                       std::size_t nao, std::size_t elements) {
   const auto plane = nao * nao;
   for (auto index = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; index < elements;
        index += std::size_t(gridDim.x) * blockDim.x) {
     const auto slice = index / plane;
     const auto row = index % nao, column = (index % plane) / nao;
     const auto high = row > column ? row : column, low = row > column ? column : row;
-    output[index] = input[slice * stride + high * (high + 1) / 2 + low];
+    const auto pair = slice * stride + high * (high + 1) / 2 + low;
+    output[index] = exchange ? fma(exchange_scale, exchange[pair], input[pair]) : input[pair];
   }
 }
 
@@ -503,6 +505,7 @@ struct CudaKsWb97mvResponse::Impl {
   MetricProjection metric_projection;
   transition_integer::Workspace integer_projection;
   std::size_t transition_occupied{}, transition_tile{};
+  bool complete_direct_transition{};
   std::uint64_t transition_products{};
   double *coulomb{}, *exchange{}, *long_range{}, *primary{}, *potential{}, *candidate{}, *zero{},
       *fitted_panel{}, *range_whitened{}, *seed{}, *exchange_coefficient{}, *range_coefficient{},
@@ -591,8 +594,28 @@ struct CudaKsWb97mvResponse::Impl {
            spec.coulomb.present && !spec.exchange.present;
   }
 
+  std::size_t direct_projection_order() const noexcept {
+    const auto rows = scf::cuda_direct_response_rows(direct, stream);
+    if (rows.coulomb) return rows.order;
+    const auto& spec = source.primary->strategy().spec;
+    const auto max_products = static_cast<std::size_t>(std::min<std::uint64_t>(
+        options.max_direct_eri_evaluations, std::numeric_limits<std::size_t>::max()));
+    const auto order = scf::cuda_direct_jk_response_pair_order(
+        direct, spec.exchange.present, options.max_resident_integral_bytes, max_products);
+    if (order) return order;
+    // Pure wide Cartesian J can build its rows in windows instead of keeping
+    // the full canonical values live alongside the rows.
+    scf::DirectResponseRowCapacity capacity;
+    return can_defer_coulomb_audit() && source.nao >= minimum_windowed_direct_row_nao &&
+                   source.primary->system().basis_representation == core::kCartesianBasis &&
+                   scf::direct_response_row_capacity(
+                       source.nao, options.max_resident_integral_bytes, max_products, capacity)
+               ? source.nao
+               : 0;
+  }
+
   generativeqc_status prepare_resident(std::string& detail, bool repeated_rhs = false,
-                                       bool dense_only = false) {
+                                       bool dense_only = false, bool project_direct = false) {
     if (!direct) return GENERATIVEQC_STATUS_SUCCESS;
     const auto base_bytes = scf::cuda_direct_jk_plan_diagnostic(direct).device_bytes;
     auto remaining = std::min(options.max_resident_integral_bytes,
@@ -659,6 +682,7 @@ struct CudaKsWb97mvResponse::Impl {
     receipt.resident_source_evaluations = diagnostic.resident_values_completed;
     receipt.device_bytes = arena_bytes + grid_provider_bytes + diagnostic.device_bytes;
     if (repeated_rhs && !fitted && !source.correction && source.spins == 1 &&
+        (project_direct || molecule::cartesian_ao_count(source.primary->system()) == source.nao) &&
         spec.coulomb.present &&
         (!spec.exchange.present || spec.exchange.op == scf::FockOperator::FullRange)) {
       const auto allowance =
@@ -668,6 +692,11 @@ struct CudaKsWb97mvResponse::Impl {
                                                           max_products, receipt.resident_pair_bytes,
                                                           pair_product_bound, detail);
       if (result != GENERATIVEQC_STATUS_SUCCESS) return optional(result);
+      if (scf::cuda_direct_response_rows(direct, stream).ao_transform) {
+        // The OV builder transforms coefficients instead of the quartic table.
+        // Keep physical AO replay independent and retain its canonical values.
+        pair_product_bound = 0;
+      }
       if (pair_product_bound && !spec.exchange.present && source.nao > 96) {
         // Only this private response plan uses the rows. The enclosing
         // transaction audits the reconstruction before admitting an action.
@@ -1309,7 +1338,7 @@ const char* CudaKsWb97mvResponse::failure_check() const noexcept {
 
 generativeqc_status CudaKsWb97mvResponse::retain_integrals(std::size_t maximum_additional_bytes,
                                                            bool repeated_rhs, std::string& detail,
-                                                           bool dense_only) {
+                                                           bool dense_only, bool project_direct) {
   if (!impl_ || !impl_->ready || impl_->used || impl_->receipt.resident_integral_bytes) {
     detail = "optional integral admission requires an unused prepared response owner";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
@@ -1320,7 +1349,7 @@ generativeqc_status CudaKsWb97mvResponse::retain_integrals(std::size_t maximum_a
     const auto remaining = owner.options.max_device_bytes - owner.receipt.device_bytes;
     owner.options.max_device_bytes =
         owner.receipt.device_bytes + std::min(remaining, maximum_additional_bytes);
-    const auto result = owner.prepare_resident(detail, repeated_rhs, dense_only);
+    const auto result = owner.prepare_resident(detail, repeated_rhs, dense_only, project_direct);
     if (result != GENERATIVEQC_STATUS_SUCCESS) {
       owner.ready = false;
       return result;
@@ -1356,18 +1385,18 @@ cudaError_t CudaKsWb97mvResponse::retain_fixed_grid_points(std::size_t max_bytes
 }
 
 cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::CudaCpksShape& shape,
-                                                            std::size_t max_bytes) noexcept {
+                                                            std::size_t max_bytes,
+                                                            bool direct_projection) noexcept {
   if (!impl_ || !impl_->ready || impl_->used) return cudaErrorInvalidResourceHandle;
   auto& owner = *impl_;
   const auto axes = owner.grid.transition_axes();
   const auto points = owner.reference.shape().points;
   const auto occupied = shape.occupied[0];
-  const bool direct_projection = can_seed_direct_operator(shape);
   const bool complete = can_seed_fitted_operator(shape) || direct_projection;
-  if (direct_projection && !scf::cuda_direct_coulomb_rows(owner.direct, owner.stream).values)
-    return cudaSuccess;
+  const auto rows = scf::cuda_direct_response_rows(owner.direct, owner.stream);
+  if (direct_projection && (!rows.coulomb || !can_seed_direct_operator(shape))) return cudaSuccess;
   if (owner.transition_workspace || shape.spins != 1 || owner.source.spins != 1 ||
-      shape.nao != owner.source.nao || shape.nao < 32 || (shape.nao > 96 && !complete) ||
+      shape.nao != owner.source.nao || (!complete && (shape.nao < 32 || shape.nao > 96)) ||
       !occupied || occupied >= shape.nao || points < 4096 || (axes != 4 && axes != 5) ||
       (owner.fitted && axes != 5 && !complete) || owner.source.correction ||
       owner.expected.identity.model.nonlocal_grid)
@@ -1378,16 +1407,17 @@ cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::Cuda
                      : axes == 5 && shape.nao > 64 ? wide_r2scan_transition_product_limit
                                                    : transition_product_limit;
   if (points > limit / products_per_point) return cudaSuccess;
-  const auto tile =
-      complete && shape.nao <= 128 ? transition_tile_points / 2 : transition_tile_points;
-  const auto pairs = shape.nao * (shape.nao + 1) / 2;
+  const auto tile = projection_capacity::transition_tile_points(complete, shape.nao);
   const auto occupied_tile = std::min(occupied, direct_occupied_tile);
   const auto tile_rotations = occupied_tile * (shape.nao - occupied);
   std::size_t coulomb_elements{};
   if (direct_projection) {
-    coulomb_elements =
-        pairs * tile_rotations +
-        direct_transform_tile * (2 * owner.matrix + shape.nao * occupied + tile_rotations);
+    const auto pairs = rows.order * (rows.order + 1) / 2;
+    // The rectangular orbital frame is only needed for a transformed basis.
+    coulomb_elements = pairs * tile_rotations +
+                       direct_transform_tile *
+                           (2 * rows.order * rows.order + rows.order * occupied + tile_rotations) +
+                       (rows.ao_transform ? rows.order * shape.nao : 0);
   } else if (complete) {
     std::size_t half_elements{}, projected_elements{};
     if (!runtime::checked_multiply(shape.nao, occupied, half_elements) ||
@@ -1421,6 +1451,7 @@ cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::Cuda
   }
   owner.transition_occupied = occupied;
   owner.transition_tile = tile;
+  owner.complete_direct_transition = direct_projection;
   owner.transition_products = products_per_point * points;
   owner.receipt.transition_workspace_bytes = bytes;
   owner.receipt.device_bytes += bytes;
@@ -1448,25 +1479,25 @@ bool CudaKsWb97mvResponse::can_seed_fitted_operator(
 
 bool CudaKsWb97mvResponse::can_seed_direct_operator(
     const response::CudaCpksShape& shape) const noexcept {
-  if (!impl_ || !impl_->ready || !impl_->options.grid.wide_cartesian_grid || impl_->fitted ||
-      !impl_->direct || shape.spins != 1 || shape.nao != impl_->source.nao || shape.nao <= 96 ||
-      !shape.occupied[0] || shape.occupied[0] >= shape.nao ||
-      impl_->source.primary->strategy().spec.exchange.present || impl_->source.correction ||
-      impl_->expected.identity.model.nonlocal_correlation ||
-      !impl_->options.grid.supports_wide_cartesian_grid())
+  if (!impl_ || !impl_->ready || impl_->fitted || !impl_->direct || shape.spins != 1 ||
+      shape.nao != impl_->source.nao || !shape.occupied[0] || shape.occupied[0] >= shape.nao ||
+      impl_->source.correction || impl_->expected.identity.model.nonlocal_correlation ||
+      impl_->expected.identity.model.nonlocal_grid)
     return false;
-  scf::DirectResponseRowCapacity capacity;
-  const auto max_products = static_cast<std::size_t>(std::min<std::uint64_t>(
-      impl_->options.max_direct_eri_evaluations, std::numeric_limits<std::size_t>::max()));
-  if (!scf::direct_response_row_capacity(shape.nao, impl_->options.max_resident_integral_bytes,
-                                         max_products, capacity))
+  // The accepted MethodIR Fock spec authenticates unit full-range J and an
+  // optional signed, full-range exact K. Other operator compositions use replay.
+  const auto order = impl_->direct_projection_order();
+  if (!order) return false;
+  const auto code = impl_->options.grid.functional_code;
+  if (code != semilocal_family_code(SemilocalFamily::Pbe) &&
+      code != semilocal_family_code(SemilocalFamily::B3lyp) &&
+      code != semilocal_family_code(SemilocalFamily::R2scan))
     return false;
   const auto occupied = shape.occupied[0], rotations = occupied * (shape.nao - occupied);
-  const auto pairs = capacity.pairs;
+  const auto pairs = order * (order + 1) / 2;
   const auto tiles = 1 + (occupied - 1) / direct_occupied_tile;
   const auto points = impl_->reference.shape().points;
-  const auto axes =
-      impl_->options.grid.functional_code == semilocal_family_code(SemilocalFamily::R2scan) ? 5 : 4;
+  const auto axes = code == semilocal_family_code(SemilocalFamily::R2scan) ? 5 : 4;
   // The two AO-to-OV contractions run once per pair and once per OV rotation.
   // Occupied tiles repeat the packed-input gather, not the GEMM terms.
   const auto within = [](std::size_t limit, std::initializer_list<std::size_t> factors) {
@@ -1477,8 +1508,8 @@ bool CudaKsWb97mvResponse::can_seed_direct_operator(
          within(complete_fitted_product_limit,
                 {points, static_cast<std::size_t>(axes), rotations, rotations}) &&
          within(direct_transform_product_limit,
-                {pairs + rotations, shape.nao, shape.nao * occupied + rotations}) &&
-         within(direct_transform_gather_limit, {pairs * tiles + rotations, shape.nao, shape.nao});
+                {pairs + rotations, order, order * occupied + rotations}) &&
+         within(direct_transform_gather_limit, {pairs * tiles + rotations, order, order});
 }
 
 bool CudaKsWb97mvResponse::has_transition_builder() const noexcept {
@@ -1646,8 +1677,19 @@ cudaError_t CudaKsWb97mvResponse::seed_local_xc(void* context, const response::C
   runtime::cuda_trace::trace_counter("cpks_transition_correction_points",
                                      std::max(correction_points, 0));
   runtime::cuda_trace::trace_counter("cpks_transition_point_tile", owner.transition_tile);
+  auto correction_budget = transition_correction_limit;
+  if (owner.complete_direct_transition) {
+    // Unlike partial XC seeding, a complete seed avoids repeated physical
+    // solves. Budget up to four point sweeps per nuclear RHS for exact
+    // directional XC repairs, but cap that one-time work independently.
+    const auto atoms = owner.reference.shape().atoms;
+    const auto sweeps = 12 * std::min<std::uint64_t>(atoms, complete_direct_correction_limit);
+    const auto point_work = std::min<std::uint64_t>(points, complete_direct_correction_limit);
+    correction_budget = std::clamp(sweeps * point_work, transition_correction_limit,
+                                   complete_direct_correction_limit);
+  }
   if (correction_points < 0 ||
-      static_cast<std::uint64_t>(correction_points) > transition_correction_limit / rotations)
+      static_cast<std::uint64_t>(correction_points) > correction_budget / rotations)
     return cudaErrorNotSupported;
   std::uint64_t products{};
   const bool triangle =
@@ -1843,48 +1885,65 @@ cudaError_t CudaKsWb97mvResponse::seed_direct_operator(void* context,
   if (!self.can_seed_direct_operator(shape) || !self.has_transition_builder())
     return cudaErrorNotSupported;
   auto& owner = *self.impl_;
-  const auto rows = scf::cuda_direct_coulomb_rows(owner.direct, stream);
-  if (!rows.values) return cudaErrorNotSupported;
+  const auto rows = scf::cuda_direct_response_rows(owner.direct, stream);
+  const auto& spec = owner.source.primary->strategy().spec;
+  if (!rows.coulomb || static_cast<bool>(rows.exchange) != spec.exchange.present)
+    return cudaErrorNotSupported;
   auto error = runtime::cuda_trace::trace_call("hessian_cpks_seed_grid", stream, [&] {
     return seed_local_xc(context, shape, reference, matrix, stream);
   });
   if (error != cudaSuccess) return error;
 
-  runtime::cuda_trace::TraceRegion coulomb_trace("hessian_cpks_seed_direct_j", stream);
-  const auto nao = static_cast<int>(shape.nao), occupied = static_cast<int>(shape.occupied[0]);
-  const auto virtuals = nao - occupied, rotations = occupied * virtuals;
-  const std::size_t pairs = shape.nao * (shape.nao + 1) / 2;
+  runtime::cuda_trace::TraceRegion direct_trace(
+      rows.exchange ? "hessian_cpks_seed_direct_jk" : "hessian_cpks_seed_direct_j", stream);
+  const auto public_order = static_cast<int>(shape.nao), nao = static_cast<int>(rows.order);
+  const auto occupied = static_cast<int>(shape.occupied[0]);
+  const auto virtuals = public_order - occupied, rotations = occupied * virtuals;
+  const auto pairs = rows.order * (rows.order + 1) / 2;
   const auto half_size = nao * occupied;
   const auto occupied_tile = std::min(occupied, static_cast<int>(direct_occupied_tile));
   const auto tile_rotations = occupied_tile * virtuals;
   auto* intermediate = static_cast<double*>(owner.transition_workspace);
   auto* slices = intermediate + pairs * tile_rotations;
-  auto* half = slices + direct_transform_tile * owner.matrix;
+  const auto slice_size = rows.order * rows.order;
+  const auto frame_size = rows.order * shape.nao;
+  auto* half = slices + direct_transform_tile * slice_size;
   auto* projected = half + direct_transform_tile * half_size;
   auto* mo = projected + direct_transform_tile * tile_rotations;
   const auto* virtual_coefficients = mo + half_size;
-  const auto frames = direct_transform_tile * owner.matrix;
-  repeat_orbital_frame<<<maps::blocks(frames), 128, 0, stream>>>(reference.coefficients, mo,
-                                                                 owner.matrix, frames);
-  if ((error = cudaGetLastError()) != cudaSuccess) return error;
+  const auto frames = direct_transform_tile * frame_size;
   constexpr double one = 1, zero = 0, four = 4;
-  const auto transform = [&](const double* input, std::size_t stride, int count, int first_occupied,
-                             int occupied_count, double* output, const double* scale,
-                             const double* beta) -> cudaError_t {
-    const auto elements = count * owner.matrix;
-    unpack_coulomb_slices<<<maps::blocks(elements), 128, 0, stream>>>(input, slices, stride, nao,
-                                                                      elements);
+  auto& blas = owner.transition_blas;
+  const auto* frame = reference.coefficients;
+  if (rows.ao_transform) {
+    // If D_cart = T^T D_public T, each MO column needs just T^T C_public.
+    // Project in the canonical frame without a four-index AO transformation.
+    auto* canonical_mo = mo + frames;
+    if (blas.product(true, false, nao, public_order, public_order, &one, rows.ao_transform,
+                     public_order, frame, public_order, &zero, canonical_mo,
+                     nao) != CUBLAS_STATUS_SUCCESS)
+      return cudaErrorNotSupported;
+    owner.receipt.direct_projection_products += frame_size * shape.nao;
+    frame = canonical_mo;
+  }
+  repeat_orbital_frame<<<maps::blocks(frames), 128, 0, stream>>>(frame, mo, frame_size, frames);
+  if ((error = cudaGetLastError()) != cudaSuccess) return error;
+  const auto transform = [&](const double* input, const double* exchange, std::size_t stride,
+                             int count, int first_occupied, int occupied_count, double* output,
+                             const double* scale, const double* beta) -> cudaError_t {
+    const auto elements = count * slice_size;
+    unpack_response_slices<<<maps::blocks(elements), 128, 0, stream>>>(
+        input, exchange, spec.exchange.coefficient, slices, stride, nao, elements);
     if (const auto launch = cudaGetLastError(); launch != cudaSuccess) return launch;
-    auto& blas = owner.transition_blas;
     const auto half_stride = nao * occupied_count;
     const auto rotation_stride = virtuals * occupied_count;
-    if (blas.product_strided(false, false, nao, occupied_count, nao, &one, slices, nao,
-                             owner.matrix, mo + first_occupied * nao, nao, owner.matrix, &zero,
-                             half, nao, half_stride, count) != CUBLAS_STATUS_SUCCESS)
+    if (blas.product_strided(false, false, nao, occupied_count, nao, &one, slices, nao, slice_size,
+                             mo + first_occupied * nao, nao, frame_size, &zero, half, nao,
+                             half_stride, count) != CUBLAS_STATUS_SUCCESS)
       return cudaErrorNotSupported;
     owner.receipt.direct_projection_products += std::uint64_t(count) * nao * half_stride;
     const auto status = blas.product_strided(
-        true, false, virtuals, occupied_count, nao, scale, virtual_coefficients, nao, owner.matrix,
+        true, false, virtuals, occupied_count, nao, scale, virtual_coefficients, nao, frame_size,
         half, nao, half_stride, beta, output, virtuals, rotation_stride, count);
     if (status != CUBLAS_STATUS_SUCCESS) return cudaErrorNotSupported;
     owner.receipt.direct_projection_products += std::uint64_t(count) * nao * rotation_stride;
@@ -1901,8 +1960,10 @@ cudaError_t CudaKsWb97mvResponse::seed_direct_operator(void* context,
     for (std::size_t start = 0; start < pairs && error == cudaSuccess;
          start += direct_transform_tile) {
       const auto count = std::min(pairs - start, direct_transform_tile);
-      error = transform(rows.values + start * rows.stride, rows.stride, static_cast<int>(count),
-                        first, occupied_count, projected, &one, &zero);
+      const auto offset = start * rows.stride;
+      error = transform(rows.coulomb + offset, rows.exchange ? rows.exchange + offset : nullptr,
+                        rows.stride, static_cast<int>(count), first, occupied_count, projected,
+                        &one, &zero);
       if (error != cudaSuccess) break;
       const dim3 blocks((columns + 31) / 32, (count + 31) / 32);
       transpose_coulomb_window<<<blocks, dim3(32, 8), 0, stream>>>(projected, intermediate + start,
@@ -1912,8 +1973,8 @@ cudaError_t CudaKsWb97mvResponse::seed_direct_operator(void* context,
     for (std::size_t start = 0; start < columns && error == cudaSuccess;
          start += direct_transform_tile) {
       const auto count = std::min(columns - start, direct_transform_tile);
-      error = transform(intermediate + start * pairs, pairs, static_cast<int>(count), 0, occupied,
-                        matrix + (first * virtuals + start) * rotations, &four, &one);
+      error = transform(intermediate + start * pairs, nullptr, pairs, static_cast<int>(count), 0,
+                        occupied, matrix + (first * virtuals + start) * rotations, &four, &one);
     }
   }
   const auto settled = cudaStreamSynchronize(stream);

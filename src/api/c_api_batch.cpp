@@ -375,7 +375,8 @@ static generativeqc_status prepare_batch(
       else if (direct_cpu_host_admission)
         direct_cpu_host_admission->append(systems[i]->data);
       else if (cuda_host_inventory)
-        cuda_host_inventory->append(systems[i]->data);
+        cuda_host_inventory->append(systems[i]->data,
+                                    generativeqc::api::native_auxiliary_basis(*descriptor));
       else
         native_systems.push_back(systems[i]->data);
       atom_counts.push_back(static_cast<std::uint32_t>(systems[i]->data.atoms.size()));

@@ -15,6 +15,7 @@ from generativeqc import CBSBasis, CCSDTCBSCalculator, Result
 from generativeqc import cbs as cbs_module
 
 if TYPE_CHECKING:
+    from pathlib import Path
     from typing import Any
 
     from generativeqc import BasisSet
@@ -25,7 +26,7 @@ ATOMS = (("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.4)))
 
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
 def test_cbs_rejects_external_budget_before_loading_execution(
-    bases: tuple[CBSBasis, CBSBasis], device: str, monkeypatch: pytest.MonkeyPatch
+    device: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Never reinterpret a global cap as just correlation workspace."""
     from generativeqc import ResourceBudget
@@ -33,10 +34,15 @@ def test_cbs_rejects_external_budget_before_loading_execution(
     def reject_runtime_load(**_options: object) -> None:
         pytest.fail("unsupported CBS budget initialized the runtime")
 
+    def reject_catalog_query(*_args: object, **_options: object) -> None:
+        pytest.fail("unsupported CBS budget selected a native basis catalog")
+
     monkeypatch.setattr(cbs_module._native, "load_library", reject_runtime_load)
+    monkeypatch.setattr(cbs_module, "resolve_record_if_selected", reject_catalog_query)
+    inline_bases = (CBSBasis("sto-3g", 2), CBSBasis("def2-svp", 3))
     with pytest.raises(NotImplementedError, match="external ResourceBudget"):
         CCSDTCBSCalculator(
-            bases,
+            inline_bases,
             device=device,
             calculator_options={"resource_budget": ResourceBudget(device_bytes=1024)},
         )
@@ -661,6 +667,149 @@ def test_basis_contracts(bases: tuple[CBSBasis, CBSBasis]) -> None:
     with pytest.raises(NotImplementedError, match="nuclear charges"):
         element = replace(bases[0].basis.elements[0], nuclear_charge=2)
         CBSBasis(replace(bases[0].basis, elements=(element,)), 2)
+
+
+def test_cbs_binds_builtin_records_from_the_selected_catalog(
+    policy_library: ctypes.CDLL, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use complete selected-library records while preserving canonical identity."""
+    from generativeqc import _basis_builtin, _model_resolution
+
+    if (
+        getattr(policy_library, "generativeqc_builtin_basis_record_query_v1", None)
+        is None
+    ):
+        pytest.skip("requires the selected library's complete basis-record query")
+
+    low = CBSBasis("STO_3G", 2)
+    high = CBSBasis("DEF2_SVP", 3)
+    expected_low = _basis_builtin.resolve_record(policy_library, "sto-3g", "spherical")
+    alias_low = _basis_builtin.resolve_record(policy_library, "STO_3G", "spherical")
+    expected_high = _basis_builtin.resolve_record(
+        policy_library, "def2-svp", "spherical"
+    )
+    expected_correction = _basis_builtin.resolve_record(
+        policy_library, "def2-tzvp", "spherical"
+    )
+    cartesian = _basis_builtin.resolve_record(policy_library, "STO_3G", "cartesian")
+    expected_auxiliary_low = _basis_builtin.resolve_record(
+        policy_library, "def2-svp", "spherical"
+    )
+    expected_auxiliary_high = _basis_builtin.resolve_record(
+        policy_library, "def2-tzvp", "spherical"
+    )
+    assert expected_low.identity == alias_low.identity
+    assert expected_low.identity != cartesian.identity
+
+    def forbidden_portable(*_args: object, **_options: object) -> None:
+        pytest.fail("selected CBS basis record reopened portable metadata")
+
+    monkeypatch.setattr(
+        cbs_module._native, "load_library", lambda **_options: policy_library
+    )
+    monkeypatch.setattr(cbs_module, "snapshot_basis", forbidden_portable)
+    monkeypatch.setattr(_model_resolution, "_basis_pack", forbidden_portable)
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", forbidden_portable)
+    workflow = CCSDTCBSCalculator(
+        (low, high),
+        correction_basis="DEF2_TZVP",
+        auxiliary_bases=("DEF2_SVP", "DEF2_TZVP"),
+        correction_auxiliary_basis="DEF2_TZVP",
+        device="cuda",
+    )
+
+    assert workflow.mp2_bases[0].basis.identity == expected_low.identity
+    assert workflow.mp2_bases[0].basis.name == "sto-3g"
+    assert workflow.mp2_bases[1].basis.identity == expected_high.identity
+    assert workflow.correction_basis.identity == expected_correction.identity
+    assert (
+        workflow._auxiliary_bases[expected_low.identity].identity
+        == expected_auxiliary_low.identity
+    )
+    assert (
+        workflow._auxiliary_bases[expected_high.identity].identity
+        == expected_auxiliary_high.identity
+    )
+    assert (
+        workflow._auxiliary_bases[expected_correction.identity].identity
+        == expected_auxiliary_high.identity
+    )
+
+
+def test_cbs_selected_basis_refusal_and_identity_change_are_final(
+    bases: tuple[CBSBasis, CBSBasis],
+    policy_library: ctypes.CDLL,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Selected-catalog failures cannot be hidden by portable metadata fallback."""
+    from generativeqc import _basis_builtin
+
+    monkeypatch.setattr(
+        cbs_module._native, "load_library", lambda **_options: policy_library
+    )
+
+    def forbidden_portable(*_args: object, **_options: object) -> None:
+        pytest.fail("selected CBS basis refusal retried portable metadata")
+
+    monkeypatch.setattr(cbs_module, "snapshot_basis", forbidden_portable)
+
+    def reject_selected_basis(*_args: object, **_options: object) -> None:
+        raise NotImplementedError("selected catalog refused the CBS basis")
+
+    monkeypatch.setattr(cbs_module, "resolve_record_if_selected", reject_selected_basis)
+    with pytest.raises(NotImplementedError, match="selected catalog refused"):
+        CCSDTCBSCalculator(bases)
+
+    changed = replace(bases[0].basis, representation="cartesian")
+    monkeypatch.setattr(
+        cbs_module,
+        "resolve_record_if_selected",
+        lambda _library, selector, _representation: (
+            changed
+            if selector == "sto-3g"
+            else _basis_builtin.resolve_record(policy_library, selector, "spherical")
+        ),
+    )
+    with pytest.raises(RuntimeError, match="changed its captured identity"):
+        CCSDTCBSCalculator(bases)
+
+
+def test_cbs_explicit_basis_and_json_keep_their_compatibility_path(
+    policy_library: ctypes.CDLL,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Explicit records and canonical JSON are not built-in catalog selectors."""
+    from generativeqc import _model_resolution
+
+    record = CBSBasis("sto-3g", 2).basis
+    explicit = replace(
+        record,
+        provenance=replace(record.provenance, source="explicit CBS test record"),
+    )
+    path = tmp_path / "explicit-cbs-basis.json"
+    explicit.write(path)
+    legacy_library = SimpleNamespace(
+        generativeqc_builtin_basis_resolve_name_v1=(
+            policy_library.generativeqc_builtin_basis_resolve_name_v1
+        ),
+        generativeqc_bundled_basis_catalog_sha256=(
+            policy_library.generativeqc_bundled_basis_catalog_sha256
+        ),
+    )
+    old_catalog_record = cbs_module._basis_snapshot("sto-3g", library=legacy_library)
+
+    def forbidden_catalog(*_args: object, **_options: object) -> None:
+        pytest.fail("explicit CBS basis selected the built-in catalog")
+
+    monkeypatch.setattr(cbs_module, "resolve_record_if_selected", forbidden_catalog)
+    assert cbs_module._basis_snapshot(explicit, library=policy_library) is explicit
+    from_json = cbs_module._basis_snapshot(str(path), library=policy_library)
+    assert from_json.identity == explicit.identity
+    assert (
+        old_catalog_record.identity
+        == _model_resolution._named_basis_record("sto-3g", "spherical").identity
+    )
 
 
 @pytest.fixture

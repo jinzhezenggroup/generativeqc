@@ -605,12 +605,13 @@ these four method names. CPU estimation requires no native library; CUDA
 estimation uses allocation-owned shape queries without constructing a context,
 quadrature, AO matrix, integral or eigensolver. Native KS inventory v1 supports
 the ordinary-stream solver above 16 AOs and up to 64 DIIS entries, subject to
-checked native launch dimensions. It declares the current immutable GridSpec-v1
-(48 radial, 16 polar, 32 azimuth by default), XC tile, functional/domain policy,
-basis/charge/spin, numerical controls, backend and CUDA binary identity.
-`ks_options=KsOptions(...)` uses the selected grid/radii/tile in both the
-estimator and native preparation; see [KS options](../user/ks_options.md).
-Geometry changes preserve the resource shape; model changes require a new plan.
+checked native launch dimensions. It records the resolved grid, XC tile,
+functional/domain policy, basis/charge/spin, numerical controls, backend and
+CUDA binary identity. Both the estimator and native preparation use the
+[selected molecular grid](../user/ks_options.md#choose-a-grid); the standard grid
+is Treutler level 3. Geometry changes preserve the resource shape; model changes
+require a new plan. See [prepared KS resource plans](ks_resource_plans.md) for
+the named force paths and shared-host reservations.
 
 Property coverage differs by entry point, and the difference is deliberate:
 
@@ -634,8 +635,9 @@ Property coverage differs by entry point, and the difference is deliberate:
   dense or explicitly packed values. `run --host-bytes` uses that same layout
   before preparation. The CLI still refuses unqualified force and fitted KS
   inventory rather than presenting an energy envelope as a complete plan.
-- Automatic (Libxc-inventoried) CUDA KS is energy-only in both entry points;
-  `include_forces` is rejected before planning.
+- Automatic CUDA Libxc force quotes require a linked stationary profile and
+  native admission for each item. See the
+  [Libxc execution scope](../user/libxc.md#current-execution-scope) for its force domain.
 
 Incremental Direct-J/K is outside this inventory: its anchor/delta buffers and
 closure history have no qualified scalar v1 layout. The native `resources`
@@ -655,6 +657,17 @@ charged only for its excess over the owner it replaces. KS passes the exact
 direct-J source size to that provider rather than inheriting its standalone
 default cap.
 The public method has one global budget and no separate XC or J user budget.
+
+For a selected CUDA library, the KS estimator requires native host-fleet
+composition and the matching native device-fleet composition ABI (v1, or v2
+when a prepared Fock owner is present). Missing composition returns an
+`unsupported` plan; the estimator does not retry per-item Python host/device
+capacity arithmetic. Native allocator leaves, fitted or Direct Fock envelopes,
+and the matrix-provider retention allowance remain separately represented in
+the plan. Library-free CPU metadata estimates retain their portable path.
+CUDA plans with ECP terms also require the native
+`generativeqc_resource_ecp_workspace_v1` query; a selected library without it
+is unsupported rather than falling back to Python ECP workspace arithmetic.
 
 KS binds its ledger during **preparation and execution**, retaining separate
 `preparation` and `observation` evidence. All scientific device allocations

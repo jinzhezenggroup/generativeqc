@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from _cpp_source_support import cpp_function_definition, cpp_if_block
 from generativeqc_compiler.common.array_graph import evaluate_array_graph
 from generativeqc_compiler.dft.ao_cuda import emit_grid_source
 from generativeqc_compiler.dft.xc_contraction_cuda import (
@@ -124,11 +125,12 @@ def test_tiled_first_point_tile_initializes_matrix_without_global_clear() -> Non
     assert "cudaMemsetAsync(totals,0,3*sizeof(double),stream)" in schedule
 
     glue = (ROOT / "src/dft/cuda_xc_kernels.cuh").read_text()
-    setup = glue[: glue.index("for (std::size_t begin")]
-    dense_setup, sparse_setup = setup.split("if (l.local_ao || compact_candidate) {", 1)
-    assert "cudaMemsetAsync(potential" not in dense_setup
+    enqueue = cpp_function_definition(glue, "enqueue")
+    setup = enqueue[: enqueue.index("for (std::size_t batch_begin")]
+    sparse_setup = cpp_if_block(setup, "l.local_ao || compact_candidate")
+    assert "cudaMemsetAsync(potential" not in setup.replace(sparse_setup, "")
     assert "cudaMemsetAsync(potential" in sparse_setup
-    assert "begin != 0 || l.local_ao, error" in glue
+    assert "begin != 0 || l.local_ao, error" in enqueue
 
 
 @pytest.mark.parametrize(

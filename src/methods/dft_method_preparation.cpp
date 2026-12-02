@@ -1,6 +1,7 @@
 #include "methods/dft_method_preparation.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <climits>
 #include <cmath>
@@ -269,6 +270,39 @@ bool ks_is_unrestricted(const NativeKsExecutionPlan& plan) noexcept {
   return plan.spin_channels == 2;
 }
 
+bool cuda_ks_fitted_df_j_host_eligible(const generativeqc_method_descriptor& descriptor,
+                                       const NativeKsExecutionPlan& plan,
+                                       const scf::ScfOptions& options) noexcept {
+  const bool canonical_semilocal = (descriptor.method == GENERATIVEQC_METHOD_LDA_RKS &&
+                                    plan.semilocal_family == dft::SemilocalFamily::Lda) ||
+                                   (descriptor.method == GENERATIVEQC_METHOD_PBE_RKS &&
+                                    plan.semilocal_family == dft::SemilocalFamily::Pbe);
+  if (!canonical_semilocal || descriptor.initial_guess || plan.spin_channels != 1 ||
+      plan.d4_correction || plan.dispersion.kind || plan.dispersion.composite_profile ||
+      plan.nonlocal_correlation || plan.range_exchange || plan.density_fitted_range_exchange ||
+      plan.automatic_density_fitted_range_exchange || plan.generated_split_hybrid ||
+      plan.automatic_program || plan.automatic_restricted_program ||
+      plan.full_range_exchange != 0.0 || plan.short_range_exchange != 0.0 ||
+      plan.long_range_exchange != 0.0 || plan.range_omega != 0.0 ||
+      options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CUDA ||
+      options.precision_mode != GENERATIVEQC_PRECISION_FP64 || options.preliminary_guess ||
+      options.incremental_direct_jk || options.incremental_direct_jk_auto ||
+      options.nonlocal_grid_spec ||
+      options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused ||
+      options.application_precision_budget != std::array<double, 3>{} ||
+      options.semilocal_exchange_scale != 1.0 || options.semilocal_correlation_scale != 1.0 ||
+      !options.resolved_fock_build)
+    return false;
+
+  const auto& strategy = *options.resolved_fock_build;
+  const auto& spec = strategy.spec;
+  return strategy.backend == scf::FockBackend::Cuda && spec.spin == scf::FockSpin::Restricted &&
+         spec.derivative_order == 0 && spec.coulomb.present && spec.coulomb.coefficient == 1.0 &&
+         spec.coulomb.op == scf::FockOperator::FullRange && spec.coulomb.omega == 0.0 &&
+         spec.coulomb.approximation == scf::FockApproximation::DensityFitted &&
+         spec.coulomb.cosx.version == 0 && !spec.exchange.present;
+}
+
 bool ks_is_range_pbe(const NativeKsExecutionPlan& plan, const scf::ScfOptions& options) noexcept {
   return plan.range_exchange && !plan.automatic_program &&
          plan.semilocal_family == dft::SemilocalFamily::Pbe && !plan.nonlocal_correlation &&
@@ -325,17 +359,26 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
   scf::ScfOptions options = common_scf_options(descriptor);
 
   const auto legacy_plan = legacy_ks_execution_plan(descriptor.method);
-  if (user_point &&
-      ((backend != GENERATIVEQC_BACKEND_CPU_REFERENCE &&
-        (backend != GENERATIVEQC_BACKEND_CUDA || !user_point->cuda_program)) ||
-       !descriptor.ks_options ||
-       (descriptor.method != GENERATIVEQC_METHOD_LDA_RKS &&
-        descriptor.method != GENERATIVEQC_METHOD_LDA_UKS) ||
-       checked_density_fitting_mode(descriptor) != GENERATIVEQC_DENSITY_FITTING_NONE ||
-       checked_precision_mode(descriptor) != GENERATIVEQC_PRECISION_FP64 ||
-       descriptor.density_fitting_auxiliary_basis || descriptor.initial_guess))
+  const auto mode = checked_density_fitting_mode(descriptor);
+  // The compiled point producer owns XC only. Reuse the fitted Coulomb
+  // owner for the explicitly bound CPU RKS/J slice; never substitute Direct.
+  const bool user_direct =
+      mode == GENERATIVEQC_DENSITY_FITTING_NONE && !descriptor.density_fitting_auxiliary_basis;
+  const bool user_fitted = mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+                           backend == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
+                           descriptor.method == GENERATIVEQC_METHOD_LDA_RKS &&
+                           descriptor.density_fitting_auxiliary_basis;
+  if (user_point && ((backend != GENERATIVEQC_BACKEND_CPU_REFERENCE &&
+                      (backend != GENERATIVEQC_BACKEND_CUDA || !user_point->cuda_program)) ||
+                     !descriptor.ks_options ||
+                     (descriptor.method != GENERATIVEQC_METHOD_LDA_RKS &&
+                      descriptor.method != GENERATIVEQC_METHOD_LDA_UKS) ||
+                     (!user_direct && !user_fitted) ||
+                     checked_precision_mode(descriptor) != GENERATIVEQC_PRECISION_FP64 ||
+                     descriptor.initial_guess))
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                      "user XC requires admitted Direct FP64 KS without preliminary SCF");
+                      "user XC requires Direct FP64 KS or CPU FP64 RKS/DF-J with explicit "
+                      "auxiliary basis, without preliminary SCF");
   const generativeqc_ks_options* ks_input = nullptr;
   bool cosx_v1 = false;
   SemilocalAdmission semilocal;
@@ -461,7 +504,6 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
     semilocal = {execution_plan.semilocal_family, 1.0, 1.0};
   }
 
-  const auto mode = checked_density_fitting_mode(descriptor);
   options.density_fitting_mode = mode;
   if ((mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
        backend != GENERATIVEQC_BACKEND_CPU_REFERENCE) ||

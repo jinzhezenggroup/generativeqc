@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -305,3 +306,123 @@ def solve_sequence(
     if summary.published_count != count or len(results) != count:
         raise RuntimeError("native response sequence lost a publication")
     return results, summary.operator_actions, summary.peak_workspace_bytes
+
+
+def solve_recycled_sequence(
+    library: Any,
+    operator: Any,
+    rhs: np.ndarray,
+    options: Any,
+    *,
+    preconditioner: Any,
+    collect_basis: bool,
+) -> tuple[list[Any], Any]:
+    """Run the automatic bounded recycle schedule inside the native response owner.
+
+    This path accepts only the detached, aligned FP64 RHS matrix selected by the
+    public host-admission gate. Scientific operator/preconditioner callbacks and
+    reference validation remain borrowed synchronously; the native owner controls
+    rank assessment, projection, solve order, replacement, and workspace refusal.
+    """
+    from .response_solver import _HostKrylovEngine
+
+    dimension = checked_integer(
+        operator.dimension, "response dimension", low=1, high=2**64 - 1
+    )
+    if (
+        rhs.ndim != 2
+        or rhs.shape[0] != dimension
+        or rhs.dtype != np.float64
+        or not rhs.flags.c_contiguous
+        or not rhs.flags.aligned
+    ):
+        raise ValueError(
+            "native recycled response requires aligned C-order FP64 RHS data"
+        )
+    count = rhs.shape[1]
+    engine = _HostKrylovEngine(dimension)
+    failures: list[BaseException] = []
+    results: list[Any] = []
+
+    def validate(user_data: Any) -> int:
+        try:
+            getattr(operator, "validate_current", lambda: None)()
+            return _native.STATUS_SUCCESS
+        except BaseException as error:  # noqa: BLE001 - callbacks cannot unwind through C
+            failures.append(error)
+            return _native.STATUS_INTERNAL_ERROR
+
+    def publish(user_data: Any, index: int, view: Any) -> int:
+        try:
+            if index != len(results):
+                raise RuntimeError(
+                    "native recycled response publication order mismatch"
+                )
+            data = _native.ResponseResultView.from_buffer_copy(view.contents)
+            if data.reason == 3 and results and results[-1].reason == "workspace_limit":
+                results.append(results[-1])
+            else:
+                result = _published_result(data, dimension)
+                results.append(
+                    replace(
+                        result,
+                        recycled_vectors=int(recycled_vector_counts[index]),
+                        workspace_bytes=int(workspace_bytes[index]),
+                        recycling_seconds=float(recycling_seconds[index]),
+                    )
+                )
+            return _native.STATUS_SUCCESS
+        except BaseException as error:  # noqa: BLE001 - callbacks cannot unwind through C
+            failures.append(error)
+            return _native.STATUS_INTERNAL_ERROR
+
+    apply = _action_callback(operator, engine, failures)
+    condition = (
+        _native.ResponseAction()
+        if preconditioner is None
+        else _action_callback(preconditioner, engine, failures, precondition=True)
+    )
+    validate_callback = _native.ResponseValidate(validate)
+    publish_callback = _native.ResponsePublish(publish)
+    gmres = _descriptor(dimension, options, collect_basis=collect_basis)
+    gmres.apply, gmres.precondition = apply, condition
+    element_count = rhs.size
+    rhs_columns = _native.ResponseColumns(
+        struct_size=ctypes.sizeof(_native.ResponseColumns),
+        abi_version=_native.ABI_VERSION,
+        storage=rhs.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        element_count=element_count,
+        rows=dimension,
+        columns=count,
+        origin=0,
+        row_stride=rhs.strides[0] // rhs.itemsize,
+        column_stride=rhs.strides[1] // rhs.itemsize,
+    )
+    recycled_vector_counts = (ctypes.c_uint64 * count)()
+    workspace_bytes = (ctypes.c_uint64 * count)()
+    recycling_seconds = (ctypes.c_double * count)()
+    descriptor = _native.ResponseRecycledSequenceDescriptor(
+        struct_size=ctypes.sizeof(_native.ResponseRecycledSequenceDescriptor),
+        abi_version=_native.ABI_VERSION,
+        gmres=gmres,
+        rhs=rhs_columns,
+        max_numeric_bytes=options.max_workspace_bytes,
+        recycled_vector_counts=recycled_vector_counts,
+        workspace_bytes=workspace_bytes,
+        recycling_seconds=recycling_seconds,
+        validate=validate_callback,
+        publish=publish_callback,
+    )
+    summary = _native.ResponseRecycledSequenceSummary(
+        struct_size=ctypes.sizeof(_native.ResponseRecycledSequenceSummary),
+        abi_version=_native.ABI_VERSION,
+    )
+    status = library.generativeqc_response_recycled_sequence_solve_v1(
+        ctypes.byref(descriptor), ctypes.byref(summary)
+    )
+    if failures:
+        raise failures[0]
+    _native.check(library, status)
+    if summary.published_count != count or len(results) != count:
+        raise RuntimeError("native recycled response controller lost a publication")
+    return results, summary

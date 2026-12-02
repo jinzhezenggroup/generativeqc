@@ -19,6 +19,7 @@ import numpy as np
 
 from . import _native
 from ._api_types import Atom, Result
+from ._basis_builtin import resolve_record_if_selected
 from ._cbs_plan import native_cbs_execute, native_cbs_plan, native_cbs_schedule
 from ._model_resolution import snapshot_basis
 from ._precision_work import (
@@ -56,12 +57,7 @@ _COMPONENT_ROLES = (
 )
 
 
-def _basis_snapshot(basis: BasisSet | str | Path) -> BasisSet:
-    """Keep file identities and representations; named bases use spherical AOs."""
-    representation = (
-        "spherical" if isinstance(basis, str) and not basis.endswith(".json") else None
-    )
-    record = snapshot_basis(basis, representation)
+def _validate_cbs_basis_record(record: typing.Any) -> BasisSet:
     if not isinstance(record, BasisSet):
         raise TypeError("CBS requires a named basis, canonical basis file or BasisSet")
     if any(
@@ -69,6 +65,27 @@ def _basis_snapshot(basis: BasisSet | str | Path) -> BasisSet:
     ):
         raise NotImplementedError("CCSD(T)/CBS requires standard nuclear charges")
     return record
+
+
+def _basis_snapshot(
+    basis: BasisSet | str | Path, *, library: typing.Any | None = None
+) -> BasisSet:
+    """Keep file identities and representations; named bases use spherical AOs."""
+    representation = (
+        "spherical" if isinstance(basis, str) and not basis.endswith(".json") else None
+    )
+    record = basis if isinstance(basis, BasisSet) else None
+    if record is None:
+        record = (
+            resolve_record_if_selected(library, basis, representation)
+            if library is not None
+            and isinstance(basis, str)
+            and not basis.endswith(".json")
+            else None
+        )
+    if record is None:
+        record = snapshot_basis(basis, representation)
+    return _validate_cbs_basis_record(record)
 
 
 def _native_group_precision(diagnostic: typing.Any) -> dict | None:
@@ -152,14 +169,39 @@ class CBSBasis:
 
     basis: BasisSet | str | Path
     cardinal: int
+    _basis_selector: str | None = field(
+        init=False, default=None, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         """Validate the cardinal number and snapshot local orbital/ECP data."""
+        selector = (
+            self.basis
+            if isinstance(self.basis, str) and not self.basis.endswith(".json")
+            else None
+        )
         cardinal = checked_integer(
             self.cardinal, "CBS cardinal number", low=2, high=100
         )
         object.__setattr__(self, "cardinal", cardinal)
+        object.__setattr__(self, "_basis_selector", selector)
         object.__setattr__(self, "basis", _basis_snapshot(self.basis))
+
+    def _for_selected_library(self, library: typing.Any) -> CBSBasis:
+        """Bind an original built-in selector to the workflow's selected catalog."""
+        if self._basis_selector is None:
+            return self
+        record = resolve_record_if_selected(
+            library, self._basis_selector, self.basis.representation
+        )
+        if record is None:
+            return self
+        record = _validate_cbs_basis_record(record)
+        if record.identity != self.basis.identity:
+            raise RuntimeError(
+                "selected native CBS basis record changed its captured identity"
+            )
+        return CBSBasis(record, self.cardinal)
 
 
 @dataclass(frozen=True)
@@ -692,56 +734,18 @@ class CCSDTCBSCalculator:
         low, high = bases
         if low.cardinal >= high.cardinal:
             raise ValueError("CBS bases must have strictly increasing cardinal numbers")
-        if low.basis.identity == high.basis.identity:
-            raise ValueError("CBS extrapolation requires two distinct bases")
-        small = (
-            low.basis if correction_basis is None else _basis_snapshot(correction_basis)
-        )
-        if (
-            len(
-                {
-                    low.basis.representation,
-                    high.basis.representation,
-                    small.representation,
-                }
-            )
-            != 1
-        ):
-            raise ValueError("all CBS bases must use the same AO representation")
         if device not in ("cpu", "cuda"):
             raise ValueError("CBS device must be 'cpu' or 'cuda'")
-        auxiliaries = {}
-        if auxiliary_bases is not None:
-            fitted = tuple(_basis_snapshot(basis) for basis in auxiliary_bases)
-            if len(fitted) != 2:
-                raise ValueError("DF-CBS requires two explicit auxiliary bases")
-            auxiliaries = {
-                low.basis.identity: fitted[0],
-                high.basis.identity: fitted[1],
-            }
-            if correction_auxiliary_basis is not None:
-                correction_auxiliary = _basis_snapshot(correction_auxiliary_basis)
-                if (
-                    small.identity in auxiliaries
-                    and auxiliaries[small.identity].identity
-                    != correction_auxiliary.identity
-                ):
-                    raise ValueError(
-                        "equal CBS orbital bases must share their auxiliary basis"
-                    )
-                auxiliaries[small.identity] = correction_auxiliary
-            if small.identity not in auxiliaries:
-                raise ValueError(
-                    "a distinct DF correction basis requires correction_auxiliary_basis"
-                )
-        elif correction_auxiliary_basis is not None:
+        auxiliary_inputs = None if auxiliary_bases is None else tuple(auxiliary_bases)
+        if auxiliary_inputs is not None and len(auxiliary_inputs) != 2:
+            raise ValueError("DF-CBS requires two explicit auxiliary bases")
+        if correction_auxiliary_basis is not None and auxiliary_inputs is None:
             raise ValueError("correction_auxiliary_basis requires auxiliary_bases")
-        self._auxiliary_bases = MappingProxyType(auxiliaries)
-        if preconvergence == "mixed" and (not auxiliaries or device != "cuda"):
+        if preconvergence == "mixed" and (not auxiliary_inputs or device != "cuda"):
             raise NotImplementedError("mixed CBS preconvergence requires CUDA DF bases")
         if hf_reference not in ("exact", "df"):
             raise ValueError("hf_reference must be 'exact' or 'df'")
-        if hf_reference == "df" and not auxiliaries:
+        if hf_reference == "df" and not auxiliary_inputs:
             raise ValueError("DF-HF CBS requires explicit auxiliary_bases")
         if device == "cpu" and hf_reference == "df":
             raise NotImplementedError(
@@ -786,18 +790,6 @@ class CCSDTCBSCalculator:
                 "CBS native execution does not accept an external ResourceBudget; "
                 "use correlation_memory_budget_bytes for per-group correlation storage"
             )
-        requested_options = options
-        options = {
-            "max_iterations": 200,
-            "energy_tolerance": 1e-12,
-            "density_tolerance": 1e-10,
-            "ccsd_max_iterations": 150,
-            "ccsd_energy_tolerance": 1e-12,
-            "ccsd_residual_tolerance": 1e-10,
-            **options,
-        }
-        self.mp2_bases = bases
-        self.correction_basis = small
         self.device = device
         self.device_id = device_id
         self.correlation_exponent = float(correlation_exponent)
@@ -806,6 +798,60 @@ class CCSDTCBSCalculator:
         self._options = options
         self._lock = threading.Lock()
         policy_library = _native.load_library(device="cpu", device_id=0)
+        bases = tuple(item._for_selected_library(policy_library) for item in bases)
+        low, high = bases
+        if low.basis.identity == high.basis.identity:
+            raise ValueError("CBS extrapolation requires two distinct bases")
+        if correction_basis is None:
+            small = low.basis
+        else:
+            small = _basis_snapshot(correction_basis, library=policy_library)
+        if (
+            len(
+                {
+                    low.basis.representation,
+                    high.basis.representation,
+                    small.representation,
+                }
+            )
+            != 1
+        ):
+            raise ValueError("all CBS bases must use the same AO representation")
+        auxiliaries = {}
+        correction_auxiliary = None
+        if auxiliary_inputs is not None:
+            fitted = tuple(
+                _basis_snapshot(basis, library=policy_library)
+                for basis in auxiliary_inputs
+            )
+            auxiliaries = {
+                low.basis.identity: fitted[0],
+                high.basis.identity: fitted[1],
+            }
+            if correction_auxiliary_basis is not None:
+                correction_auxiliary = _basis_snapshot(
+                    correction_auxiliary_basis, library=policy_library
+                )
+                if (
+                    small.identity in auxiliaries
+                    and auxiliaries[small.identity].identity
+                    != correction_auxiliary.identity
+                ):
+                    raise ValueError(
+                        "equal CBS orbital bases must share their auxiliary basis"
+                    )
+                auxiliaries[small.identity] = correction_auxiliary
+            if small.identity not in auxiliaries:
+                raise ValueError(
+                    "a distinct DF correction basis requires correction_auxiliary_basis"
+                )
+        if preconvergence == "mixed" and (not auxiliaries or device != "cuda"):
+            raise NotImplementedError("mixed CBS preconvergence requires CUDA DF bases")
+        if hf_reference == "df" and not auxiliaries:
+            raise ValueError("DF-HF CBS requires explicit auxiliary_bases")
+        self.mp2_bases = bases
+        self.correction_basis = small
+        self._auxiliary_bases = MappingProxyType(auxiliaries)
         self._plan = native_cbs_plan(
             policy_library,
             low.cardinal,
@@ -840,42 +886,27 @@ class CCSDTCBSCalculator:
             raise RuntimeError("native CBS schedules disagree on basis identity")
         self._schedules = (restricted_schedule, unrestricted_schedule)
 
-        from ._correlation_convergence import cbs_convergence_policy
+        from ._correlation_convergence import cbs_solver_policy
 
-        convergence = cbs_convergence_policy(
+        solver = cbs_solver_policy(
             policy_library,
             self._plan,
             correction_role,
             policy.budget,
+            options,
             default_standard=policy.profile == "standard",
         )
+        convergence = solver.convergence
         budget, component_budget = (
             convergence.total_budget,
             convergence.component_budget,
         )
-        scale, limits = convergence.scale, convergence.limits
+        scale = convergence.scale
+        options.setdefault("max_iterations", solver.max_iterations)
+        options.setdefault("ccsd_max_iterations", solver.ccsd_max_iterations)
+        options.update(solver.restricted)
         if scale:
-            for name in (
-                "energy_tolerance",
-                "density_tolerance",
-                "ccsd_energy_tolerance",
-                "ccsd_residual_tolerance",
-            ):
-                options[name] = min(
-                    requested_options.get(name, limits[name]), limits[name]
-                )
             options["_correlation_convergence_budget"] = component_budget
-        # A post-HF reference must satisfy its canonical-frame export contract.
-        # Relaxing this density gate can terminate SCF before a valid reference
-        # exists (notably stretched H2), even when the energy has stabilized.
-        # Keep the same ceiling for both routine names and preserve tighter input.
-        options["density_tolerance"] = min(options["density_tolerance"], 1e-11)
-        # An energy-change plateau can coexist with observable error on a
-        # poorly conditioned reference branch. Retain a physical residual cap
-        # independently of the budget scale, while honoring tighter controls.
-        options["ccsd_residual_tolerance"] = min(
-            options["ccsd_residual_tolerance"], 1e-7
-        )
         # Publish configured limits, not an invented observable error estimate.
         self._convergence = {
             "requested_policy": policy.profile,
@@ -895,18 +926,16 @@ class CCSDTCBSCalculator:
             else None,
             "coefficient_l1": convergence.coefficient_l1,
             "scale": scale,
-            "limits": {
-                **limits,
-                **{
-                    name: min(options[name], limits[name])
-                    for name in (
-                        "energy_tolerance",
-                        "density_tolerance",
-                        "ccsd_energy_tolerance",
-                        "ccsd_residual_tolerance",
-                    )
-                },
-            },
+            "limits": dict(convergence.limits),
+        }
+        self._unrestricted_options = {**options, **solver.unrestricted}
+        self._unrestricted_options.pop("_correlation_convergence_budget", None)
+        self._unrestricted_convergence = {
+            **self._convergence,
+            "selected": "strict_fp64",
+            "reason": "unrestricted_strict_convergence",
+            "scale": 0.0,
+            "limits": dict(solver.unrestricted_limits),
         }
 
     def singlepoint(
@@ -940,33 +969,10 @@ class CCSDTCBSCalculator:
                     "CBS properties must include energy and optionally forces"
                 )
             forces_requested = "forces" in requested
-            options = self._options
-            convergence = self._convergence
-            if unrestricted:
-                from ._correlation_convergence import convergence_limits
-
-                # Unrestricted owners do not admit the relaxed-convergence
-                # transport. Preserve their strict gates and tighter inputs.
-                limits = convergence_limits(None)
-                options = dict(options)
-                options.pop("_correlation_convergence_budget", None)
-                for name in (
-                    "energy_tolerance",
-                    "density_tolerance",
-                    "ccsd_energy_tolerance",
-                    "ccsd_residual_tolerance",
-                ):
-                    options[name] = min(options[name], limits[name])
-                convergence = {
-                    **convergence,
-                    "selected": "strict_fp64",
-                    "reason": "unrestricted_strict_convergence",
-                    "scale": 0.0,
-                    "limits": {
-                        **limits,
-                        **{name: options[name] for name in limits if name in options},
-                    },
-                }
+            options = self._unrestricted_options if unrestricted else self._options
+            convergence = (
+                self._unrestricted_convergence if unrestricted else self._convergence
+            )
             low, high = self.mp2_bases
             hamiltonians = []
             for record in (low.basis, high.basis, self.correction_basis):

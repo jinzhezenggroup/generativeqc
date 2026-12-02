@@ -327,7 +327,7 @@ the `full_df` entries of these files, and the `full_df` records fetched at the
 end are byte-identical to those fetched then, so the interim files are not
 retained. Library sha256 and native source
 identity re-checked inside the job (`library-sha256.txt`,
-`library-identity.txt`).
+`library-identity.txt`; both runs match the shared receipts below).
 
 Reference = the published conventional all-electron CCSD(T) labels, converted
 with the IT calorie. Step 2 puts their noise at ~2e-7 Eh (energy) and <1e-7
@@ -453,19 +453,21 @@ Retained here (compact, reviewed evidence):
 - Step 2: Psi4 conventional energies and gradients, `protocol/records-v1/`,
   `protocol/grad-v1/` (the notebook host name in their `host` field is replaced
   by `qz-cpu-notebook (redacted)`; nothing else changed).
-- Steps 3–5: every GenerativeQC structure record (`gpu/received/<run>/<molecule>-<mode>/records.jsonl`,
+- Steps 3–5: every GenerativeQC structure record (`gpu/received/<run>/<molecule>-<mode>/records.jsonl.xz`,
   `summary.json`), every Psi4 DFOCC record (`cpu/received/out/<chunk>/`),
-  `library-sha256.txt`, `library-identity.txt`, `nvidia-smi.txt` per GPU job,
   and the derived `analysis-tune.json`, `analysis-measure.json`,
-  `throughput-measure.json`.
+  `throughput-measure.json`. The [GPU provenance](gpu/received/provenance/)
+  retains one copy of the identical library receipts, shared hardware and
+  driver facts, and separate PCI IDs and original snapshot hashes per job.
 
 The GenerativeQC records are the original streams with the native telemetry
 inside `correlation` and `cc_performance` reduced to the fields listed in
 `compact_records.py` (energies, convergence, arithmetic flags, phase timers);
 all top-level fields, energies and forces keep their original float64 values
-and order. `streams.json` gives the original and published byte count and
-SHA-256 of every records file. Running `analyze.py` and `tabulate.py` on the
-published files reproduces the three derived JSON files byte for byte.
+and order. XZ is only a storage encoding; it also preserves every byte of the
+previously published Psi4 journals. `streams.json` gives the byte count and
+SHA-256 of the acquired, decoded publication, and stored files. Stage the
+verified journals and summaries in scratch before replaying the analysis.
 
 Not retained (transient, kept outside Git): job/stream logs, Psi4 stdout,
 200 ms nvidia-smi samples (their maxima are in each `summary.json`),
@@ -483,10 +485,12 @@ python -I sample.py <npz-root> <archive-sha256.txt> manifest.json
 # 3. Coordinates and ID files (make_inputs.py checks each coordinate block
 #    against the manifest SHA-256):
 PYTHONPATH=<repo>/python:<repo>/tools python inputs/make_inputs.py <npz-root> manifest.json inputs
-# 4. Analysis and tables:
-python -I analyze.py <npz-root> gpu/received/tune-v1 --cpu cpu/received/out
-python -I analyze.py <npz-root> gpu/received/measure-v1 --cpu cpu/received/out
-python -I tabulate.py gpu/received/measure-v1 cpu/received/out
+# 4. Analysis and tables (use an empty, ignored scratch directory):
+scratch=$(mktemp -d)
+python -I compact_records.py --stage . "$scratch"
+python -I analyze.py <npz-root> "$scratch/gpu/received/tune-v1" --cpu "$scratch/cpu/received/out"
+python -I analyze.py <npz-root> "$scratch/gpu/received/measure-v1" --cpu "$scratch/cpu/received/out"
+python -I tabulate.py "$scratch/gpu/received/measure-v1" "$scratch/cpu/received/out"
 ```
 
 The GPU and CPU runs themselves use `gpu/job.sh` and `cpu/cpu-run.sh` on qz

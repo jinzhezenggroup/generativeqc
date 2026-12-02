@@ -64,6 +64,15 @@ std::string_view canonical_basis_name(std::string_view name) {
   return canonical;
 }
 
+BuiltinBasisRecord builtin_basis_record(std::string_view name,
+                                        generativeqc_basis_representation representation) {
+  const auto* basis = find_basis(name);
+  if (basis == nullptr) throw std::invalid_argument("unknown bundled basis: " + std::string(name));
+  if (representation == GENERATIVEQC_BASIS_CARTESIAN) return {basis->name, basis->cartesian_record};
+  if (representation == GENERATIVEQC_BASIS_SPHERICAL) return {basis->name, basis->spherical_record};
+  throw std::invalid_argument("invalid basis representation");
+}
+
 std::vector<std::string_view> bundled_basis_names() {
   std::vector<std::string_view> result;
   result.reserve(basis_generated::kBases.size());

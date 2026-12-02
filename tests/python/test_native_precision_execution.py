@@ -15,12 +15,15 @@ from generativeqc._precision_execution import (
     CandidateAction,
     CandidateRetryPolicy,
     PrecisionEvent,
+    PrecisionFleetEvent,
+    PrecisionFleetOutcome,
     PrecisionOutcome,
     _Callback,
     _Context,
     _Receipt,
     decide_candidate_action,
     require_candidate_action,
+    run_precision_fleet,
     run_precision_schedule,
 )
 from generativeqc._precision_seed_lease import (
@@ -75,6 +78,190 @@ def test_public_sdk_exception_and_execution_contract(
         ),
     )
     subprocess.run([str(executable)], check=True, timeout=30)
+
+
+def test_native_fleet_owns_retry_audit_and_result_selection(library: Any) -> None:
+    statuses = (
+        _native.STATUS_SUCCESS,
+        _native.STATUS_NUMERICAL_FAILURE,
+        _native.STATUS_OUT_OF_MEMORY,
+    )
+    events = []
+
+    def operate(
+        index: int | None,
+        event: PrecisionEvent | PrecisionFleetEvent,
+        candidate_statuses: Any,
+    ) -> int:
+        events.append((index, event))
+        if event == PrecisionFleetEvent.CANDIDATE_BATCH:
+            for item_index, status in enumerate(statuses):
+                candidate_statuses[item_index] = status
+            return 0
+        if event == PrecisionEvent.CLASSIFY:
+            return int(index == 1)
+        if event == PrecisionEvent.AUDIT:
+            return 0
+        if event == PrecisionEvent.VERIFY:
+            return 1
+        return 0
+
+    execution = run_precision_fleet(
+        library,
+        len(statuses),
+        CandidateRetryPolicy.BUDGET_FOCK,
+        operate,
+        item_failure_types=(RuntimeError, ValueError),
+    )
+    assert execution.candidate_statuses == statuses
+    assert [(item.action, item.outcome) for item in execution.items] == [
+        (CandidateAction.VALIDATE, PrecisionFleetOutcome.QUALIFIED),
+        (CandidateAction.RETRY_FP64, PrecisionFleetOutcome.VERIFIED),
+        (CandidateAction.PRESERVE_FAILURE, PrecisionFleetOutcome.PRESERVED_FAILURE),
+    ]
+    assert events == [
+        (None, PrecisionFleetEvent.CANDIDATE_BATCH),
+        (0, PrecisionEvent.CANDIDATE),
+        (0, PrecisionEvent.CLASSIFY),
+        (1, PrecisionFleetEvent.SUSPEND_CANDIDATE),
+        (1, PrecisionEvent.FP64_FALLBACK),
+        (1, PrecisionEvent.CLASSIFY),
+        (1, PrecisionEvent.RELEASE),
+        (1, PrecisionEvent.AUDIT),
+        (1, PrecisionEvent.VERIFY),
+    ]
+
+
+def test_native_fleet_isolates_recoverable_item_failure(library: Any) -> None:
+    events = []
+
+    statuses = (_native.STATUS_SUCCESS, _native.STATUS_SUCCESS)
+
+    def operate(
+        index: int | None,
+        event: PrecisionEvent | PrecisionFleetEvent,
+        candidate_statuses: Any,
+    ) -> int:
+        events.append((index, event))
+        if event == PrecisionFleetEvent.CANDIDATE_BATCH:
+            for item_index, status in enumerate(statuses):
+                candidate_statuses[item_index] = status
+            return 0
+        if event == PrecisionEvent.CLASSIFY:
+            return int(index == 0)
+        if index == 0 and event == PrecisionEvent.AUDIT:
+            raise ValueError("auditor preparation failed")
+        return 0
+
+    execution = run_precision_fleet(
+        library,
+        len(statuses),
+        CandidateRetryPolicy.DISABLED,
+        operate,
+        item_failure_types=(ValueError,),
+    )
+    assert execution.items[0].outcome == PrecisionFleetOutcome.ITEM_FAILED
+    assert isinstance(execution.items[0].error, ValueError)
+    assert execution.items[1].outcome == PrecisionFleetOutcome.QUALIFIED
+    assert events[-2:] == [
+        (1, PrecisionEvent.CANDIDATE),
+        (1, PrecisionEvent.CLASSIFY),
+    ]
+
+
+def test_native_fleet_owns_one_suspension_and_sticky_failure(library: Any) -> None:
+    events = []
+
+    def operate(
+        index: int | None,
+        event: PrecisionEvent | PrecisionFleetEvent,
+        statuses: Any,
+    ) -> int:
+        events.append((index, event))
+        if event == PrecisionFleetEvent.CANDIDATE_BATCH:
+            for item in range(3):
+                statuses[item] = _native.STATUS_SUCCESS
+        elif event == PrecisionEvent.CLASSIFY:
+            return int(index != 2)
+        elif (
+            event == PrecisionFleetEvent.SUSPEND_CANDIDATE
+            or event == PrecisionFleetEvent.SUSPENSION_FAILURE
+        ):
+            raise MemoryError("shared suspension")
+        return 0
+
+    result = run_precision_fleet(
+        library,
+        3,
+        CandidateRetryPolicy.DISABLED,
+        operate,
+        item_failure_types=(MemoryError,),
+    )
+    assert [item.outcome for item in result.items] == [
+        PrecisionFleetOutcome.ITEM_FAILED,
+        PrecisionFleetOutcome.ITEM_FAILED,
+        PrecisionFleetOutcome.QUALIFIED,
+    ]
+    assert events.count((0, PrecisionFleetEvent.SUSPEND_CANDIDATE)) == 1
+    assert (1, PrecisionFleetEvent.SUSPENSION_FAILURE) in events
+    assert not any(event == PrecisionEvent.AUDIT for _, event in events)
+
+
+def test_native_fleet_propagates_fatal_callback_without_running_peers(
+    library: Any,
+) -> None:
+    events = []
+    statuses = (_native.STATUS_SUCCESS, _native.STATUS_SUCCESS)
+
+    def operate(
+        index: int | None,
+        event: PrecisionEvent | PrecisionFleetEvent,
+        candidate_statuses: Any,
+    ) -> int:
+        events.append((index, event))
+        if event == PrecisionFleetEvent.CANDIDATE_BATCH:
+            for item_index, status in enumerate(statuses):
+                candidate_statuses[item_index] = status
+            return 0
+        if index == 0 and event == PrecisionEvent.CLASSIFY:
+            raise KeyboardInterrupt("cancelled")
+        return 0
+
+    with pytest.raises(KeyboardInterrupt, match="cancelled"):
+        run_precision_fleet(
+            library,
+            len(statuses),
+            CandidateRetryPolicy.DISABLED,
+            operate,
+            item_failure_types=(ValueError,),
+        )
+    assert events == [
+        (None, PrecisionFleetEvent.CANDIDATE_BATCH),
+        (0, PrecisionEvent.CANDIDATE),
+        (0, PrecisionEvent.CLASSIFY),
+    ]
+
+
+def test_native_fleet_rejects_missing_candidate_status(library: Any) -> None:
+    events = []
+
+    def operate(
+        index: int | None,
+        event: PrecisionEvent | PrecisionFleetEvent,
+        candidate_statuses: Any,
+    ) -> int:
+        events.append((index, event))
+        return 0
+
+    with pytest.raises(RuntimeError, match="GENERATIVEQC error"):
+        run_precision_fleet(
+            library,
+            1,
+            CandidateRetryPolicy.DISABLED,
+            operate,
+            item_failure_types=(ValueError,),
+        )
+    assert events == [(None, PrecisionFleetEvent.CANDIDATE_BATCH)]
 
 
 @pytest.mark.parametrize(
