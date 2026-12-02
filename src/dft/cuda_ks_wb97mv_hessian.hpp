@@ -104,11 +104,13 @@ generativeqc_status admit_cuda_hessian_exact_jk(const CudaWb97mvJkOptions& optio
                                                 bool allow_screened, bool allow_wide_factored,
                                                 Prepare&& prepare,
                                                 PrepareScreened&& prepare_screened) {
+  auto ordinary = options;
+  ordinary.stream_frozen_windows = false;
   CudaWb97mvJkAdmissionFailure failure{};
-  auto status = prepare(options, &failure);
+  auto status = prepare(ordinary, &failure);
   if (status == GENERATIVEQC_STATUS_INVALID_ARGUMENT && allow_screened &&
       failure == CudaWb97mvJkAdmissionFailure::canonical_source_limit)
-    status = prepare_screened(options);
+    status = prepare_screened(ordinary);
 
   // Exhaust the ordinary and certified routes before widening the unscreened census.
   if (status == GENERATIVEQC_STATUS_INVALID_ARGUMENT && allow_wide_factored) {

@@ -369,6 +369,10 @@ generativeqc_status CudaKsWb97mvNuclearJk::prepare(methods::PreparedBatch&, std:
   return impl_->allocate(impl_->work.workspace_bytes, options.max_workspace_bytes,
                          stub::Provider::exact);
 }
+cudaError_t CudaKsWb97mvNuclearJk::complete_directional_prepare() noexcept {
+  assert(impl_);
+  return cudaSuccess;
+}
 const CudaWb97mvJkWork& CudaKsWb97mvNuclearJk::work() const noexcept { return impl_->work; }
 #define STUB_PROVIDER(CLASS, OPTIONS, WORK, BYTES, ID, REF)                                \
   struct CLASS::Impl : stub::Storage {                                                     \

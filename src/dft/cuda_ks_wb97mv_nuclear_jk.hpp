@@ -18,7 +18,8 @@ namespace generativeqc::dft {
  * before work/publication. Exact owners admit exact or individual radial parts;
  * DF owners admit ONLY the exact LR correction, never an exact substitute for
  * fitted primary J/K. A future fitted nuclear source must supply that primary.
- * Preparation allocates independent arena storage; actions allocate nothing.
+ * Preparation allocates independent arena storage. Directional actions
+ * allocate nothing. A streamed dense sweep may stage one window ahead.
  * Batch outlives the adapter and excludes concurrent batch access. */
 class CudaKsWb97mvNuclearJk {
  public:
@@ -34,6 +35,7 @@ class CudaKsWb97mvNuclearJk {
                               const CudaWb97mvJkOptions& options, std::string& detail,
                               bool screened_frozen = false,
                               CudaWb97mvJkAdmissionFailure* failure = nullptr);
+  cudaError_t complete_directional_prepare() noexcept;
   cudaError_t apply(const double* direction, const double* delta_density,
                     const CudaWb97mvJkOutput& output, cudaStream_t stream) noexcept;
   /** Write the frozen directional Fock and HVP under the live density lease. */
