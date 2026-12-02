@@ -466,6 +466,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
   // Eligible strict solves may replace the conservative AO-maximum margin
   // only with a successful complete canonical final-state proof.
   bool early_final_probe_requested{}, standard_convergence_model{}, standard_nonlocal_model{};
+  bool standard_wb97x_model{};
   bool default_model_grid{};
   bool strict_convergence{};
   mutable std::optional<CudaKsFinalStateToken> cached_final_token;
@@ -962,7 +963,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
            scf::standard_scf_convergence_requested(options.energy_tolerance,
                                                    options.density_tolerance) &&
            spins == 1 && !budget_fock &&
-           (standard_nonlocal_model || (!has_range_correction && !nonlocal_correlation)) &&
+           (standard_nonlocal_model || standard_wb97x_model ||
+            (!has_range_correction && !nonlocal_correlation)) &&
            !precision_schedule.any_lower_precision() && configured_chunk_width() == 1 &&
            final_validation_partial && matrix_products.library_enabled() &&
            provider.system().ecp_terms.empty() &&
@@ -2094,7 +2096,14 @@ struct CudaKsPlan::Impl : KsStateStorage {
             range_correction->spec.exchange.omega == correction.exchange.omega;
       }
     }
-    standard_convergence_model = standard_convergence_model || standard_nonlocal_model;
+    // The range-point constructor already authenticated the linked point and
+    // exact exchange weights. Use the ordinary restricted orbital-gradient
+    // stopping rule for this spherical through-d electronic recipe as well.
+    standard_wb97x_model = generated::is_wb97x_point(range_point) && spins == 1 &&
+                           provider.system().basis_representation == core::kSphericalBasis &&
+                           maximum_angular <= 2 && grid_spec.partition_iterations == 3;
+    standard_convergence_model =
+        standard_convergence_model || standard_nonlocal_model || standard_wb97x_model;
     strict_convergence =
         strict_ks_convergence_requested(std::getenv("GENERATIVEQC_CUDA_KS_CONVERGENCE"));
     if (const char* setting = std::getenv("GENERATIVEQC_KS_EARLY_FINAL_PROBE")) {

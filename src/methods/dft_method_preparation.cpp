@@ -808,7 +808,17 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
   const bool wb97mv = execution_plan.semilocal_family == dft::SemilocalFamily::Wb97mv;
   const bool range_pbe =
       backend == GENERATIVEQC_BACKEND_CUDA && ks_is_range_pbe(execution_plan, options);
-  if (wb97mv || range_pbe) {
+  const bool cuda_wb97x_rks =
+      backend == GENERATIVEQC_BACKEND_CUDA && execution_plan.spin_channels == 1 &&
+      dft::generated::is_wb97x_point(dft::generated::host_range_point(execution_plan.functional));
+  if (cuda_wb97x_rks && mode != GENERATIVEQC_DENSITY_FITTING_NONE) {
+    if (mode != GENERATIVEQC_DENSITY_FITTING_CUDA)
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "CUDA WB97X RKS requires explicit CUDA density fitting");
+    // The public fitted recipe owns both radial fits. Keep the selected
+    // Hamiltonian fixed across energy, force and displaced-geometry requests.
+    execution_plan.density_fitted_range_exchange = true;
+  } else if (wb97mv || range_pbe) {
     if (wb97mv && (!execution_plan.range_exchange || !execution_plan.nonlocal_correlation))
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "WB97M-V requires complete B97M + SR/LR + VV10 primitives");
