@@ -59,6 +59,7 @@ def _fused_ao_adjoints(programs: dict[str, Program]) -> str:
     fields = ("rho", "g0", "g1", "g2", "tau")
     ao_inputs = {f"{prefix}ao{jet}" for prefix in ("", "d_") for jet in range(4)}
     contractions: dict[tuple[str, str], str] = {}
+    dependencies: dict[str, set[tuple[str, str]]] = {}
     coefficients = []
     terms = 0
     for name, layout in layouts.items():
@@ -108,9 +109,11 @@ def _fused_ao_adjoints(programs: dict[str, Program]) -> str:
                         "unpaired density orientations in fused AO adjoint"
                     )
                 expression = []
+                value = f"{panel}_{axis}"
                 for (matrix, orbital, field), coefficient in orientations[0].items():
                     if not coefficient:
                         continue
+                    dependencies.setdefault(value, set()).add((matrix, orbital))
                     symbol = contractions.setdefault(
                         (matrix, orbital), f"product_{len(contractions)}"
                     )
@@ -118,7 +121,6 @@ def _fused_ao_adjoints(programs: dict[str, Program]) -> str:
                         f"({float(coefficient):.17g}) * {weight}[{field} * points + point] * {symbol}"
                     )
                 terms += len(expression)
-                value = f"{panel}_{axis}"
                 coefficients.extend(
                     (
                         f"    const double {value} = {' + '.join(expression) or '0.0'};",
@@ -198,6 +200,19 @@ def _fused_ao_adjoints(programs: dict[str, Program]) -> str:
         for (matrix, orbital), symbol in contractions.items()
         if matrix == "density" and not orbital.startswith("d_")
     }
+    # The ordered prepare kernel evaluates the second panel from fixed AO and
+    # density products only; refuse any other dependency at generation time.
+    for axis in range(4):
+        moving = sorted(
+            f"{matrix}*{orbital}"
+            for matrix, orbital in dependencies.get(f"second_{axis}", ())
+            if matrix != "density" or orbital.startswith("d_")
+        )
+        if moving:
+            raise ValueError(
+                f"fused AO adjoint second_{axis} depends on non-fixed products: "
+                + ", ".join(moving)
+            )
     ordered_batch = [
         "__global__ void prepare_ordered_ao_products(Extents shape, const double* ao,",
         "    const double* density, const double* base_partial, double* products,",
