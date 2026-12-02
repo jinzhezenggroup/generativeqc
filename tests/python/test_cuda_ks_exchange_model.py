@@ -369,6 +369,8 @@ def test_final_identity_keeps_user_expression_separate_from_builtin_models(
     model_probe: Path, mode: str, spins: int, accepted: bool
 ) -> None:
     """Exercise the compiled gate for both the custom and built-in records."""
+    if mode == "user-fitted":
+        accepted = spins == 1
     result = subprocess.run(
         [str(model_probe), mode, "0", str(spins), str(int(accepted))],
         check=False,

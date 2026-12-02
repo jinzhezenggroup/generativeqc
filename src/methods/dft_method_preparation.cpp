@@ -359,17 +359,26 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
   scf::ScfOptions options = common_scf_options(descriptor);
 
   const auto legacy_plan = legacy_ks_execution_plan(descriptor.method);
-  if (user_point &&
-      ((backend != GENERATIVEQC_BACKEND_CPU_REFERENCE &&
-        (backend != GENERATIVEQC_BACKEND_CUDA || !user_point->cuda_program)) ||
-       !descriptor.ks_options ||
-       (descriptor.method != GENERATIVEQC_METHOD_LDA_RKS &&
-        descriptor.method != GENERATIVEQC_METHOD_LDA_UKS) ||
-       checked_density_fitting_mode(descriptor) != GENERATIVEQC_DENSITY_FITTING_NONE ||
-       checked_precision_mode(descriptor) != GENERATIVEQC_PRECISION_FP64 ||
-       descriptor.density_fitting_auxiliary_basis || descriptor.initial_guess))
+  const auto mode = checked_density_fitting_mode(descriptor);
+  // The compiled point producer owns XC only. Reuse the fitted Coulomb
+  // owner for the explicitly bound CPU RKS/J slice; never substitute Direct.
+  const bool user_direct =
+      mode == GENERATIVEQC_DENSITY_FITTING_NONE && !descriptor.density_fitting_auxiliary_basis;
+  const bool user_fitted = mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+                           backend == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
+                           descriptor.method == GENERATIVEQC_METHOD_LDA_RKS &&
+                           descriptor.density_fitting_auxiliary_basis;
+  if (user_point && ((backend != GENERATIVEQC_BACKEND_CPU_REFERENCE &&
+                      (backend != GENERATIVEQC_BACKEND_CUDA || !user_point->cuda_program)) ||
+                     !descriptor.ks_options ||
+                     (descriptor.method != GENERATIVEQC_METHOD_LDA_RKS &&
+                      descriptor.method != GENERATIVEQC_METHOD_LDA_UKS) ||
+                     (!user_direct && !user_fitted) ||
+                     checked_precision_mode(descriptor) != GENERATIVEQC_PRECISION_FP64 ||
+                     descriptor.initial_guess))
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                      "user XC requires admitted Direct FP64 KS without preliminary SCF");
+                      "user XC requires Direct FP64 KS or CPU FP64 RKS/DF-J with explicit "
+                      "auxiliary basis, without preliminary SCF");
   const generativeqc_ks_options* ks_input = nullptr;
   bool cosx_v1 = false;
   SemilocalAdmission semilocal;
@@ -495,7 +504,6 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
     semilocal = {execution_plan.semilocal_family, 1.0, 1.0};
   }
 
-  const auto mode = checked_density_fitting_mode(descriptor);
   options.density_fitting_mode = mode;
   if ((mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
        backend != GENERATIVEQC_BACKEND_CPU_REFERENCE) ||

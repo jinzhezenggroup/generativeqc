@@ -57,6 +57,20 @@ CASES = [
         id="water",
     ),
 ]
+DF_CASES = [
+    pytest.param(
+        "unpolarized", ("H", "H"), 0, 1, ((0.2, 0.1, 1.5),), "cpu", id="h2-df-j"
+    ),
+    pytest.param(
+        "unpolarized",
+        ("O", "H", "H"),
+        0,
+        1,
+        ((1.5, -0.15, 1.05), (-1.31, -0.13, 1.08)),
+        "cpu",
+        id="water-df-j",
+    ),
+]
 GEOMETRY_SHIFT = np.array(
     [(0.014, 0.021, -0.012), (-0.031, 0.034, 0.03), (0.041, -0.019, 0.028)]
 )
@@ -102,9 +116,10 @@ def _independent_reference(
     scale: float,
     *,
     ingredients: tuple[str, ...],
+    auxiliary_basis: dict | None = None,
 ) -> tuple[Callable[..., tuple[float, np.ndarray, float]], np.ndarray]:
     """Use libcint, NumPy quadrature and hand derivatives rather than XC codegen."""
-    from pyscf import dft, scf
+    from pyscf import df, dft, scf
 
     restricted = state.identity.spin == "unpolarized"
     ao, *jets = dft.numint.eval_ao(molecule, state.grid.points, deriv=1)
@@ -112,7 +127,16 @@ def _independent_reference(
     weights = state.grid.weights
     overlap = molecule.intor("int1e_ovlp")
     hcore = scf.hf.get_hcore(molecule)
-    eri = molecule.intor("int2e")
+    if auxiliary_basis is None:
+        eri = molecule.intor("int2e")
+    else:
+        auxiliary = df.addons.make_auxmol(molecule, auxiliary_basis)
+        metric = auxiliary.intor("int2c2e_cart")
+        three_center = df.incore.aux_e2(molecule, auxiliary, intor="int3c2e_cart")
+        values, vectors = np.linalg.eigh(metric)
+        selected = values > 1e-10 * values[-1]
+        inverse = (vectors[:, selected] / values[selected]) @ vectors[:, selected].T
+        eri = np.einsum("ijA,AB,klB->ijkl", three_center, inverse, three_center)
 
     def evaluate(density: np.ndarray) -> tuple[float, np.ndarray, float]:
         total = density[0] if restricted else density.sum(axis=0)
@@ -192,7 +216,10 @@ def _libcint_basis(basis: Any, elements: tuple[str, ...]) -> dict:
     }
 
 
-@pytest.mark.parametrize("spin,elements,charge,multiplicity,position", CASES)
+@pytest.mark.parametrize(
+    "spin,elements,charge,multiplicity,position,density_fitting",
+    [pytest.param(*case.values, "none", id=case.id) for case in CASES] + DF_CASES,
+)
 @pytest.mark.parametrize(
     "ingredients,formula",
     [
@@ -210,6 +237,7 @@ def test_native_user_xc_stationary_molecular_energy_and_forces(
     charge: int,
     multiplicity: int,
     position: tuple[tuple[float, ...], ...],
+    density_fitting: str,
     ingredients: tuple[str, ...],
     formula: str,
 ) -> None:
@@ -221,7 +249,14 @@ def test_native_user_xc_stationary_molecular_energy_and_forces(
         spin=spin, formula=f"({formula})*{scale}", ingredients=ingredients
     )
     basis = resolve_record(_native.load_library(), "sto-3g", "cartesian")
-    calculator = Calculator(method=model, basis=basis, density_tolerance=1e-8)
+    auxiliary = basis if density_fitting == "cpu" else None
+    calculator = Calculator(
+        method=model,
+        basis=basis,
+        density_tolerance=1e-8,
+        density_fitting=density_fitting,
+        auxiliary_basis=auxiliary,
+    )
     reference_basis = _libcint_basis(basis, elements)
     assert calculator.method_ir == model.method_ir
     assert compile_ks_execution_plan(calculator.method_ir).required_lowerers == (
@@ -249,6 +284,7 @@ def test_native_user_xc_stationary_molecular_energy_and_forces(
                 unit="Bohr",
                 charge=charge,
                 spin=multiplicity - 1,
+                cart=True,
                 verbose=0,
             )
             with NativeAO(
@@ -263,12 +299,23 @@ def test_native_user_xc_stationary_molecular_energy_and_forces(
                 try:
                     assert state.identity.ingredients == ingredients
                     evaluate, overlap = _independent_reference(
-                        molecule, state, scale, ingredients=ingredients
+                        molecule,
+                        state,
+                        scale,
+                        ingredients=ingredients,
+                        auxiliary_basis=reference_basis
+                        if auxiliary is not None
+                        else None,
                     )
                     np.testing.assert_allclose(
                         state.overlap, overlap, rtol=0, atol=2e-12
                     )
                     energy, fock, exc = evaluate(state.density)
+                    if auxiliary is not None:
+                        direct, _ = _independent_reference(
+                            molecule, state, scale, ingredients=ingredients
+                        )
+                        assert abs(energy - direct(state.density)[0]) > 1e-4
                     assert item.energy == pytest.approx(energy, abs=3e-9)
                     assert item.ks_diagnostic.components.xc == pytest.approx(
                         exc, abs=3e-11
@@ -346,6 +393,29 @@ def test_compiled_user_xc_is_explicit_and_distinct(
         calculator = Calculator(method=model, basis="sto-3g")
         with pytest.raises((ValueError, RuntimeError), match=diagnostic):
             calculator.prepare_batch([atoms])
+
+
+@pytest.mark.parametrize(
+    "spin,representation,error",
+    [
+        ("polarized", "cartesian", "CPU FP64 RKS/DF-J"),
+        ("unpolarized", "spherical", "Cartesian"),
+    ],
+)
+def test_user_xc_df_refuses_unqualified_spin_or_basis(
+    compile_method: Callable[..., xc.CompiledExpressionMethod],
+    spin: str,
+    representation: str,
+    error: str,
+) -> None:
+    model = compile_method(spin=spin)
+    basis = resolve_record(_native.load_library(), "sto-3g", representation)
+    calculator = Calculator(
+        method=model, basis=basis, density_fitting="cpu", auxiliary_basis=basis
+    )
+    atoms = [("H", (0, 0, 0)), ("H", (0, 0, 1.4))]
+    with pytest.raises(NotImplementedError, match=error):
+        calculator.prepare_batch([atoms])
 
 
 def test_user_xc_cannot_use_compatibility_forces(

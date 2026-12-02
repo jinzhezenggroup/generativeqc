@@ -251,10 +251,16 @@ forces include the matching stationary XC response, moving quadrature and
 partition weights, overlap/Pulay, one-electron, Coulomb and nuclear terms.
 Prepared batch replay uses the same point program after geometry changes.
 
-The current molecular domain is POSIX CPU, binary64, Direct Coulomb,
-all-electron, and subject to the native grid, basis, convergence and stationary
-work bounds. Density fitting, mixed precision, preliminary SCF, extra
-exchange/dispersion, and second-order molecular response are not supported.
+The CPU molecular domain is POSIX, binary64, all-electron, and subject to
+native grid, basis, convergence and stationary work bounds. RKS and UKS admit
+Direct Coulomb. RKS also admits explicit `density_fitting="cpu"` with an
+explicit `auxiliary_basis`; both orbital and auxiliary bases must be Cartesian
+and all-electron. The prepared native fitted Coulomb owner supplies the
+physical J and its analytic metric and three-center derivative. The compiled
+XC expression is unchanged: a fit does not select a named functional or
+revert to Direct. Automatic fitting, fitted UKS, mixed precision, preliminary
+SCF, extra exchange/dispersion and second-order molecular response are not
+supported by this API.
 Nonfinite features/outputs and negative rho/tau fail without clipping or
 publishing successful results. There is no Python SCF callback, post-SCF
 substitution, or reference fallback. The explicit C++ compile needs the normal

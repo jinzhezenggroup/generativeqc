@@ -92,10 +92,13 @@ bool valid_model(const KsFinalStateIdentity& identity) {
   const bool user_xc = model.functional == user_expression::kFunctionalCode;
   if (user_xc) {
     const auto& expression = model.user_expression_identity;
+    const bool cpu_fitted =
+        fock.backend == scf::FockBackend::Cpu && model.spins == 1 &&
+        fock.spec.coulomb.approximation == scf::FockApproximation::DensityFitted;
     if (expression.size() != 64 ||
         expression.find_first_not_of("0123456789abcdef") != std::string::npos ||
         fock.spec.exchange.present ||
-        fock.spec.coulomb.approximation != scf::FockApproximation::Exact ||
+        (fock.spec.coulomb.approximation != scf::FockApproximation::Exact && !cpu_fitted) ||
         model.range_correction || model.nonlocal_correlation || model.nonlocal_grid)
       return false;
   } else if (!model.user_expression_identity.empty()) {
