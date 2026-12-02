@@ -2086,6 +2086,15 @@ class PreparedBatch:
             )
         if (
             compute_forces
+            and self.resource_plan is not None
+            and self._calculator._cpu_packed_eri_maximum_bytes
+            and not self._packed_force_plan
+        ):
+            raise NotImplementedError(
+                "packed ERI energy-only plans cannot replay forces; prepare with an explicit force plan"
+            )
+        if (
+            compute_forces
             and self._cpu_direct_host_plan
             and not self._cpu_direct_host_force_plan
         ):
@@ -2102,15 +2111,6 @@ class PreparedBatch:
             )
         if compute_forces and self._cpu_df_plan and not self._cpu_df_force_plan:
             raise NotImplementedError("CPU DF KS host resource plans cover energy only")
-        if (
-            compute_forces
-            and self.resource_plan is not None
-            and self._calculator._cpu_packed_eri_maximum_bytes
-            and not self._packed_force_plan
-        ):
-            raise NotImplementedError(
-                "packed ERI energy-only plans cannot replay forces; prepare with an explicit force plan"
-            )
         if compute_forces and not self._ks_export:
             raise ValueError("forces require ks_export=True")
         public_dft_forces = (
