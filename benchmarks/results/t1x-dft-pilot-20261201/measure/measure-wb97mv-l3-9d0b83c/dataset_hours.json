@@ -1,0 +1,74 @@
+{
+ "schema": "t1x-dft-pilot-dataset-hours/1",
+ "sources": {
+  "analysis": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/analysis/measure-wb97mv-l3-9d0b83c/stream_analyze.json",
+  "startup": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/analysis/measure-wb97mv-l3-9d0b83c/startup_analyze.json",
+  "manifest": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/prep-out/manifest-v3.json"
+ },
+ "arms": {
+  "gpu4pyscf-df": {
+   "dataset_gpu_hours": 6941.086322865898,
+   "dataset_gpu_hours_steady": 6926.347358666058,
+   "dataset_gpu_hours_startup_warm": 14.73288001053475,
+   "dataset_gpu_hours_compilation": 0.006084189304254121,
+   "dataset_gpu_hours_empty_cache": 7013.321590778633,
+   "bin_warm_overhead_seconds": [
+    4.8355787098407745,
+    4.8287203991785645,
+    5.196217700839043,
+    5.377093330025673,
+    5.522548276931047,
+    5.925686792470515
+   ],
+   "arm_mean_fallback_bins": []
+  },
+  "gpu4pyscf-direct": {
+   "dataset_gpu_hours": 26084.861639083752,
+   "dataset_gpu_hours_steady": 26051.382072428685,
+   "dataset_gpu_hours_startup_warm": 33.47372206081714,
+   "dataset_gpu_hours_compilation": 0.0058445942482318386,
+   "dataset_gpu_hours_empty_cache": 26160.32201037885,
+   "bin_warm_overhead_seconds": [
+    12.123085824772716,
+    11.992389110848308,
+    11.92348419688642,
+    11.739924655295908,
+    12.294316324405372,
+    12.006177306175232
+   ],
+   "arm_mean_fallback_bins": []
+  },
+  "gqc-df": {
+   "dataset_gpu_hours": 5611.641660456791,
+   "dataset_gpu_hours_steady": 5597.466810591918,
+   "dataset_gpu_hours_startup_warm": 14.17479542530685,
+   "dataset_gpu_hours_compilation": 5.443956590060032e-05,
+   "dataset_gpu_hours_empty_cache": 5620.894426138174,
+   "bin_warm_overhead_seconds": [
+    4.565343953669071,
+    4.628812858834863,
+    4.968344657681882,
+    4.987454160116613,
+    5.658399889245629,
+    5.841036185622215
+   ],
+   "arm_mean_fallback_bins": []
+  },
+  "gqc-direct": {
+   "dataset_gpu_hours": 8783.233171719101,
+   "dataset_gpu_hours_steady": 8765.474117369191,
+   "dataset_gpu_hours_startup_warm": 17.758922099794987,
+   "dataset_gpu_hours_compilation": 0.00013225011621611287,
+   "dataset_gpu_hours_empty_cache": 8792.016190696393,
+   "bin_warm_overhead_seconds": [
+    5.324715888127685,
+    5.576092457398772,
+    6.208441153168678,
+    6.263359405100346,
+    7.351696856319904,
+    7.553331893868744
+   ],
+   "arm_mean_fallback_bins": []
+  }
+ }
+}

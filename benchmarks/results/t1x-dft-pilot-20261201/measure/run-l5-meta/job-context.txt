@@ -1,0 +1,52 @@
+utc=2026-12-02T07:16:55Z
+hostname=job-9d58fab7-8e33-4d40-b1b4-24414f6b92db-worker-0
+gpu (name,uuid,pci.bus_id,driver_version,power.limit):
+NVIDIA H100 80GB HBM3, GPU-c6c360e6-8147-2a4e-bb77-abb4c128b6ab, 00000000:E4:00.0, 595.58.03, 700.00 W
+nproc=192
+cpu.max=2000000 100000
+sha256:
+6901e1160ca52f47675e4e01e5fa801f06f825575fa0ba71c25fd66c5fc468dd  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/protocol/protocol_analyze.py
+261ec976bc163606dde16d305d271ce492eabd6b2fe90d7cdc370e907fe015b4  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/protocol/protocol_g4p.py
+935f9858eae3d14eddc13bd0175b83f9b32c13b5feccb53d369c3a9c16e30362  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/protocol/gqc_smoke.py
+83b185b92f54df9fb28557171a1666a3018c947651b4e2a136b7e29e5595d988  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/protocol/g4p_direct_profile.py
+e5f0c0df6c94180e4ab66f637020e61bc2ba153080e1a98514df1c1df06895dc  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/run_h100_chain5.sh
+b5d6f15713ec950d79b2c6ffc7b531052f4d732480ac4df5579a92fe788edfa2  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/run_h100_diag6.sh
+13d5fa56807ef27ce3fea2cc30ba18cd73cf874cbc5abaabaefb0d37d4e4292f  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/run_measure_analysis.sh
+61d6df70e28be2127d7210e285d9834bad2e6ae8e69934d8027cbe8c9f39b614  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/run_h100_chain2.sh
+04b19045c3db48d2737ece93778e4bc0726a476aa853c97ddf1cefc6ffae5f23  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/make_input_variants.sh
+91dd38a9b2819f62990ac915a46d6755238052bf5585d5244cae6b16340e388e  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/make_g4p_config.py
+a01e751774c378918a39ca2e96b58357bb20e3c7d338fac9aedf52f81a1c32d2  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/run_h100_chain4.sh
+c2268472fb23b7a5f58c345e09fd7494fe6e7d32dce098bd89e18aa13cf65e82  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/run_h100_chain6.sh
+53377fbb8f24dd3750db1224daf2b836181ca0e2d816233d26ec5f07b9d3e278  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/run_h100_diag8.sh
+b9f94d6ad7c95240fe3584d4845c5fb2a85ba4d8dbb19e06ca26a5d2af87357b  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/run_tool.sh
+5eef1ede106b6d4094a158f8b441997de946a3d052146721572bf8552400abf9  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/run_h100_chain7.sh
+1910eae55d8b460e87849f12cbc06715b0145c601a13007a4ddf58214a12e619  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/g4p_version_smoke.py
+c3dda147a0e2b6567b6c7a321b8bdf145986ddbedff0807b62f5ca0d0fd192b2  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/run_protocol_analyze.sh
+cabeff128e25187fbc694ceea7a40fa0e901e38a1120867fcea40b4e72b05618  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/run_h100_chain3.sh
+a0cdd1b6ea2403e20a482f5a5fcfe8a0ded5e9f853021931b650aa0e01eb5016  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/run_h100_retune.sh
+1692572b30be721717c8096f7148262c1df9901f03b83df5a7f528207eeb9e9a  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/make_g4p193_config.py
+1b9cfed74456eae75560d1546a69a606e86ff127ac70a85960782149dc8a4bdb  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/run_h100_diag7.sh
+6fa552944915f76fc7fb9d6d4914c1b85a1c1ab3123e4583b726c697d623893c  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/remote/run_h100_measure.sh
+63ed6f0ff70fd368d684c265702aa6845a3e2535561f8aa5b7a27a5555f2715b  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/dataset_hours.py
+dccfa94906ce40ee1ecd88732eef438059f2bf053504e011eead993e5b75cef4  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/engine_agreement.py
+0a212403a179afa6bd164b60af43f0b9246382271a8e7351fbf620f7d5f1fe8f  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/run_streams.py
+320a6ed68e92ff1ee5e11964fe0c2948bb641c6d938cc9c8d60a5e24a08ed2cd  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/gates-tune.json
+6b4a3460d647eae481532d77b73f23e53b1c53ef7327ca56622d60e1281efedf  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/residual_analyze.py
+aaf99caa897661bb14d864b1c5407ca093865faf4029a4d4d13503756ccf4568  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/arm_exec.py
+5c21086f6effc44a3f7a1d9fac4c276ef07640b43c7a80da6c15018a2a4406de  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/gates-measure-wb97mv-l5.json
+74d4d69a66695fa9570b0988cb5b564e1fbd92bbb12ec5f629a1123f1eb62a71  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/compare_runs.py
+2343ebe08aa7a2f53e72cd2e18bc318f95db7730d6a9f1446aed367fc86107f1  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/stream_analyze.py
+92c0a002be33dbe086c87e25ba327e9f24b8de418c37e690cafee080d88b9f28  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/memory_by_structure.py
+26be517d3a1334001f319870114c013ac549945cdc079cb9e69d786d214eed7a  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/dft_stream.py
+4c066891646e77534219981fa99d982c2b468603e3d7bd24d7cb8716b312a997  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/caps-measure-wb97mv-l5.json
+d642581cef268782020c5d817850e1fd05ae0a3010d8daf9f1d1f141d08f346a  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/memory_peaks.py
+5f74d432bc4155a2f804eab7e0bfc7d4862d0d1a560495109b13f6731a42eec0  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/bse_inputs.py
+2e061d7555a3e37cf884d3f273969001c07f27588dd1cb26ac38c429caf576bb  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/caps-measure-wb97mv-l3.json
+3394a73ed546dab96c97a5e52ce01b3f62238a238dee5c23c43fb2a6abfa8522  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/startup_analyze.py
+4344cae637c82a045e30aa3cb301f514bc530e248fdaa60a389c3fc870ea5b70  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/gates-measure-wb97mv-l3.json
+31aa599e3775608184098a22a1705a8a7e9643c303aeb802b63917edaccb2cb7  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/preliminary_estimate.py
+a0928383ac409602ebc512a46b115e48ed3fa965a57d275a3ddb437692c9d049  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/freeze_thresholds.py
+b3735661fc4873c4c374b03d2242b446b88afcd0cef7ff4068a2a1ae8392cb2c  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/PROTOCOL.md
+eecf8038e48eced27a5ffa6605f28309ea60a02de03118e3c5044f8bc9fed36d  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/g4p-latest-20261202/campaign-config.json
+5c21086f6effc44a3f7a1d9fac4c276ef07640b43c7a80da6c15018a2a4406de  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-v7/stream/gates-measure-wb97mv-l5.json
+478662bdb80be85de00db41ab7a859b69970d9922cb7a4163a7a5b7ebcb60e19  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-9d0b83c/build/libgenerativeqc.so

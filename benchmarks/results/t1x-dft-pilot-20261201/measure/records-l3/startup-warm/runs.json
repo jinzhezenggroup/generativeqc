@@ -1,0 +1,434 @@
+[
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 11.266347885131836,
+  "start_unix": 1796225523.8217375,
+  "cache": "persistent",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 33.3731472492218,
+  "start_unix": 1796225535.0894384,
+  "cache": "persistent",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 13.924161672592163,
+  "start_unix": 1796225568.463371,
+  "cache": "persistent",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 64.54501914978027,
+  "start_unix": 1796225582.3882697,
+  "cache": "persistent",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C2H3N3O/rxn4177",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 13.410013437271118,
+  "start_unix": 1796225646.9340203,
+  "cache": "persistent",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C2H3N3O/rxn4177",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 16.089696645736694,
+  "start_unix": 1796225660.3447664,
+  "cache": "persistent",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C2H3N3O/rxn4177",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 53.795371532440186,
+  "start_unix": 1796225676.435207,
+  "cache": "persistent",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C2H3N3O/rxn4177",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 11.584587097167969,
+  "start_unix": 1796225730.231369,
+  "cache": "persistent",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C3H4N2O2/rxn6523",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 20.168815851211548,
+  "start_unix": 1796225741.816664,
+  "cache": "persistent",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C3H4N2O2/rxn6523",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 57.17429256439209,
+  "start_unix": 1796225761.9862359,
+  "cache": "persistent",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C3H4N2O2/rxn6523",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 13.542134761810303,
+  "start_unix": 1796225819.1613214,
+  "cache": "persistent",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C3H4N2O2/rxn6523",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 15.277857065200806,
+  "start_unix": 1796225832.7042222,
+  "cache": "persistent",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C3H6O2/rxn0045",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 47.66583275794983,
+  "start_unix": 1796225847.982832,
+  "cache": "persistent",
+  "arm_process_index": 3
+ },
+ {
+  "stream": "C3H6O2/rxn0045",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 10.915366411209106,
+  "start_unix": 1796225895.6494858,
+  "cache": "persistent",
+  "arm_process_index": 3
+ },
+ {
+  "stream": "C3H6O2/rxn0045",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 13.518425464630127,
+  "start_unix": 1796225906.5656707,
+  "cache": "persistent",
+  "arm_process_index": 3
+ },
+ {
+  "stream": "C3H6O2/rxn0045",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 13.984783411026001,
+  "start_unix": 1796225920.084901,
+  "cache": "persistent",
+  "arm_process_index": 3
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 13.156659126281738,
+  "start_unix": 1796225934.0704834,
+  "cache": "persistent",
+  "arm_process_index": 4
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 15.038216590881348,
+  "start_unix": 1796225947.2279723,
+  "cache": "persistent",
+  "arm_process_index": 4
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 17.702755212783813,
+  "start_unix": 1796225962.2670112,
+  "cache": "persistent",
+  "arm_process_index": 4
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 51.620508432388306,
+  "start_unix": 1796225979.9705615,
+  "cache": "persistent",
+  "arm_process_index": 4
+ },
+ {
+  "stream": "C4H6N2O/rxn9681",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 15.682296991348267,
+  "start_unix": 1796226031.5920918,
+  "cache": "persistent",
+  "arm_process_index": 5
+ },
+ {
+  "stream": "C4H6N2O/rxn9681",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 21.601869106292725,
+  "start_unix": 1796226047.2804754,
+  "cache": "persistent",
+  "arm_process_index": 5
+ },
+ {
+  "stream": "C4H6N2O/rxn9681",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 49.30676603317261,
+  "start_unix": 1796226068.88619,
+  "cache": "persistent",
+  "arm_process_index": 5
+ },
+ {
+  "stream": "C4H6N2O/rxn9681",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 14.324025630950928,
+  "start_unix": 1796226118.1974213,
+  "cache": "persistent",
+  "arm_process_index": 5
+ },
+ {
+  "stream": "C5H8O/rxn2470",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 19.315208673477173,
+  "start_unix": 1796226132.5261698,
+  "cache": "persistent",
+  "arm_process_index": 6
+ },
+ {
+  "stream": "C5H8O/rxn2470",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 49.29064321517944,
+  "start_unix": 1796226151.8460507,
+  "cache": "persistent",
+  "arm_process_index": 6
+ },
+ {
+  "stream": "C5H8O/rxn2470",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 14.002686262130737,
+  "start_unix": 1796226201.1413841,
+  "cache": "persistent",
+  "arm_process_index": 6
+ },
+ {
+  "stream": "C5H8O/rxn2470",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 15.966895818710327,
+  "start_unix": 1796226215.1487088,
+  "cache": "persistent",
+  "arm_process_index": 6
+ },
+ {
+  "stream": "C4H9NO/rxn0782",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 47.575084924697876,
+  "start_unix": 1796226231.1195135,
+  "cache": "persistent",
+  "arm_process_index": 7
+ },
+ {
+  "stream": "C4H9NO/rxn0782",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 14.486991167068481,
+  "start_unix": 1796226278.6995747,
+  "cache": "persistent",
+  "arm_process_index": 7
+ },
+ {
+  "stream": "C4H9NO/rxn0782",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 16.094035863876343,
+  "start_unix": 1796226293.1916287,
+  "cache": "persistent",
+  "arm_process_index": 7
+ },
+ {
+  "stream": "C4H9NO/rxn0782",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 19.920019149780273,
+  "start_unix": 1796226309.2903168,
+  "cache": "persistent",
+  "arm_process_index": 7
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 17.296009063720703,
+  "start_unix": 1796226329.215527,
+  "cache": "persistent",
+  "arm_process_index": 8
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 17.450166702270508,
+  "start_unix": 1796226346.5159914,
+  "cache": "persistent",
+  "arm_process_index": 8
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 25.740740537643433,
+  "start_unix": 1796226363.9712265,
+  "cache": "persistent",
+  "arm_process_index": 8
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 49.59600210189819,
+  "start_unix": 1796226389.717003,
+  "cache": "persistent",
+  "arm_process_index": 8
+ },
+ {
+  "stream": "C5H9NO/rxn6282",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 17.5443594455719,
+  "start_unix": 1796226439.3176062,
+  "cache": "persistent",
+  "arm_process_index": 9
+ },
+ {
+  "stream": "C5H9NO/rxn6282",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 25.091349124908447,
+  "start_unix": 1796226456.8678942,
+  "cache": "persistent",
+  "arm_process_index": 9
+ },
+ {
+  "stream": "C5H9NO/rxn6282",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 51.42114186286926,
+  "start_unix": 1796226481.9640636,
+  "cache": "persistent",
+  "arm_process_index": 9
+ },
+ {
+  "stream": "C5H9NO/rxn6282",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 16.715555667877197,
+  "start_unix": 1796226533.3913329,
+  "cache": "persistent",
+  "arm_process_index": 9
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 27.213390827178955,
+  "start_unix": 1796226550.1117857,
+  "cache": "persistent",
+  "arm_process_index": 10
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 48.56632709503174,
+  "start_unix": 1796226577.3299403,
+  "cache": "persistent",
+  "arm_process_index": 10
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 18.57678723335266,
+  "start_unix": 1796226625.901927,
+  "cache": "persistent",
+  "arm_process_index": 10
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 19.116990327835083,
+  "start_unix": 1796226644.4840124,
+  "cache": "persistent",
+  "arm_process_index": 10
+ },
+ {
+  "stream": "C5H11NO/rxn6130",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 56.44767951965332,
+  "start_unix": 1796226663.6066654,
+  "cache": "persistent",
+  "arm_process_index": 11
+ },
+ {
+  "stream": "C5H11NO/rxn6130",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 17.96530842781067,
+  "start_unix": 1796226720.0586648,
+  "cache": "persistent",
+  "arm_process_index": 11
+ },
+ {
+  "stream": "C5H11NO/rxn6130",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 19.871459484100342,
+  "start_unix": 1796226738.0292237,
+  "cache": "persistent",
+  "arm_process_index": 11
+ },
+ {
+  "stream": "C5H11NO/rxn6130",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 28.021327018737793,
+  "start_unix": 1796226757.9059896,
+  "cache": "persistent",
+  "arm_process_index": 11
+ }
+]
