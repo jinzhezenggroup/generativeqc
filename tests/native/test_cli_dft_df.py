@@ -486,7 +486,7 @@ class NativeDftDfCliTests(unittest.TestCase):
         for flags in ((), ("--forces",)):
             unsupported = self.call_xyz(
                 MOLECULE,
-                "pbe0-rks",
+                "b3lyp-rks",
                 "--density-fitting",
                 "cpu",
                 *flags,

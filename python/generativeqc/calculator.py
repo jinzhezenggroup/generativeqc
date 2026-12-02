@@ -3785,6 +3785,9 @@ class Calculator:
                 _cpu_direct_3c_catalog_program=cpu_composite_binding
                 if direct_cpu_3c
                 else None,
+                _cpu_df_explicit=(
+                    self._density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
+                ),
                 _application_precision_budget=getattr(
                     self, "_application_precision_budget", None
                 ),

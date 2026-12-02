@@ -39,21 +39,27 @@ class CpuKsHostAdmission {
                                  "invalid CPU DF host property set");
     const auto& method = named.method.base;
     const bool composite = methods::named_ks::cpu_r2scan3c_host_program(named.program->identity);
-    if (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
-        (!composite && !methods::named_ks::cpu_df_energy_program(named.program->identity)) ||
+    const bool df_j = methods::named_ks::cpu_df_energy_program(named.program->identity) != nullptr;
+    const bool df_jk = methods::named_ks::cpu_df_jk_program(named.program->identity) != nullptr;
+    if (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE || (!composite && !df_j && !df_jk) ||
         named.selection.cpu_packed_eri_maximum_bytes ||
         scf::cpu_materialized_df_derivatives_requested())
-      throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                                 "CPU DF host admission requires the native semilocal DF-J owner");
+      throw methods::MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "CPU DF host admission requires a native semilocal DF-J or explicit PBE0 DF-JK owner");
     methods::detail::NativeKsExecutionPlan plan;
     auto options = methods::detail::dft_options(method, backend, plan);
-    if ((options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
-         options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_AUTO) ||
+    const bool explicit_cpu_df =
+        options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
+    const bool auto_cpu_df = options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO;
+    if ((df_jk ? !explicit_cpu_df : (!explicit_cpu_df && !auto_cpu_df)) ||
         options.precision_mode != GENERATIVEQC_PRECISION_FP64 || options.incremental_direct_jk)
-      throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                                 "CPU DF host admission requires ordinary FP64 DF-J replay");
+      throw methods::MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "CPU DF host admission requires ordinary FP64 DF-J or explicit PBE0 DF-JK replay");
+    df_exchange_ = df_jk;
     if (options.preliminary_guess) {
-      if (composite ||
+      if (composite || df_jk ||
           options.preliminary_guess->kind != scf::initial_guess::PreliminaryKind::Huckel ||
           plan.spin_channels != 1)
         throw methods::MethodError(
@@ -176,6 +182,7 @@ class CpuKsHostAdmission {
         throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                                    "CPU DF KS host admission excludes auxiliary ECPs");
       fit = auxiliary ? describe(*auxiliary) : orbital;
+      fit->exchange = df_exchange_;
     }
     fleet_.append({system.atoms.size(), orbital.aos, orbital.cartesian_aos, orbital.shells,
                    orbital.primitives, spins_, orbital.maximum_angular, system.ecp_terms.size(),
@@ -342,6 +349,7 @@ class CpuKsHostAdmission {
   dft::GridSpec grid_;
   std::uint64_t spins_{}, diis_{}, iterations_{}, tile_{}, ao_cache_bytes_{};
   bool first_ao_derivatives_{};
+  bool df_exchange_{};
   bool force_has_exact_exchange_{};
   std::size_t seed_restore_workspace_{};
   std::uint64_t damping_workspace_{}, preliminary_workspace_{};

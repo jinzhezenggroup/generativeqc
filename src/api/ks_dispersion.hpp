@@ -153,6 +153,11 @@ GENERATIVEQC_API generativeqc_status generativeqc_ks_catalog_name_v1(const char*
  * digest. A successful miss publishes NULL and never chooses Direct J/K. */
 GENERATIVEQC_API generativeqc_status generativeqc_ks_cpu_df_energy_program_v1(const char* identity,
                                                                               const char** name);
+/** Return the explicit CPU DF-JK hybrid inventory selector for an exact
+ * MethodIR digest (PBE0 RKS/UKS). A successful miss publishes NULL and never
+ * substitutes DF-J or Direct J/K. */
+GENERATIVEQC_API generativeqc_status generativeqc_ks_cpu_df_jk_program_v1(const char* identity,
+                                                                          const char** name);
 /** Read completed correction outputs from the last successful item transaction.
  * Optional buffers copy only existing work; a missing gradient is NOT_IMPLEMENTED.
  * D3 uses two_body_energy for its complete correction, including ATM if enabled. */

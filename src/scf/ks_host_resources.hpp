@@ -19,11 +19,12 @@
 
 namespace generativeqc::scf {
 
-/** Auxiliary topology for the single full-range CPU DF J owner.
+/** Auxiliary topology for the full-range CPU DF J or DF-JK owner.
  * Public dimensions describe retained factors; Cartesian dimensions describe
  * the generated integral build before any spherical projection. */
 struct CpuKsDfHostShape {
   std::uint64_t aos, cartesian_aos, shells, primitives, maximum_angular;
+  bool exchange = false;
 };
 
 /** Shape-only KS inventory shared by the native CLI and Python adapter.
@@ -196,13 +197,19 @@ inline std::array<std::uint64_t, 16> ks_host_resources(
         product({64, sum({cartesian_square, shape.atoms, 256}), sum({1, coordinates})});
     const auto whitening = sum({product({4, metric}), product({64, df->aos})});
     df_setup = sum({projection, std::max({one_electron_setup, cartesian_raw, whitening})});
-    df_apply = sum({product({8, df->aos}), product({16, orbital_square})});
+    df_apply = df->exchange ? sum({product({8, df->aos}), product({8, shape.orbital_aos}),
+                                   product({8, orbital_square, sum({shape.spins, 4})})})
+                            : sum({product({8, df->aos}), product({16, orbital_square})});
     if (forces) {
-      // Only the full-range J pullback consumes this inventory. The fitted
-      // copy, its adjoint and the raw adjoint coexist during metric response;
-      // allow for both metric eigensolves, matrix-function VJP and J vectors.
+      // DF-J reverse weights retain fitted factor, fitted weights, and raw
+      // adjoint alongside metric response. DF-JK exchange reverse weights
+      // additionally stage b_aux, response, bar_b_aux, mixed, transformed, and
+      // quadratic scratch in accumulate_exchange_reverse_weights.
       const auto reverse =
-          sum({product({3, tensor}), product({12, metric}), product({128, df->aos})});
+          df->exchange
+              ? sum({product({6, tensor}), product({8, orbital_square}), product({13, metric}),
+                     product({128, df->aos})})
+              : sum({product({3, tensor}), product({12, metric}), product({128, df->aos})});
       // The reverse temporaries retire before the public weights are lifted
       // to Cartesian. Generated derivatives then scatter directly to atoms;
       // no coordinate-sized dA/dM tensor is admitted here.
