@@ -123,6 +123,7 @@ def test_native_fleet_owns_retry_audit_and_result_selection(library: Any) -> Non
         (None, PrecisionFleetEvent.CANDIDATE_BATCH),
         (0, PrecisionEvent.CANDIDATE),
         (0, PrecisionEvent.CLASSIFY),
+        (1, PrecisionFleetEvent.SUSPEND_CANDIDATE),
         (1, PrecisionEvent.FP64_FALLBACK),
         (1, PrecisionEvent.CLASSIFY),
         (1, PrecisionEvent.RELEASE),
@@ -166,6 +167,44 @@ def test_native_fleet_isolates_recoverable_item_failure(library: Any) -> None:
         (1, PrecisionEvent.CANDIDATE),
         (1, PrecisionEvent.CLASSIFY),
     ]
+
+
+def test_native_fleet_owns_one_suspension_and_sticky_failure(library: Any) -> None:
+    events = []
+
+    def operate(
+        index: int | None,
+        event: PrecisionEvent | PrecisionFleetEvent,
+        statuses: Any,
+    ) -> int:
+        events.append((index, event))
+        if event == PrecisionFleetEvent.CANDIDATE_BATCH:
+            for item in range(3):
+                statuses[item] = _native.STATUS_SUCCESS
+        elif event == PrecisionEvent.CLASSIFY:
+            return int(index != 2)
+        elif (
+            event == PrecisionFleetEvent.SUSPEND_CANDIDATE
+            or event == PrecisionFleetEvent.SUSPENSION_FAILURE
+        ):
+            raise MemoryError("shared suspension")
+        return 0
+
+    result = run_precision_fleet(
+        library,
+        3,
+        CandidateRetryPolicy.DISABLED,
+        operate,
+        item_failure_types=(MemoryError,),
+    )
+    assert [item.outcome for item in result.items] == [
+        PrecisionFleetOutcome.ITEM_FAILED,
+        PrecisionFleetOutcome.ITEM_FAILED,
+        PrecisionFleetOutcome.QUALIFIED,
+    ]
+    assert events.count((0, PrecisionFleetEvent.SUSPEND_CANDIDATE)) == 1
+    assert (1, PrecisionFleetEvent.SUSPENSION_FAILURE) in events
+    assert not any(event == PrecisionEvent.AUDIT for _, event in events)
 
 
 def test_native_fleet_propagates_fatal_callback_without_running_peers(

@@ -252,6 +252,7 @@ class Calculator:
         _correlation_convergence_budget: typing.Any = None,
         _correlation_preconvergence: str | None = None,
         _execution_selector: typing.Callable[..., None] | None = None,
+        _selected_library: typing.Any = None,
     ) -> None:
         """Create a calculator, optionally selecting CPU or CUDA DF.
 
@@ -380,7 +381,7 @@ class Calculator:
         automatic_libxc_transport = None
         discovered_native_graph = None
         named_model = None
-        selected_library = None
+        selected_library = _selected_library
         canonical_method = None
         native_method_id = None
 
@@ -434,7 +435,7 @@ class Calculator:
             )
 
             canonical_method = method.lower()
-            if _automatic_libxc_prefix(method) is not None:
+            if _automatic_libxc_prefix(method) is not None and selected_library is None:
                 selected_library = _native.load_library(
                     device=device, device_id=int(device_id)
                 )

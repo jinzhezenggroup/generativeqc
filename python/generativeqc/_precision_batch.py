@@ -932,10 +932,7 @@ class PreparedPrecisionBatch:
                 for value in coordinates:
                     if value is not None:
                         value.setflags(write=False)
-            self._resume()
-            if _native_suspend_admitted(self._owner):
-                self._history.snapshots.require_suspend(self._owner._library)
-            resume_seconds = perf_counter() - started
+            resume_seconds = 0.0
             candidate = None
             candidate_seconds = 0.0
             budget = None
@@ -950,21 +947,10 @@ class PreparedPrecisionBatch:
                 atoms: Any = None,
                 requested: frozenset[str] | None = None,
             ) -> Any:
-                nonlocal suspension_seconds, suspension_error
-                if suspension_error is not None:
-                    raise suspension_error
-                if self._owner is not None:
-                    began = perf_counter()
-                    try:
-                        # A failed refresh must not expose a stale pre-export
-                        # snapshot as the candidate's final movement total.
-                        self._transport = (None,) * self.system_count
-                        self._suspend_candidate()
-                    except BaseException as error:
-                        suspension_error = error
-                        raise
-                    finally:
-                        suspension_seconds += perf_counter() - began
+                if self._owner is not None or suspension_error is not None:
+                    raise PrecisionProtocolError(
+                        "native precision fleet requested an independent owner before suspension"
+                    )
                 if index is not None and atoms is not None and requested is not None:
                     native = self._prepare_native_auditor(
                         index, atoms, requested, tighter=tighter
@@ -996,11 +982,16 @@ class PreparedPrecisionBatch:
                 candidate_statuses: Any,
             ) -> int:
                 nonlocal active, candidate, candidate_seconds, budget
+                nonlocal resume_seconds, suspension_seconds, suspension_error
                 if event == PrecisionFleetEvent.CANDIDATE_BATCH:
                     if index is not None:
                         raise PrecisionProtocolError(
                             "native precision fleet gave the candidate batch an item index"
                         )
+                    self._resume()
+                    if _native_suspend_admitted(self._owner):
+                        self._history.snapshots.require_suspend(self._owner._library)
+                    resume_seconds = perf_counter() - started
                     candidate_started = perf_counter()
                     candidate = self._owner.execute(
                         coordinates, strict=False, properties=requested
@@ -1035,6 +1026,41 @@ class PreparedPrecisionBatch:
                     raise PrecisionProtocolError(
                         "native precision fleet omitted the candidate batch operation"
                     )
+                if event in (
+                    PrecisionFleetEvent.SUSPEND_CANDIDATE,
+                    PrecisionFleetEvent.SUSPENSION_FAILURE,
+                ):
+                    began = perf_counter()
+                    try:
+                        if event == PrecisionFleetEvent.SUSPENSION_FAILURE:
+                            if suspension_error is None:
+                                raise PrecisionProtocolError(
+                                    "native precision fleet reported no suspension error"
+                                )
+                            raise suspension_error
+                        if self._owner is None:
+                            raise PrecisionProtocolError(
+                                "native precision fleet repeated candidate suspension"
+                            )
+                        # A failed export must not expose stale movement totals.
+                        self._transport = (None,) * self.system_count
+                        self._suspend_candidate()
+                    except BaseException as error:
+                        suspension_error = error
+                        audit_calls.append(
+                            {
+                                "index": index,
+                                "role": "fp64_audit",
+                                "completed": False,
+                                "seconds": perf_counter() - began,
+                                "error": f"{type(error).__name__}: {error}",
+                            }
+                        )
+                        raise
+                    finally:
+                        if event == PrecisionFleetEvent.SUSPEND_CANDIDATE:
+                            suspension_seconds += perf_counter() - began
+                    return 0
                 if active is None:
                     session = self._validate_item(
                         candidate.items[index],
