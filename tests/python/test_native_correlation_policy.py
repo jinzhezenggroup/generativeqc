@@ -341,8 +341,7 @@ def test_cbs_solver_policy_preserves_prior_controls(
     controls = {**defaults, **requested}
     if scale:
         controls = {
-            name: min(requested.get(name, limits[name]), limits[name])
-            for name in names
+            name: min(requested.get(name, limits[name]), limits[name]) for name in names
         }
     controls["density_tolerance"] = min(controls["density_tolerance"], 1e-11)
     controls["ccsd_residual_tolerance"] = min(controls["ccsd_residual_tolerance"], 1e-7)
@@ -454,7 +453,9 @@ def test_cbs_solver_receipt_controls_both_facade_paths(
         CBSBasis(snapshot_basis("sto-3g"), 2),
         CBSBasis(snapshot_basis("def2-svp"), 3),
     )
-    workflow = CCSDTCBSCalculator(bases, calculator_options={"ccsd_max_iterations": 151})
+    workflow = CCSDTCBSCalculator(
+        bases, calculator_options={"ccsd_max_iterations": 151}
+    )
     assert workflow._options["energy_tolerance"] == 2e-14
     assert workflow._convergence["limits"]["energy_tolerance"] == 2e-14
     assert workflow._unrestricted_options["energy_tolerance"] == 1e-14

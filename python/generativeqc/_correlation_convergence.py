@@ -301,7 +301,9 @@ def cbs_solver_policy(
     )
     unrestricted_scale, unrestricted_limits = _decode_limits(result.unrestricted_limits)
     restricted = dict(zip(_LIMIT_NAMES[:4], result.restricted_tolerances, strict=True))
-    unrestricted = dict(zip(_LIMIT_NAMES[:4], result.unrestricted_tolerances, strict=True))
+    unrestricted = dict(
+        zip(_LIMIT_NAMES[:4], result.unrestricted_tolerances, strict=True)
+    )
     if (
         not _valid_header(result)
         or not result.max_iterations

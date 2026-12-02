@@ -969,9 +969,7 @@ class CCSDTCBSCalculator:
                     "CBS properties must include energy and optionally forces"
                 )
             forces_requested = "forces" in requested
-            options = (
-                self._unrestricted_options if unrestricted else self._options
-            )
+            options = self._unrestricted_options if unrestricted else self._options
             convergence = (
                 self._unrestricted_convergence if unrestricted else self._convergence
             )
