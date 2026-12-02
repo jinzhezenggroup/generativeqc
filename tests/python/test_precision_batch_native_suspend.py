@@ -1159,14 +1159,19 @@ def test_singlepoint_and_cold_batch_native_auditor_on_cuda(
     monkeypatch: pytest.MonkeyPatch, method: str
 ) -> None:
     """When CUDA is available, singlepoint and cold batches audit natively without _reference."""
-    from generativeqc import GridSpec, KsOptions
+    import ctypes
+
+    from generativeqc import GridSpec, KsOptions, _native
     from generativeqc._precision_seed_history import PairedSeedSnapshots
 
     probe = Calculator(method="rhf", basis="sto-3g", device="cuda")
-    try:
-        probe.singlepoint(H2)
-    except (NotImplementedError, RuntimeError):
+    ctx = ctypes.c_void_p()
+    status = probe._library.generativeqc_context_create(
+        ctypes.byref(probe._context_descriptor()), ctypes.byref(ctx)
+    )
+    if status != _native.STATUS_SUCCESS:
         pytest.skip("CUDA runtime unavailable")
+    probe._library.generativeqc_context_destroy(ctx)
 
     kwargs: dict[str, Any] = {
         "method": method,

@@ -849,6 +849,7 @@ class PrecisionCalculator:
             use_native_auditor = (
                 type(candidate_calculator) is _RealCalculator
                 and "_reference" not in self.__dict__
+                and type(self)._reference is PrecisionCalculator._reference
                 and requested <= frozenset(("energy", "forces"))
                 and (
                     target is not None
@@ -890,33 +891,39 @@ class PrecisionCalculator:
                 if native_batch is None:
                     return
                 batch = native_batch
-                native_batch = None
                 from ._precision_batch import _native_suspend_admitted, _seed_identity
                 from ._precision_seed_history import PairedSeedSnapshots
 
                 if _native_suspend_admitted(batch):
-                    snapshots = PairedSeedSnapshots(batch._library, 0, 0)
-                    replay_bytes = snapshots.replay_bytes(batch)
-                    if replay_bytes > 0:
-                        identity = _seed_identity(batch)
-                        try:
+                    snapshots: typing.Any = None
+                    try:
+                        snapshots = PairedSeedSnapshots(batch._library, 0, 0)
+                        replay_bytes = snapshots.replay_bytes(batch)
+                        if replay_bytes > 0:
+                            identity = _seed_identity(batch)
                             snapshots.suspend(
                                 batch, identity, 0, replay_bytes=replay_bytes
                             )
                             native_snapshots = snapshots
                             suspended_shell = batch
+                            native_batch = None
                             native_identity = identity
                             native_replay_bytes = replay_bytes
                             return
-                        except (MemoryError, NotImplementedError, RuntimeError):
+                        snapshots.close()
+                    except (MemoryError, NotImplementedError):
+                        if snapshots is not None:
                             with suppress(Exception):
                                 snapshots.close()
-                            if not batch._batch.value:
-                                with suppress(Exception):
-                                    batch.close()
-                                return
-                    else:
-                        snapshots.close()
+                    except BaseException:
+                        if snapshots is not None:
+                            with suppress(Exception):
+                                snapshots.close()
+                        native_batch = None
+                        with suppress(Exception):
+                            batch.close()
+                        raise
+                native_batch = None
                 with suppress(Exception):
                     batch.close()
 
@@ -974,16 +981,12 @@ class PrecisionCalculator:
                             limits = source.resource_plan.budget.limits()
                             if source.resource_plan.peak_bytes.get(
                                 "host", 0
-                            ) + native_replay_bytes > limits.get("host", UINT64_MAX):
-                                raise MemoryError(
-                                    "native precision auditor exceeds current host headroom"
-                                )
-                            if source.resource_plan.peak_bytes.get(
+                            ) + native_replay_bytes > limits.get(
+                                "host", UINT64_MAX
+                            ) or source.resource_plan.peak_bytes.get(
                                 "device", 0
                             ) > limits.get("device", UINT64_MAX):
-                                raise MemoryError(
-                                    "native precision auditor exceeds current device headroom"
-                                )
+                                admissible = False
                     if admissible:
                         expected = self._reference_tolerances(tighter=tighter)
                         expected_controls = (
@@ -1264,10 +1267,17 @@ class PrecisionCalculator:
                 )
                 return 0
             if event == PrecisionEvent.FP64_FALLBACK:
+                from ._precision_batch import _NativeAuditReference
+
                 route_reasons.append("budget_fock_failed_fp64_fallback")
-                candidate_calculator = reference_factory()
+                fallback_owner = reference_factory()
                 candidate_precision = "fp64"
-                candidate = solve(candidate_calculator, "fp64_fallback", "fp64")
+                candidate = solve(fallback_owner, "fp64_fallback", "fp64")
+                candidate_calculator = (
+                    fallback_owner.owner._calculator
+                    if isinstance(fallback_owner, _NativeAuditReference)
+                    else fallback_owner
+                )
                 return 0
             if candidate is None:
                 raise PrecisionProtocolError(
