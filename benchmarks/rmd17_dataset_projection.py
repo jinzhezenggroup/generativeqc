@@ -244,7 +244,9 @@ def main(root: str, output: str, streams_arg: str | None = None) -> None:
         "schema": "rmd17-pilot-dataset-projection/1",
         "rule": __doc__.strip(),
         "inputs": {
-            "manifest-v1.json.xz": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+            "manifest-v1.json.xz": hashlib.sha256(
+                manifest_path.read_bytes()
+            ).hexdigest(),
             (
                 "v2/measure-v2/streams.json.xz" if streams_arg is None else streams_arg
             ): hashlib.sha256(stream_path.read_bytes()).hexdigest(),
