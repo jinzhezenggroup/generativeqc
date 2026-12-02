@@ -28,6 +28,21 @@ from generativeqc_compiler.mp2.f12_unrestricted import (
     emit_same_spin_pair_aot_cpu,
     emit_same_spin_pair_aot_cuda,
 )
+from generativeqc_compiler.tensor import (
+    Index,
+    IndexSpace,
+    Program,
+    TensorSpec,
+    input_tensor,
+    transpose_program,
+)
+from generativeqc_compiler.tensor.robust_density_fit import robust_fitted_operator
+from generativeqc_compiler.tensor.runtime_aot import (
+    RuntimeAotFunction,
+    RuntimeShapeSpec,
+    emit_runtime_aot_cpu,
+    prepare_runtime_program,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -738,3 +753,220 @@ def test_mp2_f12_cuda_headers_compile_with_nvcc(tmp_path: Path) -> None:
         "}\n"
     )
     _compile(src, tmp_path / "smoke.so", cuda=True)
+
+
+def test_robust_density_fit_aot_matches_psi4_h2_and_water(tmp_path: Path) -> None:
+    """Verify compiled dynamic-shape robust_fitted_operator & VJP on Psi4 H2 and H2O."""
+    sp_aux = IndexSpace("aux", "auxiliary", 4)
+    sp_l = IndexSpace("left", "orbital", 2)
+    sp_r = IndexSpace("right", "virtual", 3)
+    a0, a1 = Index("a", sp_aux), Index("b", sp_aux)
+    li, ri = Index("l", sp_l), Index("r", sp_r)
+    fit_l = input_tensor(
+        "fit_left", TensorSpec((a0, li), role="input", differentiable=True)
+    )
+    raw_l = input_tensor(
+        "raw_left", TensorSpec((a0, li), role="input", differentiable=True)
+    )
+    fit_r = input_tensor(
+        "fit_right", TensorSpec((a0, ri), role="input", differentiable=True)
+    )
+    raw_r = input_tensor(
+        "raw_right", TensorSpec((a0, ri), role="input", differentiable=True)
+    )
+    met = input_tensor(
+        "metric", TensorSpec((a0, a1), role="input", differentiable=True)
+    )
+    primal = Program({"op": robust_fitted_operator(fit_l, raw_l, fit_r, raw_r, met)})
+    vjp = transpose_program(
+        primal,
+        ("op",),
+        inputs=("fit_left", "raw_left", "fit_right", "raw_right", "metric"),
+    )
+    shape_spec = RuntimeShapeSpec.from_spaces(
+        ("aux", "left", "right"),
+        simple_spaces={"aux": "aux", "left": "left", "right": "right"},
+    )
+    hdr = emit_runtime_aot_cpu(
+        (
+            RuntimeAotFunction("robust_df", prepare_runtime_program(primal)),
+            RuntimeAotFunction("robust_df_vjp", prepare_runtime_program(vjp.program)),
+        ),
+        shape_spec,
+        namespace="robust_df_aot",
+    )
+    (tmp_path / "robust_df.hpp").write_text(hdr)
+    src = tmp_path / "robust_df.cpp"
+    src.write_text(
+        r"""
+#include "robust_df.hpp"
+#include <cstring>
+#include <vector>
+
+extern "C" int eval_robust_df(
+    std::size_t aux, std::size_t left, std::size_t right,
+    const double* fit_l, const double* raw_l,
+    const double* fit_r, const double* raw_r,
+    const double* metric,
+    double* out_op) {
+  try {
+    robust_df_aot::robust_df_Inputs in{};
+    in.fit_left = fit_l; in.raw_left = raw_l;
+    in.fit_right = fit_r; in.raw_right = raw_r;
+    in.metric = metric;
+    std::vector<double> arena(robust_df_aot::robust_df_arena_elements(aux, left, right));
+    auto out = robust_df_aot::run_robust_df_cpu(aux, left, right, in, arena.data(), arena.size());
+    std::memcpy(out_op, out.op, left * right * sizeof(double));
+    return 0;
+  } catch (...) { return 1; }
+}
+
+extern "C" int eval_robust_df_vjp(
+    std::size_t aux, std::size_t left, std::size_t right,
+    const double* fit_l, const double* raw_l,
+    const double* fit_r, const double* raw_r,
+    const double* metric, const double* bar_op,
+    double* b_fit_l, double* b_raw_l, double* b_fit_r, double* b_raw_r, double* b_metric) {
+  try {
+    robust_df_aot::robust_df_vjp_Inputs in{};
+    in.fit_left = fit_l; in.raw_left = raw_l;
+    in.fit_right = fit_r; in.raw_right = raw_r;
+    in.metric = metric; in.bar_op = bar_op;
+    std::vector<double> arena(robust_df_aot::robust_df_vjp_arena_elements(aux, left, right));
+    auto out = robust_df_aot::run_robust_df_vjp_cpu(aux, left, right, in, arena.data(), arena.size());
+    std::memcpy(b_fit_l, out.bar_fit_left, aux * left * sizeof(double));
+    std::memcpy(b_raw_l, out.bar_raw_left, aux * left * sizeof(double));
+    std::memcpy(b_fit_r, out.bar_fit_right, aux * right * sizeof(double));
+    std::memcpy(b_raw_r, out.bar_raw_right, aux * right * sizeof(double));
+    std::memcpy(b_metric, out.bar_metric, aux * aux * sizeof(double));
+    return 0;
+  } catch (...) { return 1; }
+}
+"""
+    )
+    lib_path = tmp_path / "librobust_df.so"
+    _compile(src, lib_path, cuda=False)
+    lib = ctypes.CDLL(str(lib_path))
+    dp = ctypes.POINTER(ctypes.c_double)
+    lib.eval_robust_df.argtypes = [ctypes.c_size_t] * 3 + [dp] * 6
+    lib.eval_robust_df_vjp.argtypes = [ctypes.c_size_t] * 3 + [dp] * 11
+
+    def run_rob(
+        fl: np.ndarray, rl: np.ndarray, fr: np.ndarray, rr: np.ndarray, m: np.ndarray
+    ) -> np.ndarray:
+        fl, rl, fr, rr, m = (
+            np.ascontiguousarray(x, dtype=np.float64) for x in (fl, rl, fr, rr, m)
+        )
+        out = np.zeros((fl.shape[1], fr.shape[1]), dtype=np.float64)
+        rc = lib.eval_robust_df(
+            fl.shape[0],
+            fl.shape[1],
+            fr.shape[1],
+            fl.ctypes.data_as(dp),
+            rl.ctypes.data_as(dp),
+            fr.ctypes.data_as(dp),
+            rr.ctypes.data_as(dp),
+            m.ctypes.data_as(dp),
+            out.ctypes.data_as(dp),
+        )
+        assert rc == 0
+        return out
+
+    # Evaluate ONE compiled dynamic-shape AOT binary on BOTH H2 (92x62) and Water (198x158)!
+    for fname in ("psi4_h2_robust_df.npz", "psi4_water_robust_df.npz"):
+        d = np.load(
+            ROOT / "tests" / "reference_data" / "f12" / fname, allow_pickle=True
+        )
+        occ, obs, ri, orb = map(int, d["space"])
+        fit = d["fit"]
+        fit_orb = np.ascontiguousarray(fit[:, orb : orb + 1])
+        f_pq = run_rob(fit, d["f12/raw"], fit, d["f12/raw"], d["f12/metric"])
+        f2_00 = float(
+            run_rob(
+                fit_orb,
+                d["f12_squared/raw"],
+                fit_orb,
+                d["f12_squared/raw"],
+                d["f12_squared/metric"],
+            )[0, 0]
+        )
+        fg_00 = float(
+            run_rob(
+                fit_orb,
+                d["f12_over_coulomb/raw"],
+                fit_orb,
+                d["f12_over_coulomb/raw"],
+                d["f12_over_coulomb/metric"],
+            )[0, 0]
+        )
+        g_pq = fit.T @ d["coulomb/raw"]
+
+        f_obs, f_oc = f_pq[:obs, :obs], f_pq[:occ, obs:ri]
+        g_obs, g_oc = g_pq[:obs, :obs], g_pq[:occ, obs:ri]
+        v_val = fg_00 - float(np.sum(f_obs * g_obs)) - 2.0 * float(np.sum(f_oc * g_oc))
+        x_val = f2_00 - float(np.sum(f_obs * f_obs)) - 2.0 * float(np.sum(f_oc * f_oc))
+        assert abs(v_val - float(d["v"])) < 1e-13
+        assert abs(x_val - float(d["x"])) < 1e-13
+        assert np.max(np.abs(g_pq[occ:obs, occ:obs] - d["g"])) < 1e-14
+
+    # Verify compiled robust_fitted_operator VJP via two-step O(h^2) FD on distinct shape (7, 3, 5).
+    rng = np.random.default_rng(32009)
+    aux, left, right = 7, 3, 5
+    fl = rng.standard_normal((aux, left))
+    rl = rng.standard_normal((aux, left))
+    fr = rng.standard_normal((aux, right))
+    rr = rng.standard_normal((aux, right))
+    met = rng.standard_normal((aux, aux))
+    bar_op = rng.standard_normal((left, right))
+    bfl, brl, bfr, brr, bmet = (np.zeros_like(a) for a in (fl, rl, fr, rr, met))
+    rc = lib.eval_robust_df_vjp(
+        aux,
+        left,
+        right,
+        fl.ctypes.data_as(dp),
+        rl.ctypes.data_as(dp),
+        fr.ctypes.data_as(dp),
+        rr.ctypes.data_as(dp),
+        met.ctypes.data_as(dp),
+        bar_op.ctypes.data_as(dp),
+        bfl.ctypes.data_as(dp),
+        brl.ctypes.data_as(dp),
+        bfr.ctypes.data_as(dp),
+        brr.ctypes.data_as(dp),
+        bmet.ctypes.data_as(dp),
+    )
+    assert rc == 0
+    dirs = [rng.standard_normal(a.shape) for a in (fl, rl, fr, rr, met)]
+    dnorm = np.sqrt(sum(float(np.sum(x * x)) for x in dirs))
+    dirs = [x / dnorm for x in dirs]
+    analytic = sum(
+        float(np.sum(g * dx))
+        for g, dx in zip((bfl, brl, bfr, brr, bmet), dirs, strict=True)
+    )
+    errs = []
+    for h in (2e-4, 1e-4):
+        ep = float(
+            np.sum(
+                bar_op
+                * run_rob(
+                    *(
+                        a + h * dx
+                        for a, dx in zip((fl, rl, fr, rr, met), dirs, strict=True)
+                    )
+                )
+            )
+        )
+        em = float(
+            np.sum(
+                bar_op
+                * run_rob(
+                    *(
+                        a - h * dx
+                        for a, dx in zip((fl, rl, fr, rr, met), dirs, strict=True)
+                    )
+                )
+            )
+        )
+        errs.append(abs((ep - em) / (2.0 * h) - analytic))
+    assert errs[1] < 1e-10
+    assert errs[0] / max(errs[1], 1e-15) > 3.5

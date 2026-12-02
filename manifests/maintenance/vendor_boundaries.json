@@ -34,6 +34,16 @@
         "cublasSetMathMode": 1
       }
     },
+    "python/generativeqc_compiler/tensor/runtime_aot.py": {
+      "classification": "provider",
+      "contract": "python/generativeqc_compiler/tensor/ir.py",
+      "reason": "Generalized runtime-shape TensorIR AOT CUDA provider lowers binary GEMM and strided-batched GEMM contractions via a caller-owned cuBLAS handle and stream; scientific F12/CC/MP2 generators consume backend-neutral TensorIR operations.",
+      "references": {
+        "cublasDgemm": 1,
+        "cublasDgemmStridedBatched": 1,
+        "cublasSetStream": 1
+      }
+    },
     "src/runtime/nvidia_host_api/generativeqc_nvidia_host_api.h": {
       "classification": "runtime_abi",
       "contract": "#933",
