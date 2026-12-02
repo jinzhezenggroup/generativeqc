@@ -172,7 +172,8 @@ void probe_factored_admission() {
     dft::CudaWb97mvJkAdmissionFailure ordinary_failure{};
     bool certificate_unavailable{};
   };
-  const auto admit_exact = [&](const core::System& system, bool wide, bool screened = true) {
+  const auto admit_exact = [&](const core::System& system, bool wide, bool screened = true,
+                               bool stream = true) {
     dft::CudaWb97mvJkShape shape{system.atoms.size(), 0, 0, 1};
     std::vector<integrals::CudaOneElectronShell> shells;
     const bool spherical = system.basis_representation == core::kSphericalBasis;
@@ -198,12 +199,17 @@ void probe_factored_admission() {
       return error == cudaSuccess ? GENERATIVEQC_STATUS_SUCCESS
                                   : GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     };
+    auto policy = exact_options;
+    policy.stream_frozen_windows = stream;
     result.status = dft::admit_cuda_hessian_exact_jk(
-        exact_options, screened, wide,
+        policy, screened, wide,
         [&](const auto& limits, dft::CudaWb97mvJkAdmissionFailure* failure) {
+          require(limits.stream_frozen_windows == (stream && !failure),
+                  "deferred inventory escaped the wide attempt");
           return plan(limits, nullptr, failure);
         },
         [&](const auto& limits) {
+          require(!limits.stream_frozen_windows, "certified inventory was deferred");
           const auto certificate = integrals::coulomb_derivative_omissions(
               system, integrals::CoulombDerivativeOmissions::max_bound,
               limits.max_frozen_replay_candidates);
@@ -268,9 +274,11 @@ void probe_factored_admission() {
           !refused.omissions && refused.certificate_unavailable,
       "ordinary exact caps did not refuse uncertifiable spherical J/K: " + detail);
   const auto admitted = admit_exact(spherical, true);
+  const auto eager = admit_exact(spherical, true, true, false);
   require(admitted.status == GENERATIVEQC_STATUS_SUCCESS && admitted.bytes &&
               admitted.bytes <= exact_options.max_workspace_bytes && !admitted.omissions &&
-              admitted.certificate_unavailable,
+              admitted.certificate_unavailable && admitted.status == eager.status &&
+              admitted.bytes == eager.bytes && admitted.ordinary_failure == eager.ordinary_failure,
           "wide canonical J/K admission failed: " + detail);
 }
 

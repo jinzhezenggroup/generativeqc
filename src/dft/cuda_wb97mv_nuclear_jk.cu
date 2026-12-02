@@ -3,7 +3,9 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#ifndef GENERATIVEQC_EXACT_JK_HOST_PROBE
 #include <cuda/atomic>
+#endif
 #include <iterator>
 #include <limits>
 #include <new>
@@ -17,8 +19,10 @@
 #include "dft/frozen_jk_owner_segments.hpp"
 #include "dft/hessian_aot.hpp"
 #include "integrals/coulomb_derivative_envelope.hpp"
+#ifndef GENERATIVEQC_EXACT_JK_HOST_PROBE
 #include "integrals/eri_geometry.hpp"
 #include "response/nuclear_integral_response.cuh"
+#endif
 #include "response/wb97mv_nuclear_jk.cuh"
 
 namespace generativeqc::dft {
@@ -28,11 +32,6 @@ namespace contracted = aot::contracted;
 namespace maps = generativeqc_wb97mv_nuclear_jk_ad;
 using Shell = integrals::CudaOneElectronShell;
 using Quartet = std::array<std::size_t, 4>;
-// This is a sticky failure flag, not a lock or publication fence. A relaxed
-// device-scope read avoids serializing the projection CTAs on an atomic RMW.
-__device__ __forceinline__ bool projection_failed(int* status) {
-  return cuda::atomic_ref<int, cuda::thread_scope_device>(*status).load(cuda::memory_order_relaxed);
-}
 // A closure key encodes one generated selector followed by four shell momenta (s–f).
 constexpr unsigned angular_count = 4;
 constexpr unsigned frozen_fields = 20;
@@ -48,6 +47,84 @@ constexpr std::array<std::array<unsigned, 4>, 8> permutations{{{{0, 1, 2, 3}},
                                                                {{3, 2, 0, 1}},
                                                                {{2, 3, 1, 0}},
                                                                {{3, 2, 1, 0}}}};
+
+struct WindowQuartet {
+  std::array<std::uint32_t, 4> shells;
+  std::size_t source;
+
+  Quartet indices() const { return {shells[0], shells[1], shells[2], shells[3]}; }
+};
+
+struct WindowSelection {
+  std::span<const WindowQuartet> ordered;
+  std::size_t sources{};
+};
+
+Quartet quartet_at(std::size_t ordinal, std::size_t shells, const WindowSelection& selection) {
+  if (!selection.ordered.empty()) return selection.ordered[ordinal].indices();
+  Quartet indices{};
+  for (unsigned slot = 4; slot-- > 0;) {
+    indices[slot] = ordinal % shells;
+    ordinal /= shells;
+  }
+  return indices;
+}
+
+/** Every canonical source owns a disjoint orbit. Skip repeated permutations
+ * by testing the two pairs and their exchange, then order the union by shell
+ * index. Carry the source ordinal so residency can bind it in one pass. */
+std::vector<WindowQuartet> order_window(std::span<const Quartet> canonical, std::size_t shells) {
+  std::vector<WindowQuartet> ordered;
+  if (canonical.size() <= ordered.max_size() / permutations.size())
+    ordered.reserve(canonical.size() * permutations.size());
+  for (std::size_t source = 0; source < canonical.size(); ++source) {
+    const auto& q = canonical[source];
+    const bool equal_first = q[0] == q[1], equal_second = q[2] == q[3];
+    const bool equal_pairs = q[0] == q[2] && q[1] == q[3];
+    for (unsigned exchange = 0; exchange < (equal_pairs ? 1U : 2U); ++exchange)
+      for (unsigned second = 0; second < (equal_second ? 1U : 2U); ++second)
+        for (unsigned first = 0; first < (equal_first ? 1U : 2U); ++first) {
+          const auto& slots = permutations[exchange ? 4 + 2 * first + second : 2 * second + first];
+          ordered.push_back(
+              {{static_cast<std::uint32_t>(q[slots[0]]), static_cast<std::uint32_t>(q[slots[1]]),
+                static_cast<std::uint32_t>(q[slots[2]]), static_cast<std::uint32_t>(q[slots[3]])},
+               source});
+        }
+  }
+  if (shells > ordered.size()) {
+    // Sparse windows can touch a large topology in just a few entries.
+    std::sort(ordered.begin(), ordered.end(),
+              [](const auto& a, const auto& b) { return a.shells < b.shells; });
+    return ordered;
+  }
+  std::vector<WindowQuartet> scratch(ordered.size());
+  // Use a shell pair as one digit when its histogram fits the window.
+  const bool pair_digits = shells <= ordered.size() / shells;
+  std::vector<std::size_t> offsets(pair_digits ? shells * shells : shells);
+  const unsigned stride = pair_digits ? 2 : 1;
+  for (unsigned end_slot = 4; end_slot; end_slot -= stride) {
+    const auto digit = [&](const WindowQuartet& item) -> std::size_t {
+      const auto& q = item.shells;
+      return pair_digits ? std::size_t{q[end_slot - 2]} * shells + q[end_slot - 1]
+                         : q[end_slot - 1];
+    };
+    std::fill(offsets.begin(), offsets.end(), 0);
+    for (const auto& item : ordered) ++offsets[digit(item)];
+    std::size_t end{};
+    for (auto& offset : offsets) {
+      const auto count = offset;
+      offset = end;
+      end += count;
+    }
+    for (const auto& item : ordered) scratch[offsets[digit(item)]++] = item;
+    scratch.swap(ordered);
+  }
+  return ordered;
+}
+
+unsigned orbit_size(const Quartet& q) {
+  return (q[0] == q[1] ? 1 : 2) * (q[2] == q[3] ? 1 : 2) * (q[0] == q[2] && q[1] == q[3] ? 1 : 2);
+}
 
 /** Sort within each pair and then sort the pairs, retaining the first orbit
  * permutation for ties so both derivative incidence legs keep their order. */
@@ -86,6 +163,26 @@ const auto& eri_program_index() {
   return index;
 }
 
+/** Validate each Cartesian component exactly once, in AOT registry order. */
+template <class Visit>
+bool visit_eri_closure(std::size_t key, double omega, std::size_t components, Visit&& visit) {
+  std::array<bool, 10000> covered;
+  std::fill_n(covered.begin(), components, false);
+  for (const auto* indexed : eri_program_index()[key]) {
+    const auto& program = *indexed;
+    if (!program.accepts_omega(omega) || program.centers != 4 || program.record_stride != 17 ||
+        program.outputs != 25 || program.components.empty() || program.components.size() > 16)
+      return false;
+    for (const auto component : program.components) {
+      if (component >= components || covered[component]) return false;
+      covered[component] = true;
+    }
+    if (!visit(program)) return false;
+  }
+  return std::all_of(covered.begin(), covered.begin() + components,
+                     [](bool value) { return value; });
+}
+
 struct DeviceGroup {
   Shell shells[4];
   long long atoms[4];
@@ -110,7 +207,6 @@ struct Tile {
   double omega{};
 };
 struct Group {
-  DeviceGroup device;
   std::size_t radials{}, closure{}, resident_offset{}, resident_source{};
 };
 // The compiler's Coulomb map publishes (ab) and (cd). Its exchange incidences
@@ -145,8 +241,9 @@ struct Layout {
   std::size_t active_components{}, active_component_capacity{};
   std::size_t window_radials{};
   bool paired_radial_cache{};
+  bool operator==(const Layout&) const = default;
 };
-enum class WindowMetadata { complete, sizes_only };
+enum class WindowMetadata { complete, sizes_only, deferred };
 struct RawBatch {
   std::size_t group{}, tile{}, begin{}, count{}, record{}, raw{};
 };
@@ -164,8 +261,8 @@ struct FrozenProjectionSpan {
   std::uint64_t projections{}, reductions{}, fields{};
 };
 struct ReductionEntry {
-  std::uint32_t group{};
-  std::uint8_t incidence{}, first{}, second{};
+  std::uint32_t group;
+  std::uint8_t incidence, first, second;
 };
 struct FrozenOwnerBin {
   FrozenProjectionSpan projection;
@@ -219,7 +316,10 @@ struct Schedule {
   Layout plan;
   ContractedPlan contracted;
   FrozenMixed mixed;
+  // Share device-ready group descriptors between the planner and upload.
+  // Binding packs only the smaller tile list and pointer-bearing batch inputs.
   std::vector<Group> groups;
+  std::vector<DeviceGroup> device_groups;
   std::vector<Tile> tiles;
   std::array<std::vector<std::size_t>, closure_count> closure;
   std::vector<RawBatch> batches;
@@ -227,9 +327,18 @@ struct Schedule {
   std::vector<BatchRun> batch_runs;
   std::vector<ProjectionRun> projection_runs;
   std::vector<std::size_t> reduction_offsets;
-  std::vector<ReductionEntry> reduction_entries;
+  std::unique_ptr<ReductionEntry[]> reduction_storage;
+  std::span<const ReductionEntry> reduction_entries;
   std::vector<Schedule> windows;
-  std::vector<DeviceGroup> device_groups;
+  // A deferred window keeps its exact admission and the canonical input of the
+  // successful leaf. Its device descriptors are built on the submitting thread.
+  std::vector<Quartet> deferred_sources;
+  std::size_t window_group_count{}, batch_count{}, batch_reduction_count{},
+      reduction_offset_count{}, reduction_entry_count{};
+  std::size_t mixed_storage_bytes{}, deferred_active_tasks{};
+  bool topology_validated{}, compact_census{};
+  aot::IntegralMixedLaunch compact_mixed_launch{};
+  std::size_t compact_frozen_entries{};
   std::vector<DeviceTile> device_tiles;
   std::vector<aot::FactorizedIntegralBatch> inputs;
   std::vector<std::size_t> frozen_atoms;
@@ -243,13 +352,18 @@ struct Schedule {
   CudaWb97mvJkAdmissionFailure admission_failure{CudaWb97mvJkAdmissionFailure::other};
 };
 
+bool has_deferred_windows(const Schedule& schedule) {
+  return !schedule.windows.empty() && !schedule.windows.front().deferred_sources.empty();
+}
+
 bool multiply(std::size_t first, std::size_t second, std::size_t& result) {
   if (second && first > SIZE_MAX / second) return false;
   result = first * second;
   return true;
 }
-bool add(std::size_t& value, std::size_t term) {
-  if (term > SIZE_MAX - value) return false;
+template <class Counter>
+bool add(Counter& value, std::size_t term) {
+  if (term > std::numeric_limits<Counter>::max() - value) return false;
   value += term;
   return true;
 }
@@ -267,7 +381,106 @@ __host__ __device__ unsigned cartesian_count(unsigned angular) {
 }
 unsigned blocks(std::size_t count) { return std::min<std::size_t>((count - 1) / 128 + 1, 65535); }
 
+constexpr unsigned fock_pairs[4][2] = {{0, 1}, {2, 3}, {0, 2}, {1, 3}};
+
+void build_reduction_lists(const CudaWb97mvJkShape& shape, std::span<const Shell> shells,
+                           std::span<const maps::Kernel> kernels, const WindowSelection& selection,
+                           std::size_t entries, Schedule& schedule) {
+  const auto shell_pairs = shells.size() * shells.size();
+  const auto visit = [&](auto&& emit) {
+    const auto quartets = schedule.groups.size() / kernels.size();
+    for (std::size_t ordinal = 0, index = 0; ordinal < quartets; ++ordinal) {
+      const auto q = quartet_at(ordinal, shells.size(), selection);
+      const std::size_t atoms[]{shells[q[0]].atom, shells[q[1]].atom, shells[q[2]].atom,
+                                shells[q[3]].atom};
+      for (const auto kernel : kernels) {
+        for (unsigned incidence = 0; incidence < fock_incidence_count(kernel); ++incidence) {
+          const auto& pair = fock_pairs[incidence];
+          emit(q[pair[0]] * shells.size() + q[pair[1]], index, incidence);
+        }
+        for (unsigned center = 0; center < 4; ++center)
+          if (std::find(atoms, atoms + center, atoms[center]) == atoms + center)
+            emit(shell_pairs + atoms[center], index, center);
+        ++index;
+      }
+    }
+  };
+  std::vector<std::size_t> starts(shell_pairs + shape.atoms + 1);
+  visit([&](auto owner, auto, auto) { ++starts[owner + 1]; });
+  for (std::size_t owner = 1; owner < starts.size(); ++owner) starts[owner] += starts[owner - 1];
+  auto cursor = starts;
+  auto incidences = std::make_unique_for_overwrite<ReductionEntry[]>(starts.back());
+  visit([&](auto owner, auto index, auto incidence) {
+    incidences[cursor[owner]++] = {static_cast<std::uint32_t>(index),
+                                   static_cast<std::uint8_t>(incidence), 0, 0};
+  });
+
+  // Each AO pair within a shell pair has the same ordered incidence list.
+  // Expand it directly into the final CSR span with contiguous writes.
+  auto& offsets = schedule.reduction_offsets;
+  offsets.reserve(2 + schedule.plan.panels + 3 * shape.atoms);
+  schedule.reduction_storage = std::make_unique_for_overwrite<ReductionEntry[]>(entries);
+  auto* const output = schedule.reduction_storage.get();
+  schedule.reduction_entries = {output, entries};
+  offsets.push_back(0);
+  for (std::size_t index = 0; index < schedule.groups.size(); ++index)
+    output[index] = {static_cast<std::uint32_t>(index), 0, 0, 0};
+  auto* next = output + schedule.groups.size();
+  const auto append_owner = [&](std::size_t owner, std::uint8_t first, std::uint8_t second) {
+    offsets.push_back(next - output);
+    next = std::transform(incidences.get() + starts[owner], incidences.get() + starts[owner + 1],
+                          next, [&](const ReductionEntry& entry) {
+                            return ReductionEntry{entry.group, entry.incidence, first, second};
+                          });
+  };
+  for (unsigned spin = 0; spin < shape.spins; ++spin)
+    for (std::size_t first = 0; first < shells.size(); ++first)
+      for (std::uint8_t row = 0; row < shells[first].ao_count; ++row)
+        for (std::size_t second = 0; second < shells.size(); ++second)
+          for (std::uint8_t column = 0; column < shells[second].ao_count; ++column)
+            append_owner(first * shells.size() + second, row, column);
+  for (std::size_t atom = 0; atom < shape.atoms; ++atom)
+    for (std::uint8_t axis = 0; axis < 3; ++axis) append_owner(shell_pairs + atom, axis, 0);
+  offsets.push_back(next - output);
+}
+
+std::size_t append_batch_arena(Layout& candidate, const Layout& base,
+                               const CudaWb97mvJkShape& shape, const CudaWb97mvJkOptions& options,
+                               std::size_t records, std::size_t inputs, std::size_t reductions,
+                               std::size_t entries, std::size_t raw, std::size_t projected,
+                               std::size_t maximum_projected) {
+  // Admit the entire optional layout before constructing its host metadata.
+  // No partial batch replaces the already admitted ordered streaming schedule.
+  if (!append(candidate, records, sizeof(double), candidate.batch_records) ||
+      !append(candidate, inputs, sizeof(aot::FactorizedIntegralBatch), candidate.batch_inputs) ||
+      !append(candidate, reductions, sizeof(BatchReduction), candidate.batch_reductions) ||
+      !append(candidate, 2 + base.panels + 3 * shape.atoms, sizeof(std::size_t),
+              candidate.reduction_offsets) ||
+      !append(candidate, entries, sizeof(ReductionEntry), candidate.reduction_entries) ||
+      candidate.bytes > options.max_workspace_bytes ||
+      candidate.bytes - base.bytes > options.max_batch_workspace_bytes)
+    return 0;
+  const auto available =
+      std::min(options.max_workspace_bytes - candidate.bytes,
+               options.max_batch_workspace_bytes - (candidate.bytes - base.bytes));
+  const auto projection_values =
+      std::min({projected, options.max_batch_projection_bytes / sizeof(double),
+                available / 256 * 256 / sizeof(double)});
+  // Ordered radial folding finishes before any projection, on this same
+  // stream. Projection may overwrite the raw outputs but not resident jets.
+  const auto scratch_values = std::max(raw, projection_values);
+  if (projection_values < maximum_projected || scratch_values > available / 256 * 32 ||
+      !append(candidate, scratch_values, sizeof(double), candidate.batch_raw))
+    return 0;
+  candidate.batch_projected = candidate.batch_raw;
+  candidate.batch_bytes = candidate.bytes - base.bytes;
+  candidate.window_radials = records / 5;
+  return projection_values;
+}
+
 void batch_schedule(const CudaWb97mvJkShape& shape, const CudaWb97mvJkOptions& options,
+                    std::span<const Shell> shells, std::span<const maps::Kernel> kernels,
+                    const WindowSelection& selection, std::span<const std::size_t> sources,
                     Schedule& schedule, WindowMetadata metadata) {
   auto& plan = schedule.plan;
   if (!plan.resident_bytes || !options.max_batch_workspace_bytes ||
@@ -290,76 +503,51 @@ void batch_schedule(const CudaWb97mvJkShape& shape, const CudaWb97mvJkOptions& o
                   [](const Group& group) { return group.radials <= 128; });
   std::size_t records{}, raw{}, inputs{}, reductions{}, projected{}, entries{}, count{},
       maximum_projected{};
-  constexpr unsigned pairs[4][2] = {{0, 1}, {2, 3}, {0, 2}, {1, 3}};
   for (std::size_t index = 0; index < schedule.groups.size(); ++index) {
-    auto& group = schedule.groups[index];
-    group.device.resident_offset = group.resident_offset;
-    group.device.projected_offset = projected;
-    group.device.source = group.resident_source == index;
-    if (!multiply(group.device.quartets, 41, count) || !add(projected, count) || !add(entries, 1))
-      return;
+    const auto& group = schedule.groups[index];
+    auto& device = schedule.device_groups[index];
+    device.resident_offset = group.resident_offset;
+    device.projected_offset = projected;
+    device.source = group.resident_source == index;
+    if (!multiply(device.quartets, 41, count) || !add(projected, count) || !add(entries, 1)) return;
     maximum_projected = std::max(maximum_projected, count);
-    for (unsigned incidence = 0; incidence < fock_incidence_count(group.device.kernel);
-         ++incidence) {
-      const auto& pair = pairs[incidence];
-      if (!multiply(group.device.shells[pair[0]].ao_count, group.device.shells[pair[1]].ao_count,
-                    count) ||
+    for (unsigned incidence = 0; incidence < fock_incidence_count(device.kernel); ++incidence) {
+      const auto& pair = fock_pairs[incidence];
+      if (!multiply(device.shells[pair[0]].ao_count, device.shells[pair[1]].ao_count, count) ||
           !multiply(count, shape.spins, count) || !add(entries, count))
         return;
     }
     for (unsigned center = 0; center < 4; ++center) {
       bool first = true;
       for (unsigned previous = 0; previous < center; ++previous)
-        first = first && group.device.atoms[previous] != group.device.atoms[center];
+        first = first && device.atoms[previous] != device.atoms[center];
       if (first && !add(entries, 3)) return;
     }
-    if (!group.device.source) continue;
-    group.device.records_offset = records;
+    if (!device.source) continue;
+    device.records_offset = records;
     const auto chunks = (group.radials - 1) / options.radial_tile + 1;
     const auto tiles = schedule.closure[group.closure].size();
     if (!multiply(group.radials, 5, count) || !add(records, count) ||
         !multiply(candidate.paired_radial_cache ? 1 : chunks, tiles, count) || !add(inputs, count))
       return;
     if (!candidate.paired_radial_cache &&
-        (!multiply(group.device.components, 25, count) || !multiply(count, chunks, count) ||
+        (!multiply(device.components, 25, count) || !multiply(count, chunks, count) ||
          !add(raw, count) || !add(reductions, tiles)))
       return;
   }
-  // Admit the entire optional layout before constructing its host metadata.
-  // No partial batch replaces the already admitted ordered streaming schedule.
-  if (!append(candidate, records, sizeof(double), candidate.batch_records) ||
-      !append(candidate, inputs, sizeof(aot::FactorizedIntegralBatch), candidate.batch_inputs) ||
-      !append(candidate, reductions, sizeof(BatchReduction), candidate.batch_reductions) ||
-      !append(candidate, 2 + plan.panels + 3 * shape.atoms, sizeof(std::size_t),
-              candidate.reduction_offsets) ||
-      !append(candidate, entries, sizeof(ReductionEntry), candidate.reduction_entries) ||
-      candidate.bytes > options.max_workspace_bytes ||
-      candidate.bytes - plan.bytes > options.max_batch_workspace_bytes)
-    return;
-  const auto available =
-      std::min(options.max_workspace_bytes - candidate.bytes,
-               options.max_batch_workspace_bytes - (candidate.bytes - plan.bytes));
   const auto projection_values =
-      std::min({projected, options.max_batch_projection_bytes / sizeof(double),
-                available / 256 * 256 / sizeof(double)});
-  // Ordered radial folding finishes before any projection, on this same
-  // stream. Projection may overwrite the raw outputs but not resident jets.
-  const auto scratch_values = std::max(raw, projection_values);
-  if (projection_values < maximum_projected || scratch_values > available / 256 * 32 ||
-      !append(candidate, scratch_values, sizeof(double), candidate.batch_raw))
-    return;
-  candidate.batch_projected = candidate.batch_raw;
-  candidate.batch_bytes = candidate.bytes - plan.bytes;
-  candidate.window_radials = records / 5;
+      append_batch_arena(candidate, plan, shape, options, records, inputs, reductions, entries, raw,
+                         projected, maximum_projected);
+  if (!projection_values) return;
   // Projection and publication reduction consume one ordered group interval at
   // a time. Retaining a full public quartet tensor must not be a prerequisite
   // for batching the much smaller immutable integral source.
   for (std::size_t first = 0; first < schedule.groups.size();) {
-    const auto offset = schedule.groups[first].device.projected_offset;
+    const auto offset = schedule.device_groups[first].projected_offset;
     auto end = first;
     std::size_t used{};
     while (end < schedule.groups.size()) {
-      const auto values = schedule.groups[end].device.quartets * 41;
+      const auto values = schedule.device_groups[end].quartets * 41;
       if (values > projection_values - used) break;
       used += values;
       ++end;
@@ -369,84 +557,69 @@ void batch_schedule(const CudaWb97mvJkShape& shape, const CudaWb97mvJkOptions& o
     ++candidate.projection_run_count;
     first = end;
   }
+  schedule.batch_count = inputs;
+  schedule.batch_reduction_count = reductions;
+  schedule.reduction_offset_count = 2 + plan.panels + 3 * shape.atoms;
+  schedule.reduction_entry_count = entries;
   // Certified replay rebuilds each window under the same layout. Admission
   // only needs the extents; it never uploads these incidence lists.
   if (metadata == WindowMetadata::sizes_only) {
     plan = candidate;
     return;
   }
-  std::vector<std::vector<RawBatch>> tiles(schedule.tiles.size());
-  raw = 0;
-  for (std::size_t index = 0; index < schedule.groups.size(); ++index) {
+  struct TileCursor {
+    std::size_t batches{}, reductions{};
+  };
+  std::vector<TileCursor> cursors(schedule.tiles.size());
+  for (const auto index : sources) {
     const auto& group = schedule.groups[index];
-    if (!group.device.source) continue;
+    const auto chunks =
+        candidate.paired_radial_cache ? 1 : (group.radials - 1) / options.radial_tile + 1;
     for (const auto tile : schedule.closure[group.closure]) {
+      cursors[tile].batches += chunks;
+      ++cursors[tile].reductions;
+    }
+  }
+  std::size_t first{}, first_reduction{};
+  for (std::size_t tile = 0; tile < cursors.size(); ++tile) {
+    auto& cursor = cursors[tile];
+    const auto end = first + cursor.batches;
+    for (auto begin = first; begin < end; begin += 65535)
+      schedule.batch_runs.push_back({tile, begin, std::min<std::size_t>(65535, end - begin)});
+    cursor.batches = first;
+    first = end;
+    const auto next_reduction = first_reduction + cursor.reductions;
+    cursor.reductions = first_reduction;
+    first_reduction = next_reduction;
+  }
+  schedule.batches.resize(inputs);
+  schedule.batch_reductions.resize(reductions);
+  raw = 0;
+  for (const auto index : sources) {
+    const auto& group = schedule.groups[index];
+    const auto& device = schedule.device_groups[index];
+    for (const auto tile : schedule.closure[group.closure]) {
+      auto& cursor = cursors[tile];
       if (candidate.paired_radial_cache) {
-        tiles[tile].push_back({index, tile, 0, group.radials, group.device.records_offset, 0});
+        schedule.batches[cursor.batches++] = {index, tile, 0, group.radials, device.records_offset,
+                                              0};
         continue;
       }
+      const auto begin_batch = cursor.batches;
       for (std::size_t begin = 0; begin < group.radials; begin += options.radial_tile) {
-        tiles[tile].push_back({index, tile, begin,
-                               std::min(options.radial_tile, group.radials - begin),
-                               group.device.records_offset + 5 * begin, raw});
+        schedule.batches[cursor.batches++] = {index,
+                                              tile,
+                                              begin,
+                                              std::min(options.radial_tile, group.radials - begin),
+                                              device.records_offset + 5 * begin,
+                                              raw};
         raw += schedule.tiles[tile].device.count * 25;
       }
+      schedule.batch_reductions[cursor.reductions++] = {index, tile, begin_batch,
+                                                        cursor.batches - begin_batch};
     }
   }
-  for (std::size_t tile = 0; tile < tiles.size(); ++tile) {
-    const auto first = schedule.batches.size();
-    for (const auto& batch : tiles[tile]) {
-      if (!candidate.paired_radial_cache) {
-        if (schedule.batches.size() == first || schedule.batches.back().group != batch.group)
-          schedule.batch_reductions.push_back({batch.group, tile, schedule.batches.size(), 0});
-        ++schedule.batch_reductions.back().count;
-      }
-      schedule.batches.push_back(batch);
-    }
-    for (std::size_t begin = first; begin < schedule.batches.size(); begin += 65535)
-      schedule.batch_runs.push_back(
-          {tile, begin, std::min<std::size_t>(65535, schedule.batches.size() - begin)});
-  }
-  // Primal and directional outputs have identical incidence lists. Share the
-  // sparse metadata, not their numerical reductions or summation order.
-  std::vector<std::vector<ReductionEntry>> owners(1 + plan.panels + 3 * shape.atoms);
-  const auto vector_begin = 1 + plan.panels;
-  const auto entry = [](std::size_t group, unsigned incidence = 0, unsigned first = 0,
-                        unsigned second = 0) {
-    // Ordered admission bounds local orbitals by the Cartesian f shell (10).
-    return ReductionEntry{static_cast<std::uint32_t>(group), static_cast<std::uint8_t>(incidence),
-                          static_cast<std::uint8_t>(first), static_cast<std::uint8_t>(second)};
-  };
-  for (std::size_t index = 0; index < schedule.groups.size(); ++index) {
-    const auto& group = schedule.groups[index].device;
-    owners[0].push_back(entry(index));
-    for (unsigned incidence = 0; incidence < fock_incidence_count(group.kernel); ++incidence) {
-      const auto first = pairs[incidence][0], second = pairs[incidence][1];
-      for (unsigned spin = 0; spin < shape.spins; ++spin)
-        for (unsigned row = 0; row < group.shells[first].ao_count; ++row)
-          for (unsigned column = 0; column < group.shells[second].ao_count; ++column) {
-            const auto target = 1 + spin * plan.matrix +
-                                (group.shells[first].ao_begin + row) * shape.nao +
-                                group.shells[second].ao_begin + column;
-            owners[target].push_back(entry(index, incidence, row, column));
-          }
-    }
-    for (unsigned center = 0; center < 4; ++center) {
-      bool first = true;
-      for (unsigned previous = 0; previous < center; ++previous)
-        first = first && group.atoms[previous] != group.atoms[center];
-      if (!first) continue;
-      for (unsigned axis = 0; axis < 3; ++axis) {
-        const auto target = vector_begin + 3 * group.atoms[center] + axis;
-        owners[target].push_back(entry(index, center, axis));
-      }
-    }
-  }
-  for (const auto& owner : owners) {
-    schedule.reduction_offsets.push_back(schedule.reduction_entries.size());
-    schedule.reduction_entries.insert(schedule.reduction_entries.end(), owner.begin(), owner.end());
-  }
-  schedule.reduction_offsets.push_back(schedule.reduction_entries.size());
+  build_reduction_lists(shape, shells, kernels, selection, entries, schedule);
   plan = candidate;
 }
 
@@ -455,16 +628,16 @@ void retain_window_sources(Schedule& schedule, const CudaWb97mvJkOptions& option
   auto& plan = schedule.plan;
   const auto reserve = [](Layout& tail, const Schedule& window, Layout& placement) {
     const auto& scratch = window.plan;
-    return append(tail, window.groups.size(), sizeof(DeviceGroup), placement.groups) &&
+    return append(tail, window.window_group_count, sizeof(DeviceGroup), placement.groups) &&
            append(tail, window.tiles.size(), sizeof(DeviceTile), placement.tiles) &&
            append(tail, scratch.batch_inputs - scratch.batch_records, 1, placement.batch_records) &&
-           append(tail, window.batches.size(), sizeof(aot::FactorizedIntegralBatch),
+           append(tail, window.batch_count, sizeof(aot::FactorizedIntegralBatch),
                   placement.batch_inputs) &&
-           append(tail, window.batch_reductions.size(), sizeof(BatchReduction),
+           append(tail, window.batch_reduction_count, sizeof(BatchReduction),
                   placement.batch_reductions) &&
-           append(tail, window.reduction_offsets.size(), sizeof(std::size_t),
+           append(tail, window.reduction_offset_count, sizeof(std::size_t),
                   placement.reduction_offsets) &&
-           append(tail, window.reduction_entries.size(), sizeof(ReductionEntry),
+           append(tail, window.reduction_entry_count, sizeof(ReductionEntry),
                   placement.reduction_entries);
   };
   // Source metadata and compact primitive records are independent of the
@@ -488,10 +661,49 @@ void retain_window_sources(Schedule& schedule, const CudaWb97mvJkOptions& option
   plan.retained_window_source_bytes = retained;
 }
 
+// Count the Cartesian components of unordered pairs of unordered shell pairs.
+// If jets alone exceed their lease, the ordered plan can only stream.
+bool ordered_residency_exceeds(std::span<const Shell> shells, std::size_t kernels,
+                               std::size_t bytes) {
+  std::size_t pair_sum{}, pair_squares{}, sum{}, squares{}, fourth{};
+  for (const auto& shell : shells) {
+    const std::size_t cart = cartesian_count(shell.angular);
+    if (!add(sum, cart) || !add(squares, cart * cart) || !add(fourth, cart * cart * cart * cart))
+      return false;
+  }
+  if (!multiply(sum, sum, pair_sum) || !add(pair_sum, squares) ||
+      !multiply(squares, squares, pair_squares) || !add(pair_squares, fourth))
+    return false;
+  pair_sum /= 2;
+  pair_squares /= 2;
+  std::size_t components{};
+  if (!multiply(pair_sum, pair_sum, components) || !add(components, pair_squares)) return false;
+  return components / 2 > bytes / (kernels * 25 * sizeof(double));
+}
+
+bool append_ordered_arena(Layout& plan, const CudaWb97mvJkShape& shape,
+                          const CudaWb97mvJkOptions& options, std::size_t groups, std::size_t tiles,
+                          std::size_t shells) {
+  plan.candidate_count = 1;
+  std::size_t count{};
+  return multiply(plan.panels, 2, count) && add(plan.candidate_count, count) &&
+         multiply(shape.atoms, 6, count) && add(plan.candidate_count, count) &&
+         append(plan, groups, sizeof(DeviceGroup), plan.groups) &&
+         append(plan, tiles, sizeof(DeviceTile), plan.tiles) &&
+         append(plan, shells, sizeof(Shell), plan.shells) &&
+         append(plan, options.radial_tile * 17, sizeof(double), plan.records) &&
+         append(plan, 16 * 25, sizeof(double), plan.raw) &&
+         append(plan, plan.max_components * 25, sizeof(double), plan.cache) &&
+         append(plan, plan.max_quartets * 41, sizeof(double), plan.projected) &&
+         append(plan, plan.candidate_count, sizeof(double), plan.candidates) &&
+         append(plan, 2, sizeof(int), plan.status) && plan.bytes <= options.max_workspace_bytes;
+}
+
 cudaError_t ordered_schedule(const CudaWb97mvJkShape& shape, std::span<const Shell> shells,
                              const CudaWb97mvJkOptions& options, Schedule& result,
-                             std::span<const Quartet> selection = {},
-                             WindowMetadata metadata = WindowMetadata::complete) {
+                             WindowSelection selection = {},
+                             WindowMetadata metadata = WindowMetadata::complete,
+                             bool* deferred_streaming = nullptr) {
   auto& plan = result.plan;
   if (options.part == CudaWb97mvJkPart::full_hybrid
           ? !(options.full_exchange_fraction > 0 && options.full_exchange_fraction <= 1)
@@ -519,7 +731,7 @@ cudaError_t ordered_schedule(const CudaWb97mvJkShape& shape, std::span<const She
       !multiply(shape.nao, 16, count) || !add(plan.basis_elements, count) ||
       plan.basis_elements > SIZE_MAX / sizeof(double))
     return cudaErrorInvalidValue;
-  std::size_t primitive_begin{}, ao_begin{};
+  std::size_t primitive_begin{}, ao_begin{}, max_primitives{};
   for (const auto& shell : shells) {
     if (shell.atom >= shape.atoms || shell.angular >= angular_count || !shell.primitive_count ||
         shell.primitive_begin != primitive_begin || shell.ao_begin != ao_begin ||
@@ -528,6 +740,7 @@ cudaError_t ordered_schedule(const CudaWb97mvJkShape& shape, std::span<const She
         !add(primitive_begin, shell.primitive_count) || !add(ao_begin, shell.ao_count) ||
         primitive_begin > shape.primitives || ao_begin > shape.nao)
       return cudaErrorInvalidValue;
+    max_primitives = std::max(max_primitives, shell.primitive_count);
   }
   if (primitive_begin != shape.primitives || ao_begin != shape.nao) return cudaErrorInvalidValue;
   result.refusal = "ordered group bound";
@@ -560,194 +773,181 @@ cudaError_t ordered_schedule(const CudaWb97mvJkShape& shape, std::span<const She
     default:
       return cudaErrorInvalidValue;
   }
+  result.topology_validated = true;
   count = kernels.size();
-  if (selection.empty()) {
+  if (selection.ordered.empty()) {
     for (unsigned slot = 0; slot < 4; ++slot)
       if (!multiply(count, shells.size(), count)) return cudaErrorInvalidValue;
-  } else if (!multiply(count, selection.size(), count)) {
+  } else if (!multiply(count, selection.ordered.size(), count)) {
     return cudaErrorInvalidValue;
   }
   if (count > options.max_groups) return cudaErrorInvalidValue;
-  result.groups.reserve(count);
+  // The group slab alone can prove that even the minimum ordered arena
+  // cannot fit. Still run the ordered checks in their original order: work
+  // limits and missing AOT closure can preempt the arena refusal.
+  const bool group_slab_exceeds = count > options.max_workspace_bytes / sizeof(DeviceGroup);
+  // For a large census, delay allocating a valid streaming fallback if
+  // canonical tiling may replace it. Small owners avoid a second traversal.
+  constexpr std::size_t defer_threshold = 100'000;
+  const bool defer =
+      deferred_streaming && count >= defer_threshold &&
+      ordered_residency_exceeds(shells, kernels.size(), options.max_resident_integral_bytes);
+  const bool measure_only = group_slab_exceeds || defer;
+  if (!measure_only) {
+    result.groups.reserve(count);
+    result.device_groups.reserve(count);
+  }
   // Complete ordered closure, not symmetry reconstruction. Retain all
   // component/omega checks when binding a bucket to the current window.
   const auto quartets = count / kernels.size();
-  const auto quartet_at = [&](std::size_t ordinal) {
-    if (!selection.empty()) return selection[ordinal];
-    Quartet indices{};
-    for (unsigned slot = 4; slot-- > 0;) {
-      indices[slot] = ordinal % shells.size();
-      ordinal /= shells.size();
-    }
-    return indices;
-  };
+  std::size_t max_radials{};
+  const bool bounded_radials = multiply(max_primitives, max_primitives, max_radials) &&
+                               multiply(max_radials, max_radials, max_radials);
+  const auto radial_shift = std::countr_zero(options.radial_tile);
+  const bool power_of_two_tile = std::has_single_bit(options.radial_tile);
+  const bool measure_residency = !measure_only && options.max_resident_integral_bytes;
+  std::vector<std::size_t> source_indices(measure_residency ? selection.sources : 0);
+  std::vector<std::size_t> sources;
+  if (measure_residency && selection.sources) sources.reserve(selection.sources * kernels.size());
+  std::size_t resident_fields{};
+  Layout resident_work;
+  bool representable = true;
   for (std::size_t index = 0; index < quartets; ++index)
     for (const auto kernel : kernels) {
-      const auto indices = quartet_at(index);
-      Group group{{{shells[indices[0]], shells[indices[1]], shells[indices[2]], shells[indices[3]]},
-                   {},
-                   1,
-                   1,
-                   kernel},
-                  1,
-                  0};
-      group.device.exchange_fraction = options.full_exchange_fraction;
+      const auto indices = quartet_at(index, shells.size(), selection);
+      Group group{1, 0};
+      DeviceGroup device{
+          {shells[indices[0]], shells[indices[1]], shells[indices[2]], shells[indices[3]]},
+          {},
+          1,
+          1,
+          kernel};
+      device.exchange_fraction = options.full_exchange_fraction;
       if (range)
-        group.device.exchange_fraction = kernel == maps::Kernel::k_range_hybrid
-                                             ? range->long_minus_short
-                                             : range->short_fraction;
+        device.exchange_fraction = kernel == maps::Kernel::k_range_hybrid ? range->long_minus_short
+                                                                          : range->short_fraction;
       const auto selected = static_cast<std::size_t>(kernel);
       const double omega =
           kernel == maps::Kernel::k_range_hybrid ? range->omega : maps::omega[selected];
       auto key = selected;
       for (unsigned slot = 0; slot < 4; ++slot) {
-        const auto& shell = group.device.shells[slot];
-        group.device.atoms[slot] = shell.atom;
+        const auto& shell = device.shells[slot];
+        device.atoms[slot] = shell.atom;
         key = key * angular_count + shell.angular;
-        if (!multiply(group.radials, shell.primitive_count, group.radials) ||
-            !multiply(group.device.components, cartesian_count(shell.angular),
-                      group.device.components) ||
-            !multiply(group.device.quartets, shell.ao_count, group.device.quartets))
+        if (!bounded_radials && group.radials > SIZE_MAX / shell.primitive_count)
           return cudaErrorInvalidValue;
+        group.radials *= shell.primitive_count;
+        // Validated through-f shell widths are at most ten.
+        device.components *= cartesian_count(shell.angular);
+        device.quartets *= shell.ao_count;
       }
       group.closure = key;
       auto& closure = result.closure[key];
       if (closure.empty()) {
-        std::array<bool, 10000> covered{};
-        for (const auto* indexed : eri_program_index()[key]) {
-          const auto& program = *indexed;
-          if (!program.accepts_omega(omega) || program.centers != 4 ||
-              program.record_stride != 17 || program.outputs != 25 || program.components.empty() ||
-              program.components.size() > 16)
-            return cudaErrorNotSupported;
-          Tile tile{&program, {}, omega};
-          tile.device.count = program.components.size();
-          for (unsigned index = 0; index < tile.device.count; ++index) {
-            const auto component = program.components[index];
-            if (component >= group.device.components || covered[component])
-              return cudaErrorNotSupported;
-            covered[component] = true;
-            tile.device.components[index] = component;
-          }
-          closure.push_back(result.tiles.size());
-          result.tiles.push_back(tile);
-        }
-        if (!std::all_of(covered.begin(), covered.begin() + group.device.components,
-                         [](bool value) { return value; }))
+        if (!visit_eri_closure(key, omega, device.components, [&](const aot::Program& program) {
+              Tile tile{&program, {}, omega};
+              tile.device.count = program.components.size();
+              std::copy(program.components.begin(), program.components.end(),
+                        tile.device.components);
+              closure.push_back(result.tiles.size());
+              result.tiles.push_back(tile);
+              return true;
+            }))
           return cudaErrorNotSupported;
       }
-      const auto chunks = (group.radials - 1) / options.radial_tile + 1;
+      const auto chunks = 1 + (power_of_two_tile ? (group.radials - 1) >> radial_shift
+                                                 : (group.radials - 1) / options.radial_tile);
+      const auto group_reductions = device.quartets * quartet_reduction_bound(device, shape.spins);
       result.refusal = "primitive, projection, or reduction work bound";
-      if (!multiply(group.radials, group.device.components, count) ||
-          !add(plan.components, count) || !add(plan.projections, projection_bound(group.device)) ||
-          !multiply(group.device.quartets, quartet_reduction_bound(group.device, shape.spins),
-                    count) ||
-          !add(plan.reductions, count) || !multiply(group.device.components, 25, count) ||
-          !multiply(count, chunks, count) || !add(plan.reductions, count) ||
+      if (!multiply(group.radials, device.components, count) || !add(plan.components, count) ||
+          !add(plan.projections, projection_bound(device)) ||
+          !add(plan.reductions, group_reductions) ||
+          !multiply(device.components * 25, chunks, count) || !add(plan.reductions, count) ||
           !multiply(group.radials, closure.size(), count) || !add(plan.radial_records, count) ||
-          (selection.empty() && plan.components > options.max_primitive_component_evaluations) ||
+          (selection.ordered.empty() &&
+           plan.components > options.max_primitive_component_evaluations) ||
           plan.projections > options.max_projection_terms ||
           plan.reductions > options.max_reduction_terms)
         return cudaErrorInvalidValue;
-      plan.max_components = std::max(plan.max_components, group.device.components);
-      plan.max_quartets = std::max(plan.max_quartets, group.device.quartets);
+      plan.max_components = std::max(plan.max_components, device.components);
+      plan.max_quartets = std::max(plan.max_quartets, device.quartets);
+      if (measure_only) continue;
+      std::array<unsigned, 4> slots{0, 1, 2, 3};
+      if (measure_residency) {
+        slots = canonical_slots(indices);
+        const Quartet canonical{indices[slots[0]], indices[slots[1]], indices[slots[2]],
+                                indices[slots[3]]};
+        const bool is_source = canonical == indices;
+        auto source = index;
+        if (!selection.ordered.empty()) {
+          // Complete orbits are disjoint, and their canonical row sorts first.
+          auto& first = source_indices[selection.ordered[index].source];
+          if (is_source) first = index;
+          source = first;
+        } else if (!is_source) {
+          source = 0;
+          for (const auto shell : canonical) source = source * shells.size() + shell;
+        }
+        const auto group_index = result.groups.size();
+        group.resident_source = source * kernels.size() + group_index % kernels.size();
+        resident_work.reductions += group_reductions;
+        if (is_source) {
+          sources.push_back(group_index);
+          group.resident_offset = resident_fields;
+          representable = representable && add(resident_fields, device.components * 25);
+          resident_work.components += group.radials * device.components;
+          resident_work.radial_records += group.radials * closure.size();
+          resident_work.reductions += 25 * device.components * chunks;
+        } else {
+          group.resident_offset = result.groups[group.resident_source].resident_offset;
+        }
+      }
+      // Cache identity follows the canonical shell and both derivative legs.
       std::size_t stride = 1;
       for (unsigned slot = 4; slot-- > 0;) {
-        group.device.cache_strides[slot] = stride;
-        stride *= cartesian_count(group.device.shells[slot].angular);
+        const auto original = slots[slot];
+        device.cache_slots[original] = slot;
+        device.cache_strides[original] = stride;
+        stride *= cartesian_count(device.shells[original].angular);
       }
       result.groups.push_back(group);
+      result.device_groups.push_back(device);
     }
-  plan.candidate_count = 1;
   result.refusal = "minimum ordered arena bound";
-  if (!multiply(plan.panels, 2, count) || !add(plan.candidate_count, count) ||
-      !multiply(shape.atoms, 6, count) || !add(plan.candidate_count, count) ||
-      !append(plan, result.groups.size(), sizeof(DeviceGroup), plan.groups) ||
-      !append(plan, result.tiles.size(), sizeof(DeviceTile), plan.tiles) ||
-      !append(plan, shells.size(), sizeof(Shell), plan.shells) ||
-      !append(plan, options.radial_tile * 17, sizeof(double), plan.records) ||
-      !append(plan, 16 * 25, sizeof(double), plan.raw) ||
-      !append(plan, plan.max_components * 25, sizeof(double), plan.cache) ||
-      !append(plan, plan.max_quartets * 41, sizeof(double), plan.projected) ||
-      !append(plan, plan.candidate_count, sizeof(double), plan.candidates) ||
-      !append(plan, 2, sizeof(int), plan.status) || plan.bytes > options.max_workspace_bytes)
+  if (!append_ordered_arena(plan, shape, options, quartets * kernels.size(), result.tiles.size(),
+                            shells.size()))
     return cudaErrorInvalidValue;
+  if (defer) {
+    *deferred_streaming = true;
+    return cudaSuccess;
+  }
   // Optional residency never changes minimum admission or the streaming bound.
   // Jets contain a right-direction HVP, so a basis identity alone is not a key.
   if (!options.max_resident_integral_bytes) return cudaSuccess;
   auto resident_plan = plan;
-  std::size_t fields{};
-  bool representable = true;
-  for (std::size_t index = 0; index < result.groups.size(); ++index) {
-    auto& group = result.groups[index];
-    const auto ordinal = index / kernels.size();
-    const auto quartet = quartet_at(ordinal);
-    const auto selected = canonical_slots(quartet);
-    const Quartet canonical{quartet[selected[0]], quartet[selected[1]], quartet[selected[2]],
-                            quartet[selected[3]]};
-    auto source = ordinal;
-    if (canonical != quartet) {
-      if (selection.empty()) {
-        source = 0;
-        for (const auto shell : canonical) source = source * shells.size() + shell;
-      } else {
-        // Window selection is a sorted union of complete orbits. Match only
-        // the already constructed prefix, with no per-source map allocation.
-        const auto end = selection.begin() + ordinal;
-        const auto found = std::lower_bound(selection.begin(), end, canonical);
-        if (found == end || *found != canonical) return cudaErrorInvalidValue;
-        source = found - selection.begin();
-      }
-    }
-    group.resident_source = source * kernels.size() + index % kernels.size();
-    if (group.resident_source == index) {
-      group.resident_offset = fields;
-      representable =
-          representable && multiply(group.device.components, 25, count) && add(fields, count);
-    } else {
-      group.resident_offset = result.groups[group.resident_source].resident_offset;
-    }
-    // Canonical shell order is lexicographically first, hence already built on
-    // the same stream. Permute Cartesian strides AND both derivative field legs.
-    std::size_t stride = 1;
-    for (unsigned slot = 4; slot-- > 0;) {
-      const auto original = selected[slot];
-      group.device.cache_slots[original] = slot;
-      group.device.cache_strides[original] = stride;
-      stride *= cartesian_count(group.device.shells[original].angular);
-    }
-  }
-  if (representable && options.max_resident_integral_bytes &&
-      append(resident_plan, fields, sizeof(double), resident_plan.resident) &&
+  if (representable &&
+      append(resident_plan, resident_fields, sizeof(double), resident_plan.resident) &&
       append(resident_plan, 3 * shape.atoms, sizeof(double), resident_plan.resident_direction) &&
       resident_plan.bytes <= options.max_workspace_bytes &&
       resident_plan.bytes - plan.bytes <= options.max_resident_integral_bytes) {
     resident_plan.resident_bytes = resident_plan.bytes - plan.bytes;
+    resident_plan.components = resident_work.components;
+    resident_plan.radial_records = resident_work.radial_records;
+    resident_plan.reductions = resident_work.reductions;
     plan = resident_plan;
-    plan.components = plan.radial_records = plan.reductions = 0;
-    for (std::size_t index = 0; index < result.groups.size(); ++index) {
-      const auto& group = result.groups[index];
-      plan.reductions += group.device.quartets * quartet_reduction_bound(group.device, shape.spins);
-      if (group.resident_source != index) continue;
-      plan.components += group.radials * group.device.components;
-      plan.radial_records += group.radials * result.closure[group.closure].size();
-      plan.reductions +=
-          25 * group.device.components * ((group.radials - 1) / options.radial_tile + 1);
-    }
   } else {
-    for (auto& group : result.groups) {
+    for (auto& device : result.device_groups) {
       std::size_t stride = 1;
       for (unsigned slot = 4; slot-- > 0;) {
-        group.device.cache_slots[slot] = slot;
-        group.device.cache_strides[slot] = stride;
-        stride *= cartesian_count(group.device.shells[slot].angular);
+        device.cache_slots[slot] = slot;
+        device.cache_strides[slot] = stride;
+        stride *= cartesian_count(device.shells[slot].angular);
       }
     }
   }
-  batch_schedule(shape, options, result, metadata);
-  for (std::size_t index = 0; index < result.groups.size(); ++index)
-    if (!plan.resident_bytes || result.groups[index].resident_source == index)
-      ++result.source_groups;
+  if (plan.resident_bytes)
+    batch_schedule(shape, options, shells, kernels, selection, sources, result, metadata);
+  result.source_groups = plan.resident_bytes ? sources.size() : result.groups.size();
   return cudaSuccess;
 }
 
@@ -767,29 +967,232 @@ bool canonical_window_options(const CudaWb97mvJkShape& shape, const CudaWb97mvJk
   return true;
 }
 
+/** Exact success-only quote for the bounded, full-range dense window. The
+ * ordered planner still owns diagnostics, recursive splitting and descriptors.
+ * Orbit-invariant counts need only one visit to each canonical source. */
+class DenseWindowCensus {
+ public:
+  DenseWindowCensus(const CudaWb97mvJkShape& shape, std::span<const Shell> shells,
+                    const CudaWb97mvJkOptions& options)
+      : shell_count_(shells.size()),
+        atom_count_(shape.atoms),
+        nao_(shape.nao),
+        primitives_(shape.primitives),
+        options_(options) {
+    if (shells.size() > 64 || shape.atoms > 64 || shape.spins != 1 || options.range_exchange ||
+        options.radial_tile != 64 || !options.prefer_fresh_direction_batches ||
+        (options.part != CudaWb97mvJkPart::full_hybrid &&
+         options.part != CudaWb97mvJkPart::coulomb) ||
+        std::ranges::any_of(shells, [](const Shell& shell) {
+          return shell.angular > 2 || shell.primitive_count > 16;
+        }))
+      return;
+    pairs_.reserve(shells.size() * shells.size());
+    shell_ao_.reserve(shells.size());
+    for (const auto& first : shells) {
+      shell_ao_.push_back(first.ao_count);
+      for (const auto& second : shells) {
+        const auto a = first.angular, b = second.angular;
+        pairs_.push_back(
+            {first.ao_count * second.ao_count, first.primitive_count * second.primitive_count,
+             cartesian_count(a) * cartesian_count(b),
+             (first.ao_count != cartesian_count(a) ? 3U : 1U) *
+                 (second.ao_count != cartesian_count(b) ? 3U : 1U),
+             (a << 2) | b, (std::uint64_t{1} << first.atom) | (std::uint64_t{1} << second.atom)});
+      }
+    }
+    const auto kernel = options.part == CudaWb97mvJkPart::coulomb ? maps::Kernel::k_coulomb
+                                                                  : maps::Kernel::k_full_hybrid;
+    const auto selector = static_cast<unsigned>(kernel);
+    for (unsigned key = 0; key < classes_.size(); ++key) {
+      auto& entry = classes_[key];
+      const unsigned orders[]{key >> 6, (key >> 4) & 3, (key >> 2) & 3, key & 3};
+      if (std::ranges::any_of(orders, [](auto order) { return order > 2; })) continue;
+      entry.paired = std::ranges::all_of(orders, [](auto order) { return order <= 1; });
+      const auto components = cartesian_count(orders[0]) * cartesian_count(orders[1]) *
+                              cartesian_count(orders[2]) * cartesian_count(orders[3]);
+      const auto& programs = eri_program_index()[selector * angular_closures + key];
+      if (programs.empty()) continue;
+      entry.mixed = programs.front()->integral_mixed;
+      if (visit_eri_closure(selector * angular_closures + key, maps::omega[selector], components,
+                            [&](const aot::Program& program) {
+                              if (program.integral_mixed != entry.mixed) entry.mixed = nullptr;
+                              return program.integral_batch != nullptr;
+                            }))
+        entry.tiles = programs.size();
+
+      for (const auto& perm : permutations) {
+        unsigned ordered{};
+        for (const auto slot : perm) ordered = (ordered << 2) | orders[slot];
+        entry.orbit[ordered / 64] |= std::uint64_t{1} << (ordered % 64);
+      }
+    }
+  }
+
+  bool quote(std::span<const Quartet> canonical, std::size_t anchor, const CudaWb97mvJkShape& shape,
+             Schedule& window) const {
+    if (pairs_.empty() || canonical.size() > 4096) return false;
+    // At most eight rows per source, with <=16 primitives and <=6 Cartesian
+    // components per shell. All unpadded intermediate counts fit in 64 bits.
+    std::array<std::uint64_t, 4> used_classes{};
+    std::size_t groups{}, tiles{}, cart_values{}, records{}, batch_count{}, batch_chunks{},
+        entries{}, frozen_entries{}, active_tasks{}, fold{}, ordered_fold{}, quartet_rows{};
+    std::uint64_t atoms{}, common_atoms{UINT64_MAX};
+    std::size_t max_radials{};
+    Layout plan;
+    plan.matrix = plan.panels = nao_ * nao_;
+    plan.basis_elements = 3 * atom_count_ + 2 * primitives_ + 16 * nao_;
+    const bool exchange = options_.part == CudaWb97mvJkPart::full_hybrid;
+    const auto reduction_fields =
+        25 +
+        2 * fock_incidence_count(exchange ? maps::Kernel::k_full_hybrid : maps::Kernel::k_coulomb);
+    const auto right_mask = ~(std::uint64_t{1} << anchor);
+    for (const auto& q : canonical) {
+      const auto& ab = pairs_[q[0] * shell_count_ + q[1]];
+      const auto& cd = pairs_[q[2] * shell_count_ + q[3]];
+      const auto& closure = classes_[(ab.angular << 4) | cd.angular];
+      if (!closure.tiles) return false;
+      for (unsigned word = 0; word < used_classes.size(); ++word)
+        used_classes[word] |= closure.orbit[word];
+      const auto orbit = orbit_size(q);
+      const auto components = ab.cart * cd.cart;
+      const auto quartets = ab.ao * cd.ao;
+      const auto radials = ab.radials * cd.radials;
+      const auto chunks = 1 + (radials - 1) / 64;
+      const auto incidences = ab.atoms | cd.atoms;
+      const auto rights = std::popcount(incidences & right_mask);
+      atoms |= incidences;
+      common_atoms &= incidences;
+      max_radials = std::max(max_radials, radials);
+      plan.max_components = std::max(plan.max_components, components);
+      plan.max_quartets = std::max(plan.max_quartets, quartets);
+      plan.components += components * radials;
+      plan.projections += orbit * quartets * ab.projection * cd.projection;
+      quartet_rows += orbit * quartets;
+      plan.radial_records += radials * closure.tiles;
+      groups += orbit;
+      cart_values += components;
+      records += radials;
+      batch_count += closure.tiles;
+      batch_chunks += closure.tiles * chunks;
+      fold += components * 25 * chunks;
+      ordered_fold += orbit * components * 25 * chunks;
+      auto fock = orbit * (ab.ao + cd.ao);
+      if (exchange)
+        fock +=
+            orbit * (shell_ao_[q[0]] + shell_ao_[q[1]]) * (shell_ao_[q[2]] + shell_ao_[q[3]]) / 2;
+      const auto incidence_entries = 3 * std::popcount(incidences) * orbit + fock;
+      entries += orbit + incidence_entries;
+      frozen_entries += rights * incidence_entries;
+      active_tasks += rights * components;
+    }
+    // The fresh unscreened visitor flushes before the first atom changes.
+    // Prove the shared anchor before using any counts relative to it.
+    if (!(common_atoms & ~right_mask) || groups > options_.max_groups ||
+        plan.projections > options_.max_projection_terms ||
+        quartet_rows * reduction_fields + ordered_fold > options_.max_reduction_terms)
+      return false;
+    const auto projected = 41 * quartet_rows;
+    plan.reductions = quartet_rows * reduction_fields + fold;
+    bool paired = max_radials <= 128;
+    aot::IntegralMixedLaunch mixed{};
+    bool first = true;
+    for (unsigned word = 0; word < used_classes.size(); ++word)
+      for (auto live = used_classes[word]; live; live &= live - 1) {
+        const auto& entry = classes_[64 * word + std::countr_zero(live)];
+        if (!entry.tiles) return false;
+        tiles += entry.tiles;
+        paired = paired && entry.paired;
+        if (first)
+          mixed = entry.mixed;
+        else if (mixed != entry.mixed)
+          mixed = nullptr;
+        first = false;
+      }
+    if (!append_ordered_arena(plan, shape, options_, groups, tiles, shell_count_)) return false;
+    const auto previous = plan.bytes;
+    if (!append(plan, cart_values * 25, sizeof(double), plan.resident) ||
+        !append(plan, 3 * shape.atoms, sizeof(double), plan.resident_direction) ||
+        plan.bytes > options_.max_workspace_bytes ||
+        plan.bytes - previous > options_.max_resident_integral_bytes)
+      return false;
+    plan.resident_bytes = plan.bytes - previous;
+    auto batch = plan;
+    batch.paired_radial_cache = paired;
+    const auto inputs = paired ? batch_count : batch_chunks;
+    const auto reductions = paired ? 0 : batch_count;
+    const auto raw = paired ? 0 : fold;
+    const auto projection =
+        append_batch_arena(batch, plan, shape, options_, records * 5, inputs, reductions, entries,
+                           raw, projected, plan.max_quartets * 41);
+    if (!projection) return false;
+    batch.projection_run_count = 1;
+    if (projection < projected) {
+      std::size_t used{};
+      for (const auto& row : order_window(canonical, shell_count_)) {
+        const auto& q = row.shells;
+        const auto width =
+            41 * pairs_[q[0] * shell_count_ + q[1]].ao * pairs_[q[2] * shell_count_ + q[3]].ao;
+        if (width > projection - used) {
+          ++batch.projection_run_count;
+          used = 0;
+        }
+        used += width;
+      }
+    }
+    window.plan = batch;
+    window.refusal = "minimum ordered arena bound";
+    window.window_group_count = groups;
+    window.batch_count = inputs;
+    window.batch_reduction_count = reductions;
+    window.reduction_offset_count = 2 + plan.panels + 3 * atom_count_;
+    window.reduction_entry_count = entries;
+    window.compact_census = true;
+    window.compact_mixed_launch = mixed;
+    window.compact_frozen_entries = frozen_entries;
+    window.deferred_active_tasks = active_tasks;
+    window.translation_anchor = anchor;
+    for (auto live = atoms & right_mask; live; live &= live - 1)
+      window.frozen_atoms.push_back(std::countr_zero(live));
+    return true;
+  }
+
+ private:
+  struct Pair {
+    std::size_t ao, radials, cart, projection, angular;
+    std::uint64_t atoms;
+  };
+  struct Closure {
+    std::array<std::uint64_t, 4> orbit{};
+    std::size_t tiles{};
+    aot::IntegralMixedLaunch mixed{};
+    bool paired{};
+  };
+  std::size_t shell_count_, atom_count_, nao_, primitives_;
+  const CudaWb97mvJkOptions& options_;
+  std::vector<std::size_t> shell_ao_;
+  std::vector<Pair> pairs_;
+  std::array<Closure, angular_closures> classes_{};
+};
+
 template <class Visit>
 cudaError_t visit_canonical_windows(const CudaWb97mvJkShape& shape, std::span<const Shell> shells,
                                     const CudaWb97mvJkOptions& tile_options,
                                     std::span<const std::uint64_t> source_words,
                                     const char*& refusal, Visit&& visit,
                                     WindowMetadata metadata = WindowMetadata::complete) {
+  std::optional<DenseWindowCensus> census;
+  if (metadata == WindowMetadata::deferred) census.emplace(shape, shells, tile_options);
   std::vector<Quartet> pending;
   const auto flush = [&](auto&& self, std::span<const Quartet> canonical) -> cudaError_t {
     if (canonical.empty()) return cudaSuccess;
-    std::vector<Quartet> selected;
-    if (canonical.size() <= selected.max_size() / permutations.size())
-      selected.reserve(canonical.size() * permutations.size());
-    for (const auto& source : canonical) {
-      std::array<Quartet, 8> orbit;
-      for (unsigned index = 0; index < permutations.size(); ++index)
-        for (unsigned slot = 0; slot < 4; ++slot)
-          orbit[index][slot] = source[permutations[index][slot]];
-      std::sort(orbit.begin(), orbit.end());
-      selected.insert(selected.end(), orbit.begin(), std::unique(orbit.begin(), orbit.end()));
-    }
-    std::sort(selected.begin(), selected.end());
     Schedule window;
-    auto error = ordered_schedule(shape, shells, tile_options, window, selected, metadata);
+    if (census && census->quote(canonical, shells[canonical.front()[0]].atom, shape, window))
+      return visit(std::move(window), canonical);
+    auto selected = order_window(canonical, shells.size());
+    auto error = ordered_schedule(
+        shape, shells, tile_options, window, {selected, canonical.size()},
+        metadata == WindowMetadata::deferred ? WindowMetadata::sizes_only : metadata);
     refusal = window.refusal;
     // A tile must reuse each canonical source. Never turn a capacity fallback
     // into eightfold primitive replay or hundreds of thousands of launches.
@@ -801,7 +1204,7 @@ cudaError_t visit_canonical_windows(const CudaWb97mvJkShape& shape, std::span<co
       const auto half = canonical.size() / 2;
       // Release a failed expanded window before planning its children.
       window = {};
-      std::vector<Quartet>{}.swap(selected);
+      std::vector<WindowQuartet>{}.swap(selected);
       error = self(self, canonical.first(half));
       return error == cudaSuccess ? self(self, canonical.subspan(half)) : error;
     }
@@ -865,7 +1268,8 @@ cudaError_t visit_canonical_windows(const CudaWb97mvJkShape& shape, std::span<co
             window.frozen_atoms.end());
       }
     }
-    return visit(std::move(window));
+    window.window_group_count = window.groups.size();
+    return visit(std::move(window), canonical);
   };
   // Partition only the certified, dense-only replay. Keep a common first atom
   // for translation recovery, but avoid replaying a window across nearly the
@@ -1000,6 +1404,124 @@ void reserve_frozen_owners(Layout& plan, const CudaWb97mvJkOptions& options, std
   }
 }
 
+void measure_frozen_mixed(Schedule& window, const CudaWb97mvJkOptions& options,
+                          std::span<const Shell> shells, std::span<const Quartet> sources) {
+  if (!options.max_frozen_multi_right_bytes || window.frozen_atoms.empty() ||
+      window.translation_anchor == SIZE_MAX)
+    return;
+  auto launch = window.compact_mixed_launch;
+  if (!window.compact_census && !window.tiles.empty()) {
+    launch = window.tiles.front().program->integral_mixed;
+    if (std::any_of(window.tiles.begin(), window.tiles.end(),
+                    [&](const Tile& tile) { return tile.program->integral_mixed != launch; }))
+      return;
+  }
+  if (!launch) return;
+  FrozenMixed mixed{launch};
+  // The dense producer invalidates the last-direction state before it writes.
+  // It can reuse that window's resident jets while C2 projection uses its
+  // separate scratch. Keep each source fully contiguous in one of the slots.
+  const auto resident_limit =
+      (window.plan.resident_direction - window.plan.resident) / sizeof(double);
+  std::size_t resident_values{}, tail_values{};
+  const auto fits_resident = [&](std::size_t width) {
+    return width <= resident_limit - resident_values;
+  };
+  const auto measure = [&](std::size_t cart, std::size_t radials, unsigned rights) {
+    if (!rights) return true;
+    const auto fields = aot::mixed_right_fields(rights);
+    const auto chunks = (radials - 1) / options.radial_tile + 1;
+    std::size_t width{}, primitives{}, lanes{}, fold{};
+    return multiply(cart, fields, width) &&
+           add(fits_resident(width) ? resident_values : tail_values, width) &&
+           multiply(cart, radials, primitives) && multiply(primitives, 3 * rights, lanes) &&
+           multiply(width, chunks, fold) && add(mixed.components, cart) && add(mixed.sources, 1) &&
+           add(mixed.primitive_components, primitives) && add(mixed.right_lanes, lanes) &&
+           add(mixed.chunk_fields, fold);
+  };
+  if (window.compact_census) {
+    // This quote has one full-range kernel, at most 64 atoms, and a shared
+    // anchor. Canonical sources are already in the first ordered row order.
+    const auto anchor_mask = std::uint64_t{1} << window.translation_anchor;
+    for (const auto& q : sources) {
+      std::uint64_t atoms{};
+      std::size_t cart = 1, radials = 1;
+      for (const auto index : q) {
+        const auto& shell = shells[index];
+        atoms |= std::uint64_t{1} << shell.atom;
+        cart *= cartesian_count(shell.angular);
+        radials *= shell.primitive_count;
+      }
+      if (!measure(cart, radials, std::popcount(atoms & ~anchor_mask))) return;
+    }
+  } else {
+    for (std::size_t index = 0; index < window.groups.size(); ++index) {
+      const auto& device = window.device_groups[index];
+      if (!device.source) continue;
+      unsigned char slots[4];
+      if (!measure(device.components, window.groups[index].radials,
+                   mixed_slots(device, window.translation_anchor, slots)))
+        return;
+    }
+  }
+  Layout storage;
+  std::size_t descriptors{}, tail_offset{};
+  if (!mixed.sources || mixed.components > UINT32_MAX || mixed.sources > UINT32_MAX ||
+      !append(storage, mixed.sources, sizeof(aot::FactorizedMixedSource), descriptors))
+    return;
+  auto full = storage;
+  if (!append(full, resident_values, sizeof(double), tail_offset) ||
+      !append(full, tail_values, sizeof(double), tail_offset) ||
+      full.bytes > options.max_frozen_multi_right_bytes ||
+      !append(storage, tail_values, sizeof(double), tail_offset))
+    return;
+  window.mixed_storage_bytes = storage.bytes;
+  window.mixed = mixed;
+}
+
+void place_frozen_mixed(Schedule& window, const Layout& plan) {
+  if (!window.mixed.launch) return;
+  const auto resident_limit =
+      (window.plan.resident_direction - window.plan.resident) / sizeof(double);
+  Layout storage;
+  std::size_t descriptors{}, tail_offset{};
+  (void)append(storage, window.mixed.sources, sizeof(aot::FactorizedMixedSource), descriptors);
+  // The descriptor block is aligned by append. Jets that do not fit in the
+  // resident slot immediately follow it in the shared tail.
+  tail_offset = storage.bytes;
+  const auto resident_begin = window.plan.resident / sizeof(double);
+  const auto tail_begin = (plan.frozen_mixed + tail_offset) / sizeof(double);
+  std::size_t resident_values{}, tail_values{};
+  const auto fits_resident = [&](std::size_t width) {
+    return width <= resident_limit - resident_values;
+  };
+  std::uint32_t components{}, source{};
+  for (std::size_t index = 0; index < window.groups.size(); ++index) {
+    const auto& entry = window.groups[index];
+    auto& group = window.device_groups[index];
+    if (!group.source) {
+      const auto& canonical = window.device_groups[entry.resident_source];
+      group.mixed_offset = canonical.mixed_offset;
+      for (unsigned slot = 0; slot < 4; ++slot)
+        group.mixed_slots[slot] = canonical.mixed_slots[group.cache_slots[slot]];
+      continue;
+    }
+    const auto rights = mixed_slots(group, window.translation_anchor, group.mixed_slots);
+    if (!rights) continue;
+    const auto width = group.components * aot::mixed_right_fields(rights);
+    if (fits_resident(width)) {
+      group.mixed_offset = resident_begin + resident_values;
+      resident_values += width;
+    } else {
+      group.mixed_offset = tail_begin + tail_values;
+      tail_values += width;
+    }
+    group.mixed_source = source++;
+    components += static_cast<std::uint32_t>(group.components);
+    group.mixed_component_end = components;
+  }
+}
+
 void admit_frozen_multi_right(Schedule& schedule, const CudaWb97mvJkOptions& options,
                               std::size_t owner_lists, std::size_t owner_build) {
   if (!options.max_frozen_multi_right_bytes) return;
@@ -1008,97 +1530,23 @@ void admit_frozen_multi_right(Schedule& schedule, const CudaWb97mvJkOptions& opt
   const auto host = candidate.frozen_owner_capacity + candidate.frozen_owner_build_bytes;
   const auto spare = std::min(options.max_workspace_bytes - candidate.bytes,
                               options.max_batch_workspace_bytes - candidate.batch_bytes);
-  if (host >= spare) return;
-  const auto limit = spare - host;
+  const auto limit = host < spare ? spare - host : 0;
   std::size_t largest{};
   for (auto& window : schedule.windows) {
-    if (window.frozen_atoms.empty() || window.translation_anchor == SIZE_MAX ||
-        window.tiles.empty())
-      continue;
-    const auto launch = window.tiles.front().program->integral_mixed;
-    if (!launch || std::any_of(window.tiles.begin(), window.tiles.end(), [&](const Tile& tile) {
-          return tile.program->integral_mixed != launch;
-        }))
-      continue;
-    FrozenMixed mixed{launch};
-    // The dense producer invalidates the last-direction state before it writes.
-    // It can reuse that window's resident jets while C2 projection uses its
-    // separate scratch. Keep each source fully contiguous in one of the slots.
-    const auto resident_limit =
-        (window.plan.resident_direction - window.plan.resident) / sizeof(double);
-    std::size_t resident_values{}, tail_values{};
-    const auto fits_resident = [&](std::size_t width) {
-      return width <= resident_limit - resident_values;
-    };
-    const auto measure = [&](const Group& group) {
-      unsigned char slots[4];
-      const auto rights = mixed_slots(group.device, window.translation_anchor, slots);
-      if (!rights) return true;
-      const auto cart = group.device.components;
-      const auto fields = aot::mixed_right_fields(rights);
-      const auto chunks = (group.radials - 1) / options.radial_tile + 1;
-      std::size_t width{}, primitives{}, lanes{}, fold{};
-      return multiply(cart, fields, width) &&
-             add(fits_resident(width) ? resident_values : tail_values, width) &&
-             multiply(cart, group.radials, primitives) && multiply(primitives, 3 * rights, lanes) &&
-             multiply(width, chunks, fold) && add(mixed.components, cart) &&
-             add(mixed.sources, 1) && add(mixed.primitive_components, primitives) &&
-             add(mixed.right_lanes, lanes) && add(mixed.chunk_fields, fold);
-    };
-    bool fits = true;
-    for (const auto& group : window.groups)
-      if (group.device.source && !measure(group)) {
-        fits = false;
-        break;
-      }
-    Layout storage;
-    std::size_t descriptors{}, tail_offset{};
-    if (!fits || !mixed.sources || mixed.components > UINT32_MAX || mixed.sources > UINT32_MAX ||
-        !append(storage, mixed.sources, sizeof(aot::FactorizedMixedSource), descriptors))
-      continue;
-    auto full = storage;
-    if (!append(full, resident_values, sizeof(double), tail_offset) ||
-        !append(full, tail_values, sizeof(double), tail_offset) ||
-        full.bytes > options.max_frozen_multi_right_bytes ||
-        !append(storage, tail_values, sizeof(double), tail_offset) || storage.bytes > limit)
-      continue;
-    largest = std::max(largest, storage.bytes);
-    const auto resident_begin = window.plan.resident / sizeof(double);
-    const auto tail_begin = (candidate.bytes + tail_offset) / sizeof(double);
-    resident_values = tail_values = 0;
-    std::uint32_t components{}, source{};
-    for (auto& entry : window.groups) {
-      auto& group = entry.device;
-      if (!group.source) {
-        const auto& canonical = window.groups[entry.resident_source].device;
-        group.mixed_offset = canonical.mixed_offset;
-        for (unsigned slot = 0; slot < 4; ++slot)
-          group.mixed_slots[slot] = canonical.mixed_slots[group.cache_slots[slot]];
-        continue;
-      }
-      const auto rights = mixed_slots(group, window.translation_anchor, group.mixed_slots);
-      if (!rights) continue;
-      const auto width = group.components * aot::mixed_right_fields(rights);
-      if (fits_resident(width)) {
-        group.mixed_offset = resident_begin + resident_values;
-        resident_values += width;
-      } else {
-        group.mixed_offset = tail_begin + tail_values;
-        tail_values += width;
-      }
-      group.mixed_source = source++;
-      components += static_cast<std::uint32_t>(group.components);
-      group.mixed_component_end = components;
-    }
-    window.mixed = mixed;
+    if (window.deferred_sources.empty()) measure_frozen_mixed(window, options, {}, {});
+    if (window.mixed_storage_bytes <= limit)
+      largest = std::max(largest, window.mixed_storage_bytes);
+    else
+      window.mixed = {};
   }
   if (!largest) return;
-  // Both the slot start and the measured window extents are already padded.
   candidate.frozen_mixed = candidate.bytes;
   candidate.frozen_mixed_bytes = largest;
   candidate.bytes += largest;
   candidate.batch_bytes += largest;
   schedule.plan = candidate;
+  for (auto& window : schedule.windows)
+    if (window.deferred_sources.empty()) place_frozen_mixed(window, candidate);
 }
 
 std::size_t frozen_bin_count(const Schedule& window) {
@@ -1118,28 +1566,46 @@ bool separate_frozen_fold(const Layout& plan) { return plan.max_quartets > share
 /** Size one reusable window slot, before allocating either copy of the lists.
  * Use the active incidence count and the maximum possible segment count. */
 bool frozen_owner_extent(const Schedule& window, const CudaWb97mvJkShape& shape,
-                         std::size_t& list_bound, std::size_t& build_bytes) {
+                         std::span<const Shell> shells, std::span<const Quartet> canonical,
+                         const CudaWb97mvJkOptions& options, std::size_t& list_bound,
+                         std::size_t& build_bytes) {
   const auto bins = frozen_bin_count(window);
   const auto owners = frozen_owner_count(window, shape);
   if (!bins || owners > UINT32_MAX) return false;
-  std::size_t entries{};
-  constexpr unsigned pairs[4][2] = {{0, 1}, {2, 3}, {0, 2}, {1, 3}};
-  for (const auto& item : window.groups) {
-    const auto& group = item.device;
-    std::size_t slots{};
-    for (unsigned incidence = 0; incidence < fock_incidence_count(group.kernel); ++incidence)
-      slots += shape.spins * group.shells[pairs[incidence][0]].ao_count *
-               group.shells[pairs[incidence][1]].ao_count;
-    for (unsigned slot = 0; slot < 4; ++slot)
-      if (std::find(group.atoms, group.atoms + slot, group.atoms[slot]) == group.atoms + slot)
-        slots += 3;
-    if (!visit_active_atoms(window, group, [&](auto) { return add(entries, slots); })) return false;
+  const unsigned kernels = options.part == CudaWb97mvJkPart::exact ? 2 : 1;
+  const bool range_coulomb =
+      kernels == 2 && options.range_exchange && !options.range_exchange->short_fraction;
+  const unsigned exchange_kernels =
+      options.part == CudaWb97mvJkPart::coulomb ? 0 : kernels - range_coulomb;
+  auto entries = window.compact_frozen_entries;
+  if (!window.compact_census) {
+    for (const auto& q : canonical) {
+      const auto& a = shells[q[0]];
+      const auto& b = shells[q[1]];
+      const auto& c = shells[q[2]];
+      const auto& d = shells[q[3]];
+      const std::size_t atoms[]{a.atom, b.atom, c.atom, d.atom};
+      const unsigned distinct = 1 + (b.atom != a.atom) + (c.atom != a.atom && c.atom != b.atom) +
+                                (d.atom != a.atom && d.atom != b.atom && d.atom != c.atom);
+      if (distinct == 1) continue;
+      const auto active =
+          distinct - (std::find(atoms, atoms + 4, window.translation_anchor) != atoms + 4);
+      const auto orbit = orbit_size(q);
+      // Coulomb incidences keep their combined width under the orbit.
+      // Each exchange pairing occurs equally often, or has the same width
+      // when the orbit collapses to one member.
+      const auto coulomb = orbit * (a.ao_count * b.ao_count + c.ao_count * d.ao_count);
+      const auto exchange = orbit * (a.ao_count + b.ao_count) * (c.ao_count + d.ao_count) / 2;
+      const auto slots = 3 * distinct * orbit * kernels +
+                         shape.spins * (kernels * coulomb + exchange_kernels * exchange);
+      if (!add(entries, active * slots)) return false;
+    }
   }
   std::size_t segments{};
   if (!multiply(bins, owners, segments)) segments = entries;
   return entries &&
          frozen_jk::list_bytes(entries, std::min(entries, segments), SIZE_MAX, list_bound) &&
-         multiply(window.groups.size(), sizeof(FrozenGroupBins), build_bytes) &&
+         multiply(window.window_group_count, sizeof(FrozenGroupBins), build_bytes) &&
          add(build_bytes, bins * sizeof(FrozenOwnerBin));
 }
 
@@ -1166,7 +1632,7 @@ bool build_frozen_owners(const Schedule& window, const CudaWb97mvJkShape& shape,
     const auto& run = window.projection_runs[index];
     for (auto group_index = run.first; group_index < run.first + run.count; ++group_index) {
       auto& entry = groups[group_index];
-      const auto& group = window.groups[group_index].device;
+      const auto& group = window.device_groups[group_index];
       const auto fields = group.quartets * (12 + frozen_motion_fields(group, shape.spins));
       visit_active_atoms(window, group, [&](auto atom) {
         const auto bin_index = atom * runs + index;
@@ -1239,8 +1705,8 @@ bool build_frozen_owners(const Schedule& window, const CudaWb97mvJkShape& shape,
   visit([&](auto owner, const ReductionEntry& entry, const FrozenGroupBins& group) {
     const auto local = owner < window.plan.panels
                            ? group.fock_base[entry.incidence] +
-                                 (entry.first * window.groups[entry.group]
-                                                    .device.shells[column_slot[entry.incidence]]
+                                 (entry.first * window.device_groups[entry.group]
+                                                    .shells[column_slot[entry.incidence]]
                                                     .ao_count +
                                   entry.second) *
                                      shape.spins +
@@ -1267,7 +1733,7 @@ bool visit_active_batches(const Schedule& window, Emit&& emit) {
   if (window.batches.size() > UINT32_MAX) return false;
   for (std::size_t index = 0; index < window.batches.size(); ++index) {
     const auto& batch = window.batches[index];
-    const auto& group = window.groups[batch.group].device;
+    const auto& group = window.device_groups[batch.group];
     const auto& tile = window.tiles[batch.tile].device;
     unsigned mask = 0;
     for (unsigned slot = 0; slot < 4; ++slot) mask |= group.shells[slot].angular << slot;
@@ -1282,11 +1748,11 @@ bool visit_active_batches(const Schedule& window, Emit&& emit) {
  * per active atom. Count those entries without constructing the tasks. */
 std::size_t replay_task_extent(const Schedule& window, std::size_t capacity) {
   std::size_t tasks{};
-  for (const auto& group : window.groups) {
-    if (!group.device.source) continue;
-    if (!visit_active_atoms(window, group.device, [&](auto) {
-          if (group.device.components > capacity - tasks) return false;
-          tasks += group.device.components;
+  for (const auto& group : window.device_groups) {
+    if (!group.source) continue;
+    if (!visit_active_atoms(window, group, [&](auto) {
+          if (group.components > capacity - tasks) return false;
+          tasks += group.components;
           return true;
         }))
       return 0;
@@ -1545,6 +2011,8 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
       // The certified legacy replay does not need contracted pair metadata.
     }
   }
+  const bool defer_windows = options.stream_frozen_windows && !certificate && !replay &&
+                             options.prefer_fresh_direction_batches;
   auto& plan = result.plan;
   std::size_t frozen_list_bound{}, frozen_build_bound{};
   using Task = aot::FactorizedActiveComponent;
@@ -1552,7 +2020,7 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
   std::vector<std::pair<std::size_t, std::size_t>> geometry_windows;
   const auto error = visit_canonical_windows(
       shape, shells, tile_options, source_words, result.refusal,
-      [&](Schedule&& window) {
+      [&](Schedule&& window, std::span<const Quartet> canonical) {
         if (!result.ordered_groups) {
           plan.matrix = window.plan.matrix;
           plan.panels = window.plan.panels;
@@ -1565,7 +2033,7 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
             !add(plan.projections, window.plan.projections) ||
             !add(plan.reductions, window.plan.reductions) ||
             !add(plan.radial_records, window.plan.radial_records) ||
-            !add(result.ordered_groups, window.groups.size()) ||
+            !add(result.ordered_groups, window.window_group_count) ||
             plan.components > options.max_primitive_component_evaluations ||
             plan.projections > options.max_projection_terms ||
             plan.reductions > options.max_reduction_terms)
@@ -1574,7 +2042,7 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
         plan.batch_bytes = std::max(plan.batch_bytes, window.plan.batch_bytes);
         if (options.prefer_fresh_direction_batches && options.max_frozen_owner_bytes) {
           std::size_t lists{}, build{};
-          if (frozen_owner_extent(window, shape, lists, build)) {
+          if (frozen_owner_extent(window, shape, shells, canonical, options, lists, build)) {
             frozen_list_bound = std::max(frozen_list_bound, lists);
             frozen_build_bound = std::max(frozen_build_bound, build);
           }
@@ -1583,13 +2051,27 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
           const auto tasks = replay ? replay_task_extent(window, max_task_slot / sizeof(Task)) : 0;
           geometry_windows.emplace_back(window.plan.window_radials, tasks);
         }
-        if (replay)
+        if (replay) {
           ++result.replay_windows;
-        else
+        } else {
+          if (defer_windows) {
+            measure_frozen_mixed(window, options, shells, canonical);
+            window.deferred_sources.assign(canonical.begin(), canonical.end());
+            if (!window.compact_census && window.plan.paired_radial_cache &&
+                window.frozen_atoms.size() >= 2)
+              window.deferred_active_tasks =
+                  replay_task_extent(window, max_task_slot / sizeof(Task));
+            std::vector<Group>{}.swap(window.groups);
+            std::vector<DeviceGroup>{}.swap(window.device_groups);
+            std::vector<Tile>{}.swap(window.tiles);
+            for (auto& closure : window.closure) std::vector<std::size_t>{}.swap(closure);
+          }
           result.windows.push_back(std::move(window));
+        }
         return cudaSuccess;
       },
-      replay ? WindowMetadata::sizes_only : WindowMetadata::complete);
+      defer_windows ? WindowMetadata::deferred
+                    : (replay ? WindowMetadata::sizes_only : WindowMetadata::complete));
   if (error != cudaSuccess) return error;
   if (!result.ordered_groups) return cudaErrorInvalidValue;
   result.refusal = "aggregate tiled arena bound";
@@ -1599,6 +2081,13 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
   for (auto& window : result.windows) bind_window_tail(window, plan);
   if (options.prefer_fresh_direction_batches) {
     if (!omitted) retain_window_sources(result, options);
+    if (defer_windows && plan.retained_window_source_bytes) {
+      // This route uploads all windows at bind. Use its eager metadata.
+      auto eager = options;
+      eager.stream_frozen_windows = false;
+      result = {};
+      return canonical_schedule(shape, shells, eager, ordered_panels, result);
+    }
     if (!plan.retained_window_source_bytes) {
       if (!certificate)
         admit_frozen_multi_right(result, options, frozen_list_bound, frozen_build_bound);
@@ -1645,11 +2134,19 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
             if (radials <= plan.prepared_count && tasks <= capacity)
               largest = std::max(largest, tasks);
         for (auto& window : result.windows) {
+          const auto tasks = std::exchange(window.deferred_active_tasks, 0);
           if (window.mixed.launch || !window.plan.paired_radial_cache ||
               window.frozen_atoms.size() < 2 || window.plan.window_radials > plan.prepared_count)
             continue;
           if (window.frozen_atoms.size() > host_bytes / sizeof(ActiveComponentAtom)) continue;
           const auto spans = window.frozen_atoms.size() * sizeof(ActiveComponentAtom);
+          if (defer_windows) {
+            if (!tasks || tasks > std::min((host_bytes - spans) / sizeof(Task), capacity)) continue;
+            window.deferred_active_tasks = tasks;
+            largest = std::max(largest, tasks);
+            host_bytes -= spans + tasks * sizeof(Task);
+            continue;
+          }
           try {
             build_active_components(window,
                                     std::min((host_bytes - spans) / sizeof(Task), capacity));
@@ -1668,6 +2165,8 @@ cudaError_t canonical_schedule(const CudaWb97mvJkShape& shape, std::span<const S
       }
     }
   }
+  if (!plan.active_component_capacity)
+    for (auto& window : result.windows) window.deferred_active_tasks = 0;
   if (!plan.frozen_mixed_bytes)
     reserve_frozen_owners(plan, options, frozen_list_bound, frozen_build_bound);
   if (replay) result.replay_source_words = std::move(source_words);
@@ -1694,10 +2193,14 @@ cudaError_t schedule(const CudaWb97mvJkShape& shape, std::span<const Shell> shel
       return cudaErrorInvalidValue;
     return canonical_schedule(shape, shells, options, panels, result, omissions);
   }
-  const auto ordered = ordered_schedule(shape, shells, options, result);
-  if (!options.source_tile || !options.max_source_groups || !options.max_batch_workspace_bytes ||
-      !options.max_batch_projection_bytes)
-    return ordered;
+  const bool can_tile = options.source_tile && options.max_source_groups &&
+                        options.max_batch_workspace_bytes && options.max_batch_projection_bytes;
+  bool deferred_streaming{};
+  const auto ordered = ordered_schedule(
+      shape, shells, options, result, {}, WindowMetadata::complete,
+      can_tile && options.max_resident_integral_bytes && shells.size() >= 2 ? &deferred_streaming
+                                                                            : nullptr);
+  if (!can_tile) return ordered;
   // Paired HVP actions can reuse a resident direction. A dense frozen-column
   // sweep builds each direction once, so retaining unbatched jets does not pay
   // for the per-group launches. Try the same bounded canonical windows that
@@ -1711,9 +2214,11 @@ cudaError_t schedule(const CudaWb97mvJkShape& shape, std::span<const Shell> shel
   const auto ordered_panels = result.plan.panels;
   if (ordered != cudaSuccess) {
     const auto* ordered_refusal = result.refusal;
+    auto tiled_options = options;
+    tiled_options.stream_frozen_windows &= result.topology_validated;
     result = {};
     result.refusal = ordered_refusal;
-    return canonical_schedule(shape, shells, options, ordered_panels, result);
+    return canonical_schedule(shape, shells, tiled_options, ordered_panels, result);
   }
   try {
     auto optional_tiling = options;
@@ -1723,12 +2228,78 @@ cudaError_t schedule(const CudaWb97mvJkShape& shape, std::span<const Shell> shel
     Schedule tiled;
     if (canonical_schedule(shape, shells, optional_tiling, ordered_panels, tiled) == cudaSuccess &&
         (tiled.plan.components < result.plan.components ||
-         (unbatched_fresh && tiled.plan.components == result.plan.components)))
+         (unbatched_fresh && tiled.plan.components == result.plan.components))) {
       result = std::move(tiled);
+      return cudaSuccess;
+    }
   } catch (const std::bad_alloc&) {
     // Optional metadata must not invalidate the already admitted ordered plan.
   }
+  if (deferred_streaming) {
+    result = {};
+    return ordered_schedule(shape, shells, options, result);
+  }
   return cudaSuccess;
+}
+
+cudaError_t materialize_frozen_window(const Schedule& quote, std::span<const Shell> shells,
+                                      const CudaWb97mvJkShape& shape,
+                                      const CudaWb97mvJkOptions& tile_options, const Layout& plan,
+                                      Schedule& window) {
+  const auto ordered = order_window(quote.deferred_sources, shells.size());
+  const auto error = ordered_schedule(shape, shells, tile_options, window,
+                                      {ordered, quote.deferred_sources.size()});
+  if (error != cudaSuccess) return error;
+  bind_window_tail(window, plan);
+  if (window.plan != quote.plan || window.groups.size() != quote.window_group_count ||
+      window.batch_count != quote.batch_count ||
+      window.batch_reduction_count != quote.batch_reduction_count ||
+      window.reduction_entry_count != quote.reduction_entry_count)
+    return cudaErrorInvalidValue;
+  window.translation_anchor = quote.translation_anchor;
+  window.frozen_atoms = quote.frozen_atoms;
+  window.mixed = quote.mixed;
+  place_frozen_mixed(window, plan);
+  if (quote.deferred_active_tasks) {
+    try {
+      build_active_components(window, quote.deferred_active_tasks);
+    } catch (const std::bad_alloc&) {
+      // Optional index. The complete unindexed tile schedule is available.
+    }
+  }
+  return cudaSuccess;
+}
+
+void stage_schedule(Schedule& schedule, void* workspace, const double* basis) {
+  auto* base = static_cast<char*>(workspace);
+  const auto& plan = schedule.plan;
+  schedule.device_tiles.reserve(schedule.tiles.size());
+  schedule.inputs.reserve(schedule.batches.size());
+  for (const auto& tile : schedule.tiles) schedule.device_tiles.push_back(tile.device);
+  for (const auto& batch : schedule.batches) {
+    aot::FactorizedIntegralBatch input;
+    input.records = reinterpret_cast<double*>(base + plan.batch_records) + batch.record;
+    input.count = batch.count;
+    const auto& group = schedule.device_groups[batch.group];
+    if (plan.paired_radial_cache) {
+      input.output = reinterpret_cast<double*>(base + plan.resident) + group.resident_offset;
+    } else {
+      input.output = reinterpret_cast<double*>(base + plan.batch_raw) + batch.raw;
+    }
+    input.coordinates = basis;
+    std::copy_n(group.atoms, 4, input.atoms);
+    schedule.inputs.push_back(input);
+  }
+}
+
+// The host probe compiles admission and descriptor packing without CUDA launches.
+#ifdef GENERATIVEQC_EXACT_JK_HOST_PROBE
+}  // namespace
+#else
+// This is a sticky failure flag, not a lock or publication fence. A relaxed
+// device-scope read avoids serializing the projection CTAs on an atomic RMW.
+__device__ __forceinline__ bool projection_failed(int* status) {
+  return cuda::atomic_ref<int, cuda::thread_scope_device>(*status).load(cuda::memory_order_relaxed);
 }
 
 bool disjoint(const void* first, std::size_t first_bytes, const void* second,
@@ -2585,27 +3156,6 @@ __global__ void reduce_group(CudaWb97mvJkShape shape, const DeviceGroup* group,
   if (threadIdx.x == 0) reduce_energy(group, projected, candidate, status);
 }
 
-void stage_schedule(Schedule& schedule, void* workspace, const double* basis) {
-  auto* base = static_cast<char*>(workspace);
-  const auto& plan = schedule.plan;
-  for (const auto& group : schedule.groups) schedule.device_groups.push_back(group.device);
-  for (const auto& tile : schedule.tiles) schedule.device_tiles.push_back(tile.device);
-  for (const auto& batch : schedule.batches) {
-    aot::FactorizedIntegralBatch input;
-    input.records = reinterpret_cast<double*>(base + plan.batch_records) + batch.record;
-    input.count = batch.count;
-    const auto& group = schedule.groups[batch.group].device;
-    if (plan.paired_radial_cache) {
-      input.output = reinterpret_cast<double*>(base + plan.resident) + group.resident_offset;
-    } else {
-      input.output = reinterpret_cast<double*>(base + plan.batch_raw) + batch.raw;
-    }
-    input.coordinates = basis;
-    std::copy_n(group.atoms, 4, input.atoms);
-    schedule.inputs.push_back(input);
-  }
-}
-
 cudaError_t upload_schedule(const Schedule& schedule, CudaWb97mvJkShape shape, const double* basis,
                             void* workspace, int* status, cudaStream_t stream,
                             bool frozen_segments = false) {
@@ -2680,7 +3230,7 @@ cudaError_t run_batched(const Schedule& selected, CudaWb97mvJkShape shape, char*
       std::uint64_t components{}, radial_terms{};
       for (std::size_t index = run.first; index < run.first + run.count; ++index) {
         const auto& batch = selected.batches[index];
-        if (aot::active_eri_centers(selected.groups[batch.group].device.atoms, atom)) {
+        if (aot::active_eri_centers(selected.device_groups[batch.group].atoms, atom)) {
           first = std::min(first, index);
           last = index + 1;
           components += batch.count * tile.device.count;
@@ -2719,7 +3269,7 @@ cudaError_t run_batched(const Schedule& selected, CudaWb97mvJkShape shape, char*
           selected.batch_reductions.size(), resident, atom, status);
       error = cudaGetLastError();
       for (const auto& batch : selected.batches)
-        if (aot::active_eri_centers(selected.groups[batch.group].device.atoms, atom))
+        if (aot::active_eri_centers(selected.device_groups[batch.group].atoms, atom))
           work.reduction_terms += 25 * selected.tiles[batch.tile].device.count;
     }
   }
@@ -2781,7 +3331,7 @@ cudaError_t run_batched(const Schedule& selected, CudaWb97mvJkShape shape, char*
       continue;
     }
     for (std::size_t group_index = run.first; group_index < run.first + run.count; ++group_index) {
-      const auto& group = selected.groups[group_index].device;
+      const auto& group = selected.device_groups[group_index];
       if (aot::active_eri_centers(group.atoms, atom)) {
         work.projection_terms_bound += projection_bound(group);
         work.reduction_terms += group.quartets * quartet_reduction_bound(group, shape.spins);
@@ -3205,7 +3755,7 @@ cudaError_t CudaWb97mvNuclearJk::prepare(Plan& admitted, const CudaWb97mvJkRefer
       stage_schedule(state.schedule, workspace, reference.basis);
     else
       for (auto& window : state.schedule.windows)
-        stage_schedule(window, workspace, reference.basis);
+        if (window.deferred_sources.empty()) stage_schedule(window, workspace, reference.basis);
     const auto& layout = state.schedule.plan;
     const auto stream = reference.stream;
     auto* base = static_cast<char*>(workspace);
@@ -3261,13 +3811,44 @@ cudaError_t CudaWb97mvNuclearJk::prepare(Plan& admitted, const CudaWb97mvJkRefer
     if (state.ready) {
       state.work.omitted_frozen_source_groups = bound->omitted_sources;
       state.work.omitted_frozen_derivative_bound = bound->omitted_bound;
-      state.replay_shells = replay ? std::move(bound->shells) : std::vector<Shell>{};
+      const bool deferred = has_deferred_windows(state.schedule);
+      state.replay_shells = replay || deferred ? std::move(bound->shells) : std::vector<Shell>{};
     }
     return error;
   } catch (...) {
     impl_->ready = false;
     return cudaErrorMemoryAllocation;
   }
+}
+
+cudaError_t CudaWb97mvNuclearJk::complete_directional_prepare() noexcept {
+  auto& state = *impl_;
+  if (!state.ready) return cudaErrorInvalidResourceHandle;
+  if (!has_deferred_windows(state.schedule)) return cudaSuccess;
+  // The frozen table is optional. On its directional fallback, complete the
+  // schedule once so every subsequent action can use the regular path.
+  try {
+    CudaWb97mvJkOptions tile_options;
+    const auto& plan = state.schedule.plan;
+    if (!canonical_window_options(state.shape, state.options, plan.panels, tile_options))
+      return cudaErrorInvalidValue;
+    std::vector<Schedule> windows;
+    windows.reserve(state.schedule.windows.size());
+    for (const auto& quote : state.schedule.windows) {
+      auto& window = windows.emplace_back();
+      const auto error = materialize_frozen_window(quote, state.replay_shells, state.shape,
+                                                   tile_options, plan, window);
+      if (error != cudaSuccess) return error;
+      stage_schedule(window, state.workspace, state.reference.basis);
+    }
+    state.schedule.windows = std::move(windows);
+    state.replay_shells.clear();
+  } catch (const std::bad_alloc&) {
+    return cudaErrorMemoryAllocation;
+  } catch (...) {
+    return cudaErrorUnknown;
+  }
+  return cudaSuccess;
 }
 
 cudaError_t CudaWb97mvNuclearJk::apply(const double* direction, const double* density,
@@ -3296,6 +3877,7 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
   if (error != cudaSuccess) return error;
   const auto& plan = state.schedule.plan;
   const bool replay = state.schedule.replay_windows != 0;
+  const bool deferred = has_deferred_windows(state.schedule);
   if (!state.options.prefer_fresh_direction_batches ||
       (!replay && state.schedule.windows.empty()) || plan.retained_window_source_bytes)
     return cudaErrorNotSupported;
@@ -3339,7 +3921,7 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
         return cudaErrorInvalidValue;
   }
   cudaEvent_t upload_complete{};
-  if (!state.schedule.contracted.window && (replay || plan.frozen_owner_capacity)) {
+  if (!state.schedule.contracted.window && (replay || deferred || plan.frozen_owner_capacity)) {
     error = cudaEventCreateWithFlags(&upload_complete, cudaEventDisableTiming);
     if (error != cudaSuccess) return error;
   }
@@ -3415,7 +3997,7 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
       error = cudaMemcpyAsync(tasks, window.active_tasks.data(),
                               window.active_tasks.size() * sizeof(*tasks), cudaMemcpyHostToDevice,
                               stream);
-    if (error == cudaSuccess && (replay || segmented)) {
+    if (error == cudaSuccess && (replay || deferred || segmented)) {
       error = cudaEventRecord(upload_complete, stream);
       copying = error == cudaSuccess;
     }
@@ -3452,10 +4034,11 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
       error = cudaGetLastError();
       if (error == cudaSuccess) {
         state.work.prepared_geometry_records_bound += window.plan.window_radials;
-        for (const auto& group : window.groups)
-          if (group.device.source &&
-              aot::active_eri_centers(group.device.atoms, group.device.atoms[0]))
-            state.work.primitive_geometry_evaluations += group.radials;
+        for (std::size_t index = 0; index < window.groups.size(); ++index) {
+          const auto& group = window.device_groups[index];
+          if (group.source && aot::active_eri_centers(group.atoms, group.atoms[0]))
+            state.work.primitive_geometry_evaluations += window.groups[index].radials;
+        }
       }
     }
     for (std::size_t index = 0; index < window.frozen_atoms.size(); ++index) {
@@ -3495,7 +4078,32 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
         error = drain(cudaErrorUnknown, stream);
       }
     }
-  } else if (!replay) {
+  } else if (deferred && error == cudaSuccess) {
+    CudaWb97mvJkOptions tile_options;
+    if (!canonical_window_options(shape, state.options, plan.panels, tile_options))
+      error = cudaErrorInvalidValue;
+    try {
+      for (const auto& quote : state.schedule.windows) {
+        if (error != cudaSuccess) break;
+        if (quote.frozen_atoms.empty()) continue;
+        Schedule window;
+        error = materialize_frozen_window(quote, state.replay_shells, shape, tile_options, plan,
+                                          window);
+        if (error != cudaSuccess) break;
+        stage_schedule(window, state.workspace, reference.basis);
+        // Previous uploads still borrow inflight. The next window's CPU
+        // materialization can overlap the previous window's GPU sweep.
+        error = finish_upload();
+        if (error != cudaSuccess) break;
+        inflight = std::move(window);
+        error = run_window(inflight);
+      }
+    } catch (const std::bad_alloc&) {
+      error = cudaErrorMemoryAllocation;
+    } catch (...) {
+      error = cudaErrorUnknown;
+    }
+  } else if (!replay && !deferred) {
     for (const auto& window : state.schedule.windows) {
       if (error != cudaSuccess) break;
       error = run_window(window);
@@ -3510,7 +4118,7 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
       if (error == cudaSuccess)
         error = visit_canonical_windows(
             shape, state.replay_shells, tile_options, state.schedule.replay_source_words, refusal,
-            [&](Schedule&& window) {
+            [&](Schedule&& window, std::span<const Quartet>) {
               if (++visited > state.schedule.replay_windows || window.plan.bytes > plan.candidates)
                 return cudaErrorInvalidValue;
               if (window.frozen_atoms.empty()) return cudaSuccess;
@@ -3586,6 +4194,7 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
   // an arbitrary signed action, or a directional fallback column.
   if (state.work.omitted_frozen_source_groups) return cudaErrorNotSupported;
   const bool replay = state.schedule.replay_windows != 0;
+  if (has_deferred_windows(state.schedule)) return cudaErrorInvalidResourceHandle;
   if (replay) {
     // Window replay drains each upload before releasing its host descriptors.
     cudaStreamCaptureStatus capture{};
@@ -3697,12 +4306,13 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
     for (std::size_t index = 0;
          !plan.batch_bytes && index < selected.groups.size() && error == cudaSuccess; ++index) {
       const auto& group = selected.groups[index];
+      const auto& descriptor = selected.device_groups[index];
       auto* cache = plan.resident_bytes
                         ? reinterpret_cast<double*>(base + plan.resident) + group.resident_offset
                         : streaming_cache;
       const bool build = !reuse && (!plan.resident_bytes || group.resident_source == index);
       if (build)
-        error = cudaMemsetAsync(cache, 0, group.device.components * 25 * sizeof(double), stream);
+        error = cudaMemsetAsync(cache, 0, descriptor.components * 25 * sizeof(double), stream);
       for (const auto tile_index : selected.closure[group.closure]) {
         if (!build) break;
         const auto& tile = selected.tiles[tile_index];
@@ -3728,18 +4338,18 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
         }
       }
       if (error == cudaSuccess) {
-        project<<<blocks(group.device.quartets), 128, 0, stream>>>(
+        project<<<blocks(descriptor.quartets), 128, 0, stream>>>(
             shape, groups + index, reference.basis, direction, density, delta_density, cache,
             projected, status);
         error = cudaGetLastError();
-        state.work.projection_terms_bound += projection_bound(group.device);
+        state.work.projection_terms_bound += projection_bound(descriptor);
         ++state.work.projection_launches;
       }
       if (error == cudaSuccess) {
         reduce_group<<<1, 128, 0, stream>>>(shape, groups + index, projected, candidate, status);
         error = cudaGetLastError();
         state.work.reduction_terms +=
-            group.device.quartets * quartet_reduction_bound(group.device, shape.spins);
+            descriptor.quartets * quartet_reduction_bound(descriptor, shape.spins);
         ++state.work.reduction_launches;
       }
     }
@@ -3752,7 +4362,8 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
       std::size_t visited{};
       const char* refusal{};
       error = visit_canonical_windows(
-          shape, state.replay_shells, tile_options, {}, refusal, [&](Schedule&& window) {
+          shape, state.replay_shells, tile_options, {}, refusal,
+          [&](Schedule&& window, std::span<const Quartet>) {
             if (++visited > state.schedule.replay_windows || window.plan.bytes > plan.candidates)
               return cudaErrorInvalidValue;
             bind_window_tail(window, plan);
@@ -3824,4 +4435,5 @@ cudaError_t CudaWb97mvNuclearJk::apply_impl(const double* direction, const doubl
   }
   return error;
 }
+#endif
 }  // namespace generativeqc::dft

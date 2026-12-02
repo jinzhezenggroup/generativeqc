@@ -86,6 +86,8 @@ struct CudaWb97mvJkOptions {
   /** Prefer batched windows over unbatched resident jets for fresh directions.
    * Leave off for HVP pairs that can reuse the full last-direction cache. */
   bool prefer_fresh_direction_batches{};
+  /** Dense-only callers may build streamed descriptors during the frozen sweep. */
+  bool stream_frozen_windows{};
   /** Permit the contracted s/p sweep only for a certified dense-only source.
    * The caller first checks the device's opt-in shared memory capacity. */
   bool contract_frozen_coulomb{};
@@ -143,6 +145,7 @@ struct CudaWb97mvJkWork {
   std::uint64_t frozen_mixed_right_lanes{}, frozen_multi_right_windows{},
       frozen_multi_right_sources{};
   std::size_t frozen_multi_right_bytes{};
+  bool operator==(const CudaWb97mvJkWork&) const = default;
 };
 
 /** The source census is the only admission failure a certified omission can retry. */
@@ -212,6 +215,8 @@ class CudaWb97mvNuclearJk {
                       const integrals::CoulombDerivativeOmissions* omissions = nullptr) noexcept;
   cudaError_t prepare(Plan& plan, const CudaWb97mvJkReference& reference, void* workspace,
                       std::size_t workspace_bytes) noexcept;
+  /** Finish the eager binding if the enclosing owner could not retain its frozen table. */
+  cudaError_t complete_directional_prepare() noexcept;
   cudaError_t apply(const double* direction, const double* density, const double* delta_density,
                     const CudaWb97mvJkOutput& output, cudaStream_t stream) noexcept;
   /** Enqueue a fresh action into private buffers. The caller owns the sticky
