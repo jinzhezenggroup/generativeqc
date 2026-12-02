@@ -829,7 +829,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
         const bool large_nonlocal = execution_plan_.nonlocal_correlation &&
                                     (fitted_rks_fp64 || (automatic_force && fused_rks_fp64)) &&
                                     basis_.nao >= 512 && grid_.point_count() >= (1U << 19);
-        if (unconstrained && (compact_gga || large_nonlocal)) {
+        const bool small_nonlocal = execution_plan_.nonlocal_correlation && fused_rks_fp64 &&
+                                    basis_.nao < 512 &&
+                                    options_.application_precision_budget[0] == 0.0;
+        if (unconstrained && (compact_gga || large_nonlocal || small_nonlocal)) {
           runtime::CudaTargetInfo target;
           char device_name[256]{};
           auto status = runtime::cuda_device_facts(device, target, device_name);
@@ -847,9 +850,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
             const bool headroom = available >= (1ULL << 30);
             if (headroom || large_nonlocal)
               options_.xc_tile_points = dft::automatic_ks_scf_tile(
-                  0, fused_rks_fp64, headroom, basis_.nao, grid_.point_count(), large_nonlocal,
-                  target.compute_capability_major, target.fp32_fp64_ratio, fitted_rks_fp64,
-                  compact_gga);
+                  0, fused_rks_fp64, headroom, basis_.nao, grid_.point_count(),
+                  execution_plan_.nonlocal_correlation, target.compute_capability_major,
+                  target.fp32_fp64_ratio, fitted_rks_fp64, compact_gga);
             if (large_nonlocal && automatic_force && admitted_cuda_stationary_binding() &&
                 !application_gradient_qualification()) {
               std::size_t maximum_angular{};
