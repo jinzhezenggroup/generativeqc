@@ -144,7 +144,8 @@ class NativeD3SecondOrder:
         self._numbers = numbers_i32
         self._positions = positions
         self._pair_count = pairs
-        # Linked AOT execution loads pinned tables and does not reserve generation space.\n        self._table_generation_reserve = 0
+        # Linked AOT execution loads pinned tables and does not reserve generation space.
+        self._table_generation_reserve = 0
         self._max_workspace_bytes = max_workspace_bytes
         self._reserved_bytes = reserve
         if compiler is None:
