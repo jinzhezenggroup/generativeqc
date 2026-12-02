@@ -81,7 +81,6 @@ def _native_suspend_admitted(batch: Any) -> bool:
     """
     if not (
         isinstance(batch, PreparedBatch)
-        and batch._warm_state.enabled
         and batch._snapshot_grid_cache is None
         and batch._dispersion_batch is None
         and batch._stationary_cuda_execution is None
@@ -123,7 +122,8 @@ class _SeedHistory:
         self, slot: int, batch: Any, candidate_plan: Any, *, replay_bytes: int = 0
     ) -> tuple:
         """Prepare all facade-owned copies before touching the native history."""
-        bound, largest = seed_capacity(batch)
+        warm_enabled = bool(batch._warm_state.enabled)
+        bound, largest = seed_capacity(batch) if warm_enabled else (0, 0)
         # The checkpoint envelope includes validation scratch and a fixed
         # bookkeeping allowance. Also reserve per item for the Python metadata
         # and its transient deepcopy, independently of the numeric seed cap.
@@ -153,7 +153,12 @@ class _SeedHistory:
                 )
         # An audit owner is already admitted with all retained histories in its
         # host reserve. Candidate capture accounts for them explicitly above.
-        return deepcopy(batch._warm_state), host_bound, _seed_identity(batch), bound
+        return (
+            deepcopy(batch._warm_state) if warm_enabled else None,
+            host_bound,
+            _seed_identity(batch),
+            bound,
+        )
 
     def _publish_capture(self, slot: int, metadata: Any, host_bound: int) -> None:
         self.metadata[slot] = metadata
@@ -179,7 +184,7 @@ class _SeedHistory:
                 0, batch, None, replay_bytes=replay_bytes
             )
         except MemoryError:
-            if not replay_bytes:
+            if not replay_bytes or not batch._warm_state.enabled:
                 raise
             # The existing nonoverlapping replay is still admitted without a
             # detached recipe when there is no headroom to retain one.
@@ -466,9 +471,19 @@ class PreparedPrecisionBatch:
         owner = self._owner
         native = _native_suspend_admitted(owner)
         replay_bytes = self._history.snapshots.replay_bytes(owner) if native else 0
+        if native and not owner._warm_state.enabled and not replay_bytes:
+            native = False
         try:
             if native:
-                self._transport = self._history.suspend(owner, replay_bytes)
+                try:
+                    self._transport = self._history.suspend(owner, replay_bytes)
+                except MemoryError:
+                    if owner._warm_state.enabled or not owner._batch.value:
+                        raise
+                    # A cold batch without recipe headroom still retires cleanly
+                    # and falls back to non-recipe auditor preparation.
+                    native = False
+                    self._transport = owner.ks_transport_diagnostics
             else:
                 self._history.capture(0, owner)
                 self._transport = owner.ks_transport_diagnostics
@@ -838,7 +853,10 @@ class PreparedPrecisionBatch:
                             audit_succeeded=observed.succeeded,
                             warm_start_updates=self._updates,
                         )
-                        if capture_action == AuditSeedCapture.RETAIN:
+                        if (
+                            capture_action == AuditSeedCapture.RETAIN
+                            and owner._warm_state.enabled
+                        ):
                             # A stale identity runs cold, but the old slot stays
                             # valid until replacement is committed.
                             try:
@@ -996,7 +1014,10 @@ class PreparedPrecisionBatch:
                             "native precision fleet gave the candidate batch an item index"
                         )
                     self._resume()
-                    if _native_suspend_admitted(self._owner):
+                    if (
+                        _native_suspend_admitted(self._owner)
+                        and self._owner._warm_state.enabled
+                    ):
                         self._history.snapshots.require_suspend(self._owner._library)
                     resume_seconds = perf_counter() - started
                     candidate_started = perf_counter()
