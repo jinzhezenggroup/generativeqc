@@ -35,8 +35,7 @@ struct Fixture {
   }
 
   bool eligible() const {
-    return generativeqc::methods::detail::cuda_ks_fitted_df_j_host_eligible(descriptor, plan,
-                                                                            options);
+    return generativeqc::methods::detail::cuda_ks_fitted_host_eligible(descriptor, plan, options);
   }
 };
 
@@ -47,6 +46,16 @@ void test_exact_tuple() {
   fixture.descriptor.method = GENERATIVEQC_METHOD_PBE_RKS;
   fixture.plan.semilocal_family = dft::SemilocalFamily::Pbe;
   require(fixture.eligible(), "strict fitted PBE-RKS tuple was not admitted");
+
+  fixture.descriptor.method = GENERATIVEQC_METHOD_LDA_UKS;
+  fixture.plan.spin_channels = 2;
+  fixture.plan.semilocal_family = dft::SemilocalFamily::Lda;
+  fixture.options.resolved_fock_build->spec.spin = scf::FockSpin::Unrestricted;
+  require(fixture.eligible(), "strict fitted LDA-UKS tuple was not admitted");
+
+  fixture.descriptor.method = GENERATIVEQC_METHOD_PBE_UKS;
+  fixture.plan.semilocal_family = dft::SemilocalFamily::Pbe;
+  require(fixture.eligible(), "strict fitted PBE-UKS tuple was not admitted");
 }
 
 void test_fail_closed_variants() {
@@ -54,7 +63,7 @@ void test_fail_closed_variants() {
   {
     Fixture fixture;
     fixture.descriptor.method = GENERATIVEQC_METHOD_LDA_UKS;
-    require(!fixture.eligible(), "fitted UKS tuple was admitted");
+    require(!fixture.eligible(), "mismatched spin carrier/plan tuple was admitted");
   }
   {
     Fixture fixture;

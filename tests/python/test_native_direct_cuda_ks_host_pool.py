@@ -18,7 +18,17 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.mark.parametrize(
-    "method", ("lda-rks", "pbe-rks", "pbe0-rks", "lda-uks", "pbe-uks")
+    "method",
+    (
+        "lda-rks",
+        "pbe-rks",
+        "pbe0-rks",
+        "b3lyp-rks",
+        "lda-uks",
+        "pbe-uks",
+        "pbe0-uks",
+        "b3lyp-uks",
+    ),
 )
 def test_direct_cuda_energy_fleet_host_lease(method: str) -> None:
     """Exact admission survives cold, warm and displaced execution."""
@@ -154,7 +164,10 @@ def test_direct_cuda_energy_fleets_compose_retained_capacity() -> None:
     (
         ("pbe-rks", [H2, HE], [0, 0], [1, 1], False),
         ("pbe0-rks", [H2, HE], [0, 0], [1, 1], False),
+        ("b3lyp-rks", [H2, HE], [0, 0], [1, 1], False),
         ("lda-uks", [H2, H], [1, 0], [2, 2], False),
+        ("pbe0-uks", [H2, H], [1, 0], [2, 2], False),
+        ("b3lyp-uks", [H2, H], [1, 0], [2, 2], False),
         pytest.param("pbe-rks", [H2], [0], [1], True, id="pbe-rks-spherical-f"),
     ),
 )
