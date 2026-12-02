@@ -609,6 +609,11 @@ struct Workspace {
   signed char *left{}, *right{}, *packed_left{}, *packed_right{};
   bool disabled{};
 };
+struct Provider {
+  bool bind(cudaStream_t) noexcept { return false; }
+  void close() noexcept {}
+  explicit operator bool() const noexcept { return false; }
+};
 template <class... Args>
 cudaError_t project(Args&&...) {
   std::abort();

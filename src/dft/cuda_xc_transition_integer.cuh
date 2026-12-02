@@ -17,6 +17,37 @@ struct Workspace {
   bool disabled{};
 };
 
+/** Stream-bound cuBLAS handle lifetime for optional integer transition products.
+ * Kept inside the transition-integer provider so scientific response owners do
+ * not manage raw vendor handles directly. */
+struct Provider {
+  cublasHandle_t handle{};
+
+  Provider() = default;
+  Provider(const Provider&) = delete;
+  Provider& operator=(const Provider&) = delete;
+  ~Provider() { close(); }
+
+  bool bind(cudaStream_t stream) noexcept {
+    close();
+    if (cublasCreate(&handle) != CUBLAS_STATUS_SUCCESS ||
+        cublasSetStream(handle, stream) != CUBLAS_STATUS_SUCCESS) {
+      close();
+      return false;
+    }
+    return true;
+  }
+
+  void close() noexcept {
+    if (handle) {
+      (void)cublasDestroy(handle);
+      handle = nullptr;
+    }
+  }
+
+  explicit operator bool() const noexcept { return handle != nullptr; }
+};
+
 inline unsigned blocks(std::size_t elements) { return (elements + 255) / 256; }
 
 /** Convert one rotation column per block using a separate binary exponent.
@@ -132,6 +163,14 @@ static inline cudaError_t project(cublasHandle_t blas, const Workspace& workspac
     });
   }
   return error;
+}
+
+static inline cudaError_t project(const Provider& provider, const Workspace& workspace,
+                                  const double* fields, const double* tangents, double* matrix,
+                                  int order, int rank, bool initialize, int* status,
+                                  cudaStream_t stream) {
+  return project(provider.handle, workspace, fields, tangents, matrix, order, rank, initialize,
+                 status, stream);
 }
 
 }  // namespace generativeqc::dft::transition_integer

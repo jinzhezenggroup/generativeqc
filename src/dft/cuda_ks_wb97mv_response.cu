@@ -498,7 +498,7 @@ struct CudaKsWb97mvResponse::Impl {
   void *map_workspace{}, *grid_workspace{};
   std::size_t grid_bytes{};
   tensor::CudaDenseOperations transition_blas;
-  cublasHandle_t integer_blas{};
+  transition_integer::Provider integer_blas;
   tensor::CudaContractionContext fitted_coulomb_blas;
   double* fitted_coulomb_aux{};
   void* transition_workspace{};
@@ -531,7 +531,7 @@ struct CudaKsWb97mvResponse::Impl {
     scf::destroy_cuda_direct_jk_plan(range_direct);
     scf::destroy_cuda_direct_jk_plan(direct);
     (void)transition_blas.close();
-    if (integer_blas) (void)cublasDestroy(integer_blas);
+    integer_blas.close();
     if (integer_projection.product) (void)runtime::resource_cuda_free(integer_projection.product);
     if (metric_projection.rhs) (void)runtime::resource_cuda_free(metric_projection.rhs);
     if (transition_workspace) (void)runtime::resource_cuda_free(transition_workspace);
@@ -1607,16 +1607,12 @@ cudaError_t CudaKsWb97mvResponse::retain_metric_projection(const double* frozen_
       integer_bytes + provider_allowance >
           owner.options.max_device_bytes - owner.receipt.device_bytes)
     return cudaSuccess;
-  if (cublasCreate(&owner.integer_blas) != CUBLAS_STATUS_SUCCESS ||
-      cublasSetStream(owner.integer_blas, owner.stream) != CUBLAS_STATUS_SUCCESS) {
-    if (owner.integer_blas) (void)cublasDestroy(std::exchange(owner.integer_blas, nullptr));
-    return cudaSuccess;
-  }
+  if (!owner.integer_blas.bind(owner.stream)) return cudaSuccess;
   void* integer_storage{};
   error = runtime::resource_cuda_malloc(&integer_storage, integer_bytes);
   if (error == cudaErrorMemoryAllocation) {
     (void)cudaGetLastError();
-    (void)cublasDestroy(std::exchange(owner.integer_blas, nullptr));
+    owner.integer_blas.close();
     return cudaSuccess;
   }
   if (error != cudaSuccess) return error;
