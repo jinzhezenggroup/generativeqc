@@ -50,6 +50,7 @@
 #include "molecule/basis.hpp"
 #include "molecule/nuclear_gradient.hpp"
 #include "runtime/df_progress_trace.hpp"
+#include "runtime/precision_facade_policy.hpp"
 #include "runtime/resource_ledger.hpp"
 #include "runtime/resource_usage.hpp"
 #include "scf/df_fock_capacity.hpp"
@@ -3796,15 +3797,14 @@ class KsPreparedBatch final : public PreparedBatch,
           std::copy_n(coordinates.data() + 3 * atom, 3, system.atoms[atom].position.begin());
 
         auto options = inputs->options;
-        constexpr std::array<double, 3> ceilings{1.0e-12, 1.0e-10, 1.0e-14};
-        double* controls[] = {&options.energy_tolerance, &options.density_tolerance,
-                              &options.screening_tolerance};
-        for (std::size_t control = 0; control < ceilings.size(); ++control) {
-          if (!std::isfinite(*controls[control]) || *controls[control] <= 0.0)
-            throw std::invalid_argument("native KS audit source controls are invalid");
-          *controls[control] = std::min(*controls[control], ceilings[control]);
-          if (role == 1) *controls[control] *= 0.1;
-        }
+        const std::array requested{options.energy_tolerance, options.density_tolerance,
+                                   options.screening_tolerance};
+        std::array<double, 3> controls{};
+        if (!runtime::precision_facade_controls(role + 1, 7, {}, requested, controls))
+          throw std::invalid_argument("native KS audit source controls are invalid");
+        options.energy_tolerance = controls[0];
+        options.density_tolerance = controls[1];
+        options.screening_tolerance = controls[2];
         options.precision_mode = GENERATIVEQC_PRECISION_FP64;
         output = {role, options.energy_tolerance, options.density_tolerance,
                   options.screening_tolerance};
