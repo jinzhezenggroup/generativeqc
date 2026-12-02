@@ -1008,7 +1008,7 @@ def run(args: typing.Any) -> dict:
                 },
             }
             atomic_json(bundle / "profile.json", profile)
-            installed = install_bundle(bundle, probe, tools)
+            installed = install_bundle(bundle, probe, tools, device_id=args.device_id)
             report["installed"] = str(installed)
             if args.export:
                 export_bundle(installed, args.export)

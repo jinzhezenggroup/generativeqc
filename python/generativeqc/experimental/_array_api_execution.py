@@ -60,11 +60,14 @@ class _Executor:
     def _build(self, program: Any) -> Any:
         cache = self.options["cache"]
         if cache is None:
-            cache = (
-                Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-                / "generativeqc"
-                / "array-api"
+            # Follow the XDG Base Directory Specification: ignore empty or
+            # relative XDG_CACHE_HOME rather than caching inside cwd.
+            xdg = os.environ.get("XDG_CACHE_HOME", "")
+            xdg_path = Path(xdg)
+            base = (
+                xdg_path if xdg and xdg_path.is_absolute() else Path.home() / ".cache"
             )
+            cache = base / "generativeqc" / "array-api"
         cache = Path(cache) / self.backend
         if self.backend == "cpu":
             from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter

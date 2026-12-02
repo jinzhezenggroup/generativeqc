@@ -595,19 +595,11 @@ def compile_runtime(
     else:
         # Preserve the existing CUDA schema, keys and defaults exactly. Adding
         # CPU compilation must not relabel any accepted CUDA artifact/profile.
-        host_compiler = os.environ.get("NVCC_CCBIN") or shutil.which("gcc")
-        if host_compiler is None:
-            raise RuntimeError("CUDA host compiler not found")
-        host_compiler_path = Path(host_compiler).resolve()
+        _, host = _cuda_host_identity(compiler)
         identity = {
             **semantic_fields,
             "toolchain": toolchain_identity(compiler.nvcc),
-            "host_compiler": file_hash(host_compiler_path),
-            "host_version": subprocess.check_output(
-                [str(host_compiler_path), "--version"],
-                text=True,
-                timeout=30,
-            ),
+            **host,
         }
     key = canonical_hash(identity)
     cache = Path(cache).resolve()

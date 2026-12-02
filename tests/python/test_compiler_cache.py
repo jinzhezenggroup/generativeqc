@@ -232,3 +232,86 @@ def test_discovery_timeout_consumes_compilation_budget(
     )
     assert result.timed_out and result.returncode == 124
     assert result.duration_seconds < 0.5
+
+
+def test_cuda_adapter_link_forwards_explicit_compiler_cache_launcher(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    launcher = CompilerCacheLauncher(
+        Path("/cmake/bin/ccache"), "ccache", "ccache version 4.14"
+    )
+    seen: list[tuple[list[str], float, str, CompilerCacheLauncher | None]] = []
+
+    def fake_run(
+        command: list[str],
+        timeout: float,
+        *,
+        label: str,
+        launcher: CompilerCacheLauncher | None = None,
+    ) -> CompileResult:
+        seen.append((command, timeout, label, launcher))
+        return CompileResult(0, False, 0.01, "", "")
+
+    monkeypatch.setattr(cuda_adapter, "run_cached_compiler", fake_run)
+    adapter = CudaCompilerAdapter(
+        Path("/opt/cuda/bin/nvcc"),
+        cuda_target_info("sm_120"),
+        compiler_cache_launcher=launcher,
+    )
+    completed = adapter.link(
+        tmp_path / "driver.cu",
+        [tmp_path / "kernel.o"],
+        tmp_path / "driver",
+        timeout=45.0,
+    )
+    assert completed.returncode == 0
+    assert len(seen) == 1
+    assert seen[0][1] == 45.0
+    assert seen[0][2] == "NVCC"
+    assert seen[0][3] is launcher
+
+
+def test_sccache_slot_and_array_api_cache_ignore_empty_or_relative_xdg_cache_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import time
+
+    from generativeqc.experimental._array_api_execution import _Executor
+    from generativeqc_compiler.tensor import cpu as tensor_cpu
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.delenv("GENERATIVEQC_JIT_SCCACHE_ROOT", raising=False)
+    monkeypatch.setattr(compiler_cache, "_shared_sccache_disk_roots", lambda: ())
+
+    for raw in ("", "relative/xdg"):
+        monkeypatch.setenv("XDG_CACHE_HOME", raw)
+        with compiler_cache._sccache_slot(time.monotonic() + 5.0) as (slot, _fd):
+            assert (
+                slot.parent
+                == (fake_home / ".cache" / "generativeqc" / "sccache-jit").resolve()
+            )
+
+    abs_xdg = tmp_path / "abs-xdg"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(abs_xdg))
+    with compiler_cache._sccache_slot(time.monotonic() + 5.0) as (slot, _fd):
+        assert slot.parent == (abs_xdg / "generativeqc" / "sccache-jit").resolve()
+
+    captured_caches: list[Path] = []
+    monkeypatch.setattr(
+        tensor_cpu,
+        "NativeTensorProgram",
+        lambda program, **kwargs: captured_caches.append(kwargs["cache"]) or object(),
+    )
+    executor = _Executor("cpu", {})
+    for raw, expected_base in (
+        ("", fake_home / ".cache"),
+        ("relative/xdg", fake_home / ".cache"),
+        (str(abs_xdg), abs_xdg),
+    ):
+        monkeypatch.setenv("XDG_CACHE_HOME", raw)
+        executor._build(object())
+        assert (
+            captured_caches[-1] == expected_base / "generativeqc" / "array-api" / "cpu"
+        )

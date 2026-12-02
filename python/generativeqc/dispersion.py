@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import typing
+import weakref
 from dataclasses import dataclass
 from typing import Self
 
@@ -73,6 +74,29 @@ class D3RuntimeDiagnostic:
     variant_identity: str
     provider_identity: str
     scheduler_identity: str
+
+
+def _destroy_batch_and_context(
+    library: typing.Any,
+    destroy_batch_name: str,
+    batch: ctypes.c_void_p,
+    context: ctypes.c_void_p,
+) -> None:
+    """Release a native dispersion batch before its owning context.
+
+    Passed to ``weakref.finalize`` without capturing the Python wrapper so
+    garbage collection can still reclaim unclosed instances.
+    """
+    try:
+        if batch.value:
+            handle = ctypes.c_void_p(batch.value)
+            batch.value = None
+            getattr(library, destroy_batch_name)(handle)
+    finally:
+        if context.value:
+            handle = ctypes.c_void_p(context.value)
+            context.value = None
+            library.generativeqc_context_destroy(handle)
 
 
 def _backend_name(value: int) -> str:
@@ -208,6 +232,14 @@ class D3CorrectionBatch:
         )
         self._context = ctypes.c_void_p()
         self._batch = ctypes.c_void_p()
+        self._finalizer = weakref.finalize(
+            self,
+            _destroy_batch_and_context,
+            self._library,
+            "generativeqc_d3_batch_destroy",
+            self._batch,
+            self._context,
+        )
         try:
             _native.check(
                 self._library,
@@ -289,12 +321,7 @@ class D3CorrectionBatch:
 
     def close(self) -> None:
         """Destroy the prepared native batch and context; repeated calls are harmless."""
-        if self._batch.value:
-            self._library.generativeqc_d3_batch_destroy(self._batch)
-            self._batch.value = None
-        if self._context.value:
-            self._library.generativeqc_context_destroy(self._context)
-            self._context.value = None
+        self._finalizer()
 
     def __enter__(self) -> Self:
         """Return this correction batch for context-managed use."""
@@ -676,6 +703,14 @@ class D4CorrectionBatch:
         )
         self._context = ctypes.c_void_p()
         self._batch = ctypes.c_void_p()
+        self._finalizer = weakref.finalize(
+            self,
+            _destroy_batch_and_context,
+            self._library,
+            "generativeqc_d4_batch_destroy",
+            self._batch,
+            self._context,
+        )
         try:
             _native.check(
                 self._library,
@@ -733,12 +768,7 @@ class D4CorrectionBatch:
 
     def close(self) -> None:
         """Destroy the prepared native batch and context; repeated calls are harmless."""
-        if self._batch.value:
-            self._library.generativeqc_d4_batch_destroy(self._batch)
-            self._batch.value = None
-        if self._context.value:
-            self._library.generativeqc_context_destroy(self._context)
-            self._context.value = None
+        self._finalizer()
 
     def __enter__(self) -> Self:
         """Return this correction batch for context-managed use."""

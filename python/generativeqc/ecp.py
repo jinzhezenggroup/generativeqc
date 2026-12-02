@@ -87,7 +87,12 @@ def resolve_ecp(basis: typing.Any, atoms: typing.Any) -> typing.Any:
     if terms:
         # Applies to mixed all-electron/ECP atoms too.
         for atom in atoms:
-            if any(s.angular_momentum > 3 for s in metadata[atom.atomic_number].shells):
+            element = metadata.get(atom.atomic_number)
+            if element is None:
+                raise NotImplementedError(
+                    f"basis {basis.name!r} has no element Z={atom.atomic_number}"
+                )
+            if any(s.angular_momentum > 3 for s in element.shells):
                 raise NotImplementedError(
                     "ECP execution supports orbital s/p/d/f shells"
                 )
@@ -210,7 +215,7 @@ def ecp_integrals(
             (s.angular_momentum + 1) * (s.angular_momentum + 2) // 2
             if basis.representation == "cartesian"
             else 2 * s.angular_momentum + 1
-            for s in basis.shells_for(atoms)
+            for s in basis.shells_for(atoms, backend=device)
         )
         ncoord = 3 * len(atoms) if derivatives else 0
         output = np.empty((2, 1 + ncoord, n, n), dtype=np.float64)
@@ -225,6 +230,7 @@ def ecp_integrals(
                 output.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
                 output.size,
             ),
+            context=context,
         )
         if not np.isfinite(output).all():
             raise ArithmeticError("nonfinite ECP integral output")
