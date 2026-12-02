@@ -2590,7 +2590,11 @@ class PreparedBatch:
                 and dispersion is not None
                 and compute_forces
                 and not (
-                    self._native_dispersion is not None and native_dft_forces[index]
+                    (
+                        self._native_dispersion is not None
+                        or self._intrinsic_dispersion_energy
+                    )
+                    and native_dft_forces[index]
                 )
             ):
                 if dispersion.gradient is None:
