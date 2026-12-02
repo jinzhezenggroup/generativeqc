@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <span>
+#include <string_view>
 
 #include "dft/nonlocal_correlation/vv10_parameters.hpp"
 #include "dft/xc.hpp"
@@ -26,6 +27,12 @@ inline const HostRangePoint* host_range_point(unsigned code) noexcept {
   for (const auto& entry : host_range_points())
     if (entry.code == code) return &entry;
   return nullptr;
+}
+
+/** Recognize the canonical registry record after exact recipe admission. */
+inline bool is_wb97x_point(const HostRangePoint* point) noexcept {
+  return point && point->components.size() == 1 &&
+         std::string_view(point->components.front().component_id) == "HYB_GGA_XC_WB97X";
 }
 
 inline constexpr char kHostRangeDomain[] = "libxc-7.0/range-host-variational-v1";

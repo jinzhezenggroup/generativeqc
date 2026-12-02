@@ -4996,6 +4996,25 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
            std::any_of(system.atoms.begin(), system.atoms.end(),
                        [](const auto& atom) { return atom.ecp_core != 0; });
   };
+  const bool wb97x_df =
+      execution_plan.density_fitted_range_exchange &&
+      dft::generated::is_wb97x_point(dft::generated::host_range_point(execution_plan.functional));
+  if (wb97x_df) {
+    if (grid.partition_iterations != 3)
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "CUDA WB97X RKS fitting requires Becke partition order 3");
+    const auto spherical = [&](const core::System& system, unsigned maximum_angular) {
+      return system.basis_representation == core::kSphericalBasis && !has_ecp(system) &&
+             std::ranges::all_of(system.shells, [=](const auto& shell) {
+               return shell.angular_momentum <= maximum_angular;
+             });
+    };
+    if (!auxiliary || !spherical(*auxiliary, 4) ||
+        !std::ranges::all_of(systems, [&](const auto& system) { return spherical(system, 2); }))
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "CUDA WB97X RKS fitting requires all-electron spherical orbital shells "
+                        "through d and an explicit spherical auxiliary through g");
+  }
   if (execution_plan.user_point && std::any_of(systems.begin(), systems.end(), has_ecp))
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "user XC requires an all-electron system");
