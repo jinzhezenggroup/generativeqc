@@ -144,12 +144,10 @@ def test_native_libxc_catalog_miss_retains_dynamic_compiler_boundary(
     assert ks.parse_automatic_libxc_selector(
         "libxc:GGA_X_APBE", native_library=library
     ) == ("GGA_X_APBE", "unpolarized")
-    assert (
+    with pytest.raises(RuntimeError, match="lacks the named KS registry"):
         ks.parse_automatic_libxc_selector(
             "libxc-rks:PBE0", native_library=SimpleNamespace()
         )
-        is None
-    )
 
 
 def test_catalog_miss_keeps_unsupported_composite_and_unknown_name_contract(
@@ -168,28 +166,38 @@ def test_cuda_calculator_resolves_named_identity_from_selected_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from generativeqc import Calculator, _named_ks
-    from generativeqc._named_ks import CorrectionRole, _CatalogBindingV2
+    from generativeqc._named_ks import CorrectionRole, NamedExecutionPolicy, _CatalogBindingV3
     from generativeqc_compiler.method import resolve_method
+    from generativeqc_compiler.method.named_ks_graph import encode_named_ks_graph
+    from tools.generativeqc_validation.native_registry_stub import install_registry_stub
 
     graph = resolve_method("PBE", spin="unpolarized")
     identifier = graph.identifier.encode("utf-8")
     identity = graph.identity.encode("ascii")
     selected_backends: list[int] = []
+    graph_data = encode_named_ks_graph(graph).encode("ascii")
+    graph_storage = ctypes.create_string_buffer(graph_data)
+    manifest = graph.manifest_identity.encode("ascii")
+    policy = NamedExecutionPolicy(3, -1, ks.SCF_DOMAIN, False)
 
     def lookup(
         selector: bytes, selector_size: int, backend: int, output: object
     ) -> int:
         assert selector[:selector_size] == b"pbe-rks"
         selected_backends.append(backend)
-        binding = ctypes.cast(output, ctypes.POINTER(_CatalogBindingV2)).contents
+        binding = ctypes.cast(output, ctypes.POINTER(_CatalogBindingV3)).contents
         binding.identifier = identifier
         binding.identity = identity
         binding.spin = 1
         binding.correction_role = CorrectionRole.NONE
         binding.facade_carrier = _native.METHOD_PBE_RKS
+        binding.graph_data = ctypes.addressof(graph_storage)
+        binding.graph_size = len(graph_data)
+        binding.manifest_identity = manifest
         return _native.STATUS_SUCCESS
 
-    library = SimpleNamespace(generativeqc_ks_catalog_lookup_v2=lookup)
+    library = SimpleNamespace(generativeqc_ks_catalog_lookup_v3=lookup)
+    install_registry_stub(library, frozenset({"energy"}))
     monkeypatch.setattr(_native, "load_library", lambda **_kwargs: library)
 
     def compiler_selector_fallback(*_args: Any, **_kwargs: Any) -> None:
@@ -203,11 +211,12 @@ def test_cuda_calculator_resolves_named_identity_from_selected_backend(
 
     def stop_after_catalog(*_args: Any, **_kwargs: Any) -> None:
         assert _kwargs["_named_graph"].identity == graph.identity
-        assert _kwargs["_named_policy"] is None
+        assert _kwargs["_named_policy"] is policy
         raise ReachedKsResolution
 
     monkeypatch.setattr(ks, "resolve_ks_method", compiler_selector_fallback)
     monkeypatch.setattr(_named_ks, "select_execution_policy", cpu_execution_policy)
+    monkeypatch.setattr(_named_ks, "select_cuda_execution_policy", lambda *args: policy)
     monkeypatch.setattr(ks, "resolve_ks_options", stop_after_catalog)
     with pytest.raises(ReachedKsResolution):
         Calculator(method="pbe-rks", basis="sto-3g", device="cuda")

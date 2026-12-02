@@ -245,7 +245,7 @@ def test_method_ir_projection_preserves_catalog_identity(
     ids=("coefficient", "missing-component", "extra-component", "family", "spin"),
 )
 @pytest.mark.parametrize(
-    "consumer", ("options", "legacy-calculator", "resources", "native-catalog")
+    "consumer", ("options", "catalog-miss-calculator", "resources", "native-catalog")
 )
 def test_method_ir_mismatch_fails_at_binding(
     monkeypatch: typing.Any, graph: typing.Any, consumer: typing.Any
@@ -257,31 +257,32 @@ def test_method_ir_mismatch_fails_at_binding(
         import ctypes
         from types import SimpleNamespace
 
-        import generativeqc_compiler.method as compiler
         from generativeqc import _named_ks
+        from generativeqc_compiler.method.named_ks_graph import encode_named_ks_graph
+        from tools.generativeqc_validation.native_registry_stub import install_registry_stub
 
         canonical_identity = resolve_method("PBE").identity.encode("ascii")
+        payload = encode_named_ks_graph(graph).encode("ascii")
+        storage = ctypes.create_string_buffer(payload)
+        manifest = graph.manifest_identity.encode("ascii")
 
         def lookup(*args: typing.Any) -> int:
-            binding = ctypes.cast(args[-1], ctypes.POINTER(_named_ks._CatalogBinding))
+            binding = ctypes.cast(args[-1], ctypes.POINTER(_named_ks._CatalogBindingV3))
             binding.contents.identifier = b"PBE"
             binding.contents.identity = canonical_identity
             binding.contents.spin = 1
-            return 0
+            binding.contents.correction_role = _named_ks.CorrectionRole.NONE
+            binding.contents.facade_carrier = _native.METHOD_PBE_RKS
+            binding.contents.graph_data = ctypes.addressof(storage)
+            binding.contents.graph_size = len(payload)
+            binding.contents.manifest_identity = manifest
+            return _native.STATUS_SUCCESS
 
-        library = SimpleNamespace(generativeqc_ks_catalog_lookup_v1=lookup)
+        library = SimpleNamespace(generativeqc_ks_catalog_lookup_v3=lookup)
+        install_registry_stub(library, frozenset({"energy"}))
         monkeypatch.setattr(_native, "load_library", lambda **kwargs: library)
-        monkeypatch.setattr(compiler, "resolve_method", lambda *args, **kwargs: graph)
-        # Exercise the legacy receipt with a cold cache; an earlier valid
-        # binding can otherwise bypass the injected legacy resolver.
-        _named_ks._resolve_authenticated_catalog_graph.cache_clear()
-        try:
-            with pytest.raises(
-                RuntimeError, match="native KS catalog identity disagrees"
-            ):
-                Calculator(method="pbe-rks")
-        finally:
-            _named_ks._resolve_authenticated_catalog_graph.cache_clear()
+        with pytest.raises(RuntimeError, match="native KS catalog .*identity disagrees|invalid native KS catalog graph"):
+            Calculator(method="pbe-rks")
         return
 
     def forbidden(*args: typing.Any, **kwargs: typing.Any) -> None:
@@ -290,15 +291,20 @@ def test_method_ir_mismatch_fails_at_binding(
     # The common resolver is authoritative for composition, but native selectors
     # still execute fixed LDA/PBE mathematics. Any drift must fail at the boundary.
     monkeypatch.setattr(ks_module, "resolve_method", lambda *args, **kwargs: graph)
-    if consumer == "legacy-calculator":
-        # A loader result without the catalog symbol selects the legacy resolver.
-        monkeypatch.setattr(_native, "load_library", lambda **kwargs: object())
+    if consumer == "catalog-miss-calculator":
+        # An authoritative current catalog miss selects the compiler resolver.
+        from types import SimpleNamespace
+        from tools.generativeqc_validation.native_registry_stub import install_registry_stub
+
+        library = SimpleNamespace()
+        install_registry_stub(library, frozenset({"energy"}))
+        monkeypatch.setattr(_native, "load_library", lambda **kwargs: library)
     else:
         monkeypatch.setattr(_native, "load_library", forbidden)
     with pytest.raises(RuntimeError, match="disagrees with native KS XC catalog"):
         if consumer == "options":
             resolve_ks_options("pbe-rks")
-        elif consumer == "legacy-calculator":
+        elif consumer == "catalog-miss-calculator":
             Calculator(method="pbe-rks")
         else:
             estimate_ks_resources([H2], method="pbe-rks")

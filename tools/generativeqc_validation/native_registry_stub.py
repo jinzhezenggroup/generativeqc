@@ -177,6 +177,26 @@ def install_registry_stub(
         install_basis_name_stub(library)
     library.generativeqc_method_from_name = lookup
     library.generativeqc_method_get_capabilities = query
+
+    # Facade doubles declare explicit successful misses, never obsolete
+    # missing-symbol compatibility. Linked-graph tests inject real receipts.
+    def catalog_miss(*args: Any) -> int:
+        return _native.STATUS_SUCCESS
+
+    def registry_miss(name: Any, count: int, output: Any) -> int:
+        ctypes.cast(output, ctypes.POINTER(ctypes.c_int32))[0] = 0
+        return _native.STATUS_SUCCESS
+
+    def plan_miss(*args: Any) -> int:
+        ctypes.cast(args[-1], ctypes.POINTER(ctypes.c_uint32))[0] = 0
+        return _native.STATUS_SUCCESS
+
+    if not hasattr(library, "generativeqc_ks_catalog_lookup_v3"):
+        library.generativeqc_ks_catalog_lookup_v3 = catalog_miss
+    if not hasattr(library, "generativeqc_ks_catalog_registry_carrier_v1"):
+        library.generativeqc_ks_catalog_registry_carrier_v1 = registry_miss
+    if not hasattr(library, "generativeqc_ks_catalog_plan_v1"):
+        library.generativeqc_ks_catalog_plan_v1 = plan_miss
     if not hasattr(library, "generativeqc_correlation_convergence_query_v1"):
         install_correlation_policy_stub(library)
     if not hasattr(library, "generativeqc_scf_defaults_query_v1"):
