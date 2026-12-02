@@ -28,6 +28,7 @@ from generativeqc_compiler.xc.density_work import (
     DENSITY_WORK_DOMAIN_VERSION,
 )
 from generativeqc_compiler.xc.host_range_point import (
+    DOMAIN as RANGE_WORK_DOMAIN,
     DOMAIN_VERSION as RANGE_WORK_VERSION,
 )
 from generativeqc_compiler.xc.libxc_work import LIBXC_WORK_DOMAIN_VERSION
@@ -171,7 +172,7 @@ def native_stationary_model(profile: str) -> tuple[int, int, Fraction, Fraction]
 def emit_native_stationary_profile_cuda(
     profile: str,
     *,
-    staged_point: bool = False,
+    staged_point: bool | None = None,
     source_cache: Path | None = None,
     variational_r2scan: bool = False,
     variational_split_hybrid: bool = False,
@@ -185,6 +186,11 @@ def emit_native_stationary_profile_cuda(
     if profile not in NATIVE_STATIONARY_CUDA_PROFILES:
         raise ValueError(f"unsupported native stationary CUDA profile: {profile}")
     selected = native_stationary_profile(profile)
+    range_point = selected.point_model == RANGE_WORK_DOMAIN
+    if staged_point is None:
+        staged_point = range_point
+    if range_point and not staged_point:
+        raise ValueError("native range stationary profiles require staged points")
     revised_nonlocal = profile in NATIVE_RVV10_PROFILES
     variational_r2scan = variational_r2scan or revised_nonlocal
     record = next(
@@ -556,6 +562,11 @@ def native_stationary_package_sources(
         raise ValueError("invalid native stationary package profiles")
     if set(fused_profiles) - set(profiles):
         raise ValueError("fused profiles must belong to the selected force package")
+    if any(
+        native_stationary_profile(profile).point_model == RANGE_WORK_DOMAIN
+        for profile in fused_profiles
+    ):
+        raise ValueError("native range stationary profiles require staged points")
     sources = {}
     variational = native_stationary_variational_profiles(
         include_variational_r2scan=include_variational_r2scan,

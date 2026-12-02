@@ -48,7 +48,7 @@ from generativeqc_compiler.xc.host_range_point import DOMAIN as RANGE_WORK_DOMAI
 
 from ._generated_stationary_aot_profiles import STATIONARY_AOT_BUILD_PROFILES
 from .bulk_ks import automatic_method
-from .dispersion import D3Spec, DispersionCorrectionPrimitive
+from .dispersion import DispersionCorrectionPrimitive
 from .host_range_point import points as range_points
 from .spec import SemilocalXCPrimitive, resolve_method
 from .stationary_becke_phased import emit_stationary_phased_becke_cuda
@@ -1051,17 +1051,15 @@ class StationaryAotProfile:
             else resolve_method(self.method, spin=self.spin)
         )
         if self.point_model == RANGE_WORK_DOMAIN:
-            # A published range point can serve a D3-corrected method, but the
-            # correction is composed by its separate native post-SCF owner.
+            # Published range points can serve dispersion-corrected methods,
+            # including WB97X-D's Chai–Head-Gordon correction. Geometry-only
+            # corrections are composed by their separate post-SCF owner.
             method = replace(
                 method,
                 primitives=tuple(
                     primitive
                     for primitive in method.primitives
-                    if not (
-                        isinstance(primitive, DispersionCorrectionPrimitive)
-                        and isinstance(primitive.specification, D3Spec)
-                    )
+                    if not isinstance(primitive, DispersionCorrectionPrimitive)
                 ),
             )
         return StationaryGradientPlan(

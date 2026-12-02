@@ -494,7 +494,7 @@ def test_frozen_capacity_report_uses_actual_basis_and_grid_identities() -> None:
             (ROOT / "manifests/public_methods.json").read_bytes()
         ),
         "semilocal_force_predicate_sha256": (
-            "d643696b8ba56b118400c0c949d50aba329fb1c9befd03e30590e9367b5ec286"
+            "137b709c1235cca287f1d6210afebc698ce4fabbee21b6e1e7c3f5d992330d51"
         ),
         "global_hybrid_force_predicate_sha256": current_python_owner_identity(
             "python/generativeqc/calculator.py",
@@ -2620,6 +2620,7 @@ def test_spherical_ao_count_fails_closed_when_shared_shell_owner_is_missing(
     "guard,occurrence",
     [
         ("self._automatic_libxc_name is None", 0),
+        ("not self._cuda_libxc_recipe", 0),
         ("cpu_direct_semilocal_force", 0),
         ("automatic_cuda_force", 0),
         ("self._ks_options is not None", 0),
