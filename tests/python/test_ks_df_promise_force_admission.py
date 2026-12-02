@@ -136,6 +136,7 @@ def test_df_energy_promise_rejects_force_before_work(
     struct Item {State* plan;unsigned prepared_properties;};
     struct Batch {
      std::vector<Item> items_;Execution execution_plan_;int allocations=0,source_work=0;
+     int backend_=GENERATIVEQC_BACKEND_CUDA;
      explicit Batch(std::vector<Item> x):items_(std::move(x)){}
      std::size_t size()const{return items_.size();}
      void execute(bool compute_forces,std::span<const std::uint8_t> selected_forces={}) {

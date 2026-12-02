@@ -38,7 +38,7 @@ struct cudaPointerAttributes {
 #define __host__
 #define __device__
 struct QueueDimension {
-  unsigned x;
+  unsigned x, y{};
 };
 inline QueueDimension blockIdx{0}, threadIdx{0}, blockDim{128}, gridDim{1};
 struct dim3 {

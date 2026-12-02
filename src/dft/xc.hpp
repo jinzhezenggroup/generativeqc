@@ -10,6 +10,7 @@
 #include "dft/density_source.hpp"
 #include "dft/grid.hpp"
 #include "dft/semilocal_point_value.hpp"
+#include "dft/xc_user_expression_ks_abi.hpp"
 
 namespace generativeqc::dft {
 
@@ -170,7 +171,6 @@ inline constexpr const char* kB3lypProductionTailPolicy =
 using SemilocalPointEvaluator = SemilocalPointValue (*)(const double rho[2],
                                                         const double (&gradient)[2][3],
                                                         const double tau[2]);
-
 /** One already-compiled semilocal point program. The identifier is diagnostic
  * only; expression_identity binds the generated mathematics. ingredient_mask
  * follows the native rho/sigma/tau feature bits (1, 7, or 15). This descriptor
@@ -183,6 +183,8 @@ struct SemilocalPointProgram {
   SemilocalPointEvaluator evaluate{};
   /** Only explicit user artifacts carry a prepared-owner-local CUDA module. */
   const CudaXcPointProgram* cuda_program{};
+  /** Optional leaf from the same verified CPU user-expression module. */
+  UserLdaResponse lda_response{};
 };
 
 /** Restricted coefficients are derivatives with respect to original total

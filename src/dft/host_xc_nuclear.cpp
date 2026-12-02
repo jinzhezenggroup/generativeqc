@@ -98,7 +98,7 @@ class HostGgaNuclearXc::Impl {
  public:
   Impl(HostGridGeometry& geometry, std::size_t spins, std::span<const double> density,
        std::string_view method_identity, HostGgaNuclearPlan limits,
-       std::function<void()> validate_current)
+       std::function<void()> validate_current, const host_hessian_aot::MethodBinding* user_method)
       : geometry(geometry),
         spins(spins),
         basis(geometry.basis().nao),
@@ -109,12 +109,11 @@ class HostGgaNuclearXc::Impl {
         resources.ao_point_visits > limits.ao_point_visits ||
         resources.grid_pair_visits > limits.grid_pair_visits)
       throw std::length_error("host nuclear XC numeric or complete-source work cap exceeded");
-    const auto* method = host_hessian_aot::find_method(method_identity);
+    const auto* method = user_method ? user_method : host_hessian_aot::find_method(method_identity);
     if (!method || method->spins != spins)
       throw std::invalid_argument("missing exact host nuclear XC method/spin closure");
-    field = host_hessian_point::field_program(*method);
-    if (!field || !field->evaluate || field->outputs != 8 * spins ||
-        field->inputs.size() != 8 * spins + 2)
+    field = {*method, host_hessian_point::GeometryProgram::Kind::FieldResponse};
+    if (!field || field->outputs != 8 * spins || field->inputs.size() != 8 * spins + 2)
       throw std::invalid_argument("missing exact linked host GGA field response");
     if (!validator || !density.data() || density.size() != multiply(spins, multiply(basis, basis)))
       throw std::invalid_argument("host nuclear XC requires immutable density and live owner");
@@ -279,8 +278,8 @@ class HostGgaNuclearXc::Impl {
           }
         }
       }
-      if (field->evaluate(scalar_input.data(), scalar_input.size(), scalar_output.data(),
-                          scalar_output.size(), count))
+      if (field.apply(scalar_input.data(), scalar_input.size(), scalar_output.data(),
+                      scalar_output.size(), count))
         throw std::domain_error("linked host nuclear GGA field response failed");
       validate();
       const auto coefficient = [&](std::size_t index) {
@@ -326,7 +325,7 @@ class HostGgaNuclearXc::Impl {
   std::span<const double> density;
   HostGgaNuclearPlan resources;
   std::function<void()> validator;
-  const host_hessian_aot::Program* field{};
+  host_hessian_point::GeometryProgram field;
   std::array<std::size_t, 8> values{}, tangents{};
   std::size_t weight{}, moving_weight{}, storage_count{};
   std::unique_ptr<double[]> storage;
@@ -337,9 +336,10 @@ class HostGgaNuclearXc::Impl {
 HostGgaNuclearXc::HostGgaNuclearXc(HostGridGeometry& geometry, std::size_t spins,
                                    std::span<const double> density,
                                    std::string_view method_identity, HostGgaNuclearPlan limits,
-                                   std::function<void()> validate_current)
+                                   std::function<void()> validate_current,
+                                   const host_hessian_aot::MethodBinding* user_method)
     : impl_(std::make_unique<Impl>(geometry, spins, density, method_identity, limits,
-                                   std::move(validate_current))) {}
+                                   std::move(validate_current), user_method)) {}
 HostGgaNuclearXc::~HostGgaNuclearXc() = default;
 void HostGgaNuclearXc::apply(std::span<const double> direction, std::span<double> output) {
   impl_->apply(direction, output);

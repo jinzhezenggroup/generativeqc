@@ -77,7 +77,8 @@ class HostKsNuclearResponse {
   HostKsNuclearResponse(const VerifiedKsFinalState& state, const core::System& system,
                         const scf::PreparedFockPlan& fock, HostGridGeometry& geometry,
                         std::string_view method_identity, HostKsNuclearLimits limits,
-                        HostKsResponse::ValidateCurrent validate_current);
+                        HostKsResponse::ValidateCurrent validate_current,
+                        const host_hessian_aot::MethodBinding* user_method = nullptr);
   ~HostKsNuclearResponse();
   HostKsNuclearResponse(const HostKsNuclearResponse&) = delete;
   HostKsNuclearResponse& operator=(const HostKsNuclearResponse&) = delete;

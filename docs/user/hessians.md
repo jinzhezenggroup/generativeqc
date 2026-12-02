@@ -134,7 +134,13 @@ exchange fractions. B3LYP uses the Gaussian-definition VWN-RPA composition.
 The CUDA package and fallback constraints are the same as for WB97M-V.
 With `ResourceBudget`, canonical Direct PBE0 and B3LYP require only the
 energy SCF inventory, including when the basis has f shells and the standalone
-force owner is not available.
+force owner is not available. For budgeted CUDA Hessians and HVPs, the native
+resource composer rejects budgets below the SCF-overlapped mandatory floor,
+lifts the default device ceiling only for the explicit wide grid/integral
+opt-in (capped by the effective aggregate and per-device limits), and selects
+the final response device cap natively in one transaction without Python
+budget-limit arithmetic. Missing native composition support rejects the request
+rather than falling back to portable planning.
 
 For all-electron Cartesian LDA/PBE RKS with Direct integrals, the native
 FP64 response keeps the CPKS iterations and molecular accumulation on the

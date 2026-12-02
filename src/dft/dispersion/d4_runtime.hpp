@@ -57,6 +57,10 @@ class D4Plan {
   [[nodiscard]] double total_charge(std::uint32_t system) const noexcept {
     return total_charges_[system];
   }
+  [[nodiscard]] std::span<const std::int32_t> atomic_numbers(std::uint32_t system) const noexcept {
+    const auto begin = static_cast<std::size_t>(offsets_[system]);
+    return std::span<const std::int32_t>(atomic_numbers_.data() + begin, atom_count(system));
+  }
   [[nodiscard]] std::span<const double> default_coordinates(std::uint32_t system) const noexcept {
     const auto begin = static_cast<std::size_t>(offsets_[system]) * 3;
     return std::span<const double>(default_coordinates_.data() + begin,

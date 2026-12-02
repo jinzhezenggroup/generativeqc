@@ -2047,8 +2047,22 @@ class Calculator:
             self._native_cpu_second_order = linked_method(
                 self._library, self.method_ir.identity
             )
+        if (
+            self._compiled_user_xc is not None
+            and self._compiled_user_xc.response_order == 2
+            and self._device_name == "cpu"
+            and self._precision_mode == _native.PRECISION_FP64
+            and density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and not basis_has_ecp
+            and self._dispersion_method_ir is None
+        ):
+            from ._native_cpu_hessian import compiled_expression_available
+
+            self._native_cpu_second_order = compiled_expression_available(self._library)
         self._native_cpu_scalar_only_second_order = self._native_cpu_second_order and (
-            self._composite_rks_second_order or native_cpu_exact_uks
+            self._composite_rks_second_order
+            or native_cpu_exact_uks
+            or self._compiled_user_xc is not None
         )
         self._d3_second_order_spec = None
         if (
@@ -2066,6 +2080,8 @@ class Calculator:
         # Spherical and corrected CPU semilocal contexts require the exact
         # native total method, not the older Cartesian electronic fallback.
         public_rks_second_order = (
+            self._compiled_user_xc is not None and self._native_cpu_second_order
+        ) or (
             second_order_context
             and (not native_cpu_exact_uks or self._native_cpu_second_order)
             and (
@@ -4692,6 +4708,10 @@ class Calculator:
         native_atoms = self._checked_rks_second_order_atoms(
             atoms, multiplicity=multiplicity, endpoint="hessian"
         )
+        if self._compiled_user_xc is not None and (
+            strategy not in (None, "scalar") or block_size not in (None, 1)
+        ):
+            raise NotImplementedError("user XC Hessian uses native scalar columns")
         coordinates = 3 * len(native_atoms)
         sequential_width = None
         if (

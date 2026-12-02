@@ -279,7 +279,7 @@ raise SystemExit(pytest.main(["--collect-only", "-q", *sys.argv[2:]], plugins=[P
     assert set(rows) == {
         (device, route, *case)
         for device, route in (
-            ("cpu", "compatibility"),
+            ("cpu", "native"),
             ("cuda", "native"),
             ("cuda", "compatibility"),
         )

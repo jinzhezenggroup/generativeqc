@@ -1,4 +1,4 @@
-"""Per-item native force admission must survive an unqualified batch neighbor."""
+"""CPU stationary forces stay native and isolate failed batch items."""
 
 from __future__ import annotations
 
@@ -25,51 +25,34 @@ def calculator(method: str = "pbe-rks", fitting: str = "none") -> Calculator:
 
 @pytest.mark.parametrize("method", ["pbe-rks", "pbe0-rks"])
 @pytest.mark.parametrize("fitting", ["none", "cpu"])
-def test_mixed_force_consumers_share_scf_and_survive_replay(
+def test_cpu_native_force_fleet_survives_replay_and_item_failure(
     method: str, fitting: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calc = calculator(method, fitting)
     with calc.prepare_batch([H2, H2]) as batch:
         assert batch._native_dft_force_eligible()
-        # Narrow one item's admission to exercise both genuine consumers on
-        # the same inexpensive fixture. This never grants a native capability.
-        monkeypatch.setattr(
-            batch, "_native_dft_force_eligible", lambda index=None: index == 0
-        )
-        compatibility = batch._public_dft_cpu_force
-        visited: set[int] = set()
 
-        def force(index: int, atoms: object) -> tuple:
-            assert index == 1, (
-                "qualified neighbor returned to Python force orchestration"
-            )
-            visited.add(index)
-            return compatibility(index, atoms)
+        def forbidden(*_args: object, **_kwargs: object) -> None:
+            pytest.fail("public CPU force execution entered the retired controller")
 
-        monkeypatch.setattr(batch, "_public_dft_cpu_force", force)
+        monkeypatch.setattr(batch, "_public_dft_cpu_force", forbidden)
         moved = np.array([[0.0, 0.0, -0.72], [0.0, 0.0, 0.75]])
         for coordinates in (None, None, [moved, moved]):
-            visited.clear()
             result = batch.execute(coordinates, properties=PROPERTIES, strict=True)
             assert result.succeeded
-            assert visited == {1}
             np.testing.assert_allclose(
                 result.items[0].energy, result.items[1].energy, atol=2e-10
             )
             np.testing.assert_allclose(
                 result.items[0].forces, result.items[1].forces, atol=2e-8, rtol=0
             )
-        visited.clear()
         energy = batch.execute(properties=("energy",), strict=True)
         assert all(item.forces is None for item in energy.items)
-        assert not visited
         failed = batch.execute([np.full((2, 3), np.nan), None], properties=PROPERTIES)
         assert failed.failure_indices == (0,)
         assert failed.items[0].forces is None and failed.items[1].forces is not None
-        assert visited == {1}
-        visited.clear()
         recovered = batch.execute(properties=PROPERTIES, strict=True)
-        assert recovered.succeeded and visited == {1}
+        assert recovered.succeeded
 
 
 def test_former_size_ceiling_keeps_native_force_and_invalidation(
@@ -113,22 +96,14 @@ def test_former_size_ceiling_keeps_native_force_and_invalidation(
         )
 
 
-@pytest.mark.parametrize("missing", ["capability_query", "selective_execute"])
 @pytest.mark.parametrize("strict", [False, True])
 def test_incomplete_force_routing_rejects_before_replay(
-    missing: str, strict: bool, monkeypatch: pytest.MonkeyPatch
+    strict: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with calculator().prepare_batch([H2, H2]) as batch:
-        if missing == "capability_query":
-            binding = "generativeqc_ks_batch_supported_properties_v1"
-            message = "prepared KS batch property query"
-        else:
-            monkeypatch.setattr(
-                batch, "_native_dft_force_eligible", lambda index=None: index == 0
-            )
-            binding = "generativeqc_ks_batch_execute_selected_forces_v1"
-            message = "selective KS batch force execution"
-        monkeypatch.setattr(batch._library, binding, None)
+        monkeypatch.setattr(
+            batch._library, "generativeqc_ks_batch_supported_properties_v1", None
+        )
 
         def forbidden(*_args: object) -> None:
             pytest.fail("incomplete force routing must not execute SCF or derivatives")
@@ -136,23 +111,22 @@ def test_incomplete_force_routing_rejects_before_replay(
         monkeypatch.setattr(batch, "_public_dft_cpu_force", forbidden)
         with monkeypatch.context() as patch:
             patch.setattr(batch._library, "generativeqc_batch_execute", forbidden)
-            with pytest.raises(NotImplementedError, match=message):
+            with pytest.raises(
+                NotImplementedError, match="prepared KS batch property query"
+            ):
                 batch.execute(properties=PROPERTIES, strict=strict)
 
         energy = batch.execute(properties=("energy",), strict=True)
         assert energy.succeeded and all(item.forces is None for item in energy.items)
 
 
-def test_selective_execution_error_never_falls_back(
+def test_native_batch_execution_error_never_falls_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with calculator().prepare_batch([H2, H2]) as batch:
         monkeypatch.setattr(
-            batch, "_native_dft_force_eligible", lambda index=None: index == 0
-        )
-        monkeypatch.setattr(
             batch._library,
-            "generativeqc_ks_batch_execute_selected_forces_v1",
+            "generativeqc_batch_execute",
             lambda *args: _native.STATUS_OUT_OF_MEMORY,
         )
 
@@ -166,7 +140,7 @@ def test_selective_execution_error_never_falls_back(
 
 @pytest.mark.parametrize("method,xc", [("pbe-uks", "PBE"), ("pbe0-uks", "PBE0")])
 @pytest.mark.parametrize("fitting", ["none", "cpu"])
-def test_selected_force_and_final_state_match_independent_oracle(
+def test_cpu_force_fleet_and_final_state_match_independent_oracle(
     method: str, xc: str, fitting: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The selected native consumer preserves independent E/F/D/W acceptance."""
@@ -182,10 +156,12 @@ def test_selected_force_and_final_state_match_independent_oracle(
         NativeAO(H2, charge=1, multiplicity=2) as basis,
     ):
         assert batch._native_dft_force_eligible()
-        monkeypatch.setattr(
-            batch, "_native_dft_force_eligible", lambda index=None: index == 0
-        )
-        result = batch.execute(properties=PROPERTIES, strict=True).items[0]
+
+        def forbidden(*_args: object, **_kwargs: object) -> None:
+            pytest.fail("public CPU force execution entered the retired controller")
+
+        monkeypatch.setattr(batch, "_public_dft_cpu_force", forbidden)
+        results = batch.execute(properties=PROPERTIES, strict=True).items
         state = StationaryKsState.from_native(batch, basis)
         try:
             energy, gradient, reference = independent_global_hybrid_gradient(
@@ -196,8 +172,9 @@ def test_selected_force_and_final_state_match_independent_oracle(
                 density_fitting=fitting == "cpu",
                 return_mean_field=True,
             )
-            assert result.energy == pytest.approx(energy, abs=2e-9)
-            np.testing.assert_allclose(result.forces, -gradient, atol=2e-7, rtol=0)
+            for result in results:
+                assert result.energy == pytest.approx(energy, abs=2e-9)
+                np.testing.assert_allclose(result.forces, -gradient, atol=2e-7, rtol=0)
             assert_reference_state(basis, state, reference)
         finally:
             state._source.close()

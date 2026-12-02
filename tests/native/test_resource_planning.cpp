@@ -18,6 +18,10 @@ extern "C" int generativeqc_resource_compose_host_workspace_v1(
     const std::uint64_t*, std::size_t, const std::uint64_t*, std::size_t, const std::uint64_t*,
     std::size_t, const std::uint64_t*, std::size_t, std::size_t, double, std::uint64_t,
     std::uint64_t, std::uint64_t, std::uint64_t*, std::size_t);
+extern "C" int generativeqc_resource_compose_device_workspace_v1(
+    const std::uint64_t*, std::size_t, const std::uint64_t*, std::size_t, const std::uint64_t*,
+    std::size_t, const std::uint64_t*, std::size_t, std::size_t, double, std::uint64_t, std::size_t,
+    std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t*, std::size_t);
 
 namespace {
 using namespace generativeqc::runtime::resources;
@@ -180,6 +184,71 @@ void test_overlapped_host_workspace() {
   buffers[0] = maximum - 32;
   require(query(33, false) != 0 && output == before, "host peak overflow published a partial plan");
 }
+
+void test_overlapped_device_workspace() {
+  const std::array<std::uint64_t, 1> request{1};
+  const std::array<std::uint64_t, 3> candidate{0, 0, 3};
+  // Space 4 is device:0 (other device), space 5 is device:1 (target device).
+  // Primal uses 64 on device:1 and 16 on device:0 at phase 2; workspace floor 32 spans phases 0..3.
+  std::array<std::uint64_t, 15> buffers{16, kFirstDeviceSpace,     2, 2, 1,
+                                        64, kFirstDeviceSpace + 1, 2, 2, 1,
+                                        32, kFirstDeviceSpace + 1, 0, 3, 0};
+  // Aggregate device effective cap: (400 - 200) - 8 = 192; device:1 cap: (360 - 180) = 180.
+  std::vector<std::uint64_t> limits{kDeviceSpace, 400, 8, kFirstDeviceSpace + 1, 360, 0};
+  std::array<std::uint64_t, 55> output{};
+  auto query = [&](std::uint64_t floor, std::uint64_t ceiling, std::uint64_t lift,
+                   const std::vector<std::uint64_t>& active_limits, double headroom = 0.5,
+                   std::size_t target_space = kFirstDeviceSpace + 1) {
+    return generativeqc_resource_compose_device_workspace_v1(
+        request.data(), request.size(), candidate.data(), candidate.size(), buffers.data(),
+        buffers.size(), active_limits.data(), active_limits.size(), 6, headroom, 1, target_space,
+        floor, ceiling, lift, output.data(), output.size());
+  };
+  // Mandatory peaks: device:1 = 96, aggregate = 112.
+  // Effective caps: device:1 = 180 (slack 84), aggregate = 192 (slack 80).
+  // Non-wide ceiling 100 caps workspace at min(100, 32+80, 32+84) = 100 (optional = 68).
+  require(query(32, 100, 0, limits) == 0 && output[0] == 0 && output[51] == 100 &&
+              output[52] == 164 && output[53] == 180 && output[54] == 100,
+          "non-wide device ceiling was incorrectly lifted or miscomputed");
+  // Wide opt-in lifts effective ceiling to min(192, 180) = 180; aggregate slack 80 binds.
+  require(query(32, 100, 1, limits) == 0 && output[0] == 0 && output[51] == 112 &&
+              output[52] == 176 && output[53] == 192 && output[54] == 180,
+          "wide device opt-in did not lift ceiling and enforce aggregate/per-device caps");
+  // When per-device cap is tighter than aggregate, per-device slack binds.
+  std::vector<std::uint64_t> tight_device{kDeviceSpace, 400, 8, kFirstDeviceSpace + 1, 300, 0};
+  // device:1 effective = 150 (slack 54), aggregate effective = 192 (slack 80).
+  require(query(32, 100, 1, tight_device) == 0 && output[0] == 0 && output[51] == 86 &&
+              output[52] == 150 && output[53] == 166 && output[54] == 150,
+          "per-device cap did not bind optional device workspace");
+  // Wide opt-in without device limits keeps the caller ceiling unchanged.
+  require(query(32, 100, 1, {}, 0.0) == 0 && output[0] == 0 && output[51] == 100 &&
+              output[52] == 164 && output[53] == 180 && output[54] == 100,
+          "omitted device limits altered the caller ceiling");
+  // One byte short on aggregate mandatory peak (111 < 112) publishes UINT64_MAX.
+  std::vector<std::uint64_t> short_limits{kDeviceSpace, 111, 0};
+  require(query(32, 100, 0, short_limits, 0.0) == 0 && output[0] == 1 && output[51] == UINT64_MAX &&
+              output[52] == UINT64_MAX && output[53] == UINT64_MAX && output[54] == UINT64_MAX,
+          "short mandatory device plan published optional workspace");
+  // Floor exceeding effective ceiling returns status 4 without modifying output.
+  const auto before = output;
+  require(query(32, 31, 0, {}, 0.0) == 4 && output == before,
+          "floor above device ceiling did not reject transactionally with status 4");
+  // Wide opt-in rescues floor 32 when effective device limit lifts ceiling from 31 to 180.
+  require(query(32, 31, 1, limits) == 0 && output[0] == 0 && output[54] == 180,
+          "wide opt-in did not lift ceiling above floor before ceiling check");
+  // Invalid device space, invalid lift flag, and int64 overflow reject without touching output.
+  const auto saved = output;
+  require(query(32, 100, 0, limits, 0.5, kDeviceSpace) == 1 && output == saved,
+          "aggregate device slot was accepted as target device workspace");
+  require(query(32, 100, 0, limits, 0.5, 6) == 1 && output == saved,
+          "out-of-range device slot was accepted");
+  require(query(32, 100, 2, limits) == 1 && output == saved, "invalid lift flag was accepted");
+  require(query(32, maximum + 1, 0, limits) == 2 && output == saved,
+          "overflowed device ceiling did not return overflow status");
+  buffers[5] = maximum - 32;
+  require(query(32, 33, 0, {}, 0.0) == 2 && output == saved,
+          "device peak overflow published a partial plan");
+}
 }  // namespace
 
 int main() {
@@ -188,6 +257,7 @@ int main() {
     test_coupled_choice_and_wide_objectives();
     test_wire_transaction();
     test_overlapped_host_workspace();
+    test_overlapped_device_workspace();
     std::cout
         << "Native resource composition, lifetimes, exact budgets and transactional ABI passed\n";
     return 0;

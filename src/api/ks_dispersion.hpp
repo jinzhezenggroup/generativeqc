@@ -14,6 +14,34 @@ struct generativeqc_ks_composite_correction_result_v1 {
   uint64_t gcp_gradient_count;
 };
 
+/** Private composite r2SCAN-3c D4(BJ)-EEQ-ATM + gCP batch item output.
+ * Combined energy and gradient are published only when both components succeed
+ * and produce finite values; failed items publish NaN energy without touching
+ * combined gradient buffers. */
+struct generativeqc_r2scan3c_batch_item_result_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  generativeqc_status status;
+  generativeqc_status d4_status;
+  generativeqc_status gcp_status;
+  generativeqc_backend d4_backend;
+  generativeqc_backend gcp_backend;
+  uint32_t reserved;
+  double energy;
+  double d4_energy;
+  double d4_two_body_energy;
+  double d4_atm_energy;
+  double gcp_energy;
+  double* gradient;
+  uint64_t gradient_count;
+  double* d4_gradient;
+  uint64_t d4_gradient_count;
+  double* gcp_gradient;
+  uint64_t gcp_gradient_count;
+  double* charges;
+  uint64_t charge_count;
+};
+
 /** Private name-to-MethodIR metadata for the Python constructor. Borrowed
  * strings live as long as the selected native library. */
 struct generativeqc_ks_catalog_binding_v1 {
@@ -138,4 +166,11 @@ GENERATIVEQC_API generativeqc_status generativeqc_ks_batch_d3_diagnostic_v1(
     const generativeqc_batch*, uint32_t, generativeqc_d3_runtime_diagnostic*);
 GENERATIVEQC_API generativeqc_status generativeqc_ks_batch_d4_diagnostic_v1(
     const generativeqc_batch*, uint32_t, generativeqc_d4_runtime_diagnostic*);
+/** Execute a canonical r2SCAN-3c D4+gCP composite ragged batch transaction in
+ * C++ on an r2SCAN-3c prepared D4 batch handle. Evaluates D4 and gCP and sums
+ * energies and requested gradients natively with per-item failure isolation. */
+GENERATIVEQC_API generativeqc_status generativeqc_r2scan3c_correction_batch_execute_v1(
+    generativeqc_d4_batch* batch, const generativeqc_d4_batch_input_descriptor* inputs,
+    uint32_t input_count, generativeqc_r2scan3c_batch_item_result_v1* results,
+    uint32_t result_count);
 }

@@ -111,7 +111,8 @@ HostGgaColumnPlan HostGgaNuclearColumn::plan(const HostGridColumnGeometry& geome
 class HostGgaNuclearColumn::Impl {
  public:
   Impl(HostGridColumnGeometry& geometry, std::size_t spins, std::span<const double> density,
-       std::string_view method, HostGgaColumnPlan limits, std::function<void()> validate)
+       std::string_view method, HostGgaColumnPlan limits, std::function<void()> validate,
+       const host_hessian_aot::MethodBinding* user_method)
       : geometry(geometry),
         spins(spins),
         density(density),
@@ -128,9 +129,10 @@ class HostGgaNuclearColumn::Impl {
         resources.grid_pair_visits > limits.grid_pair_visits ||
         resources.tape_visits > limits.tape_visits)
       throw std::length_error("GGA column capacity or complete-source work cap exceeded");
-    const auto* binding = host_hessian_aot::find_method(method);
-    if (binding && binding->spins == spins) field = host_hessian_point::mixed_program(*binding);
-    if (!field || !field->evaluate || field->outputs != 4 || field->inputs.size() != 16 * spins + 4)
+    const auto* binding = user_method ? user_method : host_hessian_aot::find_method(method);
+    if (binding && binding->spins == spins)
+      field = {*binding, host_hessian_point::GeometryProgram::Kind::MixedEnergy};
+    if (!field || field->outputs != 4 || field->inputs.size() != 16 * spins + 4)
       throw std::invalid_argument("missing exact method/spin GGA column mixed closure");
     for (std::size_t moving = 0; moving < 4; ++moving) {
       const auto prefix = moving == 0 ? "" : moving == 1 ? "l" : moving == 2 ? "r" : "lr";
@@ -233,7 +235,7 @@ class HostGgaNuclearColumn::Impl {
 
   void closure(std::span<const double> scalar, std::span<double> values, std::size_t count) {
     census.scalar_point_visits = size_add(census.scalar_point_visits, count);
-    if (field->evaluate(scalar.data(), scalar.size(), values.data(), values.size(), count))
+    if (field.apply(scalar.data(), scalar.size(), values.data(), values.size(), count))
       throw std::domain_error("linked GGA column mixed-energy action failed");
   }
 
@@ -398,7 +400,7 @@ class HostGgaNuclearColumn::Impl {
   std::function<void()> validator;
   HostGgaColumnPlan resources;
   std::size_t atoms, basis, owned_elements{};
-  const host_hessian_aot::Program* field{};
+  host_hessian_point::GeometryProgram field;
   std::array<std::array<std::size_t, 8>, 4> fields{};
   std::array<std::size_t, 4> weights{};
   std::unique_ptr<double[]> storage;
@@ -413,9 +415,10 @@ HostGgaNuclearColumn::HostGgaNuclearColumn(HostGridColumnGeometry& geometry, std
                                            std::span<const double> density,
                                            std::string_view method_identity,
                                            HostGgaColumnPlan limits,
-                                           std::function<void()> validate_current)
+                                           std::function<void()> validate_current,
+                                           const host_hessian_aot::MethodBinding* user_method)
     : impl_(std::make_unique<Impl>(geometry, spins, density, method_identity, limits,
-                                   std::move(validate_current))) {}
+                                   std::move(validate_current), user_method)) {}
 HostGgaNuclearColumn::~HostGgaNuclearColumn() = default;
 void HostGgaNuclearColumn::apply(std::span<const double> right,
                                  std::span<const double> density_right, std::span<double> output) {
