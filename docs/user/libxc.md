@@ -112,7 +112,9 @@ result = calculator.singlepoint(atoms, properties=("energy", "forces"))
 ```
 
 CUDA automatic forces currently require strict FP64, device-fused XC,
-all-electron s/p bases, Direct J/K, and three partition iterations. Prepared replay
+all-electron s/p bases, Direct J/K, and three partition iterations.
+The canonical WB97X RKS recipe also supports spherical orbital shells through d
+with Direct J/K, including spherical 6-31G(d). Prepared replay
 rechecks the current state and resources. CPU force admission uses the native
 resource estimate. An unsupported force request raises an error.
 

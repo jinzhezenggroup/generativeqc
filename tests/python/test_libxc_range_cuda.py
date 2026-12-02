@@ -166,6 +166,131 @@ def test_native_range_cuda_force_matches_reconverged_energy(
     np.testing.assert_allclose(np.sum(central.forces, axis=0), 0, atol=2e-8, rtol=0)
 
 
+def test_wb97x_rks_spherical_d_direct_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check bounded native replay and the D-shell force against PySCF and FD."""
+    if not os.environ.get("GENERATIVEQC_LIBXC_RANGE_FORCE_CUDA"):
+        pytest.skip("opt-in native range analytic force gate")
+    from dataclasses import replace
+
+    from generativeqc import (
+        BasisProvenance,
+        BasisSet,
+        BasisShell,
+        Calculator,
+        ElementBasis,
+        GridSpec,
+        KsOptions,
+        ResourceBudget,
+    )
+    from generativeqc.profiles import canonical_hash
+    from pyscf import __version__ as pyscf_version
+    from pyscf import dft, gto, lib
+    from test_r1_native_forces import forbid_python_force
+
+    forbid_python_force(monkeypatch)
+    lib.num_threads(1)
+    atoms = (
+        ("O", (0.0, 0.0, 0.0)),
+        ("H", (0.16, -0.24, 1.82)),
+        ("H", (1.66, 0.31, -0.56)),
+    )
+    raw = {symbol: gto.basis.load("6-31g*", symbol) for symbol in ("H", "O")}
+    basis = BasisSet(
+        "6-31G(d)",
+        tuple(
+            ElementBasis(
+                number,
+                tuple(
+                    BasisShell(
+                        shell[0],
+                        tuple(str(row[0]) for row in shell[1:]),
+                        (tuple(str(row[1]) for row in shell[1:]),),
+                    )
+                    for shell in raw[symbol]
+                ),
+            )
+            for number, symbol in ((1, "H"), (8, "O"))
+        ),
+        BasisProvenance(
+            "PySCF installed basis", pyscf_version, "Apache-2.0", canonical_hash(raw)
+        ),
+        representation="spherical",
+    )
+    assert max(shell.angular_momentum for shell in basis.by_element[8].shells) == 2
+    controls = {
+        "device": "cuda",
+        "density_fitting": "none",
+        "precision": "fp64",
+        "initial_guess": None,
+        "ks_options": KsOptions(grid=GridSpec.treutler(4)),
+        "energy_tolerance": 1e-13,
+        "density_tolerance": 1e-11,
+        "screening_tolerance": 1e-14,
+        "max_iterations": 200,
+    }
+    calculator = Calculator(method="wb97x-rks", basis=basis, **controls)
+    properties = ("energy", "forces")
+    peak = (
+        calculator.estimate_resources([atoms], properties=properties)
+        .require_feasible()
+        .peak_bytes["device"]
+    )
+    capped = calculator.estimate_resources(
+        [atoms], properties=properties, budget=ResourceBudget(device_bytes=peak)
+    ).require_feasible()
+    with calculator.prepare_batch([atoms], resource_plan=capped) as batch:
+        assert batch._native_dft_force_eligible()
+        (cold,) = batch.execute(properties=properties, strict=True).items
+        (warm,) = batch.execute(properties=properties, strict=True).items
+    assert cold.executed_backend == warm.executed_backend == "cuda"
+    assert cold.converged and cold.forces is not None
+    assert warm.converged and warm.forces is not None
+    np.testing.assert_allclose(warm.forces, cold.forces, atol=1e-9, rtol=0)
+
+    molecule = gto.M(atom=atoms, basis=raw, unit="bohr", cart=False, verbose=0)
+    assert molecule.nao_nr() == 18
+    reference = dft.RKS(molecule)
+    reference.xc = "WB97X"
+    reference.grids.level = 4
+    reference.small_rho_cutoff = 0
+    reference.init_guess = "hcore"
+    reference.direct_scf_tol = 1e-14
+    reference.conv_tol = 1e-13
+    reference.conv_tol_grad = 1e-10
+    reference.kernel()
+    assert reference.converged
+    gradient = reference.nuc_grad_method()
+    gradient.grid_response = True
+    assert cold.energy == pytest.approx(reference.e_tot, abs=1e-9, rel=0)
+    np.testing.assert_allclose(cold.forces, -gradient.kernel(), atol=1e-7, rtol=0)
+    np.testing.assert_allclose(cold.forces.sum(axis=0), 0, atol=2e-8, rtol=0)
+
+    step = 1e-4
+    energies = []
+    for sign in (-1, 1):
+        symbol, (x, y, z) = atoms[2]
+        displaced = (*atoms[:2], (symbol, (x + sign * step, y, z)))
+        result = calculator.singlepoint(displaced, properties=("energy",))
+        assert result.converged and result.executed_backend == "cuda"
+        energies.append(result.energy)
+    assert cold.forces[2, 0] == pytest.approx(
+        -(energies[1] - energies[0]) / (2 * step), abs=1e-7, rel=0
+    )
+
+    for method, unsupported_basis in (
+        ("wb97x-rks", replace(basis, representation="cartesian")),
+        ("wb97x-uks", basis),
+    ):
+        unsupported = Calculator(method=method, basis=unsupported_basis, **controls)
+        with pytest.raises(
+            NotImplementedError,
+            match="all-electron s/p shells|linked stationary binding",
+        ):
+            unsupported.estimate_resources([atoms], properties=properties)
+
+
 @pytest.mark.parametrize(
     ("name", "registration", "libxc_id", "charge"),
     (
