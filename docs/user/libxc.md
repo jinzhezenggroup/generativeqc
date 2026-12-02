@@ -1,7 +1,8 @@
 # Libxc functionals and method recipes
 
-GenerativeQC exposes structurally supported imported Libxc semilocal registrations
-without a positive method allow-list.
+Select an imported Libxc registration by name, or use a catalog recipe such
+as PBE0. The registration supplies its own components: `GGA_X_APBE`, for
+example, supplies exchange only.
 
 ## Select a functional
 
@@ -46,6 +47,9 @@ generativeqc methods --libxc
 
 Add `--json` for machine-readable output.
 
+To supply a functional formula instead of a catalog name, see
+[custom XC expressions](../developer/custom_xc_expressions.md#native-cpu-self-consistent-energy-and-forces).
+
 ## Admission policy
 
 Automatic semilocal admission is structural and default-allow. An imported
@@ -84,9 +88,9 @@ partition response, AO-center derivatives, Pulay terms and Coulomb response.
 The installed package must contain the requested provider and derivative artifacts.
 Official CUDA wheels and release CLI presets package the complete structurally
 representable automatic Libxc catalog for their selected CUDA architecture(s),
-not just SM120. Development builds may opt out of automatic CUDA AOT.
-Packaging is not molecular SCF/force qualification for every registration.
-Energy remains the default in one-shot and prepared calls:
+and development builds may opt out of automatic CUDA AOT. Check the
+qualification report below for measured molecular coverage. Energy is the
+default in one-shot and prepared calls. To request forces:
 
 ```python
 result = calculator.singlepoint(atoms, properties=("energy", "forces"))
@@ -94,10 +98,8 @@ result = calculator.singlepoint(atoms, properties=("energy", "forces"))
 
 CUDA automatic forces currently require strict FP64, device-fused XC,
 all-electron s/p bases, Direct J/K, and three partition iterations. Prepared replay
-rechecks the current state and resources; a failed force request cannot become a
-successful energy-only result. CPU force admission also follows the current
-native owner and its resource estimate. The historical small Python stationary
-adapter's fixed atom/AO limits do not describe this native path.
+rechecks the current state and resources. CPU force admission uses the native
+resource estimate. An unsupported force request raises an error.
 
 Backend-neutral `method_capabilities()` remains conservatively energy-only.
 `Calculator.capabilities` and the installed native preparation boundary describe

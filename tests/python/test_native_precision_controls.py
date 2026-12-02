@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from generativeqc import KsOptions, TargetErrorBudget, _native
+from generativeqc import _precision_facade as facade
 from generativeqc import _precision_native as transport
 from generativeqc import precision_policy as policy
 
@@ -191,3 +192,82 @@ def test_transient_binding_does_not_retain_retired_library(
     del calculator, selected
     gc.collect()
     assert retained() is None
+
+
+@pytest.mark.parametrize("role", tuple(facade.ControlRole))
+@pytest.mark.parametrize("requested", ({}, {"energy_tolerance": 1e-15}))
+def test_facade_controls_share_strict_and_default_recipe(
+    library: Any, role: facade.ControlRole, requested: dict
+) -> None:
+    """Preserve the pre-cutover controls, including a tighter explicit input."""
+    defaults = dict(zip(NAMES, (1e-9, 1e-5, 1e-12), strict=True))
+    ceilings = (
+        defaults
+        if role == facade.ControlRole.DEFAULT
+        else dict(zip(NAMES, (1e-12, 1e-10, 1e-14), strict=True))
+    )
+    scale = 0.1 if role == facade.ControlRole.VERIFY else 1.0
+    expected = {
+        name: min(value, requested.get(name, value)) * scale
+        for name, value in ceilings.items()
+    }
+    assert facade.controls(library, role, requested, defaults=defaults) == expected
+
+
+def test_facade_rejects_underflow_and_missing_native_policy(library: Any) -> None:
+    with pytest.raises(ValueError, match="underflowed"):
+        facade.controls(
+            library, facade.ControlRole.VERIFY, {"energy_tolerance": math.ulp(0.0)}
+        )
+    with pytest.raises(NotImplementedError, match="required precision facade policy"):
+        facade.configuration(SimpleNamespace(), facade.RouteFacts.BUDGET)
+
+
+def test_facade_configuration_preserves_all_candidate_routes(library: Any) -> None:
+    """Enumerate resolved capability facts without requiring device execution."""
+    import itertools
+
+    F, R, T = facade.RouteFacts, facade.Route, facade.Transport
+    for budget, auto, cuda, ks, method, nonlocal_scf, fock in itertools.product(
+        (False, True), repeat=7
+    ):
+        facts = F(0)
+        for flag, present in (
+            (F.BUDGET, budget),
+            (F.AUDIT_AUTO, auto),
+            (F.CUDA, cuda),
+            (F.KS, ks),
+            (F.METHOD_TRANSPORT, method),
+            (F.NONLOCAL, nonlocal_scf),
+            (F.FOCK, fock),
+        ):
+            if present:
+                facts |= flag
+        if budget:
+            if not cuda or not (ks or method):
+                expected = (R.BUDGET_BACKEND_UNAVAILABLE, T.NONE, ())
+            elif not method:
+                expected = (R.BUDGET_ATTEMPTS, T.LEGACY_KS, ("auto",))
+            elif ks and (fock or not nonlocal_scf):
+                expected = (R.BUDGET_ATTEMPTS, T.METHOD, ("auto", "fp64"))
+            else:
+                expected = (R.BUDGET_ATTEMPTS, T.METHOD, ("fp64",))
+        elif auto:
+            expected = (
+                (R.AUTO_ATTEMPT, T.NONE, ("auto",))
+                if cuda
+                else (R.AUTO_BACKEND_UNAVAILABLE, T.NONE, ())
+            )
+        else:
+            expected = (R.KEEP, T.NONE, ())
+        result = facade.configuration(library, facts)
+        assert (result.route, result.transport, result.attempts) == expected
+    assert facade.configuration(library, F.PROPERTY_QUERY).route == R.KEEP
+    result = facade.configuration(
+        library, F.PROPERTY_QUERY | F.MISSING_PROPERTY | F.METHOD_TRANSPORT
+    )
+    assert (result.route, result.transport, result.attempts) == (
+        R.PROPERTY_FALLBACK,
+        T.METHOD,
+        ("fp64",),
+    )

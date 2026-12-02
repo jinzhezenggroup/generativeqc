@@ -90,8 +90,13 @@ def _native(
     source, result = path / "source.bin", path / "output.bin"
     result.unlink(missing_ok=True)
     _write_fixture(fixture, source, part=part, tile=tile, reject=reject)
+    sweep_args = (
+        ["--sweep-launches"]
+        if cache_mode in {"segmented-table", "multi-right-table"}
+        else []
+    )
     completed = subprocess.run(
-        [executable, str(source), str(result), cache_mode],
+        [executable, str(source), str(result), cache_mode, *sweep_args],
         capture_output=True,
         text=True,
         check=False,
@@ -196,19 +201,20 @@ def test_indexed_frozen_jk_matches_dense_replay(
 
 
 @pytest.mark.parametrize(
-    ("spins", "mode"),
+    ("spins", "mode", "angular"),
     (
-        (1, "segmented-table"),
-        (2, "segmented-table"),
-        (1, "multi-right-table"),
-        (2, "multi-right-table"),
+        (1, "segmented-table", (2, 2, 2, 2)),
+        (2, "segmented-table", (2, 2, 2, 2)),
+        (1, "multi-right-table", (2, 2, 2, 2)),
+        (2, "multi-right-table", (2, 2, 2, 2)),
+        (1, "multi-right-table", (0, 1, 2, 2)),
     ),
 )
 def test_frozen_full_hybrid_spherical_d_segments(
-    tmp_path: Path, spins: int, mode: str
+    tmp_path: Path, spins: int, mode: str, angular: tuple[int, ...]
 ) -> None:
-    """Exercise two-, three- and four-site dddd sources and two coincident nuclei."""
-    nao = 20
+    """Exercise dddd sources, coincident nuclei and both fused field placements."""
+    nao = sum(2 * order + 1 for order in angular)
     random = np.random.default_rng(2729)
     density = random.normal(scale=0.08, size=(spins, nao, nao))
     density += density.transpose(0, 2, 1)
@@ -218,10 +224,10 @@ def test_frozen_full_hybrid_spherical_d_segments(
         ),
         "numbers": np.full(4, 8),
         "shells": [
-            (0, 2, [[0.8, 0.7], [0.23, -0.15]]),
-            (1, 2, [[0.9, 1.0]]),
-            (2, 2, [[0.6, 1.0]]),
-            (3, 2, [[0.5, 1.0]]),
+            (0, angular[0], [[0.8, 0.7], [0.23, -0.15]]),
+            (1, angular[1], [[0.9, 1.0]]),
+            (2, angular[2], [[0.6, 1.0]]),
+            (3, angular[3], [[0.5, 1.0]]),
         ],
         "spherical": True,
         "nao": nao,
@@ -241,6 +247,10 @@ def test_frozen_full_hybrid_spherical_d_segments(
     (fock, hvp), receipt = _native(
         fixture, tmp_path, part="full_hybrid", tile=tile, cache_mode=mode
     )
+    launches = receipt["sweep_launches"]
+    assert launches["projection"] > 0 and launches["reduction"] > 0
+    assert launches["separate_fold"] == 0
+    assert bool(launches["multi_right"]) == (mode == "multi-right-table")
     assert np.any(fock) and np.any(hvp)
     np.testing.assert_allclose(
         fock.reshape(4, 3, spins, nao, nao).sum(axis=0), 0, atol=3e-12
@@ -286,7 +296,8 @@ def test_frozen_full_hybrid_spherical_d_one_site(tmp_path: Path, mode: str) -> N
     fixture["shells"][1] = (0, *fixture["shells"][1][1:])
     fixture["direction"] = np.zeros((1, 3))
     fixture["panels"][1] = 0
-    values, _ = _native(fixture, tmp_path, part="full_hybrid", cache_mode=mode)
+    values, receipt = _native(fixture, tmp_path, part="full_hybrid", cache_mode=mode)
+    assert not any(receipt["sweep_launches"].values())
     for table in values:
         np.testing.assert_array_equal(table, 0)
 

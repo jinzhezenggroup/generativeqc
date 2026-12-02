@@ -232,6 +232,10 @@ cudaError_t CudaKsWb97mvNuclearJk::enqueue_private_frozen_dense(double* directio
                        after.frozen_local_values - before.frozen_local_values);
   trace::trace_counter("exact_frozen_owner_segments",
                        after.frozen_owner_segments - before.frozen_owner_segments);
+  trace::trace_counter("exact_frozen_projection_launches",
+                       after.projection_launches - before.projection_launches);
+  trace::trace_counter("exact_frozen_reduction_launches",
+                       after.reduction_launches - before.reduction_launches);
   trace::trace_counter("exact_frozen_separate_fold_launches",
                        after.frozen_local_fold_launches - before.frozen_local_fold_launches);
   trace::trace_counter(

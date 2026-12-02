@@ -43,6 +43,8 @@ inline generativeqc_status run_precision_fleet_execution(
     if (candidate_statuses[index] > GENERATIVEQC_STATUS_RESOURCE_LIMIT)
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
 
+  bool candidate_suspended = false;
+  bool suspension_failed = false;
   for (std::uint32_t index = 0; index != context.item_count; ++index) {
     auto& item = output[index];
     item = {sizeof(item),
@@ -93,9 +95,27 @@ inline generativeqc_status run_precision_fleet_execution(
       return value;
     };
 
+    const auto suspend_candidate = [&] {
+      if (candidate_suspended) return;
+      const auto event = suspension_failed
+                             ? GENERATIVEQC_INTERNAL_PRECISION_FLEET_SUSPENSION_FAILURE
+                             : GENERATIVEQC_INTERNAL_PRECISION_FLEET_SUSPEND_CANDIDATE;
+      invoke(event, false);
+      if (suspension_failed && !item_failed && !fatal) {
+        fatal = true;
+        failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+      if (item_failed) suspension_failed = true;
+      if (!item_failed && !fatal) candidate_suspended = true;
+    };
     const auto initial_event = item.action == GENERATIVEQC_PRECISION_CANDIDATE_ACTION_RETRY_FP64
                                    ? GENERATIVEQC_INTERNAL_PRECISION_FLEET_FP64_FALLBACK
                                    : GENERATIVEQC_INTERNAL_PRECISION_FLEET_CANDIDATE;
+    if (item.action == GENERATIVEQC_PRECISION_CANDIDATE_ACTION_RETRY_FP64) {
+      suspend_candidate();
+      if (fatal) return failure_status;
+      if (item_failed) continue;
+    }
     invoke(initial_event, false);
     if (item_failed || fatal) {
       if (fatal) return failure_status;
@@ -115,6 +135,9 @@ inline generativeqc_status run_precision_fleet_execution(
       if (fatal) return failure_status;
       continue;
     }
+    suspend_candidate();
+    if (fatal) return failure_status;
+    if (item_failed) continue;
     const auto audit_met = invoke(GENERATIVEQC_INTERNAL_PRECISION_FLEET_AUDIT, true);
     if (item_failed || fatal) {
       if (fatal) return failure_status;
