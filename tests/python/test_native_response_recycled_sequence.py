@@ -179,28 +179,119 @@ def test_missing_recycled_controller_abi_keeps_bounded_python_fallback(
     assert answer.operator_actions == operator.actions
 
 
-def test_explicit_recycle_space_keeps_its_existing_python_schedule(
+def test_explicit_recycle_space_runs_natively_and_updates_caller_handle(
     library: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def unexpected() -> Any:
-        pytest.fail(
-            "explicit recycle ownership must not enter the automatic controller"
-        )
+    from generativeqc import response_solver
 
+    assert _native.optional_response_recycled_sequence_v2_library() is not None
     monkeypatch.setattr(
-        _native, "optional_response_recycled_sequence_library", unexpected
+        response_solver,
+        "solve",
+        lambda *_args, **_kwargs: pytest.fail(
+            "eligible explicit host recycle must not loop through Python solve"
+        ),
     )
     matrix = np.diag([2.0, 3.0, 4.0, 5.0])
     operator = MatrixOperator(matrix)
     rhs = np.arange(1.0, 9.0).reshape(4, 2)
     with KrylovRecycleSpace(operator.problem) as recycle:
-        answer = solve_many(
+        first = solve_many(
             operator,
             rhs,
             strategy="recycled",
             recycle=recycle,
             raise_on_failure=True,
         )
+        assert recycle.generation == 2
+        assert recycle._vector_count > 0
+        second = solve_many(
+            operator,
+            rhs,
+            strategy="recycled",
+            recycle=recycle,
+            raise_on_failure=True,
+        )
+        assert recycle.generation == 4
+        assert second.results[0].recycled_vectors > 0
+    np.testing.assert_allclose(first.solution, np.linalg.solve(matrix, rhs), atol=1e-11)
     np.testing.assert_allclose(
-        answer.solution, np.linalg.solve(matrix, rhs), atol=1e-11
+        second.solution, np.linalg.solve(matrix, rhs), atol=1e-11
     )
+
+
+@pytest.mark.parametrize("collect_basis", (False, True))
+def test_native_block_controller_matches_dense_solution_and_forbids_python_block(
+    monkeypatch: pytest.MonkeyPatch,
+    collect_basis: bool,
+) -> None:
+    from generativeqc import response_solver
+
+    assert _native.optional_response_block_library() is not None
+    monkeypatch.setattr(
+        response_solver,
+        "_block_solve",
+        lambda *_args, **_kwargs: pytest.fail(
+            "eligible host blocked GMRES must not run Python _block_solve"
+        ),
+    )
+    dimension = 8
+    rng = np.random.default_rng(4242)
+    matrix = np.diag(np.linspace(2.0, 6.0, dimension)) + 0.05 * rng.normal(
+        size=(dimension, dimension)
+    )
+    rhs = rng.normal(size=(dimension, 3))
+    rhs[:, 2] = 0.7 * rhs[:, 0] - 0.3 * rhs[:, 1]
+    operator = MatrixOperator(matrix)
+    options = GMRESOptions(rtol=1e-11, atol=1e-13, restart=dimension)
+    answer = solve_many(
+        operator,
+        rhs,
+        strategy="blocked",
+        options=options,
+        collect_basis=collect_basis,
+        raise_on_failure=True,
+    )
+    expected = np.linalg.solve(matrix, rhs)
+    np.testing.assert_allclose(answer.solution, expected, atol=2e-11, rtol=2e-11)
+    assert answer.rhs_rank == 2
+    assert answer.rank_deficient_rhs
+    assert answer.operator_actions == operator.actions
+    if collect_basis:
+        assert answer.results[0].basis.shape[1] > 0
+        assert answer.results[1].basis is answer.results[0].basis
+    else:
+        assert all(item.basis.shape == (dimension, 0) for item in answer.results)
+
+
+def test_selected_native_block_failure_never_retries_python(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from generativeqc import response_solver
+
+    lib = _native.optional_response_block_library()
+    assert lib is not None
+
+    class RejectedBlockLibrary:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(lib, name)
+
+        def generativeqc_response_block_solve_v1(
+            self, descriptor: Any, summary: Any
+        ) -> int:
+            return _native.STATUS_NUMERICAL_FAILURE
+
+    monkeypatch.setattr(
+        _native, "optional_response_block_library", lambda: RejectedBlockLibrary()
+    )
+    monkeypatch.setattr(
+        response_solver,
+        "_block_solve",
+        lambda *_args, **_kwargs: pytest.fail(
+            "selected native block failure retried Python _block_solve"
+        ),
+    )
+    operator = MatrixOperator(np.eye(4))
+    with pytest.raises(RuntimeError):
+        solve_many(operator, np.ones((4, 2)), strategy="blocked")
+    assert operator.actions == 0

@@ -22,6 +22,8 @@ _REASONS = {
     7: "nonfinite_input",
     8: "nonfinite_operator",
     9: "nonfinite_preconditioner",
+    10: "zero_rhs",
+    11: "rank_deficient_rhs",
 }
 
 
@@ -426,3 +428,277 @@ def solve_recycled_sequence(
     if summary.published_count != count or len(results) != count:
         raise RuntimeError("native recycled response controller lost a publication")
     return results, summary
+
+
+def solve_recycled_sequence_v2(
+    library: Any,
+    operator: Any,
+    rhs: np.ndarray,
+    options: Any,
+    *,
+    preconditioner: Any,
+    collect_basis: bool,
+    recycle: Any = None,
+) -> tuple[list[Any], Any]:
+    """Run an automatic or caller-owned host recycle schedule natively in C++.
+
+    When ``recycle`` is supplied, its native retained-vector owner is borrowed
+    synchronously, updated in place after each converged solve, and its Python
+    generation counter is synchronized on every exit.
+    """
+    from ._response_recycle_native import _columns
+    from .response_solver import _HostKrylovEngine
+
+    dimension = checked_integer(
+        operator.dimension, "response dimension", low=1, high=2**64 - 1
+    )
+    if rhs.ndim != 2 or rhs.shape[0] != dimension:
+        raise ValueError("response RHS dimension mismatch")
+    count = rhs.shape[1]
+    engine = _HostKrylovEngine(dimension)
+    failures: list[BaseException] = []
+    results: list[Any] = []
+
+    def validate(user_data: Any) -> int:
+        try:
+            getattr(operator, "validate_current", lambda: None)()
+            return _native.STATUS_SUCCESS
+        except BaseException as error:  # noqa: BLE001 - callbacks cannot unwind through C
+            failures.append(error)
+            return _native.STATUS_INTERNAL_ERROR
+
+    def publish(user_data: Any, index: int, view: Any) -> int:
+        try:
+            if index != len(results):
+                raise RuntimeError(
+                    "native recycled response publication order mismatch"
+                )
+            data = _native.ResponseResultView.from_buffer_copy(view.contents)
+            if data.reason == 3 and results and results[-1].reason == "workspace_limit":
+                results.append(results[-1])
+            else:
+                result = _published_result(data, dimension)
+                results.append(
+                    replace(
+                        result,
+                        recycled_vectors=int(recycled_vector_counts[index]),
+                        workspace_bytes=int(workspace_bytes[index]),
+                        recycling_seconds=float(recycling_seconds[index]),
+                    )
+                )
+            return _native.STATUS_SUCCESS
+        except BaseException as error:  # noqa: BLE001 - callbacks cannot unwind through C
+            failures.append(error)
+            return _native.STATUS_INTERNAL_ERROR
+
+    apply = _action_callback(operator, engine, failures)
+    condition = (
+        _native.ResponseAction()
+        if preconditioner is None
+        else _action_callback(preconditioner, engine, failures, precondition=True)
+    )
+    validate_callback = _native.ResponseValidate(validate)
+    publish_callback = _native.ResponsePublish(publish)
+    gmres = _descriptor(dimension, options, collect_basis=collect_basis)
+    gmres.apply, gmres.precondition = apply, condition
+    rhs_columns = _columns(rhs)
+    recycled_vector_counts = (ctypes.c_uint64 * count)()
+    workspace_bytes = (ctypes.c_uint64 * count)()
+    recycling_seconds = (ctypes.c_double * count)()
+
+    native_recycle = None
+    before_generation = 0
+    max_vectors = 8
+    max_retained_bytes = 8 << 20
+    if recycle is not None:
+        native_recycle = recycle._ensure_native(dimension)
+        if native_recycle is None:
+            raise RuntimeError("native recycle owner is unavailable for host solve")
+        before_generation = int(native_recycle.state().generation)
+        max_vectors = checked_integer(
+            min(recycle.max_vectors, dimension),
+            "recycle vectors",
+            low=1,
+            high=2**64 - 1,
+        )
+        max_retained_bytes = checked_integer(
+            min(recycle.max_bytes, 2**64 - 1),
+            "recycle bytes",
+            low=1,
+            high=2**64 - 1,
+        )
+
+    descriptor = _native.ResponseRecycledSequenceDescriptorV2(
+        struct_size=ctypes.sizeof(_native.ResponseRecycledSequenceDescriptorV2),
+        abi_version=_native.ABI_VERSION,
+        gmres=gmres,
+        rhs=rhs_columns,
+        max_numeric_bytes=options.max_workspace_bytes,
+        recycle=None if native_recycle is None else native_recycle.owner,
+        expected_generation=before_generation,
+        max_vectors=max_vectors,
+        max_retained_bytes=max_retained_bytes,
+        recycled_vector_counts=recycled_vector_counts,
+        workspace_bytes=workspace_bytes,
+        recycling_seconds=recycling_seconds,
+        validate=validate_callback,
+        publish=publish_callback,
+    )
+    summary = _native.ResponseRecycledSequenceSummaryV2(
+        struct_size=ctypes.sizeof(_native.ResponseRecycledSequenceSummaryV2),
+        abi_version=_native.ABI_VERSION,
+    )
+    try:
+        status = library.generativeqc_response_recycled_sequence_solve_v2(
+            ctypes.byref(descriptor), ctypes.byref(summary)
+        )
+    finally:
+        if recycle is not None and native_recycle is not None:
+            after_generation = int(native_recycle.state().generation)
+            if after_generation > before_generation:
+                recycle.generation += after_generation - before_generation
+    if failures:
+        raise failures[0]
+    _native.check(library, status)
+    if summary.published_count != count or len(results) != count:
+        raise RuntimeError("native recycled response controller lost a publication")
+    return results, summary
+
+
+def solve_block(
+    library: Any,
+    operator: Any,
+    rhs: np.ndarray,
+    options: Any,
+    *,
+    collect_basis: bool,
+) -> tuple[tuple[Any, ...], int, int, int, bool]:
+    """Run block-Arnoldi multi-RHS inside the shared native response owner."""
+    from ._response_recycle_native import _columns
+    from .response_solver import SolveResult, _HostKrylovEngine
+
+    dimension = checked_integer(
+        operator.dimension, "response dimension", low=1, high=2**64 - 1
+    )
+    if rhs.ndim != 2 or rhs.shape[0] != dimension:
+        raise ValueError("response RHS dimension mismatch")
+    count = rhs.shape[1]
+    engine = _HostKrylovEngine(dimension)
+    failures: list[BaseException] = []
+    results: list[Any] = []
+    shared_basis: np.ndarray | None = None
+    empty_basis = immutable(np.empty((dimension, 0), dtype=np.float64))
+
+    def validate(user_data: Any) -> int:
+        try:
+            getattr(operator, "validate_current", lambda: None)()
+            return _native.STATUS_SUCCESS
+        except BaseException as error:  # noqa: BLE001 - callbacks cannot unwind through C
+            failures.append(error)
+            return _native.STATUS_INTERNAL_ERROR
+
+    def publish(user_data: Any, index: int, view: Any) -> int:
+        nonlocal shared_basis
+        try:
+            if index != len(results):
+                raise RuntimeError("native block response publication order mismatch")
+            data = _native.ResponseResultView.from_buffer_copy(view.contents)
+            if data.reason == 7:
+                raise ValueError("GMRES vector norm overflows FP64")
+            if data.reason == 3:
+                if results and results[-1].reason == "workspace_limit":
+                    results.append(results[-1])
+                else:
+                    results.append(_published_result(data, dimension))
+                return _native.STATUS_SUCCESS
+            solution = (
+                immutable(
+                    np.ctypeslib.as_array(
+                        data.solution, shape=(data.solution_count,)
+                    ).copy()
+                )
+                if data.solution_count
+                else immutable(np.zeros(dimension, dtype=np.float64))
+            )
+            history = (
+                tuple(
+                    np.ctypeslib.as_array(
+                        data.history, shape=(data.history_count,)
+                    ).copy()
+                )
+                if data.history_count
+                else ()
+            )
+            if collect_basis and data.basis_columns:
+                if shared_basis is None:
+                    shared_basis = immutable(
+                        np.ctypeslib.as_array(
+                            data.basis, shape=(dimension * data.basis_columns,)
+                        )
+                        .copy()
+                        .reshape((data.basis_columns, dimension))
+                        .T
+                    )
+                basis = shared_basis
+            else:
+                basis = empty_basis
+            results.append(
+                SolveResult(
+                    solution,
+                    bool(data.converged),
+                    data.residual_norm,
+                    data.relative_residual,
+                    data.iterations,
+                    _REASONS[data.reason],
+                    history,
+                    data.operator_actions,
+                    data.preconditioner_actions,
+                    data.orthogonalization_seconds,
+                    data.operator_seconds,
+                    data.workspace_bytes,
+                    basis=basis,
+                )
+            )
+            return _native.STATUS_SUCCESS
+        except BaseException as error:  # noqa: BLE001 - callbacks cannot unwind through C
+            failures.append(error)
+            return _native.STATUS_INTERNAL_ERROR
+
+    apply = _action_callback(operator, engine, failures)
+    validate_callback = _native.ResponseValidate(validate)
+    publish_callback = _native.ResponsePublish(publish)
+    gmres = _descriptor(dimension, options, collect_basis=collect_basis)
+    gmres.apply = apply
+    gmres.precondition = _native.ResponseAction()
+    rhs_columns = _columns(rhs)
+    descriptor = _native.ResponseBlockDescriptor(
+        struct_size=ctypes.sizeof(_native.ResponseBlockDescriptor),
+        abi_version=_native.ABI_VERSION,
+        gmres=gmres,
+        rhs=rhs_columns,
+        max_numeric_bytes=options.max_workspace_bytes,
+        validate=validate_callback,
+        publish=publish_callback,
+    )
+    summary = _native.ResponseBlockSummary(
+        struct_size=ctypes.sizeof(_native.ResponseBlockSummary),
+        abi_version=_native.ABI_VERSION,
+    )
+    status = library.generativeqc_response_block_solve_v1(
+        ctypes.byref(descriptor), ctypes.byref(summary)
+    )
+    if failures:
+        raise failures[0]
+    _native.check(library, status)
+    if summary.published_count != count or len(results) != count:
+        raise RuntimeError("native block response controller lost a publication")
+    if not summary.workspace_limited:
+        rank = int(summary.rhs_rank)
+        results = [replace(item, rank=rank) for item in results]
+    return (
+        tuple(results),
+        int(summary.operator_actions),
+        int(summary.peak_workspace_bytes),
+        int(summary.rhs_rank),
+        bool(summary.rank_deficient_rhs),
+    )

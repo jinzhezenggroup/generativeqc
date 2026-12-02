@@ -315,19 +315,20 @@ for standalone C/C++ use without Python or an execution context.
 
 The admitted Python path accepts no preconditioner or `DiagonalPreconditioner`.
 Explicit vector engines, device providers, solution consumers, general
-preconditioners, zero-dimensional problems and blocked multi-RHS solves retain
-their existing controllers. An absent library/additive protocol also preserves
-compatibility. A selected library's load error or native solve failure is not
-permission to retry Python arithmetic. Eligible CPU `sequential` multi-RHS
-scheduling is also native: the controller streams an admitted prefix through
-the existing bound response owner, then publishes workspace refusals for the
-remaining tail without applying its operators. It validates live leases even
-for zero RHS and refused requests. Eligible CPU recycle-space projection and
-replacement use the native owner described below. The eligible automatic CPU
-recycled schedule and its value-only RHS-rank diagnostic are native as well.
-Blocked solves and recycled calls outside the native host admission gate retain
-their bounded Python schedule; this is not a complete native molecular
-Hessian/HVP endpoint.
+preconditioners, and zero-dimensional problems retain their existing
+controllers. An absent library/additive protocol also preserves compatibility.
+A selected library's load error or native solve failure is not permission to
+retry Python arithmetic. Eligible CPU `sequential`, `blocked`, and `recycled`
+(both automatic and caller-owned host `KrylovRecycleSpace`) multi-RHS schedules
+are native: `sequential` streams an admitted prefix through the bound response
+owner and publishes workspace refusals for the remaining tail without applying
+its operators; `blocked` runs native block-Arnoldi with thin-QR/SVD range
+factorization, scale-safe SVD least squares, and fresh true-residual gates; and
+`recycled` owns RHS-rank diagnosis, bounded workspace admission, projection,
+and replacement in C++. All three validate live leases even for zero RHS and
+refused requests. Requests outside the native host admission gate retain their
+bounded Python schedule; this is not a complete native molecular Hessian/HVP
+endpoint.
 
 The sequence bridge borrows validated FP64 RHS storage read-only, supporting
 positive element-aligned strides and repeated columns. A noncontiguous column

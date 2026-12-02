@@ -58,6 +58,9 @@ capability authorities, serialization, and status handling.
 - [generativeqc_response_sequence_workspace_v1](#native-c-generativeqc-response-sequence-workspace-v1)
 - [generativeqc_response_sequence_solve_v1](#native-c-generativeqc-response-sequence-solve-v1)
 - [generativeqc_response_recycled_sequence_solve_v1](#native-c-generativeqc-response-recycled-sequence-solve-v1)
+- [generativeqc_response_recycled_sequence_solve_v2](#native-c-generativeqc-response-recycled-sequence-solve-v2)
+- [generativeqc_response_block_workspace_v1](#native-c-generativeqc-response-block-workspace-v1)
+- [generativeqc_response_block_solve_v1](#native-c-generativeqc-response-block-solve-v1)
 - [generativeqc_method_available](#native-c-generativeqc-method-available)
 - [generativeqc_method_from_name](#native-c-generativeqc-method-from-name)
 - [generativeqc_method_get_name](#native-c-generativeqc-method-get-name)
@@ -1526,6 +1529,87 @@ failed selected native call never retries a Python controller.
 
 **Execution.** Synchronous CPU response control. No method symmetry, physical operator, CUDA
 execution or complete endpoint allocation is inferred by this generic controller.
+
+(native-c-generativeqc-response-recycled-sequence-solve-v2)=
+## generativeqc_response_recycled_sequence_solve_v2
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_response_recycled_sequence_solve_v2 ( const generativeqc_response_recycled_sequence_descriptor_v2 * descriptor , generativeqc_response_recycled_sequence_summary_v2 * summary ) ;
+```
+
+**Behavior.** Run independent RHS GMRES requests in order using either a local bounded
+recycle space or a borrowed caller-owned host recycle handle updated after each converged
+solve. Rank assessment, workspace admission, projection, replacement and per-RHS control
+remain native; physical actions remain caller callbacks with fresh true-residual gates.
+
+**Inputs.** Full-size current-ABI v2 descriptor and initialized summary. When recycle is
+nonnull, its dimension must match gmres.dimension and its generation must equal
+expected_generation; max_vectors and max_retained_bytes default to 8 and 8 MiB when 0.
+
+**Outputs.** Publishes each result in order and writes summary on API success only, including
+final_recycle_generation. Failed/refused solves leave recycle state unchanged.
+
+**Lifetime.** Borrows RHS, callbacks, and optional recycle handle synchronously. Result views
+expire at publish return. Earlier converged updates to a borrowed recycle handle persist.
+
+**Errors.** Invalid shapes/strides/generation/options return INVALID_ARGUMENT; bad headers
+return ABI_MISMATCH; callback statuses propagate; allocation failures return OUT_OF_MEMORY.
+
+**Execution.** Synchronous CPU response control. No method symmetry, device residency, or
+complete endpoint memory accounting is inferred by this controller.
+
+(native-c-generativeqc-response-block-workspace-v1)=
+## generativeqc_response_block_workspace_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_response_block_workspace_v1 ( const generativeqc_response_block_descriptor_v1 * descriptor , uint64_t * workspace_bytes ) ;
+```
+
+**Behavior.** Query the conservative numeric workspace bound of a block-Arnoldi solve.
+
+**Inputs.** Full-size current-ABI block/GMRES/column descriptors and a nonnull byte output.
+Only shape and control metadata are read; data and callback pointers are ignored.
+
+**Outputs.** Writes required numeric bytes on API success only; empty RHS requires zero bytes.
+
+**Errors.** ABI_MISMATCH for headers; INVALID_ARGUMENT for invalid/overflowing controls or
+preconditioned requests. No dimension-sized allocation or callback occurs.
+
+**Execution.** Synchronous context-free CPU metadata query.
+
+(native-c-generativeqc-response-block-solve-v1)=
+## generativeqc_response_block_solve_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_response_block_solve_v1 ( const generativeqc_response_block_descriptor_v1 * descriptor , generativeqc_response_block_summary_v1 * summary ) ;
+```
+
+**Behavior.** Solve multiple RHS vectors jointly with native block-Arnoldi, thin-QR/SVD range
+factorization, scale-safe SVD least squares, and fresh true-residual convergence gates.
+
+**Inputs.** Full-size current-ABI block descriptor and initialized summary. Nonempty requests
+require finite FP64 rhs columns, gmres.apply, and publish; gmres.initial_guess and
+gmres.precondition must be NULL. validate is optional.
+
+**Outputs.** Publishes each column result in order (sharing one basis view when requested) and
+writes summary on API success only. Budget refusal publishes allocation-free WORKSPACE_LIMIT
+diagnostics with zero operator actions.
+
+**Lifetime.** Borrows inputs and callbacks synchronously; published views expire when publish
+returns. No native solver handle survives this call.
+
+**Errors.** Header mismatches return ABI_MISMATCH; invalid shapes/options return INVALID_ARGUMENT;
+callback statuses propagate; allocation failures return OUT_OF_MEMORY.
+
+**Execution.** Synchronous CPU response control; no method symmetry or device execution is inferred.
+
+**Units.** FP64 vector units belong to the method; workspace bytes bound solver numeric buffers.
 
 (native-c-generativeqc-method-available)=
 ## generativeqc_method_available

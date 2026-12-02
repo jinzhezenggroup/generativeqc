@@ -22,12 +22,14 @@ struct RecycledResponseSequencePlan {
   ResponseRecycleCapacity recycle_capacity;
   std::size_t request_count{}, rank_workspace_bytes{}, staging_bytes{};
   std::size_t max_numeric_bytes{};
+  std::size_t max_vectors{8}, max_retained_bytes{8U << 20};
 };
 
 struct RecycledResponseSequenceResult {
   std::size_t published_count{}, converged_count{}, operator_actions{};
   std::size_t preconditioner_actions{}, rhs_rank{}, peak_workspace_bytes{};
   std::size_t retained_solution_basis_bytes{}, rank_workspace_bytes{}, staging_peak_bytes{};
+  std::uint64_t final_recycle_generation{};
   bool workspace_limited{}, rank_deficient_rhs{};
 };
 
@@ -47,16 +49,22 @@ inline std::size_t response_rhs_rank_workspace_bytes(std::size_t dimension,
 
 inline RecycledResponseSequencePlan prepare_recycled_response_sequence(
     std::size_t dimension, const GmresOptions& options, std::size_t request_count,
-    std::size_t max_numeric_bytes) {
+    std::size_t max_numeric_bytes, std::size_t max_vectors = 8,
+    std::size_t max_retained_bytes = 8U << 20, std::size_t existing_recycle_bytes = 0) {
   auto solve_options = options;
   solve_options.collect_basis = true;
   const auto solve_plan = prepare_gmres(dimension, solve_options);
-  const auto recycle_capacity = response_recycle_capacity(dimension, 8, 8U << 20);
+  const auto recycle_capacity =
+      response_recycle_capacity(dimension, max_vectors, max_retained_bytes);
   const auto rank_workspace =
-      request_count ? response_rhs_rank_workspace_bytes(dimension, request_count) : 0;
+      request_count
+          ? detail::response_checked_add(
+                response_rhs_rank_workspace_bytes(dimension, request_count), existing_recycle_bytes)
+          : 0;
   const auto staging =
       request_count ? detail::response_checked_multiply(dimension, sizeof(double)) : 0;
-  return {solve_plan, recycle_capacity, request_count, rank_workspace, staging, max_numeric_bytes};
+  return {solve_plan, recycle_capacity,  request_count, rank_workspace,
+          staging,    max_numeric_bytes, max_vectors,   max_retained_bytes};
 }
 
 inline std::size_t response_rhs_rank(const ResponseColumns& rhs) {
@@ -144,9 +152,17 @@ inline RecycledResponseSequenceResult solve_recycled_response_sequence(
     const LinearOperator& precondition = {}, const ResponseValidator& validate = {},
     std::span<std::uint64_t> recycled_vector_counts = {},
     std::span<std::uint64_t> workspace_bytes = {}, std::span<double> recycling_seconds = {},
-    bool publish_basis = false) {
+    bool publish_basis = false, ResponseRecycleSpace* external_recycle = nullptr,
+    std::uint64_t expected_generation = 0) {
+  if (external_recycle) {
+    if (external_recycle->capacity().dimension != problem.dimension())
+      throw std::invalid_argument("external recycle space dimension mismatch");
+    external_recycle->check_generation(expected_generation);
+  }
+  const auto existing_bytes = external_recycle ? external_recycle->storage_bytes() : 0;
   const auto expected = prepare_recycled_response_sequence(
-      problem.dimension(), plan.solve_plan.options, plan.request_count, plan.max_numeric_bytes);
+      problem.dimension(), plan.solve_plan.options, plan.request_count, plan.max_numeric_bytes,
+      plan.max_vectors, plan.max_retained_bytes, existing_bytes);
   rhs.validate(problem.dimension());
   if (plan.solve_plan.dimension != expected.solve_plan.dimension ||
       plan.solve_plan.restart != expected.solve_plan.restart ||
@@ -160,6 +176,7 @@ inline RecycledResponseSequenceResult solve_recycled_response_sequence(
     throw std::invalid_argument("recycled response publication metadata has the wrong size");
 
   RecycledResponseSequenceResult result;
+  result.final_recycle_generation = external_recycle ? external_recycle->generation() : 0;
   const auto check = [&] {
     if (validate) validate();
   };
@@ -190,7 +207,10 @@ inline RecycledResponseSequenceResult solve_recycled_response_sequence(
   result.rhs_rank = response_rhs_rank(rhs);
   result.rank_deficient_rhs = result.rhs_rank < plan.request_count;
 
-  ResponseRecycleSpace recycle(problem.dimension(), 8, 8U << 20);
+  std::optional<ResponseRecycleSpace> owned_recycle;
+  if (!external_recycle)
+    owned_recycle.emplace(problem.dimension(), plan.max_vectors, plan.max_retained_bytes);
+  ResponseRecycleSpace& recycle = external_recycle ? *external_recycle : *owned_recycle;
   auto staging_counter = std::make_shared<runtime::AllocationCounter>();
   runtime::TrackedVector<double> staging(runtime::TrackedAllocator<double>{staging_counter});
   result.staging_peak_bytes = plan.staging_bytes;
@@ -251,7 +271,8 @@ inline RecycledResponseSequenceResult solve_recycled_response_sequence(
       recycle.update(recycle.generation(), {solved.solution, problem.dimension(), 1, 0, 1, 0},
                      {solved.basis, problem.dimension(), solved.basis_columns, 0, 1,
                       static_cast<std::int64_t>(problem.dimension())},
-                     8, 8U << 20, plan.recycle_capacity.update_workspace_bytes);
+                     plan.max_vectors, plan.max_retained_bytes,
+                     plan.recycle_capacity.update_workspace_bytes);
       recycling_time +=
           std::chrono::duration<double>(std::chrono::steady_clock::now() - update_started).count();
     }
@@ -272,6 +293,7 @@ inline RecycledResponseSequenceResult solve_recycled_response_sequence(
     ++result.published_count;
     check();
   }
+  result.final_recycle_generation = recycle.generation();
   return result;
 }
 

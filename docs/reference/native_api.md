@@ -232,15 +232,22 @@ not the atomic retaining native batch policy, block GMRES, or full molecular
 response/HVP assembly.
 
 `generativeqc_response_recycled_sequence_solve_v1` owns the automatic
-call-local recycled schedule for independent FP64 RHS columns. It performs
-RHS-rank diagnosis, response-numeric workspace admission, ordered GMRES solves,
-recycle projection/replacement and true-residual acceptance before publishing
-each result through the synchronous callback. Its caller supplies validated
-scientific action and lease-validation callbacks; it retains no input, callback
-or recycle state after return. The callback's result view expires when the
-callback returns, so retained arrays must be copied. Per-request diagnostics may
-reflect already-published prefix work if a later callback fails, while the
-summary is written only on API success. The schedule bounds its own numeric
+call-local recycled schedule for independent FP64 RHS columns, and
+`generativeqc_response_recycled_sequence_solve_v2` extends the same native
+controller to accept an optional borrowed caller-owned
+`generativeqc_response_recycle` handle (with generation validation and in-place
+updates on each converged solve). Both perform RHS-rank diagnosis,
+response-numeric workspace admission, ordered GMRES solves, recycle
+projection/replacement and true-residual acceptance before publishing each
+result through the synchronous callback.
+
+`generativeqc_response_block_workspace_v1` and
+`generativeqc_response_block_solve_v1` own unpreconditioned CPU block-Arnoldi
+multi-RHS execution (thin-QR/SVD range factorization, scale-safe SVD least
+squares, fresh true-residual convergence gates, and allocation-free workspace
+refusal). Their caller supplies validated scientific action and lease-validation
+callbacks; result views expire when the publish callback returns, and the
+summary is written only on API success. These schedules bound their own numeric
 storage, not physical operator/provider allocations. See the
 [response architecture](../developer/response.md#installed-solver-policies)
 for the narrower Python admission gate and compatibility paths.
