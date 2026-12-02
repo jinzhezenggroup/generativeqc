@@ -1,7 +1,0 @@
-{
-  "schema": "generativeqc.compressed-manifest.v1",
-  "payload": "build-ledger-current.json.xz",
-  "payload_sha256": "e31cbedb106afe882502b077a4abe10e32063b46212e5d3112d68e052dabe2de",
-  "decoded_bytes": 63277,
-  "decoded_sha256": "4c2fb570a573338485d75408825c5874153a5b8e056976a17c8b9b3551b7d6c7"
-}
