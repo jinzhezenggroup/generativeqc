@@ -35,6 +35,14 @@ from ._precision_execution import (
     require_precision_schedule,
     run_precision_schedule,
 )
+from ._precision_facade import (
+    ControlRole,
+    Route,
+    RouteFacts,
+    Transport,
+    configuration,
+    controls as facade_controls,
+)
 from ._scf_defaults_native import default_controls
 from .accuracy import (
     ObservableTarget,
@@ -562,12 +570,13 @@ class PrecisionCalculator:
             # native owners keep their strict defaults. Missing policy support
             # rejects the installation instead of choosing Python defaults. Tight
             # caller values survive both Standard and Fast fallback paths.
-            controls = {}
-            for name, ceiling in default_controls(calculator).items():
-                supplied = self._options.get(name)
-                value = min(ceiling, ceiling if supplied is None else float(supplied))
-                self._options[name] = value
-                controls[name] = value
+            controls = facade_controls(
+                calculator._library,
+                ControlRole.DEFAULT,
+                self._options,
+                defaults=default_controls(calculator),
+            )
+            self._options.update(controls)
             if any(
                 getattr(calculator, "_" + name) != value
                 for name, value in controls.items()
@@ -592,62 +601,60 @@ class PrecisionCalculator:
             from ._precision_native import require_admission
 
             require_admission(calculator)
-            method_transport = getattr(
-                getattr(calculator, "_library", None),
-                "generativeqc_application_precision_version_v2",
-                None,
-            )
-            if device == "cuda" and (
-                calculator._ks_options is not None or method_transport is not None
+        resolved_ks = calculator._ks_options
+        method_transport = getattr(
+            calculator._library, "generativeqc_application_precision_version_v2", None
+        )
+        facts = RouteFacts(0)
+        if policy.budget is not None:
+            facts |= RouteFacts.BUDGET
+        if policy.profile == "audit_auto":
+            facts |= RouteFacts.AUDIT_AUTO
+        if device == "cuda":
+            facts |= RouteFacts.CUDA
+        if resolved_ks is not None:
+            facts |= RouteFacts.KS
+            if (
+                getattr(resolved_ks, "_method_ir", None) is not None
+                and resolved_ks.execution_plan.nonlocal_correlation is not None
             ):
-                fock_controls = _budget_fock_controls(
-                    calculator, policy.budget, requested
-                )
-                resolved_ks = calculator._ks_options
-                nonlocal_scf = (
-                    resolved_ks is not None
-                    and getattr(resolved_ks, "_method_ir", None) is not None
-                    and resolved_ks.execution_plan.nonlocal_correlation is not None
-                )
-                precisions = (
-                    ("auto", "fp64")
-                    if resolved_ks is not None and (fock_controls or not nonlocal_scf)
-                    else ("fp64",)
-                )
-                if method_transport is None:
-                    precisions = ("auto",)
-                # Transport does not confer arithmetic admission. In particular,
-                # strict SCF may still own budget-qualified derivative consumers.
-                for precision in precisions:
-                    try:
-                        configure(
-                            precision,
-                            fock_controls,
-                            policy.budget,
-                            legacy_ks_transport=method_transport is None,
-                        )
-                    except NotImplementedError:
-                        continue
-                    self._candidate_precision = precision
-                    self._budget_native = True
-                    self._budget_fock = bool(fock_controls) and precision == "auto"
-                    self._budget_transport_v2 = method_transport is not None
-                    break
-                else:
-                    self._route_reasons.append(
-                        "application_warmup_unavailable_for_model"
-                    )
-            else:
-                self._route_reasons.append("application_warmup_unavailable_on_backend")
-        if policy.profile == "audit_auto" and policy.budget is None:
-            if device != "cuda":
-                self._route_reasons.append("auto_scf_unavailable_on_backend")
-            else:
+                facts |= RouteFacts.NONLOCAL
+        if method_transport is not None:
+            facts |= RouteFacts.METHOD_TRANSPORT
+        plan = configuration(calculator._library, facts)
+        fock_controls = {}
+        if plan.route == Route.BUDGET_ATTEMPTS:
+            fock_controls = _budget_fock_controls(calculator, policy.budget, requested)
+            if fock_controls:
+                plan = configuration(calculator._library, facts | RouteFacts.FOCK)
+        if plan.route == Route.BUDGET_BACKEND_UNAVAILABLE:
+            self._route_reasons.append("application_warmup_unavailable_on_backend")
+        elif plan.route == Route.AUTO_BACKEND_UNAVAILABLE:
+            self._route_reasons.append("auto_scf_unavailable_on_backend")
+        elif plan.route == Route.BUDGET_ATTEMPTS:
+            for precision in plan.attempts:
                 try:
-                    configure("auto", {})
-                    self._candidate_precision = "auto"
+                    configure(
+                        precision,
+                        fock_controls,
+                        policy.budget,
+                        legacy_ks_transport=plan.transport == Transport.LEGACY_KS,
+                    )
                 except NotImplementedError:
-                    self._route_reasons.append("auto_scf_unavailable_for_model")
+                    continue
+                self._candidate_precision = precision
+                self._budget_native = True
+                self._budget_fock = bool(fock_controls) and precision == "auto"
+                self._budget_transport_v2 = plan.transport == Transport.METHOD
+                break
+            else:
+                self._route_reasons.append("application_warmup_unavailable_for_model")
+        elif plan.route == Route.AUTO_ATTEMPT:
+            try:
+                configure(plan.attempts[0], {})
+                self._candidate_precision = plan.attempts[0]
+            except NotImplementedError:
+                self._route_reasons.append("auto_scf_unavailable_for_model")
 
     @property
     def policy(self) -> PrecisionPolicy:
@@ -674,20 +681,11 @@ class PrecisionCalculator:
 
     def _reference_tolerances(self, *, tighter: bool) -> dict[str, float]:
         """Resolve the facade's expected strict and verification tolerances."""
-        scale = 0.1 if tighter else 1.0
-        tolerances = {}
-        for name, ceiling in (
-            ("energy_tolerance", 1e-12),
-            ("density_tolerance", 1e-10),
-            ("screening_tolerance", 1e-14),
-        ):
-            requested = self._options.get(name)
-            tolerances[name] = (
-                min(ceiling, ceiling if requested is None else requested) * scale
-            )
-            if tolerances[name] <= 0:
-                raise ValueError("precision reference tolerance underflowed")
-        return tolerances
+        return facade_controls(
+            self._candidate._library,
+            ControlRole.VERIFY if tighter else ControlRole.AUDIT,
+            self._options,
+        )
 
     def _reference(
         self, *, tighter: bool = False, _host_reservation: tuple | None = None
@@ -709,7 +707,9 @@ class PrecisionCalculator:
                 )
             )
         options.update(self._reference_tolerances(tighter=tighter))
-        return Calculator(**options, precision="fp64")
+        return Calculator(
+            **options, precision="fp64", _selected_library=self._candidate._library
+        )
 
     def prepare_batch(
         self,
@@ -776,15 +776,23 @@ class PrecisionCalculator:
         candidate_calculator = self._candidate
         candidate_precision = self._candidate_precision
         route_reasons = list(self._route_reasons)
+        facts = RouteFacts.PROPERTY_QUERY
         if requested - candidate_calculator.capabilities.supported_properties:
-            # AUTO can support energies while its force consumer is absent.
-            # Choose FP64 for this request without disabling later AUTO calls.
+            facts |= RouteFacts.MISSING_PROPERTY
+        if self._budget_transport_v2:
+            facts |= RouteFacts.METHOD_TRANSPORT
+        plan = configuration(candidate_calculator._library, facts)
+        if plan.route == Route.PROPERTY_FALLBACK:
             self._candidate.clear_cache()
             candidate_options = dict(self._options)
-            if self._budget_transport_v2:
+            if plan.transport == Transport.METHOD:
                 candidate_options["_application_precision_budget"] = self.policy.budget
-            candidate_calculator = Calculator(**candidate_options, precision="fp64")
-            candidate_precision = "fp64"
+            candidate_precision = plan.attempts[0]
+            candidate_calculator = Calculator(
+                **candidate_options,
+                precision=candidate_precision,
+                _selected_library=candidate_calculator._library,
+            )
             route_reasons.append("auto_properties_unavailable_for_model")
         return candidate_calculator, candidate_precision, route_reasons
 
