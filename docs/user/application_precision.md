@@ -887,7 +887,13 @@ Policies and report records are frozen. Targets own immutable requirements;
 native facade, including resolved local basis and KS settings. Calls on one
 instance serialize; use independent instances for concurrent execution.
 
-The selected native library owns the bounded per-item candidate, eligible FP64
+The selected native library owns candidate configuration attempt order,
+including property-specific FP64 reconstruction, the model-default/caller
+control merge, and the strict audit and verification recipe. The native
+prepared KS auditor uses that same reference recipe. Independent reference
+and property-fallback facades retain the candidate's selected library.
+
+The selected native library also owns the bounded per-item candidate, eligible FP64
 retry, classification, release, independent audit and tighter verification order.
 Its synchronous callback protocol is documented in the
 [native API reference](../reference/native_symbols.md). A missing or refused
