@@ -315,7 +315,10 @@ def emit(
         lines.append(
             f'    {{"{name}", {element_offset}u, {element_count}u, {shell_offset}u, '
             f"{shell_count}u, {primitive_offset}u, {primitive_count}u, "
-            f"kBasisRecord{index}Cartesian, kBasisRecord{index}Spherical}},"
+            f"std::string_view{{kBasisRecord{index}Cartesian, "
+            f"sizeof(kBasisRecord{index}Cartesian) - 1}}, "
+            f"std::string_view{{kBasisRecord{index}Spherical, "
+            f"sizeof(kBasisRecord{index}Spherical) - 1}}}},"
         )
     # Alias indices point to the same canonical rows as their native records.
     indices = {name: index for index, (name, _) in enumerate(pack)}

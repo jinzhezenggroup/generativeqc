@@ -108,6 +108,36 @@
         "from generativeqc_compiler.cc.triples import triples_energy"
       ],
       "source_base_commit": "99c1193b4365fe80e63cdeb49441373ab7e7bb56"
+    },
+    {
+      "path": "tools/generate_accuracy_references.py",
+      "historical_sha256": "58122d600708cd854b21f355eee4c42b5b03c6fb0aee2b93eb16dee11b16d3bd",
+      "current_sha256": "7f3f1817d05ea55a7d23483960c065920772a7cd5f76f33d72cfbbd76ff5eb81",
+      "non_import_ast_sha256": "edd0e020e3cf7f29c519b08d2dd6ffb5794b9bfc18f45e281ec3e9ebee1d2f79",
+      "removed_imports": [],
+      "added_imports": [],
+      "source_base_commit": "630b8e4662818b502bb08cbaf8306433606c16e0",
+      "migration_kind": "basis-pack-path-only"
+    },
+    {
+      "path": "tools/generate_validation_references.py",
+      "historical_sha256": "798e5e696b23a0721fc5840505748c094a8d4a68011dd8dfa9db044e3c5f450b",
+      "current_sha256": "c9cb72eea54d6fe8da615621bdf17dc80ba3a7ef53d5fb298c1db70dcf5d5079",
+      "non_import_ast_sha256": "769e8a4785ceb3c96f06942c9614d7b91502835a1d0ad1ce796c49b0fb5ff1eb",
+      "removed_imports": [],
+      "added_imports": [],
+      "source_base_commit": "630b8e4662818b502bb08cbaf8306433606c16e0",
+      "migration_kind": "basis-pack-path-only"
+    },
+    {
+      "path": "tools/generativeqc_validation/fixtures.py",
+      "historical_sha256": "c14325583b310da2623e822f6ca3cefeb9e5a24bed4c3d87efb6fab19f780b4f",
+      "current_sha256": "3356ac57a9e2eccf9de508b5ffdb7588cf57e789528ae9239b176a1a3f1dd09a",
+      "non_import_ast_sha256": "22edb1bab449c392f8e07e3db54b3a1e773a176c555dd0550f175520c1a4c9c3",
+      "removed_imports": [],
+      "added_imports": [],
+      "source_base_commit": "630b8e4662818b502bb08cbaf8306433606c16e0",
+      "migration_kind": "basis-pack-path-only"
     }
   ]
 }
