@@ -1,8 +1,10 @@
 # Transition1x DFT label-production pilot: measurement protocol
 
-Status: draft, not frozen. The measure block has not been run. Items marked
-**open** are fixed before the first measure process starts, and this file is
-committed in that state.
+Status: frozen for the ωB97M-V/6-31G(d) measure block on 2026-12-02, before
+any measure process started (see "Formal measurement: ωB97M-V" at the end,
+which takes precedence over earlier sections where they differ). Sections
+written for ωB97X stay as the record of the tune-block work and apply
+unchanged if ωB97X is run later with the same scripts.
 
 ## Question
 
@@ -307,56 +309,84 @@ only.
 
 GenerativeQC `1cb7b7b16` does not run ωB97X on CUDA
 (`NotImplementedError: KS semilocal primitive graph has no qualified native
-lowerer`). Tune-block work at this revision uses GPU4PySCF for ωB97X and both
-engines for B3LYP and ωB97M-V. The measure block waits for the CUDA ωB97X
-endpoint and uses the master revision that carries it.
+lowerer`), and neither does `9d0b83c23`. Tune-block work at `1cb7b7b16` used
+GPU4PySCF for ωB97X and both engines for B3LYP and ωB97M-V. The measure block
+runs ωB97M-V (next section).
 
-## Functional for the formal measurement (2026-12-02)
+## Formal measurement: ωB97M-V (frozen 2026-12-02)
 
-**Draft.** The user chose ωB97M-V/6-31G(d) on 2026-12-02, before any measure-block
-data existed. GenerativeQC's CUDA ωB97X cannot yet compute forces for 6-31G(d).
-Open PR #3420 covers energies and s/p Direct forces only, and issue #3444
-tracks spherical-d forces and density fitting. ωB97M-V is the range-separated
-hybrid available on GPU in both programs. Endpoint availability determined
-the choice independently of tune-block throughput ratios. The scripts take
-the method as an argument, so ωB97X can use the same protocol once its CUDA
-force endpoint is available.
+**Functional.** The user chose ωB97M-V/6-31G(d) on 2026-12-02, before any
+measure-block data existed. GenerativeQC's CUDA ωB97X cannot yet compute forces
+for 6-31G(d): open PR #3420 covers energies and s/p Direct forces only, and
+issue #3444 tracks spherical-d forces and density fitting. ωB97M-V is the
+range-separated hybrid available on GPU with analytic forces in both programs.
+Endpoint availability determined the choice, not tune-block throughput ratios.
+The scripts take the method as an argument, so ωB97X can be run with this
+protocol once its CUDA force endpoint exists. The published labels are
+ωB97X; ωB97M-V results are compared between the two programs, not with the
+labels.
 
-### VV10 grid
+**Builds.** GenerativeQC origin/master `9d0b83c23` (latest master when the
+measure Jobs were prepared, 2026-12-02 07:07 UTC), built with the
+`build-1cb7b7b` flags (receipts in `build-9d0b83c/`, library sha256
+`478662bd…`, AOT audit PASS). GPU4PySCF 1.9.3, freshly
+installed with gpu4pyscf-libxc 0.9.0, CuPy 14.2.0, PySCF 2.15.1 and
+cutensor-cu12 2.8.1 (PyPI latest on 2026-12-02); the 1.9.0 reference site is
+removed from that arm's paths. The re-tune below is this stack's tune pass.
 
-Set the Treutler VV10 grid explicitly to level 3 in both programs at both XC
-levels. Record the requested level and resolved grid for each arm, including
-the first-structure point count and its source. GPU4PySCF reports its
-post-pruning point count. Counts are TBD.
+**Conditions.** Treutler/level-3 XC grid is the primary condition and level 5
+the pre-specified second condition; both run in full on the 60 measure
+streams (WARMUP, all four arms, one thread, empty caches, default stopping
+thresholds) and are reported in full whatever their outcome. One Job per
+level on one H100 of `开发区-H100-cuda13.2版本-183核` (1 GPU, 20 CPU, 200 GiB),
+both engines and both arms on the same card. The level-3 Job also runs the
+warm-cache start-up pair and the 1-against-8-thread pair on the tune block
+(`remote/run_h100_measure.sh`); dataset GPU hours apply the warm-cache
+start-up term with `stream/dataset_hours.py`.
 
-### Quality gates and engine-agreement caps
+**VV10 grid.** Treutler level 3 in both programs at both XC levels, set
+explicitly (`NLC_GRID=3`), the default of both programs. Recorded per arm in
+`summary.json` (`vv10_grid`). For C6H12O/rxn5941: GenerativeQC 216,486 points
+(shared with the XC grid at level 3, separate at level 5); GPU4PySCF 216,576
+(`nlcgrids.level` 3). The XC grids differ by the same small count (216,486
+against 216,576 at level 3, 583,326 against 583,424 at level 5).
 
-G3 is fixed at 1e-8 Eh/Bohr. Freeze G4 separately at each XC level by doubling
-the largest tune-block net torque across all four arms and rounding up to
-one significant digit. At each XC level and for each J/K treatment, double
-the largest absolute energy difference and the largest absolute force-component
-difference between the two engines on the tune block. Round each up to one
-significant digit. G4 thresholds and agreement caps are TBD.
+**Re-tune (tune block, 12 streams, 275 configurations per arm, all
+QC-passed; `tune/retune-9d0b83c/`).** Level 3 on notebook `gqc-dft-t1x-1201`,
+level 5 in Job `t1x-wb97mv-retune-l5`. Preliminary configuration-weighted
+labels per GPU hour, GenerativeQC against GPU4PySCF: level 3 DF 1,712 against
+1,385 (1.24), Direct 1,085 against 365 (2.97); level 5 DF 848 against 1,032
+(0.82), Direct 659 against 371 (1.78). From level 3 to level 5 GenerativeQC
+adds about 2.15 s per structure in both arms and GPU4PySCF DF about 0.9 s;
+the cause is under investigation (`remote/run_h100_diag8.sh`) and does not
+change this protocol.
 
-Report agreement and cap exceedances by structure ID for the full measure
-block. If either engine fails to return a G1-converged result, report
-agreement as unavailable for that structure. Exceeding a cap leaves the
-label's QC status unchanged.
+**Quality gates (frozen by the rule written before measure data).** G1, G2
+as before; G3 net force 1e-8 Eh/Bohr; G4 net torque twice the largest tune
+net torque over the four arms at that level, rounded up to one significant
+digit: level 3 1e-3 Eh (tune maximum 4.98e-4), level 5 2e-4 Eh (5.38e-5).
+Files `stream/gates-measure-wb97mv-l3.json`, `stream/gates-measure-wb97mv-l5.json`.
 
-### Device memory
+**Engine-agreement caps** (same rule, per J/K treatment; reported for every
+measure structure, exceedances listed by ID, QC status unchanged): level 3 DF
+4e-8 Eh and 5e-5 Eh/Bohr, Direct 2e-9 Eh and 4e-5 Eh/Bohr; level 5 DF 4e-8 Eh
+and 5e-5 Eh/Bohr, Direct 3e-9 Eh and 5e-5 Eh/Bohr. Tune maxima: level 3 DF
+1.70e-8 / 2.32e-5, Direct 9.6e-10 / 1.54e-5; level 5 DF 1.69e-8 / 2.20e-5,
+Direct 1.37e-9 / 2.04e-5. Files `stream/caps-measure-wb97mv-l{3,5}.json`. The
+DF energy difference of up to about 2e-8 Eh is an implementation-level
+difference between the programs (it stays with tight thresholds) and is
+reported as such.
 
-Record each process's GPU memory after each structure and the peak per arm
-and stream. Also record device-wide sampled peaks within the stream's wall
-interval when sampler data are available. Report observed jumps by structure
-ID, including any jump like the earlier C6H12O/rxn5941 increase. Peaks and
-observed jumps are TBD.
+**Device memory.** Each record carries the process's GPU memory after the
+structure (`device_memory_mib_after`, device-wide fallback
+`gpu_memory_used_mib_after`); each process samples nvidia-smi every 200 ms.
+`stream/memory_peaks.py` reports per-stream peaks and the first structure
+above twice the stream's first value. On the tune block at both levels
+GenerativeQC DF rose from about 2 GB to 11.6 GB (sampled 13.4 GB) at
+`t1x:C6H12O/rxn5941:1941` and stayed there, as on `1cb7b7b16`; no other jump.
+Any jump on the measure block is reported by ID.
 
-### Reference program
-
-Use a fresh GPU4PySCF 1.9.3 installation with gpu4pyscf-libxc 0.9.0,
-CuPy 14.2.0, PySCF 2.15.1, and cutensor-cu12 2.8.1. The re-tune is this
-stack's tune pass.
-
-### GenerativeQC build
-
-Use origin/master at `9d0b83c23`. Run the re-tune on this build.
+**Analysis.** `remote/run_measure_analysis.sh` on the qz CPU notebook:
+`stream_analyze.py`, `engine_agreement.py` with the caps, `memory_peaks.py`,
+`startup_analyze.py`, `dataset_hours.py`, `compare_runs.py` (threads).
+The extension rule above applies per level.

@@ -1,0 +1,111 @@
+{
+  "primary": {
+    "aot_binary_bytes": 45243392,
+    "aot_package_bytes": 45253096,
+    "aot_to_native_ratio": 0.058637574380152435,
+    "architecture": "sm_90",
+    "artifacts": [
+      {
+        "artifact_key": "7bb02c7f1c220c7bcb35ca6bed8f99ec88a0a0b5a7c4485da925a7714bbf72be",
+        "binary_bytes": 45243392,
+        "binary_sha256": "3fa7643af2f2acb34923e2accd7aec14f2528c073d4cf1cd2b5ee5b043d57d02",
+        "code_kinds": [
+          "cubin",
+          "ptx"
+        ],
+        "component_domain": null,
+        "contract_identity": "2bd190035f9b38461a8a431500903df7e62a7b03119fc7f99503d22bc249eefe",
+        "driver_ptx_jit_possible": true,
+        "driver_ptx_jit_required": false,
+        "functional": 3,
+        "library": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-9d0b83c/build/libgenerativeqc_stationary_force.so",
+        "name": "b3lyp_rks",
+        "plan_identity": "4f78872228aeb4d15165d576dcbba68828d4223776be39f7531659424031c9aa",
+        "source_identity": "e65838c9c742b669f2459f687cc3f4d639372762e6b461b8141506863fbe2240",
+        "spin": "unpolarized"
+      },
+      {
+        "artifact_key": "36a2bd73d340178b775182267427c2be8e03c9e8c0eaa835057c81169eb92cd5",
+        "binary_bytes": 45243392,
+        "binary_sha256": "3fa7643af2f2acb34923e2accd7aec14f2528c073d4cf1cd2b5ee5b043d57d02",
+        "code_kinds": [
+          "cubin",
+          "ptx"
+        ],
+        "component_domain": null,
+        "contract_identity": "0f19fb53526566161e3b4cf71faea1adc39aa5f4c802cd47b4d20e42af58a918",
+        "driver_ptx_jit_possible": true,
+        "driver_ptx_jit_required": false,
+        "functional": 4,
+        "library": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-9d0b83c/build/libgenerativeqc_stationary_force.so",
+        "name": "wb97mv_rks",
+        "plan_identity": "08bfb11297671fd964657003cd9b6a01728cc249a558c269f4a194c019ebffe1",
+        "source_identity": "043401003538d30543d2ef179964149a13bb7ce56e32cf1df17d4c25628d3f0a",
+        "spin": "unpolarized"
+      },
+      {
+        "artifact_key": "1e10fb5648b71d6af091fd8769de357c201042964c5e1966f34bedcad55b238e",
+        "binary_bytes": 45243392,
+        "binary_sha256": "3fa7643af2f2acb34923e2accd7aec14f2528c073d4cf1cd2b5ee5b043d57d02",
+        "code_kinds": [
+          "cubin",
+          "ptx"
+        ],
+        "component_domain": [
+          "",
+          "x",
+          "xx",
+          "xy",
+          "xz",
+          "y",
+          "yy",
+          "yz",
+          "z",
+          "zz"
+        ],
+        "contract_identity": "694ff3b508738aa417f9b2f6012af010e6f91345b169f7e42cf7ebbd12e84c4c",
+        "driver_ptx_jit_possible": true,
+        "driver_ptx_jit_required": false,
+        "functional": 3,
+        "library": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-9d0b83c/build/libgenerativeqc_stationary_force.so",
+        "name": "b3lyp_rks_spd",
+        "plan_identity": "4f78872228aeb4d15165d576dcbba68828d4223776be39f7531659424031c9aa",
+        "source_identity": "b12eac2745b7cbf12159033606839ce9bc19be6519a52006f7d07b1d3b59de6a",
+        "spin": "unpolarized"
+      },
+      {
+        "artifact_key": "f1ad924a203ddc401d845f8d066d9a734f6c2572f39c2f0f7db8a29a5d6b9e69",
+        "binary_bytes": 45243392,
+        "binary_sha256": "3fa7643af2f2acb34923e2accd7aec14f2528c073d4cf1cd2b5ee5b043d57d02",
+        "code_kinds": [
+          "cubin",
+          "ptx"
+        ],
+        "component_domain": [
+          "",
+          "x",
+          "xx",
+          "xy",
+          "xz",
+          "y",
+          "yy",
+          "yz",
+          "z",
+          "zz"
+        ],
+        "contract_identity": "d561532a0a41943cafe590c250f4b5bbf03850a0f2c2b0fed903d3c69318353f",
+        "driver_ptx_jit_possible": true,
+        "driver_ptx_jit_required": false,
+        "functional": 4,
+        "library": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-9d0b83c/build/libgenerativeqc_stationary_force.so",
+        "name": "wb97mv_rks_spd",
+        "plan_identity": "08bfb11297671fd964657003cd9b6a01728cc249a558c269f4a194c019ebffe1",
+        "source_identity": "08c735a2ee54d28f994c344a8ff65efe90c16831cc0909b909240d762f386694",
+        "spin": "unpolarized"
+      }
+    ],
+    "directory": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-9d0b83c/build",
+    "manifest_bytes": 9704,
+    "native_library_bytes": 771576800
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "revision": "9d0b83c2337ebe4a94e4bd3b168e50fe0173980a",
+  "tree": "0aaabf17432a2765a2c1868525333b4abd344b79",
+  "source_archive_sha256": "11be55bdcb57103992da5ec5641c5334c23e5dca18eed8602e8dd44abdc20cc5",
+  "native_source_identity": "7b53473e01465f42c09b6428cd2b201699b4ec9d159d77162c5dff795db66f57",
+  "task_files": {
+    "build_task.py": "82e669f095324fc91d1957572bfc1613e5c0690dfd247f0a473160e9655cfdfb",
+    "stage_remote.py": "cfc3051690540b19445989e273b2a62bd3736bcd9f18b182e1fa86af250c0d8f"
+  },
+  "authorization": "User 2026-12-02 in the dft-t1x session: paid qz compute, interactive notebooks and Jobs allowed for the Transition1x wB97M-V experiment (decision relayed by claude-fix-paper)",
+  "protocol": {
+    "build": "origin/master 9d0b83c23 (2026-12-01T22:10:42Z), same flags as build-1cb7b7b, stationary AOT b3lyp_rks;wb97mv_rks",
+    "use": "Transition1x pilot: wB97M-V/6-31G(d) re-tune and formal measurement"
+  }
+}
