@@ -194,6 +194,12 @@ def library(monkeypatch: pytest.MonkeyPatch, policy_library: Any) -> SimpleNames
         generativeqc_precision_candidate_query_v1=(
             policy_library.generativeqc_precision_candidate_query_v1
         ),
+        generativeqc_internal_precision_facade_controls_query_v1=(
+            policy_library.generativeqc_internal_precision_facade_controls_query_v1
+        ),
+        generativeqc_internal_precision_facade_route_query_v1=(
+            policy_library.generativeqc_internal_precision_facade_route_query_v1
+        ),
     )
     install_registry_stub(native, frozenset({"energy"}))
     install_initial_guess_default_stub(native)

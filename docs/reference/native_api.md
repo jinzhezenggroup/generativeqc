@@ -43,7 +43,7 @@ See [capability sources](capabilities.md).
 ## Native KS grid descriptor
 
 The `generativeqc_ks_options` descriptor keeps the same layout across grid
-versions. The [KS grid contract](../user/ks_options.md#prepared-semilocal-ks-model-options)
+versions. The [KS grid reference](ks_grid.md#native-descriptor)
 documents the version-4 defaults, supported elements, level encoding and
 radius-table behavior for native callers as well as Python. It governs the
 `grid_version`, `radial_points`, `angular_polar`, `angular_azimuth` and

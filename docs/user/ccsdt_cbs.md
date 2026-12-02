@@ -214,9 +214,12 @@ amplification without assuming cancellation. For default DZ/TZ extrapolation
 with a DZ correction that sum is approximately `4.196866`.
 
 Python CBS planning queries
-{ref}`generativeqc_cbs_convergence_query_v1 <native-c-generativeqc-cbs-convergence-query-v1>`,
-which allocates the budget and uses the same stopping-policy owner as the
-native correlated solvers. Standalone `Calculator` validates CC ceilings using
+{ref}`generativeqc_cbs_solver_policy_query_v1 <native-c-generativeqc-cbs-solver-policy-query-v1>`,
+which allocates the budget using the native correlated stopping policy, merges
+explicit caller controls, and returns the configured restricted and unrestricted
+solver tolerances, effective limits and default iteration counts. The earlier
+{ref}`generativeqc_cbs_convergence_query_v1 <native-c-generativeqc-cbs-convergence-query-v1>`
+remains the standalone allocation query. Standalone `Calculator` validates CC ceilings using
 `generativeqc_correlation_convergence_query_v1` on its selected library before
 creating a context. Planning also requires an installed native runtime: it uses
 the normal native loader and never computes stopping limits in Python. A library

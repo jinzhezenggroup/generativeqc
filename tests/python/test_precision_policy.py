@@ -54,6 +54,12 @@ def policy_metadata(library: typing.Any, **capabilities: typing.Any) -> SimpleNa
         generativeqc_precision_execution_run_v1=library.generativeqc_precision_execution_run_v1,
         generativeqc_observable_comparison_query_v1=library.generativeqc_observable_comparison_query_v1,
         generativeqc_precision_candidate_query_v1=library.generativeqc_precision_candidate_query_v1,
+        generativeqc_internal_precision_facade_controls_query_v1=(
+            library.generativeqc_internal_precision_facade_controls_query_v1
+        ),
+        generativeqc_internal_precision_facade_route_query_v1=(
+            library.generativeqc_internal_precision_facade_route_query_v1
+        ),
         **capabilities,
     )
 
@@ -87,6 +93,7 @@ def backend(
     class Backend:
         def __init__(self, **options: typing.Any) -> None:
             selector = options.pop("_execution_selector", None)
+            options.pop("_selected_library", None)
             if state.block_auto and options["precision"] == "auto":
                 raise NotImplementedError("unavailable AUTO domain")
             self.options = options
