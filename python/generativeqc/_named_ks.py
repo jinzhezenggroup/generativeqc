@@ -512,6 +512,65 @@ def select_named_program(library: Any, graph: Any, backend: int) -> bytes | None
     return selected.value
 
 
+_DIRECT_CPU_FULL_RANGE_HYBRID_PROGRAMS = frozenset(
+    (
+        b"libxc:pbe0",
+        b"libxc-uks:pbe0",
+        b"pbe0-rks",
+        b"pbe0-uks",
+        b"b3lyp-rks",
+        b"b3lyp-uks",
+    )
+)
+
+_DIRECT_CPU_D3_PROGRAMS = frozenset(
+    (
+        b"libxc:pbe-d3(bj)",
+        b"libxc-uks:pbe-d3(bj)",
+        b"pbe-d3(bj)-rks",
+        b"pbe-d3(bj)-uks",
+        b"libxc:pbe-d3(0)",
+        b"libxc-uks:pbe-d3(0)",
+        b"pbe-d3(0)-rks",
+        b"pbe-d3(0)-uks",
+        b"libxc:pbe0-d3(bj)",
+        b"libxc-uks:pbe0-d3(bj)",
+        b"pbe0-d3(bj)-rks",
+        b"pbe0-d3(bj)-uks",
+        b"b3lyp-d3(bj)-rks",
+        b"b3lyp-d3(bj)-uks",
+    )
+)
+
+_DIRECT_CPU_PACKED_D4_PROGRAMS = frozenset(
+    (
+        b"libxc:pbe-d4(bj-eeq-atm)",
+        b"libxc-uks:pbe-d4(bj-eeq-atm)",
+        b"pbe-d4(bj-eeq-atm)-rks",
+        b"pbe-d4(bj-eeq-atm)-uks",
+    )
+)
+
+_DIRECT_CPU_HYBRID_D4_PROGRAMS = frozenset(
+    (
+        b"libxc:pbe0-d4(bj-eeq-atm)",
+        b"libxc-uks:pbe0-d4(bj-eeq-atm)",
+        b"pbe0-d4(bj-eeq-atm)-rks",
+        b"pbe0-d4(bj-eeq-atm)-uks",
+        b"b3lyp-d4(bj-eeq-atm)-rks",
+        b"b3lyp-d4(bj-eeq-atm)-uks",
+    )
+)
+
+
+def direct_cpu_d3_program(library: Any, graph: Any) -> bytes | None:
+    """Identify a complete native D3 correction with a qualified Direct envelope."""
+    if graph is None:
+        return None
+    program = select_named_program(library, graph, _native.BACKEND_CPU_REFERENCE)
+    return program if program in _DIRECT_CPU_D3_PROGRAMS else None
+
+
 def direct_cpu_d4_program(library: Any, graph: Any) -> bytes | None:
     """Identify a complete native correction with a qualified Direct envelope."""
     if graph is None:
@@ -519,17 +578,27 @@ def direct_cpu_d4_program(library: Any, graph: Any) -> bytes | None:
     program = select_named_program(library, graph, _native.BACKEND_CPU_REFERENCE)
     return (
         program
-        if program
-        in (
-            b"libxc:pbe-d4(bj-eeq-atm)",
-            b"libxc-uks:pbe-d4(bj-eeq-atm)",
-            b"libxc:pbe0-d4(bj-eeq-atm)",
-            b"libxc-uks:pbe0-d4(bj-eeq-atm)",
-            b"b3lyp-d4(bj-eeq-atm)-rks",
-            b"b3lyp-d4(bj-eeq-atm)-uks",
-        )
+        if program in (_DIRECT_CPU_PACKED_D4_PROGRAMS | _DIRECT_CPU_HYBRID_D4_PROGRAMS)
         else None
     )
+
+
+def direct_cpu_host_program(library: Any, graph: Any) -> bytes | None:
+    """Identify a named Direct CPU KS graph admitted by CpuKsDirectHostAdmission."""
+    if graph is None:
+        return None
+    program = select_named_program(library, graph, _native.BACKEND_CPU_REFERENCE)
+    if program is None:
+        return None
+    if (
+        select_cpu_df_energy_program(library, graph) is not None
+        or program in _DIRECT_CPU_FULL_RANGE_HYBRID_PROGRAMS
+        or program in _DIRECT_CPU_D3_PROGRAMS
+        or program in _DIRECT_CPU_PACKED_D4_PROGRAMS
+        or program in _DIRECT_CPU_HYBRID_D4_PROGRAMS
+    ):
+        return program
+    return None
 
 
 def select_cpu_df_energy_program(library: Any, graph: Any) -> bytes | None:

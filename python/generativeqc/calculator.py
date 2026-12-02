@@ -3522,7 +3522,7 @@ class Calculator:
         """Match qualified named Direct CPU KS D3 graphs without a compatibility peer."""
         from generativeqc_compiler.method import D3Spec, DispersionCorrectionPrimitive
 
-        from ._named_ks import select_named_program
+        from ._named_ks import direct_cpu_d3_program
 
         graph = self._resource_dispersion_graph()
         if graph is None:
@@ -3536,26 +3536,26 @@ class Calculator:
             self._ordinary_cpu_direct_context(allow_packed=True)
             and len(corrections) == 1
             and isinstance(corrections[0].specification, D3Spec)
-            and select_named_program(
-                self._library, graph, _native.BACKEND_CPU_REFERENCE
-            )
-            is not None
+            and direct_cpu_d3_program(self._library, graph) is not None
         )
 
     def _direct_cpu_native_d4(self) -> bool:
         """Match the complete correction graph and its seed-free admission scope."""
-        from ._named_ks import direct_cpu_d4_program
+        from ._named_ks import _DIRECT_CPU_PACKED_D4_PROGRAMS, direct_cpu_d4_program
 
-        allow_packed = self._method_name in (
-            "pbe-d4(bj-eeq-atm)-rks",
-            "pbe-d4(bj-eeq-atm)-uks",
-        )
-        return (
-            self._ordinary_cpu_direct_context(allow_packed=allow_packed)
+        if not (
+            self._ordinary_cpu_direct_context(allow_packed=True)
             and self._initial_guess is None
-            and direct_cpu_d4_program(self._library, self._resource_dispersion_graph())
-            is not None
+        ):
+            return False
+        program = direct_cpu_d4_program(
+            self._library, self._resource_dispersion_graph()
         )
+        if program is None:
+            return False
+        if not self._cpu_packed_eri_maximum_bytes:
+            return True
+        return program in _DIRECT_CPU_PACKED_D4_PROGRAMS
 
     def _direct_cpu_sealed_energy_plan(self, options: typing.Any) -> bool:
         """Honor separate energy quotes for qualified native hybrid/D3/D4 models."""

@@ -274,6 +274,67 @@ def test_direct_cpu_ks_host_admission_rejects_unlisted_method() -> None:
         assert pool.snapshot().owner_count == 0
 
 
+def test_private_host_budget_preserves_unqualified_named_ks_route() -> None:
+    """Private ResourceBudget(host_bytes=...) keeps unqualified named KS graphs on the base route."""
+    calculator = Calculator(
+        method="libxc:gga_x_pbe",
+        basis="sto-3g",
+        device="cpu",
+        density_fitting="none",
+        initial_guess=None,
+        ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
+    )
+    probe = calculator.estimate_resources(
+        [H2], properties=("energy",)
+    ).require_feasible()
+    plan = calculator.estimate_resources(
+        [H2],
+        properties=("energy",),
+        budget=ResourceBudget(host_bytes=probe.peak_bytes["host"]),
+    ).require_feasible()
+    with calculator.prepare_batch([H2], resource_plan=plan) as batch:
+        assert not batch._cpu_direct_host_plan
+        item = batch.execute(strict=True, properties=("energy",)).items[0]
+        assert np.isfinite(item.energy)
+
+
+def test_packed_pbe_d4_admission_matches_canonical_method_ir() -> None:
+    """Packed PBE-D4 admission keys off the authenticated catalog program, not _method_name."""
+    from generativeqc_compiler.method import resolve_method
+
+    packed_cap = 1 << 20
+    common: dict[str, Any] = {
+        "basis": "sto-3g",
+        "basis_representation": "spherical",
+        "device": "cpu",
+        "density_fitting": "none",
+        "initial_guess": None,
+        "cpu_packed_eri_maximum_bytes": packed_cap,
+        "ks_options": KsOptions(grid=GridSpec(12, 6, 12)),
+    }
+    named = Calculator(method="pbe-d4(bj-eeq-atm)-rks", **common)
+    canonical = Calculator(
+        method=resolve_method("PBE-D4(BJ-EEQ-ATM)", spin="unpolarized"), **common
+    )
+    hybrid = Calculator(
+        method=resolve_method("PBE0-D4(BJ-EEQ-ATM)", spin="unpolarized"), **common
+    )
+    assert named._direct_cpu_native_d4()
+    assert canonical._direct_cpu_native_d4()
+    assert not hybrid._direct_cpu_native_d4()
+    named_plan = named.estimate_resources(
+        [H2], properties=("energy",)
+    ).require_feasible()
+    canonical_plan = canonical.estimate_resources(
+        [H2], properties=("energy",)
+    ).require_feasible()
+    ks_req = next(r for r in canonical_plan.requests if r.name == "ks")
+    d4_req = next(r for r in canonical_plan.requests if r.name == "d4")
+    assert set(ks_req.identity.observables) == {"energy"}
+    assert '"cpu_force_peer": "forbidden"' in d4_req.identity.schedule
+    assert canonical_plan.peak_bytes["host"] == named_plan.peak_bytes["host"]
+
+
 def test_missing_direct_cpu_host_symbol_does_not_fall_back() -> None:
     with pytest.raises(
         NotImplementedError,

@@ -445,9 +445,8 @@ class PreparedBatch:
             # Implicit calculator budgets also create a plan here; its force
             # authority has the same preparation and replay requirements.
             self._dense_force_plan = native_dense_force_request(request)
-            host_budget_requested = (
-                host_resources is not None
-                or (
+            private_host_budget_requested = host_resources is None and (
+                (
                     resource_plan is not None
                     and resource_plan.budget.host_bytes is not None
                 )
@@ -457,7 +456,7 @@ class PreparedBatch:
                 )
             )
             if (
-                host_budget_requested
+                (host_resources is not None or private_host_budget_requested)
                 and host_hessian_workspace_bytes is None
                 and not self._cpu_df_plan
                 and calculator._device_name == "cpu"
@@ -471,14 +470,27 @@ class PreparedBatch:
                     or not calculator._ks_options.has_nonlocal_correlation
                 )
             ):
-                from ._named_ks import select_named_program
+                if host_resources is not None:
+                    from ._named_ks import select_named_program
 
-                native_graph = calculator.method_ir
-                resource_native_name = resource_native_name or select_named_program(
-                    self._library,
-                    native_graph,
-                    _native.BACKEND_CPU_REFERENCE,
-                )
+                    native_graph = calculator.method_ir
+                    resource_native_name = resource_native_name or select_named_program(
+                        self._library,
+                        native_graph,
+                        _native.BACKEND_CPU_REFERENCE,
+                    )
+                elif resource_native_name is None:
+                    # Private host budgets only opt into the native lease for
+                    # qualified graphs; unqualified graphs keep the base route.
+                    from ._named_ks import direct_cpu_host_program
+
+                    candidate_graph = calculator.method_ir
+                    qualified_name = direct_cpu_host_program(
+                        self._library, candidate_graph
+                    )
+                    if qualified_name is not None:
+                        native_graph = candidate_graph
+                        resource_native_name = qualified_name
             dispersion_request = calculator._dispersion_resource_request(
                 self._systems,
                 request,
@@ -620,15 +632,51 @@ class PreparedBatch:
             and calculator._cpu_r2scan3c_catalog_binding() is not None
         )
 
+        private_direct_host_qualified = False
+        if (
+            host_resources is None
+            and not bound_direct_3c
+            and self.resource_plan is not None
+            and self.resource_plan.budget.host_bytes is not None
+            and resource_native_name is not None
+            and request is not None
+            and hasattr(
+                self._library,
+                "generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1",
+            )
+        ):
+            from ._named_ks import (
+                _DIRECT_CPU_HYBRID_D4_PROGRAMS,
+                direct_cpu_host_program,
+            )
+            from .basis import BasisSet
+
+            basis_has_ecp = isinstance(calculator._basis, BasisSet) and any(
+                element.ecp_core_electrons for element in calculator._basis.elements
+            )
+            private_direct_host_qualified = (
+                direct_cpu_host_program(self._library, native_graph) is not None
+                and "incremental_direct_jk" not in request.identity.schedule
+                and (
+                    not calculator._cpu_packed_eri_maximum_bytes
+                    or (
+                        calculator._basis_representation == _native.BASIS_SPHERICAL
+                        and resource_native_name not in _DIRECT_CPU_HYBRID_D4_PROGRAMS
+                    )
+                )
+                and (
+                    calculator._initial_guess is None
+                    or (native_graph is not None and native_graph.spin == "unpolarized")
+                )
+                and (dispersion_request is None or not basis_has_ecp)
+            )
+
         self._cpu_direct_host_force_plan = "forces" in direct_host_observables
         self._cpu_direct_host_plan = (
             (
                 host_resources is not None
                 or bound_direct_3c
-                or (
-                    self.resource_plan is not None
-                    and self.resource_plan.budget.host_bytes is not None
-                )
+                or private_direct_host_qualified
             )
             and self.resource_plan is not None
             and calculator._device_name == "cpu"
