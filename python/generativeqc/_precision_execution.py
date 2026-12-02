@@ -30,9 +30,11 @@ class PrecisionEvent(IntEnum):
 
 
 class PrecisionFleetEvent(IntEnum):
-    """Fleet-wide candidate launch event, outside the per-item scalar protocol."""
+    """Fleet-wide launch and native-selected independent-owner transitions."""
 
     CANDIDATE_BATCH = 6
+    SUSPEND_CANDIDATE = 7
+    SUSPENSION_FAILURE = 8
 
 
 class PrecisionOutcome(IntEnum):
@@ -200,7 +202,7 @@ def require_candidate_action(library: Any) -> Any:
 def require_precision_fleet(library: Any) -> Any:
     """Require full native per-item transitions before any candidate execution."""
     controller = getattr(
-        library, "generativeqc_internal_precision_fleet_execute_v1", None
+        library, "generativeqc_internal_precision_fleet_execute_v2", None
     )
     if controller is None:
         raise NotImplementedError(
@@ -263,6 +265,8 @@ def run_precision_fleet(
     completed_callbacks = [0] * item_count
     pending = None
     candidate_started = False
+    suspension_attempted = False
+    suspension_succeeded = False
     items: list[PrecisionFleetItem] = []
 
     @_FleetCallback
@@ -273,7 +277,7 @@ def run_precision_fleet(
         decision: Any,
         returned_statuses: Any,
     ) -> int:
-        nonlocal pending, candidate_started
+        nonlocal pending, candidate_started, suspension_attempted, suspension_succeeded
         if pending is not None:
             return 2
         if event_value == PrecisionFleetEvent.CANDIDATE_BATCH:
@@ -315,11 +319,35 @@ def run_precision_fleet(
             pending = sys.exc_info()
             return 2
         try:
-            if event_value not in tuple(int(event) for event in PrecisionEvent):
+            if event_value in (
+                PrecisionFleetEvent.SUSPEND_CANDIDATE,
+                PrecisionFleetEvent.SUSPENSION_FAILURE,
+            ):
+                event = PrecisionFleetEvent(event_value)
+                if event == PrecisionFleetEvent.SUSPEND_CANDIDATE:
+                    if suspension_attempted:
+                        raise PrecisionProtocolError(
+                            "native precision fleet repeated candidate suspension"
+                        )
+                    suspension_attempted = True
+                elif not suspension_attempted or suspension_succeeded:
+                    raise PrecisionProtocolError(
+                        "native precision fleet reported a nonexistent suspension failure"
+                    )
+            elif event_value in tuple(int(event) for event in PrecisionEvent):
+                event = PrecisionEvent(event_value)
+                if event in (
+                    PrecisionEvent.FP64_FALLBACK,
+                    PrecisionEvent.AUDIT,
+                    PrecisionEvent.VERIFY,
+                ) and not suspension_succeeded:
+                    raise PrecisionProtocolError(
+                        "native precision fleet launched an independent owner before suspension"
+                    )
+            else:
                 raise PrecisionProtocolError(
                     "native precision-fleet controller returned an unknown event"
                 )
-            event = PrecisionEvent(event_value)
             event_bit = 1 << event
             attempted_callbacks[index] |= event_bit
             value = operation(index, event, None)
@@ -327,6 +355,16 @@ def run_precision_fleet(
                 raise PrecisionProtocolError(
                     "precision-fleet operation returned an invalid decision"
                 )
+            if event == PrecisionFleetEvent.SUSPENSION_FAILURE:
+                raise PrecisionProtocolError(
+                    "native precision fleet did not receive the shared suspension error"
+                )
+            if event == PrecisionFleetEvent.SUSPEND_CANDIDATE:
+                if value:
+                    raise PrecisionProtocolError(
+                        "candidate suspension returned an invalid decision"
+                    )
+                suspension_succeeded = True
             decision[0] = value
             completed_callbacks[index] |= event_bit
             return 0
@@ -340,7 +378,12 @@ def run_precision_fleet(
             item_errors[index] = error
             return 1
 
-    allowed_events = (1 << (int(PrecisionEvent.VERIFY) + 1)) - 1
+    suspension_bit = 1 << PrecisionFleetEvent.SUSPEND_CANDIDATE
+    allowed_events = (
+        ((1 << (int(PrecisionEvent.VERIFY) + 1)) - 1)
+        | suspension_bit
+        | (1 << PrecisionFleetEvent.SUSPENSION_FAILURE)
+    )
 
     def read_item(index: int) -> PrecisionFleetItem:
         receipt = output[index]
@@ -392,6 +435,8 @@ def run_precision_fleet(
             PrecisionFleetOutcome.PRESERVED_FAILURE: 0,
         }.get(outcome)
         failed_item = outcome == PrecisionFleetOutcome.ITEM_FAILED
+        if expected_events is not None and expected_events:
+            expected_events |= attempted_callbacks[index] & suspension_bit
         if (
             receipt.struct_size != ctypes.sizeof(_FleetItemReceipt)
             or receipt.abi_version != _native.ABI_VERSION
