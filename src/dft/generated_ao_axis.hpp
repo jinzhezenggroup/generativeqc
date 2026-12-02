@@ -1238,5 +1238,72 @@ static inline double axis_nonzero(unsigned angular, unsigned derivative, double 
   }
   return axis_internal_nonzero(angular, derivative, a, x);
 }
+static inline void accumulate_spatial_jets(double radial,
+    const std::array<double, 1>& x_factors, const std::array<double, 1>& y_factors, const std::array<double, 1>& z_factors,
+    std::array<double, 1>& values) {
+  values[0] += (((radial * x_factors[0]) * y_factors[0]) * z_factors[0]);
+}
+static inline void accumulate_spatial_jets(double radial,
+    const std::array<double, 2>& x_factors, const std::array<double, 2>& y_factors, const std::array<double, 2>& z_factors,
+    std::array<double, 4>& values) {
+  const double v0 = radial * x_factors[0];
+  const double v1 = v0 * y_factors[0];
+  values[0] += (v1 * z_factors[0]);
+  values[1] += (((radial * x_factors[1]) * y_factors[0]) * z_factors[0]);
+  values[2] += ((v0 * y_factors[1]) * z_factors[0]);
+  values[3] += (v1 * z_factors[1]);
+}
+static inline void accumulate_spatial_jets(double radial,
+    const std::array<double, 3>& x_factors, const std::array<double, 3>& y_factors, const std::array<double, 3>& z_factors,
+    std::array<double, 10>& values) {
+  const double v0 = radial * x_factors[0];
+  const double v1 = v0 * y_factors[0];
+  const double v2 = radial * x_factors[1];
+  const double v3 = v2 * y_factors[0];
+  const double v4 = v0 * y_factors[1];
+  values[0] += (v1 * z_factors[0]);
+  values[1] += (v3 * z_factors[0]);
+  values[2] += (v4 * z_factors[0]);
+  values[3] += (v1 * z_factors[1]);
+  values[4] += (((radial * x_factors[2]) * y_factors[0]) * z_factors[0]);
+  values[5] += ((v2 * y_factors[1]) * z_factors[0]);
+  values[6] += (v3 * z_factors[1]);
+  values[7] += ((v0 * y_factors[2]) * z_factors[0]);
+  values[8] += (v4 * z_factors[1]);
+  values[9] += (v1 * z_factors[2]);
+}
+static inline void accumulate_spatial_jets(double radial,
+    const std::array<double, 4>& x_factors, const std::array<double, 4>& y_factors, const std::array<double, 4>& z_factors,
+    std::array<double, 20>& values) {
+  const double v0 = radial * x_factors[0];
+  const double v1 = v0 * y_factors[0];
+  const double v2 = radial * x_factors[1];
+  const double v3 = v2 * y_factors[0];
+  const double v4 = v0 * y_factors[1];
+  const double v5 = radial * x_factors[2];
+  const double v6 = v5 * y_factors[0];
+  const double v7 = v2 * y_factors[1];
+  const double v8 = v0 * y_factors[2];
+  values[0] += (v1 * z_factors[0]);
+  values[1] += (v3 * z_factors[0]);
+  values[2] += (v4 * z_factors[0]);
+  values[3] += (v1 * z_factors[1]);
+  values[4] += (v6 * z_factors[0]);
+  values[5] += (v7 * z_factors[0]);
+  values[6] += (v3 * z_factors[1]);
+  values[7] += (v8 * z_factors[0]);
+  values[8] += (v4 * z_factors[1]);
+  values[9] += (v1 * z_factors[2]);
+  values[10] += (((radial * x_factors[3]) * y_factors[0]) * z_factors[0]);
+  values[11] += ((v5 * y_factors[1]) * z_factors[0]);
+  values[12] += (v6 * z_factors[1]);
+  values[13] += ((v2 * y_factors[2]) * z_factors[0]);
+  values[14] += (v7 * z_factors[1]);
+  values[15] += (v3 * z_factors[2]);
+  values[16] += ((v0 * y_factors[3]) * z_factors[0]);
+  values[17] += (v8 * z_factors[1]);
+  values[18] += (v4 * z_factors[2]);
+  values[19] += (v1 * z_factors[3]);
+}
 }
 #undef GENERATIVEQC_AO_AXIS_NOINLINE

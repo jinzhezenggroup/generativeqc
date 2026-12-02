@@ -12,6 +12,7 @@ Write each run to a new directory under `.artifacts/benchmarks/`; output into
 | Correlated/CBS endpoints | `ccsdt_cbs_endpoint.py`, `df_cbs_qm7_endpoint.py`, `ccsdt_prepared_endpoint.py` |
 | Prepared execution and cache behavior | `prepared_lifecycle.py`, `runtime_cache_state.py` |
 | Native DFT force endpoints | `native_dft_force_endpoint.py`, `native_dft_force_audit.py`, `native_dft_force_science_audit.py` |
+| PBE broken-symmetry dissociation qualification (CPU) | `pbe_h2_dissociation.py` |
 | Direct and fitted water Hessian vs GPU4PySCF | `water_hessian_gpu4pyscf.py` |
 | Qualification and publication | `readme_defaults_qualification.py`, `../tools/evidence.py` |
 
@@ -37,6 +38,26 @@ on the same device. When stock Direct CPKS leaves an observable residual, pass
 the input-matched residual-audited receipt with `compare --accuracy-reference`.
 It supplies the numerical oracle only; the reported baseline runtime and stock
 matrix discrepancy still come from unmodified GPU4PySCF.
+
+## PBE H₂ dissociation
+
+With the native CPU library, the Python `stability` extra, and PySCF 2.14.0
+(Libxc 7.0.0), run from the repository root:
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONPATH=python \
+  python -m benchmarks.pbe_h2_dissociation \
+  --output .artifacts/benchmarks/pbe-h2-dissociation/receipt.json
+```
+
+The runner compares RKS and nominal-singlet UKS with independent PySCF E,
+reconverged finite-difference forces on the same moving quadrature, and ⟨S²⟩.
+It requires refusal when the closed-shell control is submitted as the seed for
+the broken branch. It then starts that branch independently, checks stable root
+continuation between its four frames, and gates force-integrated energy changes.
+The JSON records each branch and the refused transition separately. This is a
+PBE/STO-3G H₂ qualification, not a general reaction dataset, hybrid UKS
+stability, a QZ* qualification, or a performance benchmark.
 
 ## Historical experiments
 

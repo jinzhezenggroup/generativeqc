@@ -131,6 +131,7 @@ def _promoted(
         _screening_tolerance=1e-12,
         _precision_mode=precision,
         _ks_options=options,
+        _compiled_user_xc=None,
         _capabilities=_ForceCapabilities(),
         _method=(
             _native.METHOD_PBE_UKS if spin == "polarized" else _native.METHOD_PBE_RKS

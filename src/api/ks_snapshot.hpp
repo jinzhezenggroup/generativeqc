@@ -136,8 +136,9 @@ generativeqc_status generativeqc_ks_snapshot_cpu_nonlocal_compat_gradient_v1(
 generativeqc_status generativeqc_ks_snapshot_cpu_direct_integral_gradient_capacity_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint64_t* bytes);
 /** Publish source-major [H' without residual ECP, Pulay, J, full-range K] from
- * the exact prepared CPU Direct owner. ECP local/nonlocal components remain a
- * separate diagnostic. Work is [owned numeric bytes, shell quartets, primitive
+ * the exact prepared CPU Direct owner. K is zero for a range-separated model;
+ * its SR/LR exchange, VV10, and ECP residuals are separate sources. Work is
+ * [owned numeric bytes, shell quartets, primitive
  * evaluations, screened quartets]; bounds are omitted J/K bounds in Eh/Bohr.
  * Owned bytes exclude recurrence scratch, allocator overhead and the retained
  * SCF owner. Both caller buffers remain untouched on failure. */
@@ -145,6 +146,15 @@ generativeqc_status generativeqc_ks_snapshot_cpu_direct_integral_gradient_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
     std::size_t count, std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count,
     double* omitted_bounds, std::size_t bound_count);
+/** Resolve and quote the live exact CPU range pair without doing integral work. */
+generativeqc_status generativeqc_ks_snapshot_cpu_direct_range_capacity_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint64_t* bytes);
+/** Publish separate source-major erfc and erf terms. Receipt: peak modeled
+ * bytes, then (canonical quartets, primitive records, recurrence evaluations)
+ * for each source. Neither buffer is modified on failure. */
+generativeqc_status generativeqc_ks_snapshot_cpu_direct_range_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::size_t maximum_bytes,
+    double* values, std::size_t count, std::uint64_t* work, std::size_t work_count);
 /** Private density-fitted stationary integral publication. Returns four
  * source-major [H', Pulay, J, K] blocks, with provider-specific scope in work. */
 generativeqc_status generativeqc_ks_snapshot_density_fitted_integral_gradient_v1(

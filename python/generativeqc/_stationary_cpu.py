@@ -405,6 +405,7 @@ def _admit_work(
         * (n * (n + 1) // 2)
         * (n * (n + 1) // 2 + 1)
         // 2,
+        "range_exchange_primitive_record_bound": range_passes * canonical_records,
         "native_fitted_primary_work_excluded": int(native_fitted_integrals),
         "primitive_record_bound": records,
         "primitive_record_budget": max_primitive_records,
@@ -530,6 +531,11 @@ def complete_rks_gradient_diagnostic(
     ecp_budgets = None
     reduction_budget_bytes = 32 << 20
     range_budget_bytes = 256 << 20
+    method_ir = state._source.method_ir
+    range_source_count = sum(
+        type(primitive) is RangeSeparatedExchangePrimitive
+        for primitive in method_ir.primitives
+    )
     direct_integral_capacity = None
     direct_integral_inventory_bytes = 0
     if execution == "native" and component_execution == "native":
@@ -542,12 +548,16 @@ def complete_rks_gradient_diagnostic(
     if native_direct_integrals:
         # The legacy bound still gates admission. The prepared owner folds
         # shell symmetry and accounts for its own work; the only remaining
-        # primitive records here are the unordered nuclear pairs.
+        # primitive records here are the unordered nuclear pairs and any
+        # independent range leaves (native or compatibility providers).
         work.update(
             legacy_direct_primitive_record_bound=work["primitive_record_bound"],
-            primitive_record_bound=basis.natom * (basis.natom - 1) // 2,
+            primitive_record_bound=basis.natom * (basis.natom - 1) // 2
+            + work["range_exchange_primitive_record_bound"],
             ordered_quartets=0,
-            integral_quartet_passes=0,
+            integral_quartet_passes=range_source_count
+            if work["range_exchange_canonical_quartets"]
+            else 0,
         )
     if max_host_bytes is not None:
         from ._cpu_force_resources import cpu_force_inventory
@@ -872,7 +882,7 @@ def complete_rks_gradient_diagnostic(
             )
         elif np.any(native_direct_integral_components[3] != 0):
             raise RuntimeError(
-                "semilocal Direct stationary source published unexpected K"
+                "Direct stationary source published an undeclared full-range K"
             )
         work.update(
             stationary_integral_derivative_route="prepared-direct-cpu",
@@ -892,6 +902,7 @@ def complete_rks_gradient_diagnostic(
 
     range_native = None
     native_mixed = None
+    native_direct_range = None
     fitted_range = bool(plan.range_exchange_primitives) and bool(
         getattr(state._source, "range_density_fitted", False)
     )
@@ -906,7 +917,33 @@ def complete_rks_gradient_diagnostic(
                     range_exchange_packaged_aot_plans=0,
                     range_exchange_runtime_compilations=0,
                 )
-    if plan.range_exchange_primitives and not fitted_range and native_mixed is None:
+    if (
+        execution == "native"
+        and not native_fitted_integrals
+        and len(plan.range_exchange_primitives) == 2
+        and {primitive.operator for primitive in plan.range_exchange_primitives}
+        == {"short-range", "long-range"}
+    ):
+        consume_range = getattr(state._source, "cpu_direct_range_derivatives", None)
+        if callable(consume_range):
+            native_direct_range = consume_range(natom, range_budget_bytes)
+        if native_direct_range is not None:
+            sources, receipt = native_direct_range
+            components["exchange_short_range"], components["exchange_long_range"] = (
+                sources
+            )
+            work.update(receipt)
+            work.update(
+                range_exchange_native_route="prepared-cpu-direct",
+                range_exchange_packaged_aot_plans=0,
+                range_exchange_runtime_compilations=0,
+            )
+    if (
+        plan.range_exchange_primitives
+        and not fitted_range
+        and native_mixed is None
+        and native_direct_range is None
+    ):
         range_native = RangeExchangeExecutor(
             basis,
             cache,
@@ -1120,9 +1157,11 @@ def complete_rks_gradient_diagnostic(
         and nonlocal_budget_bytes
         and state._source.nonlocal_density_policy is not None
     ):
-        compact_nonlocal = state._source.cpu_nonlocal_compat_gradient(
-            tile_points, nonlocal_budget_bytes
-        )
+        options = state._source._batch._calculator._ks_options
+        if nonlocal_budget_bytes <= options.nonlocal_memory_budget_bytes:
+            compact_nonlocal = state._source.cpu_nonlocal_compat_gradient(
+                tile_points, nonlocal_budget_bytes
+            )
     if compact_nonlocal is not None:
         values, usage = compact_nonlocal
         for source, value in zip(
@@ -1166,7 +1205,7 @@ def complete_rks_gradient_diagnostic(
     contract.validate(state)  # No partial publication after replay/failure/replacement.
     range_records = (
         work["native_range_primitive_records"]
-        if native_mixed is not None
+        if native_mixed is not None or native_direct_range is not None
         else 0
         if range_native is None
         else range_native.records
@@ -1184,7 +1223,7 @@ def complete_rks_gradient_diagnostic(
         work["range_exchange_recurrence_evaluations"] = (
             range_native.recurrence_evaluations
         )
-    elif native_mixed is not None:
+    elif native_mixed is not None or native_direct_range is not None:
         work["range_exchange_primitive_records"] = work[
             "native_range_primitive_records"
         ]

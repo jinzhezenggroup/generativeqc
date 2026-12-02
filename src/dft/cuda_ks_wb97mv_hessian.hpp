@@ -130,7 +130,13 @@ generativeqc_status admit_cuda_hessian_exact_jk(const CudaWb97mvJkOptions& optio
  * A dense-only owner may retain Cartesian-only providers; a combined owner
  * must also support arbitrary nuclear directions.
  */
-enum class CudaKsWb97mvHessianMode { action_only, dense_and_action, dense_only };
+enum class CudaKsWb97mvHessianMode {
+  action_only,
+  dense_and_action,
+  dense_only,
+  /** Correctness-only override; capability, capacity and physical audit still apply. */
+  dense_only_force_projection_for_testing,
+};
 
 enum class CudaKsWb97mvHessianStatus { failed, response_not_converged, converged };
 

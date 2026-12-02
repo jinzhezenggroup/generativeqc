@@ -312,8 +312,13 @@ Many individually sub-limit files cannot
 bypass this aggregate guard;
 classification exceptions cannot waive it. Permanent fixtures under
 `tests/reference_data/`, `tests/data/`, audited `upstream/` sources and
-`manifests/` provenance are not counted. Changing the budget is an explicit policy review, not an automatic
-response to another benchmark dump.
+`manifests/` provenance are not counted. Reduce unnecessary storage first.
+An increase requires a separate policy PR with no `benchmarks/results/`
+changes. Record `benchmark_results_budget_approval` in the policy with
+`previous_bytes`, `approved_bytes` and an `owner_approval` permalink to a
+GitHub comment or review explicitly approving the new ceiling. CI compares
+against the tested base and checks the record and separation offline. Policy
+reviewers must verify the approver's authority and the linked approval text.
 
 The 2026-09-21 checkout trim moves 15 non-test-consumed legacy evidence archives
 (4,840,512 bytes) out of the current tree while preserving exact
@@ -360,10 +365,12 @@ a change-budget waiver. Changed bytes invalidate the old justification. Such
 entries never waive the hard 1 MiB file cap, the checkout aggregate limit, or any
 scientific acceptance criterion. A policy edit is itself part of PR review.
 
-New or modified JSON containing nonempty `launch_records` or Chrome-style
-`traceEvents` arrays also needs an exact-hash retention justification, even when
-renamed `summary.json`. These are narrowly identified profiler payloads, not a
-ban on numerical arrays, NPZ inputs, unsuccessful trials, or negative results.
+New or modified JSON or JSONL (plain, gzip or XZ) containing nonempty
+`launch_records` or Chrome-style `traceEvents` arrays, or embedding `.txt`
+process logs as strings in a `process_output` object, needs an exact-hash
+retention justification. Renaming the file to `summary.json` does not evade
+the check. This does not cover numerical arrays, NPZ inputs, structured
+failure diagnoses, unsuccessful trials, or negative results.
 An unchanged historical payload does not retroactively fail this new-change
 check. Other legacy formats still require human audit; passing this storage
 check is not proof of complete scientific provenance.

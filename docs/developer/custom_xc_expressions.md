@@ -251,10 +251,16 @@ forces include the matching stationary XC response, moving quadrature and
 partition weights, overlap/Pulay, one-electron, Coulomb and nuclear terms.
 Prepared batch replay uses the same point program after geometry changes.
 
-The current molecular domain is POSIX CPU, binary64, Direct Coulomb,
-all-electron, and subject to the native grid, basis, convergence and stationary
-work bounds. Density fitting, mixed precision, preliminary SCF, extra
-exchange/dispersion, and second-order molecular response are not supported.
+The CPU molecular domain is POSIX, binary64, all-electron, and subject to
+native grid, basis, convergence and stationary work bounds. RKS and UKS admit
+Direct Coulomb. RKS also admits explicit `density_fitting="cpu"` with an
+explicit `auxiliary_basis`; both orbital and auxiliary bases must be Cartesian
+and all-electron. The prepared native fitted Coulomb owner supplies the
+physical J and its analytic metric and three-center derivative. The compiled
+XC expression is unchanged: a fit does not select a named functional or
+revert to Direct. Automatic fitting, fitted UKS, mixed precision, preliminary
+SCF, extra exchange/dispersion and second-order molecular response are not
+supported by this API.
 Nonfinite features/outputs and negative rho/tau fail without clipping or
 publishing successful results. There is no Python SCF callback, post-SCF
 substitution, or reference fallback. The explicit C++ compile needs the normal
@@ -294,8 +300,9 @@ calculator = Calculator(method=method, basis="sto-3g", device="cuda")
 CUDA accepts an architecture-matched `sm_120` module and uses the same
 Direct, strict-FP64, all-electron contract. For explicitly compiled user
 formulas the original features, including an empty UKS spin, enter the evaluator
-without Libxc work-density projection. Analytic forces also require an s/p orbital basis,
-a three-iteration grid partition and a packaged staged stationary consumer
+without Libxc work-density projection. Analytic forces admit s/p orbital bases
+and Cartesian d shells, with a three-iteration grid partition and a packaged
+staged stationary consumer
 for the requested ingredient layout and spin. With a reduced build inventory,
 an energy-only CUDA calculation can work even when no force consumer is linked;
 an explicit force request then raises rather than running on CPU.

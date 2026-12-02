@@ -298,7 +298,9 @@ macro(generativeqc_register_host_generated_sources target)
 
   set(_native_range_force_outputs "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_native_range_force.hpp")
   if(GENERATIVEQC_ENABLE_STATIONARY_CPU_FORCE_AOT)
-    list(APPEND _native_range_force_outputs "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_native_range_force.cpp")
+    list(APPEND _native_range_force_outputs
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_native_range_force.cpp"
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_native_short_range_force.cpp")
   endif()
   generativeqc_register_generated_sources(
     NAME generativeqc_native_range_force_codegen

@@ -212,7 +212,7 @@ once under their owner; overlap of phases models concurrent residency.
 
 `HostResources` takes an effective unsigned 64-bit cap for the modeled shared
 host capacity of admitted CPU DF-KS, Direct CPU KS Hessian, and
-[Direct CUDA KS energy/force batches](../user/ks_options.md).
+[Direct CUDA KS energy/force batches](../maintainer/ks_resource_plans.md#direct-cuda-ks).
 `HostResourceSnapshot` reports the
 cap, total retained bytes, largest serialized workspace and live owner count.
 These counts are not allocator measurements or process RSS.
@@ -447,8 +447,9 @@ mapping; preserve the declared metric when consuming adjoints.
 `extensions.tensor.execute` defaults to independent NumPy CPU reference
 execution. Optional namespace validation is limited to explicitly portable
 primitives; it is not a production execution plan. `compile` is an explicit
-CPU-only `mode="jit"` action with lazy toolchain activation and bounded resource
-admission. A compiler-cache launcher is required on a cache miss; artifact hits
+`mode="jit"` action with lazy toolchain activation and bounded resource
+admission. It supports CPU and the [bounded FP64 CUDA extension](../developer/extensions.md#tensorir)
+with explicit `cuda_arch="sm_120"`. A compiler-cache launcher is required on a cache miss; artifact hits
 do not require compilation. `compile_capabilities` lowers/inspects without
 probing a compiler or creating cache artifacts. Its `compilable` result proves
 lowerability within requested bounds, not installed toolchains or validated
@@ -755,7 +756,10 @@ membership. The CPU point bridge remains unscaled semilocal; CUDA also requires
 generated component-scaling capability for non-unit X/C weights and admits
 authenticated full-range exact exchange. CUDA `solve` defaults to the native
 resident single-RHS endpoint; explicit `solve_resident` requires CUDA. Generic
-`solve(response, ...)` and blocked/recycled `solve_many` retain host vectors.
+`solve(response, ...)`, blocked `solve_many`, and recycled calls outside the
+native host admission gate retain host vectors. Eligible automatic CPU recycled
+`solve_many` calls use the native sequence controller; Python continues to own
+their validated physical callbacks and result publication.
 Tau, range-separated exchange, nonlocal, DF and ECP response sources remain
 unsupported. This is not blanket support for arbitrary functionals or spin.
 See [native response backend boundaries](../developer/response_backends.md).

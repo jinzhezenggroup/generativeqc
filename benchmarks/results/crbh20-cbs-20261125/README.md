@@ -97,9 +97,11 @@ hashes recorded by each job and binds them to the retained raw bundles and
 CRBH20 input projection. The CRBH20 coordinates, references and canonical
 anchor selections were verified against the original acquisition. The
 retained input subset and scoped driver copies have their own file identities.
-The two GPU bundles are byte-identical to the acquisition copies. The CPU
-bundle substitutes an interpreter installation prefix in stack traces.
-Its scientific journal and original acquired-file digests are preserved.
+The bundles retain all journal rows, acquired-file digests and, for the CPU
+run, bounded watchdog phase counts. A watchdog sample indicates where the
+process was observed, not why it failed. The full process logs are not packed;
+keep them in ignored scratch. The ledger pins the prior published archives in
+Git for optional inspection, including the CPU copy with redacted stack paths.
 
 The drivers describe the acquisition protocol for the pinned source. Use
 [prepare_inputs.py](prepare_inputs.py) to regenerate the CRBH20 input plan

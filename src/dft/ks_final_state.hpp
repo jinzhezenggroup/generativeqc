@@ -57,6 +57,8 @@ struct KsPhysicalState {
   EnergyComponents components;
   double reported_energy{};
   double physical_residual{};
+  /** Set by the physical solve owner only when integer root following was active. */
+  bool root_followed{};
 };
 
 /** Canonical frame produced from the physical non-DIIS Fock. */
