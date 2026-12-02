@@ -1351,8 +1351,6 @@ class Calculator:
                 precision: str,
                 controls: dict[str, float],
                 budget: typing.Any = None,
-                *,
-                legacy_ks_transport: bool = False,
             ) -> None:
                 """Validate an unpublished execution against the same resolved model.
 
@@ -1390,21 +1388,6 @@ class Calculator:
                     self.__dict__.update(model_attributes)
                     self._precision_mode = mode
                     self._application_precision_budget = budget
-                    if legacy_ks_transport:
-                        options = self._ks_options
-                        self._ks_options = replace(
-                            options,
-                            _precision_budget=(
-                                budget.energy_abs,
-                                budget.force_max_abs,
-                                budget.force_rms or 0.0,
-                            ),
-                        )
-                        # replace() clears init=False scientific resolution.
-                        object.__setattr__(
-                            self._ks_options, "_method_ir", options._method_ir
-                        )
-                        self._application_precision_budget = None
                     for name, value in selected_controls.items():
                         setattr(self, "_" + name, value)
                     self._initialize_execution(
@@ -3226,12 +3209,12 @@ class Calculator:
         template_create = getattr(
             self._library, "generativeqc_system_create_basis_template_v1", None
         )
-        use_template = (
-            template_create is not None
-            and isinstance(selected_basis, BasisSet)
-            and not correlation_auxiliary
-        )
+        use_template = isinstance(selected_basis, BasisSet) and not correlation_auxiliary
         if use_template:
+            if template_create is None:
+                raise RuntimeError(
+                    "selected native library lacks generativeqc_system_create_basis_template_v1"
+                )
             descriptor = _native.SystemDescriptor(
                 struct_size=ctypes.sizeof(_native.SystemDescriptor),
                 abi_version=_native.ABI_VERSION,

@@ -201,3 +201,42 @@ def install_registry_stub(
         install_correlation_policy_stub(library)
     if not hasattr(library, "generativeqc_scf_defaults_query_v1"):
         install_scf_defaults_stub(library)
+
+
+
+def raw_basis_template_oracle(library: Any, basis: Any) -> Any:
+    """Explicit independent CPU reference adapter; never used by the facade."""
+    from generativeqc import Atom
+
+    def create(context: Any, descriptor: Any, template: Any, output: Any) -> int:
+        del template
+        raw = _native.SystemDescriptor.from_buffer_copy(
+            ctypes.string_at(descriptor, ctypes.sizeof(_native.SystemDescriptor))
+        )
+        atoms = tuple(
+            Atom(atom.atomic_number, (atom.x, atom.y, atom.z))
+            for atom in raw.atoms[: raw.atom_count]
+        )
+        shells = basis.shells_for(atoms)
+        descriptors = []
+        primitives = []
+        for shell in shells:
+            descriptors.append(
+                _native.ShellDescriptor(
+                    shell.atom_index,
+                    shell.angular_momentum,
+                    len(primitives),
+                    len(shell.primitives),
+                )
+            )
+            primitives.extend(
+                _native.PrimitiveDescriptor(p.exponent, p.coefficient)
+                for p in shell.primitives
+            )
+        shell_array = (_native.ShellDescriptor * len(descriptors))(*descriptors)
+        primitive_array = (_native.PrimitiveDescriptor * len(primitives))(*primitives)
+        raw.shells, raw.shell_count = shell_array, len(shell_array)
+        raw.primitives, raw.primitive_count = primitive_array, len(primitive_array)
+        return library.generativeqc_system_create(context, ctypes.byref(raw), output)
+
+    return create

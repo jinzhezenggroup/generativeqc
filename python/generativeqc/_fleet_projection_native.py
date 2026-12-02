@@ -2,8 +2,8 @@
 
 The frontend transports explicit geometry/policy and presents detached metadata.
 It never exports a source density or prepares overlap/projection work on this path.
-Missing protocols/custom policies/unsupported metadata retain explicit compatibility;
-an admitted native failure never retries it.
+Custom policies/unsupported metadata retain explicit compatibility;
+a missing selected protocol or an admitted native failure never retries it.
 """
 
 from __future__ import annotations

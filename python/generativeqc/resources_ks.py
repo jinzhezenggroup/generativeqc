@@ -656,8 +656,9 @@ def _cuda_leaf_inventory(
     rebuild_range: bool = False,
     nonlocal_limit: int | None = None,
     wb97mv: bool = False,
+    _reference_v1: bool = False,
 ) -> typing.Any:
-    """Query the existing allocator-owned leaves without composing lifetimes."""
+    """Query allocator-owned leaves; old metadata is an explicit reference only."""
     orbital = item["orbital"]
     nonlocal_host = extra_quadrature = 0
     if nonlocal_limit is not None:
@@ -720,16 +721,12 @@ def _cuda_leaf_inventory(
     else:
         query = getattr(library, "generativeqc_resource_ks_cuda_v2", None)
         selector = functional_code
-        if query is None:
-            if functional_code >= 0x30000 or requires_tau:
-                raise NotImplementedError(
-                    "tau-dependent CUDA KS planning requires point-program allocation inventory v2"
-                )
+        if query is None and _reference_v1 and functional_code < 0x30000 and not requires_tau:
             query = getattr(library, "generativeqc_resource_ks_cuda_v1", None)
             selector = int(requires_first_ao_derivatives)
         if query is None:
             raise NotImplementedError(
-                "native library has no KS CUDA allocation inventory v1/v2"
+                "selected CUDA KS planning requires point-program allocation inventory v2"
             )
         args = (
             orbital["nbf"],
@@ -814,8 +811,8 @@ def _cuda_leaf_inventory(
 def _cuda_item_inventory(
     library: typing.Any, item: typing.Any, **options: typing.Any
 ) -> typing.Any:
-    """Retain explicit per-item compatibility for libraries without composition."""
-    leaf = _cuda_leaf_inventory(library, item, **options)
+    """Independent per-item metadata reference, not a prepared-fleet route."""
+    leaf = _cuda_leaf_inventory(library, item, _reference_v1=True, **options)
     orbital = item["orbital"]
     cartesian_aos, shells = orbital["cartesian_nbf"], orbital["shells"]
     one_electron = byte_product(
@@ -2588,19 +2585,10 @@ def ks_resource_request(
                 **device_options,
             )
             if native_device is None:
-                if library is not None:
-                    raise _MissingCudaKsInventory(
-                        "selected CUDA KS plans require native device fleet composition"
-                    )
-                device = [
-                    _cuda_item_inventory(library, item, **device_options)
-                    for item in items
-                ]
-                if model.xc_schedule == "host_unfused":
-                    for item in device:
-                        item["xc"] = 0
-            else:
-                device, device_totals = native_device
+                raise _MissingCudaKsInventory(
+                    "selected CUDA KS plans require native device fleet composition"
+                )
+            device, device_totals = native_device
             if cuda_nonlocal:
                 estimates.append(
                     ResourceEstimate(

@@ -75,7 +75,7 @@ def backend(
         live=None,
         block_auto=False,
         auto_properties=None,
-        transport_v2=False,
+        transport_v2=True,
         fock_precision=False,
         standard_convergence=False,
         missing_admission=False,
@@ -112,8 +112,9 @@ def backend(
             self._application_precision_budget = options.get(
                 "_application_precision_budget"
             )
-            if state.transport_v2:
-                self._library.generativeqc_application_precision_version_v2 = lambda: 2
+            self._library.generativeqc_application_precision_version_v2 = (
+                (lambda: 2) if state.transport_v2 else None
+            )
             if state.fock_precision:
                 self._library.generativeqc_application_fock_precision_version_v2 = (
                     lambda: 2
@@ -152,28 +153,12 @@ def backend(
                     precision: str,
                     controls: dict,
                     budget: typing.Any = None,
-                    *,
-                    legacy_ks_transport: bool = False,
                 ) -> None:
                     """Inject admission outcomes, not a second model resolver."""
                     if precision == "auto" and state.block_auto:
                         raise NotImplementedError("unavailable AUTO domain")
                     self.options = {**self.options, "precision": precision, **controls}
                     self._application_precision_budget = budget
-                    if legacy_ks_transport:
-                        original = self._ks_options
-                        self._ks_options = replace(
-                            original,
-                            _precision_budget=(
-                                budget.energy_abs,
-                                budget.force_max_abs,
-                                budget.force_rms or 0.0,
-                            ),
-                        )
-                        object.__setattr__(
-                            self._ks_options, "_method_ir", original._method_ir
-                        )
-                        self._application_precision_budget = None
                     for name, value in controls.items():
                         setattr(self, "_" + name, value)
                     if precision == "auto" and state.auto_properties is not None:
@@ -1118,7 +1103,8 @@ def test_budget_selects_native_arithmetic_without_a_profile_privilege(
     )
     output = calculator.singlepoint(ATOMS)
     report = output.precision_validation
-    assert calculator._candidate._ks_options._precision_budget == (2e-5, 4e-4, 0)
+    assert calculator._candidate._application_precision_budget == budget
+    assert calculator._candidate._ks_options._precision_budget is None
     assert report.status == "qualified_strict_final" and report.solve_count == 1
     assert report.target is None and report.errors == () and report.budget == budget
     assert report.scope == "qualification_not_per_call_observable_audit"
@@ -1216,22 +1202,28 @@ def test_arithmetic_budget_is_not_a_target_accuracy_audit() -> None:
         assert PrecisionPolicy(profile, budget=budget).budget == budget
 
 
-@pytest.mark.parametrize("transport_v2", (False, True))
+def test_missing_current_budget_transport_refuses_legacy_retry(
+    backend: SimpleNamespace,
+) -> None:
+    backend.transport_v2 = False
+    with pytest.raises(NotImplementedError, match="application precision transport v2"):
+        PrecisionCalculator(method="pbe0-rks", device="cuda", policy="fast")
+    assert backend.calls == []
+
+
 @pytest.mark.parametrize("tight_controls", (False, True))
 @pytest.mark.parametrize("tight_budget", (False, True))
 def test_equal_targets_select_equal_execution_across_presets(
     backend: SimpleNamespace,
-    transport_v2: bool,
     tight_controls: bool,
     tight_budget: bool,
 ) -> None:
     """The target contract, not its preset spelling, selects the native route.
 
-    Exercise both current and KS transports, actual native budget selection,
+    Exercise the current method transport, actual native budget selection,
     and independently tighter SCF ceilings. A scalar SCF tolerance is not an
     authorization to infer a force-error allowance.
     """
-    backend.transport_v2 = transport_v2
     backend.fock_precision = True
     budget = (
         TargetErrorBudget(1e-9, 1e-7, 3e-8)

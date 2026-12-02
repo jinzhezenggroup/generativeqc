@@ -704,8 +704,7 @@ class CCSDTCBSCalculator:
         ``preconvergence`` selects bounded DF-CCSD/Lambda auxiliary warmup
         independently of final stopping limits: ``mixed``, ``fp64`` or ``auto``.
         Auto uses native shape admission on supported fitted CUDA owners;
-        older libraries retain their legacy schedule. The ``fp64`` policy
-        keeps FP64 warmup.
+        the current transport is required. The ``fp64`` policy keeps FP64 warmup.
         """
         from .precision_policy import PrecisionPolicy
 

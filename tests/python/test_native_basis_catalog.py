@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from generativeqc import Calculator, _basis_builtin, _model_resolution, _native
 from generativeqc.profiles import canonical_hash
+from tools.generativeqc_validation.native_registry_stub import raw_basis_template_oracle
 
 if TYPE_CHECKING:
     from conftest import NativeCxx
@@ -132,9 +133,9 @@ def test_only_exact_snapshots_are_recognized_without_loading_native(
 class ExplicitBasisLibrary:
     """Keep supplied records on their own route, never the bundled catalog."""
 
-    def __init__(self, library: Any, *, raw_descriptor: bool = False) -> None:
+    def __init__(self, library: Any, *, raw_oracle: Any = None) -> None:
         self.library = library
-        self.raw_descriptor = raw_descriptor
+        self.raw_oracle = raw_oracle
 
     def __getattr__(self, name: str) -> Any:
         if name in {
@@ -144,10 +145,10 @@ class ExplicitBasisLibrary:
         }:
             raise AssertionError("caller-owned basis selected the bundled catalog")
         if (
-            self.raw_descriptor
+            self.raw_oracle is not None
             and name == "generativeqc_system_create_basis_template_v1"
         ):
-            raise AttributeError(name)
+            return raw_basis_template_oracle(self.library, self.raw_oracle)
         return getattr(self.library, name)
 
 
@@ -170,7 +171,7 @@ def test_native_and_explicit_data_agree_across_complete_ragged_lifecycles(
         ),
         device="cpu",
     )
-    explicit._library = ExplicitBasisLibrary(explicit._library, raw_descriptor=True)
+    explicit._library = ExplicitBasisLibrary(explicit._library, raw_oracle=explicit._basis)
     with (
         native.prepare_batch(systems, warm_start=True) as planned_native,
         explicit.prepare_batch(systems, warm_start=True) as planned_explicit,

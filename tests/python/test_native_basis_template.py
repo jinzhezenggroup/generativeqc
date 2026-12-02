@@ -25,6 +25,7 @@ from generativeqc import (
 )
 from generativeqc._basis_native import NativeBasisTemplate
 from generativeqc.ecp import resolve_ecp
+from tools.generativeqc_validation.native_registry_stub import raw_basis_template_oracle
 
 if TYPE_CHECKING:
     from conftest import NativeCxx
@@ -250,11 +251,13 @@ class LibraryView:
         library: Any,
         *,
         legacy: bool = False,
+        raw_oracle: Any = None,
         reject: bool = False,
         forbid_expanded: bool = False,
     ) -> None:
         self.library = library
         self.legacy = legacy
+        self.raw_oracle = raw_oracle
         self.reject = reject
         self.forbid_expanded = forbid_expanded
 
@@ -262,6 +265,8 @@ class LibraryView:
         if name == "generativeqc_system_create_basis_template_v1":
             if self.legacy:
                 raise AttributeError(name)
+            if self.raw_oracle is not None:
+                return raw_basis_template_oracle(self.library, self.raw_oracle)
             if self.reject:
                 return self.rejected
         if self.forbid_expanded and name in {
@@ -309,7 +314,7 @@ def test_general_templates_exact_budget_ragged_replay_and_recovery(
         **options, resource_budget=ResourceBudget(host_bytes=plan.peak_bytes["host"])
     )
     native._library = LibraryView(native._library, forbid_expanded=True)
-    legacy._library = LibraryView(legacy._library, legacy=True)
+    legacy._library = LibraryView(legacy._library, raw_oracle=basis)
     with (
         native.prepare_batch(
             systems, charges=charges, multiplicities=multiplicities
@@ -355,3 +360,13 @@ def test_unused_unqualified_element_metadata_does_not_change_the_selected_model(
     expected = Calculator(basis=base, device="cpu").singlepoint(H2)
     assert actual.energy == expected.energy
     np.testing.assert_array_equal(actual.forces, expected.forces)
+
+
+
+def test_selected_template_abi_is_required() -> None:
+    calculator = Calculator(basis=custom_basis("cartesian"), device="cpu")
+    calculator._library = LibraryView(
+        calculator._library, legacy=True, forbid_expanded=True
+    )
+    with pytest.raises(RuntimeError, match="generativeqc_system_create_basis_template_v1"):
+        calculator.prepare_batch([H2])

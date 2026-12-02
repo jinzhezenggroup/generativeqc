@@ -597,9 +597,11 @@ class PrecisionCalculator:
                 "generativeqc_application_precision_version_v2",
                 None,
             )
-            if device == "cuda" and (
-                calculator._ks_options is not None or method_transport is not None
-            ):
+            if device == "cuda":
+                if method_transport is None or method_transport() != 2:
+                    raise NotImplementedError(
+                        "selected native library lacks current application precision transport v2"
+                    )
                 fock_controls = _budget_fock_controls(
                     calculator, policy.budget, requested
                 )
@@ -614,8 +616,6 @@ class PrecisionCalculator:
                     if resolved_ks is not None and (fock_controls or not nonlocal_scf)
                     else ("fp64",)
                 )
-                if method_transport is None:
-                    precisions = ("auto",)
                 # Transport does not confer arithmetic admission. In particular,
                 # strict SCF may still own budget-qualified derivative consumers.
                 for precision in precisions:
@@ -624,14 +624,13 @@ class PrecisionCalculator:
                             precision,
                             fock_controls,
                             policy.budget,
-                            legacy_ks_transport=method_transport is None,
                         )
                     except NotImplementedError:
                         continue
                     self._candidate_precision = precision
                     self._budget_native = True
                     self._budget_fock = bool(fock_controls) and precision == "auto"
-                    self._budget_transport_v2 = method_transport is not None
+                    self._budget_transport_v2 = True
                     break
                 else:
                     self._route_reasons.append(
