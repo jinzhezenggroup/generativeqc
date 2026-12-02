@@ -1,0 +1,97 @@
+{
+ "schema": "t1x-dft-pilot-residuals/1",
+ "default_root": "runs/quick5/resid-b3lyp-gqc-tight",
+ "tight_root": "runs/quick4/resid-b3lyp-tight",
+ "reference": {
+  "arm": "gpu4pyscf-df",
+  "settings": {
+   "conv_tol": 1e-12,
+   "conv_tol_grad": 1e-08,
+   "policy": null,
+   "method": null,
+   "xc": "B3LYP"
+  },
+  "structures": 95,
+  "returned": 95,
+  "converged": 95,
+  "iterations": {
+   "min": 14,
+   "p50": 20.0,
+   "max": 39
+  },
+  "seconds_mean": 3.288095003150796,
+  "residuals": {
+   "final_orbital_gradient_norm": {
+    "n": 95,
+    "p50": 7.380914568320249e-09,
+    "max": 9.961230715676464e-09
+   },
+   "final_orbital_gradient_max": {
+    "n": 95,
+    "p50": 1.6384287737992966e-09,
+    "max": 3.372863838137968e-09
+   },
+   "final_commutator_max": {
+    "n": 95,
+    "p50": 1.8762192355303853e-09,
+    "max": 3.7228166105407468e-09
+   }
+  }
+ },
+ "default_arms": {
+  "gqc-df": {
+   "settings": {
+    "conv_tol": null,
+    "conv_tol_grad": null,
+    "policy": "standard",
+    "method": "b3lyp-rks",
+    "xc": null
+   },
+   "structures": 95,
+   "returned": 95,
+   "converged": 95,
+   "iterations": {
+    "min": 19,
+    "p50": 23.0,
+    "max": 33
+   },
+   "seconds_mean": 0.7526491292213139,
+   "residuals": {
+    "final_energy_change": {
+     "n": 95,
+     "p50": 6.719255509771883e-14,
+     "max": 3.867426085632927e-13
+    },
+    "final_density_rms": {
+     "n": 95,
+     "p50": 2.8009814671600917e-12,
+     "max": 1.406311232616159e-11
+    },
+    "final_physical_residual_rms": {
+     "n": 95,
+     "p50": 3.808554973992916e-12,
+     "max": 1.0376459394518203e-11
+    },
+    "final_physical_residual_max": {
+     "n": 95,
+     "p50": 3.808554973992916e-12,
+     "max": 1.0376459394518203e-11
+    },
+    "final_density_change_max": {
+     "n": 95,
+     "p50": 2.8009814671600917e-12,
+     "max": 1.406311232616159e-11
+    }
+   },
+   "against_reference": {
+    "structures": 95,
+    "energy_max_abs": 4.1382008930668235e-11,
+    "energy_p50_abs": 8.01492205937393e-12,
+    "force_component_max_abs": 1.6674948533079714e-08,
+    "force_component_rms": 1.1146582560187095e-09,
+    "force_structure_max_p50": 2.021382172756603e-09
+   }
+  }
+ },
+ "between_default_arms": {}
+}

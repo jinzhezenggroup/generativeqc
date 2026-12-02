@@ -125,19 +125,41 @@ rotational invariance. Reproducing the dataset takes precedence, so level 3
 is primary. Each level has its own gates, set from its own net-torque
 distribution and frozen together before the first measure process.
 
-**Open**, each chosen on the tune block and recorded here with its evidence
-before the measure block:
+Stopping thresholds: both engines run at their defaults, which are nominally
+the same rule. GenerativeQC Standard stops at |ΔE| < 1e-9 and
+‖2 C_virᵀ F C_occ‖_F < √1e-9 for the qualified CUDA RKS models
+(`src/dft/ks_stopping_policy.hpp`, `docs/user/application_precision.md`);
+GPU4PySCF uses `conv_tol = 1e-9` and `conv_tol_grad = √conv_tol`, and its
+largest final orbital-gradient norm on the tune structures was 3.1e-5.
+Iteration counts are not compared: a GenerativeQC ωB97M-V count of 21 was 17
+provisional Fock builds with a frozen VV10 potential and 4 full builds.
 
-- Stopping thresholds, with a residual alignment check as in the rMD17 v2
-  supplement (final AO commutator and orbital-gradient norms of both engines
-  on the tune block). The two defaults are nominally the same rule:
-  GenerativeQC Standard stops at |ΔE| < 1e-9 and
-  ‖2 C_virᵀ F C_occ‖_F < √1e-9 for the qualified CUDA RKS models
-  (`src/dft/ks_stopping_policy.hpp`, `docs/user/application_precision.md`),
-  and GPU4PySCF at `conv_tol = 1e-9`, `conv_tol_grad = √conv_tol`. Iteration
-  counts are not compared, because GenerativeQC counts guess and provisional
-  Fock builds. The check is the distance of each default arm from tight
-  references of both engines (`stream/residual_analyze.py`).
+The achieved convergence was measured on the DF arm, 95 tune structures, as
+the distance from a tight GPU4PySCF reference (`conv_tol = 1e-12`,
+`conv_tol_grad = 1e-8`), and the two programs were compared with both tight
+(GenerativeQC `energy_tolerance = 1e-12`, `density_tolerance = 1e-10`)
+(`stream/residual_analyze.py`, `tune/quick4/`, `tune/quick5/`):
+
+| Functional | Arm against the tight reference | Energy, max (Eh) | Force component, max / RMS (Eh/Bohr) |
+| --- | --- | --- | --- |
+| B3LYP | GPU4PySCF default | 2.7e-10 | 4.5e-6 / 4.6e-7 |
+| B3LYP | GenerativeQC default | 1.3e-10 | 4.9e-6 / 5.6e-7 |
+| B3LYP | GenerativeQC tight | 4.1e-11 | 1.7e-8 / 1.1e-9 |
+| ωB97M-V | GPU4PySCF default | 1.5e-9 | 1.6e-5 / 7.9e-7 |
+| ωB97M-V | GenerativeQC default | 1.0e-8 | 1.5e-5 / 1.2e-6 |
+| ωB97M-V | GenerativeQC tight | 1.0e-8 | 5.0e-8 / 7.0e-9 |
+| ωB97X | GPU4PySCF default | 1.2e-9 | 1.1e-5 / 7.1e-7 |
+
+At the defaults the two programs sit at the same distance from the reference
+in the forces. The ωB97M-V DF energies of the two programs differ by up to
+1.0e-8 Eh (median 1.7e-9) at tight thresholds as well, so that difference is
+not a convergence effect; its origin was not traced. The tight reference did
+not converge within 50 cycles on 1 (ωB97M-V) and 2 (ωB97X) of the 95
+structures, which are left out of those rows.
+
+**Open**: the same table for GenerativeQC ωB97X on the build that carries it.
+If its default arm is not at the GPU4PySCF default's distance from the
+reference, the thresholds are revisited before the measure block.
 
 Thread count: one math thread for both engines. On four tune streams (88
 structures, B3LYP) eight threads changed the mean seconds per structure by
@@ -165,6 +187,24 @@ the build that carries CUDA ωB97X and reported as a sensitivity.
   from the second process on with one persistent cache directory per engine
   and arm. The one-time compilation cost (empty-cache start-up minus
   warm-cache start-up) is reported as its own item and counted once.
+
+  Rehearsal on the tune block with B3LYP on `1cb7b7b16` (12 streams, warm-up
+  plus three structures, `tune/quick4/quick4-startup.json`); start-up overhead
+  per process in seconds:
+
+  | Arm | Empty caches | Persistent cache, processes after the first | One-time compilation |
+  | --- | --- | --- | --- |
+  | GenerativeQC DF | 3.2 | 3.1 | 0.0 |
+  | GenerativeQC Direct | 4.3 | 4.3 | 0.1 |
+  | GPU4PySCF DF | 20.0 | 6.9 | 13.1 |
+  | GPU4PySCF Direct | 25.3 | 13.2 | 12.2 |
+
+  With a persistent cache the overhead did not drift with the process index.
+  The first structure of a GPU4PySCF process still costs 4 s more than a
+  steady one. Over the 10,073 published reactions the warm start-up comes to
+  9 and 12 GPU hours (GenerativeQC DF and Direct) and 19 and 37 GPU hours
+  (GPU4PySCF), under 1% of the steady part in every arm. The figures are
+  measured again with ωB97X on the build that carries it.
 
 ## Quality gates
 
