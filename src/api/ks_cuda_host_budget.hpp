@@ -30,34 +30,37 @@ class CudaKsHostInventory {
     auto& plan = plan_;
     auto options = methods::detail::dft_options(descriptor, GENERATIVEQC_BACKEND_CUDA, plan);
     grid_ = methods::detail::ks_grid_options(descriptor, options, plan);
-    fitted_df_j_ = methods::detail::cuda_ks_fitted_df_j_host_eligible(descriptor, plan, options);
-    // PBE0 uses the same Direct provider for J and K. A selected device ledger
-    // keeps optional incremental anchors and host-resident J/K caches out of
-    // this lease; switching on either owner would require new accounting.
+    fitted_df_ = methods::detail::cuda_ks_fitted_host_eligible(descriptor, plan, options);
+    // Global hybrids use the same Direct provider for J and K. A selected
+    // device ledger keeps optional incremental anchors and host-resident J/K
+    // caches out of this lease; switching on either owner would require new
+    // accounting.
     const bool pbe = plan.semilocal_family == dft::SemilocalFamily::Pbe;
+    const bool b3lyp = plan.semilocal_family == dft::SemilocalFamily::B3lyp;
     const auto& fock = options.resolved_fock_build->spec;
     const auto exact = scf::FockApproximation::Exact;
-    direct_pbe0_rks_ =
-        pbe && !plan.automatic_program && !plan.generated_split_hybrid && plan.spin_channels == 1 &&
+    direct_global_hybrid_ =
+        (pbe || b3lyp) && !plan.automatic_program && !plan.generated_split_hybrid &&
         fock.coulomb.approximation == exact && fock.exchange.approximation == exact &&
         dft::global_hybrid_coefficients_match(fock, methods::detail::ks_xc_functional_code(plan),
                                               plan.spin_channels, options.semilocal_exchange_scale,
                                               options.semilocal_correlation_scale);
-    if ((plan.semilocal_family != dft::SemilocalFamily::Lda && !pbe) || plan.automatic_program ||
-        plan.generated_split_hybrid || plan.nonlocal_correlation || plan.d4_correction ||
-        plan.range_exchange || plan.cosx_v1 ||
-        (plan.full_range_exchange != 0 && !direct_pbe0_rks_) || options.nonlocal_grid_spec ||
-        (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE && !fitted_df_j_) ||
+    if ((plan.semilocal_family != dft::SemilocalFamily::Lda && !pbe && !b3lyp) ||
+        plan.automatic_program || plan.generated_split_hybrid || plan.nonlocal_correlation ||
+        plan.d4_correction || plan.range_exchange || plan.cosx_v1 ||
+        (plan.full_range_exchange != 0 && !direct_global_hybrid_ && !fitted_df_) ||
+        options.nonlocal_grid_spec ||
+        (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE && !fitted_df_) ||
         options.precision_mode != GENERATIVEQC_PRECISION_FP64 || options.preliminary_guess ||
         options.incremental_direct_jk ||
         options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused)
       throw methods::MethodError(
           GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-          "shared host resources require admitted Direct FP64 CUDA LDA/PBE or PBE0 RKS "
-          "or fitted FP64 LDA/PBE RKS energy/force without a seed");
+          "shared host resources require admitted Direct FP64 CUDA LDA/PBE/PBE0/B3LYP "
+          "or fitted FP64 LDA/PBE/PBE0/B3LYP RKS/UKS energy/force without a seed");
     options_ = std::move(options);
     spins_ = plan.spin_channels;
-    first_derivatives_ = pbe;
+    first_derivatives_ = plan.semilocal_family != dft::SemilocalFamily::Lda;
   }
 
   void append(const core::System& system, const core::System* auxiliary) {
@@ -68,16 +71,16 @@ class CudaKsHostInventory {
       primitives = size_add(primitives, shell.primitives.size());
       angular = std::max(angular, std::size_t{shell.angular_momentum});
     }
-    // The PBE0 and fitted DF-J leases stay through-d. The semilocal Direct
+    // Global hybrids and fitted DF leases stay through-d. The semilocal Direct
     // E/F lane still uses its representation-aware force binding for through-f.
-    const auto maximum_angular = forces_ && !fitted_df_j_ && !direct_pbe0_rks_ ? 3U : 2U;
+    const auto maximum_angular = forces_ && !fitted_df_ && !direct_global_hybrid_ ? 3U : 2U;
     if (angular > maximum_angular || !system.ecp_terms.empty() ||
         std::any_of(system.atoms.begin(), system.atoms.end(),
                     [](const auto& atom) { return atom.ecp_core != 0; }))
       throw methods::MethodError(
           GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
           "CUDA KS host admission requires an admitted all-electron shell domain");
-    if (fitted_df_j_) {
+    if (fitted_df_) {
       const auto& fitted_basis = auxiliary ? *auxiliary : system;
       std::size_t auxiliary_angular = 0;
       for (const auto& shell : fitted_basis.shells)
@@ -121,8 +124,8 @@ class CudaKsHostInventory {
          options_.diis_history, options_.max_iterations, first_derivatives_, false, 0},
         1, scf::KsHostExecution::cuda_fused);
     // Rebinding retires the old provider before constructing its replacement.
-    if (fitted_df_j_) {
-      fleet_.add_retained(methods::detail::cuda_ks_fitted_df_j_fock_host_capacity(
+    if (fitted_df_) {
+      fleet_.add_retained(methods::detail::cuda_ks_fitted_fock_host_capacity(
           system, auxiliary, options_, plan_, forces_));
     } else {
       fleet_.add_retained(
@@ -146,8 +149,8 @@ class CudaKsHostInventory {
   dft::GridSpec grid_;
   std::uint64_t spins_{};
   bool first_derivatives_{};
-  bool fitted_df_j_{};
-  bool direct_pbe0_rks_{};
+  bool fitted_df_{};
+  bool direct_global_hybrid_{};
   scf::KsHostFleetResources fleet_;
   std::size_t templates_{}, coordinates_{}, binding_{}, stationary_host_{}, force_output_{};
 };
