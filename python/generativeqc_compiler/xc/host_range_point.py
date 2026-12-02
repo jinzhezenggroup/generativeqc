@@ -1,4 +1,4 @@
-"""Lower host variational points from a selected semilocal functional."""
+"""Lower variational range/VV10 points from a selected semilocal functional."""
 
 from __future__ import annotations
 
@@ -18,7 +18,14 @@ DOMAIN = "libxc-7.0/range-host-variational-v1"
 DOMAIN_VERSION = 0x49545901
 
 
-def emit_point(spec: FunctionalSpec, code: int, *, direct_libxc: bool) -> str:
+def emit_point(
+    spec: FunctionalSpec,
+    code: int,
+    *,
+    direct_libxc: bool,
+    cuda: bool = False,
+    stationary: bool = False,
+) -> str:
     """Differentiate the continued energy in original Cartesian spin coordinates."""
     if direct_libxc:
         ((component, weight),) = spec.components
@@ -103,11 +110,29 @@ def emit_point(spec: FunctionalSpec, code: int, *, direct_libxc: bool) -> str:
     symbol = f"host_range_{code:x}"
     ingredient_mask = 15 if "tau" in spec.ingredients else 7
     tau_arg = "tau" if ingredient_mask == 15 else ""
-    return f"""inline SemilocalPointValue {symbol}(const double rho[2],
+    qualifier = "__device__ inline" if cuda else "inline"
+    value_type = "DevicePointValue" if cuda else "SemilocalPointValue"
+    function = f"""{qualifier} {value_type} {symbol}(const double rho[2],
     const double (&grad)[2][3], const double {tau_arg}[2]) {{
 {body}
   return {{{energy_ref}, {{{va}, {vb}}}, {{{{{gax}, {gay}, {gaz}}}, {{{gbx}, {gby}, {gbz}}}}}, {{0.5 * {vta}, 0.5 * {vtb}}}}};
 }}
-inline constexpr SemilocalPointProgram kPoint_{code:x}{{
+"""
+    if cuda:
+        from .automatic_cuda import emit_range_cuda_provider
+
+        return emit_range_cuda_provider(
+            spec.identifier,
+            code,
+            ingredient_mask,
+            DOMAIN_VERSION,
+            digest,
+            function,
+            stationary=stationary,
+        )
+    return (
+        function
+        + f"""inline constexpr SemilocalPointProgram kPoint_{code:x}{{
     "{spec.identifier}", "{digest}", {ingredient_mask}U, {DOMAIN_VERSION}U, {symbol}}};
 """
+    )

@@ -14,8 +14,9 @@ MATRIX_ABS_TOLERANCE = 2e-9
 DERIVATIVE_ABS_TOLERANCE = 2e-8
 MAX_CPU_RADIAL_POINTS = 1536
 MAX_CPU_POLAR_POINTS = 192
-# Bound generated temporary storage independently of the current DAG spelling.
-GAUSSIAN_MAX_SCRATCH_DOUBLES = 1 << 19
+# Bound generated temporary storage independently of the current kernel spelling.
+# The factorized generating-function recurrence uses <= 1158 scratch doubles (~9.3 KiB).
+GAUSSIAN_MAX_SCRATCH_DOUBLES = 1 << 11
 
 
 def emit_ecp_policy_cpp() -> typing.Any:

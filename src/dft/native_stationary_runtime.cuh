@@ -280,24 +280,29 @@ int native_consume_integrals(void* pointer, const generativeqc::scf::CudaDerivat
         second = scientific.sources + size_t(native_short_exchange_slot) * view->coordinates;
       }
     } else if (view->kind == CudaDerivativeSourceKind::RangeSeparatedJk) {
-      if constexpr (native_short_exchange_slot >= 0 && native_long_exchange_slot >= 0) {
+      if constexpr (native_long_exchange_slot >= 0) {
         if (view->channels != 3 || (view->convention != CudaDerivativeConvention::Force &&
                                     view->convention != CudaDerivativeConvention::EnergyGradient))
           throw std::invalid_argument("native stationary RSH source convention mismatch");
-        const size_t slots[]{native_coulomb_slot, size_t(native_short_exchange_slot),
-                             size_t(native_long_exchange_slot)};
-        for (auto source : slots) mask |= uint64_t{1} << source;
+        // The Direct producer has a fixed J/SR/LR ABI. For pure LR the
+        // authenticated SR coefficient is zero and there is no semantic slot.
+        const int slots[]{int(native_coulomb_slot), native_short_exchange_slot,
+                          native_long_exchange_slot};
+        for (auto source : slots)
+          if (source >= 0) mask |= uint64_t{1} << source;
         if (owner->integral_mask & mask)
           throw std::invalid_argument("duplicate native stationary RSH source");
         owner->integral_stream = stream;
         owner->integral_pending = true;
         const auto sign = view->convention == CudaDerivativeConvention::Force ? -1.0 : 1.0;
-        for (size_t channel = 0; channel < 3; ++channel)
+        for (size_t channel = 0; channel < 3; ++channel) {
+          if (slots[channel] < 0) continue;
           cuda_check(generativeqc::dft::launch_native_stationary_source_transport(
               view->values + channel * view->coordinates, view->coordinates, 1, sign,
               scientific.sources + slots[channel] * view->coordinates, nullptr,
               scientific.context.error, stream));
-        scientific.launches += 3;
+          ++scientific.launches;
+        }
         owner->integral_mask |= mask;
         return;
       } else

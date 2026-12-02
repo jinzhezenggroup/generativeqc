@@ -140,6 +140,9 @@ unsigned ks_direct_derivative_order(const scf::ResolvedFockBuild& strategy,
     };
     if (exact(strategy.spec.coulomb) || exact(strategy.spec.exchange)) {
       if (plan.user_point) return plan.user_stationary ? 1U : 0U;
+      // The radial Fock inventory reserves first-order Direct storage. Its
+      // recipe's callable force capability is checked separately.
+      if (dft::generated::host_range_point(plan.functional)) return 1U;
       // Match the allocation-free planner. An energy-only package must not
       // retain derivative sources absent from its declared J-only inventory.
       return plan.automatic_program
@@ -412,9 +415,10 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   const auto point_angular_limit =
       execution_plan.user_point && representation && *representation == core::kCartesianBasis ? 2U
                                                                                               : 1U;
-  if (execution_plan.automatic_program &&
+  const bool catalog_recipe = dft::generated::host_range_point(execution_plan.functional);
+  if ((execution_plan.automatic_program || catalog_recipe) &&
       (!all_electron || options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
-       maximum_angular > point_angular_limit ||
+       maximum_angular > (catalog_recipe ? 1U : point_angular_limit) ||
        options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused))
     return {};
@@ -506,8 +510,8 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
       options.resolved_fock_build->backend != scf::FockBackend::Cuda)
     return {};
   if (composite &&
-      ((!execution_plan.range_exchange && !revised_nonlocal) ||
-       !execution_plan.nonlocal_correlation ||
+      ((!catalog_recipe && ((!execution_plan.range_exchange && !revised_nonlocal) ||
+                            !execution_plan.nonlocal_correlation)) ||
        (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !auto_strict) ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused ||
        (options.nonlocal_grid_spec && options.nonlocal_grid_spec->partition_iterations != 3)))
@@ -540,10 +544,11 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
       composite ? execution_plan.short_range_exchange : 0.0,
       composite ? execution_plan.long_range_exchange : 0.0,
       composite ? execution_plan.range_omega : 0.0,
-      composite ? execution_plan.nonlocal_parameters.b : 0.0,
-      composite ? execution_plan.nonlocal_parameters.c : 0.0,
-      composite ? execution_plan.nonlocal_parameters.coefficient : 0.0,
-      composite ? execution_plan.nonlocal_parameters.variant : dft::nlc::Vv10Variant::vv10};
+      execution_plan.nonlocal_correlation ? execution_plan.nonlocal_parameters.b : 0.0,
+      execution_plan.nonlocal_correlation ? execution_plan.nonlocal_parameters.c : 0.0,
+      execution_plan.nonlocal_correlation ? execution_plan.nonlocal_parameters.coefficient : 0.0,
+      execution_plan.nonlocal_correlation ? execution_plan.nonlocal_parameters.variant
+                                          : dft::nlc::Vv10Variant::vv10};
   if (composite && exchange != execution_plan.short_range_exchange) return {};
   const auto* binding = execution_plan.user_point ? execution_plan.user_stationary.get()
                                                   : dft::cuda_stationary_binding(model);

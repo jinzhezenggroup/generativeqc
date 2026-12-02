@@ -33,33 +33,14 @@ set(_generativeqc_native_arena_args)
 if(GENERATIVEQC_NATIVE_CROSS_SIZE_ARENA)
   list(APPEND _generativeqc_native_arena_args --cross-size-arena)
 endif()
-option(GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT
-       "Build experimental automatic semilocal CUDA E/vxc AOT plumbing" OFF)
-set(_generativeqc_parameter_sharing_default OFF)
-if(GENERATIVEQC_ENABLE_CUDA AND GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT)
-  set(_generativeqc_parameter_sharing_default ON)
-endif()
-option(GENERATIVEQC_SHARE_AUTOMATIC_XC_CUDA_PARAMETERS
-       "Share compatible CUDA workers with immutable coefficients"
-       ${_generativeqc_parameter_sharing_default})
 set(GENERATIVEQC_AUTOMATIC_XC_CUDA_PARAMETER_POLICY "discover" CACHE STRING
     "XC parameter sharing policy: discover compatible workers or retain legacy qualified groups")
 set_property(CACHE GENERATIVEQC_AUTOMATIC_XC_CUDA_PARAMETER_POLICY PROPERTY STRINGS qualified discover)
 if(NOT GENERATIVEQC_AUTOMATIC_XC_CUDA_PARAMETER_POLICY MATCHES "^(qualified|discover)$")
   message(FATAL_ERROR "Automatic CUDA XC parameter policy must be qualified or discover")
 endif()
-if(GENERATIVEQC_SHARE_AUTOMATIC_XC_CUDA_PARAMETERS AND
-   (NOT GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT OR NOT GENERATIVEQC_ENABLE_CUDA))
-  message(FATAL_ERROR
-    "GENERATIVEQC_SHARE_AUTOMATIC_XC_CUDA_PARAMETERS requires CUDA and automatic CUDA AOT")
-endif()
 set(GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS "" CACHE STRING
-    "Semicolon-separated automatic CUDA AOT registrations; empty selects the opt-in full catalog")
-if(NOT GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS STREQUAL "" AND
-   (NOT GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT OR NOT GENERATIVEQC_ENABLE_CUDA))
-  message(FATAL_ERROR
-    "GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS requires CUDA and automatic CUDA AOT")
-endif()
+    "Semicolon-separated automatic CUDA AOT registrations; empty selects the full catalog")
 option(GENERATIVEQC_CUDA_AO_RADIAL_REUSE
        "Reuse compiler-owned AO radial and axis work for 4/10 jets" ON)
 option(GENERATIVEQC_ENABLE_CUTENSOR "Link the optional native cuTENSOR provider" OFF)
@@ -369,14 +350,18 @@ if((GENERATIVEQC_ENABLE_M062X_STATIONARY_POINT OR GENERATIVEQC_ENABLE_MN15_STATI
 endif()
 configure_file(src/dft/split_hybrid_cuda_domain.hpp.in generated/dft/split_hybrid_cuda_domain.hpp @ONLY)
 
+include(CMakeDependentOption)
+# Resolve against the effective CUDA backend after compiler detection. A CPU
+# fallback or an AOT opt-out must not inherit an active sharing setting.
+cmake_dependent_option(GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT
+  "Build the automatic Libxc CUDA XC point catalog" ON "GENERATIVEQC_ENABLE_CUDA" OFF)
+cmake_dependent_option(GENERATIVEQC_SHARE_AUTOMATIC_XC_CUDA_PARAMETERS
+  "Share compatible CUDA workers with immutable coefficients" ON
+  "GENERATIVEQC_ENABLE_CUDA;GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT" OFF)
 if(NOT GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS STREQUAL "" AND
-   NOT GENERATIVEQC_ENABLE_CUDA)
+   NOT GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT)
   message(FATAL_ERROR
-    "The selected automatic CUDA AOT package cannot use the CPU-only compiler fallback")
-endif()
-if(GENERATIVEQC_SHARE_AUTOMATIC_XC_CUDA_PARAMETERS AND NOT GENERATIVEQC_ENABLE_CUDA)
-  message(FATAL_ERROR
-    "Automatic CUDA parameter sharing cannot use the CPU-only compiler fallback")
+    "GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS requires CUDA and automatic CUDA AOT")
 endif()
 
 # Scoped GenerativeQC-owned GFN2 CPU runtime is registered below.

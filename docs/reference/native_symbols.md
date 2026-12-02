@@ -305,6 +305,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_saddle_correct_v1](#native-c-generativeqc-saddle-correct-v1)
 - [generativeqc_cbs_execute_v1](#native-c-generativeqc-cbs-execute-v1)
 - [generativeqc_cbs_execution_result_release_v1](#native-c-generativeqc-cbs-execution-result-release-v1)
+- [generativeqc_progressive_hf_execute_v1](#native-c-generativeqc-progressive-hf-execute-v1)
 - [generativeqc_r2scan3c_basis_record_v1](#native-c-generativeqc-r2scan3c-basis-record-v1)
 - [generativeqc_builtin_basis_record_query_v1](#native-c-generativeqc-builtin-basis-record-query-v1)
 
@@ -8182,6 +8183,49 @@ the result descriptor. Force buffers remain caller-owned.
 **Execution.** Synchronous; releases only detached telemetry and no native calculation owner.
 
 **Units.** Event/operator row counts follow the embedded precision-work detail descriptor.
+
+(native-c-generativeqc-progressive-hf-execute-v1)=
+## generativeqc_progressive_hf_execute_v1
+
+Source: [progressive_hf.h](../../include/generativeqc/progressive_hf.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_progressive_hf_execute_v1 ( const generativeqc_progressive_hf_request_v1 * request , generativeqc_progressive_hf_result_v1 * output ) ;
+```
+
+**Behavior.** Execute the built-in two-stage progressive HF controller natively
+in one synchronous transaction: prepare and run the source basis stage,
+project the converged source density into the target basis when admitted,
+run the target basis stage, close target then source owners in reverse order,
+and optionally run an independent fixed-density physical residual audit.
+
+**Inputs.** Current-ABI request and output pointers (set struct_size and
+abi_version on both), borrowed source/target context, system, optional
+auxiliary, and RHF/UHF method descriptors, projection controls, optional
+target coordinate overrides, optional audit controls and caps, and optional
+caller-owned output buffers for target forces, retained target density, and
+target overlap matrix.
+
+**Outputs.** Detached per-stage execution receipts, projection disposition and
+item receipt, lifecycle event receipt bitmasks, phase timings, optional
+target forces and retained density, and optional physical audit diagnostics.
+
+**Lifetime.** Borrows all descriptor and buffer pointers synchronously; source
+and target native contexts and prepared batches are created inside the call
+and destroyed before returning (and strictly before any physical audit runs).
+
+**Errors.** Pre-execution validation failures (null or ABI-mismatched
+descriptors, unknown or reserved flags, malformed capacities, aliased
+buffers, or invalid control values) return non-SUCCESS before modifying
+output, leaving error_detail untouched; native setup or stage execution
+failures return non-SUCCESS with error_detail populated while still closing
+every opened native owner in reverse order.
+
+**Execution.** Synchronous CPU or CUDA native HF execution using the supplied
+source and target context descriptors with no Python stage callbacks.
+
+**Units.** Coordinates in Bohr, energies in Hartree, forces in Hartree/Bohr,
+timings in seconds, capacities in element counts, and budgets in bytes.
 
 (native-c-generativeqc-r2scan3c-basis-record-v1)=
 ## generativeqc_r2scan3c_basis_record_v1

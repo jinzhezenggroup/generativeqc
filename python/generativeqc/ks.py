@@ -47,6 +47,9 @@ from generativeqc_compiler.method import (
 from generativeqc_compiler.method.host_range_point import (
     find_point as find_host_range_point,
 )
+from generativeqc_compiler.method.host_range_point import (
+    registration_aliases as range_registration_aliases,
+)
 from generativeqc_compiler.method.native_carriers import (
     electronic_carrier,
 )
@@ -159,6 +162,8 @@ def _public_dft_identifier_index() -> dict[str, str]:
         # Preserve the requested alias in MethodIR provenance; resolve_method()
         # still maps it to the canonical mathematical specification.
         result[key] = alias
+    for registration, canonical in range_registration_aliases():
+        result.setdefault(registration.lower(), canonical)
     for identifier in d4_composite_method_identifiers():
         result[identifier.lower()] = identifier
         base = identifier[: -len(D4_METHOD_SUFFIX)]
@@ -641,6 +646,8 @@ def mixed_density_fitted_force_eligible(method_ir: MethodIR, *, backend: str) ->
     does not choose the radial approximation. The compiler's external source
     inventory and generated native family record must both agree. Basis,
     Hamiltonian, precision and backend checks remain with the public owner.
+    Exact range-point recipes have a separate force owner; their point records
+    do not carry the curated family's mixed-fitted capabilities.
     A zero LR correction cannot publish distinct SR/LR rows and stays rejected.
     """
     from generativeqc_compiler.method.stationary_gradient import (
@@ -661,7 +668,7 @@ def mixed_density_fitted_force_eligible(method_ir: MethodIR, *, backend: str) ->
         )
     except (TypeError, ValueError, NotImplementedError):
         return False
-    if parameters is None:
+    if parameters is None or record["scf_domain"] == HOST_RANGE_DOMAIN:
         return False
     short, long, omega = parameters
     if execution.nonlocal_correlation is None:

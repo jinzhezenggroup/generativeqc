@@ -835,10 +835,13 @@ macro(generativeqc_register_host_generated_sources target)
        "${CMAKE_CURRENT_SOURCE_DIR}/tools/generativeqc_cc/*.py")
   list(APPEND GENERATIVEQC_RCCSD_GENERATOR_INPUTS
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/cc_denominators.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/complexity.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/materialization.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_dynamic.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_dynamic_common.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_dynamic_cpu.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_dynamic_cuda.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/optimize.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py")
   set(GENERATIVEQC_GFN2_SDQ_CPU_HEADER
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_gfn2_sdq_native.hpp")
@@ -1005,24 +1008,8 @@ macro(generativeqc_register_host_generated_sources target)
     ARGS --output "${GENERATIVEQC_ECP_HEADER}")
 
   set(GENERATIVEQC_ECP_GAUSSIAN_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/ecp_gaussian")
-  set(GENERATIVEQC_ECP_GAUSSIAN_SOURCES)
-  foreach(_first RANGE 0 5)
-    math(EXPR _maximum_second "8 - ${_first}")
-    if(_maximum_second GREATER _first)
-      set(_maximum_second "${_first}")
-    endif()
-    foreach(_second RANGE 0 ${_maximum_second})
-      foreach(_channel local projector0 projector1 projector2)
-        foreach(_scaled RANGE 0 1)
-          if(_channel STREQUAL "local" AND _scaled EQUAL 1)
-            continue()
-          endif()
-          list(APPEND GENERATIVEQC_ECP_GAUSSIAN_SOURCES
-            "${GENERATIVEQC_ECP_GAUSSIAN_DIRECTORY}/ecp_gaussian_${_first}_${_second}_${_channel}_${_scaled}.cpp")
-        endforeach()
-      endforeach()
-    endforeach()
-  endforeach()
+  set(GENERATIVEQC_ECP_GAUSSIAN_SOURCES
+      "${GENERATIVEQC_ECP_GAUSSIAN_DIRECTORY}/ecp_gaussian_kernels.cpp")
   generativeqc_register_generated_sources(
     NAME generativeqc_ecp_gaussian_codegen
     TARGET ${target}
@@ -1034,7 +1021,7 @@ macro(generativeqc_register_host_generated_sources target)
     COMMENT "Generating bounded analytic Gaussian ECP projectors and derivative shifts")
   target_include_directories(${target} PRIVATE "${GENERATIVEQC_ECP_GAUSSIAN_DIRECTORY}")
   set_source_files_properties(${GENERATIVEQC_ECP_GAUSSIAN_SOURCES} PROPERTIES
-    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang>:-O1;-ffp-contract=off;-Wno-unused-parameter>")
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang>:-ffp-contract=off;-Wno-unused-parameter>")
 endmacro()
 
 macro(generativeqc_register_cuda_generated_sources target)
@@ -1630,6 +1617,7 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/*.json"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/*.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/*.json"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/*.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/*.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/*.json"
       "${CMAKE_CURRENT_SOURCE_DIR}/upstream/libxc-fulltree/7.0.0/*")

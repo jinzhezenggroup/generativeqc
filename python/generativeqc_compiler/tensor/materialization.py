@@ -9,8 +9,10 @@ preparation does not enable it.
 from __future__ import annotations
 
 import typing
+from collections.abc import Mapping
 from dataclasses import dataclass
 from fractions import Fraction
+from math import prod
 
 from generativeqc_compiler.common.materialization import MaterializationRuleRequest
 from generativeqc_compiler.common.storage import (
@@ -21,16 +23,15 @@ from generativeqc_compiler.common.storage import (
 )
 
 from .complexity import (
+    _effective_extent,
+    _einsum_domains,
     _reassociate_node,
     analyze_complexity,
     node_complexity,
 )
 from .ir import Node, _infer
 from .program import Program, node_hashes
-from .types import checked_size, spec_to_payload
-
-if typing.TYPE_CHECKING:
-    from collections.abc import Mapping
+from .types import SPACE_KINDS, checked_size, spec_to_payload
 
 RULE = "single-consumer-einsum"
 SUM_RULE = "distribute-add-einsum"
@@ -65,10 +66,70 @@ class MaterializationFootprint:
         return {**vars(self), "scope": RESOURCE_SCOPE}
 
 
-def materialization_footprint(program: Program) -> MaterializationFootprint:
-    """Reuse shared lifetime legality; do not turn a logical peak into an ABI."""
+def _validate_evaluation_extents(
+    evaluation_extents: Mapping[str, int] | None,
+) -> dict[str, int] | None:
+    """Validate optional symbolic costing extents fail-closed."""
+    if evaluation_extents is None:
+        return None
+    if not isinstance(evaluation_extents, Mapping):
+        raise TypeError(
+            "evaluation_extents must be a mapping of space kinds to positive integers"
+        )
+    validated = dict(evaluation_extents)
+    if any(
+        kind not in SPACE_KINDS or type(extent) is not int or extent < 1
+        for kind, extent in validated.items()
+    ):
+        raise ValueError(
+            "evaluation_extents require known space kinds and positive integer extents"
+        )
+    return validated
+
+
+def _effective_node_size(
+    node: Node, evaluation_extents: Mapping[str, int] | None
+) -> int:
+    if evaluation_extents is None:
+        return node.spec.size
+    return prod(
+        (_effective_extent(index, evaluation_extents) for index in node.spec.indices),
+        start=1,
+    )
+
+
+def _effective_node_work(
+    node: Node, evaluation_extents: Mapping[str, int] | None
+) -> int:
+    if evaluation_extents is None:
+        return node_complexity(node).concrete_work
+    if node.op in ("input", "constant", "transpose", "reshape", "slice", "broadcast"):
+        return 0
+    if node.op == "einsum":
+        domains = _einsum_domains(node)
+        elements = prod(
+            _effective_extent(domains[label], evaluation_extents) for label in domains
+        )
+        return len(node.inputs) * elements
+    if node.op in ("reduce", "runtime_cartesian_scatter_add"):
+        return _effective_node_size(node.inputs[0], evaluation_extents)
+    return _effective_node_size(node, evaluation_extents)
+
+
+def materialization_footprint(
+    program: Program,
+    *,
+    evaluation_extents: Mapping[str, int] | None = None,
+) -> MaterializationFootprint:
+    """Reuse shared lifetime legality; do not turn a logical peak into an ABI.
+
+    Optional ``evaluation_extents`` prices full-space symbolic axes at explicit
+    representative extents (for example, runtime-shape generators built from a
+    small sentinel fixture) without mutating declared TensorSpec shapes.
+    """
     if not isinstance(program, Program):
         raise TypeError("materialization footprint requires a TensorIR Program")
+    extents = _validate_evaluation_extents(evaluation_extents)
     nodes = program.dependency_order
     inputs = tuple(node for node in nodes if node.op == "input")
     outputs = tuple(dict.fromkeys(program.outputs.values()))
@@ -77,7 +138,7 @@ def materialization_footprint(program: Program) -> MaterializationFootprint:
         tuple(
             BufferValue(
                 node,
-                node.spec.size * node.spec.itemsize,
+                _effective_node_size(node, extents) * node.spec.itemsize,
                 "logical",
                 compiler_owned=node.op != "input",
             )
@@ -92,7 +153,9 @@ def materialization_footprint(program: Program) -> MaterializationFootprint:
     )
     # Inputs are retained externally. Charge every distinct logical input once;
     # physical input aliasing is neither assumed nor used to obtain savings.
-    input_bytes = sum(node.spec.size * node.spec.itemsize for node in inputs)
+    input_bytes = sum(
+        _effective_node_size(node, extents) * node.spec.itemsize for node in inputs
+    )
     events: dict[int, int] = {}
     for item in lifetimes.ranges:
         if not item.compiler_owned:
@@ -108,7 +171,7 @@ def materialization_footprint(program: Program) -> MaterializationFootprint:
         report.max_storage_degree,
         report.max_work_degree,
         max((node_complexity(node).storage.degree for node in owned), default=0),
-        sum(node_complexity(node).concrete_work for node in nodes),
+        sum(_effective_node_work(node, extents) for node in nodes),
         tuple(sorted({node_complexity(node).storage.notation for node in owned})),
         tuple(
             sorted(
@@ -120,8 +183,10 @@ def materialization_footprint(program: Program) -> MaterializationFootprint:
             )
         ),
         input_bytes,
-        sum(node.spec.size * node.spec.itemsize for node in outputs),
-        sum(node.spec.size * node.spec.itemsize for node in owned),
+        sum(
+            _effective_node_size(node, extents) * node.spec.itemsize for node in outputs
+        ),
+        sum(_effective_node_size(node, extents) * node.spec.itemsize for node in owned),
         input_bytes + peak,
     )
 
@@ -253,17 +318,35 @@ def _replace(program: Program, old: Node, new: Node) -> Program:
 
 
 def _contexts(program: Program) -> tuple[tuple[Node, tuple[Node, ...]], ...]:
-    """Bind every high-rank value to its current immutable reader edges."""
+    """Bind every high-rank value to its current immutable reader edges.
+
+    Prioritize actionable internal contraction producers (non-output einsum/add
+    nodes with a single einsum consumer edge) ahead of opaque inputs, retained
+    outputs, and shared values so finite candidate budgets are not exhausted
+    before reachable algebraic rewrites are considered.
+    """
     nodes = program.live_nodes
+    outputs = set(program.outputs.values())
     readers: dict[Node, list[Node]] = {node: [] for node in nodes}
     for node in nodes:
         for child in node.inputs:
             readers[child].append(node)
-    return tuple(
-        (node, tuple(readers[node]))
-        for node in nodes
-        if node_complexity(node).storage.degree >= 4
-    )
+    actionable: list[tuple[Node, tuple[Node, ...]]] = []
+    deferred: list[tuple[Node, tuple[Node, ...]]] = []
+    for node in nodes:
+        if node_complexity(node).storage.degree < 4:
+            continue
+        edges = tuple(readers[node])
+        if (
+            node.op in ("einsum", "add")
+            and node not in outputs
+            and len(edges) == 1
+            and edges[0].op == "einsum"
+        ):
+            actionable.append((node, edges))
+        else:
+            deferred.append((node, edges))
+    return tuple(actionable + deferred)
 
 
 def _rule_request(
@@ -277,9 +360,21 @@ def _rule_request(
     max_operands: int,
     max_distribution_terms: int,
     limits: dict[str, int],
+    evaluation_extents: dict[str, int] | None = None,
 ) -> MaterializationRuleRequest:
     names = program.debug_names
     hashes = node_hashes(program.live_nodes)
+    constraints: dict[str, typing.Any] = {
+        "max_work_degree": baseline.max_work_degree,
+        "max_concrete_work": baseline.concrete_work,
+        "max_logical_live_bytes": baseline.peak_live_bytes,
+        "strictly_below_materialized_bytes": baseline.materialized_bytes,
+        "max_operands": max_operands,
+        "max_distribution_terms": max_distribution_terms,
+        "max_intermediate_axes": limits,
+    }
+    if evaluation_extents is not None:
+        constraints["evaluation_extents"] = dict(sorted(evaluation_extents.items()))
     return MaterializationRuleRequest(
         origin="tensor-ir",
         source_identity=program.logical_hash,
@@ -307,15 +402,7 @@ def _rule_request(
         allow_reassociation=allow_reassociation,
         precision_contract=program.provenance.get("precision_execution"),
         max_materialized_bytes=max_materialized_bytes,
-        constraints={
-            "max_work_degree": baseline.max_work_degree,
-            "max_concrete_work": baseline.concrete_work,
-            "max_logical_live_bytes": baseline.peak_live_bytes,
-            "strictly_below_materialized_bytes": baseline.materialized_bytes,
-            "max_operands": max_operands,
-            "max_distribution_terms": max_distribution_terms,
-            "max_intermediate_axes": limits,
-        },
+        constraints=constraints,
     )
 
 
@@ -325,6 +412,7 @@ def _distribute(
     *,
     max_operands: int,
     max_intermediate_axes: dict[str, int],
+    evaluation_extents: dict[str, int] | None = None,
 ) -> Node:
     """Distribute only visible private einsums, using the existing tree owner."""
     position = consumer.inputs.index(producer)
@@ -343,6 +431,7 @@ def _distribute(
                 max_operands=max_operands,
                 max_intermediate_axes=max_intermediate_axes,
                 require_degree_reduction=False,
+                evaluation_extents=evaluation_extents,
             )
         )
     attrs = {"coefficients": producer.attrs["coefficients"]}
@@ -362,6 +451,7 @@ def plan_materializations(
     max_distribution_terms: int = 4,
     max_materialized_bytes: int | None = None,
     max_intermediate_axes: Mapping[str, int] | None = None,
+    evaluation_extents: Mapping[str, int] | None = None,
 ) -> MaterializationPlan:
     """Select proven lower-storage single-use contraction plans.
 
@@ -375,6 +465,10 @@ def plan_materializations(
     rank-four sources and nonlinear producers request a factorized-source rule
     with a separability/derivative contract; no factorization is invented. The
     same bound source/consumer request is usable by future provider adapters.
+
+    Optional ``evaluation_extents`` prices full-space symbolic axes at explicit
+    representative extents (for example, runtime-shape generators built from a
+    small sentinel fixture) without mutating declared TensorSpec shapes.
     """
     if not isinstance(program, Program):
         raise TypeError("materialization planning requires a TensorIR Program")
@@ -394,7 +488,7 @@ def plan_materializations(
         raise ValueError("unrecognized or duplicate materialization rule")
     if max_materialized_bytes is not None:
         checked_size(max_materialized_bytes, "materialization byte budget")
-    from .types import SPACE_KINDS
+    extents = _validate_evaluation_extents(evaluation_extents)
 
     limits = dict(max_intermediate_axes or {})
     if any(
@@ -404,7 +498,7 @@ def plan_materializations(
         raise ValueError(
             "intermediate axis limits require known kinds and nonnegative integers"
         )
-    before = materialization_footprint(program)
+    before = materialization_footprint(program, evaluation_extents=extents)
     current = program
     decisions: list[MaterializationDecision] = []
     # A producer rejected earlier may become eligible after its reader changes.
@@ -421,7 +515,7 @@ def plan_materializations(
         names = current.debug_names
         users = tuple(dict.fromkeys(reader_edges))
         edges = len(reader_edges)
-        baseline = materialization_footprint(current)
+        baseline = materialization_footprint(current, evaluation_extents=extents)
         rule = SUM_RULE if producer.op == "add" else RULE
         factors = producer.inputs if producer.op == "add" else (producer,)
         request = _rule_request(
@@ -434,6 +528,7 @@ def plan_materializations(
             max_operands=max_operands,
             max_distribution_terms=max_distribution_terms,
             limits=limits,
+            evaluation_extents=extents,
         )
         reason = ""
         status = "retained"
@@ -497,6 +592,7 @@ def plan_materializations(
                     consumer,
                     max_operands=max_operands,
                     max_intermediate_axes=limits,
+                    evaluation_extents=extents,
                 )
                 if producer.op == "add"
                 else _reassociate_node(
@@ -504,10 +600,11 @@ def plan_materializations(
                     max_operands=max_operands,
                     max_intermediate_axes=limits,
                     require_degree_reduction=False,
+                    evaluation_extents=extents,
                 )
             )
             proposed = _replace(current, consumer, root)
-            candidate = materialization_footprint(proposed)
+            candidate = materialization_footprint(proposed, evaluation_extents=extents)
             candidate_hash = proposed.logical_hash
             if candidate.max_work_degree > baseline.max_work_degree or (
                 candidate.concrete_work > baseline.concrete_work
@@ -547,7 +644,7 @@ def plan_materializations(
         program.logical_hash,
         current,
         before,
-        materialization_footprint(current),
+        materialization_footprint(current, evaluation_extents=extents),
         tuple(decisions),
         sum(context not in visited for context in _contexts(current)),
     )
