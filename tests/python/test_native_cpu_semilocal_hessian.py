@@ -871,17 +871,14 @@ def test_linked_hessian_against_reconverged_gradient(
         with pytest.raises(ValueError, match="block_size must be between"):
             calculator.hessian(ATOMS, strategy="sequential", block_size=True)
         if representation == "cartesian":
-            compatibility_result = object()
-            with monkeypatch.context() as patch:
-                patch.setattr(
-                    Calculator,
-                    "_run_public_rks_second_order",
-                    lambda *_args, **_kwargs: compatibility_result,
-                )
-                assert (
-                    calculator.hessian(ATOMS, strategy="blocked")
-                    is compatibility_result
-                )
+            with pytest.raises(
+                NotImplementedError, match="requires native scalar or recycled"
+            ):
+                calculator.hessian(ATOMS, strategy="blocked")
+            with pytest.raises(
+                NotImplementedError, match="requires native scalar or recycled"
+            ):
+                calculator.hessian(ATOMS, strategy="block", block_size=2)
 
     if hasattr(calculator._library, "generativeqc_ks_hessian_cpu_recycled_v1"):
         widths = (2, 3, 4) if representation == "cartesian" else (4,)

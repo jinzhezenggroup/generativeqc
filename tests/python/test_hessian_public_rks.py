@@ -72,16 +72,43 @@ def test_public_rks_second_order_capability_fails_closed(
         calculator.hessian(ATOMS)
 
 
-def test_spherical_pbe_without_linked_native_owner_stays_closed(
+@pytest.mark.parametrize("representation", ("cartesian", "spherical"))
+@pytest.mark.parametrize("method", ("lda-rks", "pbe-rks"))
+def test_semilocal_without_linked_native_owner_stays_closed(
     monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    representation: str,
 ) -> None:
+    """Missing linked native CPU Hessian never falls back to Python rks_hessian."""
     from generativeqc import _native_cpu_hessian
 
     monkeypatch.setattr(_native_cpu_hessian, "linked_method", lambda *_: False)
-    calculator = _calculator("pbe-rks", basis_representation="spherical")
+    calculator = _calculator(method, basis_representation=representation)
     assert not calculator.second_order_capabilities
     with pytest.raises(NotImplementedError, match="does not expose public hessian"):
         calculator.hessian(ATOMS)
+    with pytest.raises(NotImplementedError, match="does not expose public hvp"):
+        calculator.hessian_vector_product(ATOMS, np.zeros((2, 3)))
+
+
+@pytest.mark.parametrize(
+    ("strategy", "block_size"),
+    (("block", None), ("block", 2), ("recycled", 5), ("blocked", None)),
+)
+def test_cartesian_semilocal_rejects_non_native_hessian_strategies_without_python_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    strategy: str,
+    block_size: int | None,
+) -> None:
+    """Unsupported Hessian strategies fail closed instead of entering rks_hessian."""
+    calculator = _calculator("pbe-rks", basis_representation="cartesian")
+
+    def forbidden(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("public Cartesian semilocal Hessian fell back to Python")
+
+    monkeypatch.setattr(Calculator, "_run_public_rks_second_order", forbidden)
+    with pytest.raises(NotImplementedError, match="requires native scalar or recycled"):
+        calculator.hessian(ATOMS, strategy=strategy, block_size=block_size)
 
 
 def test_public_rks_hvp_and_hessian_share_the_installed_owner(tmp_path: Path) -> None:
