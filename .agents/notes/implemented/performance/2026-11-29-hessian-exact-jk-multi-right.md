@@ -143,3 +143,6 @@ material local-memory traffic dominates the wider kernel, or a material
 fraction of the workload falls back. Revisit the affine composition if its
 rounding changes exceed the existing raw-column and independent derivative
 gates.
+
+The [shared primitive workspace](2026-12-01-hessian-exact-jk-frozen-sweep.md)
+updates CUDA producer storage while preserving the multi-right and radial orders.

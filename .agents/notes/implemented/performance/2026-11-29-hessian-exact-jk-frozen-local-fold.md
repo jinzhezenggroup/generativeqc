@@ -148,3 +148,6 @@ Revisit lane assignment if cancellation exceeds the raw-column tolerance.
 `horm-hessian/benchmarks/results/horm-hessian-pilot-20261128/audit-exact-jk-5ed5fd4b5.md`,
 sections 2–3. The kernel observations and scan estimates refer to the audit's
 baseline scope.
+
+The [fused local fold](2026-12-01-hessian-exact-jk-frozen-sweep.md)
+supersedes the separate device fold launch while preserving the segment layout.
