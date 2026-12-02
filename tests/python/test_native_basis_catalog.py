@@ -274,8 +274,11 @@ def test_advertised_record_query_failure_does_not_retry_portable_metadata(
         _basis_builtin.is_catalog_record(expected, library=RecordFailureLibrary())
 
 
-def test_catalog_without_record_query_retains_checked_portable_metadata() -> None:
+def test_catalog_without_record_query_refuses_portable_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     library = _native.load_library(device="cpu")
+    expected = _model_resolution.snapshot_basis("sto-3g", "spherical")
 
     class CatalogWithoutRecordQuery:
         def __getattr__(self, name: str) -> Any:
@@ -283,13 +286,16 @@ def test_catalog_without_record_query_retains_checked_portable_metadata() -> Non
                 raise AttributeError(name)
             return getattr(library, name)
 
-    record = _basis_builtin.resolve_record(
-        CatalogWithoutRecordQuery(), "STO_3G", "spherical"
-    )
-    assert (
-        record.identity
-        == _model_resolution.snapshot_basis("sto-3g", "spherical").identity
-    )
+    def forbidden_pack(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("missing record query retried portable metadata")
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", forbidden_pack)
+    monkeypatch.setattr(_model_resolution, "_basis_pack", forbidden_pack)
+    selected = CatalogWithoutRecordQuery()
+    with pytest.raises(RuntimeError, match="generativeqc_builtin_basis_record_query_v1"):
+        _basis_builtin.resolve_record(selected, "STO_3G", "spherical")
+    with pytest.raises(RuntimeError, match="generativeqc_builtin_basis_record_query_v1"):
+        _basis_builtin.is_catalog_record(expected, library=selected)
 
 
 def test_native_catalog_rejection_never_retries_portable_expansion() -> None:

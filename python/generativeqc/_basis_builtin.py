@@ -99,7 +99,7 @@ def is_catalog_record(basis: Any, *, library: Any = None) -> bool:
 
     if basis.provenance.source != _BUNDLED_BASIS_SOURCE:
         return False
-    if library is not None and getattr(library, _RECORD_QUERY, None) is not None:
+    if library is not None:
         try:
             linked = resolve_record(library, basis.name, basis.representation)
         except _UnknownBasisSelector:
@@ -187,10 +187,9 @@ def _query_record(
 def resolve_record(library: Any, selector: str, representation: str) -> BasisSet:
     """Resolve the built-in name and identity from the selected library.
 
-    Older catalogs without the additive record protocol retain their checked
-    portable metadata path. An advertised record query never falls back.
+    The current record protocol is required for selected native execution.
+    Missing symbols, native refusal and malformed receipts are final.
     """
-    from ._model_resolution import _named_basis_record
 
     resolve = _require_symbol(library, "generativeqc_builtin_basis_resolve_name_v1")
     resolve.argtypes = [ctypes.c_char_p, ctypes.c_uint64]
@@ -203,36 +202,24 @@ def resolve_record(library: Any, selector: str, representation: str) -> BasisSet
     checksum.argtypes = []
     checksum.restype = ctypes.c_char_p
     pack_checksum = checksum()
-    query_record = getattr(library, _RECORD_QUERY, None)
-    if query_record is not None:
-        if not pack_checksum or len(pack_checksum) != 64:
-            raise RuntimeError("native builtin basis has no source-pack checksum")
-        return _query_record(
-            library, query_record, canonical, pack_checksum, representation
-        )
-    try:
-        record = _named_basis_record(canonical.decode("ascii"), representation)
-    except NotImplementedError as error:
-        raise RuntimeError(
-            "native builtin basis name is absent from package metadata"
-        ) from error
-    if canonical != record.name.encode(
-        "ascii"
-    ) or pack_checksum != record.provenance.checksum.encode("ascii"):
-        raise RuntimeError(
-            "native builtin basis catalog does not match package metadata"
-        )
-    return record
+    query_record = _require_symbol(library, _RECORD_QUERY)
+    if not pack_checksum or len(pack_checksum) != 64:
+        raise RuntimeError("native builtin basis has no source-pack checksum")
+    return _query_record(
+        library, query_record, canonical, pack_checksum, representation
+    )
 
 
 def resolve_record_if_selected(
     library: Any, selector: Any, representation: str | None
 ) -> BasisSet | None:
-    """Resolve named built-ins natively when the selected library advertises them.
+    """Resolve names for standalone resource estimates with a catalog adapter.
 
-    Libraries with no built-in catalog retain the portable metadata route. A
-    partial catalog or any native refusal is authoritative and is never retried
-    through Python. Explicit records and local JSON paths are not selectors.
+    No library, or an explicit metadata-only inventory adapter with no catalog
+    symbols, leaves the caller's offline estimate unchanged. A partial catalog
+    must implement the current record protocol. Execution facades must call
+    resolve_record directly for named inputs, not use this estimate helper.
+    Explicit records and local JSON paths are not selectors.
     """
     if library is None or not isinstance(selector, str) or selector.endswith(".json"):
         return None

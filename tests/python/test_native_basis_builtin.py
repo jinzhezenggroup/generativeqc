@@ -56,16 +56,23 @@ def test_calculator_resolves_orbital_and_auxiliary_aliases(
         Calculator(basis="not-a-bundled-basis")
 
 
-def test_builtin_selector_refuses_missing_resolver_and_pack_mismatch() -> None:
-    """Installed selection cannot retry through the portable metadata catalog."""
+def test_builtin_selector_refuses_incomplete_protocol(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An old selected catalog cannot retry through package metadata."""
+    _disable_portable_basis_pack(monkeypatch)
     with pytest.raises(RuntimeError, match="lacks the built-in basis protocol"):
         _basis_builtin.resolve_record(SimpleNamespace(), "STO_3G", "cartesian")
-    mismatched_library = SimpleNamespace(
+    old_library = SimpleNamespace(
         generativeqc_builtin_basis_resolve_name_v1=lambda *_args: b"sto-3g",
         generativeqc_bundled_basis_catalog_sha256=lambda: b"0" * 64,
     )
-    with pytest.raises(RuntimeError, match="does not match package metadata"):
-        _basis_builtin.resolve_record(mismatched_library, "sto-3g", "cartesian")
+    with pytest.raises(RuntimeError, match="generativeqc_builtin_basis_record_query_v1"):
+        _basis_builtin.resolve_record(old_library, "sto-3g", "cartesian")
+    old_library.generativeqc_builtin_basis_record_query_v1 = object()
+    old_library.generativeqc_bundled_basis_catalog_sha256 = lambda: b"invalid"
+    with pytest.raises(RuntimeError, match="no source-pack checksum"):
+        _basis_builtin.resolve_record(old_library, "sto-3g", "cartesian")
 
 
 def _disable_portable_basis_pack(monkeypatch: pytest.MonkeyPatch) -> None:

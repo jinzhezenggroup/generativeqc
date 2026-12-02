@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 from typing import Any
 
 from generativeqc import _generated_methods as manifest
@@ -74,8 +75,9 @@ def install_scf_defaults_stub(
 
 
 def install_basis_name_stub(library: Any) -> None:
-    """Declare bundled-name metadata on a test double without constructing systems."""
-    from generativeqc._model_resolution import _basis_pack
+    """Inject current built-in record ABI receipts for facade-only tests."""
+    from generativeqc._basis_builtin import RecordReceipt, RecordRequest
+    from generativeqc._model_resolution import _basis_pack, _named_basis_record
     from generativeqc.profiles import canonical_hash
 
     pack = _basis_pack()
@@ -89,8 +91,41 @@ def install_basis_name_stub(library: Any) -> None:
     def checksum() -> bytes:
         return digest
 
+    # Keep borrowed byte buffers alive as long as this test double's query.
+    records: dict[tuple[bytes, str], tuple[Any, Any, Any]] = {}
+
+    def record_query(request: Any, output: Any) -> int:
+        descriptor = ctypes.cast(request, ctypes.POINTER(RecordRequest)).contents
+        name = resolve(descriptor.name, descriptor.name_count)
+        representation = {
+            _native.BASIS_CARTESIAN: "cartesian",
+            _native.BASIS_SPHERICAL: "spherical",
+        }.get(descriptor.representation)
+        if name is None or representation is None:
+            return _native.STATUS_INVALID_ARGUMENT
+        key = (name, representation)
+        if key not in records:
+            record = _named_basis_record(name.decode("ascii"), representation)
+            records[key] = (
+                ctypes.create_string_buffer(name),
+                ctypes.create_string_buffer(
+                    json.dumps(record.to_payload(), sort_keys=True).encode("utf-8")
+                ),
+                ctypes.create_string_buffer(digest),
+            )
+        canonical, payload, pack_digest = records[key]
+        receipt = ctypes.cast(output, ctypes.POINTER(RecordReceipt)).contents
+        receipt.canonical_name = ctypes.addressof(canonical)
+        receipt.canonical_name_count = len(canonical.value)
+        receipt.record_json = ctypes.addressof(payload)
+        receipt.record_json_count = len(payload.value)
+        receipt.pack_checksum = ctypes.addressof(pack_digest)
+        receipt.pack_checksum_count = len(pack_digest.value)
+        return _native.STATUS_SUCCESS
+
     library.generativeqc_builtin_basis_resolve_name_v1 = resolve
     library.generativeqc_bundled_basis_catalog_sha256 = checksum
+    library.generativeqc_builtin_basis_record_query_v1 = record_query
 
 
 def install_registry_stub(

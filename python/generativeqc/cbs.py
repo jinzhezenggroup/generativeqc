@@ -19,7 +19,7 @@ import numpy as np
 
 from . import _native
 from ._api_types import Atom, Result
-from ._basis_builtin import resolve_record_if_selected
+from ._basis_builtin import resolve_record
 from ._cbs_plan import native_cbs_execute, native_cbs_plan, native_cbs_schedule
 from ._model_resolution import snapshot_basis
 from ._precision_work import (
@@ -77,7 +77,7 @@ def _basis_snapshot(
     record = basis if isinstance(basis, BasisSet) else None
     if record is None:
         record = (
-            resolve_record_if_selected(library, basis, representation)
+            resolve_record(library, basis, representation)
             if library is not None
             and isinstance(basis, str)
             and not basis.endswith(".json")
@@ -191,11 +191,9 @@ class CBSBasis:
         """Bind an original built-in selector to the workflow's selected catalog."""
         if self._basis_selector is None:
             return self
-        record = resolve_record_if_selected(
+        record = resolve_record(
             library, self._basis_selector, self.basis.representation
         )
-        if record is None:
-            return self
         record = _validate_cbs_basis_record(record)
         if record.identity != self.basis.identity:
             raise RuntimeError(

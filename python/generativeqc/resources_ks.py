@@ -1177,32 +1177,36 @@ def _cuda_stationary_descriptor(
 def _stationary_method_id(method_name: str, library: typing.Any) -> int:
     """Resolve descriptor identity from the selected native method registry.
 
-    Library-free descriptor construction and older libraries without the
-    registry symbol retain the packaged ABI mapping. Once a selected library
-    advertises the registry, rejection or identity disagreement is final.
+    Library-free descriptor construction retains the packaged ABI mapping.
+    A selected library must supply the current registry; missing symbols,
+    rejection and identity disagreement are final.
     """
     from . import _generated_methods, _native
 
-    if library is not None:
-        query = getattr(library, "generativeqc_method_from_name", None)
-        if query is not None:
-            query.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int32)]
-            query.restype = ctypes.c_int
-            resolved = ctypes.c_int32()
-            status = query(method_name.encode("ascii"), ctypes.byref(resolved))
-            if status == _native.STATUS_INVALID_ARGUMENT:
-                raise RuntimeError(
-                    "selected native method registry rejected a canonical KS carrier"
-                )
-            _native.check(library, status)
-            expected = _generated_methods.METHOD_NAME_TO_ID.get(method_name)
-            if expected is None or resolved.value != expected:
-                raise RuntimeError(
-                    "selected native method registry disagrees with packaged method identity"
-                )
-            return resolved.value
+    if library is None:
+        return _generated_methods.METHOD_NAME_TO_ID[method_name]
 
-    return _generated_methods.METHOD_NAME_TO_ID[method_name]
+    query = getattr(library, "generativeqc_method_from_name", None)
+    if query is None:
+        raise RuntimeError(
+            "selected native library lacks the named method registry "
+            "(generativeqc_method_from_name); install a matching native library"
+        )
+    query.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int32)]
+    query.restype = ctypes.c_int
+    resolved = ctypes.c_int32()
+    status = query(method_name.encode("ascii"), ctypes.byref(resolved))
+    if status == _native.STATUS_INVALID_ARGUMENT:
+        raise RuntimeError(
+            "selected native method registry rejected a canonical KS carrier"
+        )
+    _native.check(library, status)
+    expected = _generated_methods.METHOD_NAME_TO_ID.get(method_name)
+    if expected is None or resolved.value != expected:
+        raise RuntimeError(
+            "selected native method registry disagrees with packaged method identity"
+        )
+    return resolved.value
 
 
 def native_cuda_stationary_model_available(
