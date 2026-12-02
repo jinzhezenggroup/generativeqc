@@ -1313,16 +1313,27 @@ def _pass_arena_reuse_plan(state: _ScheduleBuildState) -> _ScheduleBuildState:
     )
     # Map common.storage 1-based phase index back to node position in state.nodes.
     # analyze_lifetimes uses phase = 1..len(ops) and end = len(ops) + 1 for live outputs.
-    op_positions = [op.key for op in ops]
+    op_positions: list[int] = []
+    for op in ops:
+        if not isinstance(op.key, int):
+            raise TypeError(
+                f"expected integer operation key, got {type(op.key).__name__}"
+            )
+        op_positions.append(op.key)
     num_nodes = len(state.nodes)
     last_use_by_pos: dict[int, int] = {}
     for item in lifetimes.ranges:
+        owner = item.owner
+        if not isinstance(owner, int):
+            raise TypeError(
+                f"expected integer lifetime owner, got {type(owner).__name__}"
+            )
         if item.last_phase > len(op_positions):
-            last_use_by_pos[item.owner] = num_nodes
+            last_use_by_pos[owner] = num_nodes
         elif item.last_phase >= 1:
-            last_use_by_pos[item.owner] = op_positions[item.last_phase - 1]
+            last_use_by_pos[owner] = op_positions[item.last_phase - 1]
         else:
-            last_use_by_pos[item.owner] = item.owner
+            last_use_by_pos[owner] = owner
     last_use = {
         node: last_use_by_pos.get(state.positions[node], state.positions[node])
         for node in state.materialized_nodes
