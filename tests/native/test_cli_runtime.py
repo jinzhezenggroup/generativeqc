@@ -41,6 +41,18 @@ def digest(value: object) -> str:
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
+def cli_library_path() -> Path:
+    """Resolve libgenerativeqc.so next to a build-tree CLI or under an installed prefix."""
+    for candidate in (
+        CLI.parent / "libgenerativeqc.so",
+        CLI.parent.parent / "lib" / "libgenerativeqc.so",
+        CLI.parent.parent / "lib64" / "libgenerativeqc.so",
+    ):
+        if candidate.is_file():
+            return candidate
+    return CLI.parent / "libgenerativeqc.so"
+
+
 class RuntimeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="gqc-native-runtime-")
@@ -1194,7 +1206,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_cpu_hf_cli_uses_shared_native_host_inventory(self) -> None:
         """The installed CLI and Python bridge use the same phase capacities."""
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         query = library.generativeqc_resource_hf_cpu_host_v1
         query.argtypes = [
             ctypes.POINTER(ctypes.c_uint64),
@@ -1304,7 +1316,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_cpu_hf_cli_fleet_uses_shared_native_aggregation(self) -> None:
         """Homogeneous CLI batches and native ragged descriptors have equal bounds."""
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         query = library.generativeqc_resource_hf_cpu_fleet_v1
         query.argtypes = [
             ctypes.POINTER(ctypes.c_uint64),
@@ -1409,7 +1421,7 @@ class RuntimeTests(unittest.TestCase):
         """Interpose only synthetic GPU leaves; execute the real CLI/ABI owner."""
         if sys.platform != "linux":
             self.skipTest("host-only interposition fixture requires Linux")
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         query = library.generativeqc_resource_hf_cuda_fleet_v1
         query.argtypes = [
             ctypes.POINTER(ctypes.c_uint64),
@@ -1509,7 +1521,7 @@ class RuntimeTests(unittest.TestCase):
             )
         from unittest.mock import patch
 
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         orbital = {"nbf": 2, "cartesian_nbf": 2, "shells": 2, "primitives": 6}
         item = {
             "atoms": 2,
@@ -1630,7 +1642,7 @@ class RuntimeTests(unittest.TestCase):
             self.skipTest("optional Python inventory dependencies are unavailable")
         from unittest.mock import patch
 
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         orbital = {"nbf": 2, "cartesian_nbf": 2, "shells": 2, "primitives": 6}
         for storage in ("auto", "dense", "packed", "packed-single"):
             for exchange in ("auto", "occupied"):
@@ -1732,7 +1744,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_cpu_ks_cli_uses_shared_native_fleet_inventory(self) -> None:
         """Homogeneous repeats retain each owner but share the phase workspace."""
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         query = library.generativeqc_resource_ks_cpu_fleet_v1
         query.argtypes = [
             ctypes.POINTER(ctypes.c_uint64),
@@ -1896,7 +1908,7 @@ class RuntimeTests(unittest.TestCase):
     ) -> None:
         """Compare whole CLI capacities and exact/below gates to the public owner."""
         self.env.pop("LD_PRELOAD", None)
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         query = getattr(library, query_name)
         query.argtypes = [
             ctypes.c_int32,
@@ -2088,7 +2100,7 @@ class RuntimeTests(unittest.TestCase):
         """Synthetic device leaves retain both real native fleet owners."""
         if sys.platform != "linux":
             self.skipTest("host-only interposition fixture requires Linux")
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         query = library.generativeqc_resource_ks_cuda_host_fleet_v1
         query.argtypes = [
             ctypes.POINTER(ctypes.c_uint64),
@@ -2215,7 +2227,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_cpu_ks_cli_uses_shared_native_host_inventory(self) -> None:
         """The Python-free command exposes each authoritative host owner."""
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         query = library.generativeqc_resource_ks_cpu_host_v1
         query.argtypes = [
             ctypes.POINTER(ctypes.c_uint64),

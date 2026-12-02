@@ -206,6 +206,31 @@ contexts, including cold/warm/moved and energy-only publication. This is an
 entry-point/ownership regression, not an independent correction oracle; retain
 `test_d3_production.py` and the complete scientific force gates as well.
 
+### Installed CPU Hessian, HVP, resource, and progressive HF parity
+
+`tests/python/test_installed_cpu_parity_sdk.py` compiles
+`tests/native/installed_cpu_parity_sdk_probe.cpp` strictly against the public
+headers (`generativeqc/generativeqc.h`, `generativeqc/generativeqc.hpp`,
+`generativeqc/ks_hessian.h`, and `generativeqc/progressive_hf.h`), links the
+installed `libgenerativeqc` DSO, and verifies exact parity across the installed
+C/C++ SDK, Python-free native CLI, and Python frontend for:
+
+- CPU molecular Hessian (`dense`, `recycled` width 2–3, `sequential`), single
+  HVP, and multi-direction HVP batches across bare and D3(BJ)-corrected
+  restricted/unrestricted functionals in Cartesian and spherical bases;
+- exact-floor resource admission and one-byte-short transactional refusal across
+  SDK minimum-byte queries, CLI `resources` + `--host-bytes`, and execution; and
+- end-to-end native progressive HF (`generativeqc_progressive_hf_execute_v1`)
+  including density projection, target forces, and independent fixed-density
+  physical residual audits.
+
+```bash
+GENERATIVEQC_NATIVE_SDK_PREFIX="$SDK_PREFIX" \
+GENERATIVEQC_LIBRARY="$SDK_PREFIX/lib/libgenerativeqc.so" \
+PYTHONPATH=python OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+python -m pytest -q tests/python/test_installed_cpu_parity_sdk.py
+```
+
 An absent SCF provider is an explicit skip, not force qualification. These
 small-system product/oracle checks do not establish arbitrary custom graphs,
 resource-promise admission, moved-geometry lifecycle, HVPs, or a paired endpoint

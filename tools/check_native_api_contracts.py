@@ -32,6 +32,7 @@ HEADERS = (
     "include/generativeqc/electronic_properties.h",
     "include/generativeqc/saddle.h",
     "include/generativeqc/cbs_execution.h",
+    "include/generativeqc/progressive_hf.h",
     "include/generativeqc/method_catalog.h",
     "include/generativeqc/builtin_basis_record.h",
 )
