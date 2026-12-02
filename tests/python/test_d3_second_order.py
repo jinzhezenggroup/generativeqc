@@ -123,13 +123,17 @@ def test_d3_second_order_budgets_and_invalid_directions_recover(
         NativeD3SecondOrder(
             SPEC, NUMBERS, POSITIONS, cache=tmp_path, max_generation_bytes=1
         )
-    workspace = native.hvp(np.zeros_like(POSITIONS)).diagnostics["workspace_bytes"]
+    linked_workspace = (
+        NativeD3SecondOrder(SPEC, NUMBERS, POSITIONS, cache=tmp_path)
+        .hvp(np.zeros_like(POSITIONS))
+        .diagnostics["workspace_bytes"]
+    )
     bounded = NativeD3SecondOrder(
         SPEC,
         NUMBERS,
         POSITIONS,
         cache=tmp_path,
-        max_workspace_bytes=workspace + POSITIONS.size**2 * 8,
+        max_workspace_bytes=linked_workspace + POSITIONS.size**2 * 8,
     )
     assert np.isfinite(bounded.hvp(np.ones_like(POSITIONS)).value).all()
     with pytest.raises(MemoryError, match="simultaneous"):
@@ -167,6 +171,33 @@ def test_native_d3_isolated_atom_has_exact_zero_curvature(tmp_path: Path) -> Non
     isolated = NativeD3SecondOrder(SPEC, [28], [[0, 0, 0]], cache=tmp_path)
     np.testing.assert_array_equal(isolated.hvp(np.ones((1, 3))).value, 0)
     np.testing.assert_array_equal(isolated.hessian().matrix, 0)
+
+
+def test_default_d3_second_order_uses_linked_aot_without_runtime_compiler(
+    native: NativeD3SecondOrder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Default NativeD3SecondOrder executes linked AOT C++ with zero JIT compilation."""
+    from generativeqc import d3_hessian
+
+    def forbidden(*_args: object, **_kwargs: object) -> object:
+        pytest.fail("default NativeD3SecondOrder invoked runtime compiler/codegen")
+
+    monkeypatch.setattr(d3_hessian, "compile_d3_bj", forbidden)
+    monkeypatch.setattr(d3_hessian, "NativeTensorProgram", forbidden)
+    cache = tmp_path / "unused-cache"
+    linked = NativeD3SecondOrder(SPEC, NUMBERS, POSITIONS, cache=cache)
+    assert not cache.exists()
+    direction = np.random.default_rng(2845).normal(size=POSITIONS.shape) * 0.03
+    linked_hvp = linked.hvp(direction)
+    linked_hessian = linked.hessian()
+    assert linked_hvp.diagnostics["execution_mode"] == "linked-native-aot"
+    assert linked_hessian.diagnostics["execution_mode"] == "linked-native-aot"
+    np.testing.assert_allclose(
+        linked_hvp.value, native.hvp(direction).value, atol=2e-11, rtol=0
+    )
+    np.testing.assert_allclose(
+        linked_hessian.matrix, native.hessian().matrix, atol=2e-11, rtol=0
+    )
 
 
 @pytest.mark.parametrize("field", ("cn_cutoff", "pair_cutoff"))

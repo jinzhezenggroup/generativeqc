@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -9,6 +10,7 @@
 #include "api/error.hpp"
 #include "api/handles.hpp"
 #include "d3_data.hpp"
+#include "dft/dispersion/d3_response.hpp"
 #include "dft/dispersion/d3_runtime.hpp"
 #include "generativeqc/generativeqc.h"
 
@@ -266,6 +268,78 @@ generativeqc_status generativeqc_d3_batch_execute(
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
     return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
+/** Required linear host workspace bytes for linked AOT D3(BJ) second-order HVP. */
+GENERATIVEQC_API uint64_t generativeqc_d3_bj_hvp_workspace_bytes_v1(uint32_t atom_count) {
+  if (!atom_count || atom_count > generativeqc::dft::dispersion::kD3ReplayAtomLimit) return 0;
+  const auto elements = generativeqc::dft::dispersion::d3_hessian_workspace_elements(atom_count);
+  if (elements > std::numeric_limits<std::uint64_t>::max() / sizeof(double)) return 0;
+  return static_cast<std::uint64_t>(elements) * sizeof(double);
+}
+
+/** Private linked AOT CPU uncut two-body D3(BJ) Hessian-vector product.
+ * Uses the compiled scalar AD d3_response kernels in O(atom_count) linear
+ * workspace without runtime code generation or compilation. Transactional:
+ * output is left untouched on any error. */
+GENERATIVEQC_API generativeqc_status generativeqc_d3_bj_hvp_v1(
+    const int32_t* atomic_numbers, uint32_t atom_count, const double* coordinates,
+    uint32_t coordinate_count, const double* direction, uint32_t direction_count, double s6,
+    double s8, double a1, double a2, uint64_t max_workspace_bytes, double* output,
+    uint32_t output_count, uint64_t* workspace_bytes_out) {
+  if (!atomic_numbers || !coordinates || !direction || !output || !atom_count ||
+      atom_count > generativeqc::dft::dispersion::kD3ReplayAtomLimit)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const std::uint32_t expected = 3u * atom_count;
+  if (coordinate_count != expected || direction_count != expected || output_count != expected)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+
+  using namespace generativeqc::dft::dispersion;
+  namespace response = generativeqc::dft::dispersion::d3_response;
+
+  D3ModelParameters model{};
+  model.damping = D3Damping::bj;
+  model.bj = {s6, s8, a1, a2, 0.0, 0.0, 0.0, 0.0};
+  model.atm_enabled = false;
+  model.atm = {0.0, 0.0, 0.0, 0.0};
+  if (!d3_hessian_supported(model)) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+
+  const auto required_bytes = generativeqc_d3_bj_hvp_workspace_bytes_v1(atom_count);
+  if (!required_bytes) return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  if (workspace_bytes_out) *workspace_bytes_out = required_bytes;
+  if (max_workspace_bytes && required_bytes > max_workspace_bytes)
+    return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+
+  try {
+    const std::size_t atoms = atom_count;
+    std::vector<double> scratch(d3_hessian_workspace_elements(atoms), 0.0);
+    std::vector<double> candidate(expected, 0.0);
+    const auto tables = d3_host_tables();
+    const auto work = response::workspace(scratch.data(), atoms);
+    for (std::size_t atom = 0; atom < atoms; ++atom) {
+      const auto status = response::weights_for_atom(atoms, atom, atomic_numbers, coordinates,
+                                                     direction, 0.0, tables, work);
+      if (status != D3Status::success) return public_status(status);
+    }
+    for (std::size_t atom = 0; atom < atoms; ++atom) {
+      const auto status =
+          response::local_response(atoms, atom, atomic_numbers, coordinates, direction, model,
+                                   tables, work, candidate.data() + 3 * atom);
+      if (status != D3Status::success) return public_status(status);
+    }
+    for (std::size_t atom = 0; atom < atoms; ++atom) {
+      const auto status = response::cn_pullback(atoms, atom, atomic_numbers, coordinates, direction,
+                                                0.0, tables, work, candidate.data() + 3 * atom);
+      if (status != D3Status::success) return public_status(status);
+    }
+    if (!std::all_of(candidate.begin(), candidate.end(),
+                     [](double value) { return std::isfinite(value); }))
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    std::copy_n(candidate.data(), expected, output);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception();
   }
 }
 

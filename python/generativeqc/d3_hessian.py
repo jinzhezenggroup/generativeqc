@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import os
+import ctypes
 import time
 import typing
 from dataclasses import dataclass, replace
@@ -11,7 +11,6 @@ from types import MappingProxyType
 
 import numpy as np
 from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.geometry.d3 import (
     D3_REFERENCE_SLOTS,
@@ -24,6 +23,8 @@ from generativeqc_compiler.method.dispersion import (
 )
 from generativeqc_compiler.tensor.cpu import NativeTensorProgram
 from generativeqc_compiler.tensor.types import checked_size
+
+from . import _native
 
 if typing.TYPE_CHECKING:
     from generativeqc_compiler.method import MethodIR
@@ -119,6 +120,8 @@ class NativeD3SecondOrder:
         numbers = np.asarray(tuple(elements))
         if numbers.ndim != 1 or numbers.dtype.kind not in "iu":
             raise ValueError("D3 elements must be a one-dimensional integer sequence")
+        if numbers.size == 0:
+            raise ValueError("D3 elements must be nonempty")
         pairs = numbers.size * (numbers.size - 1) // 2
         reference_entries = pairs * D3_REFERENCE_SLOTS**2
         if reference_entries > max_work:
@@ -128,17 +131,79 @@ class NativeD3SecondOrder:
             raise MemoryError(
                 "D3 table-generation workspace exceeds max_generation_bytes"
             )
-        compiled = compile_d3_bj(spec, numbers.tolist(), coordinates)
-        second = compiled.coordinate_hvp()
-        positions = immutable(np.asarray(coordinates, dtype=np.float64))
+        positions_raw = np.asarray(coordinates)
+        if (
+            positions_raw.ndim != 2
+            or positions_raw.shape != (numbers.size, 3)
+            or np.iscomplexobj(positions_raw)
+            or not np.isfinite(positions_raw).all()
+        ):
+            raise ValueError("D3 coordinates must be finite real [atom,3] data")
+        positions = immutable(np.ascontiguousarray(positions_raw, dtype=np.float64))
         reserve = 8 * positions.nbytes
         if reserve >= max_workspace_bytes:
             raise MemoryError("D3 coordinate/response workspace exceeds budget")
+        numbers_i32 = np.array(numbers, dtype=np.int32, copy=True, order="C")
+        numbers_i32.setflags(write=False)
+        self._linked_library: typing.Any = None
+        self._native: NativeTensorProgram | None = None
+        self._numbers = numbers_i32
+        self._positions = positions
+        self._pair_count = pairs
+        self._table_generation_reserve = table_reserve
+        self._max_workspace_bytes = max_workspace_bytes
+        self._reserved_bytes = reserve
+        if compiler is None:
+            compiler_spec = D3CompilerSpec.from_spec(spec)
+            if (
+                compiler_spec.cn_cutoff is not None
+                or compiler_spec.pair_cutoff is not None
+            ):
+                raise NotImplementedError(
+                    "D3 second order requires uncut two-body BJ parameters"
+                )
+            if np.any((self._numbers < 1) | (self._numbers > 86)):
+                raise ValueError("D3 supports atomic numbers 1 through 86")
+            library = _native.load_library(device="cpu")
+            if (
+                getattr(library, "generativeqc_d3_bj_hvp_v1", None) is None
+                or getattr(library, "generativeqc_d3_bj_hvp_workspace_bytes_v1", None)
+                is None
+            ):
+                raise RuntimeError(
+                    "loaded GENERATIVEQC library does not expose linked native D3(BJ) second-order HVP"
+                )
+            required_bytes = int(
+                library.generativeqc_d3_bj_hvp_workspace_bytes_v1(int(numbers.size))
+            )
+            if required_bytes <= 0 or reserve + required_bytes > max_workspace_bytes:
+                raise MemoryError("D3 coordinate/response workspace exceeds budget")
+            self._linked_library = library
+            self._compiler_spec = compiler_spec
+            self._spec_identity = compiler_spec.identity
+            self._required_native_bytes = required_bytes
+            self._scalar_work_per_hvp = max(
+                1, pairs * D3_REFERENCE_SLOTS**2 + numbers.size * 24
+            )
+            table_sha = library.generativeqc_d3_table_sha256().decode("ascii")
+            radii_sha = library.generativeqc_d3_radii_sha256().decode("ascii")
+            self.identity = canonical_hash(
+                {
+                    "kind": "native-d3-bj-second-order/v2-linked-aot",
+                    "spec": compiler_spec.identity,
+                    "table_sha256": table_sha,
+                    "radii_sha256": radii_sha,
+                    "elements": self._numbers.tolist(),
+                    "coordinates": positions.tolist(),
+                }
+            )
+            self.preparation_seconds = time.perf_counter() - started
+            return
+        compiled = compile_d3_bj(spec, numbers.tolist(), coordinates)
+        second = compiled.coordinate_hvp()
         self._native = NativeTensorProgram(
             second.program,
-            compiler=compiler
-            if compiler is not None
-            else lambda: CppCompilerAdapter(Path(os.environ.get("CXX", "c++"))),
+            compiler=compiler,
             cache=cache,
             max_bytes=max_workspace_bytes - reserve,
             max_work=max_work,
@@ -153,12 +218,10 @@ class NativeD3SecondOrder:
         self._tangent = next(iter(second.input_map))
         self._output = next(iter(second.output_map))
         self._coordinate = compiled.geometry.coordinate_name
-        self._positions = positions
         self._spec_identity = compiled.spec.identity
         self._pair_count = len(compiled.pair_state.topology.pairs)
-        self._table_generation_reserve = table_reserve
-        self._max_workspace_bytes = max_workspace_bytes
-        self._reserved_bytes = reserve
+        self._required_native_bytes = int(self._native.resources["required_bytes"])
+        self._scalar_work_per_hvp = int(self._native.resources["scalar_work"])
         self.identity = canonical_hash(
             {
                 "kind": "native-d3-bj-second-order/v1",
@@ -176,6 +239,11 @@ class NativeD3SecondOrder:
             "specification_identity": self._spec_identity,
             "backend": "cpu",
             "derivative_method": "compiler-automatic-differentiation",
+            "execution_mode": (
+                "linked-native-aot"
+                if self._linked_library is not None
+                else "explicit-compiler-jit"
+            ),
             "public_calculator_endpoint": False,
             "units": "hartree/bohr^2",
             "ordering": "atom-major/cartesian-xyz",
@@ -183,9 +251,8 @@ class NativeD3SecondOrder:
             "electronic_response_solves": 0,
             "displaced_scf_evaluations": 0,
             "pairs": self._pair_count,
-            "scalar_work_per_hvp": self._native.resources["scalar_work"],
-            "workspace_bytes": self._native.resources["required_bytes"]
-            + self._reserved_bytes,
+            "scalar_work_per_hvp": self._scalar_work_per_hvp,
+            "workspace_bytes": self._required_native_bytes + self._reserved_bytes,
             "table_generation_reserve_bytes": self._table_generation_reserve,
             "preparation_seconds": self.preparation_seconds,
             "assembly_seconds": seconds,
@@ -201,17 +268,41 @@ class NativeD3SecondOrder:
             or not np.isfinite(vector).all()
         ):
             raise ValueError("D3 direction must be finite real [atom,3] data")
-        vector = np.asarray(vector, dtype=np.float64)
-        output = self._native.execute(
-            {
-                self._coordinate: self._positions,
-                self._tangent: vector,
-                self._seed: self._energy_seed,
-            }
-        )
+        vector = np.ascontiguousarray(vector, dtype=np.float64)
+        if self._linked_library is not None:
+            out = np.empty(self._positions.shape, dtype=np.float64)
+            used_workspace = ctypes.c_uint64(0)
+            status = self._linked_library.generativeqc_d3_bj_hvp_v1(
+                self._numbers.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+                self._numbers.size,
+                self._positions.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                self._positions.size,
+                vector.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                vector.size,
+                float(self._compiler_spec.s6),
+                float(self._compiler_spec.s8),
+                float(self._compiler_spec.a1),
+                float(self._compiler_spec.a2),
+                int(self._max_workspace_bytes - self._reserved_bytes),
+                out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                out.size,
+                ctypes.byref(used_workspace),
+            )
+            _native.check(self._linked_library, status)
+            value = immutable(out)
+        else:
+            assert self._native is not None
+            output = self._native.execute(
+                {
+                    self._coordinate: self._positions,
+                    self._tangent: vector,
+                    self._seed: self._energy_seed,
+                }
+            )
+            value = output[self._output]
         return D3HVPResult(
             immutable(vector),
-            output[self._output],
+            value,
             canonical_hash({"source": self.identity, "direction": vector.tolist()}),
             MappingProxyType(self._diagnostics(1, time.perf_counter() - started)),
         )
@@ -224,11 +315,7 @@ class NativeD3SecondOrder:
         output_bytes = dimension**2 * 8
         if output_bytes > output_budget_bytes:
             raise ValueError("D3 Hessian exceeds output_budget_bytes")
-        required = (
-            self._native.resources["required_bytes"]
-            + self._reserved_bytes
-            + 2 * output_bytes
-        )
+        required = self._required_native_bytes + self._reserved_bytes + 2 * output_bytes
         if required > self._max_workspace_bytes:
             raise MemoryError("simultaneous D3 Hessian/output workspace exceeds budget")
         matrix = np.empty((dimension, dimension))

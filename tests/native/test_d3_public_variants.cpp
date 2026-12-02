@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -8,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "dft/dispersion/d3_model.hpp"
 #include "dft/dispersion/d3_zero.hpp"
 #include "generativeqc/generativeqc.h"
 
@@ -242,6 +244,83 @@ void test_fail_closed_and_resources(Context& context) {
           "truncated D3 model descriptor was accepted");
 }
 
+extern "C" {
+std::uint64_t generativeqc_d3_bj_hvp_workspace_bytes_v1(std::uint32_t atom_count);
+generativeqc_status generativeqc_d3_bj_hvp_v1(
+    const std::int32_t* atomic_numbers, std::uint32_t atom_count, const double* coordinates,
+    std::uint32_t coordinate_count, const double* direction, std::uint32_t direction_count,
+    double s6, double s8, double a1, double a2, std::uint64_t max_workspace_bytes, double* output,
+    std::uint32_t output_count, std::uint64_t* workspace_bytes_out);
+}
+
+void test_d3_bj_hvp_c_api() {
+  using namespace generativeqc::dft::dispersion;
+  constexpr std::size_t kCoords = kAtmCoordinates.size();
+  const std::uint32_t atoms = static_cast<std::uint32_t>(kAtmNumbers.size());
+  const std::uint64_t required = generativeqc_d3_bj_hvp_workspace_bytes_v1(atoms);
+  require(required > 0 && generativeqc_d3_bj_hvp_workspace_bytes_v1(0) == 0,
+          "D3 BJ HVP workspace byte query failed");
+
+  std::array<double, kCoords> direction{};
+  for (std::size_t i = 0; i < kCoords; ++i) direction[i] = 0.05 * std::sin(0.7 * i + 0.3);
+  std::array<double, kCoords> action{};
+  std::uint64_t reported = 0;
+  require(
+      generativeqc_d3_bj_hvp_v1(kAtmNumbers.data(), atoms, kAtmCoordinates.data(), kCoords,
+                                direction.data(), kCoords, 1.0, 0.7875, 0.4289, 4.4407, required,
+                                action.data(), kCoords, &reported) == GENERATIVEQC_STATUS_SUCCESS &&
+          reported == required,
+      "D3 BJ HVP C API failed at exact workspace budget");
+
+  // Cross-check against Richardson-extrapolated central differences of evaluate_d3_model.
+  D3ModelParameters model{};
+  model.damping = D3Damping::bj;
+  model.bj = {1.0, 0.7875, 0.4289, 4.4407, 0.0, 0.0, 0.0, 0.0};
+  model.atm_enabled = false;
+  const auto gradient = [&](double step) {
+    auto xyz = kAtmCoordinates;
+    for (std::size_t i = 0; i < kCoords; ++i) xyz[i] += step * direction[i];
+    std::vector<double> ws(d3_workspace_elements(atoms));
+    double energy = 0.0;
+    std::array<double, kCoords> grad{};
+    require(evaluate_d3_model(atoms, kAtmNumbers.data(), xyz.data(), model, d3_host_tables(),
+                              ws.data(), ws.size(), &energy, grad.data()) == D3Status::success,
+            "D3 primal gradient reference failed");
+    return grad;
+  };
+  const auto stencil = [&](double h) {
+    const auto plus = gradient(h), minus = gradient(-h);
+    std::array<double, kCoords> fd{};
+    for (std::size_t i = 0; i < kCoords; ++i) fd[i] = (plus[i] - minus[i]) / (2.0 * h);
+    return fd;
+  };
+  const auto coarse = stencil(1e-4), fine = stencil(5e-5);
+  for (std::size_t i = 0; i < kCoords; ++i)
+    require_close(action[i], (4.0 * fine[i] - coarse[i]) / 3.0, 1e-10,
+                  "D3 BJ HVP C API mismatched Richardson finite difference");
+
+  // One byte short must refuse without mutating output.
+  std::array<double, kCoords> sentinel;
+  sentinel.fill(-77.0);
+  require(generativeqc_d3_bj_hvp_v1(kAtmNumbers.data(), atoms, kAtmCoordinates.data(), kCoords,
+                                    direction.data(), kCoords, 1.0, 0.7875, 0.4289, 4.4407,
+                                    required - 1, sentinel.data(), kCoords,
+                                    &reported) == GENERATIVEQC_STATUS_OUT_OF_MEMORY &&
+              std::all_of(sentinel.begin(), sentinel.end(), [](double v) { return v == -77.0; }),
+          "D3 BJ HVP C API mutated output on workspace refusal");
+
+  // Isolated atom produces exact zero curvature.
+  const std::array<std::int32_t, 1> one_z{28};
+  const std::array<double, 3> one_xyz{0.0, 0.0, 0.0};
+  const std::array<double, 3> one_dir{1.0, 2.0, 3.0};
+  std::array<double, 3> one_out{5.0, 5.0, 5.0};
+  require(generativeqc_d3_bj_hvp_v1(one_z.data(), 1, one_xyz.data(), 3, one_dir.data(), 3, 1.0,
+                                    0.7875, 0.4289, 4.4407, 0, one_out.data(), 3,
+                                    nullptr) == GENERATIVEQC_STATUS_SUCCESS &&
+              one_out[0] == 0.0 && one_out[1] == 0.0 && one_out[2] == 0.0,
+          "D3 BJ HVP isolated atom did not return zero");
+}
+
 }  // namespace
 
 int main() {
@@ -251,6 +330,7 @@ int main() {
     test_zero_public_oracle_and_replay(context);
     test_atm_exactly_once(context);
     test_fail_closed_and_resources(context);
+    test_d3_bj_hvp_c_api();
     std::cout << "D3 public zero/ATM capability, replay, provenance, exactly-once and "
                  "fail-closed tests passed\n";
     return 0;
