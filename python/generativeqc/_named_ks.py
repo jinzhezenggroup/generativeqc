@@ -511,6 +511,8 @@ def direct_cpu_d4_program(library: Any, graph: Any) -> bytes | None:
             b"libxc-uks:pbe0-d4(bj-eeq-atm)",
             b"b3lyp-d4(bj-eeq-atm)-rks",
             b"b3lyp-d4(bj-eeq-atm)-uks",
+            b"libxc:r2scan-d4(bj-eeq-atm)",
+            b"libxc-uks:r2scan-d4(bj-eeq-atm)",
         )
         else None
     )

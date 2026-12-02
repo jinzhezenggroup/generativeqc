@@ -75,7 +75,9 @@ class CpuKsHostAdmission {
     spins_ = plan.spin_channels;
     diis_ = options.diis_history;
     iterations_ = options.max_iterations;
-    ao_cache_bytes_ = composite ? 0 : options.cpu_rks_ao_cache_bytes;
+    // Meta-GGAs use the tiled tau path, never the legacy restricted GGA AO cache.
+    const bool meta_gga = dft::semilocal_family_requires_tau(plan.semilocal_family);
+    ao_cache_bytes_ = (composite || meta_gga) ? 0 : options.cpu_rks_ao_cache_bytes;
     if (composite) correction_cap_ = named.selection.dispersion_maximum_bytes;
     tile_ = std::max(options.xc_tile_points,
                      forces() ? options.stationary_tile_points() : std::size_t{0});

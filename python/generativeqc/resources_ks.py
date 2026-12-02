@@ -1725,10 +1725,6 @@ def ks_resource_request(
             raise NotImplementedError(
                 "packed ERI plans require a linked native KS program and inventory"
             )
-    if requires_tau and not automatic and backend == "cpu" and not cpu_r2scan3c:
-        raise NotImplementedError(
-            "KS planning does not yet account for tau-dependent native XC workspace"
-        )
     precision = str(precision).lower()
     if precision not in ("fp64", "auto"):
         raise ValueError("KS precision must be 'fp64' or 'auto'")
@@ -2169,14 +2165,26 @@ def ks_resource_request(
     if _application_precision_budget is not None:
         controls["application_precision_budget"] = asdict(_application_precision_budget)
     if backend == "cpu":
-        variable_ao_cache = cpu_r2scan3c or (
-            requires_first_ao_derivatives
-            and any(item["spins"] == 1 for item in items)
-            and getattr(library, "generativeqc_resource_ks_cpu_fleet_v2", None)
-            is not None
+        has_fleet_v2 = (
+            getattr(library, "generativeqc_resource_ks_cpu_fleet_v2", None) is not None
+        )
+        cpu_meta_gga = requires_tau and not cpu_r2scan3c
+        variable_ao_cache = (
+            cpu_r2scan3c
+            or (cpu_meta_gga and has_fleet_v2)
+            or (
+                requires_first_ao_derivatives
+                and any(item["spins"] == 1 for item in items)
+                and has_fleet_v2
+            )
         )
         if cpu_r2scan3c:
             controls["ao_grid_cache_policy"] = "disabled-native-cpu-r2scan3c-v1"
+            controls["ao_grid_cache_cap"] = 0
+        elif cpu_meta_gga and (library is None or has_fleet_v2):
+            # Meta-GGAs evaluate point-local tau on the tiled first-order AO
+            # path and never allocate the legacy restricted GGA AO cache.
+            controls["ao_grid_cache_policy"] = "disabled-native-cpu-mgga-v1"
             controls["ao_grid_cache_cap"] = 0
         elif variable_ao_cache:
             controls["ao_grid_cache_policy"] = "serial-workspace-v2"
@@ -2355,7 +2363,7 @@ def ks_resource_request(
             )
             if streamed_inventory is None:
                 return None
-            if cpu_r2scan3c:
+            if cpu_r2scan3c or (backend == "cpu" and requires_tau):
                 return streamed_inventory
             _, retained, workspace = streamed_inventory
             # The serialized cache must fit alongside the complete mandatory
@@ -2391,7 +2399,6 @@ def ks_resource_request(
             and _allow_native_dense_forces
             and hasattr(library, _CPU_FORCE_FLEET_SYMBOL)
             and not automatic
-            and not requires_tau
             and not model.has_range_exchange
             and not model.has_nonlocal_correlation
             and all(item["orbital"]["maximum_angular"] <= 3 for item in items)

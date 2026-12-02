@@ -179,7 +179,8 @@ void test_backend_bound_execution_policy() {
 
 void test_cpu_df_inventory_identity() {
   using generativeqc::methods::named_ks::find_method;
-  for (const auto selector : {"lda_xc_pw-rks", "lda_xc_pw-uks", "pbe-rks", "pbe-uks"}) {
+  for (const auto selector :
+       {"lda_xc_pw-rks", "lda_xc_pw-uks", "pbe-rks", "pbe-uks", "r2scan-rks", "r2scan-uks"}) {
     const auto* method = find_method(selector);
     require(method && method->cpu, "expected a linked CPU semilocal program");
     const char* selected = nullptr;

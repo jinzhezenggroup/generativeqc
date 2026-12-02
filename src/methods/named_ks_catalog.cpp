@@ -22,7 +22,8 @@ const Method* find_method(std::string_view name) noexcept { return generated::fi
 
 const Method* cpu_df_energy_program(std::string_view identity) noexcept {
   if (identity.empty()) return nullptr;
-  for (const auto name : {"lda_xc_pw-rks", "lda_xc_pw-uks", "pbe-rks", "pbe-uks"}) {
+  for (const auto name :
+       {"lda_xc_pw-rks", "lda_xc_pw-uks", "pbe-rks", "pbe-uks", "r2scan-rks", "r2scan-uks"}) {
     const auto* entry = find_method(name);
     if (entry && entry->cpu && entry->identity == identity) return entry;
   }
