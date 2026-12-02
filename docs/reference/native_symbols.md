@@ -8022,9 +8022,12 @@ target forces and retained density, and optional physical audit diagnostics.
 and target native contexts and prepared batches are created inside the call
 and destroyed before returning (and strictly before any physical audit runs).
 
-**Errors.** Invalid descriptors, malformed capacities, reserved flags, or setup
-failures return non-SUCCESS with error_detail populated; partial stage
-failures still close every opened native owner in reverse order.
+**Errors.** Pre-execution validation failures (null or ABI-mismatched
+descriptors, unknown or reserved flags, malformed capacities, aliased
+buffers, or invalid control values) return non-SUCCESS before modifying
+output, leaving error_detail untouched; native setup or stage execution
+failures return non-SUCCESS with error_detail populated while still closing
+every opened native owner in reverse order.
 
 **Execution.** Synchronous CPU or CUDA native HF execution using the supplied
 source and target context descriptors with no Python stage callbacks.

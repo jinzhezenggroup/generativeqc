@@ -135,9 +135,12 @@ typedef struct generativeqc_progressive_hf_result_v1 {
  * @lifetime Borrows all descriptor and buffer pointers synchronously; source
  * and target native contexts and prepared batches are created inside the call
  * and destroyed before returning (and strictly before any physical audit runs).
- * @errors Invalid descriptors, malformed capacities, reserved flags, or setup
- * failures return non-SUCCESS with error_detail populated; partial stage
- * failures still close every opened native owner in reverse order.
+ * @errors Pre-execution validation failures (null or ABI-mismatched
+ * descriptors, unknown or reserved flags, malformed capacities, aliased
+ * buffers, or invalid control values) return non-SUCCESS before modifying
+ * output, leaving error_detail untouched; native setup or stage execution
+ * failures return non-SUCCESS with error_detail populated while still closing
+ * every opened native owner in reverse order.
  * @execution Synchronous CPU or CUDA native HF execution using the supplied
  * source and target context descriptors with no Python stage callbacks.
  * @units Coordinates in Bohr, energies in Hartree, forces in Hartree/Bohr,
