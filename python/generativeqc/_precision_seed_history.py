@@ -335,7 +335,12 @@ class PairedSeedSnapshots:
             )
         _native.check(self._library, status, context=batch._context)
         self._check_receipt(receipt)
-        if batch._batch.value or not receipt.identity_matches:
+        warm_enabled = bool(batch._warm_state.enabled)
+        if (
+            batch._batch.value
+            or (warm_enabled and not receipt.identity_matches)
+            or (not warm_enabled and (receipt.present or receipt.identity_matches))
+        ):
             raise RuntimeError(
                 "native precision suspension did not consume the candidate"
             )

@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 import threading
 import typing
+from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from time import perf_counter
 
@@ -51,6 +52,7 @@ from .accuracy import (
     TargetAccuracy,
 )
 from .calculator import Calculator
+from .calculator import Calculator as _RealCalculator
 from .elements import checked_integer
 from .force_aware_numerics import TargetErrorBudget
 from .profiles import canonical_hash
@@ -841,8 +843,257 @@ class PrecisionCalculator:
                 candidate_calculator, native_atoms, charge, multiplicity
             )
             solves = []
+            backend_name = (
+                "cpu_reference" if self._options["device"] == "cpu" else "cuda"
+            )
+            use_native_auditor = (
+                type(candidate_calculator) is _RealCalculator
+                and "_reference" not in self.__dict__
+                and requested <= frozenset(("energy", "forces"))
+                and (
+                    target is not None
+                    or (self._policy.budget is not None and not self._budget_native)
+                )
+            )
+            native_batch: typing.Any = None
+            suspended_shell: typing.Any = None
+            native_snapshots: typing.Any = None
+            native_identity: bytes | None = None
+            native_replay_bytes = 0
 
-            def solve(calculator: Calculator, role: str, precision: str) -> Result:
+            def _item_to_result(batch: typing.Any, item: typing.Any) -> Result:
+                return Result(
+                    energy=item.energy,
+                    forces=item.forces,
+                    converged=item.converged,
+                    iterations=item.iterations,
+                    energy_change=item.energy_change,
+                    density_rms=item.density_rms,
+                    executed_backend=item.executed_backend,
+                    basis_metadata=item.basis_metadata,
+                    accuracy=item.accuracy,
+                    resource_diagnostics=batch.resource_diagnostics,
+                    precision=item.precision,
+                    incremental_direct_jk=item.incremental_direct_jk,
+                    physical_residual_rms=item.physical_residual_rms,
+                    ks_diagnostic=item.ks_diagnostic,
+                    exchange_provider=item.exchange_provider,
+                    initial_guess=item.initial_guess,
+                    ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
+                    dispersion=item.dispersion,
+                )
+
+            def _release_native_candidate() -> None:
+                nonlocal native_batch, suspended_shell, native_snapshots
+                nonlocal native_identity, native_replay_bytes
+                self._candidate.clear_cache()
+                if native_batch is None:
+                    return
+                batch = native_batch
+                native_batch = None
+                from ._precision_batch import _native_suspend_admitted, _seed_identity
+                from ._precision_seed_history import PairedSeedSnapshots
+
+                if _native_suspend_admitted(batch):
+                    snapshots = PairedSeedSnapshots(batch._library, 0, 0)
+                    replay_bytes = snapshots.replay_bytes(batch)
+                    if replay_bytes > 0:
+                        identity = _seed_identity(batch)
+                        try:
+                            snapshots.suspend(
+                                batch, identity, 0, replay_bytes=replay_bytes
+                            )
+                            native_snapshots = snapshots
+                            suspended_shell = batch
+                            native_identity = identity
+                            native_replay_bytes = replay_bytes
+                            return
+                        except (MemoryError, NotImplementedError, RuntimeError):
+                            with suppress(Exception):
+                                snapshots.close()
+                            if not batch._batch.value:
+                                with suppress(Exception):
+                                    batch.close()
+                                return
+                    else:
+                        snapshots.close()
+                with suppress(Exception):
+                    batch.close()
+
+            def _singlepoint_reference(*, tighter: bool = False) -> typing.Any:
+                _release_native_candidate()
+                if (
+                    suspended_shell is not None
+                    and native_snapshots is not None
+                    and native_identity is not None
+                    and native_replay_bytes > 0
+                ):
+                    from . import _native
+                    from ._named_ks import NativeKsDispersion
+                    from ._precision_batch import (
+                        _native_suspend_admitted,
+                        _NativeAuditReference,
+                    )
+                    from ._precision_seed_lease import UINT64_MAX, AuditSeedRole
+                    from .batch import PreparedBatch
+
+                    source = suspended_shell
+                    admissible = (
+                        _native_suspend_admitted(source)
+                        and source._calculator._device_name in ("cpu", "cuda")
+                        and source._calculator._precision_mode
+                        in (_native.PRECISION_FP64, _native.PRECISION_AUTO)
+                        and not (
+                            source.resource_plan is None
+                            and source._calculator._resource_budget is not None
+                        )
+                    )
+                    if admissible and source.resource_plan is not None:
+                        allowed_requests = {"ks", "hf", "d3", "d4", "gcp", "vv10"}
+                        primary = next(
+                            (
+                                req
+                                for req in source.resource_plan.requests
+                                if req.name in ("ks", "hf")
+                            ),
+                            None,
+                        )
+                        if (
+                            any(
+                                req.name not in allowed_requests
+                                for req in source.resource_plan.requests
+                            )
+                            or primary is None
+                            or (
+                                "forces" in requested
+                                and "forces" not in primary.identity.observables
+                            )
+                        ):
+                            admissible = False
+                        else:
+                            limits = source.resource_plan.budget.limits()
+                            if source.resource_plan.peak_bytes.get(
+                                "host", 0
+                            ) + native_replay_bytes > limits.get("host", UINT64_MAX):
+                                raise MemoryError(
+                                    "native precision auditor exceeds current host headroom"
+                                )
+                            if source.resource_plan.peak_bytes.get(
+                                "device", 0
+                            ) > limits.get("device", UINT64_MAX):
+                                raise MemoryError(
+                                    "native precision auditor exceeds current device headroom"
+                                )
+                    if admissible:
+                        expected = self._reference_tolerances(tighter=tighter)
+                        expected_controls = (
+                            expected["energy_tolerance"],
+                            expected["density_tolerance"],
+                            expected["screening_tolerance"],
+                        )
+                        audit_role = (
+                            AuditSeedRole.FALLBACK_VERIFICATION
+                            if tighter
+                            else AuditSeedRole.AUDIT
+                        )
+                        coords = tuple(
+                            value for atom in native_atoms for value in atom.position
+                        )
+                        prepared = native_snapshots.prepare_auditor(
+                            source, native_identity, 0, audit_role, coords
+                        )
+                        if prepared is not None:
+                            native_handle, controls = prepared
+                            native_controls = (
+                                controls.energy_tolerance,
+                                controls.density_tolerance,
+                                controls.screening_tolerance,
+                            )
+                            if (
+                                controls.role != int(audit_role)
+                                or native_controls != expected_controls
+                            ):
+                                source._library.generativeqc_batch_destroy(
+                                    native_handle
+                                )
+                                raise RuntimeError(
+                                    "native precision auditor controls differ from the facade"
+                                )
+                            owner = None
+                            try:
+                                owner = PreparedBatch._from_native_precision_auditor(
+                                    source,
+                                    native_handle,
+                                    0,
+                                    native_atoms,
+                                    audit_role=int(audit_role),
+                                    audit_tolerances=native_controls,
+                                )
+                                native_handle.value = None
+                                if (
+                                    source._calculator._capabilities.family
+                                    == "density_functional"
+                                    and "forces" in requested
+                                    and not owner._native_dft_force_eligible(0)
+                                ):
+                                    owner.close()
+                                    owner = None
+                                elif source._native_dispersion is not None:
+                                    receipt = source._native_dispersion
+                                    if type(receipt) is not NativeKsDispersion:
+                                        owner.close()
+                                        raise RuntimeError(
+                                            "native precision auditor received an unsupported correction receipt"
+                                        )
+                                    owner._native_dispersion = NativeKsDispersion(
+                                        owner, receipt.graph
+                                    )
+                                    owner._intrinsic_dispersion_energy = (
+                                        source._intrinsic_dispersion_energy
+                                    )
+                            except BaseException:
+                                if owner is not None:
+                                    with suppress(Exception):
+                                        owner.close()
+                                elif native_handle.value:
+                                    source._library.generativeqc_batch_destroy(
+                                        native_handle
+                                    )
+                                raise
+                            if owner is not None:
+                                return _NativeAuditReference(owner, native_controls)
+                return self._reference(tighter=tighter)
+
+            def solve(calculator: typing.Any, role: str, precision: str) -> Result:
+                nonlocal native_batch
+                from ._precision_batch import _NativeAuditReference
+
+                if isinstance(calculator, _NativeAuditReference):
+                    audit_owner = calculator.owner
+                    solve_started = perf_counter()
+                    try:
+                        item = audit_owner.execute(
+                            strict=True, properties=requested
+                        ).items[0]
+                        result = _item_to_result(audit_owner, item)
+                        record = _solve_record(
+                            audit_owner._calculator,
+                            result,
+                            role=role,
+                            precision=precision,
+                            seconds=None,
+                            requested=requested,
+                            atom_count=len(native_atoms),
+                            backend=backend_name,
+                            native_tolerances=calculator.tolerances,
+                        )
+                    finally:
+                        with suppress(Exception):
+                            audit_owner.close()
+                    solves.append(
+                        replace(record, seconds=perf_counter() - solve_started)
+                    )
+                    return result
                 if calculator is not self._candidate and (
                     _model_identity(calculator, native_atoms, charge, multiplicity)
                     != model
@@ -852,12 +1103,32 @@ class PrecisionCalculator:
                     )
                 solve_started = perf_counter()
                 try:
-                    result = calculator.singlepoint(
-                        native_atoms,
-                        charge=charge,
-                        multiplicity=multiplicity,
-                        properties=requested,
-                    )
+                    if use_native_auditor and role == "candidate":
+                        batch_admits_cpu_ks = (
+                            calculator._device_name == "cpu"
+                            and calculator._capabilities.family == "density_functional"
+                            and calculator._resource_budget is not None
+                        )
+                        native_batch = calculator.prepare_batch(
+                            [native_atoms],
+                            charges=[charge],
+                            multiplicities=[multiplicity],
+                            warm_start=False,
+                            _resource_properties=requested
+                            if batch_admits_cpu_ks
+                            else None,
+                        )
+                        item = native_batch.execute(
+                            strict=True, properties=requested
+                        ).items[0]
+                        result = _item_to_result(native_batch, item)
+                    else:
+                        result = calculator.singlepoint(
+                            native_atoms,
+                            charge=charge,
+                            multiplicity=multiplicity,
+                            properties=requested,
+                        )
                     record = _solve_record(
                         calculator,
                         result,
@@ -866,9 +1137,7 @@ class PrecisionCalculator:
                         seconds=None,
                         requested=requested,
                         atom_count=len(native_atoms),
-                        backend="cpu_reference"
-                        if self._options["device"] == "cpu"
-                        else "cuda",
+                        backend=backend_name,
                     )
                 except BaseException as error:
                     calculator.clear_cache()
@@ -907,12 +1176,25 @@ class PrecisionCalculator:
                     solves=solves,
                     solve=solve,
                     started=started,
+                    reference_factory=(
+                        _singlepoint_reference if use_native_auditor else None
+                    ),
                 )
             except BaseException:
                 # Classification can fail after a successful solve. Neither
                 # profile may retain an unpublished candidate's workspace.
                 self._candidate.clear_cache()
                 raise
+            finally:
+                if native_snapshots is not None:
+                    with suppress(Exception):
+                        native_snapshots.close()
+                if suspended_shell is not None:
+                    with suppress(Exception):
+                        suspended_shell.close()
+                if native_batch is not None:
+                    with suppress(Exception):
+                        native_batch.close()
 
     def _validate_endpoint(
         self,

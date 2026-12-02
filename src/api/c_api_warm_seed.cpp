@@ -139,7 +139,7 @@ std::size_t candidate_replay_bytes(const generativeqc_batch* batch) noexcept {
   if (!batch || !batch->context || !batch->plan || batch->context->state.workspace ||
       batch->host_lease || batch->cuda_ks_host_budgeted || batch->cpu_direct_host_properties ||
       batch->cpu_df_host_properties || batch->cpu_hessian_host_properties ||
-      batch->cpu_hessian_workspace_bytes || !(batch->flags & GENERATIVEQC_BATCH_ENABLE_WARM_STARTS))
+      batch->cpu_hessian_workspace_bytes)
     return 0;
   auto method = generativeqc::methods::detail::ks_batch_replay_bytes(*batch->plan);
   if (!method) method = generativeqc::methods::detail::hf_batch_replay_bytes(*batch->plan);
@@ -241,7 +241,8 @@ generativeqc_status suspend_precision_seed_batch(generativeqc_precision_seed_his
   if (!generativeqc::api::valid_descriptor(receipt)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
 
   auto* owner = *batch;
-  if (!owner->context || !owner->plan || !(owner->flags & GENERATIVEQC_BATCH_ENABLE_WARM_STARTS) ||
+  const bool warm_enabled = (owner->flags & GENERATIVEQC_BATCH_ENABLE_WARM_STARTS) != 0;
+  if (!owner->context || !owner->plan || (!warm_enabled && !replay_envelope) ||
       count != owner->plan->size() || !history->value.valid(slot))
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (transport) {
@@ -278,14 +279,18 @@ generativeqc_status suspend_precision_seed_batch(generativeqc_precision_seed_his
     if (transport) staged_transport.resize(count);
     generativeqc::api::PrecisionPairedSeedLease::CaptureStage staged_capture;
     const std::string_view key(identity);
-    auto status = history->value.stage_capture(slot, owner, key, capture_envelope, staged_capture);
-    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (warm_enabled) {
+      const auto status =
+          history->value.stage_capture(slot, owner, key, capture_envelope, staged_capture);
+      if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    }
 
     if (transport) {
       for (uint32_t index = 0; index < count; ++index) {
         generativeqc_ks_transport_diagnostic diagnostic{sizeof(diagnostic),
                                                         GENERATIVEQC_ABI_VERSION};
-        status = generativeqc_batch_get_ks_transport_diagnostic(owner, index, &diagnostic);
+        const auto status =
+            generativeqc_batch_get_ks_transport_diagnostic(owner, index, &diagnostic);
         if (status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED) {
           staged_transport[index] = {};
         } else if (status != GENERATIVEQC_STATUS_SUCCESS) {
@@ -296,16 +301,28 @@ generativeqc_status suspend_precision_seed_batch(generativeqc_precision_seed_his
       }
     }
 
-    history->value.commit_capture(slot, std::move(staged_capture));
-    const auto* entry = history->value.entry(slot);
-    const generativeqc_precision_seed_receipt_v1 staged_receipt{
+    generativeqc_precision_seed_receipt_v1 staged_receipt{
         sizeof(generativeqc_precision_seed_receipt_v1),
         GENERATIVEQC_ABI_VERSION,
-        entry->numeric_bytes,
-        entry->largest_density_bytes,
+        0,
+        0,
         history->value.total_numeric_bytes(),
-        1,
-        entry->identity == key};
+        0,
+        0};
+    if (warm_enabled) {
+      history->value.commit_capture(slot, std::move(staged_capture));
+      const auto* entry = history->value.entry(slot);
+      staged_receipt = {sizeof(generativeqc_precision_seed_receipt_v1),
+                        GENERATIVEQC_ABI_VERSION,
+                        entry->numeric_bytes,
+                        entry->largest_density_bytes,
+                        history->value.total_numeric_bytes(),
+                        1,
+                        entry->identity == key};
+    } else {
+      history->value.drop(slot);
+      staged_receipt.total_numeric_bytes = history->value.total_numeric_bytes();
+    }
     generativeqc_batch_destroy(owner);
     *batch = nullptr;
     if (replay) history->replay = std::move(replay);
@@ -376,8 +393,13 @@ extern "C" generativeqc_status generativeqc_internal_precision_seed_history_resu
         return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     auto status = generativeqc_batch_set_warm_start_updates(owner.get(), warm_updates);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
-    status = history->value.restore_candidate_and_consume(owner.get(), identity, expected_present);
-    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (replay.flags & GENERATIVEQC_BATCH_ENABLE_WARM_STARTS) {
+      status =
+          history->value.restore_candidate_and_consume(owner.get(), identity, expected_present);
+      if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    } else if (expected_present) {
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
     history->replay.reset();
     *batch = owner.release();
     return GENERATIVEQC_STATUS_SUCCESS;
