@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -8,7 +9,9 @@
 
 #include "api/error.hpp"
 #include "api/handles.hpp"
+#include "api/ks_dispersion.hpp"
 #include "dft/dispersion/d4_runtime.hpp"
+#include "dft/dispersion/gcp_r2scan3c.hpp"
 #include "generated_d4_derivative.hpp"
 #include "generativeqc/generativeqc.h"
 
@@ -29,6 +32,22 @@ generativeqc_status public_status(generativeqc::dft::dispersion::D4Status status
     case D4Status::unsupported:
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     case D4Status::numerical_failure:
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+  }
+  return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+}
+
+generativeqc_status public_gcp_status(generativeqc::dft::dispersion::GCPStatus status) {
+  using generativeqc::dft::dispersion::GCPStatus;
+  switch (status) {
+    case GCPStatus::success:
+      return GENERATIVEQC_STATUS_SUCCESS;
+    case GCPStatus::invalid_argument:
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    case GCPStatus::unsupported_element:
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    case GCPStatus::coincident_atoms:
+    case GCPStatus::numerical_failure:
       return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
   }
   return GENERATIVEQC_STATUS_INTERNAL_ERROR;
@@ -301,6 +320,176 @@ generativeqc_status generativeqc_d4_batch_execute(
         output.energy = nan;
         output.two_body_energy = nan;
         output.atm_energy = nan;
+      }
+      atom_cursor += atoms;
+    }
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
+generativeqc_status generativeqc_r2scan3c_correction_batch_execute_v1(
+    generativeqc_d4_batch* batch, const generativeqc_d4_batch_input_descriptor* inputs,
+    uint32_t input_count, generativeqc_r2scan3c_batch_item_result_v1* results,
+    uint32_t result_count) {
+  if (!batch || !results) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const auto systems = batch->plan->system_count();
+  if (result_count != systems) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if ((!inputs && input_count != 0) || (inputs && input_count != systems))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    if (batch->plan->profile() != generativeqc::dft::dispersion::D4EEQProfile::r2scan3c) {
+      batch->context->last_detail =
+          "r2SCAN-3c composite correction batch requires an r2SCAN-3c prepared D4 batch";
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
+    std::vector<double> coordinates;
+    coordinates.reserve(3u * batch->plan->resources().total_atoms);
+    std::vector<std::uint8_t> active(systems, 1);
+    std::vector<std::uint8_t> want_d4_gradient(systems, 0);
+    std::vector<std::uint8_t> want_gcp_gradient(systems, 0);
+    std::vector<generativeqc_status> input_status(systems, GENERATIVEQC_STATUS_SUCCESS);
+    for (std::uint32_t system = 0; system < systems; ++system) {
+      auto& output = results[system];
+      if (!generativeqc::api::valid_descriptor(&output)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+      const auto atoms = batch->plan->atom_count(system);
+      const auto coord_count = 3u * static_cast<std::uint64_t>(atoms);
+      if ((!output.gradient && output.gradient_count != 0) ||
+          (output.gradient && output.gradient_count != coord_count) ||
+          (!output.d4_gradient && output.d4_gradient_count != 0) ||
+          (output.d4_gradient && output.d4_gradient_count != coord_count) ||
+          (!output.gcp_gradient && output.gcp_gradient_count != 0) ||
+          (output.gcp_gradient && output.gcp_gradient_count != coord_count) ||
+          (!output.charges && output.charge_count != 0) ||
+          (output.charges && output.charge_count != atoms)) {
+        batch->context->last_detail =
+            "r2SCAN-3c composite result gradient/charge shape does not match prepared system";
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+      want_d4_gradient[system] = (output.gradient || output.d4_gradient) ? 1 : 0;
+      want_gcp_gradient[system] = (output.gradient || output.gcp_gradient) ? 1 : 0;
+      const auto prepared = batch->plan->default_coordinates(system);
+      if (!inputs) {
+        coordinates.insert(coordinates.end(), prepared.begin(), prepared.end());
+        continue;
+      }
+      const auto& input = inputs[system];
+      if (!generativeqc::api::valid_descriptor(&input)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+      if (!input.coordinates && input.coordinate_count == 0) {
+        coordinates.insert(coordinates.end(), prepared.begin(), prepared.end());
+        continue;
+      }
+      if (!input.coordinates || input.coordinate_count != 3u * atoms) {
+        input_status[system] = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+        active[system] = 0;
+        coordinates.insert(coordinates.end(), prepared.begin(), prepared.end());
+        continue;
+      }
+      coordinates.insert(coordinates.end(), input.coordinates,
+                         input.coordinates + input.coordinate_count);
+    }
+
+    std::vector<generativeqc::dft::dispersion::D4Status> statuses;
+    std::vector<double> energy_components;
+    std::vector<double> gradients;
+    std::vector<double> charges;
+    const auto status =
+        batch->plan->execute(coordinates, active, want_d4_gradient, statuses, energy_components,
+                             gradients, charges, batch->context->last_detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    std::size_t atom_cursor = 0;
+    std::vector<double> gcp_gradient_scratch;
+    std::vector<double> combined_gradient_scratch;
+    for (std::uint32_t system = 0; system < systems; ++system) {
+      auto& output = results[system];
+      const auto atoms = batch->plan->atom_count(system);
+      const auto coord_count = 3u * static_cast<std::size_t>(atoms);
+      output.d4_backend = batch->plan->backend();
+      output.gcp_backend = GENERATIVEQC_BACKEND_CPU_REFERENCE;
+      output.d4_status = input_status[system] == GENERATIVEQC_STATUS_SUCCESS
+                             ? public_status(statuses[system])
+                             : input_status[system];
+      const bool d4_ok = output.d4_status == GENERATIVEQC_STATUS_SUCCESS;
+      if (d4_ok) {
+        output.d4_two_body_energy = energy_components[2 * system];
+        output.d4_atm_energy = energy_components[2 * system + 1];
+        output.d4_energy = output.d4_two_body_energy + output.d4_atm_energy;
+        if (output.d4_gradient)
+          std::copy_n(gradients.data() + 3 * atom_cursor, coord_count, output.d4_gradient);
+        if (output.charges) std::copy_n(charges.data() + atom_cursor, atoms, output.charges);
+      } else {
+        output.d4_energy = nan;
+        output.d4_two_body_energy = nan;
+        output.d4_atm_energy = nan;
+      }
+
+      if (input_status[system] != GENERATIVEQC_STATUS_SUCCESS) {
+        output.gcp_status = input_status[system];
+        output.gcp_energy = nan;
+      } else if (atoms > static_cast<std::uint32_t>(INT_MAX / 3)) {
+        output.gcp_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+        output.gcp_energy = nan;
+      } else {
+        const auto numbers = batch->plan->atomic_numbers(system);
+        const double* xyz = coordinates.data() + 3 * atom_cursor;
+        if (want_gcp_gradient[system]) gcp_gradient_scratch.assign(coord_count, 0.0);
+        double gcp_energy = nan;
+        const auto gcp_raw = generativeqc::dft::dispersion::evaluate_r2scan3c_gcp(
+            static_cast<int>(atoms), numbers.data(), xyz,
+            generativeqc::dft::dispersion::r2scan3c_gcp_parameters(), &gcp_energy,
+            want_gcp_gradient[system] ? gcp_gradient_scratch.data() : nullptr);
+        output.gcp_status = public_gcp_status(gcp_raw);
+        if (output.gcp_status == GENERATIVEQC_STATUS_SUCCESS) {
+          const bool finite_gcp =
+              std::isfinite(gcp_energy) &&
+              (!want_gcp_gradient[system] ||
+               std::all_of(gcp_gradient_scratch.begin(), gcp_gradient_scratch.end(),
+                           [](double value) { return std::isfinite(value); }));
+          if (finite_gcp) {
+            output.gcp_energy = gcp_energy;
+            if (output.gcp_gradient)
+              std::copy_n(gcp_gradient_scratch.data(), coord_count, output.gcp_gradient);
+          } else {
+            output.gcp_status = GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+            output.gcp_energy = nan;
+          }
+        } else {
+          output.gcp_energy = nan;
+        }
+      }
+
+      const bool gcp_ok = output.gcp_status == GENERATIVEQC_STATUS_SUCCESS;
+      output.status = !d4_ok ? output.d4_status : output.gcp_status;
+      if (d4_ok && gcp_ok) {
+        const double total_energy = output.d4_energy + output.gcp_energy;
+        bool combined_finite = std::isfinite(total_energy);
+        if (combined_finite && output.gradient) {
+          combined_gradient_scratch.resize(coord_count);
+          const double* d4_grad = gradients.data() + 3 * atom_cursor;
+          for (std::size_t index = 0; index < coord_count; ++index) {
+            const double sum = d4_grad[index] + gcp_gradient_scratch[index];
+            if (!std::isfinite(sum)) {
+              combined_finite = false;
+              break;
+            }
+            combined_gradient_scratch[index] = sum;
+          }
+        }
+        if (combined_finite) {
+          output.energy = total_energy;
+          if (output.gradient)
+            std::copy_n(combined_gradient_scratch.data(), coord_count, output.gradient);
+        } else {
+          output.status = GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+          output.energy = nan;
+        }
+      } else {
+        output.energy = nan;
       }
       atom_cursor += atoms;
     }

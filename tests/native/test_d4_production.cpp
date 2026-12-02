@@ -7,8 +7,10 @@
 #include <thread>
 #include <vector>
 
+#include "api/ks_dispersion.hpp"
 #include "d4_eeq_oracle_fixtures.hpp"
 #include "dft/dispersion/d4_runtime.hpp"
+#include "dft/dispersion/gcp_r2scan3c.hpp"
 
 #if GENERATIVEQC_HAS_CUDA
 #include <cuda_runtime.h>
@@ -254,6 +256,199 @@ void changed_geometry_failure_recovery() {
 }
 #endif
 
+void r2scan3c_composite_batch_c_api(generativeqc_backend backend) {
+  const auto it = std::find_if(
+      kEEQOracleFixtures.begin(), kEEQOracleFixtures.end(),
+      [](const EEQOracleFixture& fixture) { return fixture.profile == D4EEQProfile::r2scan3c; });
+  if (it == kEEQOracleFixtures.end()) throw std::runtime_error("missing r2SCAN-3c D4 fixture");
+  const auto& r2 = *it;
+
+  const generativeqc_context_descriptor ctx_desc{sizeof(ctx_desc), GENERATIVEQC_ABI_VERSION, 0,
+                                                 backend};
+  generativeqc_context* context = nullptr;
+  if (generativeqc_context_create(&ctx_desc, &context) != GENERATIVEQC_STATUS_SUCCESS || !context)
+    throw std::runtime_error("failed to create context for r2SCAN-3c composite batch");
+  struct ContextGuard {
+    generativeqc_context* handle;
+    ~ContextGuard() { generativeqc_context_destroy(handle); }
+  } ctx_guard{context};
+
+  // Ragged batch: system 0 is H2, system 1 is water (H2O).
+  const std::array<std::int32_t, 2> z0{1, 1};
+  const std::array<double, 6> xyz0{0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
+  const std::array<std::int32_t, 3> z1{8, 1, 1};
+  const std::array<double, 9> xyz1{0.0, 0.0, 0.0, 0.75, 0.58, 0.0, -0.75, 0.58, 0.0};
+  const std::array<generativeqc_d4_system_descriptor, 2> systems{{
+      {sizeof(generativeqc_d4_system_descriptor), GENERATIVEQC_ABI_VERSION, z0.data(), xyz0.data(),
+       static_cast<uint32_t>(z0.size()), 0.0},
+      {sizeof(generativeqc_d4_system_descriptor), GENERATIVEQC_ABI_VERSION, z1.data(), xyz1.data(),
+       static_cast<uint32_t>(z1.size()), 0.0},
+  }};
+  const generativeqc_d4_bj_eeq_descriptor model{
+      sizeof(model),
+      GENERATIVEQC_ABI_VERSION,
+      GENERATIVEQC_D4_PROFILE_R2SCAN3C_EEQ,
+      r2.parameters.s6,
+      r2.parameters.s8,
+      r2.parameters.s9,
+      r2.parameters.a1,
+      r2.parameters.a2,
+      r2.parameters.ga,
+      r2.parameters.gc,
+      r2.parameters.cn_cutoff,
+      r2.parameters.pair_cutoff,
+      r2.parameters.atm_cutoff,
+      64u << 20,
+  };
+  generativeqc_d4_batch* batch = nullptr;
+  if (generativeqc_d4_batch_prepare(context, systems.data(), 2, &model, &batch) !=
+          GENERATIVEQC_STATUS_SUCCESS ||
+      !batch)
+    throw std::runtime_error("failed to prepare r2SCAN-3c D4 batch");
+  struct BatchGuard {
+    generativeqc_d4_batch* handle;
+    ~BatchGuard() { generativeqc_d4_batch_destroy(handle); }
+  } batch_guard{batch};
+
+  // Independent D4 + gCP reference for both systems.
+  std::array<double, 6> ref_d4_g0{}, ref_gcp_g0{};
+  std::array<double, 9> ref_d4_g1{}, ref_gcp_g1{};
+  std::array<double, 2> ref_q0{};
+  std::array<double, 3> ref_q1{};
+  std::array<generativeqc_d4_batch_item_result_descriptor, 2> ref_d4{{
+      {sizeof(generativeqc_d4_batch_item_result_descriptor), GENERATIVEQC_ABI_VERSION,
+       GENERATIVEQC_STATUS_INTERNAL_ERROR, 0.0, 0.0, 0.0, ref_d4_g0.data(), 6, ref_q0.data(), 2,
+       backend},
+      {sizeof(generativeqc_d4_batch_item_result_descriptor), GENERATIVEQC_ABI_VERSION,
+       GENERATIVEQC_STATUS_INTERNAL_ERROR, 0.0, 0.0, 0.0, ref_d4_g1.data(), 9, ref_q1.data(), 3,
+       backend},
+  }};
+  if (generativeqc_d4_batch_execute(batch, nullptr, 0, ref_d4.data(), 2) !=
+      GENERATIVEQC_STATUS_SUCCESS)
+    throw std::runtime_error("reference D4 batch execute failed");
+  double ref_gcp_e0 = 0.0, ref_gcp_e1 = 0.0;
+  if (generativeqc_r2scan3c_gcp_evaluate(z0.data(), 2, xyz0.data(), 6, &ref_gcp_e0,
+                                         ref_gcp_g0.data(), 6) != GENERATIVEQC_STATUS_SUCCESS ||
+      generativeqc_r2scan3c_gcp_evaluate(z1.data(), 3, xyz1.data(), 9, &ref_gcp_e1,
+                                         ref_gcp_g1.data(), 9) != GENERATIVEQC_STATUS_SUCCESS)
+    throw std::runtime_error("reference gCP evaluate failed");
+
+  // Composite native execution on prepared coordinates.
+  std::array<double, 6> g0{}, d4g0{}, gcpg0{};
+  std::array<double, 9> g1{}, d4g1{}, gcpg1{};
+  std::array<double, 2> q0{};
+  std::array<double, 3> q1{};
+  std::array<generativeqc_r2scan3c_batch_item_result_v1, 2> out{};
+  out[0] = {sizeof(out[0]),
+            GENERATIVEQC_ABI_VERSION,
+            GENERATIVEQC_STATUS_INTERNAL_ERROR,
+            GENERATIVEQC_STATUS_INTERNAL_ERROR,
+            GENERATIVEQC_STATUS_INTERNAL_ERROR,
+            GENERATIVEQC_BACKEND_CPU_REFERENCE,
+            GENERATIVEQC_BACKEND_CPU_REFERENCE,
+            0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            g0.data(),
+            6,
+            d4g0.data(),
+            6,
+            gcpg0.data(),
+            6,
+            q0.data(),
+            2};
+  out[1] = {sizeof(out[1]),
+            GENERATIVEQC_ABI_VERSION,
+            GENERATIVEQC_STATUS_INTERNAL_ERROR,
+            GENERATIVEQC_STATUS_INTERNAL_ERROR,
+            GENERATIVEQC_STATUS_INTERNAL_ERROR,
+            GENERATIVEQC_BACKEND_CPU_REFERENCE,
+            GENERATIVEQC_BACKEND_CPU_REFERENCE,
+            0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            g1.data(),
+            9,
+            d4g1.data(),
+            9,
+            gcpg1.data(),
+            9,
+            q1.data(),
+            3};
+  if (generativeqc_r2scan3c_correction_batch_execute_v1(batch, nullptr, 0, out.data(), 2) !=
+      GENERATIVEQC_STATUS_SUCCESS)
+    throw std::runtime_error("r2SCAN-3c composite batch execute failed");
+  if (out[0].status != GENERATIVEQC_STATUS_SUCCESS ||
+      out[1].status != GENERATIVEQC_STATUS_SUCCESS || out[0].d4_backend != backend ||
+      out[1].d4_backend != backend || out[0].gcp_backend != GENERATIVEQC_BACKEND_CPU_REFERENCE)
+    throw std::runtime_error("r2SCAN-3c composite batch statuses/backends mismatched");
+  if (!near(out[0].energy, ref_d4[0].energy + ref_gcp_e0, 1e-15) ||
+      !near(out[1].energy, ref_d4[1].energy + ref_gcp_e1, 1e-15))
+    throw std::runtime_error("r2SCAN-3c composite batch energy sum mismatch");
+  for (std::size_t i = 0; i < 6; ++i)
+    if (!near(g0[i], ref_d4_g0[i] + ref_gcp_g0[i], 1e-15))
+      throw std::runtime_error("r2SCAN-3c composite batch H2 gradient mismatch");
+  for (std::size_t i = 0; i < 9; ++i)
+    if (!near(g1[i], ref_d4_g1[i] + ref_gcp_g1[i], 1e-15))
+      throw std::runtime_error("r2SCAN-3c composite batch water gradient mismatch");
+
+  // Per-item failure isolation: coincident atoms in system 0 leave system 1 healthy
+  // and do not overwrite system 0's combined gradient sentinel.
+  const std::array<double, 6> bad_xyz0{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  std::array<generativeqc_d4_batch_input_descriptor, 2> inputs{{
+      {sizeof(generativeqc_d4_batch_input_descriptor), GENERATIVEQC_ABI_VERSION, bad_xyz0.data(),
+       6},
+      {sizeof(generativeqc_d4_batch_input_descriptor), GENERATIVEQC_ABI_VERSION, nullptr, 0},
+  }};
+  g0.fill(-123.0);
+  if (generativeqc_r2scan3c_correction_batch_execute_v1(batch, inputs.data(), 2, out.data(), 2) !=
+      GENERATIVEQC_STATUS_SUCCESS)
+    throw std::runtime_error("r2SCAN-3c composite failure-isolation call failed");
+  if (out[0].status == GENERATIVEQC_STATUS_SUCCESS || !std::isnan(out[0].energy) ||
+      std::any_of(g0.begin(), g0.end(), [](double v) { return v != -123.0; }))
+    throw std::runtime_error("r2SCAN-3c failed item published energy or mutated gradient");
+  if (out[1].status != GENERATIVEQC_STATUS_SUCCESS ||
+      !near(out[1].energy, ref_d4[1].energy + ref_gcp_e1, 1e-15))
+    throw std::runtime_error("r2SCAN-3c healthy peer lost accuracy on peer failure");
+
+  // Wrong D4 profile (standard EEQ) must be refused with NOT_IMPLEMENTED.
+  const auto std_it = std::find_if(
+      kEEQOracleFixtures.begin(), kEEQOracleFixtures.end(),
+      [](const EEQOracleFixture& fixture) { return fixture.profile == D4EEQProfile::standard; });
+  if (std_it == kEEQOracleFixtures.end()) throw std::runtime_error("missing standard D4 fixture");
+  const generativeqc_d4_bj_eeq_descriptor std_model{
+      sizeof(std_model),
+      GENERATIVEQC_ABI_VERSION,
+      GENERATIVEQC_D4_PROFILE_STANDARD_EEQ,
+      std_it->parameters.s6,
+      std_it->parameters.s8,
+      std_it->parameters.s9,
+      std_it->parameters.a1,
+      std_it->parameters.a2,
+      std_it->parameters.ga,
+      std_it->parameters.gc,
+      std_it->parameters.cn_cutoff,
+      std_it->parameters.pair_cutoff,
+      std_it->parameters.atm_cutoff,
+      64u << 20,
+  };
+  generativeqc_d4_batch* std_batch = nullptr;
+  if (generativeqc_d4_batch_prepare(context, systems.data(), 2, &std_model, &std_batch) !=
+          GENERATIVEQC_STATUS_SUCCESS ||
+      !std_batch)
+    throw std::runtime_error("failed to prepare standard D4 batch");
+  BatchGuard std_guard{std_batch};
+  if (generativeqc_r2scan3c_correction_batch_execute_v1(std_batch, nullptr, 0, out.data(), 2) !=
+      GENERATIVEQC_STATUS_NOT_IMPLEMENTED)
+    throw std::runtime_error("non-r2SCAN-3c D4 batch was accepted by r2SCAN-3c composite API");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -263,6 +458,7 @@ int main(int argc, char** argv) {
     const auto backend = device ? GENERATIVEQC_BACKEND_CUDA : GENERATIVEQC_BACKEND_CPU_REFERENCE;
     independent_oracles(backend);
     finite_difference(backend);
+    r2scan3c_composite_batch_c_api(backend);
 #if GENERATIVEQC_HAS_CUDA
     if (device) {
       changed_geometry_failure_recovery();
