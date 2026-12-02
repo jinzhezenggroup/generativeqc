@@ -92,8 +92,11 @@ the canonical parameter-set identity. This is one fixed-state electronic
 contract; H0, ES2, population assembly, SCC execution, and public GFN1 admission
 remain separate gates.
 
-The canonical parameter-set revision is the SHA-256 identity of
-`upstream/xtbloom/2cbdf1db8661ccbd5cb7d3d4bfc868a848cbbff3/gfn1.json`. The correction requirements additionally bind
+The canonical parameter-set revision is the SHA-256 identity of the
+hash-pinned external `xtbloom-gfn1-parameters` entry
+(`upstream/xtbloom/2cbdf1db8661ccbd5cb7d3d4bfc868a848cbbff3/gfn1.json`,
+recorded in `upstream/manifest.json` rather than checked in as a repository
+file). The correction requirements additionally bind
 the existing canonical GFN1 D3 reference-table digest rather than duplicating
 that table in the xTB parameter product.
 

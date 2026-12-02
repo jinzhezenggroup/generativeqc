@@ -31,42 +31,46 @@ participate in the identity; an opaque accuracy level is insufficient.
 
 ## Production grid policy
 
-`GridSpec(version=1)` remains the exact reference/fixture contract above. Production
-KS defaults are resolved separately by the compiler-side `GridPolicy` into a
-fully explicit `GridSpec(version=2)` before native execution. Modern LDA and
-PBE/GGA use a 54×16×32 standard profile. `grid_accuracy="tight"`, and
-the fixed-topology first-derivative profile, use 64×20×40 for LDA and 72×24×48
-for GGA. Partition iterations remain three; pruning and screening remain
-explicitly disabled so derivative topology does not change under response.
+The authoritative public grid contract is [KS grid descriptors](../reference/ks_grid.md).
+The default production molecular KS quadrature is **Version 4**
+(`GridSpec.treutler(level=3)`): Treutler/Ahlrichs radial grids, Lebedev angular
+rules, NWChem pruning, and Treutler radius-adjusted Becke partitions using
+pinned Bragg radii for H--Lr. `GridPolicy()` defaults to
+`accuracy="standard", pruning="nwchem"`, resolving to Treutler level 3 (and
+`accuracy="tight"` to level 4) across KS families (LDA, GGA/PBE, meta-GGA/r²SCAN,
+hybrids, and nonlocal methods). Native `KsGrid{}` and omitted native KS options
+likewise select Version 4, level 3.
 
-Production radii are the pinned `covalent_radius_bohr` values extracted from
-`upstream/xtbloom/2cbdf1db8661ccbd5cb7d3d4bfc868a848cbbff3/gfn1.json`. Their derived-table SHA-256 and upstream revision provenance
-is attached only when the complete concrete v2 spec exactly matches a canonical
-`GridPolicy` result. A user-constructed or deserialized v2 spec whose points,
-radii or topology differ is identified as `explicit-grid-v2` and does not claim
-xTBloom upstream provenance. The pinned table currently covers atomic numbers
-1–86. A version-2 grid must carry a positive radius for every element it uses;
-unsupported elements fail closed instead of silently receiving 1 Bohr.
-LDA and PBE/GGA are the qualified version-2 policy families. Explicit
-`GridPolicy.resolve` requests for meta-GGA/r2SCAN, VV10 or hybrids fail closed
-until separately qualified. The KS options resolver preserves the already
-qualified r2SCAN RKS/UKS default as `GridSpec(version=1)` when no explicit grid
-is supplied and `grid_accuracy="standard"`. A nonstandard r2SCAN accuracy
-profile requires an explicit `GridSpec`; this compatibility path does not
-qualify r2SCAN for the version-2 production policy.
+Explicit legacy rational-Legendre/tensor prescriptions remain supported:
 
-The resolved version, point counts, partition controls and complete radius table
-enter the KS calculation payload and native snapshot identity. Serialization
-therefore preserves the resolved contract rather than only an accuracy label.
-Native descriptors that omit KS options retain the historical v1 behavior only
-as an ABI/reference compatibility boundary; they are not a second production
-policy. Production point counts are guarded by `benchmarks/grid_policy_convergence.py`:
-independent PySCF SCF plus analytic grid-response gradients first verify that a
-96×32×64 v2 reference is stable against 120×40×80, then bound standard/tight
-energy and force error together with their deterministic point-count cost. The
-PBE gate also retains the historical 48×16×32 candidate as a negative cost/accuracy
-control; the promoted 54×16×32 profile adds radial resolution without the prior
-18×36 angular-work expansion. See the [grid-policy decision](../../.agents/notes/implemented/architecture/2026-09-20-production-grid-policy.md).
+- **`GridSpec(version=1)`** is the equal-radius 1-Bohr reference/fixture
+  contract above.
+- **`GridSpec(version=2)`** (`GridPolicy(pruning="none")`, qualified for LDA and
+  GGA/PBE only) uses explicit positive element radii with 54×16×32 standard
+  profiles, and 64×20×40 (LDA) / 72×24×48 (GGA) for `grid_accuracy="tight"` or
+  first derivatives. Partition iterations remain three; pruning and screening
+  are disabled.
+- **`GridSpec(version=3)`** (`GridPolicy(pruning="radial-v1")`, qualified for
+  LDA and GGA/PBE only) applies the table-free `radial-v1` angular pruning
+  schedule over the same explicit-radius tensor rules; see
+  [angular pruning](../reference/ks_grid.md#angular-pruning).
+
+Legacy v2/v3 policy radii are the pinned `covalent_radius_bohr` values extracted
+from the hash-pinned external `xtbloom-gfn1-parameters` source
+(`upstream/xtbloom/2cbdf1db8661ccbd5cb7d3d4bfc868a848cbbff3/gfn1.json`, recorded
+in `upstream/manifest.json` rather than checked in as a repository file). Their
+derived-table SHA-256 and upstream provenance attach only when a concrete v2/v3
+spec exactly matches a canonical `GridPolicy` result; modified explicit specs
+are identified as `explicit-grid-v2` / `explicit-grid-v3`. The pinned legacy
+table covers atomic numbers 1–86, and unsupported elements fail closed instead
+of silently receiving 1 Bohr.
+
+The resolved version, level or point counts, partition controls, and complete
+radius table enter the KS calculation payload and native snapshot identity, so
+serialization always preserves the resolved contract rather than only an
+accuracy label. Historical convergence guards for the legacy v2 policy are in
+`benchmarks/grid_policy_convergence.py`; see the
+[grid-policy decision](../../.agents/notes/implemented/architecture/2026-09-20-production-grid-policy.md).
 
 `MolecularGrid` retains radial/angular topology and streams bounded tiles. It
 computes normalized ownership using log products. Coincident atoms share
@@ -209,8 +213,9 @@ screening, radius changes, topology switches or SCF iteration history.
 independent value-only finite differences and a 60-digit Decimal direct-product
 oracle. It also checks rebuilt molecular weights, point/weight contractions,
 translation, permutations, partial tiles, exact-zero factors, source identities
-and fail-closed domains. These small fixtures do not assert broad molecule-scale
-performance or authorize any public DFT force capability.
+and fail-closed domains. These small fixtures validate the CPU grid-response
+building block itself; public DFT force support is qualified separately per
+method and backend (see [DFT forces](../user/methods.md#dft-forces)).
 
 Rationale: [generated Becke response note](../../.agents/notes/implemented/numerics/2026-09-19-generated-becke-grid-response.md).
 
@@ -644,17 +649,17 @@ sanitizer logs, actual loaded-library versions and capacity scope.
 The generated grid-response building block is consumed by the internal
 [complete native-state CPU RKS gradient diagnostic](ks_diagnostics.md#native-cpu-stationary-gradient-diagnostic).
 That consumer binds the physical native atomic measures, point coordinates,
-D/F/C/W and grid identity, and adds all remaining molecular sources. The grid
-module alone is still not a complete gradient, and neither interface enables
-public DFT forces or qualifies native CUDA grid-response execution.
+D/F/C/W and grid identity, and adds all remaining molecular sources. The grid module alone is still not a complete gradient, and these internal
+diagnostic/component interfaces are distinct from the qualified public
+`Calculator` DFT force endpoints (see [DFT forces](../user/methods.md#dft-forces)).
 
 
 An explicit [native CPU grid adjoint](stationary_native_consumers.md) now
 consumes the same scalar norm/ratio/log/Becke graphs and raw atomic measures.
 It contracts all nuclear coordinates with two pair passes per point instead of
-repeating the directional interpreter for each coordinate. Native execution,
-component budgets and output failure gates are distinct from full public
-DFT-force or CUDA qualification.
+repeating the directional interpreter for each coordinate. Component-level
+native execution, budgets, and failure gates are distinct from complete
+method-level DFT force qualification.
 
 ### Native weight-direction tiles
 

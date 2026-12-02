@@ -2,7 +2,8 @@
 
 Run with a built library, PYTHONPATH=python:., and the torch extra installed.
 The optional --reference flag verifies the resulting raw basis with PySCF;
-PySCF never supplies optimizer energies or gradients. CUDA runs require srun.
+PySCF never supplies optimizer energies or gradients. Run CUDA jobs inside a
+GPU allocation (or via your cluster scheduler).
 """
 
 from __future__ import annotations

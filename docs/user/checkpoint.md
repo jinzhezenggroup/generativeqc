@@ -150,14 +150,15 @@ PYTHONPATH=python:. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   .venv/bin/python -m pytest tests/python/test_checkpoint.py -q
 ```
 
-For real CUDA coverage, build CUDA normally and run through the scheduler:
+For real CUDA coverage, build CUDA normally and run inside an allocated GPU
+environment (for example, via your cluster scheduler while preserving
+`CUDA_VISIBLE_DEVICES`):
 
 ```bash
-srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 \
-  --time=00:10:00 bash -lc 'PYTHONPATH=python:. OMP_NUM_THREADS=1 \
-  OPENBLAS_NUM_THREADS=1 GENERATIVEQC_LIBRARY=$PWD/build-cuda/libgenerativeqc.so \
+PYTHONPATH=python:. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  GENERATIVEQC_LIBRARY=$PWD/build-cuda/libgenerativeqc.so \
   GENERATIVEQC_CHECKPOINT_DEVICE=cuda .venv/bin/python -m pytest \
-  tests/python/test_checkpoint.py -q'
+  tests/python/test_checkpoint.py -q
 ```
 
 The same tests cover new-process direct/DF RHF and UHF restart, independent
