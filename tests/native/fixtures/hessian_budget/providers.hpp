@@ -78,8 +78,10 @@ inline int query_lower_cholesky(void*, int, double*, int&) { return 1; }
 }  // namespace generativeqc::solver::cuda
 
 namespace stub {
+inline std::size_t nao = 2;
 inline std::size_t points = 8;
 inline unsigned spins = 1;
+inline std::size_t mixed_grid_batch_lane_bytes{};
 inline bool df = false, range_df = false;
 inline bool canonical_source_limit = false;
 inline constexpr std::size_t mixed_exact_bytes = 2048;
@@ -152,7 +154,7 @@ struct CudaKsResidentFockBinding {
   FockPlanStub* fitted_range{};
 };
 struct CudaKsResidentOrbitalFrameBinding {
-  std::size_t nao = 2;
+  std::size_t nao = stub::nao;
   unsigned spins = stub::spins;
   const double* density{};
   int device_id{};
@@ -168,13 +170,15 @@ class CudaKsGridReference {
   CudaKsGridReference(methods::PreparedBatch&, std::size_t, const CudaKsFinalStateToken&,
                       CudaKsGridRole = CudaKsGridRole::primary) {}
   generativeqc_status prepare(std::string&) { return GENERATIVEQC_STATUS_SUCCESS; }
-  CudaWb97mvGridShape shape() const { return {2, 4, 2, stub::points, stub::spins}; }
+  CudaWb97mvGridShape shape() const { return {2, 4, stub::nao, stub::points, stub::spins}; }
   CudaWb97mvGridReference reference() const {
     CudaWb97mvGridReference value;
     value.device_id = 0;
     return value;
   }
-  CudaGridGeometryShape geometry_shape() const { return {2, 4, 2, stub::points, stub::points / 2}; }
+  CudaGridGeometryShape geometry_shape() const {
+    return {2, 4, stub::nao, stub::points, stub::points / 2};
+  }
   CudaGridGeometryOptions geometry_options() const { return {}; }
   CudaGridGeometryReference geometry_reference() const { return {}; }
 };
@@ -196,6 +200,9 @@ CudaWb97mvGridResponse::~CudaWb97mvGridResponse() = default;
 std::size_t CudaWb97mvGridResponse::wide_grid_provider_allowance() noexcept { return 0; }
 cudaError_t CudaWb97mvGridResponse::retain_wide_nuclear_products(std::size_t) noexcept {
   return cudaSuccess;
+}
+std::size_t CudaWb97mvGridResponse::cartesian_mixed_batch_workspace(unsigned lanes) const noexcept {
+  return lanes * stub::mixed_grid_batch_lane_bytes;
 }
 bool CudaWb97mvGridResponse::admits_cartesian_mixed(std::size_t) const noexcept { return false; }
 const double* CudaWb97mvGridResponse::private_becke_energy() const noexcept { return nullptr; }
@@ -224,6 +231,7 @@ cudaError_t CudaGridGeometryResponse::prepare(const CudaGridGeometryShape& shape
   auto error = cuda_grid_geometry_workspace(shape, options, required);
   if (error != cudaSuccess || required != bytes) return cudaErrorInvalidValue;
   work_.workspace_bytes = bytes;
+  work_.prepared_ao_jet_values = shape.points * shape.nao * (shape.radial_s ? 4 : 20);
   return cudaSuccess;
 }
 std::size_t CudaGridGeometryResponse::cartesian_weight_fold_workspace() const noexcept { return 0; }
@@ -361,6 +369,10 @@ generativeqc_status CudaKsWb97mvNuclearJk::prepare(methods::PreparedBatch&, std:
   return impl_->allocate(impl_->work.workspace_bytes, options.max_workspace_bytes,
                          stub::Provider::exact);
 }
+cudaError_t CudaKsWb97mvNuclearJk::complete_directional_prepare() noexcept {
+  assert(impl_);
+  return cudaSuccess;
+}
 const CudaWb97mvJkWork& CudaKsWb97mvNuclearJk::work() const noexcept { return impl_->work; }
 #define STUB_PROVIDER(CLASS, OPTIONS, WORK, BYTES, ID, REF)                                \
   struct CLASS::Impl : stub::Storage {                                                     \
@@ -472,7 +484,7 @@ class CudaKsCpksReference {
  public:
   CudaKsCpksReference(methods::PreparedBatch&, std::size_t, const dft::CudaKsFinalStateToken&) {}
   generativeqc_status prepare(std::string&) { return GENERATIVEQC_STATUS_SUCCESS; }
-  CudaCpksShape shape() const { return {2, stub::spins, {1, 1}}; }
+  CudaCpksShape shape() const { return {stub::nao, stub::spins, {1, 1}}; }
   CudaCpksReference reference() const { return {}; }
 };
 cudaError_t cuda_cpks_workspace(const CudaCpksShape&, const CudaCpksOptions& options,

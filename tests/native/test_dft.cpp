@@ -7,11 +7,13 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
 #include "dft/ao_grid.hpp"
 #include "dft/grid.hpp"
+#include "dft/host_range_program.hpp"
 #include "dft/semilocal_family.hpp"
 #include "dft/xc.hpp"
 #include "dft/xc_point.hpp"
@@ -38,6 +40,45 @@ static_assert(std::extent_v<decltype(Wb97mvPolarizedValue::feature_derivative)> 
 
 void require(bool condition, const char* message) {
   if (!condition) throw std::runtime_error(message);
+}
+
+void host_vv10_tau_transition() {
+  using namespace std::literals;
+  for (const auto name : {"MGGA_XC_B97M_V"sv, "HYB_MGGA_XC_GAS22"sv}) {
+    const auto points = host_range_points();
+    const auto entry = std::find_if(points.begin(), points.end(), [name](const auto& candidate) {
+      return candidate.components.size() == 1 && candidate.components.front().component_id == name;
+    });
+    require(entry != points.end(), "missing host VV10 point");
+    const auto evaluate = entry->program->evaluate;
+    for (unsigned spin : {0U, 1U}) {
+      const double vacant_gradient[2][3]{};
+      double rho[2]{4e-12, 4e-12};
+      double tau[2]{3e-20, 3e-20};
+      rho[spin] = 0;
+      tau[spin] = 0;
+      const auto vacant = evaluate(rho, vacant_gradient, tau);
+      require(std::isfinite(vacant.energy) && vacant.kinetic[spin] == 0.0,
+              "vacant spin must have zero kinetic response");
+      // Low but active density keeps the tiny tau increments resolvable in E.
+      // Sample both sides of the work threshold; a hard clamp would pass at
+      // zero and normal tau but give no response in the lower transition.
+      rho[spin] = 1e-12;
+      const double gradient[2][3]{{1e-17, 0, 0}, {0, 1e-17, 0}};
+      for (const double center : {0.75e-20, 1.25e-20, 2e-20}) {
+        constexpr double step = 1e-24;
+        tau[spin] = center;
+        const double derivative = 2 * evaluate(rho, gradient, tau).kinetic[spin];
+        tau[spin] = center + step;
+        const double plus = evaluate(rho, gradient, tau).energy;
+        tau[spin] = center - step;
+        const double minus = evaluate(rho, gradient, tau).energy;
+        const double fd = (plus - minus) / (2 * step);
+        require(std::abs(fd) > 0.0 && std::abs(fd - derivative) <= 2e-6 * std::abs(fd),
+                "host meta-GGA kinetic coefficient is flat or inconsistent with continued energy");
+      }
+    }
+  }
 }
 
 generativeqc::core::System h2() {
@@ -1041,6 +1082,7 @@ int main() {
     stationary_pbe_xc_nuclear_finite_difference();
     stationary_b3lyp_xc_nuclear_finite_difference();
     tiled_b3lyp_potential();
+    host_vv10_tau_transition();
     std::cout << "DFT GridSpec v1 and generated LDA fixed-density gates passed\n";
     return EXIT_SUCCESS;
   } catch (const std::exception& error) {

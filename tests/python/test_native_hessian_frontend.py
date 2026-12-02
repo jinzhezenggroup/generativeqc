@@ -121,6 +121,7 @@ def frontend() -> tuple[Calculator, list[str]]:
     calculator._composite_rks_second_order = True
     calculator._cuda_rks_second_order = True
     calculator._native_cpu_second_order = False
+    calculator._compiled_user_xc = None
     calculator._d3_second_order_spec = None
     calculator._dispersion_method_ir = None
     calculator._device_name = "cuda"
@@ -738,6 +739,9 @@ def test_global_resource_plan_requires_the_linked_ledger_contract(
 
 
 def test_hessian_resource_plan_counts_scf_and_result_lifetimes() -> None:
+    import json
+
+    from generativeqc import _native
     from generativeqc._hessian_resources import plan_cuda_hessian
     from generativeqc_compiler.common.resources import (
         ResourceBudget,
@@ -747,6 +751,8 @@ def test_hessian_resource_plan_counts_scf_and_result_lifetimes() -> None:
         ResourceRequest,
     )
 
+    library = _native.load_library(device="cpu")
+    assert hasattr(library, "generativeqc_resource_compose_device_workspace_v1")
     scf_request = ResourceRequest(
         "ks",
         ResourceIdentity(
@@ -766,7 +772,7 @@ def test_hessian_resource_plan_counts_scf_and_result_lifetimes() -> None:
     )
     calculator = SimpleNamespace(
         _device_id=1,
-        _library=None,
+        _library=library,
         _effective_ks_options=lambda *_args, **_kw: None,
         _resource_request=lambda *_args, **_kw: scf_request,
         _dispersion_resource_request=lambda *_args, **_kw: None,
@@ -793,6 +799,40 @@ def test_hessian_resource_plan_counts_scf_and_result_lifetimes() -> None:
     assert plan.peak_bytes["device:1"] == plan.peak_bytes["device"] == 26 << 30
     assert plan.peak_bytes["host"] == 1024 + 256 + 2 * 6**2 * 8 == 1856
     assert response.identity.observables == ("hessian",)
+    assert (
+        json.loads(response.identity.topology)["controls"]["device_bytes"] == 26 << 30
+    )
+    non_wide = {
+        **kwargs,
+        "options": _options(1 << 30, 1 << 30, 64 << 20, 2**24, None),
+    }
+    non_wide_plan, non_wide_response, non_wide_capacity = plan_cuda_hessian(
+        calculator, atoms, budget=budget, **non_wide
+    )
+    assert non_wide_capacity == 2 << 30
+    assert non_wide_plan.peak_bytes["device:1"] == (2 << 30) + 2048
+    assert (
+        json.loads(non_wide_response.identity.topology)["controls"]["device_bytes"]
+        == 2 << 30
+    )
+    tiny_options = _options(1 << 30, 1 << 30, 64 << 20, 2**24, None)
+    tiny_options.device_bytes = 2 * 6**2 * 8 - 1
+    with pytest.raises(MemoryError, match="endpoint device limit"):
+        plan_cuda_hessian(
+            calculator,
+            atoms,
+            charge=0,
+            multiplicity=1,
+            dense=True,
+            budget=ResourceBudget(),
+            options=tiny_options,
+        )
+    for missing_library in (None, SimpleNamespace()):
+        missing_calc = SimpleNamespace(
+            **{**calculator.__dict__, "_library": missing_library}
+        )
+        with pytest.raises(NotImplementedError, match="ResourceBudget admission"):
+            plan_cuda_hessian(missing_calc, atoms, budget=budget, **kwargs)
     for insufficient in (
         ResourceBudget(host_bytes=2047, host_reserve_bytes=192),
         ResourceBudget(pinned_host_bytes=255),

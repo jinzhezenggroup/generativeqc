@@ -38,9 +38,9 @@ from generativeqc import Calculator, GridSpec, KsOptions, _native
 def test_generated_force_error_retains_cause_and_neighbor_results(
     monkeypatch: pytest.MonkeyPatch, error: Exception, status: int
 ) -> None:
-    # The shared Python error boundary needs no GPU or broken installation.
-    # Native CPU SCF supplies real input-ordered results. Admit only the injected
-    # force consumer below; this does not claim a new production CPU capability.
+    # The retained CUDA compatibility error boundary needs no GPU here.
+    # Prepare real CPU SCF states first, then simulate only the CUDA routing
+    # decision and adapter. Native energy results remain real CPU results.
     atoms = [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]
     calculator = Calculator(
         method="pbe-rks",
@@ -67,7 +67,8 @@ def test_generated_force_error_retains_cause_and_neighbor_results(
                 raise error
             return np.full((2, 3), index + 1.0), {}
 
-        monkeypatch.setattr(batch, "_public_dft_cpu_force", force)
+        monkeypatch.setattr(calculator, "_device_name", "cuda")
+        monkeypatch.setattr(batch, "_public_dft_cuda_force", force)
         monkeypatch.setattr(
             batch, "_native_dft_force_eligible", lambda index=None: False
         )

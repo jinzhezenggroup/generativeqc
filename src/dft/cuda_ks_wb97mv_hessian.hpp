@@ -105,10 +105,11 @@ generativeqc_status admit_cuda_hessian_exact_jk(const CudaWb97mvJkOptions& optio
                                                 bool allow_screened, bool allow_wide_factored,
                                                 Prepare&& prepare,
                                                 PrepareScreened&& prepare_screened) {
-  CudaWb97mvJkAdmissionFailure failure{};
   auto ordinary = options;
+  ordinary.stream_frozen_windows = false;
   if (ordinary.max_frozen_multi_right_bytes == SIZE_MAX)
     ordinary.max_frozen_multi_right_bytes = 256ULL << 20;
+  CudaWb97mvJkAdmissionFailure failure{};
   auto status = prepare(ordinary, &failure);
   if (status == GENERATIVEQC_STATUS_INVALID_ARGUMENT && allow_screened &&
       failure == CudaWb97mvJkAdmissionFailure::canonical_source_limit)

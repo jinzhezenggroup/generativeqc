@@ -193,6 +193,9 @@ generativeqc_status CudaKsWb97mvNuclearJk::prepare(methods::PreparedBatch& batch
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
 }
+cudaError_t CudaKsWb97mvNuclearJk::complete_directional_prepare() noexcept {
+  return impl_ ? impl_->response.complete_directional_prepare() : cudaErrorInvalidResourceHandle;
+}
 cudaError_t CudaKsWb97mvNuclearJk::apply(const double* direction, const double* delta_density,
                                          const CudaWb97mvJkOutput& output,
                                          cudaStream_t stream) noexcept {

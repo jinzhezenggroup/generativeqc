@@ -17,6 +17,7 @@ class CudaContractionContext;
 namespace generativeqc::dft {
 
 inline constexpr int cuda_grid_nuclear_xc_invalid = 8;
+inline constexpr unsigned cuda_grid_mixed_right_lanes = 4;
 
 struct CudaGridGeometryCartesianView;
 
@@ -241,6 +242,22 @@ class CudaWb97mvGridResponse {
   cudaError_t enqueue_private_cartesian_mixed(const CudaGridGeometryCartesianView& motion,
                                               double* output, int* transaction_status,
                                               cudaStream_t stream) noexcept;
+  /** Optional sublease for consecutive, private full Cartesian columns.
+   * With less than two lanes of storage, the enclosing owner streams columns.
+   * The caller owns the arena and keeps both the spatial jets and the copied
+   * column views live on this stream until the batch consumes them. */
+  std::size_t cartesian_mixed_batch_workspace(unsigned lanes) const noexcept;
+  cudaError_t stage_private_cartesian_mixed(CudaGridGeometryCartesianView& motion, void* workspace,
+                                            std::size_t bytes, unsigned lane, unsigned capacity,
+                                            int* transaction_status, cudaStream_t stream) noexcept;
+  /** `shared_ready` refers to the invariant adjoints in this same workspace,
+   * within the current dense transaction. A failed batch invalidates them. */
+  cudaError_t enqueue_private_cartesian_mixed_batch(const CudaGridGeometryCartesianView* motion,
+                                                    unsigned lanes, unsigned capacity,
+                                                    void* workspace, std::size_t bytes,
+                                                    bool shared_ready, double* output,
+                                                    int* transaction_status,
+                                                    cudaStream_t stream) noexcept;
   /** Borrow the opt-in prepared grid energy scalar under the live lease. */
   cudaError_t reference_energy(const double*& energy) noexcept;
   const CudaWb97mvGridWork& work() const noexcept { return work_; }

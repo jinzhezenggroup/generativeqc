@@ -220,6 +220,7 @@ def test_indexed_frozen_jk_matches_dense_replay(
     (
         (1, "segmented-table", (2, 2, 2, 2)),
         (2, "segmented-table", (2, 2, 2, 2)),
+        (1, "multi-right-table", (2, 2, 2, 2)),
         (2, "multi-right-table", (2, 2, 2, 2)),
         (1, "multi-right-table", (0, 1, 2, 2)),
     ),
@@ -257,7 +258,7 @@ def test_frozen_full_hybrid_spherical_d_segments(
             (atom, order, [*radial, [0.37, 0.21], [0.12, -0.16]])
             for atom, order, radial in fixture["shells"]
         ]
-        tile = 19
+        tile = 64 if spins == 1 else 19
     (fock, hvp), receipt = _native(
         fixture, tmp_path, part="full_hybrid", tile=tile, cache_mode=mode
     )

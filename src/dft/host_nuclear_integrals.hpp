@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "dft/ao_grid.hpp"
+#include "dft/host_hessian_aot.hpp"
 #include "scf/fock_build.hpp"
 
 namespace generativeqc::dft {
@@ -122,7 +123,8 @@ class HostKsNuclearIntegrals {
       const core::System& system, const AoBasis& basis, const scf::ResolvedFockBuild& strategy,
       std::span<const double> density, std::string_view method_identity,
       HostNuclearIntegralOptions options, std::function<void()> validate_current,
-      HostNuclearFirstSchedule first_schedule = HostNuclearFirstSchedule::Direction);
+      HostNuclearFirstSchedule first_schedule = HostNuclearFirstSchedule::Direction,
+      const host_hessian_aot::MethodBinding* user_method = nullptr);
   ~HostKsNuclearIntegrals();
   HostKsNuclearIntegrals(const HostKsNuclearIntegrals&) = delete;
   HostKsNuclearIntegrals& operator=(const HostKsNuclearIntegrals&) = delete;
@@ -196,7 +198,8 @@ class HostKsNuclearIntegralCurvature {
       std::span<const double> density, std::span<const double> weighted_density,
       std::string_view method_identity, HostNuclearIntegralOptions options,
       std::function<void()> validate_current,
-      HostNuclearIntegralCurvatureSchedule schedule = HostNuclearIntegralCurvatureSchedule::Mixed);
+      HostNuclearIntegralCurvatureSchedule schedule = HostNuclearIntegralCurvatureSchedule::Mixed,
+      const host_hessian_aot::MethodBinding* user_method = nullptr);
   ~HostKsNuclearIntegralCurvature();
   HostKsNuclearIntegralCurvature(const HostKsNuclearIntegralCurvature&) = delete;
   HostKsNuclearIntegralCurvature& operator=(const HostKsNuclearIntegralCurvature&) = delete;

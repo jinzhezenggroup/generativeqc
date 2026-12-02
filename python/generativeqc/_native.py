@@ -996,6 +996,32 @@ class D4BatchItemResultDescriptor(ctypes.Structure):
     ]
 
 
+class R2SCAN3CBatchItemResultV1(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("status", ctypes.c_int32),
+        ("d4_status", ctypes.c_int32),
+        ("gcp_status", ctypes.c_int32),
+        ("d4_backend", ctypes.c_int32),
+        ("gcp_backend", ctypes.c_int32),
+        ("reserved", ctypes.c_uint32),
+        ("energy", ctypes.c_double),
+        ("d4_energy", ctypes.c_double),
+        ("d4_two_body_energy", ctypes.c_double),
+        ("d4_atm_energy", ctypes.c_double),
+        ("gcp_energy", ctypes.c_double),
+        ("gradient", ctypes.POINTER(ctypes.c_double)),
+        ("gradient_count", ctypes.c_uint64),
+        ("d4_gradient", ctypes.POINTER(ctypes.c_double)),
+        ("d4_gradient_count", ctypes.c_uint64),
+        ("gcp_gradient", ctypes.POINTER(ctypes.c_double)),
+        ("gcp_gradient_count", ctypes.c_uint64),
+        ("charges", ctypes.POINTER(ctypes.c_double)),
+        ("charge_count", ctypes.c_uint64),
+    ]
+
+
 class D4RuntimeDiagnostic(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
@@ -2097,6 +2123,18 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             ctypes.c_uint32,
         ]
         library.generativeqc_d4_batch_execute.restype = ctypes.c_int
+    r2scan3c_batch_execute = getattr(
+        library, "generativeqc_r2scan3c_correction_batch_execute_v1", None
+    )
+    if r2scan3c_batch_execute is not None:
+        r2scan3c_batch_execute.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(D4BatchInputDescriptor),
+            ctypes.c_uint32,
+            ctypes.POINTER(R2SCAN3CBatchItemResultV1),
+            ctypes.c_uint32,
+        ]
+        r2scan3c_batch_execute.restype = ctypes.c_int
     nonlocal_prepare = getattr(library, "generativeqc_nonlocal_plan_prepare", None)
     if nonlocal_prepare is not None:
         nonlocal_prepare.argtypes = [

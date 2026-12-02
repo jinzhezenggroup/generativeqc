@@ -87,6 +87,8 @@ struct CudaWb97mvJkOptions {
   /** Prefer batched windows over unbatched resident jets for fresh directions.
    * Leave off for HVP pairs that can reuse the full last-direction cache. */
   bool prefer_fresh_direction_batches{};
+  /** Dense-only callers may defer host descriptor allocation to the frozen sweep. */
+  bool stream_frozen_windows{};
   /** Permit the contracted s/p sweep only for a certified dense-only source.
    * The caller first checks the device's opt-in shared memory capacity. */
   bool contract_frozen_coulomb{};
@@ -146,6 +148,7 @@ struct CudaWb97mvJkWork {
   std::size_t frozen_multi_right_bytes{};
   // Active dense sweep windows executed with per-column directional jets.
   std::uint64_t frozen_directional_windows{};
+  bool operator==(const CudaWb97mvJkWork&) const = default;
 };
 
 /** The source census is the only admission failure a certified omission can retry. */
@@ -171,9 +174,11 @@ cudaError_t cuda_wb97mv_jk_workspace(
  * Resident groups share ERI eightfold symmetry through explicit Cartesian and
  * derivative-slot permutations; the disabled/budget fallback stays ordered.
  * Public transforms gather that mandatory bounded cache, never repeat integral
- * work per AO or left coordinate. All numerical contraction and deterministic
- * reductions run on CUDA; actions allocate nothing and invoke no Python/CPU
- * numerical work. Earlier failures preserve all public outputs. A CUDA failure
+ * work per AO or left coordinate. Integral evaluation, contractions, and
+ * deterministic reductions run on CUDA using the supplied device arena.
+ * Eager directional actions use descriptors staged during preparation.
+ * Window replay and private dense sweeps can allocate host metadata and
+ * staging. Earlier failures preserve all public outputs. A CUDA failure
  * during publication invalidates all five outputs; callers must discard them.
  */
 class CudaWb97mvNuclearJk {
@@ -215,6 +220,8 @@ class CudaWb97mvNuclearJk {
                       const integrals::CoulombDerivativeOmissions* omissions = nullptr) noexcept;
   cudaError_t prepare(Plan& plan, const CudaWb97mvJkReference& reference, void* workspace,
                       std::size_t workspace_bytes) noexcept;
+  /** Finish the eager binding if the enclosing owner could not retain its frozen table. */
+  cudaError_t complete_directional_prepare() noexcept;
   cudaError_t apply(const double* direction, const double* density, const double* delta_density,
                     const CudaWb97mvJkOutput& output, cudaStream_t stream) noexcept;
   /** Enqueue a fresh action into private buffers. The caller owns the sticky
@@ -229,7 +236,10 @@ class CudaWb97mvNuclearJk {
   /** Visit streamed source windows once for the complete Cartesian sweep.
    * The caller owns direction scratch, a zero delta-density panel and a private
    * column-major [Fock columns][HVP columns] table. The table is readable only
-   * after the enclosing transaction accepts it. NotSupported enqueues nothing. */
+   * after the enclosing transaction accepts it. With deferred windows,
+   * enqueue builds and stages host descriptors for windows with active atoms.
+   * These allocations can return cudaErrorMemoryAllocation after successful
+   * preparation. NotSupported enqueues nothing. */
   cudaError_t enqueue_private_frozen_dense(double* direction, const double* density,
                                            const double* zero_delta_density, double* table,
                                            int* transaction_status, cudaStream_t stream) noexcept;

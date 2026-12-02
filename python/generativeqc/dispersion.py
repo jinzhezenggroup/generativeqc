@@ -1086,18 +1086,6 @@ class R2SCAN3CCorrectionBatch:
         self._prepared = tuple(
             (z.copy(), xyz.copy(), charge) for z, xyz, charge in normalized
         )
-        library = _native.load_library()
-        if (
-            getattr(library, "generativeqc_r2scan3c_gcp_evaluate", None) is None
-            or getattr(library, "generativeqc_r2scan3c_gcp_provider_identity", None)
-            is None
-        ):
-            raise RuntimeError(
-                "loaded GENERATIVEQC library does not expose production r2SCAN-3c gCP"
-            )
-        self._gcp_provider_identity = (
-            library.generativeqc_r2scan3c_gcp_provider_identity().decode("ascii")
-        )
         self._gcp_correction_identity = canonical_hash(
             _gcp_correction(graph).semantic_payload()
         )
@@ -1108,6 +1096,25 @@ class R2SCAN3CCorrectionBatch:
             device_id=device_id,
             maximum_bytes=maximum_bytes,
         )
+        try:
+            library = self._d4._library
+            if (
+                getattr(
+                    library, "generativeqc_r2scan3c_correction_batch_execute_v1", None
+                )
+                is None
+                or getattr(library, "generativeqc_r2scan3c_gcp_provider_identity", None)
+                is None
+            ):
+                raise RuntimeError(
+                    "loaded GENERATIVEQC library does not expose native r2SCAN-3c composite correction batch execution"
+                )
+            self._gcp_provider_identity = (
+                library.generativeqc_r2scan3c_gcp_provider_identity().decode("ascii")
+            )
+        except BaseException:
+            self._d4.close()
+            raise
 
     def close(self) -> None:
         """Release the owned native D4 correction batch."""
@@ -1137,65 +1144,161 @@ class R2SCAN3CCorrectionBatch:
         *,
         gradients: bool = True,
     ) -> tuple[R2SCAN3CCorrectionResult, ...]:
-        """Evaluate and sum D4 and gCP corrections in prepared system order.
+        """Evaluate and sum D4 and gCP corrections natively in prepared system order.
 
         None geometries retain prepared coordinates. Requested gradients are
-        summed only when both components succeed; a component failure returns
-        a failed item with NaN energy and no gradient.
+        summed natively only when both components succeed; a component failure
+        returns a failed item with NaN energy and no gradient.
         """
+        self._d4._require_open()
         if geometries is not None and len(geometries) != len(self._prepared):
             raise ValueError(
                 "changed geometry list must match the prepared system count"
             )
-        effective: list[np.ndarray] = []
-        if geometries is None:
-            effective = [xyz for _, xyz, _ in self._prepared]
-        else:
-            for (z, prepared, _), geometry in zip(
-                self._prepared, geometries, strict=True
-            ):
+        geometry_owners: list[np.ndarray] = []
+        native_inputs = None
+        input_count = 0
+        if geometries is not None:
+            input_descriptors: list[_native.D4BatchInputDescriptor] = []
+            for (z, _, _), geometry in zip(self._prepared, geometries, strict=True):
                 if geometry is None:
-                    effective.append(prepared)
+                    input_descriptors.append(
+                        _native.D4BatchInputDescriptor(
+                            ctypes.sizeof(_native.D4BatchInputDescriptor),
+                            _native.ABI_VERSION,
+                            None,
+                            0,
+                        )
+                    )
                     continue
                 _, xyz = _normalize_system((z, geometry))
-                effective.append(xyz)
-
-        d4_results = self._d4.execute(
-            None if geometries is None else effective,
-            gradients=gradients,
-            charges=True,
-        )
-        results: list[R2SCAN3CCorrectionResult] = []
-        for (z, _, _), xyz, d4 in zip(
-            self._prepared, effective, d4_results, strict=True
-        ):
-            gcp = _evaluate_gcp_result(self.method_ir, z, xyz, gradients=gradients)
-            status = d4.status if not d4.ok else gcp.status
-            success = d4.ok and gcp.ok
-            gradient = None
-            if success and gradients:
-                if d4.gradient is None or gcp.gradient is None:
-                    raise RuntimeError(
-                        "successful r2SCAN-3c correction omitted a requested gradient"
+                geometry_owners.append(xyz)
+                input_descriptors.append(
+                    _native.D4BatchInputDescriptor(
+                        ctypes.sizeof(_native.D4BatchInputDescriptor),
+                        _native.ABI_VERSION,
+                        xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                        xyz.size,
                     )
-                gradient = d4.gradient + gcp.gradient
-            backend = d4.backend if d4.backend == "cpu" else f"{d4.backend}+cpu"
+                )
+            native_inputs = (_native.D4BatchInputDescriptor * len(input_descriptors))(
+                *input_descriptors
+            )
+            input_count = len(input_descriptors)
+
+        gradient_owners: list[np.ndarray | None] = []
+        d4_gradient_owners: list[np.ndarray | None] = []
+        gcp_gradient_owners: list[np.ndarray | None] = []
+        charge_owners: list[np.ndarray] = []
+        output_descriptors: list[_native.R2SCAN3CBatchItemResultV1] = []
+        for z, _, _ in self._prepared:
+            atoms = z.size
+            grad = np.empty((atoms, 3), dtype=np.float64) if gradients else None
+            d4_grad = np.empty((atoms, 3), dtype=np.float64) if gradients else None
+            gcp_grad = np.empty((atoms, 3), dtype=np.float64) if gradients else None
+            charge_values = np.empty(atoms, dtype=np.float64)
+            gradient_owners.append(grad)
+            d4_gradient_owners.append(d4_grad)
+            gcp_gradient_owners.append(gcp_grad)
+            charge_owners.append(charge_values)
+            output_descriptors.append(
+                _native.R2SCAN3CBatchItemResultV1(
+                    struct_size=ctypes.sizeof(_native.R2SCAN3CBatchItemResultV1),
+                    abi_version=_native.ABI_VERSION,
+                    gradient=None
+                    if grad is None
+                    else grad.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    gradient_count=0 if grad is None else grad.size,
+                    d4_gradient=None
+                    if d4_grad is None
+                    else d4_grad.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    d4_gradient_count=0 if d4_grad is None else d4_grad.size,
+                    gcp_gradient=None
+                    if gcp_grad is None
+                    else gcp_grad.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    gcp_gradient_count=0 if gcp_grad is None else gcp_grad.size,
+                    charges=charge_values.ctypes.data_as(
+                        ctypes.POINTER(ctypes.c_double)
+                    ),
+                    charge_count=charge_values.size,
+                )
+            )
+        native_outputs = (_native.R2SCAN3CBatchItemResultV1 * len(output_descriptors))(
+            *output_descriptors
+        )
+        library = self._d4._library
+        _native.check(
+            library,
+            library.generativeqc_r2scan3c_correction_batch_execute_v1(
+                self._d4._batch,
+                native_inputs,
+                input_count,
+                native_outputs,
+                len(output_descriptors),
+            ),
+            context=self._d4._context,
+        )
+
+        def _status_text(code: int) -> str:
+            raw = library.generativeqc_status_message(code)
+            return raw.decode("utf-8") if raw else f"status {code}"
+
+        results: list[R2SCAN3CCorrectionResult] = []
+        for native, grad, d4_grad, gcp_grad, charge_values in zip(
+            native_outputs,
+            gradient_owners,
+            d4_gradient_owners,
+            gcp_gradient_owners,
+            charge_owners,
+            strict=True,
+        ):
+            d4_ok = native.d4_status == _native.STATUS_SUCCESS
+            gcp_ok = native.gcp_status == _native.STATUS_SUCCESS
+            success = native.status == _native.STATUS_SUCCESS
+            d4_backend = _backend_name(native.d4_backend)
+            gcp_backend = _backend_name(native.gcp_backend)
+            d4_result = D4CorrectionResult(
+                status=int(native.d4_status),
+                energy=float(native.d4_energy),
+                two_body_energy=float(native.d4_two_body_energy),
+                atm_energy=float(native.d4_atm_energy),
+                gradient=d4_grad.copy() if d4_grad is not None and d4_ok else None,
+                charges=charge_values.copy() if d4_ok else None,
+                backend=d4_backend,
+                message=_status_text(int(native.d4_status)),
+            )
+            gcp_result = GCPCorrectionResult(
+                status=int(native.gcp_status),
+                energy=float(native.gcp_energy),
+                gradient=gcp_grad.copy() if gcp_grad is not None and gcp_ok else None,
+                backend=gcp_backend,
+                message=_status_text(int(native.gcp_status)),
+                provider_identity=self._gcp_provider_identity,
+                correction_identity=self._gcp_correction_identity,
+            )
+            backend = (
+                d4_backend
+                if d4_backend == gcp_backend
+                else f"{d4_backend}+{gcp_backend}"
+            )
             message = (
                 "success"
                 if success
-                else f"D4 correction failed: {d4.message}"
-                if not d4.ok
-                else f"gCP correction failed: {gcp.message}"
+                else f"D4 correction failed: {d4_result.message}"
+                if not d4_ok
+                else f"gCP correction failed: {gcp_result.message}"
+                if not gcp_ok
+                else _status_text(int(native.status))
             )
             results.append(
                 R2SCAN3CCorrectionResult(
-                    status=status,
-                    energy=d4.energy + gcp.energy if success else float("nan"),
-                    gradient=gradient,
+                    status=int(native.status),
+                    energy=float(native.energy),
+                    gradient=grad.copy() if grad is not None and success else None,
                     backend=backend,
                     message=message,
-                    d4=d4,
-                    gcp=gcp,
+                    d4=d4_result,
+                    gcp=gcp_result,
                 )
             )
         return tuple(results)
