@@ -1161,7 +1161,13 @@ def _catalog_graph_functional(method_ir: MethodIR) -> FunctionalSpec:
             "native KS catalog graph must contain exactly one semilocal primitive"
         )
     functional_spec = semilocal[0].functional
-    if len(method_ir.primitives) != 1 or len(functional_spec.components) != 2:
+    if _is_pbe_d4_composition(method_ir):
+        named_identifier = "PBE"
+    elif len(method_ir.primitives) == 1 and method_ir.identifier in CATALOG:
+        named_identifier = method_ir.identifier
+    else:
+        return functional_spec
+    if len(functional_spec.components) != 2:
         return functional_spec
 
     component_roles = tuple(
@@ -1174,9 +1180,9 @@ def _catalog_graph_functional(method_ir: MethodIR) -> FunctionalSpec:
     if set(component_roles) != {"X", "C"}:
         return functional_spec
 
-    # Pure named nodes serialize a generic FunctionalSpec identifier and
-    # correlation-first components. Preserve the public identity using only
-    # the authenticated graph's canonical method ID and component values.
+    # Catalog-backed named nodes serialize a generic FunctionalSpec identifier
+    # and correlation-first components. Preserve the public identity using only
+    # the authenticated graph's canonical identifier and component values.
     canonical_components = tuple(
         sorted(
             functional_spec.components,
@@ -1193,7 +1199,7 @@ def _catalog_graph_functional(method_ir: MethodIR) -> FunctionalSpec:
     )
     return replace(
         functional_spec,
-        identifier=method_ir.identifier,
+        identifier=named_identifier,
         components=canonical_components,
     )
 
