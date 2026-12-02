@@ -108,14 +108,20 @@ it. A Direct ratio is quoted with this sentence.
 
 Reference program release. The tune work used GPU4PySCF 1.9.0 (PySCF 2.14.0,
 CuPy 13.4.1; `build-1cb7b7b16/reference-sites.json`). PyPI carried 1.9.3 on
-2026-12-01. On four tune streams (88 structures, default thresholds, level
-3) 1.9.3 against 1.9.0 changed the mean seconds per structure by +0.6% (DF)
-and +1.1% (Direct) for ωB97X and by −3.6% and +1.0% for B3LYP, with the same
-cycle counts, energies equal to 2e-12 Eh and forces to 5e-8 Eh/Bohr
-(`tune/quick7/`). Its release notes list no change to the exact-exchange
-build. **Open**: the measure block uses the latest GPU4PySCF release on PyPI
-on the day it starts, installed fresh with its resolved dependencies, and
-this file records the versions.
+2026-12-01. With only the `gpu4pyscf` package exchanged (same CuPy, PySCF and
+`gpu4pyscf-libxc` 0.8.1), 1.9.3 against 1.9.0 on four tune streams (88
+structures, default thresholds, level 3) changed the mean seconds per
+structure by +0.6% (DF) and +1.1% (Direct) for ωB97X in back-to-back runs,
+with the same cycle counts, energies equal to 2e-12 Eh and forces to
+5e-8 Eh/Bohr (`tune/quick7/`). For B3LYP the 1.9.0 streams are from an
+earlier chain and the changes, −3.6% and +1.0%, are within run-to-run
+variation. The release notes of 1.9.1 to 1.9.3 list no change to the
+exact-exchange build. **Open**: the measure block uses the latest GPU4PySCF
+release on PyPI on the day it starts, installed fresh with its resolved
+dependencies (a fresh install on 2026-12-01 takes `gpu4pyscf-libxc` 0.9.0,
+which was not tested here). That stack gets its own tune pass, timing and
+label deviation, before the scripts are frozen, and this file records the
+versions.
 
 Grid level: level 3 is the primary condition and level 5 a second condition
 fixed in advance. Both are run in full on the measure block with the same
@@ -174,11 +180,17 @@ If its default arm is not at the GPU4PySCF default's distance from the
 reference, the thresholds are revisited before the measure block.
 
 Thread count: one math thread for both engines. On four tune streams (88
-structures, B3LYP) eight threads changed the mean seconds per structure by
-−7% (GenerativeQC DF), −3% (GPU4PySCF DF), +1% (GenerativeQC Direct) and 0%
-(GPU4PySCF Direct); the notebook's CPU quota was 20 cores
-(`tune/quick3/quick3-b3lyp-threads-1-vs-8.json`). The check is repeated on
-the build that carries CUDA ωB97X and reported as a sensitivity.
+structures, B3LYP, level 3) eight threads changed the mean seconds per
+structure by −7% for GenerativeQC DF and by −3%, +1% and 0% for GPU4PySCF DF,
+GenerativeQC Direct and GPU4PySCF Direct; the notebook's CPU quota was 20
+cores (`tune/quick3/quick3-b3lyp-threads-1-vs-8.json`). Identical one-thread
+runs hours apart differed by 0 to 2% per arm and by about 1% in the engine
+ratio (`tune/repeat-variation/`), so only the GenerativeQC DF change is
+resolved. The check is repeated on the build that carries CUDA ωB97X, inside
+the same Job as the one-thread streams, and reported as a sensitivity.
+
+Tune figures from different chains carry this 1 to 2% of run-to-run
+variation.
 
 ## Timing
 
@@ -233,6 +245,13 @@ the two engines agree in its maximum to 3e-6 Eh. Tune maxima so far: net force
 5e-12 Eh/Bohr in every run; net torque at level 3, 9.5e-4 Eh (ωB97X,
 GPU4PySCF, 95 structures) and 5.7e-4 (B3LYP, both engines, 275); at level 5,
 1.7e-4 (ωB97X, GPU4PySCF, 95) and 3.0e-5 (B3LYP, both engines, 95).
+
+Threshold rule, fixed before any measure data exists: G3 is 1e-8 Eh/Bohr at
+both levels, as in rMD17. G4 at each level is twice the largest net torque
+of the ωB97X tune structures at that level over both engines on the measured
+build, rounded up to one significant digit. With the GPU4PySCF values above
+that gives 2e-3 Eh at level 3 and 4e-4 Eh at level 5; the GenerativeQC ωB97X
+values enter when they exist.
 
 ## Estimates (`stream/stream_analyze.py`)
 

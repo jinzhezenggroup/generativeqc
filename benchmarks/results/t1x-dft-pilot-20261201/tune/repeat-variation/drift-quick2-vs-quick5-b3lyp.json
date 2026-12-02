@@ -1,0 +1,118 @@
+{
+ "schema": "t1x-dft-pilot-run-comparison/1",
+ "root_a": "runs/quick2/b3lyp",
+ "root_b": "runs/quick5/diag-b3lyp",
+ "settings_a": {
+  "gpu4pyscf-df": {
+   "threads": "1",
+   "grid": 3,
+   "method": "b3lyp",
+   "versions": {
+    "gpu4pyscf": "1.9.0",
+    "pyscf": "2.14.0",
+    "cupy": "13.4.1",
+    "cuda_runtime": 12080
+   },
+   "streams": 12
+  },
+  "gpu4pyscf-direct": {
+   "threads": "1",
+   "grid": 3,
+   "method": "b3lyp",
+   "versions": {
+    "gpu4pyscf": "1.9.0",
+    "pyscf": "2.14.0",
+    "cupy": "13.4.1",
+    "cuda_runtime": 12080
+   },
+   "streams": 12
+  },
+  "gqc-df": {
+   "threads": "1",
+   "grid": "treutler(3)",
+   "method": "b3lyp",
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 12
+  },
+  "gqc-df-energy": {
+   "threads": "1",
+   "grid": "treutler(3)",
+   "method": "b3lyp",
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 12
+  },
+  "gqc-direct": {
+   "threads": "1",
+   "grid": "treutler(3)",
+   "method": "b3lyp",
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 12
+  },
+  "gqc-direct-energy": {
+   "threads": "1",
+   "grid": "treutler(3)",
+   "method": "b3lyp",
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 12
+  }
+ },
+ "settings_b": {
+  "gqc-df": {
+   "threads": "1",
+   "grid": "treutler(3)",
+   "method": "b3lyp",
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 12
+  },
+  "gqc-direct": {
+   "threads": "1",
+   "grid": "treutler(3)",
+   "method": "b3lyp",
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 12
+  }
+ },
+ "arms": {
+  "gqc-df": {
+   "structures": 83,
+   "seconds_mean_a": 0.5266015107732221,
+   "seconds_mean_b": 0.5227323498756412,
+   "b_over_a": 0.9926525829903151,
+   "passed_a": 83,
+   "passed_b": 83,
+   "net_torque_max_a": 0.000442835369476615,
+   "net_torque_max_b": 0.00044283536951627704,
+   "energy_diff_max_abs": 0.0,
+   "force_component_diff_max_abs": 2.184918912462308e-13,
+   "iterations_mean_a": 13.831325301204819,
+   "iterations_mean_b": 13.831325301204819
+  },
+  "gqc-direct": {
+   "structures": 83,
+   "seconds_mean_a": 1.557234504293785,
+   "seconds_mean_b": 1.5360678587647447,
+   "b_over_a": 0.9864075414006837,
+   "passed_a": 83,
+   "passed_b": 83,
+   "net_torque_max_a": 0.0004428160347500994,
+   "net_torque_max_b": 0.0004428160342907013,
+   "energy_diff_max_abs": 3.410605131648481e-13,
+   "force_component_diff_max_abs": 8.535394613318203e-13,
+   "iterations_mean_a": 13.831325301204819,
+   "iterations_mean_b": 13.831325301204819
+  }
+ },
+ "engine_ratio": {}
+}

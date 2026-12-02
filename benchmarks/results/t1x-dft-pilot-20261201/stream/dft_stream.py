@@ -159,11 +159,13 @@ def gqc_runner(args, symbols):
                  "final_energy_change": float(value.energy_change), "final_density_rms": float(value.density_rms),
                  "final_physical_residual_rms": value.physical_residual_rms,
                  "final_physical_residual_max": getattr(k, "physical_residual_max", None) if k else None,
-                 "final_density_change_max": getattr(k, "density_change_max", None) if k else None,
-                 # What the iteration count contains: guess, incremental Direct J/K, frozen-VV10 schedule.
-                 "initial_guess": plain(getattr(value, "initial_guess", None)),
-                 "incremental_direct_jk": plain(getattr(value, "incremental_direct_jk", None)),
-                 "nonlocal_work": plain(getattr(k, "nonlocal_work", None) if k else None)}, None)
+                 "final_density_change_max": getattr(k, "density_change_max", None) if k else None},
+                # After the timed interval: what the iteration count contains (guess, incremental
+                # Direct J/K, frozen-VV10 schedule).
+                lambda: {"initial_guess": plain(getattr(value, "initial_guess", None)),
+                         "incremental_direct_jk": plain(getattr(value, "incremental_direct_jk", None)),
+                         "nonlocal_work": plain(getattr(k, "nonlocal_work", None) if k else None)},
+                None)
     import cupy
     settings["versions"] = {"cupy": cupy.__version__}
     return run, settings
@@ -230,7 +232,7 @@ def gpu4pyscf_runner(args, symbols):
                     "final_commutator_max": float(cp.abs(comm).max())}
         return (energy, forces, bool(mf.converged),
                 {"cycles": int(getattr(mf, "cycles", -1)), "scf_seconds": scf_seconds,
-                 "force_seconds": force_seconds}, diagnose)
+                 "force_seconds": force_seconds}, None, diagnose)
     import gpu4pyscf
     import pyscf
     runtime = cp.cuda.runtime.runtimeGetVersion()
@@ -290,8 +292,10 @@ def main() -> None:
         start = time.perf_counter()
         row: dict = {"id": sid, "role": role, "wall_start_unix": time.time()}
         try:
-            energy, forces, converged, extra, diagnose = run_engine(atoms)
+            energy, forces, converged, extra, describe, diagnose = run_engine(atoms)
             elapsed = time.perf_counter() - start
+            if describe is not None:
+                extra.update(describe())
             if diagnose is not None and args.residuals:
                 extra.update(diagnose())
             row.update(status="returned", seconds=elapsed, energy=energy,

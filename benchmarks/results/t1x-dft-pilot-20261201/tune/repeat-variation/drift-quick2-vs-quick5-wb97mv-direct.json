@@ -1,0 +1,65 @@
+{
+ "schema": "t1x-dft-pilot-run-comparison/1",
+ "root_a": "runs/quick2/wb97mv",
+ "root_b": "runs/quick5/diag-wb97mv",
+ "settings_a": {
+  "gpu4pyscf-direct": {
+   "threads": "1",
+   "grid": 3,
+   "method": "wb97mv",
+   "versions": {
+    "gpu4pyscf": "1.9.0",
+    "pyscf": "2.14.0",
+    "cupy": "13.4.1",
+    "cuda_runtime": 12080
+   },
+   "streams": 12
+  },
+  "gqc-direct": {
+   "threads": "1",
+   "grid": "treutler(3)",
+   "method": "wb97mv",
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 12
+  }
+ },
+ "settings_b": {
+  "gqc-df": {
+   "threads": "1",
+   "grid": "treutler(3)",
+   "method": "wb97mv",
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 12
+  },
+  "gqc-direct": {
+   "threads": "1",
+   "grid": "treutler(3)",
+   "method": "wb97mv",
+   "versions": {
+    "cupy": "13.6.0"
+   },
+   "streams": 12
+  }
+ },
+ "arms": {
+  "gqc-direct": {
+   "structures": 83,
+   "seconds_mean_a": 3.379837538957237,
+   "seconds_mean_b": 3.374549775821976,
+   "b_over_a": 0.9984354978384872,
+   "passed_a": 83,
+   "passed_b": 83,
+   "net_torque_max_a": 0.0004819742092684872,
+   "net_torque_max_b": 0.00048197420968447674,
+   "energy_diff_max_abs": 1.9099388737231493e-11,
+   "force_component_diff_max_abs": 7.754257567160749e-07,
+   "iterations_mean_a": 19.228915662650603,
+   "iterations_mean_b": 19.204819277108435
+  }
+ },
+ "engine_ratio": {}
+}
