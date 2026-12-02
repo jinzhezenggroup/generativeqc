@@ -2128,6 +2128,48 @@ GENERATIVEQC_API generativeqc_status
 generativeqc_cbs_convergence_query_v1(const generativeqc_cbs_convergence_descriptor_v1* descriptor,
                                       generativeqc_cbs_convergence_result_v1* output);
 
+/** Explicit caller tolerances, selected by mask; unset slots are ignored.
+ * Order: SCF energy, SCF density, CC energy, CC residual. */
+typedef struct generativeqc_cbs_solver_overrides_v1 {
+  uint32_t struct_size, abi_version, tolerance_mask, reserved;
+  double tolerances[4];
+} generativeqc_cbs_solver_overrides_v1;
+
+/** Detached CBS solver policy. Configured tolerances preserve explicit inputs
+ * and the existing strict/relaxed behavior; convergence.limits and
+ * unrestricted_limits report effective ceilings. No solver state is owned. */
+typedef struct generativeqc_cbs_solver_policy_v1 {
+  uint32_t struct_size, abi_version, max_iterations, ccsd_max_iterations;
+  generativeqc_cbs_convergence_result_v1 convergence;
+  double restricted_tolerances[4], unrestricted_tolerances[4];
+  generativeqc_correlation_limits_v1 unrestricted_limits;
+} generativeqc_cbs_solver_policy_v1;
+
+/** @native-contract generativeqc_cbs_solver_policy_query_v1
+ * @behavior Resolve CBS solver defaults, explicit tighter controls, physical
+ * reference density and CC residual caps, and unrestricted strict admission
+ * together with the native CBS budget allocation.
+ * @inputs Current ABI headers, a CBS convergence descriptor and caller
+ * tolerance overrides. tolerance_mask bits 0 through 3 select the four
+ * tolerances in SCF energy, SCF density, CC energy, CC residual order.
+ * Present tolerances must be finite and positive; reserved must be zero.
+ * @outputs Atomically publishes the allocation, configured restricted and
+ * unrestricted tolerances, effective ceilings for both spin paths and default
+ * iteration counts. Explicit caller iteration counts remain caller controls.
+ * These stopping controls are not an observable-error certificate.
+ * @errors Malformed controls or allocation return INVALID_ARGUMENT;
+ * incompatible ABI headers return ABI_MISMATCH. Errors leave output unchanged.
+ * @lifetime All pointers are borrowed during the call; no state is retained.
+ * Input and output storage may overlap.
+ * @execution Synchronous host-only policy query. No electronic solve,
+ * context, device, compiler or callback.
+ * @units Energies are Hartree; other gates retain their native solver units.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_cbs_solver_policy_query_v1(
+    const generativeqc_cbs_convergence_descriptor_v1* descriptor,
+    const generativeqc_cbs_solver_overrides_v1* overrides,
+    generativeqc_cbs_solver_policy_v1* output);
+
 /** Optional cost metadata for numerical two-stage HF plan admission. */
 enum {
   GENERATIVEQC_HF_PLAN_SOURCE_COST_PRESENT = 1u << 0,

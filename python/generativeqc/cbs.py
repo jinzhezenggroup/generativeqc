@@ -790,16 +790,6 @@ class CCSDTCBSCalculator:
                 "CBS native execution does not accept an external ResourceBudget; "
                 "use correlation_memory_budget_bytes for per-group correlation storage"
             )
-        requested_options = options
-        options = {
-            "max_iterations": 200,
-            "energy_tolerance": 1e-12,
-            "density_tolerance": 1e-10,
-            "ccsd_max_iterations": 150,
-            "ccsd_energy_tolerance": 1e-12,
-            "ccsd_residual_tolerance": 1e-10,
-            **options,
-        }
         self.device = device
         self.device_id = device_id
         self.correlation_exponent = float(correlation_exponent)
@@ -896,42 +886,27 @@ class CCSDTCBSCalculator:
             raise RuntimeError("native CBS schedules disagree on basis identity")
         self._schedules = (restricted_schedule, unrestricted_schedule)
 
-        from ._correlation_convergence import cbs_convergence_policy
+        from ._correlation_convergence import cbs_solver_policy
 
-        convergence = cbs_convergence_policy(
+        solver = cbs_solver_policy(
             policy_library,
             self._plan,
             correction_role,
             policy.budget,
+            options,
             default_standard=policy.profile == "standard",
         )
+        convergence = solver.convergence
         budget, component_budget = (
             convergence.total_budget,
             convergence.component_budget,
         )
-        scale, limits = convergence.scale, convergence.limits
+        scale = convergence.scale
+        options.setdefault("max_iterations", solver.max_iterations)
+        options.setdefault("ccsd_max_iterations", solver.ccsd_max_iterations)
+        options.update(solver.restricted)
         if scale:
-            for name in (
-                "energy_tolerance",
-                "density_tolerance",
-                "ccsd_energy_tolerance",
-                "ccsd_residual_tolerance",
-            ):
-                options[name] = min(
-                    requested_options.get(name, limits[name]), limits[name]
-                )
             options["_correlation_convergence_budget"] = component_budget
-        # A post-HF reference must satisfy its canonical-frame export contract.
-        # Relaxing this density gate can terminate SCF before a valid reference
-        # exists (notably stretched H2), even when the energy has stabilized.
-        # Keep the same ceiling for both routine names and preserve tighter input.
-        options["density_tolerance"] = min(options["density_tolerance"], 1e-11)
-        # An energy-change plateau can coexist with observable error on a
-        # poorly conditioned reference branch. Retain a physical residual cap
-        # independently of the budget scale, while honoring tighter controls.
-        options["ccsd_residual_tolerance"] = min(
-            options["ccsd_residual_tolerance"], 1e-7
-        )
         # Publish configured limits, not an invented observable error estimate.
         self._convergence = {
             "requested_policy": policy.profile,
@@ -951,18 +926,16 @@ class CCSDTCBSCalculator:
             else None,
             "coefficient_l1": convergence.coefficient_l1,
             "scale": scale,
-            "limits": {
-                **limits,
-                **{
-                    name: min(options[name], limits[name])
-                    for name in (
-                        "energy_tolerance",
-                        "density_tolerance",
-                        "ccsd_energy_tolerance",
-                        "ccsd_residual_tolerance",
-                    )
-                },
-            },
+            "limits": dict(convergence.limits),
+        }
+        self._unrestricted_options = {**options, **solver.unrestricted}
+        self._unrestricted_options.pop("_correlation_convergence_budget", None)
+        self._unrestricted_convergence = {
+            **self._convergence,
+            "selected": "strict_fp64",
+            "reason": "unrestricted_strict_convergence",
+            "scale": 0.0,
+            "limits": dict(solver.unrestricted_limits),
         }
 
     def singlepoint(
@@ -996,33 +969,10 @@ class CCSDTCBSCalculator:
                     "CBS properties must include energy and optionally forces"
                 )
             forces_requested = "forces" in requested
-            options = self._options
-            convergence = self._convergence
-            if unrestricted:
-                from ._correlation_convergence import convergence_limits
-
-                # Unrestricted owners do not admit the relaxed-convergence
-                # transport. Preserve their strict gates and tighter inputs.
-                limits = convergence_limits(None)
-                options = dict(options)
-                options.pop("_correlation_convergence_budget", None)
-                for name in (
-                    "energy_tolerance",
-                    "density_tolerance",
-                    "ccsd_energy_tolerance",
-                    "ccsd_residual_tolerance",
-                ):
-                    options[name] = min(options[name], limits[name])
-                convergence = {
-                    **convergence,
-                    "selected": "strict_fp64",
-                    "reason": "unrestricted_strict_convergence",
-                    "scale": 0.0,
-                    "limits": {
-                        **limits,
-                        **{name: options[name] for name in limits if name in options},
-                    },
-                }
+            options = self._unrestricted_options if unrestricted else self._options
+            convergence = (
+                self._unrestricted_convergence if unrestricted else self._convergence
+            )
             low, high = self.mp2_bases
             hamiltonians = []
             for record in (low.basis, high.basis, self.correction_basis):
