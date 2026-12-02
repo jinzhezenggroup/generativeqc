@@ -462,8 +462,20 @@ def test_basis_template_auxiliary_rejects_unknown_role_and_ecp() -> None:
         )
         aux = custom_basis("spherical")
         source = NativeBasisTemplate.from_basis(aux, atoms)
+        # Valid all-electron custom template must succeed for an explicit role.
         handle = ctypes.c_void_p()
-        # Unknown role must fail with INVALID_ARGUMENT.
+        status = library.generativeqc_system_create_basis_template_auxiliary_v1(
+            context,
+            ctypes.byref(sys_desc),
+            ctypes.byref(source.descriptor),
+            _native.AUXILIARY_ROLE_SCF,
+            ctypes.byref(handle),
+        )
+        assert status == _native.STATUS_SUCCESS and handle.value
+        library.generativeqc_system_destroy(handle)
+
+        # Unknown role must fail with INVALID_ARGUMENT and clear the output slot.
+        handle = ctypes.c_void_p(1)
         status = library.generativeqc_system_create_basis_template_auxiliary_v1(
             context,
             ctypes.byref(sys_desc),

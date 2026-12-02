@@ -90,10 +90,10 @@ generativeqc_status generativeqc_system_create_basis_template_auxiliary_v1(
     generativeqc_context* context, const generativeqc_system_descriptor* descriptor,
     const generativeqc_basis_template_descriptor_v1* basis, uint32_t auxiliary_role,
     generativeqc_system** system) {
+  if (system) *system = nullptr;
   if (!context || !descriptor || !basis || !system ||
       !generativeqc::api::valid_auxiliary_role(auxiliary_role))
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-  *system = nullptr;
   if (descriptor->struct_size < sizeof(*descriptor) ||
       descriptor->abi_version != GENERATIVEQC_ABI_VERSION || basis->struct_size < sizeof(*basis) ||
       basis->abi_version != GENERATIVEQC_ABI_VERSION)
