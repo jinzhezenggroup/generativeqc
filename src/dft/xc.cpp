@@ -1136,6 +1136,31 @@ XcIntegral integrate_pbe_rks_impl(const AoBasis& basis, const MolecularGrid& gri
                                   double exchange_scale = 1.0, double correlation_scale = 1.0,
                                   const RksAoCache* cache = nullptr,
                                   RksGgaFeatureCache* retained_features = nullptr) {
+#ifdef __EMSCRIPTEN__
+  // Uncached full-range PBE and hybrids such as PBE0 use this legacy entry
+  // point. Share the bounded FP64 GGA contraction without changing the point
+  // program, its low-density tail, or the exchange and correlation scales.
+  if (allow_tail && !cache && !retained_features &&
+      gga_panel_bytes(basis.nao, std::min(tile_points, grid.point_count()), 1)) {
+    const auto evaluate = [&](const double spin_rho[2], const double spin_gradient[2][3],
+                              const double*) {
+      const auto xc =
+          evaluate_generated_pbe_point(spin_rho, spin_gradient, exchange_scale, correlation_scale);
+      if (!xc.valid) throw std::domain_error("invalid or unrepresentable PBE features");
+      SemilocalPointValue result;
+      result.energy = xc.energy;
+      for (unsigned spin = 0; spin < 2; ++spin) {
+        result.rho[spin] = xc.rho[spin];
+        std::copy_n(xc.gradient[spin], 3, result.gradient[spin]);
+      }
+      return result;
+    };
+    auto result =
+        integrate_semilocal_rks(basis, grid, density, tile_points, source, 7U, evaluate, "PBE");
+    result.density_diagnostic.ingredient_mask = 3U;
+    return result;
+  }
+#endif
   const std::size_t n = basis.nao;
   validate_density_matrix(basis, grid, density, tile_points);
   if (cache) validate_rks_ao_cache(basis, grid, *cache, 1U);
