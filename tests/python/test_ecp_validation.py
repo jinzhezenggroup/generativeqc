@@ -147,3 +147,81 @@ def test_mixed_all_electron_atom_obeys_the_same_orbital_boundary() -> None:
         else:
             with pytest.raises(NotImplementedError, match="orbital s/p/d/f"):
                 resolve_ecp(basis, atoms)
+
+
+def test_resolve_ecp_raises_not_implemented_for_missing_element_in_mixed_basis() -> (
+    None
+):
+    basis = BasisSet(
+        "partial scalar ECP",
+        (element([potential()]),),
+        BasisProvenance("synthetic test", "1", "CC0", "0" * 64),
+    )
+    atoms = (Atom(11, (0.0, 0.0, 0.0)), Atom(1, (0.0, 0.0, 2.5)))
+    with pytest.raises(NotImplementedError, match="has no element Z=1"):
+        resolve_ecp(basis, atoms)
+
+
+def test_ecp_integrals_forwards_backend_and_context_to_native_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ctypes
+    from types import SimpleNamespace
+
+    from generativeqc import _native
+    from generativeqc import calculator as calculator_module
+    from generativeqc.ecp import ecp_integrals
+
+    basis = BasisSet(
+        "synthetic scalar ECP",
+        (element([potential()]),),
+        BasisProvenance("synthetic test", "1", "CC0", "0" * 64),
+    )
+    seen_backends: list[str] = []
+    original_shells_for = BasisSet.shells_for
+
+    def tracking_shells_for(
+        self: BasisSet, atoms: typing.Any, **kwargs: typing.Any
+    ) -> typing.Any:
+        seen_backends.append(kwargs.get("backend"))
+        return original_shells_for(self, atoms, **kwargs)
+
+    monkeypatch.setattr(BasisSet, "shells_for", tracking_shells_for)
+
+    def create_context(_desc: object, out: object) -> int:
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.c_void_p(0x1234)
+        return _native.STATUS_SUCCESS
+
+    destroyed: list[str] = []
+    fake_library = SimpleNamespace(
+        generativeqc_context_create=create_context,
+        generativeqc_context_destroy=lambda _ctx: destroyed.append("context"),
+        generativeqc_system_destroy=lambda _sys: destroyed.append("system"),
+        generativeqc_system_ecp_integrals=lambda *_args: _native.STATUS_INTERNAL_ERROR,
+        generativeqc_status_message=lambda _code: b"internal error",
+        generativeqc_context_get_last_detail=lambda _ctx: b"cuda ecp detail preserved",
+    )
+
+    class FakeCalculator:
+        def __init__(self, *, basis: BasisSet, device: str) -> None:
+            assert device == "cuda"
+            self._library = fake_library
+
+        def _context_descriptor(self) -> _native.ContextDescriptor:
+            return _native.ContextDescriptor(
+                ctypes.sizeof(_native.ContextDescriptor),
+                _native.ABI_VERSION,
+                0,
+                _native.BACKEND_CUDA,
+            )
+
+        def _create_native_system(
+            self, _context: object, _atoms: object, _charge: int, _mult: int
+        ) -> ctypes.c_void_p:
+            return ctypes.c_void_p(0x5678)
+
+    monkeypatch.setattr(calculator_module, "Calculator", FakeCalculator)
+    with pytest.raises(RuntimeError, match="cuda ecp detail preserved"):
+        ecp_integrals([("Na", (0.0, 0.0, 0.0))], basis, device="cuda")
+    assert seen_backends == ["cuda"]
+    assert destroyed == ["system", "context"]

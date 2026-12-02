@@ -56,6 +56,7 @@
 #include "runtime/web_job_progress.hpp"
 #include "scf/df_fock_capacity.hpp"
 #include "scf/df_source_capacity.hpp"
+#include "scf/df_value_storage.hpp"
 #include "scf/fock_precision.hpp"
 #include "scf/fock_prepared.hpp"
 #include "scf/initial_guess/density.hpp"
@@ -140,6 +141,9 @@ unsigned ks_direct_derivative_order(const scf::ResolvedFockBuild& strategy,
     };
     if (exact(strategy.spec.coulomb) || exact(strategy.spec.exchange)) {
       if (plan.user_point) return plan.user_stationary ? 1U : 0U;
+      // The radial Fock inventory reserves first-order Direct storage. Its
+      // recipe's callable force capability is checked separately.
+      if (dft::generated::host_range_point(plan.functional)) return 1U;
       // Match the allocation-free planner. An energy-only package must not
       // retain derivative sources absent from its declared J-only inventory.
       return plan.automatic_program
@@ -412,9 +416,10 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   const auto point_angular_limit =
       execution_plan.user_point && representation && *representation == core::kCartesianBasis ? 2U
                                                                                               : 1U;
-  if (execution_plan.automatic_program &&
+  const bool catalog_recipe = dft::generated::host_range_point(execution_plan.functional);
+  if ((execution_plan.automatic_program || catalog_recipe) &&
       (!all_electron || options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
-       maximum_angular > point_angular_limit ||
+       maximum_angular > (catalog_recipe ? 1U : point_angular_limit) ||
        options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused))
     return {};
@@ -506,8 +511,8 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
       options.resolved_fock_build->backend != scf::FockBackend::Cuda)
     return {};
   if (composite &&
-      ((!execution_plan.range_exchange && !revised_nonlocal) ||
-       !execution_plan.nonlocal_correlation ||
+      ((!catalog_recipe && ((!execution_plan.range_exchange && !revised_nonlocal) ||
+                            !execution_plan.nonlocal_correlation)) ||
        (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !auto_strict) ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused ||
        (options.nonlocal_grid_spec && options.nonlocal_grid_spec->partition_iterations != 3)))
@@ -540,10 +545,11 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
       composite ? execution_plan.short_range_exchange : 0.0,
       composite ? execution_plan.long_range_exchange : 0.0,
       composite ? execution_plan.range_omega : 0.0,
-      composite ? execution_plan.nonlocal_parameters.b : 0.0,
-      composite ? execution_plan.nonlocal_parameters.c : 0.0,
-      composite ? execution_plan.nonlocal_parameters.coefficient : 0.0,
-      composite ? execution_plan.nonlocal_parameters.variant : dft::nlc::Vv10Variant::vv10};
+      execution_plan.nonlocal_correlation ? execution_plan.nonlocal_parameters.b : 0.0,
+      execution_plan.nonlocal_correlation ? execution_plan.nonlocal_parameters.c : 0.0,
+      execution_plan.nonlocal_correlation ? execution_plan.nonlocal_parameters.coefficient : 0.0,
+      execution_plan.nonlocal_correlation ? execution_plan.nonlocal_parameters.variant
+                                          : dft::nlc::Vv10Variant::vv10};
   if (composite && exchange != execution_plan.short_range_exchange) return {};
   const auto* binding = execution_plan.user_point ? execution_plan.user_stationary.get()
                                                   : dft::cuda_stationary_binding(model);
@@ -4664,15 +4670,19 @@ KsBatchReplay stage_ks_batch_replay(const PreparedBatch& batch) {
 std::size_t cuda_ks_fitted_fock_host_capacity(const core::System& orbital,
                                               const core::System* auxiliary,
                                               const scf::ScfOptions& options,
-                                              const NativeKsExecutionPlan& plan, bool forces) {
+                                              const NativeKsExecutionPlan& plan, bool forces,
+                                              std::size_t ecp_host_bytes) {
 #if GENERATIVEQC_HAS_CUDA
-  // Both semilocal models prepare the same full-range Coulomb provider with
-  // the first-order DF source retained, even in an energy-only batch.
+  // All admitted fitted full-range models retain their first-order DF source
+  // even in an energy-only batch; scalar ECP setups additionally stage host ECP
+  // buffers, and force leases stage one-electron derivatives.
   const auto capacity = ks_fitted_provider_capacity(orbital, auxiliary, options, plan);
-  auto host_bytes = scf::prepared_df_fock_host_capacity(
-      scf::df_source_capacity::shape(orbital),
-      scf::df_source_capacity::shape(auxiliary ? *auxiliary : orbital),
-      capacity.retained_response_bytes);
+  auto host_bytes =
+      runtime::size_add(scf::prepared_df_fock_host_capacity(
+                            scf::df_source_capacity::shape(orbital),
+                            scf::df_source_capacity::shape(auxiliary ? *auxiliary : orbital),
+                            capacity.retained_response_bytes),
+                        ecp_host_bytes);
   if (forces) {
     const auto shape = scf::df_source_capacity::shape(orbital);
     host_bytes = runtime::size_add(
@@ -4686,8 +4696,67 @@ std::size_t cuda_ks_fitted_fock_host_capacity(const core::System& orbital,
   (void)options;
   (void)plan;
   (void)forces;
+  (void)ecp_host_bytes;
   throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                     "fitted CUDA host capacity requires a CUDA-enabled library");
+#endif
+}
+
+std::size_t cuda_ks_radial_fock_host_capacity(const core::System& orbital,
+                                              const core::System* auxiliary,
+                                              const scf::ScfOptions& options,
+                                              const NativeKsExecutionPlan& plan,
+                                              std::size_t ecp_host_bytes, bool forces) {
+#if GENERATIVEQC_HAS_CUDA
+  const auto orbital_shape = scf::df_source_capacity::shape(orbital);
+  const auto bare_one_electron =
+      scf::cuda_ks_one_electron_capacity(orbital_shape.cartesian_aos, orbital_shape.atoms,
+                                         orbital_shape.shells, orbital_shape.primitives);
+  const auto exact_host = [&]() {
+    const auto device = scf::cuda_direct_coulomb_device_bytes(
+        1, orbital_shape.public_aos, orbital_shape.atoms, orbital_shape.shells,
+        orbital_shape.primitives, 1, true);
+    return scf::cuda_ks_direct_fock_host_capacity(orbital_shape, device, bare_one_electron,
+                                                  ecp_host_bytes);
+  };
+  if (options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE) return exact_host();
+  const auto& fitted_basis = auxiliary ? *auxiliary : orbital;
+  const auto auxiliary_shape = scf::df_source_capacity::shape(fitted_basis);
+  const auto& strategy = *options.resolved_fock_build;
+  const auto restricted_rank =
+      ks_fitted_projection_reservation(orbital, plan, strategy).restricted_rank;
+  const auto full_df_host = [&](std::size_t cap) {
+    const auto device = scf::prepared_df_fock_device_capacity(
+        orbital_shape, auxiliary_shape, cap, 0, restricted_rank, true, false,
+        scf::requested_df_pair_storage_request() == scf::DfPairStorageRequest::Automatic);
+    const auto host = scf::prepared_df_fock_host_capacity(orbital_shape, auxiliary_shape,
+                                                          device.retained_response_bytes);
+    return runtime::size_add(host, ecp_host_bytes);
+  };
+  const auto bytes = ks_fitted_provider_budget(options, plan, false);
+  const auto policy = ks_range_exchange_policy(
+      true, plan.semilocal_family == dft::SemilocalFamily::Wb97mv ? KsRangeExchangePolicy::Automatic
+                                                                  : KsRangeExchangePolicy::Exact);
+  std::size_t host_bytes = 0;
+  if (policy != KsRangeExchangePolicy::Fitted)
+    host_bytes = runtime::size_add(full_df_host(bytes), exact_host());
+  if (policy == KsRangeExchangePolicy::Fitted ||
+      (policy == KsRangeExchangePolicy::Automatic && bytes != 1)) {
+    const auto first = ks_fitted_radial_budget(bytes, true, false);
+    const auto second = ks_fitted_radial_budget(bytes, true, true);
+    host_bytes = std::max(host_bytes, runtime::size_add(full_df_host(first), full_df_host(second)));
+  }
+  if (forces) host_bytes = runtime::size_add(host_bytes, bare_one_electron);
+  return host_bytes;
+#else
+  (void)orbital;
+  (void)auxiliary;
+  (void)options;
+  (void)plan;
+  (void)ecp_host_bytes;
+  (void)forces;
+  throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                    "radial CUDA host capacity requires a CUDA-enabled library");
 #endif
 }
 
@@ -4702,14 +4771,15 @@ Result adapt_dft_result(scf::ScfResult native, generativeqc_backend backend) {
 
 std::size_t cuda_ks_direct_energy_fock_host_capacity(const core::System& system,
                                                      const scf::ScfOptions& options,
-                                                     const NativeKsExecutionPlan& plan) {
+                                                     const NativeKsExecutionPlan& plan,
+                                                     std::size_t ecp_host_bytes) {
   constexpr auto backend = GENERATIVEQC_BACKEND_CUDA;
   const auto orbital = scf::df_source_capacity::shape(system);
   const auto device = ks_provider_bytes(
       system, backend, ks_direct_derivative_order(*options.resolved_fock_build, backend, plan));
   const auto one_electron = scf::cuda_ks_one_electron_capacity(orbital.cartesian_aos, orbital.atoms,
                                                                orbital.shells, orbital.primitives);
-  return scf::cuda_ks_direct_fock_host_capacity(orbital, device, one_electron);
+  return scf::cuda_ks_direct_fock_host_capacity(orbital, device, one_electron, ecp_host_bytes);
 }
 
 bool dft_cuda_stationary_model_available(const generativeqc_method_descriptor& descriptor) {
@@ -4860,7 +4930,11 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
         dispersion->kind > 4)
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "invalid or duplicate KS dispersion owner");
-    if (options.precision_mode != GENERATIVEQC_PRECISION_FP64)
+    // Additive D3/D4/gCP corrections always evaluate in strict FP64; CUDA
+    // precision="auto" applies only to the electronic SCF preconvergence path.
+    const bool cuda_auto_dispersion = context.requested_backend == GENERATIVEQC_BACKEND_CUDA &&
+                                      options.precision_mode == GENERATIVEQC_PRECISION_AUTO;
+    if (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !cuda_auto_dispersion)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "named dispersion requires strict FP64");
     execution_plan.dispersion = *dispersion;

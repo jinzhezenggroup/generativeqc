@@ -1534,6 +1534,7 @@ class Calculator:
         )
         from .ks import (
             cpu_stationary_all_electron_force_eligible,
+            find_host_range_point,
             stationary_second_order_eligible,
         )
 
@@ -1561,9 +1562,14 @@ class Calculator:
                 )
             )
         cpu_direct_semilocal_force = qualified_direct_semilocal_context(self)
+        self._cuda_libxc_recipe = (
+            self._device_name == "cuda"
+            and self._ks_options is not None
+            and find_host_range_point(self._ks_options.execution_plan) is not None
+        )
         automatic_cuda_force = False
         if (
-            self._automatic_libxc_name is not None
+            (self._automatic_libxc_name is not None or self._cuda_libxc_recipe)
             and self._device_name == "cuda"
             and self._precision_mode == _native.PRECISION_FP64
             and density_fitting_mode == _native.DENSITY_FITTING_NONE
@@ -1584,7 +1590,7 @@ class Calculator:
             )
         semilocal_force = (
             (
-                self._automatic_libxc_name is None
+                (self._automatic_libxc_name is None and not self._cuda_libxc_recipe)
                 or cpu_direct_semilocal_force
                 or automatic_cuda_force
             )
@@ -1630,6 +1636,7 @@ class Calculator:
         )
         cuda_nonlocal_force = (
             self._device_name == "cuda"
+            and not self._cuda_libxc_recipe
             and not basis_has_ecp
             and self._ks_options is not None
             and self._ks_options.execution_plan.nonlocal_correlation is not None
@@ -1712,6 +1719,7 @@ class Calculator:
                     density_fitting_mode == _native.DENSITY_FITTING_NONE
                     and (
                         semilocal_force
+                        or automatic_cuda_force
                         or cpu_composed_all_electron_force
                         or cuda_hybrid_force
                         or cuda_nonlocal_force
@@ -2249,6 +2257,7 @@ class Calculator:
             )
             or qualified_direct_semilocal_context(self)
             or self._automatic_libxc_name is not None
+            or self._cuda_libxc_recipe
             or (
                 self._cpu_packed_eri_maximum_bytes and self._resource_budget is not None
             )
@@ -3214,14 +3223,33 @@ class Calculator:
                     self._library, context, atoms, charge, multiplicity, name, graph
                 )
 
-        correlation_auxiliary = basis is not None and self._auxiliary_basis_consumer(
-            "df_metric"
+        auxiliary_consumer = (
+            self._auxiliary_basis_consumer("df_metric") if basis is not None else None
         )
-        if not correlation_auxiliary and _basis_builtin.is_catalog_record(
-            selected_basis, library=self._library
+        auxiliary_role = (
+            None
+            if auxiliary_consumer is None
+            else (
+                _native.AUXILIARY_ROLE_CORRELATION
+                if auxiliary_consumer in ("correlation_df", "full_df")
+                else (
+                    _native.AUXILIARY_ROLE_SCF
+                    if auxiliary_consumer == "scf_df"
+                    else _native.AUXILIARY_ROLE_KS
+                )
+            )
+        )
+        if _basis_builtin.is_catalog_record(selected_basis, library=self._library) and (
+            auxiliary_role is None or _basis_builtin.has_auxiliary_create(self._library)
         ):
             return _basis_builtin.create_system(
-                self._library, context, selected_basis, atoms, charge, multiplicity
+                self._library,
+                context,
+                selected_basis,
+                atoms,
+                charge,
+                multiplicity,
+                auxiliary_role=auxiliary_role,
             )
         atom_array = (_native.AtomDescriptor * len(atoms))(
             *(
@@ -3229,17 +3257,16 @@ class Calculator:
                 for atom in atoms
             )
         )
-        template_create = getattr(
-            self._library, "generativeqc_system_create_basis_template_v1", None
+        template_symbol = (
+            "generativeqc_system_create_basis_template_auxiliary_v1"
+            if auxiliary_role is not None
+            else "generativeqc_system_create_basis_template_v1"
         )
-        use_template = (
-            isinstance(selected_basis, BasisSet) and not correlation_auxiliary
-        )
+        template_create = getattr(self._library, template_symbol, None)
+        use_template = isinstance(selected_basis, BasisSet)
         if use_template:
             if template_create is None:
-                raise RuntimeError(
-                    "selected native library lacks generativeqc_system_create_basis_template_v1"
-                )
+                raise RuntimeError(f"selected native library lacks {template_symbol}")
             descriptor = _native.SystemDescriptor(
                 struct_size=ctypes.sizeof(_native.SystemDescriptor),
                 abi_version=_native.ABI_VERSION,
@@ -3258,7 +3285,8 @@ class Calculator:
 
             source = NativeBasisTemplate.from_basis(selected_basis, atoms)
             if (
-                source.has_ecp
+                auxiliary_role is None
+                and source.has_ecp
                 and self._density_fitting_mode != _native.DENSITY_FITTING_NONE
                 and not self._supports_fitted_ecp_basis()
                 and self._method not in _CORRELATED_METHODS
@@ -3266,12 +3294,21 @@ class Calculator:
                 raise NotImplementedError(
                     "ECP density-fitting execution is not yet validated"
                 )
-            status = template_create(
-                context,
-                ctypes.byref(descriptor),
-                ctypes.byref(source.descriptor),
-                ctypes.byref(system),
-            )
+            if auxiliary_role is not None:
+                status = template_create(
+                    context,
+                    ctypes.byref(descriptor),
+                    ctypes.byref(source.descriptor),
+                    auxiliary_role,
+                    ctypes.byref(system),
+                )
+            else:
+                status = template_create(
+                    context,
+                    ctypes.byref(descriptor),
+                    ctypes.byref(source.descriptor),
+                    ctypes.byref(system),
+                )
             _native.check(self._library, status, context=context)
             return system
         shells = self._shells_for_atoms(atoms, basis)
@@ -3681,6 +3718,7 @@ class Calculator:
             from .ks import (
                 composite_stationary_second_order_eligible,
                 electronic_method_ir,
+                find_host_range_point,
                 resolve_ks_options,
             )
             from .resources_ks import ks_resource_request
@@ -3710,6 +3748,10 @@ class Calculator:
             )
             cuda_output_aware = (
                 named_cuda_correction
+                or (
+                    self._device_name == "cuda"
+                    and find_host_range_point(options.execution_plan) is not None
+                )
                 or self._cuda_split_hybrid_stationary is not None
                 or self._cuda_direct_hybrid_energy_plan
                 or self._cuda_pbe_range_stationary
@@ -3723,6 +3765,8 @@ class Calculator:
                         _native.METHOD_LDA_UKS,
                         _native.METHOD_PBE_RKS,
                         _native.METHOD_PBE_UKS,
+                        _native.METHOD_R2SCAN_RKS,
+                        _native.METHOD_R2SCAN_UKS,
                     )
                     and self._density_fitting_mode == _native.DENSITY_FITTING_NONE
                     and self._precision_mode == _native.PRECISION_FP64

@@ -231,6 +231,16 @@ def resolve_record_if_selected(
     return resolve_record(library, selector, representation or "cartesian")
 
 
+def has_auxiliary_create(library: Any) -> bool:
+    """Return True when the native library supports role-aware builtin auxiliary creation."""
+    return (
+        library is not None
+        and getattr(library, "generativeqc_builtin_basis_query_v1", None) is not None
+        and getattr(library, "generativeqc_system_create_builtin_auxiliary_v1", None)
+        is not None
+    )
+
+
 def create_system(
     library: Any,
     context: Any,
@@ -240,15 +250,23 @@ def create_system(
     multiplicity: Any,
     *,
     maximum_expansion_bytes: int = 0,
+    auxiliary_role: int | None = None,
 ) -> ctypes.c_void_p:
     """Marshal atom metadata; native AOT expansion and existing normalization own data.
 
     The caller must validate consumer capabilities and catalog identity first. Pack,
     ABI, admission and physical validation errors propagate without retry. The
-    byte limit excludes normalized system/provider and caller storage.
+    byte limit excludes normalized system/provider and caller storage. When
+    ``auxiliary_role`` is set, creation dispatches to the role-aware native
+    auxiliary constructor preserving distinct correlation/KS/SCF handle roles.
     """
     query = _require_symbol(library, "generativeqc_builtin_basis_query_v1")
-    create = _require_symbol(library, "generativeqc_system_create_builtin_basis_v1")
+    create_symbol = (
+        "generativeqc_system_create_builtin_auxiliary_v1"
+        if auxiliary_role is not None
+        else "generativeqc_system_create_builtin_basis_v1"
+    )
+    create = _require_symbol(library, create_symbol)
     charge = checked_integer(charge, "ionic charge", low=-(2**31), high=2**31 - 1)
     multiplicity = checked_integer(multiplicity, "multiplicity", low=1, high=2**31 - 1)
     checked_integer(len(atoms), "atom count", low=1, high=2**32 - 1)
@@ -293,18 +311,26 @@ def create_system(
         raise RuntimeError(
             "native builtin basis query returned inconsistent provenance"
         )
-    create.argtypes = [
-        ctypes.c_void_p,
-        ctypes.POINTER(Descriptor),
-        ctypes.POINTER(ctypes.c_void_p),
-    ]
-    create.restype = ctypes.c_int
     system = ctypes.c_void_p()
-    _native.check(
-        library,
-        create(context, ctypes.byref(descriptor), ctypes.byref(system)),
-        context=context,
-    )
+    if auxiliary_role is not None:
+        role = checked_integer(auxiliary_role, "auxiliary role", low=1, high=2**32 - 1)
+        create.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(Descriptor),
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        create.restype = ctypes.c_int
+        status = create(context, ctypes.byref(descriptor), role, ctypes.byref(system))
+    else:
+        create.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(Descriptor),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        create.restype = ctypes.c_int
+        status = create(context, ctypes.byref(descriptor), ctypes.byref(system))
+    _native.check(library, status, context=context)
     if not system.value:
         raise RuntimeError("native builtin basis creation returned no system")
     return system

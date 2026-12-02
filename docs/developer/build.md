@@ -102,11 +102,21 @@ cmake --preset cuda-dev-fast -DCMAKE_CUDA_ARCHITECTURES=89-real
 cmake --build --preset cuda-dev-fast
 ```
 
+The fast development preset skips the automatic Libxc CUDA catalog and its
+generated force bindings. To work on the catalog in a development build, add
+`-DGENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT=ON` at configuration time.
 Use `cuda-release` with the same target option for performance measurements.
-`cuda-release-cli` inherits this generic release preset and enables the full
-native CLI distribution. For reproducibility, a compatible device may opt into
-its measured profile with `-DGENERATIVEQC_AOT_PROFILE=sm_120`; this is an
-architecture-specific optimization argument, not a separate build preset.
+`cuda-release-cli` inherits `cuda-release`, enables the monolithic standalone
+CLI (`GENERATIVEQC_MONOLITHIC_CLI=ON`, `GENERATIVEQC_BUILD_CLI=ON`,
+`GENERATIVEQC_BUILD_TESTS=OFF`), enables host precompiled headers
+(`GENERATIVEQC_ENABLE_CXX_PCH=ON`), pins `GENERATIVEQC_COMPILER_CACHE=ccache`,
+and sets bounded compile job pools (`GENERATIVEQC_CUDA_COMPILE_JOBS=3`,
+`GENERATIVEQC_AOT_COMPILE_JOBS=2`). CI passes
+`-DGENERATIVEQC_ENABLE_CXX_PCH=OFF` on top of `cuda-release-cli` so repeated
+builds achieve strict `ccache` hits without PCH invalidation. For
+reproducibility, a compatible device may opt into its measured profile with
+`-DGENERATIVEQC_AOT_PROFILE=sm_120`; this is an architecture-specific
+optimization argument, not a separate build preset.
 
 CUDA CLI installation writes `share/generativeqc/native-cli-build.json` from
 the resolved CMake compiler version and architecture list. `tools/package_native_cli.py`
@@ -150,15 +160,19 @@ executable images, PTX and retained relocatable images remain present. The scrip
 applies only to the final host link, with no compression or device-link change.
 Configuration requires a linker with `INSERT` script support (GNU ld or lld).
 
-The distributable `cuda-release-cli` preset **always includes the
-entire structurally representable automatic CUDA XC catalog**. It explicitly
-sets `GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT=ON` and leaves
-`GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS` empty (full catalog, no name
-whitelist). Release CI compares generated dispatch cases against the live
-structural registry before packaging; a partial bundle must fail the build.
-This affects compilation and binary size, not scientific admission: unsupported
-KS/force endpoints still fail explicitly. Development builds can opt into
-smaller experimental bundles with a nonempty functional selection.
+CUDA builds compile the entire structurally representable automatic Libxc XC
+catalog by default. In development builds, set
+`GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT=OFF` to omit it or provide a nonempty
+`GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS` list to build a subset. Existing
+CMake caches retain any prior AOT choice. The distributable `cuda-release-cli`
+preset explicitly enables AOT and leaves the selection empty (full catalog).
+Release CI compares the dispatch cases against the live structural registry;
+a partial release bundle fails the build. Build contents do not confer
+scientific qualification or imply support for all derivatives.
+The default `GENERATIVEQC_STATIONARY_AOT_PROFILES=auto` includes the matching
+RKS/UKS analytic-force bindings for the automatic point catalog, including
+range-separated and VV10 recipes. An explicit stationary profile subset can
+leave a linked point usable for energy without admitting forces.
 
 
 `GENERATIVEQC_ENABLE_CXX_PCH=ON` is an opt-in clean-build experiment that
@@ -444,6 +458,6 @@ cmake --install build --prefix /opt/generativeqc
 ```
 
 The native executable links the installed `libgenerativeqc` through a
-relocatable install RPATH. The first native `run` endpoint is GFN2-xTB, whose
-intrinsic basis lets the command consume XYZ directly; Gaussian-basis native CLI
-resolution remains a separate capability.
+relocatable install RPATH and supports both basis-free methods (such as
+GFN2-xTB) and Gaussian-basis HF/DFT calculations, including `run`, `hessian`,
+and `hvp`; see the [native CLI guide](../user/native_cli.md).

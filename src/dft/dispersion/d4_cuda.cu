@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "dft/dispersion/d4_cuda.hpp"
+#include "dft/dispersion/d4_math.hpp"
 
 namespace generativeqc::dft::dispersion {
 namespace {
@@ -89,56 +90,10 @@ __device__ void compute_weights_atom(int atom, const std::int32_t* atomic_number
                                      bool zero_charge, const D4Parameters& parameters,
                                      D4Tables tables, double* weights, double* cn_derivatives,
                                      double* charge_derivatives) {
-  const auto element = tables.elements[atomic_numbers[atom] - 1];
-  double norm = 0.0;
-  double norm_derivative = 0.0;
-  double maximum_cn = -DBL_MAX;
-  for (int ref_index = 0; ref_index < element.reference_count; ++ref_index) {
-    const auto reference = tables.references[element.reference_offset + ref_index];
-    maximum_cn = fmax(maximum_cn, reference.coordination_number);
-    for (int gaussian = 1; gaussian <= reference.gaussian_count; ++gaussian) {
-      double values[2];
-      ::generativeqc::generated::dispersion::gaussian(coordination[atom],
-                                                      reference.coordination_number,
-                                                      6.0 * static_cast<double>(gaussian), values);
-      norm += values[0];
-      norm_derivative += values[1];
-    }
-  }
-  const double inverse = norm > 1.4916681462400413e-154 ? 1.0 / norm : 0.0;
-  for (int ref_index = 0; ref_index < element.reference_count; ++ref_index) {
-    const auto reference = tables.references[element.reference_offset + ref_index];
-    double numerator = 0.0;
-    double numerator_derivative = 0.0;
-    for (int gaussian = 1; gaussian <= reference.gaussian_count; ++gaussian) {
-      double values[2];
-      ::generativeqc::generated::dispersion::gaussian(coordination[atom],
-                                                      reference.coordination_number,
-                                                      6.0 * static_cast<double>(gaussian), values);
-      numerator += values[0];
-      numerator_derivative += values[1];
-    }
-    const double gaussian_weight =
-        inverse ? numerator * inverse
-                : (fabs(maximum_cn - reference.coordination_number) < 1.0e-12 ? 1.0 : 0.0);
-    double gaussian_derivative = 0.0;
-    if (inverse) {
-      double normalized[2];
-      ::generativeqc::generated::dispersion::normalize(numerator, norm, numerator_derivative,
-                                                       norm_derivative, normalized);
-      gaussian_derivative = normalized[1];
-    }
-    double scale = 0.0;
-    double scale_derivative = 0.0;
-    d4_detail::charge_scale(parameters.ga, parameters.gc * element.hardness,
-                            reference.charge + element.effective_charge,
-                            (zero_charge ? 0.0 : charges[atom]) + element.effective_charge, scale,
-                            scale_derivative);
-    weights[7 * atom + ref_index] = gaussian_weight * scale;
-    cn_derivatives[7 * atom + ref_index] = gaussian_derivative * scale;
-    charge_derivatives[7 * atom + ref_index] =
-        zero_charge ? 0.0 : gaussian_weight * scale_derivative;
-  }
+  math::atom_weights(tables.elements[atomic_numbers[atom] - 1], tables.references,
+                     coordination[atom], zero_charge ? 0.0 : charges[atom], zero_charge,
+                     parameters.ga, parameters.gc, weights + 7 * atom, cn_derivatives + 7 * atom,
+                     charge_derivatives + 7 * atom);
 }
 
 // Offsets describe shared storage, so a malformed partition is a batch error.

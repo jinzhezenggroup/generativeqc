@@ -28,20 +28,22 @@ logical CUDA device 0 within the allocated visibility by default. Use
 timing, independent numerical gates and final endpoint validation all use that
 same ordinal; physical GPU indices outside the allocation are not selected.
 
+Run GPU tuning commands directly on a GPU workstation or inside a finite
+allocation from your cluster scheduler (preserving `CUDA_VISIBLE_DEVICES`):
+
 ```bash
-srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 \
-  --time=02:00:00 env GENERATIVEQC_LIBRARY="$PWD/build/libgenerativeqc.so" \
+GENERATIVEQC_LIBRARY="$PWD/build/libgenerativeqc.so" \
   generativeqc-tune --quick water.xyz --basis def2-svp
 
-srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 \
-  --time=04:00:00 env GENERATIVEQC_LIBRARY="$PWD/build/libgenerativeqc.so" \
+GENERATIVEQC_LIBRARY="$PWD/build/libgenerativeqc.so" \
   generativeqc-tune --full water.xyz --basis def2-tzvp --batch 4 \
   --budget-seconds 14000 --export local-profile.zip
 ```
 
 These searches deliberately use a separate Python compiler frontend exposed as
-`generativeqc-tune`; the C++ runtime command never imports or spawns it. On systems without
-Slurm, run inside the allocation provided by the local scheduler. The tuner and
+`generativeqc-tune`; the C++ runtime command never imports or spawns it. On
+scheduled clusters, wrap these commands with your site's GPU allocation
+command (such as `srun` or `sbatch`). The tuner and
 its child processes preserve `CUDA_VISIBLE_DEVICES`; they do not request a
 second allocation. Set `--nvcc`, `CUDACXX`, or a toolkit root (`CUDAToolkit_ROOT`,
 `CUDA_PATH`, `CUDA_HOME`) to select a toolkit. An empty visibility mask remains
@@ -124,8 +126,8 @@ The XC search does not tune DFT J/K algorithms, generated kernel variants,
 independent force tiles, or density fitting, and never promotes a CPU/host-XC path.
 
 ```bash
-srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 \
-  --time=00:30:00 env GENERATIVEQC_LIBRARY="$PWD/build/libgenerativeqc.so" \
+# Run inside a GPU allocation.
+GENERATIVEQC_LIBRARY="$PWD/build/libgenerativeqc.so" \
   generativeqc-tune --quick water.xyz --method pbe-rks --basis def2-svp \
   --grid-level 3 --xc-tiles 128 256 512 1024 --repeats 6
 ```
@@ -190,8 +192,8 @@ do not propose absent exchange work. This is not generated-kernel autotuning or
 a change to exact versus fitted integrals.
 
 ```bash
-srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 \
-  --time=00:30:00 env GENERATIVEQC_LIBRARY="$PWD/build/libgenerativeqc.so" \
+# Run inside a GPU allocation.
+GENERATIVEQC_LIBRARY="$PWD/build/libgenerativeqc.so" \
   python -m generativeqc.tune_cli water.xyz --method pbe0-rks \
   --basis def2-svp --component jk --repeats 5 --max-candidates 6
 ```
@@ -245,8 +247,8 @@ performance evidence to a different workload. Explicitly replay the recorded
 geometry/basis/batch/model with:
 
 ```bash
-srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 \
-  --time=00:10:00 python -m generativeqc.execution_tune \
+# Run inside a GPU allocation.
+python -m generativeqc.execution_tune \
   /path/to/jk-run/recipe.json /path/to/replay.json
 ```
 
@@ -288,8 +290,8 @@ UHF also remains refused until its native DF owner publishes complete observed
 Fock work; an iteration-derived estimate is not a substitute for that census.
 
 ```bash
-srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 \
-  --time=00:30:00 env GENERATIVEQC_LIBRARY="$PWD/build/libgenerativeqc.so" \
+# Run inside a GPU allocation.
+GENERATIVEQC_LIBRARY="$PWD/build/libgenerativeqc.so" \
   python -m generativeqc.tune_cli water.xyz --method rhf --component df \
   --basis sto-3g --auxiliary-basis def2-svp --representation spherical \
   --df-memory-mib 20 --repeats 5 --max-candidates 6
@@ -421,8 +423,8 @@ Export/import carries the binary, manifest, and evidence together:
 
 ```bash
 generativeqc profile export /path/to/accepted/bundle local-profile.zip
-srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 \
-  --time=00:02:00 generativeqc profile install local-profile.zip
+# Run profile install on a target GPU node (inside your scheduler's GPU allocation).
+generativeqc profile install local-profile.zip
 ```
 
 Installation checks the same hardware, source, ABI, toolchain, and artifact

@@ -313,4 +313,6 @@ specializes orders 0-12 using the same total-shell-angular invariant as direct
 J/K and progressively reduces high-order block width (down to one lane for
 orders 11-12). Low/mid-order molecular tests and the explicit ffff finite-
 difference test verify the resource fix without changing weight or derivative
-semantics. See the linked weighted-ERI specialization Agent Note for rationale.
+semantics. See the
+[weighted-ERI angular specialization note](../../.agents/notes/implemented/performance/2026-09-19-weighted-eri-angular-specialization.md)
+for rationale.

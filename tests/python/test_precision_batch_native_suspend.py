@@ -1154,9 +1154,21 @@ def test_singlepoint_tight_fallback_verification_uses_distinct_native_auditor_ro
     assert report.solves[2].energy_tolerance < report.solves[1].energy_tolerance
 
 
-@pytest.mark.parametrize("method", ["pbe-rks", "pbe0-rks", "rhf"])
+@pytest.mark.parametrize(
+    ("method", "policy_mode", "properties"),
+    [
+        ("pbe-rks", "audit_auto", ("energy",)),
+        ("pbe-rks", "fp64", ("energy", "forces")),
+        ("pbe0-rks", "audit_auto", ("energy",)),
+        ("pbe0-rks", "fp64", ("energy", "forces")),
+        ("rhf", "audit_auto", ("energy", "forces")),
+    ],
+)
 def test_singlepoint_and_cold_batch_native_auditor_on_cuda(
-    monkeypatch: pytest.MonkeyPatch, method: str
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    policy_mode: str,
+    properties: tuple[str, ...],
 ) -> None:
     """When CUDA is available, singlepoint and cold batches audit natively without _reference."""
     import ctypes
@@ -1173,6 +1185,15 @@ def test_singlepoint_and_cold_batch_native_auditor_on_cuda(
         pytest.skip("CUDA runtime unavailable")
     probe._library.generativeqc_context_destroy(ctx)
 
+    want_forces = "forces" in properties
+    targets = (
+        (
+            ObservableTarget("energy", "absolute", "Eh", absolute=1e-7),
+            ObservableTarget("forces", "max_abs", "Eh/bohr", absolute=1e-6),
+        )
+        if want_forces
+        else (ObservableTarget("energy", "absolute", "Eh", absolute=1e-7),)
+    )
     kwargs: dict[str, Any] = {
         "method": method,
         "basis": "sto-3g",
@@ -1180,10 +1201,8 @@ def test_singlepoint_and_cold_batch_native_auditor_on_cuda(
         "density_fitting": "none",
         "initial_guess": None,
         "policy": PrecisionPolicy(
-            "audit_auto",
-            target=TargetAccuracy(
-                (ObservableTarget("energy", "absolute", "Eh", absolute=1e-7),)
-            ),
+            policy_mode,
+            target=TargetAccuracy(targets),
         ),
     }
     if method != "rhf":
@@ -1203,17 +1222,20 @@ def test_singlepoint_and_cold_batch_native_auditor_on_cuda(
     monkeypatch.setattr(PairedSeedSnapshots, "prepare_auditor", observe_prepare)
     monkeypatch.setattr(PrecisionCalculator, "_reference", forbidden)
 
-    sp = facade.singlepoint(H2, properties=("energy", "forces"))
-    assert sp.converged and sp.forces is not None
+    sp = facade.singlepoint(H2, properties=properties)
+    assert sp.converged
+    if want_forces:
+        assert sp.forces is not None
     assert sp.precision_validation.status == "observed_met"
     assert auditor_roles == [0]
 
     with facade.prepare_batch([H2], warm_start=False, maximum_seed_bytes=0) as batch:
-        batch_result = batch.execute(properties=("energy", "forces"), strict=True)
+        batch_result = batch.execute(properties=properties, strict=True)
         assert batch_result.succeeded
         assert batch_result.precision_validation["seed_bytes_retained"] == 0
         assert batch_result.items[0].energy == pytest.approx(sp.energy, abs=1e-8)
-        np.testing.assert_allclose(
-            batch_result.items[0].forces, sp.forces, atol=1e-7, rtol=0
-        )
+        if want_forces:
+            np.testing.assert_allclose(
+                batch_result.items[0].forces, sp.forces, atol=1e-7, rtol=0
+            )
         assert auditor_roles == [0, 0]

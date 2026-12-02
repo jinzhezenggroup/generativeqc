@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "api/auxiliary_system_internal.hpp"
 #include "api/error.hpp"
 #include "api/handles.hpp"
 #include "generativeqc/generativeqc.h"
@@ -80,6 +81,40 @@ generativeqc_status generativeqc_system_create_basis_template_v1(
         *basis, std::span(descriptor->atoms, descriptor->atom_count),
         static_cast<generativeqc_basis_representation>(descriptor->basis_representation));
     return create_expanded(context, *descriptor, expanded, system);
+  } catch (...) {
+    return generativeqc::api::map_exception(&context->last_detail);
+  }
+}
+
+generativeqc_status generativeqc_system_create_basis_template_auxiliary_v1(
+    generativeqc_context* context, const generativeqc_system_descriptor* descriptor,
+    const generativeqc_basis_template_descriptor_v1* basis, uint32_t auxiliary_role,
+    generativeqc_system** system) {
+  if (system) *system = nullptr;
+  if (!context || !descriptor || !basis || !system ||
+      !generativeqc::api::valid_auxiliary_role(auxiliary_role))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (descriptor->struct_size < sizeof(*descriptor) ||
+      descriptor->abi_version != GENERATIVEQC_ABI_VERSION || basis->struct_size < sizeof(*basis) ||
+      basis->abi_version != GENERATIVEQC_ABI_VERSION)
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  if (!descriptor->atoms || !descriptor->atom_count || descriptor->shells ||
+      descriptor->shell_count || descriptor->primitives || descriptor->primitive_count)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> context_lock(context->mutex);
+  try {
+    const auto expanded = generativeqc::molecule::expand_basis_template(
+        *basis, std::span(descriptor->atoms, descriptor->atom_count),
+        static_cast<generativeqc_basis_representation>(descriptor->basis_representation));
+    if (!expanded.ecp_terms.empty())
+      throw std::invalid_argument("source-only DF auxiliary basis templates must not contain ECPs");
+    auto resolved = *descriptor;
+    resolved.shells = expanded.shells.data();
+    resolved.shell_count = static_cast<std::uint32_t>(expanded.shells.size());
+    resolved.primitives = expanded.primitives.data();
+    resolved.primitive_count = static_cast<std::uint32_t>(expanded.primitives.size());
+    return generativeqc::api::create_auxiliary_system_by_role(context, &resolved, auxiliary_role,
+                                                              system);
   } catch (...) {
     return generativeqc::api::map_exception(&context->last_detail);
   }

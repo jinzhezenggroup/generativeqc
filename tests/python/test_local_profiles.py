@@ -709,3 +709,78 @@ def test_workload_without_direct_counters_is_a_noop_but_other_errors_propagate(
     error[0] = RuntimeError("CUDA execution failure")
     with pytest.raises(RuntimeError, match="CUDA execution failure"):
         _autotune_worker.execute_workload(workload, profile=True)
+
+
+def test_install_and_import_bundle_forward_device_id(
+    bundle: typing.Any, probe: typing.Any, tmp_path: typing.Any, monkeypatch: typing.Any
+) -> None:
+    seen: list[tuple[int, bool]] = []
+
+    def fake_verify(
+        directory: Path,
+        actual_probe: dict,
+        device_id: int = 0,
+        *,
+        require_tuned: bool = True,
+    ) -> object:
+        seen.append((device_id, require_tuned))
+        return object()
+
+    monkeypatch.setattr(profiles, "verify_library", fake_verify)
+    root = tmp_path / "cache"
+    profiles.install_bundle(bundle, probe, root=root)
+    profiles.install_bundle(bundle, probe, root=root, device_id=3)
+    archive = tmp_path / "bundle.zip"
+    profiles.export_bundle(bundle, archive)
+    profiles.import_bundle(archive, probe, root=root, device_id=5)
+    assert seen == [(0, True), (3, True), (5, True)]
+
+
+def test_cache_root_ignores_empty_or_relative_xdg_cache_home(
+    tmp_path: typing.Any, monkeypatch: typing.Any
+) -> None:
+    monkeypatch.delenv("GENERATIVEQC_PROFILE_CACHE", raising=False)
+    expected_default = Path.home() / ".cache" / "generativeqc/profiles"
+    for raw in ("", "relative/cache", "."):
+        monkeypatch.setenv("XDG_CACHE_HOME", raw)
+        assert profiles.cache_root() == expected_default
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    assert profiles.cache_root() == expected_default
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    assert profiles.cache_root() == tmp_path / "generativeqc/profiles"
+
+
+def test_import_bundle_enforces_streaming_size_limit_with_spoofed_header(
+    bundle: typing.Any, probe: typing.Any, tmp_path: typing.Any, monkeypatch: typing.Any
+) -> None:
+    from types import SimpleNamespace
+
+    archive = tmp_path / "spoofed.zip"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as stream:
+        for name in profiles.BUNDLE_FILES:
+            payload = b"x" * 256 if name == "libgenerativeqc.so" else b"{}"
+            stream.writestr(name, payload)
+
+    monkeypatch.setattr(profiles, "_IMPORT_SIZE_LIMIT_BYTES", 64)
+    monkeypatch.setattr(profiles, "_IMPORT_CHUNK_BYTES", 16)
+    # Honest oversized header fails before extraction.
+    with pytest.raises(ValueError, match="import size limit"):
+        profiles.import_bundle(archive, probe, root=tmp_path / "cache-honest")
+
+    # Bypass the header pre-check with a spoofed file_size=0 while streaming the
+    # real compressed payload to verify the chunked loop enforces the limit.
+    original_getinfo = zipfile.ZipFile.getinfo
+    original_open = zipfile.ZipFile.open
+
+    def spoofed_getinfo(self: zipfile.ZipFile, name: str) -> typing.Any:
+        return SimpleNamespace(file_size=0)
+
+    def real_open(
+        self: zipfile.ZipFile, name: str, *args: typing.Any, **kwargs: typing.Any
+    ) -> typing.Any:
+        return original_open(self, original_getinfo(self, name), *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "getinfo", spoofed_getinfo)
+    monkeypatch.setattr(zipfile.ZipFile, "open", real_open)
+    with pytest.raises(ValueError, match="import size limit"):
+        profiles.import_bundle(archive, probe, root=tmp_path / "cache-spoofed")

@@ -12,45 +12,11 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from generate_rccsdt_native import _LABELS, INVENTORY_HASH, OP, R3, SLOW_TABLE, VP
-
-
-def _device_arrays() -> str:
-    label_index = {label: i for i, label in enumerate(_LABELS)}
-    virtual = ",\n".join(
-        "    {" + ",".join(str(x) for x in VP[label]) + "}" for label in _LABELS
-    )
-    r3_coeff = ",".join(str(c) for c, _ in R3)
-    r3_perm = ",\n".join(
-        "    {" + ",".join(str(x) for x in perm) + "}" for _, perm in R3
-    )
-    rows = []
-    for zlabel in _LABELS:
-        entries = []
-        for wlabel, occupied in SLOW_TABLE[zlabel]:
-            perm = OP[occupied]
-            entries.append(
-                "{"
-                + str(label_index[wlabel])
-                + ",{"
-                + ",".join(str(x) for x in perm)
-                + "}}"
-            )
-        rows.append("    {" + ",".join(entries) + "}")
-    contraction = ",\n".join(rows)
-    return f"""
-__device__ __constant__ int kVirtualPermutations[6][3] = {{
-{virtual}
-}};
-__device__ __constant__ int kR3Coefficients[6] = {{{r3_coeff}}};
-__device__ __constant__ int kR3Permutations[6][3] = {{
-{r3_perm}
-}};
-struct ContractionTerm {{ int w; int p[3]; }};
-__device__ __constant__ ContractionTerm kContraction[6][6] = {{
-{contraction}
-}};
-"""
+from generate_rccsdt_native import (
+    INVENTORY_HASH,
+    emit_seed_functions,
+    emit_tables,
+)
 
 
 def source() -> str:
@@ -72,7 +38,7 @@ def source() -> str:
 
 namespace generativeqc::cc::triples {{
 namespace {{
-{_device_arrays()}
+{emit_tables("__device__ __constant__")}
 void cuda_check(cudaError_t error, const char* what) {{
   if (error == cudaErrorMemoryAllocation) throw std::bad_alloc();
   if (error != cudaSuccess)
@@ -151,28 +117,7 @@ __device__ inline bool decode_virtual_triple(std::size_t ordinal, std::size_t v,
   return false;
 }}
 
-__device__ inline double w_seed(std::size_t o, std::size_t v, const double* ovvv,
-                                const double* ovoo, const double* t2,
-                                std::size_t a, std::size_t b, std::size_t c,
-                                std::size_t i, std::size_t j, std::size_t k) {{
-  double value = 0.0;
-  for (std::size_t f = 0; f < v; ++f)
-    value += ovvv[((i * v + a) * v + f) * v + b] *
-             t2[((k * o + j) * v + c) * v + f];
-  for (std::size_t m = 0; m < o; ++m)
-    value -= ovoo[((i * v + a) * o + j) * o + m] *
-             t2[((m * o + k) * v + b) * v + c];
-  return value;
-}}
-
-__device__ inline double v_seed(std::size_t o, std::size_t v, const double* ovov,
-                                const double* fov, const double* t1,
-                                const double* t2, std::size_t a, std::size_t b,
-                                std::size_t c, std::size_t i, std::size_t j,
-                                std::size_t k) {{
-  return ovov[((i * v + a) * o + j) * v + b] * t1[k * v + c] +
-         t2[((i * o + j) * v + a) * v + b] * fov[k * v + c];
-}}
+{emit_seed_functions("__device__ inline")}
 
 __device__ inline void atomic_min_positive(double* address, double value) {{
   auto* bits = reinterpret_cast<unsigned long long*>(address);
@@ -218,7 +163,7 @@ __global__ void triples_kernel(
     atomic_min_positive(minimum, absolute_denominator);
 
     const std::size_t triple[3] = {{a, b, c}};
-    const double degeneracy = (a == c) ? 6.0 : ((a == b || b == c) ? 2.0 : 1.0);
+    const double degeneracy = triples_degeneracy(a, b, c);
     const double denominator = physical_denominator * degeneracy;
     // A finite physical gap can overflow after its multiplicity is applied.
     // Fail closed instead of dividing by infinity and publishing zero energy.

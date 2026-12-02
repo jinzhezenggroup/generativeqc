@@ -41,6 +41,18 @@ def digest(value: object) -> str:
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
+def cli_library_path() -> Path:
+    """Resolve libgenerativeqc.so next to a build-tree CLI or under an installed prefix."""
+    for candidate in (
+        CLI.parent / "libgenerativeqc.so",
+        CLI.parent.parent / "lib" / "libgenerativeqc.so",
+        CLI.parent.parent / "lib64" / "libgenerativeqc.so",
+    ):
+        if candidate.is_file():
+            return candidate
+    return CLI.parent / "libgenerativeqc.so"
+
+
 class RuntimeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="gqc-native-runtime-")
@@ -1203,7 +1215,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_cpu_hf_cli_uses_shared_native_host_inventory(self) -> None:
         """The installed CLI and Python bridge use the same phase capacities."""
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         query = library.generativeqc_resource_hf_cpu_host_v1
         query.argtypes = [
             ctypes.POINTER(ctypes.c_uint64),
@@ -1354,7 +1366,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_cpu_hf_cli_fleet_uses_shared_native_aggregation(self) -> None:
         """Homogeneous CLI batches and native ragged descriptors have equal bounds."""
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         query = library.generativeqc_resource_hf_cpu_fleet_v1
         query.argtypes = [
             ctypes.POINTER(ctypes.c_uint64),
@@ -1459,7 +1471,7 @@ class RuntimeTests(unittest.TestCase):
         """Interpose only synthetic GPU leaves; execute the real CLI/ABI owner."""
         if sys.platform != "linux":
             self.skipTest("host-only interposition fixture requires Linux")
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         query = library.generativeqc_resource_hf_cuda_fleet_v1
         query.argtypes = [
             ctypes.POINTER(ctypes.c_uint64),
@@ -1559,7 +1571,7 @@ class RuntimeTests(unittest.TestCase):
             )
         from unittest.mock import patch
 
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         orbital = {"nbf": 2, "cartesian_nbf": 2, "shells": 2, "primitives": 6}
         item = {
             "atoms": 2,
@@ -1680,7 +1692,7 @@ class RuntimeTests(unittest.TestCase):
             self.skipTest("optional Python inventory dependencies are unavailable")
         from unittest.mock import patch
 
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         orbital = {"nbf": 2, "cartesian_nbf": 2, "shells": 2, "primitives": 6}
         for storage in ("auto", "dense", "packed", "packed-single"):
             for exchange in ("auto", "occupied"):
@@ -1782,7 +1794,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_cpu_ks_cli_uses_shared_native_fleet_inventory(self) -> None:
         """Homogeneous repeats retain each owner but share the phase workspace."""
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         query = library.generativeqc_resource_ks_cpu_fleet_v1
         query.argtypes = [
             ctypes.POINTER(ctypes.c_uint64),
@@ -1946,7 +1958,7 @@ class RuntimeTests(unittest.TestCase):
     ) -> None:
         """Compare whole CLI capacities and exact/below gates to the public owner."""
         self.env.pop("LD_PRELOAD", None)
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         query = getattr(library, query_name)
         query.argtypes = [
             ctypes.c_int32,
@@ -2138,7 +2150,7 @@ class RuntimeTests(unittest.TestCase):
         """Synthetic device leaves retain both real native fleet owners."""
         if sys.platform != "linux":
             self.skipTest("host-only interposition fixture requires Linux")
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         query = library.generativeqc_resource_ks_cuda_host_fleet_v1
         query.argtypes = [
             ctypes.POINTER(ctypes.c_uint64),
@@ -2265,7 +2277,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_cpu_ks_cli_uses_shared_native_host_inventory(self) -> None:
         """The Python-free command exposes each authoritative host owner."""
-        library = ctypes.CDLL(str(CLI.parent / "libgenerativeqc.so"))
+        library = ctypes.CDLL(str(cli_library_path()))
         query = library.generativeqc_resource_ks_cpu_host_v1
         query.argtypes = [
             ctypes.POINTER(ctypes.c_uint64),
@@ -3006,6 +3018,31 @@ class RuntimeTests(unittest.TestCase):
         corrupted["checksum"] = digest(corrupted)
         path.write_text(canonical(corrupted))
         self.assertIn("duplicate JSON key", self.cli("resources", *flags).stderr)
+
+    def test_xyz_header_rejects_negative_wraparound_and_huge_count_without_oom(
+        self,
+    ) -> None:
+        # Negative count must not wrap modulo 2^64 via std::stoull.
+        wrapped = self.root / "wrapped.xyz"
+        wrapped.write_text("-18446744073709551615\nwraparound\nH 0.0 0.0 0.0\n")
+        wrapped_result = self.cli("resources", str(wrapped))
+        self.assertNotEqual(wrapped_result.returncode, 0)
+        self.assertEqual(wrapped_result.stdout, "")
+        self.assertIn("positive atom count", wrapped_result.stderr)
+
+        # Huge header count on a tiny 2-line file must hit EOF cleanly without OOM.
+        huge = self.root / "huge.xyz"
+        huge.write_text("4294967295\nmalformed huge count\n")
+        huge_result = self.cli("resources", str(huge))
+        self.assertNotEqual(huge_result.returncode, 0)
+        self.assertEqual(huge_result.stdout, "")
+        self.assertIn("XYZ ended before all atom records were read", huge_result.stderr)
+
+        # Leading/trailing whitespace (including CRLF) around a valid count still parses.
+        padded = self.root / "padded.xyz"
+        padded.write_text("  2  \r\npadded header\r\nH 0 0 -0.37\r\nH 0 0 0.37\r\n")
+        padded_result = self.cli("resources", str(padded))
+        self.assertEqual(padded_result.returncode, 0, padded_result.stderr)
 
 
 if __name__ == "__main__":

@@ -859,7 +859,13 @@ class PreparedBatch:
             if (
                 native_graph is not None
                 and self.resource_plan is None
-                and calculator._precision_mode == _native.PRECISION_FP64
+                and (
+                    calculator._precision_mode == _native.PRECISION_FP64
+                    or (
+                        calculator._device_name == "cuda"
+                        and calculator._precision_mode == _native.PRECISION_AUTO
+                    )
+                )
             ):
                 from ._named_ks import select_named_program
 
@@ -1468,11 +1474,13 @@ class PreparedBatch:
         *,
         tile_points: int | None = None,
     ) -> typing.Any:
-        """Execute a stationary CUDA force with an optional fixed-tile request.
+        """Evaluate the bounded CUDA compatibility force for explicit diagnostics.
 
-        Qualification callers and KsOptions bind the force-policy workload and
-        execution to the same explicit tile size. With neither request this
-        generated route retains its existing budget-auto policy.
+        Public ``PreparedBatch.execute`` dispatches CUDA DFT forces exclusively
+        to the native prepared runtime and never calls this method or constructs
+        ``SnapshotGridCache`` / ``PreparedStationaryCudaExecution``. Qualification
+        callers and schedule-trial harnesses invoke this hook explicitly to bind
+        the compatibility workload and execution to a fixed tile size.
         The prepared native-force capability route is separate and does not
         consume this private entry point's request.
         """
@@ -2224,17 +2232,23 @@ class PreparedBatch:
             )
         if (
             public_dft_forces
-            and self._calculator._automatic_libxc_name is not None
             and self._calculator._device_name == "cuda"
             and not all(native_dft_forces)
         ):
+            from .ks import find_host_range_point
+
             # Automatic CUDA force admission belongs to the shared native
             # owner. An unbuilt or unsupported neighbor cannot invoke the
             # historical Python stationary/JIT compatibility path.
-            raise NotImplementedError(
-                "automatic CUDA forces require a packaged native stationary "
-                "profile and an admitted all-electron s/p FP64 context for every item"
-            )
+            if (
+                self._calculator._automatic_libxc_name is not None
+                or find_host_range_point(self._effective_ks_options.execution_plan)
+                is not None
+            ):
+                raise NotImplementedError(
+                    "automatic CUDA forces require a packaged native stationary "
+                    "profile and an admitted all-electron s/p FP64 context for every item"
+                )
         # A force-only metadata mismatch may be resolved by the prepared owner.
         # Both CPU and CUDA report unqualified force items per slot without
         # falling back to a Python compatibility controller.

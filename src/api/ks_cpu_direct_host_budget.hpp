@@ -98,7 +98,8 @@ class CpuKsDirectHostAdmission {
     iterations_ = options.max_iterations;
     tile_ = options.xc_tile_points;
     // Meta-GGA uses the tiled tau path, not the legacy restricted GGA cache.
-    ao_cache_bytes_ = r2scan3c_ ? 0 : options.cpu_rks_ao_cache_bytes;
+    const bool meta_gga = dft::semilocal_family_requires_tau(plan.semilocal_family);
+    ao_cache_bytes_ = (r2scan3c_ || meta_gga) ? 0 : options.cpu_rks_ao_cache_bytes;
     execution_ = scf::cpu_ks_host_execution(packed_cap_ != 0, forces());
     if (native_d4_ || native_d3_ || r2scan3c_)
       correction_cap_ = named.selection.dispersion_maximum_bytes;
@@ -243,7 +244,8 @@ class CpuKsDirectHostAdmission {
    * A carrier, a hybrid label or an exchange fraction alone is not admission.
    */
   static bool matches_full_range_hybrid(const methods::named_ks::Method& program) {
-    constexpr std::string_view names[] = {"pbe0-rks", "pbe0-uks", "b3lyp-rks", "b3lyp-uks"};
+    constexpr std::string_view names[] = {"pbe0-rks",   "pbe0-uks",   "b3lyp-rks", "b3lyp-uks",
+                                          "m06-2x-rks", "m06-2x-uks", "mn15-rks",  "mn15-uks"};
     for (const auto name : names) {
       const auto* candidate = methods::named_ks::find_method(name);
       if (candidate && candidate->cpu && program.identity == candidate->identity &&
@@ -282,9 +284,10 @@ class CpuKsDirectHostAdmission {
 
   static bool matches_d4(const methods::named_ks::Method& program) {
     if (program.dispersion.kind != 3 || program.dispersion.composite_profile) return false;
-    constexpr std::string_view names[] = {"pbe-d4(bj-eeq-atm)-rks",   "pbe-d4(bj-eeq-atm)-uks",
-                                          "pbe0-d4(bj-eeq-atm)-rks",  "pbe0-d4(bj-eeq-atm)-uks",
-                                          "b3lyp-d4(bj-eeq-atm)-rks", "b3lyp-d4(bj-eeq-atm)-uks"};
+    constexpr std::string_view names[] = {"pbe-d4(bj-eeq-atm)-rks",    "pbe-d4(bj-eeq-atm)-uks",
+                                          "pbe0-d4(bj-eeq-atm)-rks",   "pbe0-d4(bj-eeq-atm)-uks",
+                                          "b3lyp-d4(bj-eeq-atm)-rks",  "b3lyp-d4(bj-eeq-atm)-uks",
+                                          "r2scan-d4(bj-eeq-atm)-rks", "r2scan-d4(bj-eeq-atm)-uks"};
     for (const auto name : names) {
       const auto* candidate = methods::named_ks::find_method(name);
       if (candidate && candidate->cpu && program.identity == candidate->identity &&

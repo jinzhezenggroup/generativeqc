@@ -24,10 +24,12 @@ pytestmark = pytest.mark.skipif(
         ("pbe-rks", "PBE"),
         ("pbe0-rks", "PBE0"),
         ("b3lyp-rks", "B3LYP"),
+        ("r2scan-rks", "R2SCAN"),
         ("lda-uks", "LDA_X,LDA_C_PW"),
         ("pbe-uks", "PBE"),
         ("pbe0-uks", "PBE0"),
         ("b3lyp-uks", "B3LYP"),
+        ("r2scan-uks", "R2SCAN"),
     ],
 )
 def test_fitted_rks_energy_fleet_host_lease(method: str, functional: str) -> None:
@@ -184,10 +186,12 @@ def test_fitted_rks_energy_fleet_host_lease(method: str, functional: str) -> Non
         ("pbe-rks", "PBE"),
         ("pbe0-rks", "PBE0"),
         ("b3lyp-rks", "B3LYP"),
+        ("r2scan-rks", "R2SCAN"),
         ("lda-uks", "LDA_X,LDA_C_PW"),
         ("pbe-uks", "PBE"),
         ("pbe0-uks", "PBE0"),
         ("b3lyp-uks", "B3LYP"),
+        ("r2scan-uks", "R2SCAN"),
     ],
 )
 def test_fitted_rks_force_fleet_host_lease(
@@ -333,3 +337,116 @@ def test_fitted_rks_force_fleet_host_lease(
             == cleared.workspace_bytes
             == 0
         )
+
+
+@pytest.mark.parametrize(
+    ("method", "uks", "initial_guess"),
+    [
+        ("r2scan-rks", False, None),
+        ("r2scan-uks", True, None),
+        ("r2scan+rvv10-rks", False, None),
+        ("wb97m-v", False, None),
+        ("wb97m-v-uks", True, None),
+        ("pbe-rks", False, "huckel"),
+    ],
+)
+def test_fitted_cuda_nonlocal_and_huckel_force_host_lease(
+    method: str, uks: bool, initial_guess: str | None
+) -> None:
+    """Fitted CUDA nonlocal/radial models and Huckel cold guesses lease host memory."""
+    from generativeqc import InitialGuessSpec
+
+    assert os.environ.get("SLURM_JOB_ID")
+    systems = [HEH if uks else H2]
+    inputs = {"multiplicities": [2 if uks else 1]}
+    guess_spec = InitialGuessSpec(initial_guess) if initial_guess is not None else None
+    calculator = Calculator(
+        method=method,
+        basis="sto-3g",
+        auxiliary_basis="def2-svp",
+        device="cuda",
+        density_fitting="cuda",
+        initial_guess=guess_spec,
+    )
+    properties = ("energy", "forces")
+    plan = calculator.estimate_resources(
+        systems, properties=properties, **inputs
+    ).require_feasible()
+    with calculator.prepare_batch(systems, resource_plan=plan, **inputs) as plain:
+        target = plain.execute(properties=properties, strict=True).items[0]
+
+    with HostResources(plan.peak_bytes["host"]) as probe:
+        with calculator.prepare_batch(
+            systems, resource_plan=plan, host_resources=probe, **inputs
+        ):
+            quote = probe.snapshot()
+            assert quote.owner_count == 1
+            assert quote.retained_bytes > 0 and quote.workspace_bytes > 0
+        assert probe.snapshot().owner_count == 0
+    exact = quote.retained_bytes + quote.workspace_bytes
+
+    with HostResources(exact - 1) as short:
+        before = short.snapshot()
+        with pytest.raises(MemoryError, match="shared host capacity exceeded"):
+            calculator.prepare_batch(
+                systems, resource_plan=plan, host_resources=short, **inputs
+            )
+        assert short.snapshot() == before
+
+    with HostResources(exact) as pool:
+        with calculator.prepare_batch(
+            systems, resource_plan=plan, host_resources=pool, **inputs
+        ) as batch:
+            live = pool.snapshot()
+            item = batch.execute(properties=properties, strict=True).items[0]
+            assert item.converged and item.executed_backend == "cuda"
+            assert item.energy == pytest.approx(target.energy, abs=1e-10)
+            np.testing.assert_allclose(item.forces, target.forces, atol=1e-9, rtol=0)
+            assert pool.snapshot() == live
+        assert pool.snapshot().owner_count == 0
+
+
+def test_fitted_cuda_ecp_energy_host_lease() -> None:
+    """Fitted scalar-ECP CUDA KS admits an explicit ECP-free auxiliary and leases host memory."""
+    from generativeqc import GridSpec, KsOptions
+    from test_native_direct_cuda_ks_host_pool import _frozen_nah_ecp_basis
+
+    assert os.environ.get("SLURM_JOB_ID")
+    nah = [("Na", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 3.6))]
+    calculator = Calculator(
+        method="pbe-rks",
+        basis=_frozen_nah_ecp_basis(),
+        auxiliary_basis="def2-svp",
+        device="cuda",
+        density_fitting="cuda",
+        initial_guess=None,
+        ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
+    )
+    properties = ("energy",)
+    plan = calculator.estimate_resources(
+        [nah], properties=properties
+    ).require_feasible()
+    with calculator.prepare_batch([nah], resource_plan=plan) as plain:
+        target = plain.execute(properties=properties, strict=True).items[0]
+
+    with HostResources(plan.peak_bytes["host"]) as probe:
+        with calculator.prepare_batch([nah], resource_plan=plan, host_resources=probe):
+            quote = probe.snapshot()
+            assert quote.owner_count == 1
+        assert probe.snapshot().owner_count == 0
+    exact = quote.retained_bytes + quote.workspace_bytes
+
+    with (
+        HostResources(exact - 1) as short,
+        pytest.raises(MemoryError, match="shared host capacity exceeded"),
+    ):
+        calculator.prepare_batch([nah], resource_plan=plan, host_resources=short)
+
+    with HostResources(exact) as pool:
+        with calculator.prepare_batch(
+            [nah], resource_plan=plan, host_resources=pool
+        ) as batch:
+            item = batch.execute(properties=properties, strict=True).items[0]
+            assert item.converged and item.executed_backend == "cuda"
+            assert item.energy == pytest.approx(target.energy, abs=1e-10)
+        assert pool.snapshot().owner_count == 0

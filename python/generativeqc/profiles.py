@@ -31,6 +31,8 @@ from generativeqc_compiler.common.provenance import (
 PROFILE_SCHEMA = 1
 POLICY = {"precision": "fp64", "spin": ["rhf", "uhf"], "consumers": ["fock", "force"]}
 BUNDLE_FILES = ("profile.json", "libgenerativeqc.so", "manifest.json", "evidence.json")
+_IMPORT_SIZE_LIMIT_BYTES = 2 * 1024**3
+_IMPORT_CHUNK_BYTES = 1024 * 1024
 _AOT_MASK_FIELDS = (
     "enabled_force_shell_class_mask",
     "enabled_fock_shell_class_mask",
@@ -94,14 +96,24 @@ class DeviceDescriptor(ctypes.Structure):
     ]
 
 
+def _xdg_cache_home() -> Path:
+    """Resolve XDG_CACHE_HOME per the XDG Base Directory Specification.
+
+    Empty or relative values fall back to ``~/.cache`` so profile storage never
+    drifts into the current working directory.
+    """
+    configured = os.environ.get("XDG_CACHE_HOME", "")
+    candidate = Path(configured)
+    return (
+        candidate if configured and candidate.is_absolute() else Path.home() / ".cache"
+    )
+
+
 def cache_root() -> Path:
     """Honor XDG_CACHE_HOME and an explicit GENERATIVEQC_PROFILE_CACHE override."""
     if configured := os.environ.get("GENERATIVEQC_PROFILE_CACHE"):
         return Path(configured).expanduser()
-    return (
-        Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-        / "generativeqc/profiles"
-    )
+    return _xdg_cache_home() / "generativeqc/profiles"
 
 
 def probe_device(library: ctypes.CDLL, device_id: int = 0) -> dict:
@@ -410,6 +422,7 @@ def install_bundle(
     toolchain: dict | None = None,
     *,
     root: Path | None = None,
+    device_id: int = 0,
 ) -> Path:
     """Publish a validated immutable bundle, then atomically activate its identity."""
     import fcntl
@@ -417,9 +430,9 @@ def install_bundle(
     root = cache_root() if root is None else root
     profile = validate_bundle(directory, probe, toolchain)
     if profile.get("kernels", []):
-        verify_library(directory, probe)
+        verify_library(directory, probe, device_id)
     else:
-        verify_library(directory, probe, require_tuned=False)
+        verify_library(directory, probe, device_id, require_tuned=False)
     bundle_id = canonical_hash(profile)
     root.mkdir(parents=True, exist_ok=True)
     bundles = root / "bundles"
@@ -471,6 +484,7 @@ def import_bundle(
     toolchain: dict | None = None,
     *,
     root: Path | None = None,
+    device_id: int = 0,
 ) -> Path:
     """Install a cluster bundle after the same checks, without archive path traversal."""
     with tempfile.TemporaryDirectory(prefix="generativeqc-profile-import-") as staging:
@@ -481,14 +495,27 @@ def import_bundle(
                     "profile archive must contain exactly the four bundle files"
                 )
             for name in BUNDLE_FILES:
-                if archive.getinfo(name).file_size > 2 * 1024**3:
+                if archive.getinfo(name).file_size > _IMPORT_SIZE_LIMIT_BYTES:
                     raise ValueError("profile artifact exceeds the import size limit")
+                # Enforce the decompression limit on actual bytes streamed rather
+                # than trusting the archive header's declared file_size alone.
                 with (
                     archive.open(name) as source,
                     (directory / name).open("wb") as target,
                 ):
-                    shutil.copyfileobj(source, target)
-        return install_bundle(directory, probe, toolchain, root=root)
+                    written = 0
+                    while chunk := source.read(
+                        min(_IMPORT_CHUNK_BYTES, _IMPORT_SIZE_LIMIT_BYTES - written + 1)
+                    ):
+                        written += len(chunk)
+                        if written > _IMPORT_SIZE_LIMIT_BYTES:
+                            raise ValueError(
+                                "profile artifact exceeds the import size limit"
+                            )
+                        target.write(chunk)
+        return install_bundle(
+            directory, probe, toolchain, root=root, device_id=device_id
+        )
 
 
 def clear_profiles(*, root: Path | None = None) -> None:

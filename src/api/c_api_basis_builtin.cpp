@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "api/auxiliary_system_internal.hpp"
 #include "api/error.hpp"
 #include "api/handles.hpp"
 #include "generativeqc/builtin_basis_record.h"
@@ -177,6 +178,45 @@ extern "C" generativeqc_status generativeqc_system_create_builtin_basis_v1(
         descriptor->representation};
     generativeqc_system* created{};
     const auto status = generativeqc_system_create(context, &native, &created);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    *system = created;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&context->last_detail);
+  }
+}
+
+extern "C" generativeqc_status generativeqc_system_create_builtin_auxiliary_v1(
+    generativeqc_context* context, const generativeqc_builtin_basis_descriptor_v1* descriptor,
+    uint32_t auxiliary_role, generativeqc_system** system) {
+  if (!context || !descriptor || !system || !aligned(descriptor) || !aligned(system) ||
+      !generativeqc::api::valid_auxiliary_role(auxiliary_role))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(descriptor)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  std::lock_guard<std::recursive_mutex> lock(context->mutex);
+  try {
+    const auto input =
+        request(*descriptor, range(system, 1, sizeof(*system), alignof(decltype(*system))));
+    if (descriptor->maximum_expansion_bytes &&
+        input.capacity.buffer_bytes > descriptor->maximum_expansion_bytes)
+      throw std::bad_alloc{};
+    const auto expanded =
+        catalog::expand_bundled_basis(input.name, input.atoms, descriptor->representation);
+    const generativeqc_system_descriptor native{
+        sizeof(generativeqc_system_descriptor),
+        GENERATIVEQC_ABI_VERSION,
+        input.atoms.data(),
+        static_cast<std::uint32_t>(input.atoms.size()),
+        expanded.shells.data(),
+        static_cast<std::uint32_t>(expanded.shells.size()),
+        expanded.primitives.data(),
+        static_cast<std::uint32_t>(expanded.primitives.size()),
+        descriptor->charge,
+        descriptor->multiplicity,
+        descriptor->representation};
+    generativeqc_system* created{};
+    const auto status = generativeqc::api::create_auxiliary_system_by_role(
+        context, &native, auxiliary_role, &created);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     *system = created;
     return GENERATIVEQC_STATUS_SUCCESS;

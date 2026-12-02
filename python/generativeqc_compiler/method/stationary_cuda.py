@@ -12,7 +12,7 @@ import json
 import os
 import re
 import typing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import permutations
 from pathlib import Path
@@ -23,6 +23,8 @@ from generativeqc_compiler.common.cuda_runtime import CudaArtifact
 from generativeqc_compiler.common.native_runtime import (
     compile_cuda_object,
     link_cuda_objects,
+    replay_cuda_object,
+    replay_linked_cuda_runtime,
 )
 from generativeqc_compiler.common.paths import asset_path, source_hashes
 from generativeqc_compiler.common.provenance import canonical_hash, file_hash
@@ -44,9 +46,12 @@ from generativeqc_compiler.xc.automatic_semilocal import (
     automatic_scf_domain,
 )
 from generativeqc_compiler.xc.geometry_cuda import emit_geometry_cuda
+from generativeqc_compiler.xc.host_range_point import DOMAIN as RANGE_WORK_DOMAIN
 
 from ._generated_stationary_aot_profiles import STATIONARY_AOT_BUILD_PROFILES
 from .bulk_ks import automatic_method
+from .dispersion import DispersionCorrectionPrimitive
+from .host_range_point import points as range_points
 from .spec import SemilocalXCPrimitive, resolve_method
 from .stationary_becke_phased import emit_stationary_phased_becke_cuda
 from .stationary_gradient import (
@@ -399,11 +404,12 @@ __device__ bool geometry_point_setup(generativeqc::dft::GridTaskView view,
   // The exact shared SCF point model, including vacuum/spin boundaries.
   xc = StationaryPointValue{};
 #if defined(GENERATIVEQC_NATIVE_STAGED_POINT)
-  // In this compiled ABI, external is the owner's typed point tile. The
-  // ordinary six-channel nonlocal seed ABI remains in the fused consumers.
-  // Its allocation, producer and same-stream lifetime are bound by the owner.
+  // A zero stride denotes the owned typed point tile. A positive stride
+  // denotes borrowed six-channel nonlocal cotangents, as in fused geometry.
   if (!external || *error) { atomicExch(error, 1); return false; }
-  xc = reinterpret_cast<const StationaryPointValue*>(external)[p];
+  if (!external_stride)
+    xc = reinterpret_cast<const StationaryPointValue*>(external)[p];
+  else
 #else
   if constexpr (std::is_same_v<Arithmetic, float>) {
     if (external) {
@@ -418,7 +424,9 @@ __device__ bool geometry_point_setup(generativeqc::dft::GridTaskView view,
       return false;
     }
     xc = stationary_evaluate_restricted_point(rho, g, tau);
-  } else if (external) {
+  } else if (external)
+#endif
+  {
     // Nonlocal E supplies partials in total rho/sigma, explicit pair
     // coordinates and both weight legs. Device-resident callers may lend a
     // full-grid [6,stride] seed owner and select one tile by offset, avoiding
@@ -440,12 +448,17 @@ __device__ bool geometry_point_setup(generativeqc::dft::GridTaskView view,
     xc.energy = seed[5];
     for (size_t s = 0; s < 2; ++s) {
       xc.rho[s] = seed[0];
-      for (size_t k = 0; k < 3; ++k)
-        xc.gradient[s][k] = 2.0 * seed[1] * (g[0][k] + g[1][k]);
+      for (size_t k = 0; k < 3; ++k) {
+        const double total_gradient = stationary_coefficients > 1
+            ? view.features[(k + 1) * np + p] + view.features[(k + 6) * np + p] : 0.0;
+        xc.gradient[s][k] = 2.0 * seed[1] * total_gradient;
+      }
     }
     for (size_t k = 0; k < 3; ++k)
       grad[3 * na + 3 * owner + k] += seed[2 + k];
-  } else {
+  }
+#if !defined(GENERATIVEQC_NATIVE_STAGED_POINT)
+  else {
     // Inline and precomputed consumers must share the producer's same-spin
     // proof. Otherwise only the mixed point inherits this exact optimization.
     if constexpr (stationary_restricted_point_capable)
@@ -1031,13 +1044,26 @@ class StationaryAotProfile:
 
     @property
     def plan(self) -> StationaryGradientPlan:
+        """Lower the packaged electronic graph, not the full corrected method."""
         # Automatic registrations reuse their energy owner's exact work domain.
         # The profile identifies package contents; it does not grant capability.
         method = (
             automatic_method(self.method, spin=self.spin)
-            if self.name.startswith("libxc_")
+            if self.name.startswith("libxc_") and self.point_model != RANGE_WORK_DOMAIN
             else resolve_method(self.method, spin=self.spin)
         )
+        if self.point_model == RANGE_WORK_DOMAIN:
+            # Published range points can serve dispersion-corrected methods,
+            # including WB97X-D's Chai–Head-Gordon correction. Geometry-only
+            # corrections are composed by their separate post-SCF owner.
+            method = replace(
+                method,
+                primitives=tuple(
+                    primitive
+                    for primitive in method.primitives
+                    if not isinstance(primitive, DispersionCorrectionPrimitive)
+                ),
+            )
         return StationaryGradientPlan(
             method,
             StationaryMeanField(self.point_model),
@@ -1059,7 +1085,7 @@ QUALIFIED_STATIONARY_AOT_PROFILE_NAMES = tuple(
 # choose a bounded package. The selected graph is authenticated during emission.
 AUTOMATIC_STATIONARY_AOT_PROFILE_NAMES = tuple(
     f"libxc_{entry.code}_{spin}"
-    for entry in automatic_registry_entries()
+    for entry in (*automatic_registry_entries(), *range_points())
     for spin in ("rks", "uks")
 )
 AVAILABLE_STATIONARY_AOT_PROFILE_NAMES = (
@@ -1166,6 +1192,15 @@ def _qualified_aot_profile(name: str) -> StationaryAotProfile:
     match = re.fullmatch(r"libxc_([1-9][0-9]*)_(rks|uks)", name)
     if match:
         code = int(match[1])
+        for point in range_points():
+            if code == point.code:
+                return StationaryAotProfile(
+                    f"libxc_{code}",
+                    code,
+                    point.plan.method.identifier,
+                    "unpolarized" if match[2] == "rks" else "polarized",
+                    point_model=RANGE_WORK_DOMAIN,
+                )
         functional = automatic_functional_name(code)
         return StationaryAotProfile(
             f"libxc_{code}",
@@ -2220,6 +2255,156 @@ def compile_stationary_cuda(
         (*primitives, wrapper),
         libraries=("cublas",),
     )
+    return CudaArtifact(
+        artifact.library,
+        {
+            **artifact.metadata,
+            "source_cache": {
+                "primitive": primitive_work,
+                "wrapper": wrapper_work,
+                "recipe_seconds": recipe_seconds,
+                "binary_cache_seconds": perf_counter() - binary_started,
+            },
+        },
+    )
+
+
+def replay_stationary_cuda(
+    primitive_source: typing.Any,
+    *,
+    functional: typing.Any = None,
+    pbe: typing.Any = None,
+    plan: typing.Any,
+    iterations: typing.Any,
+    target: typing.Any,
+    cache: typing.Any,
+    primitive_shard_width: int | None = None,
+    cache_generated_sources: bool = True,
+    include_external: bool = False,
+) -> CudaArtifact | None:
+    """Replay a previously compiled stationary CUDA runtime without probing NVCC.
+
+    Validates the exact generated primitive/wrapper sources, header closure,
+    target, flags, object hashes, and final linked binary SHA-256 without
+    discovering or invoking ``nvcc``, ``ptxas``, ``gcc``, or a compiler cache.
+    Returns ``None`` on a clean miss and raises ``ValueError`` fail-closed on
+    integrity or identity mismatches.
+    """
+    if os.environ.get("NVCC_PREPEND_FLAGS") or os.environ.get("NVCC_APPEND_FLAGS"):
+        raise ValueError("stationary strict CUDA rejects NVCC flag overrides")
+    if not isinstance(plan, StationaryGradientPlan):
+        raise TypeError("stationary CUDA requires StationaryGradientPlan")
+    if type(cache_generated_sources) is not bool:
+        raise TypeError("stationary source cache selection must be boolean")
+    if type(include_external) is not bool:
+        raise TypeError("stationary external source selection must be boolean")
+    cache = Path(cache)
+    if not cache.is_dir():
+        return None
+    source_cache = cache if cache_generated_sources else None
+    primitive_work = None
+    if callable(primitive_source):
+        primitive_source, primitive_work = primitive_source()
+
+    sharded = not isinstance(primitive_source, str)
+    primitive_sources = (
+        tuple(primitive_source) if sharded else (typing.cast("str", primitive_source),)
+    )
+    if not primitive_sources or any(
+        not isinstance(source, str) or not source for source in primitive_sources
+    ):
+        raise ValueError("stationary CUDA requires nonempty primitive source")
+    if sharded != (primitive_shard_width is not None):
+        raise ValueError("stationary CUDA shard width must match primitive sources")
+    wrapper_source, wrapper_work = cached_stationary_wrapper_cuda(
+        cache=source_cache,
+        functional=functional,
+        pbe=pbe,
+        plan=plan,
+        iterations=iterations,
+        primitive_shards=len(primitive_sources) if sharded else None,
+        primitive_shard_width=primitive_shard_width,
+        include_external=include_external,
+    )
+    recipe_seconds = wrapper_work["recipe_seconds"]
+    binary_started = perf_counter()
+    wrapper_path = cache / (canonical_hash(wrapper_source) + ".stationary.cu")
+    if not wrapper_path.is_file():
+        return None
+    if wrapper_path.read_bytes() != wrapper_source.encode("utf-8"):
+        raise ValueError("stationary wrapper source cache integrity failure")
+
+    header = asset_path("src/dft/stationary_gradient_cuda.cuh")
+    include = f"-I{header.parents[1]}"
+    primitive_headers = tuple(
+        asset_path(name)
+        for name in (
+            "src/integrals/eri_geometry.hpp",
+            "src/integrals/range_moments.hpp",
+        )
+    )
+    wrapper_headers = tuple(
+        asset_path(name)
+        for name in (
+            "src/dft/stationary_gradient_cuda.cuh",
+            "src/dft/becke_scaled_policy.hpp",
+            "src/dft/grid_task_view.cuh",
+            "src/dft/xc_point.hpp",
+            "src/dft/generated_point_ad.hpp",
+            "src/dft/xc_point_mixed.hpp",
+            "src/tensor/cuda_runtime.cuh",
+            "src/runtime/bounded_workspace.hpp",
+            "src/runtime/cuda_resources.cuh",
+            "src/runtime/cuda_device_scope.hpp",
+            "src/runtime/resource_cuda.cuh",
+            "src/runtime/resource_ledger.hpp",
+            "src/runtime/resource_usage.hpp",
+            "src/runtime/residency_boundaries.hpp",
+            "src/runtime/residency_observer.hpp",
+            "src/tensor/cuda_error.hpp",
+            "src/tensor/metrics.hpp",
+            "src/runtime/allocation_measurement.hpp",
+        )
+    )
+    primitives = []
+    for source in primitive_sources:
+        primitive_path = cache / (canonical_hash(source) + ".primitive.cu")
+        if not primitive_path.is_file():
+            return None
+        if primitive_path.read_bytes() != source.encode("utf-8"):
+            raise ValueError("stationary primitive source cache integrity failure")
+        replayed = replay_cuda_object(
+            cache,
+            primitive_path,
+            target=target,
+            headers=primitive_headers,
+            options=(
+                "--fmad=false",
+                "--expt-relaxed-constexpr",
+                include,
+                *_split_compile_options(),
+            ),
+        )
+        if replayed is None:
+            return None
+        primitives.append(replayed)
+    wrapper = replay_cuda_object(
+        cache,
+        wrapper_path,
+        target=target,
+        headers=wrapper_headers,
+        options=("--fmad=false", "--expt-relaxed-constexpr", include),
+    )
+    if wrapper is None:
+        return None
+    artifact = replay_linked_cuda_runtime(
+        cache,
+        (*primitives, wrapper),
+        target=target,
+        libraries=("cublas",),
+    )
+    if artifact is None:
+        return None
     return CudaArtifact(
         artifact.library,
         {

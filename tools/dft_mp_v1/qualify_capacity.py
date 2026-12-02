@@ -269,7 +269,7 @@ NATIVE_SPHERICAL_AO_COUNT_CONTRACT_SHA256 = (
 # their contracts; structural D4/ECP rejection preserves the admitted D3 owner.
 # Keep hashing the full predicate so future guard drift fails closed.
 PUBLIC_SEMILOCAL_FORCE_CONTRACT_SHA256 = (
-    "d643696b8ba56b118400c0c949d50aba329fb1c9befd03e30590e9367b5ec286"
+    "137b709c1235cca287f1d6210afebc698ce4fabbee21b6e1e7c3f5d992330d51"
 )
 # Public force owner bytes are reported as provenance, not an acceptance pin.
 # Executable public-route controls cover model eligibility, AOT selection,
@@ -2182,6 +2182,7 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
     reject_preflight = False
     native_seen = False
     expected_route = "ordinary"
+    expected_auxiliary_role: int | None = None
     native_status = native.STATUS_SUCCESS
     expected_basis: Any = None
     expected_options: dict[str, Any] = {}
@@ -2299,6 +2300,8 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
         system_pointer: Any,
         template_pointer: Any,
         output: Any,
+        *,
+        route: str = "template",
     ) -> int:
         """Check the actual element-template ABI against independent basis data."""
         nonlocal native_seen
@@ -2310,7 +2313,7 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
             template_pointer, ctypes.POINTER(native.BasisTemplateDescriptor)
         ).contents
         if (
-            expected_route != "template"
+            expected_route != route
             or observed_context.value != context.value
             or system.struct_size != ctypes.sizeof(native.SystemDescriptor)
             or system.abi_version != native.ABI_VERSION
@@ -2423,7 +2426,26 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
         ctypes.cast(output, ctypes.POINTER(ctypes.c_void_p))[0] = returned_system
         return native_status
 
-    def catalog_descriptor(pointer: Any) -> Any:
+    def capture_template_auxiliary(
+        observed_context: Any,
+        system_pointer: Any,
+        template_pointer: Any,
+        role: int,
+        output: Any,
+    ) -> int:
+        if role != expected_auxiliary_role:
+            raise RuntimeError("native auxiliary template role changed")
+        return capture_template(
+            observed_context,
+            system_pointer,
+            template_pointer,
+            output,
+            route="template_auxiliary",
+        )
+
+    def catalog_descriptor(
+        pointer: Any, *, routes: tuple[str, ...] = ("catalog",)
+    ) -> Any:
         nonlocal native_seen
         native_seen = True
         descriptor = ctypes.cast(
@@ -2432,7 +2454,7 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
         name = expected_basis.name.encode("ascii")
         digest = expected_basis.provenance.checksum.encode("ascii")
         if (
-            expected_route != "catalog"
+            expected_route not in routes
             or descriptor.struct_size != ctypes.sizeof(_basis_builtin.Descriptor)
             or descriptor.abi_version != native.ABI_VERSION
             or descriptor.name != name
@@ -2454,14 +2476,27 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
         return descriptor
 
     def query_catalog(pointer: Any, output: Any) -> int:
-        descriptor = catalog_descriptor(pointer)
+        descriptor = catalog_descriptor(
+            pointer, routes=("catalog", "catalog_auxiliary")
+        )
         capacity = ctypes.cast(output, ctypes.POINTER(_basis_builtin.Capacity)).contents
         capacity.canonical_name = descriptor.name
         capacity.pack_checksum = descriptor.expected_pack_checksum
         return native.STATUS_SUCCESS
 
     def create_catalog(observed_context: Any, pointer: Any, output: Any) -> int:
-        catalog_descriptor(pointer)
+        catalog_descriptor(pointer, routes=("catalog",))
+        if observed_context.value != context.value:
+            raise RuntimeError("native catalog context changed")
+        ctypes.cast(output, ctypes.POINTER(ctypes.c_void_p))[0] = returned_system
+        return native_status
+
+    def create_catalog_auxiliary(
+        observed_context: Any, pointer: Any, role: int, output: Any
+    ) -> int:
+        if role != expected_auxiliary_role:
+            raise RuntimeError("native catalog auxiliary role changed")
+        catalog_descriptor(pointer, routes=("catalog_auxiliary",))
         if observed_context.value != context.value:
             raise RuntimeError("native catalog context changed")
         ctypes.cast(output, ctypes.POINTER(ctypes.c_void_p))[0] = returned_system
@@ -2526,8 +2561,10 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
                     calculator._library = SimpleNamespace(
                         generativeqc_system_create=capture_system,
                         generativeqc_system_create_basis_template_v1=capture_template,
+                        generativeqc_system_create_basis_template_auxiliary_v1=capture_template_auxiliary,
                         generativeqc_builtin_basis_query_v1=query_catalog,
                         generativeqc_system_create_builtin_basis_v1=create_catalog,
+                        generativeqc_system_create_builtin_auxiliary_v1=create_catalog_auxiliary,
                         generativeqc_system_create_ecp=capture_ecp,
                         generativeqc_correlation_auxiliary_system_create_v1=lambda *args: (
                             capture_system(*args, route="correlation")
@@ -2578,6 +2615,7 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
                             derivative_order=0,
                         )
                         label = "_create_native_system"
+                        expected_auxiliary_role = None
                         expected_route = (
                             "catalog"
                             if expected_basis in (orbital, auxiliary)
@@ -2619,26 +2657,57 @@ def _calculator_basis_contract(repository: Path) -> tuple[str, str]:
                                 )
                         reject_preflight = False
         # Keep scoped correlation auxiliary creation separate from the ordinary
-        # orbital ABI, including a library that lacks the optional entry point.
+        # orbital ABI, including both native catalog/template auxiliary roles
+        # and explicit raw-shell correlation auxiliary fallback.
         calculator._basis = orbital
         calculator._device_name = "cuda"
         calculator._density_fitting_mode = native.DENSITY_FITTING_CORRELATION_CUDA
         calculator._method = native.METHOD_MP2
-        for explicit_basis in (None, auxiliary):
-            expected_basis = orbital if explicit_basis is None else auxiliary
-            expected_shells = expected_basis.shells_for(atoms)
+        aux_shells = auxiliary.shells_for(atoms)
+        for explicit_basis, route_name, role_value in (
+            (None, "catalog", None),
+            (auxiliary, "catalog_auxiliary", native.AUXILIARY_ROLE_CORRELATION),
+            (aux_shells, "correlation", None),
+        ):
+            expected_basis = orbital if explicit_basis is None else explicit_basis
+            expected_shells = (
+                expected_basis.shells_for(atoms)
+                if isinstance(expected_basis, BasisSet)
+                else aux_shells
+            )
             expected_options.update(
                 backend="cuda",
                 role="orbital" if explicit_basis is None else "auxiliary",
                 operator="eri" if explicit_basis is None else "df_metric",
                 consumer=None if explicit_basis is None else "correlation_df",
             )
-            expected_route = "catalog" if explicit_basis is None else "correlation"
+            expected_route = route_name
+            expected_auxiliary_role = role_value
             calculator._create_native_system(context, atoms, -1, 2, explicit_basis)
-        del calculator._library.generativeqc_correlation_auxiliary_system_create_v1
+        del calculator._library.generativeqc_system_create_builtin_auxiliary_v1
+        expected_basis = auxiliary
+        expected_shells = aux_shells
+        expected_route = "template_auxiliary"
+        expected_auxiliary_role = native.AUXILIARY_ROLE_CORRELATION
+        calculator._create_native_system(context, atoms, -1, 2, auxiliary)
+        del calculator._library.generativeqc_system_create_basis_template_auxiliary_v1
         native_seen = False
         try:
             calculator._create_native_system(context, atoms, -1, 2, auxiliary)
+        except RuntimeError:
+            if native_seen:
+                raise RuntimeError(
+                    "missing auxiliary template ABI reached native creation"
+                ) from None
+        else:
+            raise RuntimeError("missing auxiliary template ABI did not fail closed")
+        del calculator._library.generativeqc_correlation_auxiliary_system_create_v1
+        expected_basis = aux_shells
+        expected_shells = aux_shells
+        expected_auxiliary_role = None
+        native_seen = False
+        try:
+            calculator._create_native_system(context, atoms, -1, 2, aux_shells)
         except NotImplementedError:
             if native_seen:
                 raise RuntimeError(

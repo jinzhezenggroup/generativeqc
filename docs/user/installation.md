@@ -46,12 +46,40 @@ to the toolkit prefix, or supply library directories through `LD_LIBRARY_PATH`.
 Provider discovery also checks the active Python environment's `lib` directory
 and NVIDIA's separately installed Python packages.
 
+## Optional Python extras
+
+Install optional extras from `pyproject.toml` when you need them, for example
+`python -m pip install '.[stability,torch]'`:
+
+| Extra | Installs | Use case |
+| --- | --- | --- |
+| `stability` | `scipy>=1.10` | Wavefunction stability analysis |
+| `torch` | `torch>=2` | Differentiable PyTorch integration (`generativeqc.torch`) |
+| `autotune` | `pyscf>=2.8` | Independent reference oracle for `generativeqc-tune` |
+| `cuda-hessian` | `cupy-cuda12x>=13.6,<14` | Low-level CUDA Hessian development owner (not required for public native-AOT CUDA Hessians or the native CLI) |
+| `test` | `pytest`, `pytest-cov`, `pytest-xdist`, `matplotlib`, `defusedxml`, `cibuildwheel` | Repository test suite |
+| `reference-test` | `scipy`, `pyscf==2.14.0`, `mpmath`, `threadpoolctl`, `array-api-strict` | Independent scientific oracle comparisons |
+
+## Native CLI prerequisites
+
+Building the native C++ CLI (`GENERATIVEQC_BUILD_CLI=ON`, enabled by default in
+Python wheels and native CLI presets) requires `nlohmann-json` 3.7+, OpenSSL
+Crypto, and `libarchive` (on Debian/Ubuntu: `nlohmann-json3-dev`, `libssl-dev`,
+`libarchive-dev`; on macOS with Homebrew: `nlohmann-json`, `openssl@3`,
+`libarchive`). Wheel builds resolve `nlohmann_json` via PEP 517 build
+requirements, while system OpenSSL Crypto and `libarchive` development headers
+must be available.
+
 ## Verify the installation
 
-Check that the installed CLI can load its method registry:
+Python installations provide both the native `generativeqc` executable and the
+`generativeqc-tune` Python console entry point for
+[local CUDA autotuning](local_autotuning.md). Check that the installed CLI can
+load its method registry:
 
 ```bash
 generativeqc methods
+generativeqc-tune --help
 ```
 
 Run the [quick start](quickstart.md) with the installed backend to check energy

@@ -504,6 +504,14 @@ _DIRECT_CPU_FULL_RANGE_HYBRID_PROGRAMS = frozenset(
         b"pbe0-uks",
         b"b3lyp-rks",
         b"b3lyp-uks",
+        b"libxc:m06-2x",
+        b"libxc-uks:m06-2x",
+        b"m06-2x-rks",
+        b"m06-2x-uks",
+        b"libxc:mn15",
+        b"libxc-uks:mn15",
+        b"mn15-rks",
+        b"mn15-uks",
     )
 )
 
@@ -546,6 +554,15 @@ _DIRECT_CPU_HYBRID_D4_PROGRAMS = frozenset(
     )
 )
 
+_DIRECT_CPU_META_GGA_D4_PROGRAMS = frozenset(
+    (
+        b"libxc:r2scan-d4(bj-eeq-atm)",
+        b"libxc-uks:r2scan-d4(bj-eeq-atm)",
+        b"r2scan-d4(bj-eeq-atm)-rks",
+        b"r2scan-d4(bj-eeq-atm)-uks",
+    )
+)
+
 
 def direct_cpu_d3_program(library: Any, graph: Any) -> bytes | None:
     """Identify a complete native D3 correction with a qualified Direct envelope."""
@@ -562,7 +579,12 @@ def direct_cpu_d4_program(library: Any, graph: Any) -> bytes | None:
     program = select_named_program(library, graph, _native.BACKEND_CPU_REFERENCE)
     return (
         program
-        if program in (_DIRECT_CPU_PACKED_D4_PROGRAMS | _DIRECT_CPU_HYBRID_D4_PROGRAMS)
+        if program
+        in (
+            _DIRECT_CPU_PACKED_D4_PROGRAMS
+            | _DIRECT_CPU_HYBRID_D4_PROGRAMS
+            | _DIRECT_CPU_META_GGA_D4_PROGRAMS
+        )
         else None
     )
 
@@ -580,6 +602,7 @@ def direct_cpu_host_program(library: Any, graph: Any) -> bytes | None:
         or program in _DIRECT_CPU_D3_PROGRAMS
         or program in _DIRECT_CPU_PACKED_D4_PROGRAMS
         or program in _DIRECT_CPU_HYBRID_D4_PROGRAMS
+        or program in _DIRECT_CPU_META_GGA_D4_PROGRAMS
     ):
         return program
     return None

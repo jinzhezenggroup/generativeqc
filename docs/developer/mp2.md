@@ -509,9 +509,10 @@ library, toolchain, hardware, model, response/resource diagnostics, independent
 PySCF conventional MP2 analytic gradients, three fully re-solved Cartesian
 finite-difference steps, translation/torque, rotational covariance, changed
 geometry energy-force identity, batch replay, CPU/CUDA parity, and explicit
-failure outcomes. The reviewed compact record is under
-`benchmarks/results/issue193-conventional-force-b2/`; complete raw runs remain
-in the persistent experiment location named by its manifest.
+failure outcomes. The original reviewed qualification campaign
+(`issue193-conventional-force-b2`) is archived outside the current checkout;
+run `tools/validate_mp2_public_force.py` to generate fresh, source-matched
+evidence.
 CPU runs may set `--fd-workers 4` to evaluate the same ordered plus/minus
 displacements in isolated spawned processes; no displacement, step, SCF solve,
 or acceptance gate is removed. CUDA qualification requires `--fd-workers 1`.

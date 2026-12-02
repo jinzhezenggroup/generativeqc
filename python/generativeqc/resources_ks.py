@@ -40,6 +40,7 @@ from .ks import (
     _native_semilocal_code,
     composite_stationary_second_order_eligible,
     cuda_pbe_range_stationary_second_order_eligible,
+    find_host_range_point,
     is_canonical_r2scan_rvv10,
     resolve_ks_method,
     resolve_ks_options,
@@ -741,6 +742,7 @@ def _cuda_leaf_inventory(
     rebuild_range: bool = False,
     nonlocal_limit: int | None = None,
     wb97mv: bool = False,
+    libxc_recipe: bool = False,
     _reference_v1: bool = False,
 ) -> typing.Any:
     """Query allocator-owned leaves; old metadata is an explicit reference only."""
@@ -749,7 +751,10 @@ def _cuda_leaf_inventory(
     if nonlocal_limit is not None:
         from . import _native
 
-        query = getattr(library, "generativeqc_resource_ks_cuda_nonlocal_v1", None)
+        version = 2 if libxc_recipe else 1
+        query = getattr(
+            library, f"generativeqc_resource_ks_cuda_nonlocal_v{version}", None
+        )
         if query is None:
             raise NotImplementedError("native library lacks CUDA nonlocal KS inventory")
         args = (
@@ -762,10 +767,14 @@ def _cuda_leaf_inventory(
             tile,
             item["nonlocal_grid_points"],
             int("nonlocal_grid_host_bytes" in item),
-            int(wb97mv),
+        )
+        args += (
+            (functional_code, int(bool(rebuild_exchange)), int(rebuild_range))
+            if libxc_recipe
+            else (int(wb97mv),)
         )
         output = (ctypes.c_uint64 * 4)()
-        query.argtypes = [ctypes.c_size_t] * 10 + [
+        query.argtypes = [ctypes.c_size_t] * len(args) + [
             ctypes.c_uint64,
             ctypes.POINTER(ctypes.c_uint64),
             ctypes.c_size_t,
@@ -1656,7 +1665,10 @@ def ks_resource_request(
         )
     automatic_name = None if cpu_fitted else _automatic_semilocal_name(model.method_ir)
     automatic = automatic_name is not None
-    automatic_cuda = automatic and backend == "cuda"
+    libxc_recipe = (
+        backend == "cuda" and find_host_range_point(model.execution_plan) is not None
+    )
+    automatic_cuda = backend == "cuda" and (automatic or libxc_recipe)
     rvv10 = (
         backend == "cuda"
         and model.has_nonlocal_correlation
@@ -1670,7 +1682,7 @@ def ks_resource_request(
     range_pbe = backend == "cuda" and cuda_pbe_range_stationary_second_order_eligible(
         model.method_ir
     )
-    cuda_nonlocal = rvv10 or wb97mv
+    cuda_nonlocal = rvv10 or wb97mv or (libxc_recipe and model.has_nonlocal_correlation)
     from ._native_hessian import (
         canonical_cuda_split_hybrid_domain,
         has_cuda_r2scan_stationary_domain,
@@ -1713,10 +1725,6 @@ def ks_resource_request(
             raise NotImplementedError(
                 "packed ERI plans require a linked native KS program and inventory"
             )
-    if requires_tau and not automatic and backend == "cpu" and not cpu_r2scan3c:
-        raise NotImplementedError(
-            "KS planning does not yet account for tau-dependent native XC workspace"
-        )
     precision = str(precision).lower()
     if precision not in ("fp64", "auto"):
         raise ValueError("KS precision must be 'fp64' or 'auto'")
@@ -1725,7 +1733,7 @@ def ks_resource_request(
     if (
         backend == "cuda"
         and model.has_range_exchange
-        and not wb97mv
+        and not (wb97mv or libxc_recipe)
         and (
             not range_pbe
             or include_forces
@@ -1742,6 +1750,14 @@ def ks_resource_request(
     if automatic_cuda and (precision != "fp64" or model.xc_schedule != "device_fused"):
         raise NotImplementedError(
             "automatic CUDA KS requires strict-FP64 device-fused execution"
+        )
+    if libxc_recipe and (
+        _fitted is not None
+        or _application_precision_budget is not None
+        or model.grid.partition_iterations != 3
+    ):
+        raise NotImplementedError(
+            "CUDA Libxc recipe capacity requires exact Direct Fock and order-3 grids"
         )
     if backend == "cuda" and model.has_nonlocal_correlation and not cuda_nonlocal:
         raise NotImplementedError(
@@ -1817,7 +1833,7 @@ def ks_resource_request(
     # The canonical r²SCAN+rVV10 force owner supports fitted Coulomb only;
     # ωB97M-V has a separate radial Fock receipt including fitted exchange.
     native_nonlocal_forces = include_forces and (
-        wb97mv or (rvv10 and not fitted_exchange)
+        libxc_recipe or wb97mv or (rvv10 and not fitted_exchange)
     )
     if cuda_nonlocal and include_forces and not native_nonlocal_forces:
         raise NotImplementedError(
@@ -1861,6 +1877,10 @@ def ks_resource_request(
             density_tolerance=density_tolerance,
             screening_tolerance=screening_tolerance,
         )
+        if libxc_recipe and include_forces and not automatic_cuda_force_model:
+            raise NotImplementedError(
+                "CUDA KS forces require a linked stationary binding"
+            )
     from ._basis_builtin import resolve_record_if_selected
 
     selected = resolve_record_if_selected(library, basis, basis_representation)
@@ -2095,6 +2115,19 @@ def ks_resource_request(
         raise NotImplementedError(
             "budgeted CUDA nonlocal forces require an all-electron basis"
         )
+    if (
+        libxc_recipe
+        and include_forces
+        and any(
+            item["orbital"]["maximum_angular"] > 1
+            or any(item["orbital"].get("ecp_core_electrons", ()))
+            or item["orbital"].get("ecp_terms")
+            for item in items
+        )
+    ):
+        raise NotImplementedError(
+            "CUDA Libxc recipe forces require all-electron s/p shells"
+        )
     # Serialized generated-force ownership can retain the largest member's
     # arena across the next SCF replay. Charge exactly the execution policy's
     # maximum caps, including a mixed fleet's all-electron and ECP members.
@@ -2132,14 +2165,26 @@ def ks_resource_request(
     if _application_precision_budget is not None:
         controls["application_precision_budget"] = asdict(_application_precision_budget)
     if backend == "cpu":
-        variable_ao_cache = cpu_r2scan3c or (
-            requires_first_ao_derivatives
-            and any(item["spins"] == 1 for item in items)
-            and getattr(library, "generativeqc_resource_ks_cpu_fleet_v2", None)
-            is not None
+        has_fleet_v2 = (
+            getattr(library, "generativeqc_resource_ks_cpu_fleet_v2", None) is not None
+        )
+        cpu_meta_gga = requires_tau and not cpu_r2scan3c
+        variable_ao_cache = (
+            cpu_r2scan3c
+            or (cpu_meta_gga and has_fleet_v2)
+            or (
+                requires_first_ao_derivatives
+                and any(item["spins"] == 1 for item in items)
+                and has_fleet_v2
+            )
         )
         if cpu_r2scan3c:
             controls["ao_grid_cache_policy"] = "disabled-native-cpu-r2scan3c-v1"
+            controls["ao_grid_cache_cap"] = 0
+        elif cpu_meta_gga and (library is None or has_fleet_v2):
+            # Meta-GGAs evaluate point-local tau on the tiled first-order AO
+            # path and never allocate the legacy restricted GGA AO cache.
+            controls["ao_grid_cache_policy"] = "disabled-native-cpu-mgga-v1"
             controls["ao_grid_cache_cap"] = 0
         elif variable_ao_cache:
             controls["ao_grid_cache_policy"] = "serial-workspace-v2"
@@ -2318,7 +2363,7 @@ def ks_resource_request(
             )
             if streamed_inventory is None:
                 return None
-            if cpu_r2scan3c:
+            if cpu_r2scan3c or (backend == "cpu" and requires_tau):
                 return streamed_inventory
             _, retained, workspace = streamed_inventory
             # The serialized cache must fit alongside the complete mandatory
@@ -2354,7 +2399,6 @@ def ks_resource_request(
             and _allow_native_dense_forces
             and hasattr(library, _CPU_FORCE_FLEET_SYMBOL)
             and not automatic
-            and not requires_tau
             and not model.has_range_exchange
             and not model.has_nonlocal_correlation
             and all(item["orbital"]["maximum_angular"] <= 3 for item in items)
@@ -2535,10 +2579,11 @@ def ks_resource_request(
                     "pbe0-uks",
                     "b3lyp-rks",
                     "b3lyp-uks",
+                    "r2scan-rks",
+                    "r2scan-uks",
                 )
                 and precision == "fp64"
                 and model.xc_schedule == "device_fused"
-                and not has_ecp
                 and hasattr(
                     library, "generativeqc_resource_ks_cuda_direct_host_fock_v1"
                 )
@@ -2546,6 +2591,7 @@ def ks_resource_request(
             radial_fock = (
                 wb97mv
                 or range_pbe
+                or libxc_recipe
                 or (rvv10 and _fitted is None)
                 or direct_hybrid_energy
             )
@@ -2584,7 +2630,19 @@ def ks_resource_request(
                         "all KS radial Fock host envelopes"
                         if radial_fock
                         else "all KS fitted Fock host envelopes",
-                        checked_bytes(sum(owner.host for owner in fock)),
+                        checked_bytes(
+                            sum(
+                                checked_bytes(
+                                    owner.host
+                                    + (
+                                        0
+                                        if radial_fock
+                                        else _ecp_workspace(item, library=library)
+                                    )
+                                )
+                                for owner, item in zip(fock, items, strict=True)
+                            )
+                        ),
                         "pageable",
                         first_phase,
                         last_phase,
@@ -2600,7 +2658,10 @@ def ks_resource_request(
                         "all KS Direct Fock host envelopes",
                         checked_bytes(
                             sum(
-                                _native_direct_host_fock(library, item)
+                                checked_bytes(
+                                    _native_direct_host_fock(library, item)
+                                    + _ecp_workspace(item, library=library)
+                                )
                                 for item in items
                             )
                         ),
@@ -2677,16 +2738,18 @@ def ks_resource_request(
                 "tile": model.tile_points or 256,
                 "rebuild_exchange": (
                     bool(model.coefficients[2])
-                    if range_pbe
+                    if range_pbe or libxc_recipe
                     else True
                     if direct_hybrid_energy
                     else fitted_exchange
                 ),
-                "rebuild_range": range_pbe,
+                "rebuild_range": range_pbe
+                or (libxc_recipe and model.has_range_exchange),
                 "nonlocal_limit": model.nonlocal_memory_budget_bytes
                 if cuda_nonlocal
                 else None,
                 "wb97mv": wb97mv,
+                "libxc_recipe": libxc_recipe,
             }
             native_device = _native_cuda_fleet_inventory(
                 library,

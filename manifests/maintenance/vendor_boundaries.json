@@ -1,22 +1,15 @@
 {
   "schema": 1,
   "files": {
-    "src/dft/cuda_ks_wb97mv_response.cu": {
-      "classification": "migration",
-      "contract": "src/dft/cuda_ks_wb97mv_response.hpp",
-      "reason": "The stationary response owner binds the private handle for optional integer transition products to its admitted stream. This bounded handle lifetime does not authorize other vendor submissions in the scientific owner.",
-      "references": {
-        "cublasCreate": 1,
-        "cublasDestroy": 3,
-        "cublasSetStream": 1
-      }
-    },
     "src/dft/cuda_xc_transition_integer.cuh": {
       "classification": "provider",
       "contract": "src/dft/cuda_xc_transition_integer.cuh",
-      "reason": "Private signed-digit transition product provider submits bounded int8 tiles with exact int32 accumulation. The stationary grid owner retains scientific admission, FP64 reconstruction and fallback policy.",
+      "reason": "Private signed-digit transition product provider owns its stream-bound cuBLAS handle lifetime and submits bounded int8 tiles with exact int32 accumulation. The stationary grid and response owners retain scientific admission, FP64 reconstruction and fallback policy.",
       "references": {
-        "cublasGemmEx": 1
+        "cublasCreate": 1,
+        "cublasDestroy": 1,
+        "cublasGemmEx": 1,
+        "cublasSetStream": 1
       }
     },
     "src/tensor/cuda_vector_accumulation.hpp": {

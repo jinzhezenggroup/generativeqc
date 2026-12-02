@@ -1285,7 +1285,7 @@ def test_auto_scf_hessian_rejects_unqualified_model(
         atoms,
         operation="hessian",
         extra=("--precision", "auto", *extra),
-        expected_error="AUTO requires a qualified electronic method and provider",
+        expected_error="AUTO-qualified electronic method and provider",
     )
 
 

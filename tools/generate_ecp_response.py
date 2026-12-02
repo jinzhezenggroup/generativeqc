@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,7 @@ from generativeqc_compiler.method.ecp_response import (
     ecp_layer_maps,
     ecp_total_density,
 )
+from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
 from generativeqc_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
 
 from tools.generate_df_kernels import write_if_changed
@@ -27,10 +29,15 @@ def generate_maps() -> str:
     programs = ecp_layer_maps()
     namespace = "generativeqc_ecp_response_maps"
     extents = {"point": "points", "ao": "nao"}
+    schedule = replace(AFFINE_STANDARD_CUDA_POLICY, tiled_matrix_products=False)
     text = [
         emit_ecp_quadrature_cpp(),
-        emit_affine_cuda(programs, namespace=namespace, extents=extents),
-        emit_affine_work(programs, namespace=namespace, extents=extents),
+        emit_affine_cuda(
+            programs, namespace=namespace, extents=extents, schedule=schedule
+        ),
+        emit_affine_work(
+            programs, namespace=namespace, extents=extents, schedule=schedule
+        ),
         "namespace generativeqc_ecp_response_maps {",
     ]
     graph, roots = ecp_ao_motion()
@@ -68,11 +75,16 @@ def generate_density_maps() -> str:
     programs = {"total": ecp_total_density()}
     namespace = "generativeqc_ecp_density_maps"
     extents = {"orbital": "nao", "spin": "spins"}
+    schedule = replace(AFFINE_STANDARD_CUDA_POLICY, tiled_matrix_products=False)
     return (
         "\n".join(
             (
-                emit_affine_cuda(programs, namespace=namespace, extents=extents),
-                emit_affine_work(programs, namespace=namespace, extents=extents),
+                emit_affine_cuda(
+                    programs, namespace=namespace, extents=extents, schedule=schedule
+                ),
+                emit_affine_work(
+                    programs, namespace=namespace, extents=extents, schedule=schedule
+                ),
             )
         )
         + "\n"

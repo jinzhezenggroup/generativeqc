@@ -73,11 +73,13 @@ capability authorities, serialization, and status handling.
 - [generativeqc_bundled_basis_catalog_sha256](#native-c-generativeqc-bundled-basis-catalog-sha256)
 - [generativeqc_system_create_bundled](#native-c-generativeqc-system-create-bundled)
 - [generativeqc_system_create_basis_template_v1](#native-c-generativeqc-system-create-basis-template-v1)
+- [generativeqc_system_create_basis_template_auxiliary_v1](#native-c-generativeqc-system-create-basis-template-auxiliary-v1)
 - [generativeqc_builtin_basis_count_v1](#native-c-generativeqc-builtin-basis-count-v1)
 - [generativeqc_builtin_basis_name_v1](#native-c-generativeqc-builtin-basis-name-v1)
 - [generativeqc_builtin_basis_resolve_name_v1](#native-c-generativeqc-builtin-basis-resolve-name-v1)
 - [generativeqc_builtin_basis_query_v1](#native-c-generativeqc-builtin-basis-query-v1)
 - [generativeqc_system_create_builtin_basis_v1](#native-c-generativeqc-system-create-builtin-basis-v1)
+- [generativeqc_system_create_builtin_auxiliary_v1](#native-c-generativeqc-system-create-builtin-auxiliary-v1)
 - [generativeqc_system_destroy](#native-c-generativeqc-system-destroy)
 - [generativeqc_system_create_ecp](#native-c-generativeqc-system-create-ecp)
 - [generativeqc_system_ecp_integrals](#native-c-generativeqc-system-ecp-integrals)
@@ -305,6 +307,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_saddle_correct_v1](#native-c-generativeqc-saddle-correct-v1)
 - [generativeqc_cbs_execute_v1](#native-c-generativeqc-cbs-execute-v1)
 - [generativeqc_cbs_execution_result_release_v1](#native-c-generativeqc-cbs-execution-result-release-v1)
+- [generativeqc_progressive_hf_execute_v1](#native-c-generativeqc-progressive-hf-execute-v1)
 - [generativeqc_r2scan3c_basis_record_v1](#native-c-generativeqc-r2scan3c-basis-record-v1)
 - [generativeqc_builtin_basis_record_query_v1](#native-c-generativeqc-builtin-basis-record-query-v1)
 
@@ -1952,6 +1955,38 @@ compiler, reference-oracle work or new method/backend capability admission.
 
 **Units.** Coordinates and Gaussian/ECP arrays use the existing system/ECP atomic units.
 
+(native-c-generativeqc-system-create-basis-template-auxiliary-v1)=
+## generativeqc_system_create_basis_template_auxiliary_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_system_create_basis_template_auxiliary_v1 ( generativeqc_context * context , const generativeqc_system_descriptor * descriptor , const generativeqc_basis_template_descriptor_v1 * basis , uint32_t auxiliary_role , generativeqc_system * * system ) ;
+```
+
+**Behavior.** Expand element-local general contractions into a role-tagged source-only DF
+auxiliary system without Python shell/primitive expansion. Preserves distinct correlation,
+KS, and SCF auxiliary handle roles and angular limits.
+
+**Inputs.** Live context, full-size current-ABI system and ECP-free basis-template descriptors
+(with zero shell/primitive pointers/counts), a valid GENERATIVEQC_AUXILIARY_ROLE_* value,
+and a nonnull system output pointer.
+
+**Outputs.** Publishes a newly owned source-only auxiliary system on success; release with
+generativeqc_system_destroy. Clears *system to NULL on entry whenever system is nonnull,
+so failures publish NULL rather than preserving a previous pointer.
+
+**Lifetime.** Borrows all descriptor arrays synchronously; the returned handle owns detached
+normalized basis data.
+
+**Errors.** ABI_MISMATCH for header versions; INVALID_ARGUMENT for unknown auxiliary_role,
+ECP terms on an auxiliary basis, malformed inputs, or physical validation failure;
+NOT_IMPLEMENTED for unsupported angular limits; OUT_OF_MEMORY on allocation failure.
+
+**Execution.** Synchronous serialized context use; no files, network, Python, or compiler work.
+
+**Units.** Coordinates and Gaussian exponents use the existing system_create atomic units.
+
 (native-c-generativeqc-builtin-basis-count-v1)=
 ## generativeqc_builtin_basis_count_v1
 
@@ -2085,6 +2120,36 @@ expansion allocation and coordinate reads. This constructs metadata, not energy/
 
 **Units.** Coordinates are Bohr, Gaussian exponents inverse Bohr squared, and the native basis
 normalization contract is unchanged. Raw expansion capacity is not total system/RSS authority.
+
+(native-c-generativeqc-system-create-builtin-auxiliary-v1)=
+## generativeqc_system_create_builtin_auxiliary_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_system_create_builtin_auxiliary_v1 ( generativeqc_context * context , const generativeqc_builtin_basis_descriptor_v1 * descriptor , uint32_t auxiliary_role , generativeqc_system * * system ) ;
+```
+
+**Behavior.** Materialize a named shared AOT basis into a role-tagged source-only DF auxiliary
+system through the existing role-specific normalization owners without Python expansion.
+
+**Inputs.** Live context, versioned builtin basis descriptor, a valid
+GENERATIVEQC_AUXILIARY_ROLE_* value, and a disjoint nonnull system output slot. Optional
+checksum binds exact pack contents; maximum_expansion_bytes bounds raw expansion buffers.
+
+**Outputs.** Publishes a newly owned source-only auxiliary handle on complete success only;
+refusal preserves the caller output slot. Release with generativeqc_system_destroy.
+
+**Lifetime.** Descriptor/atom/name/checksum buffers are borrowed synchronously; the returned
+handle owns detached normalized data.
+
+**Errors.** ABI_MISMATCH for record versions; INVALID_ARGUMENT for unknown auxiliary_role,
+malformed/aliased inputs, checksum mismatch, or validation failure; NOT_IMPLEMENTED for
+unsupported angular limits; OUT_OF_MEMORY below raw expansion capacity or allocation failure.
+
+**Execution.** Synchronous serialized context use; constructs metadata only, never integrals.
+
+**Units.** Coordinates are Bohr, Gaussian exponents inverse Bohr squared.
 
 (native-c-generativeqc-system-destroy)=
 ## generativeqc_system_destroy
@@ -8184,6 +8249,49 @@ the result descriptor. Force buffers remain caller-owned.
 **Execution.** Synchronous; releases only detached telemetry and no native calculation owner.
 
 **Units.** Event/operator row counts follow the embedded precision-work detail descriptor.
+
+(native-c-generativeqc-progressive-hf-execute-v1)=
+## generativeqc_progressive_hf_execute_v1
+
+Source: [progressive_hf.h](../../include/generativeqc/progressive_hf.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_progressive_hf_execute_v1 ( const generativeqc_progressive_hf_request_v1 * request , generativeqc_progressive_hf_result_v1 * output ) ;
+```
+
+**Behavior.** Execute the built-in two-stage progressive HF controller natively
+in one synchronous transaction: prepare and run the source basis stage,
+project the converged source density into the target basis when admitted,
+run the target basis stage, close target then source owners in reverse order,
+and optionally run an independent fixed-density physical residual audit.
+
+**Inputs.** Current-ABI request and output pointers (set struct_size and
+abi_version on both), borrowed source/target context, system, optional
+auxiliary, and RHF/UHF method descriptors, projection controls, optional
+target coordinate overrides, optional audit controls and caps, and optional
+caller-owned output buffers for target forces, retained target density, and
+target overlap matrix.
+
+**Outputs.** Detached per-stage execution receipts, projection disposition and
+item receipt, lifecycle event receipt bitmasks, phase timings, optional
+target forces and retained density, and optional physical audit diagnostics.
+
+**Lifetime.** Borrows all descriptor and buffer pointers synchronously; source
+and target native contexts and prepared batches are created inside the call
+and destroyed before returning (and strictly before any physical audit runs).
+
+**Errors.** Pre-execution validation failures (null or ABI-mismatched
+descriptors, unknown or reserved flags, malformed capacities, aliased
+buffers, or invalid control values) return non-SUCCESS before modifying
+output, leaving error_detail untouched; native setup or stage execution
+failures return non-SUCCESS with error_detail populated while still closing
+every opened native owner in reverse order.
+
+**Execution.** Synchronous CPU or CUDA native HF execution using the supplied
+source and target context descriptors with no Python stage callbacks.
+
+**Units.** Coordinates in Bohr, energies in Hartree, forces in Hartree/Bohr,
+timings in seconds, capacities in element counts, and budgets in bytes.
 
 (native-c-generativeqc-r2scan3c-basis-record-v1)=
 ## generativeqc_r2scan3c_basis_record_v1

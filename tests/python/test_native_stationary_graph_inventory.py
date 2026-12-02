@@ -52,6 +52,33 @@ def test_inventory_is_generated_from_compiler_method_ir() -> None:
     assert native == qualified("--list-profiles")
 
 
+def test_wb97x_d3_packages_the_electronic_graph_for_both_spins() -> None:
+    from generativeqc_compiler.method.dispersion import D3Spec
+    from generativeqc_compiler.method.ks_execution import compile_ks_execution_plan
+    from generativeqc_compiler.method.spec import resolve_method
+    from generativeqc_compiler.method.stationary_native_cuda import (
+        native_stationary_model,
+        native_stationary_profile,
+    )
+
+    code = 0x4000E
+    profiles = tuple(f"libxc_{code}_{suffix}" for suffix in ("rks", "uks"))
+    assert qualified("--list-sources", "--profiles", *profiles)
+    for name, spin in zip(profiles, ("unpolarized", "polarized"), strict=True):
+        full = compile_ks_execution_plan(resolve_method("WB97X-D3", spin=spin))
+        electronic = compile_ks_execution_plan(
+            native_stationary_profile(name).plan.method
+        )
+        assert len(full.post_scf) == 1 and isinstance(
+            full.post_scf[0].specification, D3Spec
+        )
+        assert not electronic.post_scf
+        assert electronic.semilocal == full.semilocal
+        assert electronic.exchange == full.exchange
+        assert electronic.nonlocal_correlation == full.nonlocal_correlation
+        assert native_stationary_model(name)[0] == code
+
+
 @pytest.mark.parametrize("fused", (False, True))
 def test_group_generation_matches_declared_inventory_and_reuses_files(
     tmp_path: Path, fused: bool
@@ -131,12 +158,16 @@ def test_prepared_admission_retains_graph_and_capacity(
         '#include "dft/r2scan_rvv10_model.hpp"\n'
         '#include "dft/semilocal_family.hpp"\n'
         '#include "dft/cuda_stationary_capacity.hpp"\n'
+        '#include "dft/host_range_program.hpp"\n'
         '#include "methods/named_ks_catalog.hpp"\n'
         + emit_native_stationary_registry_cpp(
             ("pbe_rks", "pbe_uks", "m06_2x_rks", "wb97mv_rks", "wb97mv_uks")
         )
         + r"""
 namespace generativeqc::dft {
+namespace generated {
+std::span<const HostRangePoint> host_range_points() noexcept { return {}; }
+}
 std::size_t numeric(std::size_t, std::size_t, std::size_t, std::size_t,
                     std::size_t, std::size_t spin, std::size_t, bool cached) {
   return 1000 + 10 * spin + (cached ? 1000 : 0);

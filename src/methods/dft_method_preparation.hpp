@@ -85,10 +85,15 @@ struct NativeKsExecutionPlan {
 };
 
 bool ks_is_unrestricted(const NativeKsExecutionPlan& plan) noexcept;
-/** Host-pool scope for strict FP64 fitted LDA/PBE (DF-J) and PBE0/B3LYP (DF-JK) RKS/UKS. */
+/** Host-pool scope for strict FP64 fitted LDA/PBE/r2SCAN (DF-J), PBE0/B3LYP
+ * (DF-JK), canonical r2SCAN+rVV10, canonical WB97M-V, and range-PBE RKS/UKS
+ * (plus explicit restricted Huckel cold guesses). */
 bool cuda_ks_fitted_host_eligible(const generativeqc_method_descriptor& descriptor,
                                   const NativeKsExecutionPlan& plan,
                                   const scf::ScfOptions& options) noexcept;
+/** Canonical r2SCAN+rVV10 electronic model match without exposing generated headers to API TUs. */
+bool cuda_ks_r2scan_rvv10_model_matches(const NativeKsExecutionPlan& plan,
+                                        const scf::ScfOptions& options) noexcept;
 /** The unscaled PBE graph with a nonzero LR-minus-SR correction. */
 bool ks_is_range_pbe(const NativeKsExecutionPlan& plan, const scf::ScfOptions& options) noexcept;
 /** Initial WB97M-V LR transaction; geometry replay freezes the admitted branch. */
@@ -100,11 +105,21 @@ KsRangeExchangePolicy ks_range_exchange_policy(bool fitted_primary,
 /** Zero is the native automatic budget, not a zero-sized explicit radial lease. */
 std::size_t ks_fitted_radial_budget(std::size_t bytes, bool split, bool long_range);
 /** Pageable capacity for the admitted fitted CUDA KS host-pool owner.
- * Force leases additionally include one-electron derivative staging. */
+ * Force leases additionally include one-electron derivative staging; scalar ECP
+ * systems include their host ECP workspace. */
 std::size_t cuda_ks_fitted_fock_host_capacity(const core::System& orbital,
                                               const core::System* auxiliary,
                                               const scf::ScfOptions& options,
-                                              const NativeKsExecutionPlan& plan, bool forces);
+                                              const NativeKsExecutionPlan& plan, bool forces,
+                                              std::size_t ecp_host_bytes = 0);
+/** Pageable capacity for Direct or fitted radial CUDA KS Fock owners
+ * (WB97M-V, range-PBE, and Direct r2SCAN+rVV10), matching the native radial
+ * Fock resource query across exact, fitted, and automatic LR policies. */
+std::size_t cuda_ks_radial_fock_host_capacity(const core::System& orbital,
+                                              const core::System* auxiliary,
+                                              const scf::ScfOptions& options,
+                                              const NativeKsExecutionPlan& plan,
+                                              std::size_t ecp_host_bytes, bool forces);
 
 std::uint32_t ks_scf_domain_version(const NativeKsExecutionPlan& plan) noexcept;
 std::uint32_t ks_xc_functional_code(const NativeKsExecutionPlan& plan) noexcept;
@@ -118,7 +133,8 @@ dft::GridSpec ks_grid_options(const generativeqc_method_descriptor& descriptor,
 /** Pageable envelope for the same provider selected by Direct CUDA preparation. */
 std::size_t cuda_ks_direct_energy_fock_host_capacity(const core::System& system,
                                                      const scf::ScfOptions& options,
-                                                     const NativeKsExecutionPlan& plan);
+                                                     const NativeKsExecutionPlan& plan,
+                                                     std::size_t ecp_host_bytes = 0);
 void validate_ks_spin_state(const NativeKsExecutionPlan& plan, const core::System& system,
                             generativeqc_backend backend);
 

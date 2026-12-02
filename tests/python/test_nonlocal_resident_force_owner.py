@@ -319,3 +319,119 @@ def test_resident_work_diagnostics_distinguish_unavailable_from_measured_zero() 
         assert measured.pair_evaluations == 0
     finally:
         owner.close()
+
+
+def test_resident_force_owner_finalizer_destroys_unclosed_handle_on_gc() -> None:
+    import gc
+    import weakref
+
+    library, calls = _fake_library()
+    owner = _ResidentNonlocalForceOwner(
+        original_nonlocal_correlation("vv10"),
+        np.arange(12, dtype=np.float64).reshape(4, 3) / 10.0,
+        np.full(4, 0.25),
+        coefficient=Fraction(1),
+        tile_points=2,
+        maximum_bytes=1 << 20,
+        density_threshold=1.0e-12,
+        device_id=0,
+        context=ctypes.c_void_p(0x2222),
+        library=library,
+    )
+    ref = weakref.ref(owner)
+    del owner
+    gc.collect()
+    assert ref() is None
+    assert calls.count(("destroy",)) == 1
+
+
+def _fake_nonlocal_plan_library(
+    *, fail_source_identity: bool = False, fail_diagnostic: bool = False
+) -> tuple[SimpleNamespace, list[str]]:
+    from generativeqc import _native
+
+    calls: list[str] = []
+
+    def context_create(_desc: object, out: object) -> int:
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.c_void_p(0x1001)
+        calls.append("context_create")
+        return _native.STATUS_SUCCESS
+
+    def plan_prepare(_ctx: object, _model: object, out: object) -> int:
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.c_void_p(0x2002)
+        calls.append("plan_prepare")
+        return _native.STATUS_SUCCESS
+
+    def get_source_identity() -> bytes:
+        if fail_source_identity:
+            raise RuntimeError("source identity failure")
+        return b"a" * 64
+
+    def get_diagnostic(_plan: object, out: object) -> int:
+        if fail_diagnostic:
+            return _native.STATUS_INTERNAL_ERROR
+        record = ctypes.cast(out, ctypes.POINTER(_native.NonlocalRuntimeDiagnostic))[0]
+        record.backend = _native.BACKEND_CPU_REFERENCE
+        record.workspace_bytes = 1024
+        record.host_workspace_bytes = 1024
+        record.device_workspace_bytes = 0
+        record.maximum_bytes = 1 << 20
+        record.pair_evaluations = 0
+        record.tiles = 1
+        record.point_count = 4
+        record.tile_points = 4
+        return _native.STATUS_SUCCESS
+
+    library = SimpleNamespace(
+        generativeqc_context_create=context_create,
+        generativeqc_context_destroy=lambda _ctx: calls.append("context_destroy"),
+        generativeqc_nonlocal_plan_prepare=plan_prepare,
+        generativeqc_nonlocal_plan_destroy=lambda _plan: calls.append("plan_destroy"),
+        generativeqc_get_source_identity=get_source_identity,
+        generativeqc_nonlocal_plan_get_diagnostic=get_diagnostic,
+        generativeqc_status_message=lambda _code: b"diagnostic error",
+        generativeqc_context_get_last_detail=lambda _ctx: b"",
+    )
+    return library, calls
+
+
+def test_nonlocal_plan_finalizer_destroys_unclosed_handles_in_order() -> None:
+    import gc
+    import weakref
+
+    from generativeqc.nonlocal_runtime import NonlocalFixedGridPlan
+
+    library, calls = _fake_nonlocal_plan_library()
+    plan = NonlocalFixedGridPlan(
+        original_nonlocal_correlation("vv10"), 4, library=library
+    )
+    ref = weakref.ref(plan)
+    del plan
+    gc.collect()
+    assert ref() is None
+    assert calls == [
+        "context_create",
+        "plan_prepare",
+        "plan_destroy",
+        "context_destroy",
+    ]
+
+
+def test_nonlocal_plan_init_closes_handles_when_post_prepare_steps_fail() -> None:
+    import pytest
+    from generativeqc.nonlocal_runtime import NonlocalFixedGridPlan
+
+    spec = original_nonlocal_correlation("vv10")
+    for kwargs, match in (
+        ({"fail_source_identity": True}, "source identity failure"),
+        ({"fail_diagnostic": True}, "diagnostic error"),
+    ):
+        library, calls = _fake_nonlocal_plan_library(**kwargs)
+        with pytest.raises(RuntimeError, match=match):
+            NonlocalFixedGridPlan(spec, 4, library=library)
+        assert calls == [
+            "context_create",
+            "plan_prepare",
+            "plan_destroy",
+            "context_destroy",
+        ]

@@ -114,19 +114,24 @@ def molecular_grid_identity(
 class GridSpec:
     """Versioned, fully specified quadrature; all lengths are in Bohr.
 
-    Version 1 is the historical reference contract: default radial radii are
-    exactly one Bohr for every element. Version 2 is the resolved production
-    contract: every element that is actually used must have an explicit radius.
-    Overrides are explicit (atomic_number, radius) pairs, not an opaque accuracy level.
-    Coincident centers within the declared distance use an equal pair split.
-    Version 3 is an explicit-radius, opt-in ``radial-v1`` pruned contract.
-    Its shell sizes depend only on the integer radial rank, never on
-    geometry or density, so moving-grid derivatives retain fixed topology.
-    Version 4 is Treutler/Lebedev with NWChem pruning and Treutler's Bragg-radius
-    partition adjustment. Use ``GridSpec.treutler(level=3)`` to construct it.
-    In that version the legacy wire field ``radial_points`` carries the grid
-    level (0--9), and both angular fields are zero. Actual radial/angular counts
-    depend on the element; they are never inferred from those wire fields.
+    Version 4 is the default production molecular KS grid: Treutler/Ahlrichs
+    radial rules, Lebedev angular rules, NWChem pruning, and Treutler's
+    Bragg-radius partition adjustment. Use ``GridSpec.treutler(level=3)`` to
+    construct it. In Version 4 the legacy wire field ``radial_points`` carries
+    the grid level (0--9), and both angular fields are zero; actual
+    radial/angular counts depend on the element and are never inferred from
+    those wire fields.
+
+    Explicit legacy tensor-product versions remain supported:
+    Version 1 is the equal-radius 1-Bohr reference contract.
+    Version 2 is an unpruned explicit-radius contract where every element
+    actually used must carry an explicit positive radius.
+    Version 3 is an explicit-radius, opt-in ``radial-v1`` pruned contract whose
+    shell sizes depend only on the integer radial rank, never on geometry or
+    density, so moving-grid derivatives retain fixed topology.
+    Overrides are explicit ``(atomic_number, radius)`` pairs, not an opaque
+    accuracy level. Coincident centers within the declared distance use an
+    equal pair split.
     """
 
     radial_points: int = 48

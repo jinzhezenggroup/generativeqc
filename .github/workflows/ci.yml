@@ -309,7 +309,7 @@ jobs:
           PY_INNER
           )
           uv pip install --python .venv/bin/python "${requirements[@]}"
-          PYTHONPATH="$PWD/python" .venv/bin/python -m generativeqc.hessian_cli --help
+          PYTHONPATH="$PWD/python" .venv/bin/python -c "import generativeqc"
       - name: Test native CLI archive/metadata contracts
         if: matrix.compiler == 'gcc'
         run: |
@@ -2376,6 +2376,7 @@ jobs:
           PYTHONPATH=python python3 - <<'PY'
           import re
           from pathlib import Path
+          from generativeqc_compiler.method.host_range_point import points
           from generativeqc_compiler.xc.automatic_semilocal import automatic_registry_entries
 
           build = Path("build/cuda-release-cli")
@@ -2396,7 +2397,7 @@ jobs:
               for shard in shards
               for code in re.findall(r"case 0x([0-9a-f]+)U:", shard.read_text())
           ]
-          expected = {entry.code for entry in automatic_registry_entries()}
+          expected = {entry.code for entry in (*automatic_registry_entries(), *points())}
           assert len(present) == len(expected) and set(present) == expected, (
               f"automatic CUDA XC package mismatch: "
               f"{len(present)} cases, {len(expected)} registrations"

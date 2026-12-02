@@ -136,22 +136,27 @@ std::vector<generativeqc_atom> read_xyz(const RunOptions& options) {
 
   std::string line;
   if (!std::getline(stream, line)) throw UsageError("XYZ input is empty");
-  std::size_t consumed = 0;
-  unsigned long long count = 0;
-  try {
-    count = std::stoull(line, &consumed);
-  } catch (const std::exception&) {
+  std::size_t begin = 0;
+  while (begin < line.size() && std::isspace(static_cast<unsigned char>(line[begin])) != 0) ++begin;
+  std::size_t end = line.size();
+  while (end > begin && std::isspace(static_cast<unsigned char>(line[end - 1])) != 0) --end;
+  // Parse trimmed ASCII digits with std::from_chars instead of std::stoull so
+  // leading '-' cannot wrap modulo 2^64.
+  std::uint64_t count = 0;
+  const auto parsed = std::from_chars(line.data() + begin, line.data() + end, count);
+  if (begin == end || parsed.ec != std::errc{} || parsed.ptr != line.data() + end) {
     throw UsageError("XYZ first line must be a positive atom count");
   }
-  while (consumed < line.size() && std::isspace(static_cast<unsigned char>(line[consumed])) != 0)
-    ++consumed;
-  if (consumed != line.size() || count == 0 || count > std::numeric_limits<std::uint32_t>::max()) {
+  if (count == 0 || count > std::numeric_limits<std::uint32_t>::max()) {
     throw UsageError("XYZ atom count must be a positive uint32");
   }
   if (!std::getline(stream, line)) throw UsageError("XYZ input is missing its comment line");
 
   std::vector<generativeqc_atom> atoms;
-  atoms.reserve(static_cast<std::size_t>(count));
+  // Cap initial pre-allocation so a malformed small file declaring a huge
+  // header count hits EOF cleanly instead of triggering an immediate OOM.
+  constexpr std::size_t kMaxInitialAtomReserve = 4096;
+  atoms.reserve(std::min<std::size_t>(static_cast<std::size_t>(count), kMaxInitialAtomReserve));
   const double scale = options.input_angstrom ? kBohrPerAngstrom : 1.0;
   for (std::size_t index = 0; index < count; ++index) {
     if (!std::getline(stream, line))
