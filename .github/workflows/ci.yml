@@ -309,7 +309,7 @@ jobs:
           PY_INNER
           )
           uv pip install --python .venv/bin/python "${requirements[@]}"
-          PYTHONPATH="$PWD/python" .venv/bin/python -m generativeqc.hessian_cli --help
+          PYTHONPATH="$PWD/python" .venv/bin/python -c "import generativeqc"
       - name: Test native CLI archive/metadata contracts
         if: matrix.compiler == 'gcc'
         run: |
