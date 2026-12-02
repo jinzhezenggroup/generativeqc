@@ -628,8 +628,9 @@ void retain_window_sources(Schedule& schedule, const CudaWb97mvJkOptions& option
   auto& plan = schedule.plan;
   const auto reserve = [](Layout& tail, const Schedule& window, Layout& placement) {
     const auto& scratch = window.plan;
+    // Deferred quotes keep the padded tile extent up to the next arena block.
     return append(tail, window.window_group_count, sizeof(DeviceGroup), placement.groups) &&
-           append(tail, window.tiles.size(), sizeof(DeviceTile), placement.tiles) &&
+           append(tail, scratch.shells - scratch.tiles, 1, placement.tiles) &&
            append(tail, scratch.batch_inputs - scratch.batch_records, 1, placement.batch_records) &&
            append(tail, window.batch_count, sizeof(aot::FactorizedIntegralBatch),
                   placement.batch_inputs) &&

@@ -54,6 +54,7 @@ def exact_jk_window_probe(
         "spherical-d",
         "coincident",
         "limits",
+        "retention-cap",
         "certificate",
         "missing-closure",
     ],

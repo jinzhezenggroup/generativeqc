@@ -33,7 +33,12 @@ next window while the current window's sweep runs. Keep the current
 host descriptors and segmented fold data alive until the upload event
 completes. The producer uses the same CUDA stream and reuses the
 admitted device arena. The CPU holds at most two fully materialized
-windows during the sweep.
+windows during the sweep. Successful preparation admits the device
+arena. During dense enqueue, windows with active atoms still allocate
+host descriptors and upload staging as they are materialized. A required
+host allocation failure returns `cudaErrorMemoryAllocation` and invalidates
+the private table. Allocating this storage on demand keeps full descriptors
+out of preparation and preserves the one-window-ahead sweep.
 
 Prepared CUDA resource scopes set the host worker limit to one and
 bind the device ledger and capacity promise through thread-local state.
@@ -49,10 +54,11 @@ anchors, active atoms, compiler tile order, source ordinals, derivative
 permutations, batches, CSR order, and FP64 contractions. Admission
 still completes the entire census before the source is bound. Keep the
 ordinary attempt, certified attempt, and wide retry in their original
-order and apply the original caps. Retained device descriptors still
-use the eager plan. The owner completes eager host binding during
-preparation if the frozen table cannot be retained, preserving
-allocation-free directional actions under this policy.
+order and apply the original caps. The retention check includes each
+window's padded device tile block from its admitted layout. A fully
+admitted retained tail uses the eager plan. The owner completes eager
+host binding during preparation if the frozen table cannot be retained,
+preserving allocation-free directional actions under this policy.
 
 ## Alternatives considered
 

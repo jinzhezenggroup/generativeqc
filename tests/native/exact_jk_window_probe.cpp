@@ -169,6 +169,29 @@ Topology topology_for(std::string_view kind) {
   return topology;
 }
 
+void test_retention_cap() {
+  const auto topology = topology_for("cartesian-sp");
+  auto options = options_for_windows();
+  options.max_retained_window_source_bytes = options.max_batch_workspace_bytes;
+  const auto eager = admitted(topology, options);
+  const auto retained_bytes = eager.plan.retained_window_source_bytes;
+  require(retained_bytes > 1 && eager.windows.size() > 1,
+          "fixture needs a retained tail across multiple windows");
+
+  options.stream_frozen_windows = true;
+  options.max_retained_window_source_bytes = retained_bytes - 1;
+  const auto one_short = admitted(topology, options);
+  require(!one_short.plan.retained_window_source_bytes, "one-short cap retained the tail");
+  require(has_deferred_windows(one_short), "one-short cap discarded the deferred windows");
+
+  options.max_retained_window_source_bytes = retained_bytes;
+  const auto exact = admitted(topology, options);
+  require(!has_deferred_windows(exact), "exact cap should select eager retention");
+  require(exact.plan.retained_window_source_bytes == retained_bytes,
+          "exact cap should retain the full tail");
+  compare(eager, exact);
+}
+
 void test_limits() {
   Topology topology;
   topology.shape.spins = 1;
@@ -274,6 +297,8 @@ int main(int argc, char** argv) {
     const std::string_view which(argv[1]);
     if (which == "limits")
       test_limits();
+    else if (which == "retention-cap")
+      test_retention_cap();
     else if (which == "certificate")
       test_certificate();
     else if (which == "missing-closure")
