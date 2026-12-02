@@ -86,7 +86,7 @@ extern "C" generativeqc_status generativeqc_precision_execution_run_v1(
   return status;
 }
 
-extern "C" generativeqc_status generativeqc_internal_precision_fleet_execute_v1(
+extern "C" generativeqc_status generativeqc_internal_precision_fleet_execute_v2(
     const generativeqc_internal_precision_fleet_context_v1* context, uint32_t* candidate_statuses,
     generativeqc_internal_precision_fleet_callback_v1 callback, void* state,
     generativeqc_internal_precision_fleet_item_v1* output) {
