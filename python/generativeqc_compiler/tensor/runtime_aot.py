@@ -856,6 +856,45 @@ def _emit_cpu_node(
             f"    {out_ptr}[{dst_idx}] += {names[src]}[flat];",
             "  }",
         ]
+    elif op == "indexed_gather":
+        src = node.inputs[0]
+        axis = node.attrs["axis"]
+        start = _contiguous_scatter_start(node)
+        if start is None:
+            raise ValueError(
+                f"non-contiguous indexed_gather positions {node.attrs['positions']!r} not supported in symbolic AOT"
+            )
+        if shape_spec.offset_for_slice is None and start != 0:
+            raise ValueError(
+                "nonzero indexed_gather offset requires shape_spec.offset_for_slice"
+            )
+        offset = (
+            "0"
+            if start == 0
+            else shape_spec.offset_for_slice(
+                src.spec.indices[axis], start, start + len(node.attrs["positions"])
+            )
+        )
+        rank = len(node.spec.indices)
+        lines += [
+            f"  for (std::size_t flat = 0; flat < {size}; ++flat) {{",
+            "    std::size_t rem = flat;",
+        ]
+        src_coords = [""] * rank
+        for ax in reversed(range(rank)):
+            dim = shape_spec.dimension_for_index(node.spec.indices[ax])
+            lines += [
+                f"    const std::size_t c{ax} = rem % ({dim});",
+                f"    rem /= ({dim});",
+            ]
+            src_coords[ax] = (
+                f"(({offset}) + c{ax})" if (ax == axis and offset != "0") else f"c{ax}"
+            )
+        src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
+        lines += [
+            f"    {out_ptr}[flat] = {names[src]}[{src_idx}];",
+            "  }",
+        ]
     elif op == "concat":
         axis = node.attrs["axis"]
         rank = len(node.spec.indices)
@@ -1436,6 +1475,42 @@ def _emit_cuda_node(
         return [
             f'  if ({size}) {{ fill_value_kernel<<<cuda_grid({size}), 256, 0, stream>>>({out_ptr}, {size}, 0.0); check_cuda_call(cudaGetLastError(), "AOT CUDA scatter zero"); }}',
             f'  if ({src_size}) {{ {kname}<<<cuda_grid({src_size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {src_size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA scatter_add"); }}',
+        ]
+    if op == "indexed_gather":
+        src = node.inputs[0]
+        axis = node.attrs["axis"]
+        start = _contiguous_scatter_start(node)
+        if start is None:
+            raise ValueError("non-contiguous indexed_gather not supported in CUDA AOT")
+        offset = (
+            "0"
+            if start == 0
+            else shape_spec.offset_for_slice(
+                src.spec.indices[axis], start, start + len(node.attrs["positions"])
+            )
+        )
+        rank = len(node.spec.indices)
+        body = [
+            f"__global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (flat >= n) return;",
+            "  std::size_t rem = flat;",
+        ]
+        src_coords = [""] * rank
+        for ax in reversed(range(rank)):
+            dim = shape_spec.dimension_for_index(node.spec.indices[ax])
+            body += [
+                f"  const std::size_t c{ax} = rem % ({dim});",
+                f"  rem /= ({dim});",
+            ]
+            src_coords[ax] = (
+                f"(({offset}) + c{ax})" if (ax == axis and offset != "0") else f"c{ax}"
+            )
+        src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
+        body += [f"  out[flat] = a0[{src_idx}];", "}"]
+        kernels.append("\n".join(body))
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA indexed_gather"); }}'
         ]
     if op == "concat":
         axis = node.attrs["axis"]
