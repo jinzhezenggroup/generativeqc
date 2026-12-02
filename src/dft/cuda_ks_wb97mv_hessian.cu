@@ -1773,6 +1773,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     const bool defer_frozen_exact = wide_exact && frozen_bytes > early_wide_exact_bytes;
     const bool allow_frozen_exact = frozen_bytes != 0 && frozen_bytes <= exact_cache_limit;
     exact_options.prefer_fresh_direction_batches = allow_frozen_exact && !defer_frozen_exact;
+    exact_options.stream_frozen_windows =
+        mode == CudaKsWb97mvHessianMode::dense_only && exact_options.prefer_fresh_direction_batches;
     const auto retain_frozen_exact = [&] {
       if (!allow_frozen_exact || owner->frozen_exact || frozen_bytes > owner->remaining) return;
       const auto allocation = runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes);
@@ -2302,6 +2304,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       owner->charge(owner->induced.work().device_bytes - prior);
     }
     if (defer_frozen_exact) retain_frozen_exact();
+    if (owner->has_exact && !owner->frozen_exact)
+      check(owner->exact.complete_directional_prepare(), "stationary Hessian exact window binding");
     if (dense && owner->options.grid.wide_cartesian_grid) {
       // The grid checks the actual panel against its own lease as well. Leave
       // this growing cache last so it cannot displace the other retained maps.
