@@ -102,17 +102,18 @@ struct EspContractedGeometryDerivative {
 IntegralData build_integrals(const core::System& system, bool include_derivatives = true,
                              bool include_eri = true);
 
-/** Build exact spherical values through f, with no dense molecular tensor.
+/** Build exact real Cartesian or spherical Coulomb values through f, with no
+ * dense molecular tensor.
  * maximum_bytes caps retained FP64 orbit values; the shared shell producer's
  * bounded local projection workspace is separate.
  */
-PackedSphericalEri build_packed_spherical_eri(const core::System& system,
-                                              std::size_t maximum_bytes);
+PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::size_t maximum_bytes);
 
 /** Immutable full-range Coulomb geometry with FP64 shell Schwarz bounds.
  * The visitor receives one value per real AO symmetry orbit. An optional,
- * size-limited cache prefers costly contracted shell blocks; uncached blocks
- * are evaluated as needed. Mutable cache scratch makes visits non-reentrant.
+ * size-limited cache prefers costly contracted shell blocks; the browser can
+ * compact exact zeros and spill uncached blocks to its job-local scratch.
+ * Unavailable blocks are evaluated as needed. Visits are non-reentrant.
  */
 class CoulombShellStream {
  public:
@@ -120,6 +121,9 @@ class CoulombShellStream {
   struct Work {
     std::uint64_t screened_quartets{}, computed_quartets{}, cached_quartets{};
     std::uint64_t computed_primitive_quartets{};
+#ifdef __EMSCRIPTEN__
+    std::uint64_t compressed_quartets{};
+#endif
   };
 
   CoulombShellStream(const core::System& system, double cutoff, std::size_t cache_bytes);

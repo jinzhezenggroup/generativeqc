@@ -37,6 +37,20 @@
 #include <type_traits>
 #include <utility>
 
+#ifdef GENERATIVEQC_WEB_EIGEN_LP64
+extern "C" {
+std::int32_t LAPACKE_dpotrf_work(int, char, std::int32_t, double*, std::int32_t);
+std::int32_t LAPACKE_dpocon_work(int, char, std::int32_t, const double*, std::int32_t, double,
+                               double*, double*, std::int32_t*);
+std::int32_t LAPACKE_dsyevd_work(int, char, char, std::int32_t, double*, std::int32_t, double*,
+                                double*, std::int32_t, std::int32_t*, std::int32_t);
+void cblas_dtrsm(int, int, int, int, int, int, int, double, const double*, int, double*, int);
+void cblas_dgemm(int, int, int, int, int, int, double, const double*, int, const double*, int,
+                double, double*, int);
+int openblas_set_num_threads_local(int);
+}
+#endif
+
 namespace generativeqc::tensor::cpu {
 
 struct CpuLinearAlgebraAccess {
@@ -476,7 +490,8 @@ bool CpuLinearAlgebraBackend::ready() const noexcept {
 
 bool CpuLinearAlgebraBackend::production() const noexcept {
   return origin_ == Origin::kMklShimLp64 || origin_ == Origin::kOpenBlasIsolatedLp64 ||
-         origin_ == Origin::kBundledOpenBlasLp64 || origin_ == Origin::kOpenBlasLp64;
+         origin_ == Origin::kBundledOpenBlasLp64 || origin_ == Origin::kOpenBlasLp64 ||
+         origin_ == Origin::kEigenWasmLp64;
 }
 
 bool CpuLinearAlgebraBackend::production_mkl() const noexcept {
@@ -522,6 +537,20 @@ Lp64BackendStatus prepare_lp64_runtime_backend(CpuLinearAlgebraBackend& backend,
   };
   static const LinalgRuntimeState runtime = [] {
     LinalgRuntimeState state;
+#ifdef GENERATIVEQC_WEB_EIGEN_LP64
+    // The Worker has no system loader. Keep the same LP64 contract/self-test as
+    // native xTB, but bind xTBloom's audited Eigen wrappers directly.
+    const auto browser = CpuLinearAlgebraAccess::make(
+        CpuLinearAlgebraBackend::Origin::kEigenWasmLp64, LAPACKE_dpotrf_work, LAPACKE_dpocon_work,
+        LAPACKE_dsyevd_work, cblas_dtrsm, cblas_dgemm, openblas_set_num_threads_local);
+    if (backend_self_test(browser)) {
+      state.backend = browser;
+      state.status = Lp64BackendStatus::success;
+    } else {
+      state.message = "The statically linked WASM Eigen LP64 provider failed its self-test";
+    }
+    return state;
+#endif
 #ifdef GENERATIVEQC_XTB_CONFIGURED_PYODIDE_OPENBLAS
     /* Pyodide wheels carry a content-qualified OpenBLAS side module plus a
      * narrow native adapter. Emscripten cannot isolate dynamic-linker

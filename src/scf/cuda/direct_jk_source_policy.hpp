@@ -4,11 +4,18 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string_view>
 
 namespace generativeqc::scf::cuda_execution {
 
 enum class DirectJkSourceSelection { automatic, disabled, forced, invalid };
+
+// This header also serves CPU-only builds with a 32-bit address space.
+constexpr std::size_t addressable_direct_jk_ceiling(std::uint64_t bytes) noexcept {
+  constexpr auto maximum = std::numeric_limits<std::size_t>::max();
+  return bytes > maximum ? maximum : static_cast<std::size_t>(bytes);
+}
 
 /** Distinct reuse domains for reference, ordinary cold HF and hybrid KS owners. */
 enum class DirectJkSourceAutoPolicy {
@@ -46,12 +53,13 @@ inline std::uint32_t direct_jk_fit_resident_buckets(const std::array<std::size_t
  */
 struct DirectJkResidentBucketPolicy {
   std::uint32_t mask{(1U << 28) - 1};
-  std::size_t ceiling{8ULL << 30};
+  std::size_t ceiling{addressable_direct_jk_ceiling(8ULL << 30)};
   bool valid{true};
 };
 
 inline DirectJkResidentBucketPolicy direct_jk_resident_bucket_policy(
-    const char* mask, const char* ceiling, std::size_t default_ceiling = 8ULL << 30) noexcept {
+    const char* mask, const char* ceiling,
+    std::size_t default_ceiling = addressable_direct_jk_ceiling(8ULL << 30)) noexcept {
   DirectJkResidentBucketPolicy policy;
   policy.ceiling = default_ceiling;
   const auto parse = [](const char* text, auto& output) {
@@ -120,8 +128,8 @@ constexpr std::size_t direct_jk_source_value_ceiling(DirectJkSourceSelection sel
   if (policy == DirectJkSourceAutoPolicy::small_screened_cold) return 512ULL << 20;
   if (selection == DirectJkSourceSelection::forced ||
       (policy != DirectJkSourceAutoPolicy::generic_f && maximum_angular <= 2))
-    return 16ULL << 30;
-  return 8ULL << 30;
+    return addressable_direct_jk_ceiling(16ULL << 30);
+  return addressable_direct_jk_ceiling(8ULL << 30);
 }
 
 /** Admit quartic values only after the complete consumer and source overhead. */

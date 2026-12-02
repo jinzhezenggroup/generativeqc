@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <new>
 #include <numbers>
@@ -23,9 +24,13 @@
 #include "integrals/generated_scalar_ad.hpp"
 #include "integrals/host_factorized_primitives.hpp"
 #include "integrals/range_moments.hpp"
+#include "integrals/web_eri_scratch.hpp"
 #include "molecule/basis.hpp"
 #include "molecule/nuclear_gradient.hpp"
 #include "posthf/raw_source.hpp"
+#ifdef __EMSCRIPTEN__
+#include "runtime/df_progress_trace.hpp"
+#endif
 
 namespace generativeqc::integrals {
 namespace {
@@ -2159,28 +2164,51 @@ IntegralData transform_integrals(const IntegralData& cartesian, const core::Syst
   return transformed;
 }
 
-PackedSphericalEri build_packed_spherical_eri(const core::System& system,
-                                              std::size_t maximum_bytes) {
-  if (system.basis_representation != GENERATIVEQC_BASIS_SPHERICAL ||
+PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::size_t maximum_bytes) {
+  const bool spherical_output = system.basis_representation == GENERATIVEQC_BASIS_SPHERICAL;
+  if ((!spherical_output && system.basis_representation != GENERATIVEQC_BASIS_CARTESIAN) ||
       std::any_of(system.shells.begin(), system.shells.end(),
                   [](const core::Shell& shell) { return shell.angular_momentum > 3; }))
-    throw std::invalid_argument("packed Coulomb ERIs require a real spherical s/p/d/f basis");
+    throw std::invalid_argument("packed Coulomb ERIs require a real s/p/d/f basis");
   PackedSphericalEri packed(molecule::ao_count(system), maximum_bytes);
   const auto cartesian = expand_cartesian_aos(system);
+  const auto store = [&](const auto& orbit, double value) {
+    packed.store(orbit[0], orbit[1], orbit[2], orbit[3], value);
+  };
+  if (!spherical_output) {
+    if (cartesian.size() != packed.basis())
+      throw std::logic_error("packed Coulomb ERI basis count mismatch");
+    const auto publish = [&](const auto&, const auto& components, std::size_t count) {
+      for (std::size_t item = 0; item < count; ++item)
+        store(components[item].indices, components[item].value);
+    };
+    // The dense Cartesian sink scatters these same representatives to eight
+    // permutations; packing changes only storage, not the integral producer.
+    for_each_value_eri_shell_quartet(system, cartesian, cartesian_shell_offsets(system), publish);
+    for_each_f_value_eri_shell_quartet(system, cartesian, publish);
+    return packed;
+  }
   std::vector<std::size_t> public_offsets;
   const auto spherical = spherical_expansions(system, &public_offsets);
   if (spherical.size() != packed.basis())
     throw std::logic_error("packed Coulomb ERI basis count mismatch");
-  build_spherical_value_eri_shell_quartets(
-      system, cartesian, spherical, public_offsets, [&](const auto& orbit, double value) {
-        packed.store(orbit[0], orbit[1], orbit[2], orbit[3], value);
-      });
+  build_spherical_value_eri_shell_quartets(system, cartesian, spherical, public_offsets, store);
   return packed;
 }
 
 struct CoulombShellStream::Impl {
   using Quartet = std::array<std::size_t, 4>;
   constexpr static std::size_t cost_classes = 2 * std::numeric_limits<std::size_t>::digits + 1;
+#ifdef __EMSCRIPTEN__
+  using CacheWord = std::uint64_t;
+  // The cache only accepts finite integrals. A reserved NaN bit pattern can
+  // identify sparse blocks without spending an extra word on dense blocks.
+  constexpr static std::uint64_t sparse_tag = 0x7ff8000000000001ULL;
+  constexpr static std::size_t mask_bits = 64;
+  constexpr static std::size_t largest_block = 10 * 10 * 10 * 10;  // Cartesian ffff
+#else
+  using CacheWord = double;
+#endif
   struct Pair {
     std::size_t high, low, ao_pairs, primitive_pairs, cost_class;
     double bound;
@@ -2242,9 +2270,9 @@ struct CoulombShellStream::Impl {
     // that row. Retained blocks follow a density-independent orbit order.
     std::stable_sort(pairs.begin(), pairs.end(),
                      [](const Pair& left, const Pair& right) { return left.bound > right.bound; });
-    plan_cache(maximum_bytes / sizeof(double));
+    plan_cache(maximum_bytes / sizeof(CacheWord));
     if (cache_capacity) {
-      cache.reset(new (std::nothrow) double[cache_capacity]);
+      cache.reset(new (std::nothrow) CacheWord[cache_capacity]);
       if (!cache) cache_capacity = 0;
     }
   }
@@ -2336,10 +2364,42 @@ struct CoulombShellStream::Impl {
     }
   }
 
+#ifdef __EMSCRIPTEN__
+  /** Encode only exact +0.0; preserve every other FP64 bit pattern. The cold
+   * and warm visits both admit blocks against their worst-case dense extent,
+   * so they make identical capacity decisions even after sparse blocks shrink.
+   */
+  static std::size_t compress_block(std::uint64_t* data, std::size_t count) {
+    if (count < 4) return count;
+    const auto metadata = 1 + (count + mask_bits - 1) / mask_bits;
+    const auto zeros = static_cast<std::size_t>(std::count(data, data + count, 0ULL));
+    if (zeros <= metadata) return count;
+    std::array<std::uint64_t, (largest_block + mask_bits - 1) / mask_bits> mask;
+    std::fill_n(mask.begin(), metadata - 1, 0ULL);
+    std::size_t nonzero = 0;
+    for (std::size_t item = 0; item < count; ++item) {
+      if (data[item] == 0) continue;
+      mask[item / mask_bits] |= std::uint64_t{1} << (item % mask_bits);
+      data[nonzero++] = data[item];
+    }
+    std::memmove(data + metadata, data, nonzero * sizeof(*data));
+    data[0] = sparse_tag;
+    std::copy_n(mask.begin(), metadata - 1, data + 1);
+    return metadata + nonzero;
+  }
+#endif
+
   Work visit(const Sink& sink) const {
     Work work;
     Scratch scratch;
     auto cursors = cache_offsets;
+#ifdef __EMSCRIPTEN__
+    std::uint64_t spilled_quartets = 0;
+    if (cache_ready)
+      disk.rewind_read();
+    else
+      disk.restart_write();
+#endif
     for (std::size_t row = 0; row < pairs.size(); ++row) {
       const auto& bra = pairs[row];
       const auto end = live_end(row);
@@ -2351,21 +2411,73 @@ struct CoulombShellStream::Impl {
         const auto rank = prefix_cache ? 0 : bra.cost_class + ket.cost_class;
         auto& cursor = cursors[rank];
         const bool retained = cache && count <= cache_ends[rank] - cursor;
+#ifdef __EMSCRIPTEN__
+        std::span<double> spill;
+        if (!retained) {
+          if (cache_ready) {
+            const auto values = disk.take(count);
+            if (!values.empty()) {
+              std::size_t item = 0;
+              for_each_shell_orbit(public_offsets, shells,
+                                   [&](const auto& ao) { sink(ao, values[item++]); });
+              ++spilled_quartets;
+              continue;
+            }
+          } else {
+            spill = disk.append(count);
+          }
+        }
+        if (cache_ready && retained && cache[cursor] == sparse_tag) {
+          const auto* block = cache.get() + cursor;
+          const auto* masks = block + 1;
+          cursor += 1 + (count + mask_bits - 1) / mask_bits;
+          std::size_t item = 0;
+          for_each_shell_orbit(public_offsets, shells, [&](const auto& ao) {
+            const bool live = (masks[item / mask_bits] >> (item % mask_bits)) & 1U;
+            ++item;
+            sink(ao, live ? std::bit_cast<double>(cache[cursor++]) : 0.0);
+          });
+          ++work.compressed_quartets;
+          ++work.cached_quartets;
+          continue;
+        }
+#endif
         if (cache_ready && retained) {
-          for_each_shell_orbit(public_offsets, shells,
-                               [&](const auto& ao) { sink(ao, cache[cursor++]); });
+          for_each_shell_orbit(public_offsets, shells, [&](const auto& ao) {
+            sink(ao, std::bit_cast<double>(cache[cursor++]));
+          });
           ++work.cached_quartets;
         } else {
+#ifdef __EMSCRIPTEN__
+          const auto begin = cursor;
+          std::size_t item = 0;
+#endif
           evaluate(shells, scratch, [&](const auto& ao, double eri) {
-            if (retained) cache[cursor++] = eri;
+            if (retained) cache[cursor++] = std::bit_cast<CacheWord>(eri);
+#ifdef __EMSCRIPTEN__
+            if (retained && cache[cursor - 1] == sparse_tag)
+              throw std::runtime_error("nonfinite shell direct Coulomb integral");
+            if (!spill.empty()) spill[item++] = eri;
+#endif
             sink(ao, eri);
           });
+#ifdef __EMSCRIPTEN__
+          if (retained) {
+            const auto length = compress_block(cache.get() + begin, count);
+            cursor = begin + length;
+            if (length < count) ++work.compressed_quartets;
+          }
+#endif
           ++work.computed_quartets;
           work.computed_primitive_quartets +=
               std::uint64_t{bra.primitive_pairs} * ket.primitive_pairs;
         }
       }
     }
+#ifdef __EMSCRIPTEN__
+    if (!cache_ready) disk.finish_write();
+    runtime::df_progress::number("disk_replayed_shell_quartets", spilled_quartets);
+#endif
     cache_ready = true;
     return work;
   }
@@ -2378,9 +2490,12 @@ struct CoulombShellStream::Impl {
   double cutoff;
   std::size_t cache_capacity{};
   std::array<std::size_t, cost_classes> cache_offsets{}, cache_ends{};
-  std::unique_ptr<double[]> cache;
+  std::unique_ptr<CacheWord[]> cache;
   bool prefix_cache{};
   mutable bool cache_ready{};
+#ifdef __EMSCRIPTEN__
+  mutable web_eri_scratch::Blocks disk;
+#endif
 };
 
 CoulombShellStream::CoulombShellStream(const core::System& system, double cutoff,
@@ -2389,7 +2504,12 @@ CoulombShellStream::CoulombShellStream(const core::System& system, double cutoff
 CoulombShellStream::~CoulombShellStream() = default;
 std::size_t CoulombShellStream::basis() const noexcept { return impl_->basis(); }
 std::size_t CoulombShellStream::capacity_bytes() const noexcept {
-  return impl_->cache_capacity * sizeof(double) + impl_->pairs.capacity() * sizeof(Impl::Pair);
+  auto bytes = impl_->cache_capacity * sizeof(Impl::CacheWord) +
+               impl_->pairs.capacity() * sizeof(Impl::Pair);
+#ifdef __EMSCRIPTEN__
+  bytes += impl_->disk.resident_bytes();
+#endif
+  return bytes;
 }
 CoulombShellStream::Work CoulombShellStream::visit(const Sink& sink) const {
   return impl_->visit(sink);

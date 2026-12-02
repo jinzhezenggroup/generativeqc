@@ -10,12 +10,14 @@
 
 #include "runtime/host_component_trace.hpp"
 #include "runtime/resource_usage.hpp"
+#include "runtime/web_job_progress.hpp"
 #include "scf/fock_prepared.hpp"
 #include "scf/gradient/hf_gradient.hpp"
 #include "scf/initial_guess/density.hpp"
 #include "scf/reference/mean_field.hpp"
 #include "scf/solver/diis.hpp"
 #include "scf/solver/final_state.hpp"
+#include "scf/solver/orbital_preview.hpp"
 #include "scf/solver/proposal_control.hpp"
 #include "solver/self_consistent.hpp"
 
@@ -185,11 +187,16 @@ void finalize_scf(const PreparedFockPlan& plan, const integrals::IntegralData& i
   final_fock = build_fock(plan, ints.hcore, density);
   result.energy = electronic_energy(density, ints.hcore, final_fock) + ints.nuclear_repulsion;
   if (compute_forces) {
+    runtime::web_job_progress::report(runtime::web_job_progress::Phase::Forces);
     const Matrix weighted = reference::physical_weighted_density(density, final_fock, n, 2.0);
     result.forces =
         gradient::analytic_forces(ints, density, weighted, plan.energy_derivative(density));
   }
   result.density = density;
+  orbital_preview::record(plan.system(), {occupied}, [&] {
+    return std::array{diagonalize(plan, final_fock, ints, orthogonalizer,
+                                  PreparedFockPlan::EigenUse::Finalization, target_eigen)};
+  });
 }
 
 std::uint64_t next_host_final_state_epoch() {
@@ -250,7 +257,12 @@ unsigned finalize_uhf(const PreparedFockPlan& plan, const integrals::IntegralDat
     alpha_fock = std::move(selected.state->fock[0]);
     beta_fock = std::move(selected.state->fock[1]);
     result.energy = selected.state->diagnostic.energy;
-    if (options.export_physical_reference) {
+    if (!options.export_physical_reference) {
+      orbital_preview::record(plan.system(), {alpha_occupied, beta_occupied}, [&] {
+        return std::array{std::move(selected.state->orbitals[0]),
+                          std::move(selected.state->orbitals[1])};
+      });
+    } else {
       auto reference = std::make_shared<hf::UnrestrictedPhysicalReference>();
       reference->nbf = n;
       reference->nocc = {alpha_occupied, beta_occupied};
@@ -273,10 +285,12 @@ unsigned finalize_uhf(const PreparedFockPlan& plan, const integrals::IntegralDat
       core::validate_electronic_reference_shape(reference->electronic_reference());
       result.unrestricted_reference = std::move(reference);
     }
-    if (options.compute_forces)
+    if (options.compute_forces) {
+      runtime::web_job_progress::report(runtime::web_job_progress::Phase::Forces);
       result.forces = gradient::analytic_uhf_forces(
           ints, alpha_density, beta_density, selected.state->weighted_density[0],
           selected.state->weighted_density[1], plan.energy_derivative(alpha_density, beta_density));
+    }
   } else {
     alpha_density = density_from_orbitals(alpha_orbitals.vectors, n, alpha_occupied, 1.0);
     beta_density = density_from_orbitals(beta_orbitals.vectors, n, beta_occupied, 1.0);
@@ -286,6 +300,12 @@ unsigned finalize_uhf(const PreparedFockPlan& plan, const integrals::IntegralDat
     result.energy =
         uhf_electronic_energy(alpha_density, beta_density, ints.hcore, alpha_fock, beta_fock) +
         ints.nuclear_repulsion;
+    orbital_preview::record(plan.system(), {alpha_occupied, beta_occupied}, [&] {
+      return std::array{diagonalize(plan, alpha_fock, ints, orthogonalizer,
+                                    PreparedFockPlan::EigenUse::Finalization, target_eigen),
+                        diagonalize(plan, beta_fock, ints, orthogonalizer,
+                                    PreparedFockPlan::EigenUse::Finalization, target_eigen)};
+    });
   }
   result.density = concatenate(alpha_density, beta_density);
   return physical_fock_builds;
@@ -383,6 +403,8 @@ ScfResult run_rhf_host_plan(const core::System& system, const ScfOptions& option
       },
       [&](const ::generativeqc::solver::SelfConsistentProgress& progress, const RhfEvaluation&) {
         result.iterations = progress.iteration;
+        runtime::web_job_progress::report(runtime::web_job_progress::Phase::ScfIteration,
+                                          progress.iteration);
         result.energy = progress.energy;
         result.energy_change = progress.energy_change;
         result.density_rms = progress.state_rms;
@@ -525,6 +547,8 @@ ScfResult run_uhf_host_plan(const core::System& system, const ScfOptions& option
       },
       [&](const ::generativeqc::solver::SelfConsistentProgress& progress, const UhfEvaluation&) {
         result.iterations = progress.iteration;
+        runtime::web_job_progress::report(runtime::web_job_progress::Phase::ScfIteration,
+                                          progress.iteration);
         result.energy = progress.energy;
         result.energy_change = progress.energy_change;
         result.density_rms = progress.state_rms;

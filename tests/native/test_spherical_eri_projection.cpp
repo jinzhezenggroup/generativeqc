@@ -223,6 +223,55 @@ void check_packed_fock(const System& system, const generativeqc::integrals::Inte
   }
 }
 
+void exercise_shell_direct() {
+  using namespace generativeqc::scf;
+  using generativeqc::integrals::CoulombShellStream;
+  for (auto representation : {GENERATIVEQC_BASIS_CARTESIAN, GENERATIVEQC_BASIS_SPHERICAL}) {
+    auto system = fixture(false, true, true);
+    system.basis_representation = representation;
+    // Suppress inter-fragment overlaps but retain long-range Coulomb coupling.
+    for (std::size_t index = 0; index < system.atoms.size(); ++index)
+      system.atoms[index].position[0] += 55.0 * static_cast<double>(index);
+    const auto dense = build_integrals(system, false);
+    const auto matrix = dense.nbf * dense.nbf;
+    std::vector<double> alpha(matrix), beta(matrix);
+    for (std::size_t item = 0; item < matrix; ++item) {
+      alpha[item] = static_cast<double>(item % 23) / 47.0 - 0.25;
+      beta[item] = static_cast<double>(item % 17) / 67.0 - 0.125;
+    }
+    CoulombShellStream uncached(system, 0.0, 0);
+    CoulombShellStream cached(system, 1e-12, 512);
+    const auto cold = cached.visit([](const auto&, double) {});
+    const auto warm = cached.visit([](const auto&, double) {});
+    require(cold.screened_quartets > 0 && cold.computed_quartets > 0 && cold.cached_quartets == 0,
+            "screened direct source did not exercise cold screening");
+    require(warm.screened_quartets == cold.screened_quartets && warm.cached_quartets > 0 &&
+                warm.computed_quartets > 0 &&
+                warm.computed_quartets + warm.cached_quartets == cold.computed_quartets,
+            "bounded direct cache did not preserve screened shell work");
+    const auto compare = [](auto const& actual, auto const& reference) {
+      require(actual.size() == reference.size(), "shell direct J/K shape mismatch");
+      for (std::size_t index = 0; index < actual.size(); ++index)
+        close(actual[index], reference[index], "shell direct J/K differs from dense contraction");
+    };
+    for (auto spin : {FockSpin::Restricted, FockSpin::Unrestricted}) {
+      auto spec = make_hf_fock_spec(spin);
+      spec.derivative_order = 0;
+      const auto strategy = resolve_fock_build(spec, FockBackend::Cpu);
+      const auto secondary = spin == FockSpin::Unrestricted ? std::span<const double>(beta)
+                                                            : std::span<const double>();
+      const auto reference =
+          build_exact_direct_jk(strategy, dense.nbf, dense.eri, alpha, secondary);
+      for (const auto* source : {&uncached, &cached}) {
+        const auto actual = build_shell_direct_jk(strategy, *source, alpha, secondary);
+        compare(actual.coulomb, reference.coulomb);
+        compare(actual.exchange_alpha, reference.exchange_alpha);
+        compare(actual.exchange_beta, reference.exchange_beta);
+      }
+    }
+  }
+}
+
 void exercise(bool four_d, bool reversed, bool with_f = false) {
   const auto system = fixture(four_d, reversed, with_f);
   auto cartesian_system = system;
@@ -235,6 +284,17 @@ void exercise(bool four_d, bool reversed, bool with_f = false) {
               one_electron.nbf == actual.nbf && one_electron.ncoord == 0,
           "skip-ERI spherical preparation changed one-electron output or retained ERIs");
   auto cartesian = build_integrals(cartesian_system, false);
+  const auto cartesian_basis = cartesian.nbf;
+  const auto cartesian_packed = generativeqc::integrals::build_packed_coulomb_eri(
+      cartesian_system,
+      generativeqc::integrals::PackedSphericalEri::required_bytes(cartesian_basis));
+  for (std::size_t first = 0; first < cartesian_basis; ++first)
+    for (std::size_t second = 0; second < cartesian_basis; ++second)
+      for (std::size_t third = 0; third < cartesian_basis; ++third)
+        for (std::size_t fourth = 0; fourth < cartesian_basis; ++fourth)
+          require(cartesian_packed.value(first, second, third, fourth) ==
+                      cartesian.eri[index(first, second, third, fourth, cartesian_basis)],
+                  "packed Cartesian source differs from dense orbit publication");
   // The generic transform's legacy metadata contract carries the physical
   // coordinate count even when every optional derivative array is absent.
   cartesian.ncoord = system.atoms.size() * 3;
@@ -249,12 +309,12 @@ void exercise(bool four_d, bool reversed, bool with_f = false) {
   const auto packed_bytes = generativeqc::integrals::PackedSphericalEri::required_bytes(n);
   bool refused = false;
   try {
-    (void)generativeqc::integrals::build_packed_spherical_eri(system, packed_bytes - 1);
+    (void)generativeqc::integrals::build_packed_coulomb_eri(system, packed_bytes - 1);
   } catch (const std::length_error&) {
     refused = true;
   }
   require(refused, "packed spherical source did not enforce its reservation");
-  const auto packed = generativeqc::integrals::build_packed_spherical_eri(system, packed_bytes);
+  const auto packed = generativeqc::integrals::build_packed_coulomb_eri(system, packed_bytes);
   require(packed.basis() == n && packed.values().size_bytes() == packed_bytes,
           "packed spherical source extent changed");
   check_packed_fock(system, actual, packed);
@@ -436,6 +496,7 @@ int main() {
     for (bool four_d : {false, true})
       for (bool reversed : {false, true}) exercise(four_d, reversed);
     for (bool reversed : {false, true}) exercise(false, reversed, true);
+    exercise_shell_direct();
     exercise_f_derivatives();
     exercise_asymmetric_adapter();
     exercise_distinct_f_shells();

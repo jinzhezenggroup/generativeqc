@@ -1,0 +1,74 @@
+name: Web workbench Pages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - 'examples/web/**'
+      - '.github/workflows/web-pages.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-workbench-pages
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: '0.10.7'
+          python-version: '3.11'
+      - name: Prepare build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache ninja-build
+          uv venv --python 3.11
+          uv pip install --python .venv/bin/python numpy
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: emscripten-core/emsdk
+          ref: b2436aafa7351ee1b581f15841f1b45ed716a279 # 4.0.21
+          path: .emsdk
+          persist-credentials: false
+      - name: Build and package WASM
+        run: |
+          .emsdk/emsdk install 4.0.21
+          .emsdk/emsdk activate 4.0.21
+          source .emsdk/emsdk_env.sh
+          export CCACHE_BASEDIR="$PWD"
+          ccache --version
+          emcmake cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DPython3_EXECUTABLE="$PWD/.venv/bin/python" \
+            -DGENERATIVEQC_BUILD_WEB=ON -DGENERATIVEQC_BUILD_CLI=OFF \
+            -DGENERATIVEQC_BUILD_TESTS=OFF -DGENERATIVEQC_ENABLE_CUDA=OFF \
+            -DGENERATIVEQC_ENABLE_HOST_KS_RESPONSE=OFF -DGENERATIVEQC_ENABLE_HOST_HESSIAN_AOT_LEAVES=OFF \
+            -DGENERATIVEQC_CPU_LINALG_PROVIDER=scalar
+          cmake --build build-web --target generativeqc_web generativeqc_web_size
+          node examples/web/eri-scratch-smoke.mjs
+          node examples/web/vibration-smoke.mjs
+          .venv/bin/python examples/web/package-pages.py build-web/examples/web/site dist
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: generativeqc-pages
+          path: dist/
+          compression-level: 0
+      - name: Deploy to production Pages
+        if: vars.CLOUDFLARE_PAGES_DEPLOY == 'true' && (github.ref == 'refs/heads/master' || github.event_name == 'release')
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          : "${CLOUDFLARE_ACCOUNT_ID:?Set CLOUDFLARE_ACCOUNT_ID to enable Pages publishing}"
+          : "${CLOUDFLARE_API_TOKEN:?Set CLOUDFLARE_API_TOKEN to enable Pages publishing}"
+          npx --yes wrangler@4.154.0 pages deploy dist --project-name generativeqc --branch master

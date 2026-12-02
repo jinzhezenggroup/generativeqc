@@ -1,0 +1,95 @@
+import {elements} from "./molecule.mjs";
+import {orbitalRows} from "./orbitals.mjs";
+
+const fixed = value => Number.isFinite(value) ? value.toFixed(10) : "—";
+const sci = value => Number.isFinite(value) ? value.toExponential(5) : "—";
+
+function coordinateLines(numbers, coordinates, render = fixed) {
+  return numbers.map((number, index) => `${String(index + 1).padStart(4)}  ${elements[number].padEnd(2)}  ` +
+    coordinates.slice(3 * index, 3 * index + 3).map(value => render(value).padStart(16)).join(" "));
+}
+
+/** A plain-text report of the exact input and actual native outputs, not a Gaussian file. */
+export function makeJobLog(job, {result, duration, state, error}) {
+  const lines = ["GenerativeQC / WASM FP64", `Status: ${state}`, `Wall time (s): ${fixed(duration)}`,
+    `Job: ${job.optimize ? "Cartesian optimization (analytic forces)" : job.withForces ? "Single point + analytic forces" : "Single point"}`,
+    `Method: ${job.method.toUpperCase()}`, `Basis: ${job.basis || "method built-in"}`,
+    `Charge: ${job.charge}   Spin multiplicity: ${job.multiplicity}   Atoms: ${job.numbers.length}`];
+  if (job.grid !== undefined) lines.push(`DFT quadrature level: ${job.grid}`);
+  if (job.vibrationTemperature !== undefined) lines.push(`Vibrational analysis temperature: ${job.vibrationTemperature} K`);
+  if (job.auxiliaryBasis) lines.push(`Correlation fitting basis: ${job.auxiliaryBasis} (RHF not fitted)`);
+  if (job.basisRepresentation) lines.push(`BSE data version: ${job.basisVersion}   AO representation: ${job.basisRepresentation}`);
+  lines.push("", "Input orientation (Å)", ...coordinateLines(job.numbers, job.coordinates));
+  if (error) lines.push("", `Diagnostic: ${error}`);
+  if (!result) return lines.join("\n") + "\n";
+  lines.push(`WASM job time (s): ${fixed(result.wasmSeconds)}`);
+  if (result.vibrationError) lines.push(`Vibrational analysis failed: ${result.vibrationError}`);
+  if (result.vibrations) {
+    const {temperatureK, stepBohr, rigidCount, asymmetry, modes, thermo,
+      stationary, maxForceEhBohr, forceToleranceEhBohr} = result.vibrations;
+    lines.push("", stationary ? "Harmonic vibrations (central differences of analytic forces)" :
+      "Projected curvature (nonstationary geometry; central differences of analytic forces)",
+      `Central maximum atomic force (Eh/Bohr): ${sci(maxForceEhBohr)}   Stationarity threshold: ${sci(forceToleranceEhBohr)}`,
+      `Displacement (Bohr): ${stepBohr}   Projected rigid modes: ${rigidCount}`,
+      `Raw Hessian asymmetry (Eh/Bohr^2): ${sci(asymmetry)}`,
+      ...modes.map(({frequencyCm1}, index) => `  ${index + 1}  ${fixed(Math.abs(frequencyCm1))}${frequencyCm1 < 0 ? "i" : ""} cm^-1`));
+    if (thermo) lines.push(`Vibrational contributions only at ${temperatureK} K`,
+      `ZPE: ${fixed(thermo.zpeKJMol)} kJ/mol   U: ${fixed(thermo.internalKJMol)} kJ/mol   A: ${fixed(thermo.helmholtzKJMol)} kJ/mol`,
+      `S: ${fixed(thermo.entropyJMolK)} J/(mol K)   Cv: ${fixed(thermo.cvJMolK)} J/(mol K)`);
+    else lines.push(stationary ? "Full harmonic vibrational thermochemistry is unavailable for this spectrum or temperature." :
+      "Harmonic vibrational thermochemistry withheld: central forces exceed the stationarity threshold.");
+  }
+  const {ks, correlation, geometryEvaluations, scfPhysicalRms, electronicIterations, integralScratch} = result.diagnostics;
+  if (integralScratch) {
+    const mib = bytes => (bytes / 2**20).toFixed(1);
+    lines.push(`Local integral scratch (MiB): wrote ${mib(integralScratch.writtenBytes)}, read ${mib(integralScratch.readBytes)}`);
+    if (integralScratch.failures) lines.push("Local integral scratch I/O failed; missing blocks were recomputed.");
+  }
+  lines.push("", `Final total energy (Eh): ${fixed(result.energy)}`, `Final electronic iterations: ${electronicIterations}`);
+  if (!result.optimized) lines.push(`Method convergence RMS: ${sci(result.residual)}`);
+  if (scfPhysicalRms != null) lines.push(`Physical SCF residual RMS (FDS-SDF): ${sci(scfPhysicalRms)}`);
+  if (ks) {
+    lines.push("", "Kohn–Sham diagnostics", `Required AO order: ${ks.requiredAoOrder}   Grid points: ${ks.gridPoints}   Fock builds: ${ks.fockBuilds}`,
+      `Electron trace Tr(DS), reported channels: ${ks.electrons.map(fixed).join("  ")}`,
+      "Final KS energy terms (Eh; extra corrections may not be itemized)",
+      `Nuclear repulsion: ${fixed(ks.nuclear)}   One-electron: ${fixed(ks.oneElectron)}`,
+      `Hartree: ${fixed(ks.hartree)}   XC incl. exact exchange: ${fixed(ks.xc)}`,
+      "", "Physical KS iterations (sum of reported KS terms, Eh)", "Cycle        KS term sum           |ΔE|       Density RMS max     Physical RMS max",
+      ...ks.history.map(([cycle, energy, change, density, physical]) => [String(cycle), fixed(energy), sci(change), sci(density), sci(physical)]
+        .map((value, index) => value.padStart([5, 19, 15, 19, 20][index])).join("")));
+  }
+  if (correlation) {
+    lines.push("", "Post-HF diagnostics", `Reference energy (Eh): ${fixed(correlation.referenceEnergy)}`,
+      `Total correlation energy (Eh): ${fixed(result.energy - correlation.referenceEnergy)}`,
+      `Reference residual: ${sci(correlation.referenceResidual)}`);
+    if (correlation.ccIterations) {
+      lines.push(`CCSD iterations: ${correlation.ccIterations}   CCSD correlation (Eh): ${fixed(correlation.ccCorrelation)}`,
+        `Singles residual max: ${sci(correlation.singlesResidual)}   Doubles residual max: ${sci(correlation.doublesResidual)}`);
+      if (correlation.triples != null) lines.push(`(T) correction (Eh): ${fixed(correlation.triples)}`);
+    } else lines.push(`Opposite-spin (Eh): ${fixed(correlation.oppositeSpin)}   Same-spin (Eh): ${fixed(correlation.sameSpin)}`);
+  }
+  if (result.orbitals) {
+    lines.push("", "Canonical molecular orbitals (Eh)");
+    result.orbitals.channels.forEach((channel, spin) => {
+      lines.push(result.orbitals.channels.length === 1 ? "Spatial orbitals" : ["Alpha spin", "Beta spin"][spin],
+        "      MO      Occupation             Energy     Frontier",
+        ...orbitalRows(result.orbitals, spin).map(({index, electrons, energy, frontier}) =>
+          `${String(index + 1).padStart(8)}${String(electrons).padStart(16)}${fixed(energy).padStart(19)}     ${frontier}`));
+    });
+  }
+  if (result.optimized) {
+    lines.push("", `Accepted optimization steps: ${result.iterations}   Force evaluations: ${geometryEvaluations.length}`,
+      `Final maximum atomic force (Eh/Bohr): ${sci(result.residual)}`,
+      "Optimization evaluations (including line-search trials)", " Eval             Energy (Eh)    Max force (Eh/Bohr)",
+      ...geometryEvaluations.map(([energy, force], index) => `${String(index + 1).padStart(5)} ${fixed(energy).padStart(22)} ${sci(force).padStart(22)}`),
+      "", "Optimized orientation (Å)", ...coordinateLines(job.numbers, result.coordinates));
+  }
+  if (result.forces) {
+    const norms = job.numbers.map((_, index) => Math.hypot(...result.forces.slice(3 * index, 3 * index + 3)));
+    const maximum = norms.reduce((largest, value) => Math.max(largest, value), 0);
+    const rms = Math.sqrt(norms.reduce((sum, value) => sum + value * value, 0) / (3 * norms.length));
+    lines.push("", "Analytic forces -dE/dR (Eh/Bohr)", `Maximum atom norm: ${sci(maximum)}   Cartesian RMS: ${sci(rms)}`,
+      ...coordinateLines(job.numbers, result.forces, sci));
+  }
+  return lines.join("\n") + "\n";
+}

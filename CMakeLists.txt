@@ -102,10 +102,19 @@ if(GENERATIVEQC_ENABLE_HOST_KS_HESSIAN)
 endif()
 option(GENERATIVEQC_BUILD_TESTS "Build native tests" ON)
 option(GENERATIVEQC_BUILD_CLI "Build the Python-free native command-line executable" ON)
+option(GENERATIVEQC_BUILD_WEB "Build the single-threaded Emscripten browser demo" OFF)
 option(GENERATIVEQC_MONOLITHIC_CLI
        "Link the native CLI to the static GenerativeQC core (external providers remain dynamic)" OFF)
 option(GENERATIVEQC_PYTHON_WHEEL
        "Install one unversioned shared library for a Python wheel" OFF)
+if(GENERATIVEQC_BUILD_WEB)
+  if(NOT EMSCRIPTEN OR GENERATIVEQC_ENABLE_CUDA OR GENERATIVEQC_BUILD_CLI OR
+     GENERATIVEQC_BUILD_TESTS OR GENERATIVEQC_PYTHON_WHEEL OR GENERATIVEQC_MONOLITHIC_CLI)
+    message(FATAL_ERROR "The web demo requires Emscripten and a CPU-only, non-CLI build without native tests or Python wheels")
+  endif()
+  # The public ABI turns native C++ exceptions into status codes, including in WASM.
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fexceptions>")
+endif()
 option(GENERATIVEQC_BUNDLE_XTB_OPENBLAS
        "Bundle the reviewed private LP64 OpenBLAS provider for GFN2 wheels"
        ${GENERATIVEQC_PYTHON_WHEEL})
@@ -375,7 +384,9 @@ endif()
 # builds can instead link the same C++/CUDA core into the native CLI, avoiding a
 # second GenerativeQC runtime DSO. CUDA toolkit, driver and system providers
 # are intentionally not presented as a fully static Linux executable.
-if(GENERATIVEQC_MONOLITHIC_CLI)
+if(GENERATIVEQC_BUILD_WEB)
+  add_library(generativeqc STATIC)
+elseif(GENERATIVEQC_MONOLITHIC_CLI)
   if(NOT GENERATIVEQC_BUILD_CLI OR GENERATIVEQC_PYTHON_WHEEL)
     message(FATAL_ERROR
       "GENERATIVEQC_MONOLITHIC_CLI requires the native CLI and is not a wheel build")
@@ -516,6 +527,10 @@ if(GENERATIVEQC_ENABLE_HOST_KS_HESSIAN)
   # Standalone targets that compile the same source keep the force-only leaf.
   target_compile_definitions(generativeqc_host_integrals PRIVATE
     GENERATIVEQC_LINKED_HOST_ERI_FIRST=1)
+endif()
+
+if(GENERATIVEQC_BUILD_WEB)
+  add_subdirectory(examples/web)
 endif()
 
 set_target_properties(generativeqc PROPERTIES OUTPUT_NAME generativeqc)

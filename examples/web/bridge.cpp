@@ -1,0 +1,626 @@
+#include <emscripten.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <exception>
+#include <iomanip>
+#include <iterator>
+#include <limits>
+#include <numeric>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "dft/ao_grid.hpp"
+#include "generativeqc/generativeqc.hpp"
+#include "generativeqc/geometry_optimizer.hpp"
+#include "generativeqc/ks.hpp"
+#include "methods/generated_method_manifest.hpp"
+#include "methods/named_ks_catalog.hpp"
+#include "runtime/web_job_progress.hpp"
+#include "scf/solver/orbital_preview.hpp"
+#include "vibrations.hpp"
+
+namespace {
+
+using generativeqc::CalculationResult;
+constexpr double bohr_per_angstrom = 1.8897261259077822;
+std::string last_error;
+std::string last_diagnostics;
+
+namespace named_ks = generativeqc::methods::named_ks;
+namespace native_methods = generativeqc::methods::generated;
+namespace orbital_preview = generativeqc::scf::orbital_preview;
+namespace job_progress = generativeqc::runtime::web_job_progress;
+
+EM_JS(void, publish_job_progress, (int phase, unsigned count), {
+  var report = Module['onJobProgress'];
+  if (report) report(phase, count);
+});
+
+void forward_job_progress(job_progress::Phase phase, std::size_t count) noexcept {
+  publish_job_progress(static_cast<int>(phase), static_cast<unsigned>(count));
+}
+
+// The legacy DFT enums have conservative, energy-only static metadata. Use
+// their exact named graphs so the grid and the prepared force domain both apply.
+constexpr std::array legacy_ks_names{
+    std::pair{"lda-rks", "lda_xc_pw-rks"},
+    std::pair{"lda-uks", "lda_xc_pw-uks"},
+    std::pair{"pbe-d4-rks", "pbe-d4(bj-eeq-atm)-rks"},
+    std::pair{"pbe-d4-uks", "pbe-d4(bj-eeq-atm)-uks"},
+};
+
+const named_ks::Method* web_ks_method(std::string_view name) noexcept {
+  if (const auto* method = named_ks::find_method(name)) return method;
+  for (const auto& [alias, canonical] : legacy_ks_names)
+    if (name == alias) return named_ks::find_method(canonical);
+  return nullptr;
+}
+
+struct OrbitalSnapshot {
+  std::optional<generativeqc::dft::AoBasis> basis;
+  std::vector<std::size_t> occupied;
+  std::vector<generativeqc::scf::reference::EigenResult> channels;
+};
+std::optional<OrbitalSnapshot> last_orbitals;
+
+/** Retain only the basis evaluator and canonical orbitals, not a prepared SCF or Fock plan. */
+void save_orbitals(const generativeqc::core::System& system, std::span<const std::size_t> occupied,
+                   std::span<generativeqc::scf::reference::EigenResult> channels) {
+  OrbitalSnapshot snapshot;
+  for (std::size_t spin = 0; spin < channels.size(); ++spin) {
+    const auto& channel = channels[spin];
+    const auto count = channel.values.size();
+    if (!count || channel.vectors.size() / count != count || channel.vectors.size() % count ||
+        occupied[spin] > count ||
+        !std::ranges::all_of(channel.values, [](double value) { return std::isfinite(value); }))
+      return;
+  }
+  // The AO jet owner is qualified through f. An HF basis with higher shells
+  // can still publish its complete energies/occupations without a volume.
+  if (std::ranges::all_of(system.shells,
+                          [](const auto& shell) { return shell.angular_momentum <= 3; }))
+    snapshot.basis.emplace(system);
+  snapshot.occupied.assign(occupied.begin(), occupied.end());
+  snapshot.channels.assign(std::make_move_iterator(channels.begin()),
+                           std::make_move_iterator(channels.end()));
+  last_orbitals.emplace(std::move(snapshot));
+}
+
+/** Make nonfinite native sentinels explicit rather than emitting invalid JSON. */
+void number(std::ostream& out, double value) {
+  if (std::isfinite(value))
+    out << value;
+  else
+    out << "null";
+}
+
+void append_orbitals(std::ostream& out, const OrbitalSnapshot& snapshot) {
+  out << ",\"orbitals\":{\"canSample\":" << (snapshot.basis ? "true" : "false")
+      << ",\"channels\":[";
+  for (std::size_t spin = 0; spin < snapshot.channels.size(); ++spin) {
+    if (spin) out << ',';
+    out << "{\"occupied\":" << snapshot.occupied[spin] << ",\"energies\":[";
+    const auto& energies = snapshot.channels[spin].values;
+    for (std::size_t orbital = 0; orbital < energies.size(); ++orbital) {
+      if (orbital) out << ',';
+      number(out, energies[orbital]);
+    }
+    out << "]}";
+  }
+  out << "]}";
+}
+
+void append_ks(std::ostream& out, const generativeqc::KsDiagnostics& ks) {
+  const auto& summary = ks.summary;
+  out << ",\"ks\":{\"gridPoints\":" << summary.grid_points
+      << ",\"fockBuilds\":" << summary.fock_builds
+      << ",\"requiredAoOrder\":" << summary.required_ao_order << ",\"electrons\":[";
+  number(out, summary.electrons[0]);
+  out << ',';
+  number(out, summary.electrons[1]);
+  out << "],\"nuclear\":";
+  number(out, summary.nuclear_energy);
+  out << ",\"oneElectron\":";
+  number(out, summary.one_electron_energy);
+  out << ",\"hartree\":";
+  number(out, summary.hartree_energy);
+  out << ",\"xc\":";
+  number(out, summary.xc_energy);
+  out << ",\"history\":[";
+  bool comma = false;
+  for (const auto& row : ks.iterations) {
+    if (comma) out << ',';
+    comma = true;
+    out << '[' << row.iteration << ',';
+    number(out, row.nuclear_energy + row.one_electron_energy + row.hartree_energy + row.xc_energy);
+    out << ',';
+    if (row.energy_change < 0)
+      out << "null";
+    else
+      number(out, row.energy_change);
+    out << ',';
+    number(out, row.density_change_max);
+    out << ',';
+    number(out, row.physical_residual_max);
+    out << ']';
+  }
+  out << "]}";
+}
+
+void append_correlation(std::ostream& out, const generativeqc_correlation_diagnostic& corr) {
+  out << ",\"correlation\":{\"referenceEnergy\":";
+  number(out, corr.reference_energy);
+  out << ",\"referenceResidual\":";
+  number(out, corr.reference_residual);
+  if (corr.ccsd_iterations) {
+    out << ",\"ccIterations\":" << corr.ccsd_iterations << ",\"ccCorrelation\":";
+    number(out, corr.ccsd_correlation_energy);
+    out << ",\"singlesResidual\":";
+    number(out, corr.ccsd_singles_residual_max);
+    out << ",\"doublesResidual\":";
+    number(out, corr.ccsd_doubles_residual_max);
+    if (corr.ccsd_t_equation_hash[0]) {
+      out << ",\"triples\":";
+      number(out, corr.ccsd_t_triples_energy);
+    }
+  } else {
+    out << ",\"oppositeSpin\":";
+    number(out, corr.opposite_spin_energy);
+    out << ",\"sameSpin\":";
+    number(out, corr.same_spin_energy);
+  }
+  out << '}';
+}
+
+/** Decode the browser's length-delimited template without relying on wasm32 struct packing. */
+class ExternalBasis {
+ public:
+  explicit ExternalBasis(std::span<const double> data) : data_(data) {
+    representation = static_cast<generativeqc_basis_representation>(integer(1));
+    const auto element_count = integer(118);
+    for (unsigned element = 0; element < element_count; ++element) {
+      const auto number = static_cast<int>(integer(118));
+      const auto core = static_cast<int>(integer(117));
+      const auto shell_count = integer();
+      const auto term_count = integer();
+      elements_.push_back(
+          {number, core, extent(shells_.size()), shell_count, extent(ecp_.size()), term_count});
+      for (unsigned index = 0; index < shell_count; ++index) {
+        const auto angular = integer(32);
+        const auto primitives = integer();
+        const auto contractions = integer();
+        const std::uint64_t coefficient_count = std::uint64_t{primitives} * contractions;
+        shells_.push_back({angular, extent(exponents_.size()), primitives,
+                           extent(coefficients_.size()), contractions});
+        const auto exponents = consume(primitives);
+        const auto coefficients = consume(coefficient_count);
+        exponents_.insert(exponents_.end(), exponents.begin(), exponents.end());
+        coefficients_.insert(coefficients_.end(), coefficients.begin(), coefficients.end());
+      }
+      for (unsigned index = 0; index < term_count; ++index) {
+        const auto angular = integer();
+        const auto power = integer();
+        const auto values = consume(2);
+        ecp_.push_back({angular, power, values[0], values[1]});
+      }
+    }
+    if (!data_.empty()) throw std::invalid_argument("Unexpected data after the basis template.");
+  }
+
+  [[nodiscard]] generativeqc_basis_template_descriptor_v1 descriptor() const {
+    return {sizeof(generativeqc_basis_template_descriptor_v1),
+            GENERATIVEQC_ABI_VERSION,
+            elements_.data(),
+            extent(elements_.size()),
+            shells_.data(),
+            extent(shells_.size()),
+            exponents_.data(),
+            extent(exponents_.size()),
+            coefficients_.data(),
+            extent(coefficients_.size()),
+            ecp_.empty() ? nullptr : ecp_.data(),
+            extent(ecp_.size())};
+  }
+
+  generativeqc_basis_representation representation{};
+
+ private:
+  static std::uint32_t extent(std::size_t size) {
+    if (size > std::numeric_limits<std::uint32_t>::max())
+      throw std::invalid_argument("Basis template exceeds the native extent.");
+    return static_cast<std::uint32_t>(size);
+  }
+
+  std::span<const double> consume(std::uint64_t count) {
+    if (count > data_.size()) throw std::invalid_argument("Truncated basis template.");
+    const auto values = data_.first(static_cast<std::size_t>(count));
+    data_ = data_.subspan(values.size());
+    return values;
+  }
+
+  unsigned integer(unsigned maximum = std::numeric_limits<unsigned>::max()) {
+    const double value = consume(1).front();
+    if (!(value >= 0 && value <= maximum && std::trunc(value) == value))
+      throw std::invalid_argument("Invalid integer in basis template.");
+    return static_cast<unsigned>(value);
+  }
+
+  std::span<const double> data_;
+  std::vector<generativeqc_basis_element_template_v1> elements_;
+  std::vector<generativeqc_basis_shell_template_v1> shells_;
+  std::vector<generativeqc_basis_ecp_template_v1> ecp_;
+  std::vector<double> exponents_, coefficients_;
+};
+
+class Model {
+ public:
+  Model(const int* numbers, const double* xyz, unsigned count, int charge, unsigned multiplicity,
+        const char* method, const char* basis, unsigned grid_level,
+        std::span<const double> basis_data, std::span<const double> auxiliary_data)
+      : charge_(charge),
+        multiplicity_(multiplicity),
+        method_(method),
+        basis_(basis),
+        grid_level_(grid_level),
+        context_({sizeof(generativeqc_context_descriptor), GENERATIVEQC_ABI_VERSION, 0,
+                  GENERATIVEQC_BACKEND_CPU_REFERENCE}) {
+    if (!count || !multiplicity || grid_level > 9)
+      throw std::invalid_argument(
+          "Expected atoms, positive multiplicity and a DFT grid level from 0 to 9.");
+    if (!basis_data.empty()) external_.emplace(basis_data);
+    if (!auxiliary_data.empty()) auxiliary_.emplace(auxiliary_data);
+    atoms_.reserve(count);
+    coordinates.reserve(count * 3);
+    for (unsigned atom = 0; atom < count; ++atom) {
+      if (numbers[atom] < 1 || numbers[atom] > 118)
+        throw std::invalid_argument("Invalid atomic number.");
+      atoms_.push_back({numbers[atom], 0, 0, 0});
+      for (unsigned axis = 0; axis < 3; ++axis) {
+        const double value = xyz[atom * 3 + axis];
+        if (!std::isfinite(value * bohr_per_angstrom))
+          throw std::invalid_argument("Invalid XYZ coordinate in Å.");
+        coordinates.push_back(value * bohr_per_angstrom);
+      }
+    }
+  }
+
+  /** Evaluate one geometry using the same native method owners as the desktop CLI. */
+  CalculationResult evaluate(std::span<const double> xyz, bool forces,
+                             bool capture_outputs = true) {
+    job_progress::report(job_progress::Phase::Preparation);
+    for (std::size_t atom = 0; atom < atoms_.size(); ++atom) {
+      atoms_[atom].x = xyz[atom * 3];
+      atoms_[atom].y = xyz[atom * 3 + 1];
+      atoms_[atom].z = xyz[atom * 3 + 2];
+    }
+    const bool xtb = method_ == "gfn2-xtb";
+    const auto* named = web_ks_method(method_);
+    generativeqc_system_descriptor descriptor{};
+    descriptor.struct_size = sizeof(descriptor);
+    descriptor.abi_version = GENERATIVEQC_ABI_VERSION;
+    descriptor.atoms = atoms_.data();
+    descriptor.atom_count = static_cast<unsigned>(atoms_.size());
+    descriptor.charge = charge_;
+    descriptor.multiplicity = multiplicity_;
+    auto system = [&] {
+      if (external_) {
+        if (xtb || (named && named->bound_basis))
+          throw std::invalid_argument(
+              "This method requires its own basis; external basis data is not used.");
+        return generativeqc::System(context_, atoms_, external_->descriptor(), charge_,
+                                    multiplicity_, external_->representation);
+      }
+      if (xtb) return generativeqc::System(context_, descriptor);
+      if (named && named->bound_basis && (basis_.empty() || basis_ == named->basis_name)) {
+        const generativeqc_named_ks_descriptor selection{
+            sizeof(selection), GENERATIVEQC_ABI_VERSION, named->name.data(), nullptr, 256ull << 20};
+        return generativeqc::System(context_, atoms_, selection, charge_, multiplicity_);
+      }
+      return generativeqc::System(context_, atoms_, basis_, charge_, multiplicity_);
+    }();
+    auto options = generativeqc::default_method_descriptor(
+        named ? (named->spin == 2 ? "pbe-uks" : "pbe-rks") : method_);
+    if (xtb) {
+      options.max_iterations = 250;
+      options.diis_history = 8;
+      options.energy_tolerance = 1e-10;
+      options.density_tolerance = 1e-8;
+    }
+    if (!capture_outputs) {
+      options.energy_tolerance = std::min(options.energy_tolerance, 1e-11);
+      options.density_tolerance = std::min(options.density_tolerance, 1e-9);
+    }
+    std::optional<generativeqc::System> auxiliary_system;
+    if (options.method == GENERATIVEQC_METHOD_DF_RCCSD_T) {
+      if (!auxiliary_)
+        throw std::invalid_argument("DF-CCSD(T) requires an explicit auxiliary fitting basis.");
+      // Rebuild on the current geometry for every optimization trial.
+      auxiliary_system.emplace(context_, atoms_, auxiliary_->descriptor(), charge_, multiplicity_,
+                               auxiliary_->representation);
+      options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
+      options.density_fitting_auxiliary_basis = auxiliary_system->get();
+    } else if (auxiliary_) {
+      throw std::invalid_argument("Auxiliary basis data is only used for DF-CCSD(T).");
+    }
+    generativeqc::KsGrid grid;
+    grid.radial_points = grid_level_;
+    auto calculation = named ? generativeqc::prepare_named_ks(context_, system, options,
+                                                              std::string(named->name), grid)
+                             : generativeqc::Calculation(context_, system, options);
+    const auto properties =
+        GENERATIVEQC_PROPERTY_ENERGY | (forces ? GENERATIVEQC_PROPERTY_FORCES : 0);
+    if (forces && !(calculation.supported_properties() & GENERATIVEQC_PROPERTY_FORCES))
+      throw std::invalid_argument(
+          "Analytic forces are unavailable for this method, basis and geometry. Try an energy-only "
+          "calculation.");
+    if (!capture_outputs) return calculation.execute(properties);
+    const auto family = generativeqc::method_capabilities(options.method).family;
+    const bool mean_field = family == GENERATIVEQC_METHOD_FAMILY_HARTREE_FOCK ||
+                            family == GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL;
+    last_orbitals.reset();
+    orbital_preview::Capture capture(mean_field ? save_orbitals : nullptr);
+    job_progress::report(job_progress::Phase::Electronic);
+    auto result = calculation.execute(properties);
+    job_progress::report(job_progress::Phase::Results);
+    std::ostringstream diagnostic;
+    diagnostic << std::setprecision(17) << "{\"electronicIterations\":" << result.iterations;
+    if (result.physical_residual_rms) {
+      diagnostic << ",\"scfPhysicalRms\":";
+      number(diagnostic, *result.physical_residual_rms);
+    }
+    if (const auto ks = calculation.ks_diagnostics()) append_ks(diagnostic, *ks);
+    if (result.correlation) append_correlation(diagnostic, *result.correlation);
+    if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
+    diagnostic << '}';
+    last_diagnostics = diagnostic.str();
+    return result;
+  }
+
+  std::vector<double> coordinates;
+
+ private:
+  int charge_;
+  unsigned multiplicity_;
+  std::string method_, basis_;
+  unsigned grid_level_;
+  generativeqc::Context context_;
+  std::vector<generativeqc_atom> atoms_;
+  std::optional<ExternalBasis> external_;
+  std::optional<ExternalBasis> auxiliary_;
+};
+
+template <class Job>
+int guarded(Job job, bool clear_result = true) noexcept {
+  try {
+    last_error.clear();
+    if (clear_result) {
+      last_diagnostics.clear();
+      last_orbitals.reset();
+    }
+    job();
+    return 0;
+  } catch (const std::exception& error) {
+    last_error = error.what();
+  } catch (...) {
+    last_error = "Unexpected native calculation error.";
+  }
+  if (clear_result) last_orbitals.reset();
+  return 1;
+}
+
+void append_json_string(std::string& output, std::string_view value) {
+  output += '"';
+  for (const char character : value) {
+    switch (character) {
+      case '"':
+        output += "\\\"";
+        break;
+      case '\\':
+        output += "\\\\";
+        break;
+      case '\n':
+        output += "\\n";
+        break;
+      case '\r':
+        output += "\\r";
+        break;
+      case '\t':
+        output += "\\t";
+        break;
+      default:
+        output += character;
+    }
+  }
+  output += '"';
+}
+
+}  // namespace
+
+/** Read the method/basis catalog compiled into this exact WASM instance.
+ * Native preparation, not this catalog, decides admissibility for each system/property. */
+extern "C" const char* gqc_web_catalog() {
+  static const std::string catalog = [] {
+    std::string json = "{\"methods\":[";
+    bool comma = false;
+    const auto append = [&](std::string_view name, bool cpu, bool cuda, std::string_view reason,
+                            std::string_view basis, bool dft, bool forces, bool auxiliary = false) {
+      if (comma) json += ',';
+      comma = true;
+      json += "{\"name\":";
+      append_json_string(json, name);
+      json += cpu ? ",\"cpu\":true" : ",\"cpu\":false";
+      json += cuda ? ",\"cuda\":true" : ",\"cuda\":false";
+      json += dft ? ",\"dft\":true" : ",\"dft\":false";
+      json += forces ? ",\"forces\":true" : ",\"forces\":false";
+      if (auxiliary) json += ",\"auxiliary\":true";
+      json += ",\"basis\":";
+      append_json_string(json, basis);
+      json += ",\"reason\":";
+      append_json_string(json, reason);
+      json += '}';
+    };
+    for (const auto& entry : named_ks::methods())
+      append(entry.name, entry.cpu, entry.cuda, entry.reason, entry.basis_name, true, entry.cpu);
+    for (const auto& [alias, canonical] : legacy_ks_names) {
+      const auto* existing = named_ks::find_method(alias);
+      if (const auto* entry = named_ks::find_method(canonical);
+          entry && (!existing || existing->name != alias))
+        append(alias, entry->cpu, entry->cuda, entry->reason, entry->basis_name, true, entry->cpu);
+    }
+    for (const auto& entry : native_methods::kMethodManifest) {
+      if (web_ks_method(entry.name)) continue;
+      const auto caps = generativeqc::method_capabilities(entry.method);
+      const bool dft = caps.family == GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL;
+      append(entry.name, caps.available, false, entry.unavailable_reason, {}, dft,
+             caps.supported_properties & GENERATIVEQC_PROPERTY_FORCES,
+             entry.provider == native_methods::PublicProvider::DfRccsdt);
+    }
+    json += "],\"bases\":[";
+    for (unsigned index = 0; index < generativeqc_builtin_basis_count_v1(); ++index) {
+      if (index) json += ',';
+      append_json_string(json, generativeqc_builtin_basis_name_v1(index));
+    }
+    return json + "]}";
+  }();
+  return catalog.c_str();
+}
+
+/** Wire units: input Å, output Hartree and Hartree/Bohr. Pointers are Worker-owned. */
+extern "C" int gqc_web_run(const int* numbers, const double* xyz, unsigned count, int charge,
+                           unsigned multiplicity, const char* method, const char* basis,
+                           unsigned grid_level, const double* basis_data, unsigned basis_size,
+                           const double* auxiliary_data, unsigned auxiliary_size, int with_forces,
+                           double* summary, double* forces) {
+  return guarded([&] {
+    job_progress::Capture progress(forward_job_progress);
+    Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
+                {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
+    const auto result = model.evaluate(model.coordinates, with_forces != 0);
+    summary[0] = result.energy;
+    summary[1] = result.iterations;
+    summary[2] = result.density_rms;
+    if (result.forces) std::ranges::copy(*result.forces, forces);
+  });
+}
+
+/** Return converged geometry followed by final analytic forces in the output buffer. */
+extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned count, int charge,
+                                unsigned multiplicity, const char* method, const char* basis,
+                                unsigned grid_level, const double* basis_data, unsigned basis_size,
+                                const double* auxiliary_data, unsigned auxiliary_size,
+                                double* summary, double* optimized_xyz) {
+  return guarded([&] {
+    job_progress::Capture progress(forward_job_progress);
+    Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
+                {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
+    generativeqc::geometry::Options options;
+    options.max_steps = 60;
+    std::vector<double> final_forces;
+    std::ostringstream evaluations;
+    evaluations << std::setprecision(17);
+    bool comma = false;
+    std::size_t evaluation_count = 0;
+    const auto result =
+        generativeqc::geometry::minimize(model.coordinates, options, [&](auto point) {
+          job_progress::report(job_progress::Phase::Geometry, ++evaluation_count);
+          auto evaluation = model.evaluate(point, true);
+          final_forces = *evaluation.forces;
+          if (comma) evaluations << ',';
+          comma = true;
+          evaluations << '[' << evaluation.energy << ','
+                      << generativeqc::geometry::maximum_atomic_norm(final_forces) << ']';
+          return generativeqc::geometry::EnergyForces{evaluation.energy,
+                                                      std::move(*evaluation.forces)};
+        });
+    summary[0] = result.energy;
+    summary[1] = result.steps;
+    summary[2] = result.max_force;
+    std::ranges::transform(result.coordinates, optimized_xyz,
+                           [](double value) { return value / bohr_per_angstrom; });
+    std::ranges::copy(final_forces, optimized_xyz + result.coordinates.size());
+    last_diagnostics.pop_back();
+    last_diagnostics += ",\"geometryEvaluations\":[" + evaluations.str() + "]}";
+  });
+}
+
+/** Analyze the supplied geometry in Å and return mode-major Cartesian data
+ * through the diagnostics buffer, preserving the previous orbital snapshot. */
+extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigned count, int charge,
+                                  unsigned multiplicity, const char* method, const char* basis,
+                                  unsigned grid_level, const double* basis_data,
+                                  unsigned basis_size, const double* auxiliary_data,
+                                  unsigned auxiliary_size, double temperature) {
+  return guarded(
+      [&] {
+        job_progress::Capture suppress_displaced_scf(nullptr);
+        Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
+                    {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
+        std::ostringstream diagnostic;
+        diagnostic << std::setprecision(17);
+        web_vibrations::write_modes(
+            diagnostic, {numbers, count}, model.coordinates, temperature,
+            [&](std::span<const double> point) {
+              auto evaluation = model.evaluate(point, true, false);
+              if (!evaluation.forces)
+                throw std::runtime_error("A vibrational force evaluation did not return forces.");
+              return std::move(*evaluation.forces);
+            },
+            [](std::size_t completed) {
+              forward_job_progress(job_progress::Phase::Vibrations, completed);
+            });
+        last_diagnostics = diagnostic.str();
+      },
+      false);
+}
+
+/** Fill a z-fastest orthogonal grid in Bohr from the last successful calculation.
+ * FP64 AO tiles bound scratch space; the caller owns the output and its capacity. */
+extern "C" int gqc_web_sample_orbital(unsigned spin, unsigned orbital, unsigned nx, unsigned ny,
+                                      unsigned nz, const double* grid, double* output,
+                                      unsigned capacity) {
+  return guarded(
+      [&] {
+        if (!last_orbitals || !last_orbitals->basis || spin >= last_orbitals->channels.size())
+          throw std::invalid_argument("No orbital volume is available for this calculation.");
+        const auto& basis = *last_orbitals->basis;
+        const auto& channel = last_orbitals->channels[spin];
+        if (orbital >= channel.values.size() || basis.nao != channel.values.size())
+          throw std::invalid_argument("Invalid orbital index or basis size.");
+        if (!grid || !output || std::min({nx, ny, nz}) < 2 || std::max({nx, ny, nz}) > 64 ||
+            capacity != nx * ny * nz ||
+            !std::ranges::all_of(std::span{grid, 4},
+                                 [](double value) { return std::isfinite(value); }) ||
+            grid[3] <= 0)
+          throw std::invalid_argument("Invalid orbital grid.");
+        std::vector<double> coefficients(basis.nao);
+        for (std::size_t ao = 0; ao < basis.nao; ++ao)
+          coefficients[ao] = channel.vectors[ao * basis.nao + orbital];
+        constexpr std::size_t tile = 64;
+        std::array<double, 3 * tile> points;
+        std::vector<double> aos(tile * basis.nao);
+        for (std::size_t begin = 0; begin < capacity; begin += tile) {
+          const auto count = std::min<std::size_t>(tile, capacity - begin);
+          for (std::size_t point = 0; point < count; ++point) {
+            const auto index = begin + point;
+            points[point * 3] = grid[0] + (index / (ny * nz)) * grid[3];
+            points[point * 3 + 1] = grid[1] + ((index / nz) % ny) * grid[3];
+            points[point * 3 + 2] = grid[2] + (index % nz) * grid[3];
+          }
+          basis.evaluate(points.data(), count, 0, 0, basis.nao, aos.data(), count * basis.nao);
+          for (std::size_t point = 0; point < count; ++point)
+            output[begin + point] = std::inner_product(coefficients.begin(), coefficients.end(),
+                                                       aos.data() + point * basis.nao, 0.0);
+        }
+      },
+      false);
+}
+
+/** The returned pointer stays valid until the next call into this Worker instance. */
+extern "C" const char* gqc_web_last_error() { return last_error.c_str(); }
+
+/** Copy the optional numerical record before executing the next calculation. */
+extern "C" const char* gqc_web_last_diagnostics() { return last_diagnostics.c_str(); }

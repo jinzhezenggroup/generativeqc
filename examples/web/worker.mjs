@@ -1,0 +1,200 @@
+import {execute, readCatalog, sampleOrbital} from "./engine.mjs";
+import {packBasis, parseBasis} from "./basis.mjs";
+import {openEriScratch} from "./eri-scratch.mjs";
+import {loadWasmPackage} from "./wasm-package.mjs";
+
+const fittingBases = new Set(["def2-svp-rifit", "def2-tzvp-rifit", "cc-pvdz-rifit"]);
+const fittingData = new Map();
+
+/** Load a pinned correlation-fitting basis only when it is requested. */
+async function loadFittingBasis(name) {
+  if (!fittingBases.has(name)) throw new Error("请选择支持的相关拟合辅助基组。");
+  if (!fittingData.has(name)) {
+    const response = await fetch(new URL(`./basis-data/${name}.json`, import.meta.url));
+    if (!response.ok) throw new Error(`不能加载辅助基组 ${name} (HTTP ${response.status})。`);
+    fittingData.set(name, parseBasis(await response.text(), name));
+  }
+  return fittingData.get(name);
+}
+
+const progress = (stage, bytes = 0, total) => self.postMessage({type: "startup", stage, bytes, total});
+const validSize = size => Number.isSafeInteger(size) && size > 0 ? size : undefined;
+
+/** Compile verified, gzip-compressed shards without retaining the decoded binary. */
+async function compilePackage(manifest) {
+  let received = 0, total, last = -Infinity, updateTimer, transferError;
+  const publish = () => {
+    clearTimeout(updateTimer); updateTimer = undefined;
+    last = performance.now();
+    progress("download", received, total);
+  };
+  try {
+    const {stream, decodedBytes} = await loadWasmPackage(manifest, (bytes, expected) => {
+      received = bytes; total = expected;
+      const delay = 250 - (performance.now() - last);
+      if (delay <= 0) publish();
+      else updateTimer ??= setTimeout(publish, delay);
+    }, () => { publish(); progress("compile"); }, error => { transferError = error; });
+    let decoded = 0;
+    const checked = stream.pipeThrough(new TransformStream({
+      transform(chunk, controller) {
+        decoded += chunk.byteLength;
+        if (decoded > decodedBytes) throw new Error("WASM 解压大小不符。");
+        controller.enqueue(chunk);
+      },
+      flush() { if (decoded !== decodedBytes) throw new Error("WASM 解压大小不符。"); },
+    }));
+    if (typeof WebAssembly.compileStreaming === "function") {
+      return await WebAssembly.compileStreaming(new Response(checked, {headers: {"Content-Type": "application/wasm"}}));
+    }
+    return await WebAssembly.compile(await new Response(checked).arrayBuffer());
+  } catch (error) {
+    // compileStreaming can mask the precise stream failure.
+    throw transferError ?? error;
+  } finally {
+    clearTimeout(updateTimer);
+  }
+}
+
+/** Stream the binary once and count the decoded bytes passed to the compiler. */
+async function compile() {
+  if (typeof WebAssembly === "undefined") throw new Error("此浏览器未启用 WebAssembly。");
+  progress("download");
+  const manifest = await fetch(new URL("./engine-manifest.json", import.meta.url), {cache: "no-cache"});
+  if (manifest.ok) return compilePackage(await manifest.json());
+  // The unbundled CMake output intentionally has no manifest.
+  if (manifest.status !== 404) throw new Error(`WASM 清单 HTTP ${manifest.status}`);
+  const response = await fetch(new URL("./generativeqc_web.wasm", import.meta.url), {cache: "no-cache"});
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (response.body && typeof TransformStream === "function" && typeof WebAssembly.compileStreaming === "function") {
+    const encoding = response.headers.get("Content-Encoding")?.toLowerCase();
+    const length = Number(response.headers.get("Content-Length"));
+    let total = !encoding || encoding === "identity" ? validSize(length) : undefined;
+    let bytes = 0, last = -Infinity, finished = false, updateTimer;
+    const publish = () => {
+      clearTimeout(updateTimer); updateTimer = undefined;
+      last = performance.now();
+      progress("download", bytes, total);
+    };
+    const stopProgress = () => { finished = true; clearTimeout(updateTimer); };
+    if (total) publish();
+    else {
+      // A compressed Content-Length is not comparable to browser-decoded chunks.
+      // The size file is optional and must never block the download or compiler.
+      fetch(new URL("./wasm-size.json", import.meta.url), {cache: "no-cache"})
+        .then(metadata => metadata.ok ? metadata.json() : null)
+        .then(metadata => {
+          const decodedSize = validSize(metadata?.bytes);
+          if (!finished && decodedSize >= bytes) {
+            total = decodedSize;
+            publish();
+          }
+        })
+        .catch(() => {});
+    }
+    const stream = response.body.pipeThrough(new TransformStream({
+      transform(chunk, controller) {
+        bytes += chunk.byteLength;
+        // If files from different deployments are mixed, drop an invalid total.
+        if (total && bytes > total) {
+          total = undefined;
+          publish();
+        } else {
+          const delay = 250 - (performance.now() - last);
+          if (delay <= 0) publish();
+          // Publish the last chunk of a burst even if no more chunks arrive.
+          else updateTimer ??= setTimeout(publish, delay);
+        }
+        controller.enqueue(chunk);
+      },
+      flush() { stopProgress(); progress("compile", bytes); },
+    }));
+    try {
+      return await WebAssembly.compileStreaming(new Response(stream, {headers: {"Content-Type": "application/wasm"}}));
+    } finally {
+      stopProgress();
+    }
+  }
+  const binary = await response.arrayBuffer();
+  progress("compile", binary.byteLength);
+  return WebAssembly.compile(binary);
+}
+
+/** Emscripten wires its normal imports and receives the already compiled module. */
+async function initialize() {
+  progress("runtime");
+  const {default: createModule} = await import("./generativeqc_web.mjs");
+  const compiled = await compile();
+  progress("instantiate");
+  return createModule({instantiateWasm(imports, receiveInstance) {
+    const instance = new WebAssembly.Instance(compiled, imports);
+    receiveInstance(instance, compiled);
+    return instance.exports;
+  }});
+}
+
+let module;
+try {
+  module = await initialize();
+  self.postMessage({type: "ready", catalog: readCatalog(module)});
+} catch (error) {
+  self.postMessage({type: "startup-error", message: error.message});
+}
+
+// A single Worker serializes jobs; cancellation terminates its native instance.
+let orbitalSource;
+self.onmessage = async ({data}) => {
+  if (data.type === "orbital") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的轨道已失效，请重新运行。");
+      const volume = sampleOrbital(module, orbitalSource, data.spin, data.index);
+      self.postMessage({type: "orbital", id: data.id, volume}, [volume.values.buffer]);
+    } catch (error) {
+      self.postMessage({type: "orbital-error", id: data.id, message: error.message});
+    }
+    return;
+  }
+  orbitalSource = undefined;
+  const publish = (phase, count = 0) => self.postMessage({type: "job-progress", id: data.id, phase, count});
+  let scratch;
+  try {
+    if (data.job.auxiliaryBasis) {
+      publish("auxiliary");
+      const basis = await loadFittingBasis(data.job.auxiliaryBasis);
+      data.job.auxiliaryData = packBasis(basis, data.job.numbers).data;
+    }
+    if (data.job.integralScratch !== false && !data.job.optimize &&
+        data.job.vibrationTemperature === undefined && data.job.method !== "gfn2-xtb") {
+      scratch = await openEriScratch();
+      module.eriScratch = scratch;
+    }
+    // Called synchronously from Wasm. postMessage can reach the main thread
+    // while the Worker is busy; a Worker-side timer cannot run in that interval.
+    const phases = [null, "preparation", "electronic", "scf", "forces", "geometry", "results", "vibrations"];
+    let lastPhase, lastScf = -Infinity;
+    module.onJobProgress = (code, count) => {
+      const phase = phases[code];
+      if (!phase) return;
+      if (phase === "scf") {
+        const now = performance.now();
+        if (lastPhase === phase && now - lastScf < 250) return;
+        lastScf = now;
+      }
+      lastPhase = phase;
+      publish(phase, count);
+    };
+    const result = execute(module, data.job);
+    if (scratch?.stats.writtenBytes || scratch?.stats.failures) {
+      result.diagnostics.integralScratch = {...scratch.stats};
+    }
+    if (result.orbitals?.canSample) {
+      orbitalSource = {id: data.id, numbers: data.job.numbers, coordinates: result.coordinates};
+    }
+    self.postMessage({type: "result", id: data.id, result});
+  } catch (error) {
+    self.postMessage({type: "error", id: data.id, message: error.message});
+  } finally {
+    if (module) module.onJobProgress = module.eriScratch = undefined;
+    scratch?.close();
+  }
+};
