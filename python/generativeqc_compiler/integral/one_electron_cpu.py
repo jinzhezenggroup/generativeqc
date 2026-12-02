@@ -11,7 +11,11 @@ remains an independent oracle and the explicit g-shell fallback.
 from itertools import product
 
 from .ir_serialization import integral_to_payload
-from .one_electron_cuda import _emit_boys_support, _emit_component_index
+from .one_electron_cuda import (
+    _emit_boys_support,
+    _emit_component_index,
+    _emit_pair_geometry,
+)
 from .one_electron_derivatives import build_one_electron_derivative_ir
 from .one_electron_values import build_one_electron_value_ir
 
@@ -54,42 +58,6 @@ def one_electron_cpu_inventory() -> dict[str, object]:
 
 
 _HOST_STV_RECURRENCE = r"""
-struct PairGeometry {
-  double alpha, beta, a_x, a_y, a_z, b_x, b_y, b_z, p, inverse_p, decay, overlap_scale, pa_x, pa_y, pa_z, pb_x, pb_y, pb_z;
-};
-
-inline PairGeometry make_pair(
-    double alpha, double beta, double a_x, double a_y, double a_z,
-    double b_x, double b_y, double b_z) {
-  PairGeometry pair{};
-  pair.alpha = alpha;
-  pair.beta = beta;
-  pair.a_x = a_x;
-  pair.a_y = a_y;
-  pair.a_z = a_z;
-  pair.b_x = b_x;
-  pair.b_y = b_y;
-  pair.b_z = b_z;
-  pair.p = alpha + beta;
-  pair.inverse_p = 1.0 / pair.p;
-  const double dx = a_x - b_x;
-  const double dy = a_y - b_y;
-  const double dz = a_z - b_z;
-  const double r2 = dx * dx + dy * dy + dz * dz;
-  pair.decay = std::exp((-alpha * beta * pair.inverse_p) * r2);
-  const double pi_over_p = 3.141592653589793238462643383279502884 * pair.inverse_p;
-  pair.overlap_scale = pair.decay * pi_over_p * std::sqrt(pi_over_p);
-  const double pa_scale = -beta * pair.inverse_p;
-  pair.pa_x = dx * pa_scale;
-  pair.pa_y = dy * pa_scale;
-  pair.pa_z = dz * pa_scale;
-  const double pb_scale = alpha * pair.inverse_p;
-  pair.pb_x = dx * pb_scale;
-  pair.pb_y = dy * pb_scale;
-  pair.pb_z = dz * pb_scale;
-  return pair;
-}
-
 namespace detail {
 
 inline constexpr double kTwoPi = 6.283185307179586476925286766559005768;
@@ -474,6 +442,7 @@ def emit_one_electron_cpu() -> str:
     body = "\n".join(
         (
             _emit_boys_support(7),
+            _emit_pair_geometry(),
             _emit_component_index(),
             _HOST_STV_RECURRENCE,
         )
