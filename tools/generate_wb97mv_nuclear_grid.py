@@ -342,6 +342,7 @@ def generate() -> str:
                 ),
                 "feature_mixed": ("d_ao0", "d_ao1", "d_ao2", "d_ao3", "d_density"),
             },
+            tiled_ao_adjoints=("feature_direction", "feature_mixed"),
         ),
         emit_affine_work(
             adjoints,
