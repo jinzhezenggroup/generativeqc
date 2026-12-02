@@ -267,6 +267,9 @@ the summed production seconds, from the warm-cache streams):
 - dataset GPU hours: (Σ_b N_b t_b + Σ_b R_b o_b) / 3600 plus the one-time
   compilation cost, with the three terms shown.
 
+`stream/dataset_hours.py` applies the warm-cache start-up term and adds the
+one-time compilation cost to the measure-block steady estimate.
+
 Engine ratios are GenerativeQC over GPU4PySCF within one arm and are ratios of
 these estimates, never means of per-stream or per-bin ratios. Intervals are
 95% percentile intervals from 10,000 bootstrap replicates that resample

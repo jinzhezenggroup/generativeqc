@@ -71,7 +71,9 @@ run_analysis engine_agreement "$RUN/measure" "$OUT/engine_agreement.json" --caps
 run_analysis memory_peaks "$RUN/measure" "$OUT/memory_peaks.json" || failed=1
 if [ -d "$RUN/startup-empty" ] && [ -d "$RUN/startup-warm" ]; then
   run_analysis startup_analyze "$RUN/startup-empty" "$RUN/startup-warm" "$MANIFEST" tune \
-    "$OUT/startup_analyze.json" || failed=1
+    "$OUT/startup_analyze.json" &&
+    run_analysis dataset_hours "$OUT/stream_analyze.json" "$OUT/startup_analyze.json" "$MANIFEST" \
+      "$OUT/dataset_hours.json" || failed=1
 elif [ -d "$RUN/startup-empty" ] || [ -d "$RUN/startup-warm" ]; then
   printf 'Incomplete startup pair under %s\n' "$RUN" >&2
   failed=1
