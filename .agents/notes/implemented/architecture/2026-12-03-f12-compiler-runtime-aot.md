@@ -105,7 +105,21 @@ with the concurrent `#2227` runtime/SCF/response/CLI migration.
   explicit-triples stationary total derivatives.
 - All generated CUDA/cuBLAS headers (`runtime_aot`, CABS singles, extended
   DF-Fock, MP2-F12 RHF/UHF/DF, CCSD-F12b, `(T+)`, and explicit-triples
-  stationary) compile cleanly with `nvcc 12.4.99 -arch=sm_89` via `sccache`.
+  stationary) compile cleanly with `nvcc 12.4.99` via `sccache`.
+- Real-GPU execution verified on `node3` (NVIDIA GeForce RTX 5090, `cc 12.0`,
+  driver `580.95.05`, Slurm `srun --partition=main --gres=gpu:5090:1`,
+  `nvcc 12.4.99 -arch=compute_90` PTX JIT):
+  - `#3198` full CUDA integral suites (`test_f12_radial_integrals.py`,
+    `test_f12_df_integrals.py`, `test_f12_contracted_integrals.py`, including
+    all 108 primitive rows through `ggh` and all 72 contracted shell rows
+    through pure `g`): `23 passed` (`cuda-fp64`).
+  - `#3199`–`#3202` real-GPU cuBLAS execution parity
+    (`test_f12_cuda_gpu_parity.py`, `device_nonfinite_flag == 0`): CABS
+    singles + stationary `dE/dF` VJP on Psi4 1.11 `water_df` (`< 1e-12 Eh`),
+    MP2-F12/3C(FIX) H₂ molecular DF primal + 4-source GPU FD (`< 1e-12 Eh`),
+    Dunlap robust DF on Psi4 1.11 Water (`aux=198, ri=158`, `< 1e-13`),
+    CCSD-F12b V tile primal + VJP (`< 1e-12`), and `(T+)` including extreme
+    `1e-180`/`1e180` `scaled_bilinear` device arithmetic (`< 1e-14`).
 
 ## Consequences
 
