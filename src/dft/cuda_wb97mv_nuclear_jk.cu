@@ -187,9 +187,20 @@ struct FrozenOwnerView {
   const std::uint32_t* values{};
   const frozen_jk::OwnerSegment* segments{};
 };
+enum class FrozenMixedAdmission {
+  unconsidered,
+  inactive,
+  no_anchor,
+  incomplete_callback,
+  extent,
+  footprint_limit,
+  arena_lease,
+  admitted
+};
 struct FrozenMixed {
   aot::IntegralMixedLaunch launch{};
   std::size_t components{}, sources{}, primitive_components{}, right_lanes{}, chunk_fields{};
+  FrozenMixedAdmission admission{};
 };
 struct FrozenMixedColumn {
   const double* jets{};
@@ -248,8 +259,9 @@ bool multiply(std::size_t first, std::size_t second, std::size_t& result) {
   result = first * second;
   return true;
 }
-bool add(std::size_t& value, std::size_t term) {
-  if (term > SIZE_MAX - value) return false;
+template <class Counter>
+bool add(Counter& value, std::size_t term) {
+  if (term > std::numeric_limits<Counter>::max() - value) return false;
   value += term;
   return true;
 }
@@ -1008,18 +1020,30 @@ void admit_frozen_multi_right(Schedule& schedule, const CudaWb97mvJkOptions& opt
   const auto host = candidate.frozen_owner_capacity + candidate.frozen_owner_build_bytes;
   const auto spare = std::min(options.max_workspace_bytes - candidate.bytes,
                               options.max_batch_workspace_bytes - candidate.batch_bytes);
-  if (host >= spare) return;
-  const auto limit = spare - host;
+  const auto limit = host < spare ? spare - host : 0;
   std::size_t largest{};
   for (auto& window : schedule.windows) {
-    if (window.frozen_atoms.empty() || window.translation_anchor == SIZE_MAX ||
-        window.tiles.empty())
+    auto& admission = window.mixed.admission;
+    if (window.frozen_atoms.empty()) {
+      admission = FrozenMixedAdmission::inactive;
       continue;
-    const auto launch = window.tiles.front().program->integral_mixed;
+    }
+    if (window.translation_anchor == SIZE_MAX) {
+      admission = FrozenMixedAdmission::no_anchor;
+      continue;
+    }
+    const auto launch =
+        window.tiles.empty() ? nullptr : window.tiles.front().program->integral_mixed;
     if (!launch || std::any_of(window.tiles.begin(), window.tiles.end(), [&](const Tile& tile) {
           return tile.program->integral_mixed != launch;
-        }))
+        })) {
+      admission = FrozenMixedAdmission::incomplete_callback;
       continue;
+    }
+    if (!limit) {
+      admission = FrozenMixedAdmission::arena_lease;
+      continue;
+    }
     FrozenMixed mixed{launch};
     // The dense producer invalidates the last-direction state before it writes.
     // It can reuse that window's resident jets while C2 projection uses its
@@ -1054,14 +1078,25 @@ void admit_frozen_multi_right(Schedule& schedule, const CudaWb97mvJkOptions& opt
     Layout storage;
     std::size_t descriptors{}, tail_offset{};
     if (!fits || !mixed.sources || mixed.components > UINT32_MAX || mixed.sources > UINT32_MAX ||
-        !append(storage, mixed.sources, sizeof(aot::FactorizedMixedSource), descriptors))
+        !append(storage, mixed.sources, sizeof(aot::FactorizedMixedSource), descriptors)) {
+      admission = FrozenMixedAdmission::extent;
       continue;
+    }
     auto full = storage;
     if (!append(full, resident_values, sizeof(double), tail_offset) ||
         !append(full, tail_values, sizeof(double), tail_offset) ||
-        full.bytes > options.max_frozen_multi_right_bytes ||
-        !append(storage, tail_values, sizeof(double), tail_offset) || storage.bytes > limit)
+        !append(storage, tail_values, sizeof(double), tail_offset)) {
+      admission = FrozenMixedAdmission::extent;
       continue;
+    }
+    if (full.bytes > options.max_frozen_multi_right_bytes) {
+      admission = FrozenMixedAdmission::footprint_limit;
+      continue;
+    }
+    if (storage.bytes > limit) {
+      admission = FrozenMixedAdmission::arena_lease;
+      continue;
+    }
     largest = std::max(largest, storage.bytes);
     const auto resident_begin = window.plan.resident / sizeof(double);
     const auto tail_begin = (candidate.bytes + tail_offset) / sizeof(double);
@@ -1091,6 +1126,7 @@ void admit_frozen_multi_right(Schedule& schedule, const CudaWb97mvJkOptions& opt
       group.mixed_component_end = components;
     }
     window.mixed = mixed;
+    admission = FrozenMixedAdmission::admitted;
   }
   if (!largest) return;
   // Both the slot start and the measured window extents are already padded.
@@ -3300,6 +3336,7 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
       plan.components > (UINT64_MAX - state.work.frozen_mixed_right_lanes) / coordinates ||
       plan.components > UINT64_MAX - state.work.frozen_multi_right_sources ||
       plan.components > UINT64_MAX - state.work.frozen_multi_right_windows ||
+      plan.components > UINT64_MAX - state.work.frozen_directional_windows ||
       plan.components > (UINT64_MAX - state.work.prepared_geometry_components) / coordinates ||
       plan.components > (UINT64_MAX - state.work.indexed_component_blocks) / coordinates ||
       plan.radial_records > UINT64_MAX - state.work.prepared_geometry_records_bound ||
@@ -3469,6 +3506,7 @@ cudaError_t CudaWb97mvNuclearJk::enqueue_private_frozen_dense(
                             indexed ? tasks : nullptr, owners, {jets, static_cast<unsigned>(axis)});
       }
     }
+    if (error == cudaSuccess && !jets) ++state.work.frozen_directional_windows;
     return error;
   };
   Schedule inflight;

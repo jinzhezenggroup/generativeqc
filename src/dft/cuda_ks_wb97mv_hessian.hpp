@@ -49,7 +49,8 @@ struct CudaKsWb97mvHessianOptions {
   // The mandatory planner bounds bytes and mathematical work before expanding
   // attraction centers. An additional fixed descriptor count is unnecessary.
   integrals::CudaOneElectronOptions one_electron{.max_jobs = SIZE_MAX};
-  CudaWb97mvJkOptions exact{.max_frozen_multi_right_bytes = 256ULL << 20};
+  // SIZE_MAX selects the footprint bound of the stationary admission profile.
+  CudaWb97mvJkOptions exact{.max_frozen_multi_right_bytes = SIZE_MAX};
   CudaWb97mvDfOptions fitted{};
   integrals::CudaDfNuclearOptions raw_df{.max_groups = SIZE_MAX};
   integrals::CudaEcpNuclearOptions ecp{};
@@ -105,10 +106,13 @@ generativeqc_status admit_cuda_hessian_exact_jk(const CudaWb97mvJkOptions& optio
                                                 Prepare&& prepare,
                                                 PrepareScreened&& prepare_screened) {
   CudaWb97mvJkAdmissionFailure failure{};
-  auto status = prepare(options, &failure);
+  auto ordinary = options;
+  if (ordinary.max_frozen_multi_right_bytes == SIZE_MAX)
+    ordinary.max_frozen_multi_right_bytes = 256ULL << 20;
+  auto status = prepare(ordinary, &failure);
   if (status == GENERATIVEQC_STATUS_INVALID_ARGUMENT && allow_screened &&
       failure == CudaWb97mvJkAdmissionFailure::canonical_source_limit)
-    status = prepare_screened(options);
+    status = prepare_screened(ordinary);
 
   // Exhaust the ordinary and certified routes before widening the unscreened census.
   if (status == GENERATIVEQC_STATUS_INVALID_ARGUMENT && allow_wide_factored) {
@@ -121,6 +125,10 @@ generativeqc_status admit_cuda_hessian_exact_jk(const CudaWb97mvJkOptions& optio
     wide.source_tile = 4096;
     wide.max_batch_workspace_bytes = 384ULL << 20;
     wide.max_batch_projection_bytes = 96ULL << 20;
+    // Bound the full mixed footprint by the wide batch lease. The planner
+    // separately charges the incremental tail and the live owner staging.
+    if (wide.max_frozen_multi_right_bytes == SIZE_MAX)
+      wide.max_frozen_multi_right_bytes = wide.max_batch_workspace_bytes;
     status = prepare(wide, nullptr);
   }
   return status;

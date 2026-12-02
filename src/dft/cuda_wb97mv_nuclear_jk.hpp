@@ -53,7 +53,8 @@ struct CudaWb97mvJkOptions {
   /** Joint device-list and host-staging bound for the dense frozen sweep.
    * Zero or insufficient spare exact arena capacity uses generic reduction. */
   std::size_t max_frozen_owner_bytes{64ULL << 20};
-  /** Optional window-local full-range s/p/d mixed jets and source descriptors. */
+  /** Full footprint of window-local mixed jets and source descriptors,
+   * including jets in borrowed storage. Zero disables the mixed producer. */
   std::size_t max_frozen_multi_right_bytes{};
   std::size_t max_groups{100'000};
   /** Bounded canonical-source replay when the ordered schedule or its requested
@@ -143,6 +144,8 @@ struct CudaWb97mvJkWork {
   std::uint64_t frozen_mixed_right_lanes{}, frozen_multi_right_windows{},
       frozen_multi_right_sources{};
   std::size_t frozen_multi_right_bytes{};
+  // Active dense sweep windows executed with per-column directional jets.
+  std::uint64_t frozen_directional_windows{};
 };
 
 /** The source census is the only admission failure a certified omission can retry. */

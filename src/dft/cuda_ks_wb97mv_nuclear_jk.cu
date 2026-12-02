@@ -242,6 +242,8 @@ cudaError_t CudaKsWb97mvNuclearJk::enqueue_private_frozen_dense(double* directio
                        after.frozen_mixed_right_lanes - before.frozen_mixed_right_lanes);
   trace::trace_counter("exact_frozen_multi_right_windows",
                        after.frozen_multi_right_windows - before.frozen_multi_right_windows);
+  trace::trace_counter("exact_frozen_directional_windows",
+                       after.frozen_directional_windows - before.frozen_directional_windows);
   trace::trace_counter("exact_frozen_multi_right_sources",
                        after.frozen_multi_right_sources - before.frozen_multi_right_sources);
   trace::trace_maximum("exact_frozen_multi_right_bytes", after.frozen_multi_right_bytes);

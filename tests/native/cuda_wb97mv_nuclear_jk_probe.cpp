@@ -276,6 +276,82 @@ void screened_table(const core::System& system, const CudaWb97mvJkShape& shape,
   std::cout << "{\"screened_table\":true}\n";
 }
 
+void mixed_window_lease(const CudaWb97mvJkShape& shape,
+                        std::span<const integrals::CudaOneElectronShell> shells,
+                        CudaWb97mvJkOptions options, const CudaWb97mvJkReference& reference,
+                        Storage& storage, double* motion, double* density, double* delta,
+                        const CudaWb97mvJkOutput& output) {
+  const auto coordinates = 3 * shape.atoms;
+  const auto panels = shape.spins * shape.nao * shape.nao;
+  const auto count = coordinates * (panels + coordinates);
+  auto* table = storage.allocate(count);
+  auto* transaction = reinterpret_cast<int*>(storage.allocate(1));
+  const auto begin = [&] { check(cudaMemsetAsync(transaction, 0, sizeof(int), storage.stream)); };
+  const auto audit = [&] {
+    int status{};
+    check(cudaMemcpyAsync(&status, transaction, sizeof(status), cudaMemcpyDeviceToHost,
+                          storage.stream));
+    check(cudaStreamSynchronize(storage.stream));
+    require(status == 0, "mixed window failed its transaction audit");
+  };
+  const auto sweep = [&](CudaWb97mvNuclearJk::Plan& plan, CudaWb97mvNuclearJk& response,
+                         bool mixed) {
+    const auto bytes = plan.bytes();
+    require(static_cast<bool>(plan.frozen_multi_right_bytes()) == mixed,
+            "unexpected mixed scratch admission");
+    check(response.prepare(plan, reference, storage.allocate(bytes / sizeof(double)), bytes));
+    begin();
+    check(response.enqueue_private_frozen_dense(motion, density, delta, table, transaction,
+                                                storage.stream));
+    audit();
+    const auto work = response.work();
+    require(work.frozen_multi_right_windows == (mixed ? 1 : 0) &&
+                work.frozen_directional_windows == (mixed ? 0 : 1),
+            "wrong active window counts");
+    return download(table, count);
+  };
+  // This d/d fixture crosses a scaled incumbent footprint cap in one active
+  // window. Disable owner staging so the device arena quote is the live lease.
+  options.max_frozen_owner_bytes = 0;
+  options.max_frozen_multi_right_bytes = 1ULL << 20;
+  CudaWb97mvNuclearJk::Plan plan;
+  CudaWb97mvNuclearJk capped, mixed, one_short;
+  check(plan.build(shape, shells, options), "incumbent cap quote");
+  const auto directional = sweep(plan, capped, false);
+  options.max_frozen_multi_right_bytes = options.max_batch_workspace_bytes;
+  check(plan.build(shape, shells, options), "mixed lease quote");
+  options.max_workspace_bytes = plan.bytes();
+  check(plan.build(shape, shells, options), "exact mixed lease");
+  require(plan.bytes() == options.max_workspace_bytes, "fixture moved the arena bound");
+  const auto values = sweep(plan, mixed, true);
+  --options.max_workspace_bytes;
+  check(plan.build(shape, shells, options), "one-short mixed lease");
+  const auto fallback = sweep(plan, one_short, false);
+  const auto close = [](double expected, double value) {
+    return std::abs(expected - value) <= 1e-12;
+  };
+  require(
+      directional == fallback && std::equal(values.begin(), values.end(), fallback.begin(), close),
+      "mixed or one-short sweep differs from the incumbent table");
+  std::vector<double> unit(coordinates);
+  for (std::size_t column = 0; column < coordinates; ++column) {
+    unit[column] = 1;
+    check(cudaMemcpy(motion, unit.data(), coordinates * sizeof(double), cudaMemcpyHostToDevice));
+    unit[column] = 0;
+    begin();
+    check(one_short.enqueue_private_fresh(motion, density, delta, output, transaction,
+                                          storage.stream, column));
+    audit();
+    const auto fock = download(output.fock_direction, panels);
+    const auto hvp = download(output.hvp, coordinates);
+    require(std::equal(fock.begin(), fock.end(), values.begin() + column * panels, close) &&
+                std::equal(hvp.begin(), hvp.end(), values.begin() + coordinates * (panels + column),
+                           close),
+            "mixed sweep differs from the raw per-column route");
+  }
+  std::cout << "{\"mixed_window_lease\":true}\n";
+}
+
 void segmented_table(const char* result, const CudaWb97mvJkShape& shape,
                      std::span<const integrals::CudaOneElectronShell> shells,
                      CudaWb97mvJkOptions options, const CudaWb97mvJkReference& reference,
@@ -526,7 +602,8 @@ void run(const char* source, const char* result, const std::string& cache_mode,
   if (cache_mode == "streamed") options.source_tile = 0;
   if (cache_mode == "batch-chunked") options.max_batch_projection_bytes = 32ULL << 10;
   const bool multi_right = cache_mode == "multi-right-table";
-  if (cache_mode == "segmented-table" || multi_right) {
+  const bool mixed_lease = cache_mode == "mixed-window-lease";
+  if (cache_mode == "segmented-table" || multi_right || mixed_lease) {
     options.prefer_fresh_direction_batches = true;
     options.max_resident_integral_bytes = 1;
     options.max_retained_window_source_bytes = 0;
@@ -612,6 +689,10 @@ void run(const char* source, const char* result, const std::string& cache_mode,
   if (cache_mode == "segmented-table" || multi_right) {
     segmented_table(result, shape, shells, options, reference, owner, storage, motion, density,
                     delta, output, multi_right, report_launches);
+    return;
+  }
+  if (mixed_lease) {
+    mixed_window_lease(shape, shells, options, reference, storage, motion, density, delta, output);
     return;
   }
   CudaWb97mvNuclearJk response;
@@ -921,7 +1002,7 @@ int main(int argc, char** argv) {
                 mode == "fresh-retained" || mode == "fresh-streamed" || mode == "screened-table" ||
                 mode == "indexed-table" || mode == "wide-indexed-table" ||
                 mode == "canonical-replay" || mode == "segmented-table" ||
-                mode == "multi-right-table",
+                mode == "multi-right-table" || mode == "mixed-window-lease",
             "invalid cache mode");
     const bool report_launches = argc == 5;
     require(!report_launches || (std::string_view(argv[4]) == "--sweep-launches" &&

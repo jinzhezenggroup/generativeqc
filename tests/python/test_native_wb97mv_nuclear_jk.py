@@ -105,6 +105,9 @@ def _native(
     )
     assert completed.returncode == 0, completed.stderr
     receipt = json.loads(completed.stdout)
+    if cache_mode == "mixed-window-lease":
+        assert receipt == {"mixed_window_lease": True} and not result.exists()
+        return (), receipt
     if cache_mode in {"screened-table", "indexed-table", "wide-indexed-table"}:
         assert receipt == {"screened_table": True} and not result.exists()
         return (), receipt
@@ -141,6 +144,18 @@ def test_screened_frozen_jk_is_private_and_bounded(tmp_path: Path) -> None:
     fixture["centers"][1, 0] += 18.0
     fixture["panels"][1] = 0
     _native(fixture, tmp_path, part="full_hybrid", cache_mode="screened-table")
+
+
+def test_frozen_mixed_window_lease_and_raw_columns(tmp_path: Path) -> None:
+    fixture = _fixture(spins=1, spherical=True, angular=2)
+    _, _, radial = fixture["shells"][0]
+    fixture["shells"][0] = (0, 2, radial)
+    fixture["nao"] = 10
+    random = np.random.default_rng(1775)
+    density = random.normal(scale=0.04, size=(1, 10, 10))
+    density += density.transpose(0, 2, 1)
+    fixture["panels"] = np.stack((density, np.zeros_like(density)))
+    _native(fixture, tmp_path, part="full_hybrid", cache_mode="mixed-window-lease")
 
 
 @pytest.mark.parametrize(
