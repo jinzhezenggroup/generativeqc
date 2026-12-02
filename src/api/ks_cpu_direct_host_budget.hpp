@@ -11,7 +11,7 @@
 #include "api/host_resources.hpp"
 #include "api/named_ks_inputs.hpp"
 #include "core/types.hpp"
-#include "dft/dispersion/d3_runtime.hpp"
+#include "dft/dispersion/d3_resources.hpp"
 #include "dft/dispersion/d4_resources.hpp"
 #include "methods/dft_method_preparation.hpp"
 #include "methods/method.hpp"

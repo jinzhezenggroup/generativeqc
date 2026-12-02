@@ -669,10 +669,14 @@ class PreparedBatch:
                     or (native_graph is not None and native_graph.spin == "unpolarized")
                 )
                 and (dispersion_request is None or not basis_has_ecp)
-                and not (
-                    resource_plan is None
-                    and "forces" not in direct_host_observables
-                    and basis_has_ecp
+                and (
+                    "forces" in direct_host_observables
+                    or (
+                        resource_plan is not None
+                        and calculator._direct_cpu_sealed_energy_plan(
+                            self._effective_ks_options
+                        )
+                    )
                 )
             )
 
@@ -1174,7 +1178,8 @@ class PreparedBatch:
                 self._native_dispersion = NativeKsDispersion(self, native_graph)
                 self._intrinsic_dispersion_energy = True
             elif (
-                self._intrinsic_dispersion_energy
+                native_name is not None
+                and self._intrinsic_dispersion_energy
                 and calculator._ks_options is not None
                 and hasattr(self._library, "generativeqc_ks_batch_dispersion_result_v1")
             ):
