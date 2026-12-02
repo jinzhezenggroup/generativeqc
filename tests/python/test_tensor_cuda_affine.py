@@ -195,3 +195,86 @@ def test_affine_cuda_schedule_preserves_checks_outputs_and_duplicate_operands(
         timeout=60,
     )
     subprocess.run([str(executable)], check=True, timeout=10)
+
+
+def test_affine_cuda_publication_overlap_covers_right_lanes(tmp_path: Path) -> None:
+    """Serialize publication when any two right lanes alias, never otherwise."""
+    compiler = shutil.which("c++")
+    launcher = shutil.which("sccache") or shutil.which("ccache")
+    if not compiler or not launcher:
+        pytest.skip("C++ compiler and verified compiler cache are required")
+    subprocess.run([launcher, "--version"], check=True, capture_output=True)
+    scalar = input_tensor("scalar", TensorSpec(role="input"))
+    program = Program({"value": multiply(scalar, scalar)})
+    generated = emit_affine_cuda(
+        {"square": program}, namespace="test_affine", extents={}, fuse_io=True
+    )
+    start = generated.index("struct IoPanel {")
+    stop = generated.index("template <bool Publish, unsigned Count>\n__global__")
+    (tmp_path / "io.hpp").write_text(
+        "#pragma once\n#include <cstddef>\n" + generated[start:stop]
+    )
+    source = tmp_path / "overlap.cpp"
+    executable, object_file = tmp_path / "overlap", tmp_path / "overlap.o"
+    # Each case is (rights, panels); a panel is input, output, size, input
+    # stride, output stride as offsets into one buffer.
+    source.write_text(
+        '#include "io.hpp"\n#include <iostream>\n'
+        "static double buffer[256];\n"
+        "IoPanel panel(int input, int output, std::size_t size, std::size_t in_stride,\n"
+        "              std::size_t out_stride) {\n"
+        "  return {buffer + input, buffer + output, size, 0, in_stride, out_stride};\n"
+        "}\n"
+        "int main() {\n"
+        "  const auto two = [](unsigned rights, IoPanel a, IoPanel b) {\n"
+        "    return io_requires_serial(IoPanels<2>{{a, b}}, rights);\n"
+        "  };\n"
+        "  const auto one = [](unsigned rights, IoPanel a) {\n"
+        "    return io_requires_serial(IoPanels<1>{{a}}, rights);\n"
+        "  };\n"
+        # Disjoint outputs and inputs in every lane.
+        "  std::cout << two(1, panel(0, 100, 8, 0, 0), panel(8, 108, 8, 0, 0))\n"
+        # One shared destination, one lane (the historical check).
+        "            << two(1, panel(0, 100, 8, 0, 0), panel(8, 100, 8, 0, 0))\n"
+        # The same shared destination with two right lanes.
+        "            << two(2, panel(0, 100, 2, 16, 16), panel(8, 100, 2, 16, 16))\n"
+        # Lane 1 of the first panel writes lane 0 of the second.
+        "            << two(2, panel(0, 100, 8, 16, 8), panel(32, 108, 8, 16, 16))\n"
+        # Lane 1 of the second panel reads lane 0 of the first's output.
+        "            << two(2, panel(0, 100, 8, 16, 16), panel(84, 140, 8, 16, 16))\n"
+        # Interleaved lanes that never touch.
+        "            << two(4, panel(0, 100, 8, 16, 16), panel(8, 108, 8, 16, 16))\n"
+        # An invariant panel publishes lane 0 only.
+        "            << two(4, panel(0, 100, 8, 0, 0), panel(8, 140, 8, 16, 8))\n"
+        "            << two(4, panel(0, 100, 8, 0, 0), panel(8, 84, 8, 16, 8))\n"
+        # Lanes of one panel overlapping each other.
+        "            << one(2, panel(0, 100, 8, 16, 4)) << one(2, panel(0, 100, 8, 16, 8))\n"
+        # An empty panel never serializes.
+        "            << two(4, panel(0, 100, 8, 16, 16), panel(0, 100, 0, 16, 16))\n"
+        "            << '\\n';\n"
+        "}\n"
+    )
+    subprocess.run(
+        [
+            launcher,
+            compiler,
+            "-std=c++17",
+            "-I",
+            str(tmp_path),
+            "-c",
+            str(source),
+            "-o",
+            str(object_file),
+        ],
+        check=True,
+        timeout=60,
+    )
+    subprocess.run(
+        [launcher, compiler, str(object_file), "-o", str(executable)],
+        check=True,
+        timeout=60,
+    )
+    result = subprocess.run(
+        [str(executable)], text=True, capture_output=True, check=True
+    )
+    assert result.stdout.strip() == "01111001100"

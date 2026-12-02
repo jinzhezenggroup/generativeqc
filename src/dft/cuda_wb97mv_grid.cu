@@ -3159,12 +3159,14 @@ cudaError_t CudaWb97mvGridResponse::enqueue_private_cartesian_mixed_batch(
         lanes,
         shared_ready,
         {{0, 0, 0, 0, stride, stride, stride, stride, stride, 0}},
-        {{plan.ao_elements, plan.ao_elements, plan.ao_elements, plan.ao_elements}}};
+        {{plan.ao_elements, plan.ao_elements, plan.ao_elements, plan.ao_elements}},
+        true};
     const adjoints::RightBatch<15, 8> mixed{
         lanes,
         shared_ready,
         {{0, 0, 0, 0, 0, 0, 0, 0, 0, stride, stride, stride, stride, stride, 0}},
-        {{0, 0, 0, 0, stride, stride, stride, stride}}};
+        {{0, 0, 0, 0, stride, stride, stride, stride}},
+        true};
     for (std::size_t begin = 0; begin < points; begin += plan.adjoint_tile) {
       const adjoints::Extents extents{shape_.nao, std::min(plan.adjoint_tile, points - begin)};
       const auto offset = begin * shape_.nao;

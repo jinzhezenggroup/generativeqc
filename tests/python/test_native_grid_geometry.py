@@ -584,13 +584,18 @@ def test_native_topology_work_bound_is_checked_on_device(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize(
-    ("fused", "coincident"), ((False, False), (False, True), (True, True))
+    ("nao", "points_per_atom", "coincident"),
+    ((3, 41, False), (3, 41, True), (9, 1367, True), (32, 41, True), (96, 1367, True)),
+    ids=("affine", "affine-coincident", "fused", "tiled", "tiled-two-point-tiles"),
 )
 def test_native_grid_mixed_right_batch(
-    tmp_path: Path, fused: bool, coincident: bool
+    tmp_path: Path, nao: int, points_per_atom: int, coincident: bool
 ) -> None:
-    fixture = _fixture(points_per_atom=1367 if fused else 41)
-    fixture["records"] = np.tile(fixture["records"][:3], (3 if fused else 1, 1))
+    fixture = _fixture(points_per_atom=points_per_atom)
+    records = fixture["records"][np.arange(nao) % 3]
+    # Distinguish replicated AOs so crossing an AO tile cannot mask a bad index.
+    records[:, (7, 11, 15)] *= 1 + np.arange(nao)[:, None] / (2 * nao)
+    fixture["records"] = records
     fixture["primitives"] = fixture["primitives"][:6]
     if coincident:
         fixture["points"][fixture["owner"] == 1] += (
