@@ -77,13 +77,24 @@ def test_units_cover_all_classes_once_and_are_deterministic(
     assert units == dict(emit_df_shell_units())
     canonical = [(a, b, c) for a, b, c in SUPPORTED_SHELL_CLASSES if a >= b]
     assert len(canonical) == 50
-    assert len(units) == 1 + 4 * len(canonical)
+    assert len(units) == 3 + 4 * len(canonical)
+    assert "generated_df_fp32_derivatives.cuh" in units
+    assert "generated_df_fp32_auxiliary_g_derivatives.cuh" in units
     registry = units["generated_df_shell_dispatch.hpp"]
     calls = re.findall(r"operator\(\)<(\d),(\d),(\d)>\(df_shell_(\d{3})\)", registry)
     assert [tuple(map(int, row[:3])) for row in calls] == list(SUPPORTED_SHELL_CLASSES)
     assert all(f"{max(a, b)}{min(a, b)}{c}" == unit for a, b, c, unit in calls)
     for angular in canonical:
         name = "".join(map(str, angular))
+        poly = units[f"df_shell_polynomial_{name}.cuh"]
+        expected_fp32 = (
+            "generated_df_fp32_auxiliary_g_derivatives.cuh"
+            if angular[2] == 4
+            else "generated_df_fp32_derivatives.cuh"
+        )
+        assert f'#include "{expected_fp32}"' in poly
+        assert "generated_df_fp32_derivatives {" not in poly
+        assert "generated_df_fp32_auxiliary_g_derivatives {" not in poly
         source = units[f"df_shell_{name}.cu"]
         assert f'GENERATIVEQC_DF_SHELL_MATH_HEADER "df_shell_math_{name}.cuh"' in source
         for kind in ("panel", "group", "packets"):

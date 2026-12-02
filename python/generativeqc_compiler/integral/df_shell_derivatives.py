@@ -171,7 +171,10 @@ def select_shell_classes(classes: typing.Any = None) -> typing.Any:
 
 
 def emit_df_shell_derivatives_cuda(
-    *, classes: typing.Any = None, scalar_type: str = "double"
+    *,
+    classes: typing.Any = None,
+    scalar_type: str = "double",
+    fp32_derivatives_header: str | None = None,
 ) -> str:
     """Emit the same shell schedule with typed moment and contraction arithmetic.
 
@@ -179,6 +182,10 @@ def emit_df_shell_derivatives_cuda(
     Geometry/Boys preparation stays in the strict owner; the completed center
     channels widen before translation recovery and the global force sink.
     The ordinary double source remains unchanged.
+
+    When ``fp32_derivatives_header`` is provided for ``scalar_type == "float"``,
+    the emitted header includes that shared FP32 axis-polynomial header instead
+    of inlining the full FP32 derivative table into every per-class unit.
     """
     if scalar_type not in ("double", "float"):
         raise ValueError("scalar type must be double or float")
@@ -389,19 +396,18 @@ struct Moments {
                 "result.gradient[2][axis]=-result.gradient[0][axis]-result.gradient[1][axis];",
             )
         )
-        source = emit_df_derivatives_cuda(scalar_type="float") + "\n" + source
+        if fp32_derivatives_header is not None:
+            source = f'#include "{fp32_derivatives_header}"\n' + source
+        else:
+            source = (
+                emit_df_derivatives_cuda(auxiliary_g=auxiliary_g, scalar_type="float")
+                + "\n"
+                + source
+            )
     if auxiliary_g:
         # Both Geometry's Boys storage and the axis-polynomial switch must use
         # the raised auxiliary-g domain. Relabeling just the shell class would
         # leave F_11 and c=4 coefficients outside the through-f scalar contract.
-        if scalar_type == "float":
-            prefix = emit_df_derivatives_cuda(scalar_type="float") + "\n"
-            source = source.removeprefix(prefix)
-            source = (
-                emit_df_derivatives_cuda(auxiliary_g=True, scalar_type="float")
-                + "\n"
-                + source
-            )
         source = source.replace(
             '#include "generated_df_derivatives.cuh"',
             '#include "generated_df_derivative_policy.cuh"',
