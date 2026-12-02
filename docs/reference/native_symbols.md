@@ -37,6 +37,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_cbs_schedule_query_v1](#native-c-generativeqc-cbs-schedule-query-v1)
 - [generativeqc_cbs_compose_v1](#native-c-generativeqc-cbs-compose-v1)
 - [generativeqc_cbs_convergence_query_v1](#native-c-generativeqc-cbs-convergence-query-v1)
+- [generativeqc_cbs_solver_policy_query_v1](#native-c-generativeqc-cbs-solver-policy-query-v1)
 - [generativeqc_hf_plan_query_v1](#native-c-generativeqc-hf-plan-query-v1)
 - [generativeqc_hf_verify_final_v1](#native-c-generativeqc-hf-verify-final-v1)
 - [generativeqc_response_recycle_capacity_v1_get](#native-c-generativeqc-response-recycle-capacity-v1-get)
@@ -989,6 +990,40 @@ incompatible ABI headers reject without publishing any portion of the result.
 lookup, callback, compiler or device work.
 
 **Units.** Allowances use Hartree and Hartree/Bohr; amplification is dimensionless.
+
+(native-c-generativeqc-cbs-solver-policy-query-v1)=
+## generativeqc_cbs_solver_policy_query_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_cbs_solver_policy_query_v1 ( const generativeqc_cbs_convergence_descriptor_v1 * descriptor , const generativeqc_cbs_solver_overrides_v1 * overrides , generativeqc_cbs_solver_policy_v1 * output ) ;
+```
+
+**Behavior.** Resolve CBS solver defaults, explicit tighter controls, physical
+reference density and CC residual caps, and unrestricted strict admission
+together with the native CBS budget allocation.
+
+**Inputs.** Current ABI headers, a CBS convergence descriptor and caller
+tolerance overrides. tolerance_mask bits 0 through 3 select the four
+tolerances in SCF energy, SCF density, CC energy, CC residual order.
+Present tolerances must be finite and positive; reserved must be zero.
+
+**Outputs.** Atomically publishes the allocation, configured restricted and
+unrestricted tolerances, effective ceilings for both spin paths and default
+iteration counts. Explicit caller iteration counts remain caller controls.
+These stopping controls are not an observable-error certificate.
+
+**Errors.** Malformed controls or allocation return INVALID_ARGUMENT;
+incompatible ABI headers return ABI_MISMATCH. Errors leave output unchanged.
+
+**Lifetime.** All pointers are borrowed during the call; no state is retained.
+Input and output storage may overlap.
+
+**Execution.** Synchronous host-only policy query. No electronic solve,
+context, device, compiler or callback.
+
+**Units.** Energies are Hartree; other gates retain their native solver units.
 
 (native-c-generativeqc-hf-plan-query-v1)=
 ## generativeqc_hf_plan_query_v1
