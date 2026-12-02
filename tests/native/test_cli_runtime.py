@@ -360,6 +360,7 @@ class RuntimeTests(unittest.TestCase):
                     {
                         "modeled_host_peak_bytes": peak,
                         "effective_host_limit_bytes": peak,
+                        "owner": "native-direct-cpu-ks-host-lease-v1",
                     },
                 )
                 self.assertEqual(result, json.loads(ordinary.stdout))

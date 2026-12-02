@@ -2826,8 +2826,10 @@ Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
 GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1 ( generativeqc_context * context , const generativeqc_system * const * systems , uint32_t system_count , const generativeqc_method_descriptor * descriptor , const generativeqc_named_ks_descriptor * name , generativeqc_batch_flags flags , const generativeqc_host_resources * resources , uint64_t maximum_bytes , generativeqc_property_flags properties , generativeqc_batch * * batch ) ;
 ```
 
-**Behavior.** Prepare an admitted ordinary all-electron Direct CPU FP64 KS fleet. Reserve
-retained capacity and the largest serialized workspace on the supplied host ledger.
+**Behavior.** Prepare an admitted Direct CPU FP64 named KS fleet (ordinary semilocal,
+full-range hybrid, named D3/D4, r2SCAN-3c, admitted packed spherical ERIs, uncorrected
+scalar ECPs, and admitted preliminary initial guesses). Reserve retained capacity and
+the largest serialized workspace on the supplied host ledger.
 
 **Inputs.** Live CPU context, named systems, solver controls, a live host ledger and an effective
 local byte limit no greater than INT64_MAX. Request ENERGY or ENERGY | FORCES; force

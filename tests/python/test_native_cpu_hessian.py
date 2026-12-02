@@ -455,7 +455,13 @@ def test_cpu_hessian_shared_host_budget_at_exact_and_below_capacity(
         capped = evaluate(unrestricted, numeric_budget_bytes=required)
         assert capped.diagnostics["numeric_reservation_bytes"] == required
         minimum = exact
-        if method in ("pbe-rks", "pbe0-rks", "b3lyp-rks"):
+        if method in (
+            "pbe-rks",
+            "pbe-d3(bj)-rks",
+            "pbe0-rks",
+            "pbe0-d3(bj)-rks",
+            "b3lyp-rks",
+        ):
             streamed_result = evaluate(make(ResourceBudget(host_bytes=exact - 1)))
             streamed = streamed_result.diagnostics["resource_admission"]
             minimum = (

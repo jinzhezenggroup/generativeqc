@@ -42,7 +42,7 @@ _KEYS = (
 def cpu_native_only_request(request: ResourceRequest) -> bool:
     """A complete Direct KS quote has no standalone correction peer."""
     return (
-        request.name == "d4"
+        request.name in ("d3", "d4")
         and request.identity.backend == "cpu"
         and json.loads(request.identity.schedule).get("cpu_force_peer") == "forbidden"
     )

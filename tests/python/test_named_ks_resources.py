@@ -327,9 +327,19 @@ def test_global_exact_and_below_capacity_gate(library: Any) -> None:
                 )
 
 
-def test_cpu_compatibility_gradient_owner_has_reserved_capacity(library: Any) -> None:
+def test_cpu_compatibility_gradient_owner_has_reserved_capacity(
+    library: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A native energy owner cannot hide the lifetime of an optional force peer."""
     calculator = _calculator()
+    request = calculator._resource_request
+
+    def compatibility_request(*args: Any, **kwargs: Any) -> Any:
+        # An older ordinary plan without the native dense force inventory must
+        # still reserve its separate correction-gradient peer.
+        return request(*args, **{**kwargs, "_allow_native_dense_forces": False})
+
+    monkeypatch.setattr(calculator, "_resource_request", compatibility_request)
     plan = calculator.estimate_resources(_systems())
     correction = next(r for r in plan.requests if r.name == "d3")
     allowance = next(

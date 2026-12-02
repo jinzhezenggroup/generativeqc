@@ -993,7 +993,8 @@ std::string_view initial_guess_outcome_name(std::uint32_t outcome) {
 generativeqc::CalculationResult execute_leased_direct_ks(
     generativeqc::Context& context, const generativeqc::System& system,
     generativeqc_method_descriptor method, const RunOptions& options,
-    const generativeqc::cli::CpuHostAdmission& admission, generativeqc_property_flags requested) {
+    const generativeqc::cli::CpuHostAdmission& admission, generativeqc_property_flags requested,
+    std::optional<generativeqc_initial_guess_diagnostic>& guess) {
   const auto& program = *admission.direct_ks_program;
   const auto& grid = options.grid;
   generativeqc_ks_options controls{};
@@ -1017,26 +1018,48 @@ generativeqc::CalculationResult execute_leased_direct_ks(
   named.name = program.name.data();
   named.identity = program.identity.data();
   named.dispersion_maximum_bytes = options.dispersion_memory_bytes;
+  named.cpu_packed_eri_maximum_bytes = options.cpu_packed_eri_bytes;
   const generativeqc::HostResources pool(admission.effective_limit_bytes);
-  const std::array<const generativeqc::System*, 1> systems{&system};
-  auto batch = generativeqc::Batch::prepare_named_ks_with_direct_host_resources(
-      context, systems, method, named, pool, admission.effective_limit_bytes, requested, 0);
+  const std::array<const generativeqc_system*, 1> raw_systems{system.get()};
+  generativeqc_batch* raw_batch{};
+  const auto prep_status = generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1(
+      context.get(), raw_systems.data(), 1, &method, &named, 0, pool.get(),
+      admission.effective_limit_bytes, requested, &raw_batch);
+  if (prep_status != GENERATIVEQC_STATUS_SUCCESS)
+    throw generativeqc::Error(prep_status, generativeqc_context_get_last_detail(context.get()));
+  const std::unique_ptr<generativeqc_batch, decltype(&generativeqc_batch_destroy)> batch(
+      raw_batch, generativeqc_batch_destroy);
   const auto lease = pool.snapshot();
   if (lease.owner_count != 1 ||
       lease.retained_bytes + lease.workspace_bytes != admission.peak_bytes)
     throw std::logic_error("Direct CPU KS host lease disagrees with the quoted host inventory");
-  auto item = std::move(batch.execute({}, options.forces).front());
+  std::vector<double> forces(options.forces ? 3 * system.atom_count() : 0, 0.0);
+  generativeqc_batch_item_result_descriptor item{};
+  item.struct_size = sizeof(item);
+  item.abi_version = GENERATIVEQC_ABI_VERSION;
+  item.forces = forces.empty() ? nullptr : forces.data();
+  item.force_count = static_cast<std::uint32_t>(forces.size());
+  generativeqc::check(generativeqc_batch_execute(batch.get(), nullptr, 0, &item, 1));
   if (item.status != GENERATIVEQC_STATUS_SUCCESS) {
     const auto* detail = generativeqc_context_get_last_detail(context.get());
     throw generativeqc::Error(
         item.status, detail && *detail ? detail : generativeqc_status_message(item.status));
   }
   if (!item.converged) generativeqc::check(GENERATIVEQC_STATUS_NOT_CONVERGED);
-  return {
-      item.energy,           options.forces ? std::optional(std::move(item.forces)) : std::nullopt,
-      item.iterations,       item.density_rms,
-      item.executed_backend, item.correlation,
-      item.density_rms,      item.physical_residual_rms};
+  if (options.initial_guess.kind) {
+    generativeqc_initial_guess_diagnostic diag{};
+    diag.struct_size = sizeof(diag);
+    diag.abi_version = GENERATIVEQC_ABI_VERSION;
+    const auto status = generativeqc_batch_get_initial_guess_diagnostic(batch.get(), 0, &diag);
+    if (status == GENERATIVEQC_STATUS_SUCCESS)
+      guess = diag;
+    else if (status != GENERATIVEQC_STATUS_NOT_IMPLEMENTED)
+      generativeqc::check(status);
+  }
+  return {item.energy,           options.forces ? std::optional(std::move(forces)) : std::nullopt,
+          item.iterations,       item.density_rms,
+          item.executed_backend, std::nullopt,
+          item.density_rms,      item.density_rms};
 }
 
 int run(RunOptions options) {
@@ -1143,7 +1166,8 @@ int run(RunOptions options) {
                                                 options.method == GENERATIVEQC_METHOD_UHF);
   const auto result = [&]() -> generativeqc::CalculationResult {
     if (host_admission && host_admission->direct_ks_program)
-      return execute_leased_direct_ks(context, system, method, options, *host_admission, requested);
+      return execute_leased_direct_ks(context, system, method, options, *host_admission, requested,
+                                      guess);
     if (leased_cpu_hf) {
       const generativeqc::HostResources pool(host_admission->effective_limit_bytes);
       generativeqc::Calculation calculation(context, system, method, pool);
