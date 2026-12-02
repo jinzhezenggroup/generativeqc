@@ -1150,6 +1150,61 @@ def resolve_ks_method(method: typing.Any) -> typing.Any:
     return method_ir, _named_functional(method_ir, identifier)
 
 
+def _catalog_graph_functional(method_ir: MethodIR) -> FunctionalSpec:
+    """Project a default semilocal model without reopening the named registry."""
+    semilocal = tuple(
+        primitive
+        for primitive in method_ir.primitives
+        if isinstance(primitive, SemilocalXCPrimitive)
+    )
+    if len(semilocal) != 1:
+        raise RuntimeError(
+            "native KS catalog graph must contain exactly one semilocal primitive"
+        )
+    functional_spec = semilocal[0].functional
+    if _is_pbe_d4_composition(method_ir):
+        named_identifier = "PBE"
+    elif len(method_ir.primitives) == 1 and method_ir.identifier in CATALOG:
+        named_identifier = method_ir.identifier
+    else:
+        return functional_spec
+    if len(functional_spec.components) != 2:
+        return functional_spec
+
+    component_roles = tuple(
+        next(
+            (part for part in component.split("_") if part in ("X", "C")),
+            None,
+        )
+        for component, _ in functional_spec.components
+    )
+    if set(component_roles) != {"X", "C"}:
+        return functional_spec
+
+    # Catalog-backed named nodes serialize a generic FunctionalSpec identifier
+    # and correlation-first components. Preserve the public identity using only
+    # the authenticated graph's canonical identifier and component values.
+    canonical_components = tuple(
+        sorted(
+            functional_spec.components,
+            key=lambda item: (
+                0
+                if next(
+                    (part for part in item[0].split("_") if part in ("X", "C")),
+                    None,
+                )
+                == "X"
+                else 1
+            ),
+        )
+    )
+    return replace(
+        functional_spec,
+        identifier=named_identifier,
+        components=canonical_components,
+    )
+
+
 def _named_functional(method_ir: MethodIR, identifier: str) -> FunctionalSpec:
     """Project only the named default; user composition is validated separately."""
     spin = method_ir.spin
@@ -1334,9 +1389,9 @@ def resolve_ks_options(
             native_named_ir = electronic_projection
     if _named_graph is not None:
         if _preserve_named_declaration and _automatic_libxc_prefix(method) is None:
-            # Stable declarations preserve their published functional identity.
-            # The native receipt still supplies and validates the scientific graph.
-            expected = _named_functional(named_ir, named_ir.identifier)
+            # The authenticated graph preserves its exact declaration identity.
+            # Do not reopen the compiler's name catalog after native selection.
+            expected = _catalog_graph_functional(named_ir)
         elif named_pbe_d4:
             expected = _native_pbe_d4_semilocal(named_ir)
         else:
