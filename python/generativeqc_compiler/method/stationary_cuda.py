@@ -23,6 +23,8 @@ from generativeqc_compiler.common.cuda_runtime import CudaArtifact
 from generativeqc_compiler.common.native_runtime import (
     compile_cuda_object,
     link_cuda_objects,
+    replay_cuda_object,
+    replay_linked_cuda_runtime,
 )
 from generativeqc_compiler.common.paths import asset_path, source_hashes
 from generativeqc_compiler.common.provenance import canonical_hash, file_hash
@@ -2220,6 +2222,156 @@ def compile_stationary_cuda(
         (*primitives, wrapper),
         libraries=("cublas",),
     )
+    return CudaArtifact(
+        artifact.library,
+        {
+            **artifact.metadata,
+            "source_cache": {
+                "primitive": primitive_work,
+                "wrapper": wrapper_work,
+                "recipe_seconds": recipe_seconds,
+                "binary_cache_seconds": perf_counter() - binary_started,
+            },
+        },
+    )
+
+
+def replay_stationary_cuda(
+    primitive_source: typing.Any,
+    *,
+    functional: typing.Any = None,
+    pbe: typing.Any = None,
+    plan: typing.Any,
+    iterations: typing.Any,
+    target: typing.Any,
+    cache: typing.Any,
+    primitive_shard_width: int | None = None,
+    cache_generated_sources: bool = True,
+    include_external: bool = False,
+) -> CudaArtifact | None:
+    """Replay a previously compiled stationary CUDA runtime without probing NVCC.
+
+    Validates the exact generated primitive/wrapper sources, header closure,
+    target, flags, object hashes, and final linked binary SHA-256 without
+    discovering or invoking ``nvcc``, ``ptxas``, ``gcc``, or a compiler cache.
+    Returns ``None`` on a clean miss and raises ``ValueError`` fail-closed on
+    integrity or identity mismatches.
+    """
+    if os.environ.get("NVCC_PREPEND_FLAGS") or os.environ.get("NVCC_APPEND_FLAGS"):
+        raise ValueError("stationary strict CUDA rejects NVCC flag overrides")
+    if not isinstance(plan, StationaryGradientPlan):
+        raise TypeError("stationary CUDA requires StationaryGradientPlan")
+    if type(cache_generated_sources) is not bool:
+        raise TypeError("stationary source cache selection must be boolean")
+    if type(include_external) is not bool:
+        raise TypeError("stationary external source selection must be boolean")
+    cache = Path(cache)
+    if not cache.is_dir():
+        return None
+    source_cache = cache if cache_generated_sources else None
+    primitive_work = None
+    if callable(primitive_source):
+        primitive_source, primitive_work = primitive_source()
+
+    sharded = not isinstance(primitive_source, str)
+    primitive_sources = (
+        tuple(primitive_source) if sharded else (typing.cast("str", primitive_source),)
+    )
+    if not primitive_sources or any(
+        not isinstance(source, str) or not source for source in primitive_sources
+    ):
+        raise ValueError("stationary CUDA requires nonempty primitive source")
+    if sharded != (primitive_shard_width is not None):
+        raise ValueError("stationary CUDA shard width must match primitive sources")
+    wrapper_source, wrapper_work = cached_stationary_wrapper_cuda(
+        cache=source_cache,
+        functional=functional,
+        pbe=pbe,
+        plan=plan,
+        iterations=iterations,
+        primitive_shards=len(primitive_sources) if sharded else None,
+        primitive_shard_width=primitive_shard_width,
+        include_external=include_external,
+    )
+    recipe_seconds = wrapper_work["recipe_seconds"]
+    binary_started = perf_counter()
+    wrapper_path = cache / (canonical_hash(wrapper_source) + ".stationary.cu")
+    if not wrapper_path.is_file():
+        return None
+    if wrapper_path.read_bytes() != wrapper_source.encode("utf-8"):
+        raise ValueError("stationary wrapper source cache integrity failure")
+
+    header = asset_path("src/dft/stationary_gradient_cuda.cuh")
+    include = f"-I{header.parents[1]}"
+    primitive_headers = tuple(
+        asset_path(name)
+        for name in (
+            "src/integrals/eri_geometry.hpp",
+            "src/integrals/range_moments.hpp",
+        )
+    )
+    wrapper_headers = tuple(
+        asset_path(name)
+        for name in (
+            "src/dft/stationary_gradient_cuda.cuh",
+            "src/dft/becke_scaled_policy.hpp",
+            "src/dft/grid_task_view.cuh",
+            "src/dft/xc_point.hpp",
+            "src/dft/generated_point_ad.hpp",
+            "src/dft/xc_point_mixed.hpp",
+            "src/tensor/cuda_runtime.cuh",
+            "src/runtime/bounded_workspace.hpp",
+            "src/runtime/cuda_resources.cuh",
+            "src/runtime/cuda_device_scope.hpp",
+            "src/runtime/resource_cuda.cuh",
+            "src/runtime/resource_ledger.hpp",
+            "src/runtime/resource_usage.hpp",
+            "src/runtime/residency_boundaries.hpp",
+            "src/runtime/residency_observer.hpp",
+            "src/tensor/cuda_error.hpp",
+            "src/tensor/metrics.hpp",
+            "src/runtime/allocation_measurement.hpp",
+        )
+    )
+    primitives = []
+    for source in primitive_sources:
+        primitive_path = cache / (canonical_hash(source) + ".primitive.cu")
+        if not primitive_path.is_file():
+            return None
+        if primitive_path.read_bytes() != source.encode("utf-8"):
+            raise ValueError("stationary primitive source cache integrity failure")
+        replayed = replay_cuda_object(
+            cache,
+            primitive_path,
+            target=target,
+            headers=primitive_headers,
+            options=(
+                "--fmad=false",
+                "--expt-relaxed-constexpr",
+                include,
+                *_split_compile_options(),
+            ),
+        )
+        if replayed is None:
+            return None
+        primitives.append(replayed)
+    wrapper = replay_cuda_object(
+        cache,
+        wrapper_path,
+        target=target,
+        headers=wrapper_headers,
+        options=("--fmad=false", "--expt-relaxed-constexpr", include),
+    )
+    if wrapper is None:
+        return None
+    artifact = replay_linked_cuda_runtime(
+        cache,
+        (*primitives, wrapper),
+        target=target,
+        libraries=("cublas",),
+    )
+    if artifact is None:
+        return None
     return CudaArtifact(
         artifact.library,
         {
