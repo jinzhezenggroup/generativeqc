@@ -471,17 +471,24 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
       (cpu_program && matches_ks_inventory(ks_program, {"lda_xc_pw-rks", "lda_xc_pw-uks"}));
   const bool pbe = options.method_name == "pbe-rks" || options.method_name == "pbe-uks" ||
                    (cpu_program && matches_ks_inventory(ks_program, {"pbe-rks", "pbe-uks"}));
+  const bool cpu_meta_gga =
+      cpu_program && matches_ks_inventory(ks_program, {"r2scan-rks", "r2scan-uks", "m06-2x-rks",
+                                                       "m06-2x-uks", "mn15-rks", "mn15-uks"});
+  const bool cpu_meta_d4 =
+      cpu_program && options.composition &&
+      matches_ks_inventory(ks_program, {"r2scan-d4(bj-eeq-atm)-rks", "r2scan-d4(bj-eeq-atm)-uks"});
   const bool cpu_hybrid_d4 =
       cpu_program && options.composition &&
       matches_ks_inventory(ks_program, {"b3lyp-d4(bj-eeq-atm)-rks", "b3lyp-d4(bj-eeq-atm)-uks",
                                         "pbe0-d4(bj-eeq-atm)-rks", "pbe0-d4(bj-eeq-atm)-uks"});
   const bool bound_3c = cpu_3c_inventory(options);
+  const bool meta_gga = bound_3c || cpu_meta_gga || cpu_meta_d4;
   const bool correction_program = bound_3c || pbe_dispersion_inventory(options) || cpu_pbe0_bj ||
-                                  cpu_hybrid_d4 ||
+                                  cpu_hybrid_d4 || cpu_meta_d4 ||
                                   (cpu_b3lyp && options.composition->dispersion.kind);
   const bool d4 = correction_program && options.composition->dispersion.kind == 3;
-  const bool gga = pbe || cpu_pbe0 || cpu_b3lyp || correction_program;
-  const bool ks = lda || pbe || cpu_pbe0 || cpu_b3lyp || correction_program;
+  const bool gga = pbe || cpu_pbe0 || cpu_b3lyp || cpu_meta_gga || correction_program;
+  const bool ks = lda || pbe || cpu_pbe0 || cpu_b3lyp || cpu_meta_gga || correction_program;
   Json budget = {
       {"schema_version", 1},
       {"host_bytes", options.host_bytes ? Json(*options.host_bytes) : Json()},
@@ -796,10 +803,10 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
       plan["host_fleet_composition"] =
           cpu_ks_df_jk ? "native-cpu-df-jk-capacity" : "native-declared-capacity";
     }
-    if (bound_3c) plan["host_fleet_composition"] = "native-declared-capacity";
+    if (meta_gga) plan["host_fleet_composition"] = "native-declared-capacity";
     plan["item_inventory"] = ks_inventory(
         fleet.append(shape, options.batch, scf::cpu_ks_host_execution(packed_cap != 0, ks_forces),
-                     bound_3c ? 0 : scf::defaults::legacy_cpu_rks_ao_cache_bytes));
+                     meta_gga ? 0 : scf::defaults::legacy_cpu_rks_ao_cache_bytes));
     const auto aggregate = fleet.inventory();
     retained = aggregate[12];
     workspace = aggregate[13];
@@ -1174,10 +1181,13 @@ CpuHostAdmission admit_cpu_host_budget(const RunOptions& options,
   const bool has_ecp =
       !expanded_basis.ecp_terms.empty() ||
       std::ranges::any_of(expanded_basis.core_electrons, [](auto core) { return core != 0; });
-  // The bound 3c graph or the exact ordinary LDA/PBE graph proves the lease's
+  // The bound 3c graph or a qualified Direct CPU graph proves the lease's
   // owner. A public name or the shared PBE spin carrier cannot do so.
   const bool direct_graph =
-      program && program->cpu && method_generated::cpu_df_energy_program(program->identity);
+      program && program->cpu &&
+      (method_generated::cpu_df_energy_program(program->identity) ||
+       matches_ks_inventory(program, {"m06-2x-rks", "m06-2x-uks", "mn15-rks", "mn15-uks",
+                                      "r2scan-d4(bj-eeq-atm)-rks", "r2scan-d4(bj-eeq-atm)-uks"}));
   const bool direct_ks = (direct_graph || bound_3c) &&
                          options.density_fitting == GENERATIVEQC_DENSITY_FITTING_NONE &&
                          !options.initial_guess.kind && !options.cpu_packed_eri_bytes &&
