@@ -121,15 +121,28 @@ def test_d3_second_order_budgets_and_invalid_directions_recover(
         NativeD3SecondOrder(SPEC, NUMBERS, POSITIONS, cache=tmp_path, max_work=1)
     with pytest.raises(MemoryError, match="max_generation_bytes"):
         NativeD3SecondOrder(
+            SPEC,
+            NUMBERS,
+            POSITIONS,
+            cache=tmp_path,
+            compiler=CppCompilerAdapter(Path("c++")),
+            max_generation_bytes=1,
+        )
+    linked_diag = (
+        NativeD3SecondOrder(
             SPEC, NUMBERS, POSITIONS, cache=tmp_path, max_generation_bytes=1
         )
-    workspace = native.hvp(np.zeros_like(POSITIONS)).diagnostics["workspace_bytes"]
+        .hvp(np.zeros_like(POSITIONS))
+        .diagnostics
+    )
+    assert linked_diag["table_generation_reserve_bytes"] == 0
+    linked_workspace = linked_diag["workspace_bytes"]
     bounded = NativeD3SecondOrder(
         SPEC,
         NUMBERS,
         POSITIONS,
         cache=tmp_path,
-        max_workspace_bytes=workspace + POSITIONS.size**2 * 8,
+        max_workspace_bytes=linked_workspace + POSITIONS.size**2 * 8,
     )
     assert np.isfinite(bounded.hvp(np.ones_like(POSITIONS)).value).all()
     with pytest.raises(MemoryError, match="simultaneous"):
@@ -169,6 +182,33 @@ def test_native_d3_isolated_atom_has_exact_zero_curvature(tmp_path: Path) -> Non
     np.testing.assert_array_equal(isolated.hessian().matrix, 0)
 
 
+def test_default_d3_second_order_uses_linked_aot_without_runtime_compiler(
+    native: NativeD3SecondOrder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Default NativeD3SecondOrder executes linked AOT C++ with zero JIT compilation."""
+    from generativeqc import d3_hessian
+
+    def forbidden(*_args: object, **_kwargs: object) -> object:
+        pytest.fail("default NativeD3SecondOrder invoked runtime compiler/codegen")
+
+    monkeypatch.setattr(d3_hessian, "compile_d3_bj", forbidden)
+    monkeypatch.setattr(d3_hessian, "NativeTensorProgram", forbidden)
+    cache = tmp_path / "unused-cache"
+    linked = NativeD3SecondOrder(SPEC, NUMBERS, POSITIONS, cache=cache)
+    assert not cache.exists()
+    direction = np.random.default_rng(2845).normal(size=POSITIONS.shape) * 0.03
+    linked_hvp = linked.hvp(direction)
+    linked_hessian = linked.hessian()
+    assert linked_hvp.diagnostics["execution_mode"] == "linked-native-aot"
+    assert linked_hessian.diagnostics["execution_mode"] == "linked-native-aot"
+    np.testing.assert_allclose(
+        linked_hvp.value, native.hvp(direction).value, atol=2e-11, rtol=0
+    )
+    np.testing.assert_allclose(
+        linked_hessian.matrix, native.hessian().matrix, atol=2e-11, rtol=0
+    )
+
+
 @pytest.mark.parametrize("field", ("cn_cutoff", "pair_cutoff"))
 def test_finite_cutoff_domains_do_not_inherit_uncut_second_order(field: str) -> None:
     """First-order cutoff admission does not silently qualify a curvature branch."""
@@ -177,3 +217,46 @@ def test_finite_cutoff_domains_do_not_inherit_uncut_second_order(field: str) -> 
     )
     with pytest.raises(NotImplementedError, match="uncut two-body BJ"):
         compiled.coordinate_hvp()
+
+
+def test_linked_d3_second_order_validates_elements_work_and_table_digests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject int32-wrapping atomic numbers, work overruns and mismatched digests."""
+    with pytest.raises(ValueError, match="atomic numbers 1 through 86"):
+        NativeD3SecondOrder(
+            SPEC,
+            [2**32 + 1, 1],
+            POSITIONS[:2],
+            cache=tmp_path,
+        )
+    with pytest.raises(ValueError, match="work budget"):
+        NativeD3SecondOrder(
+            SPEC,
+            [28],
+            [[0.0, 0.0, 0.0]],
+            cache=tmp_path,
+            max_work=10,
+        )
+    from generativeqc import _native
+
+    real_library = _native.load_library(device="cpu")
+
+    class MismatchedDigestLibrary:
+        def generativeqc_d3_table_sha256(self) -> bytes:
+            return b"0" * 64
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(real_library, name)
+
+    monkeypatch.setattr(
+        _native, "load_library", lambda **_kwargs: MismatchedDigestLibrary()
+    )
+    with pytest.raises(RuntimeError, match="pinned specification digests"):
+        NativeD3SecondOrder(
+            SPEC,
+            NUMBERS,
+            POSITIONS,
+            cache=tmp_path,
+        )

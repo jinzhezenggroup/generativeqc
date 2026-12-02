@@ -281,7 +281,6 @@ raise SystemExit(pytest.main(["--collect-only", "-q", *sys.argv[2:]], plugins=[P
         for device, route in (
             ("cpu", "native"),
             ("cuda", "native"),
-            ("cuda", "compatibility"),
         )
         for case in retained
     }

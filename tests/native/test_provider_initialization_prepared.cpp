@@ -91,6 +91,7 @@ namespace named_ks {
 // have their own native catalog and SDK qualification tests.
 const Method* find_method(std::string_view) noexcept { std::abort(); }
 const Method* cpu_df_energy_program(std::string_view) noexcept { std::abort(); }
+const Method* cpu_df_jk_program(std::string_view) noexcept { std::abort(); }
 void electronic_options(const Method&, generativeqc_ks_options&) noexcept { std::abort(); }
 void validate_bound_basis(const Method&, const core::System&) { std::abort(); }
 const Method* cpu_r2scan3c_host_program(std::string_view) noexcept { std::abort(); }
