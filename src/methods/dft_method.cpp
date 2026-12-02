@@ -464,6 +464,11 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   // determine whether the complete owner fits. Exact Direct remains through-d
   // generally. Only the qualified strict spherical PBE RKS and WB97M-V
   // profiles may reuse the linked through-f Direct shell derivative source.
+  // Ordinary AUTO without an application precision budget always closes with a
+  // strict FP64 physical Fock; native_cuda_stationary_gradient_once verifies
+  // expected.strict_physical_fock before borrowing device state.
+  const bool auto_strict = options.precision_mode == GENERATIVEQC_PRECISION_AUTO &&
+                           options.application_precision_budget[0] <= 0.0;
   const bool exact_spherical_pbe_rks_f =
       exact && all_electron && maximum_angular == 3 &&
       execution_plan.semilocal_family == dft::SemilocalFamily::Pbe &&
@@ -476,7 +481,7 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
       !execution_plan.dispersion.kind && !execution_plan.dispersion.composite_profile &&
       representation && *representation == core::kSphericalBasis &&
       options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
-      options.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+      (options.precision_mode == GENERATIVEQC_PRECISION_FP64 || auto_strict) &&
       options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
   const bool exact_spherical_wb97mv_f =
       exact && all_electron && maximum_angular == 3 &&
@@ -489,20 +494,21 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
       execution_plan.full_range_exchange == 0.0 && representation &&
       *representation == core::kSphericalBasis &&
       options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
-      options.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+      (options.precision_mode == GENERATIVEQC_PRECISION_FP64 || auto_strict) &&
       options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
   const auto maximum_direct_angular =
       exact && !exact_spherical_pbe_rks_f && !exact_spherical_wb97mv_f ? 2U : 3U;
   if ((!r2scan_variational && maximum_angular > maximum_direct_angular) ||
       grid.partition_iterations != 3 ||
-      (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !application && !budget_force) ||
+      (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !auto_strict && !application &&
+       !budget_force) ||
       !options.resolved_fock_build ||
       options.resolved_fock_build->backend != scf::FockBackend::Cuda)
     return {};
   if (composite &&
       ((!execution_plan.range_exchange && !revised_nonlocal) ||
        !execution_plan.nonlocal_correlation ||
-       options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
+       (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !auto_strict) ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused ||
        (options.nonlocal_grid_spec && options.nonlocal_grid_spec->partition_iterations != 3)))
     return {};
@@ -2673,6 +2679,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
       detail = "native CUDA stationary gradient requires the exact live final-state token";
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     }
+    if (options_.precision_mode == GENERATIVEQC_PRECISION_AUTO && !expected.strict_physical_fock &&
+        !expected.relaxed_stationarity) {
+      detail = "native CUDA AUTO stationary gradient requires a strict FP64 final physical Fock";
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    }
     // Private probes can qualify complete d-shell providers. Public requests
     // must first pass the immutable application-budget/model admission above.
     const auto* binding = admitted_cuda_stationary_binding();
@@ -3868,25 +3879,13 @@ class KsPreparedBatch final : public PreparedBatch,
     };
     // Every requested force still needs its exact prepared capability. An
     // energy-only neighbor does not grant or revoke another item's admission.
-    bool force_unavailable = false;
+    // An energy-only DF capacity promise remains a batch-wide contract error.
     for (std::size_t i = 0; i < size(); ++i) {
       if (wants_forces(i) && items_[i].plan &&
           items_[i].plan->has_energy_only_df_capacity_promise())
         throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                           "CUDA DF forces are not admitted by this energy-only capacity promise; "
                           "prepare a separately admitted owner without that promise");
-      force_unavailable |=
-          wants_forces(i) && !(items_[i].prepared_properties & GENERATIVEQC_PROPERTY_FORCES);
-    }
-    if (force_unavailable && backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE) {
-      const char* issue = execution_plan_.automatic_program ? "#1122"
-                          : dft::semilocal_family_requires_tau(execution_plan_.semilocal_family)
-                              ? "#164"
-                              : "#163";
-      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        std::string(ks_semilocal_family_name(execution_plan_)) +
-                            " KS nuclear gradients are tracked separately in issue " + issue +
-                            "; this prepared native DFT force context is unqualified (#2151)");
     }
     if (!coordinates.empty() && coordinates.size() != size())
       throw std::invalid_argument("KS batch coordinates do not match system count");
@@ -3909,11 +3908,11 @@ class KsPreparedBatch final : public PreparedBatch,
       try {
         auto target = geometry::bind_batch_item(systems_[i], coordinates, i, result, backend_, i);
         auto& item = items_[i];
-        // CPU forces cannot retry through a separate controller. Refuse this
-        // slot before rebuilding its owner or launching SCF; admit neighbors
-        // independently and leave the last good state available for replay.
-        if (backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE && wants_forces(i) &&
-            !(item.prepared_properties & GENERATIVEQC_PROPERTY_FORCES))
+        // Public CPU and CUDA forces cannot retry through a separate Python
+        // controller. Refuse an unqualified slot before rebuilding its owner
+        // or launching SCF; admit neighbors independently and leave the last
+        // good state available for replay.
+        if (wants_forces(i) && !(item.prepared_properties & GENERATIVEQC_PROPERTY_FORCES))
           throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                             "native DFT analytic forces are unqualified for this prepared context");
         candidates[i].coordinates = geometry::coordinates(target);

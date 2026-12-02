@@ -1,4 +1,4 @@
-"""Force adapter failures retain their cause without poisoning batch neighbors."""
+"""Native force batch failures retain per-item status without Python fallback."""
 
 from dataclasses import replace
 
@@ -7,46 +7,63 @@ import pytest
 from generativeqc import Calculator, GridSpec, KsOptions, _native
 
 
-@pytest.mark.parametrize(
-    "error,status",
-    [
-        (
-            FileNotFoundError("missing packaged stationary CUDA artifact for pbe_rks"),
-            _native.STATUS_INTERNAL_ERROR,
-        ),
-        (
-            OSError("cannot load stationary shared library"),
-            _native.STATUS_INTERNAL_ERROR,
-        ),
-        (
-            NotImplementedError("unsupported force source"),
-            _native.STATUS_NOT_IMPLEMENTED,
-        ),
-        (MemoryError("force arena budget exceeded"), _native.STATUS_OUT_OF_MEMORY),
-        (TypeError("invalid force layout type"), _native.STATUS_INVALID_ARGUMENT),
-        (
-            ValueError("force artifact identity mismatch"),
-            _native.STATUS_INVALID_ARGUMENT,
-        ),
-        (
-            ArithmeticError("nonfinite force coefficient"),
-            _native.STATUS_NUMERICAL_FAILURE,
-        ),
-        (RuntimeError("force execution failed"), _native.STATUS_NUMERICAL_FAILURE),
-    ],
-)
-def test_generated_force_error_retains_cause_and_neighbor_results(
-    monkeypatch: pytest.MonkeyPatch, error: Exception, status: int
+def test_native_force_batch_failure_isolates_neighbors_without_compatibility_fallback(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The retained CUDA compatibility error boundary needs no GPU here.
-    # Prepare real CPU SCF states first, then simulate only the CUDA routing
-    # decision and adapter. Native energy results remain real CPU results.
-    atoms = [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]
+    """Per-item native force failures isolate neighbors and never enter Python controllers."""
+    atoms = [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))]
     calculator = Calculator(
         method="pbe-rks",
         device="cpu",
         ks_options=KsOptions(
             grid=GridSpec(radial_points=24, angular_polar=8, angular_azimuth=16)
+        ),
+    )
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("public force execution entered a retired Python controller")
+
+    with calculator.prepare_batch([atoms] * 3) as batch:
+        monkeypatch.setattr(batch, "_public_dft_cpu_force", forbidden)
+        monkeypatch.setattr(batch, "_public_dft_cuda_force", forbidden)
+        monkeypatch.setattr(batch, "_stationary_cuda_compiler", forbidden)
+
+        bad = np.full((2, 3), np.nan, dtype=np.float64)
+        result = batch.execute([None, bad, None], properties=("energy", "forces"))
+        assert tuple(item.index for item in result.items) == (0, 1, 2)
+        assert result.failure_indices == (1,)
+        failed = result.items[1]
+        assert failed.status == _native.STATUS_INVALID_ARGUMENT
+        assert failed.forces is None
+        for index in (0, 2):
+            assert result.items[index].succeeded
+            assert result.items[index].converged
+            assert result.items[index].forces is not None
+            assert np.isfinite(result.items[index].forces).all()
+
+        with pytest.raises(RuntimeError, match="batched item failures: 1:"):
+            batch.execute(
+                [None, bad, None], strict=True, properties=("energy", "forces")
+            )
+
+        # Energy-only replay and repaired force replay recover cleanly.
+        energy = batch.execute(strict=True, properties=("energy",))
+        assert energy.succeeded and all(item.forces is None for item in energy.items)
+        recovered = batch.execute(strict=True, properties=("energy", "forces"))
+        assert recovered.succeeded
+        assert all(item.forces is not None for item in recovered.items)
+
+
+def test_cuda_device_routing_never_enters_retired_python_force_controller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even when a simulated CUDA batch declines native forces, public execute never calls Python."""
+    atoms = [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))]
+    calculator = Calculator(
+        method="pbe-rks",
+        device="cpu",
+        ks_options=KsOptions(
+            grid=GridSpec(radial_points=12, angular_polar=6, angular_azimuth=12)
         ),
     )
     monkeypatch.setattr(
@@ -57,49 +74,19 @@ def test_generated_force_error_retains_cause_and_neighbor_results(
             supported_properties=frozenset(("energy", "forces")),
         ),
     )
-    with calculator.prepare_batch([atoms] * 3) as batch:
-        visited = []
-        fail = True
 
-        def force(index: int, geometry: object) -> tuple[np.ndarray, dict]:
-            visited.append(index)
-            if fail and index == 1:
-                raise error
-            return np.full((2, 3), index + 1.0), {}
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("public CUDA force execution entered a retired Python controller")
 
+    with calculator.prepare_batch([atoms]) as batch:
         monkeypatch.setattr(calculator, "_device_name", "cuda")
-        monkeypatch.setattr(batch, "_public_dft_cuda_force", force)
+        monkeypatch.setattr(batch, "_public_dft_cuda_force", forbidden)
+        monkeypatch.setattr(batch, "_stationary_cuda_compiler", forbidden)
         monkeypatch.setattr(
             batch, "_native_dft_force_eligible", lambda index=None: False
         )
+        # Native batch execution itself handles the item (here backed by a real
+        # CPU prepared batch); Python never detours to _public_dft_cuda_force.
         result = batch.execute(properties=("energy", "forces"))
-        assert visited == [0, 1, 2]
-        assert tuple(item.index for item in result.items) == (0, 1, 2)
-        assert result.failure_indices == (1,)
-        failed = result.items[1]
-        assert failed.status == status
-        assert failed.forces is None
-        assert failed.converged
-        assert type(error).__name__ in failed.status_message
-        assert str(error) in failed.status_message
-        assert failed.status_detail is None
-        for index in (0, 2):
-            np.testing.assert_array_equal(result.items[index].forces, index + 1.0)
-            assert str(error) not in result.items[index].status_message
-
-        visited.clear()
-        with pytest.raises(RuntimeError) as caught:
-            batch.execute(strict=True, properties=("energy", "forces"))
-        assert visited == [0, 1, 2]
-        assert str(caught.value) == f"batched item failures: 1: {failed.status_message}"
-
-        # An explicit energy-only replay neither invokes the failed consumer nor
-        # inherits its status; a repaired force replay also clears the old cause.
-        visited.clear()
-        energy = batch.execute(strict=True, properties=("energy",))
-        assert energy.succeeded and not visited
-        fail = False
-        recovered = batch.execute(strict=True, properties=("energy", "forces"))
-        assert visited == [0, 1, 2]
-        assert recovered.succeeded
-        assert all(str(error) not in item.status_message for item in recovered.items)
+        assert result.items[0].succeeded
+        assert result.items[0].forces is not None
