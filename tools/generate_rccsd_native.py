@@ -58,6 +58,7 @@ from generativeqc_compiler.tensor.iteration_reuse import (
     invariant_frontier,
 )
 from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
+from generativeqc_compiler.tensor.materialization import plan_materializations
 from generativeqc_compiler.tensor.native_arena import (
     SymbolicArenaPlan,
     analyze_native_copy_roundtrips,
@@ -76,6 +77,10 @@ if typing.TYPE_CHECKING:
 
 REPRESENTATIVE = (2, 3)
 REPRESENTATIVE_ORBITALS = sum(REPRESENTATIVE)
+# Representative occupied/virtual ratio used solely for pricing symbolic
+# runtime-shape materialization candidates (REPRESENTATIVE=(2, 3) has v < o^2
+# and would misclassify O(V^4) elimination as a work regression).
+MATERIALIZATION_EVALUATION_EXTENTS = {"occupied": 4, "virtual": 16}
 
 
 def contraction_query(
@@ -110,11 +115,27 @@ def _prepare_production(
     *,
     preserve_reduction_order: bool = False,
 ) -> Program:
-    return prepare_for_backend(
+    prepared = prepare_for_backend(
         program,
         backend,
         preserve_reduction_order=preserve_reduction_order,
     )
+    if (
+        not preserve_reduction_order
+        and prepared.provenance.get("precision_execution") is None
+    ):
+        plan = plan_materializations(
+            prepared,
+            allow_reassociation=True,
+            evaluation_extents=MATERIALIZATION_EVALUATION_EXTENTS,
+        )
+        if plan.program.logical_hash != prepared.logical_hash:
+            prepared = prepare_for_backend(
+                plan.program,
+                backend,
+                preserve_reduction_order=preserve_reduction_order,
+            )
+    return prepared
 
 
 def _reassociated_independent(program: Program, backend: str) -> Program:

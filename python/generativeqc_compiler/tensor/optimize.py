@@ -559,17 +559,36 @@ def optimize(
         baseline,
         require_minimal=not diagnostic_bisection,
     )
-    result = reassociate_einsums(baseline) if reassociate_contractions else baseline
+    reassociated = (
+        reassociate_einsums(baseline) if reassociate_contractions else baseline
+    )
+    result = reassociated
+    # Contraction reassociation creates binary sub-contractions that frequently
+    # recur across multi-root graphs (e.g., CC residuals and Lambda VJPs). Run
+    # exact value numbering + dead-node pruning on the reassociated graph so
+    # duplicate binary intermediates are shared without altering reduction order.
+    if (
+        reassociate_contractions
+        and not diagnostic_bisection
+        and reassociated.logical_hash != baseline.logical_hash
+    ):
+        result, post_reassociation_stats = _value_number(reassociated)
+        value_numbering_diagnostics.append(post_reassociation_stats)
+        result = rewrite(result, "dead_nodes")
     complexity_diagnostics = None
     if reassociate_contractions:
         complexity_diagnostics = {
             "requested": analyze_complexity(requested).summary_payload(),
-            "reassociated": analyze_complexity(result).summary_payload(),
+            "reassociated": analyze_complexity(reassociated).summary_payload(),
             "optimized": analyze_complexity(result).summary_payload(),
             "reassociation": {
                 "enabled": True,
-                "changed": baseline.logical_hash != result.logical_hash,
-                "logical_hash": result.logical_hash,
+                "changed": baseline.logical_hash != reassociated.logical_hash,
+                "logical_hash": reassociated.logical_hash,
+                "post_cse_changed": (
+                    len(result.live_nodes) != len(reassociated.live_nodes)
+                    or result.logical_hash != reassociated.logical_hash
+                ),
             },
         }
     return Program(

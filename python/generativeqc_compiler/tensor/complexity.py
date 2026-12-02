@@ -108,6 +108,22 @@ def _monomial(indices: typing.Iterable[Index]) -> ComplexityMonomial:
     return ComplexityMonomial(_ordered_powers(counts))
 
 
+def _effective_extent(
+    index: Index,
+    evaluation_extents: typing.Mapping[str, int] | None = None,
+) -> int:
+    """Return concrete extent, or an explicit symbolic override for full spaces."""
+    if (
+        evaluation_extents is not None
+        and index.selection is None
+        and index.start == 0
+        and index.stop == index.space.size
+        and index.space.kind in evaluation_extents
+    ):
+        return evaluation_extents[index.space.kind]
+    return index.extent
+
+
 def _einsum_domains(node: Node) -> dict[int, Index]:
     domains: dict[int, Index] = {}
     for child, labels in zip(node.inputs, node.attrs["labels"], strict=True):
@@ -336,6 +352,7 @@ def _reassociate_node(
     max_operands: int,
     max_intermediate_axes: dict[str, int],
     require_degree_reduction: bool = True,
+    evaluation_extents: typing.Mapping[str, int] | None = None,
 ) -> Node:
     if node.op != "einsum" or len(node.inputs) < 3 or len(node.inputs) > max_operands:
         return node
@@ -389,6 +406,17 @@ def _reassociate_node(
         output_elements = prod(
             (domains[label].extent for label in output_labels), start=1
         )
+        cost_output_elements = (
+            output_elements
+            if evaluation_extents is None
+            else prod(
+                (
+                    _effective_extent(domains[label], evaluation_extents)
+                    for label in output_labels
+                ),
+                start=1,
+            )
+        )
         # Legal source tensors do not make every explored subset addressable.
         # Prune before TensorSpec construction, preserving other legal trees.
         if output_elements > MAX_ELEMENTS // node.spec.itemsize:
@@ -416,7 +444,10 @@ def _reassociate_node(
                     for right in plans[right_mask]:
                         work_labels = tuple(dict.fromkeys(left.labels + right.labels))
                         work = _monomial(domains[label] for label in work_labels)
-                        elements = prod(domains[label].extent for label in work_labels)
+                        elements = prod(
+                            _effective_extent(domains[label], evaluation_extents)
+                            for label in work_labels
+                        )
                         coefficient = (
                             node.attrs["coefficient"] if mask == full_mask else (1, 1)
                         )
@@ -437,7 +468,7 @@ def _reassociate_node(
                                 max(
                                     left.peak_elements,
                                     right.peak_elements,
-                                    output_elements,
+                                    cost_output_elements,
                                 ),
                                 ("pair", left.signature, right.signature),
                             )
