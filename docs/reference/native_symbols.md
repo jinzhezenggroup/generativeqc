@@ -96,6 +96,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_calculation_prepare_named_ks_v1](#native-c-generativeqc-calculation-prepare-named-ks-v1)
 - [generativeqc_batch_prepare_named_ks_v1](#native-c-generativeqc-batch-prepare-named-ks-v1)
 - [generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1](#native-c-generativeqc-batch-prepare-named-ks-with-direct-host-resources-v1)
+- [generativeqc_batch_prepare_with_host_resources_v1](#native-c-generativeqc-batch-prepare-with-host-resources-v1)
 - [generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1](#native-c-generativeqc-batch-prepare-named-ks-with-host-hessian-resources-v1)
 - [generativeqc_batch_prepare_named_ks_cold_rks_v1](#native-c-generativeqc-batch-prepare-named-ks-cold-rks-v1)
 - [generativeqc_ks_d3_resource_query_v1](#native-c-generativeqc-ks-d3-resource-query-v1)
@@ -229,6 +230,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc::Batch::Batch](#native-cpp-generativeqc-batch-batch)
 - [generativeqc::Batch::prepare_named_ks](#native-cpp-generativeqc-batch-prepare-named-ks)
 - [generativeqc::Batch::prepare_named_ks_with_direct_host_resources](#native-cpp-generativeqc-batch-prepare-named-ks-with-direct-host-resources)
+- [generativeqc::Batch::prepare_with_host_resources](#native-cpp-generativeqc-batch-prepare-with-host-resources)
 - [generativeqc::Batch::~Batch](#native-cpp-generativeqc-batch-destructor-batch)
 - [generativeqc::Batch::Batch-copy](#native-cpp-generativeqc-batch-batch-copy)
 - [generativeqc::Batch::operator=-copy](#native-cpp-generativeqc-batch-copy-assignment-copy)
@@ -2558,12 +2560,16 @@ Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_prepare_with_host_resources_v1 ( generativeqc_context * context , const generativeqc_system * system , const generativeqc_method_descriptor * descriptor , const generativeqc_host_resources * resources , generativeqc_calculation * * calculation ) ;
 ```
 
-**Behavior.** Prepare one all-electron Direct FP64 CPU RHF/UHF provider with a shared
-modeled host lease covering energy and analytic force replay. Derive capacity from
-the actual system and method controls before preparing the provider.
+**Behavior.** Prepare one qualified FP64 CPU RHF/UHF provider with a shared modeled host
+lease covering Direct (all-electron or scalar ECP) and all-electron CPU density-fitted
+energy and analytic force replay, plus admitted preliminary initial guesses. Derive
+capacity from the actual system, optional auxiliary basis, and method controls before
+preparing the provider.
 
 **Inputs.** Follow generativeqc_calculation_prepare descriptor rules and provide a live
-shared host resource handle. V1 excludes fitting, ECP, and preliminary guess providers.
+shared host resource handle. Admits Direct FP64 CPU RHF/UHF (including scalar ECP and
+supported preliminary guesses on RHF) and all-electron CPU-fitted FP64 RHF/UHF (Hcore
+or Huckel on RHF; Hcore on UHF).
 
 **Outputs.** Clears the output slot on entry; success publishes one owning calculation.
 
@@ -2687,6 +2693,37 @@ destroyed before replay. The context must outlive the batch.
 a refusal publishes no batch or lease and performs no unbudgeted retry.
 
 **Execution.** Synchronous preparation and native replay serialize using the shared workspace.
+
+**Units.** Coordinates in Bohr, energies in Hartree, forces in Hartree/Bohr, capacities in bytes.
+
+(native-c-generativeqc-batch-prepare-with-host-resources-v1)=
+## generativeqc_batch_prepare_with_host_resources_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_with_host_resources_v1 ( generativeqc_context * context , const generativeqc_system * const * systems , uint32_t system_count , const generativeqc_method_descriptor * descriptor , generativeqc_batch_flags flags , const generativeqc_host_resources * resources , uint64_t maximum_bytes , generativeqc_batch * * batch ) ;
+```
+
+**Behavior.** Prepare a qualified FP64 CPU RHF/UHF batch under a shared modeled host lease.
+Reserve summed retained state (including retained preliminary seeds) and the largest
+serialized workspace across the fleet before copying systems or preparing providers.
+
+**Inputs.** Live CPU context, validated systems, HF method descriptor (Direct all-electron
+or scalar ECP, or all-electron CPU density-fitted, plus admitted preliminary guesses),
+ordinary HF batch flags, a live host ledger, and a local byte limit <= INT64_MAX.
+
+**Outputs.** Clears batch on entry; publishes one owning batch on success covering energy
+and analytic force replay.
+
+**Lifetime.** Copies inputs and retains the shared ledger; destroying the host metadata
+handle does not close the batch. The context must outlive the batch.
+
+**Errors.** Rejects unqualified methods/providers with NOT_IMPLEMENTED, short local or
+shared budgets with OUT_OF_MEMORY, and invalid inputs/flags with INVALID_ARGUMENT;
+refusal publishes no batch or lease and performs no unbudgeted retry.
+
+**Execution.** Synchronous preparation and replay serialize against the shared workspace.
 
 **Units.** Coordinates in Bohr, energies in Hartree, forces in Hartree/Bohr, capacities in bytes.
 
@@ -5855,10 +5892,11 @@ Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
 Calculation ( Context & context , const System & system , const generativeqc_method_descriptor & method , const HostResources & resources )
 ```
 
-**Behavior.** Prepare all-electron Direct FP64 CPU RHF/UHF with a shared host lease.
+**Behavior.** Prepare qualified FP64 CPU RHF/UHF (Direct all-electron/ECP or all-electron
+CPU density-fitted, with admitted preliminary guesses) under a shared host lease.
 
 **Inputs.** Supply a live context, system, method descriptor and host cap. The v1 C
-admission rules apply; no fitting, ECP, or preliminary guess provider is allowed.
+admission rules apply.
 
 **Lifetime.** The lease survives closing the metadata handle and ends with the calculation.
 The context must outlive the calculation.
@@ -6197,6 +6235,33 @@ no alternate retry is attempted.
 
 **Units.** Coordinate lengths in Bohr, energies in Hartree, forces in Hartree/Bohr and caps in
 bytes.
+
+(native-cpp-generativeqc-batch-prepare-with-host-resources)=
+## generativeqc::Batch::prepare_with_host_resources
+
+Source: [generativeqc.hpp](../../include/generativeqc/generativeqc.hpp)
+
+```cpp
+static Batch prepare_with_host_resources ( Context & context , std :: span < const System * const > systems , const generativeqc_method_descriptor & method , const HostResources & resources , std :: uint64_t maximum_bytes , generativeqc_batch_flags flags = GENERATIVEQC_BATCH_ENABLE_WARM_STARTS )
+```
+
+**Behavior.** Own a qualified FP64 CPU RHF/UHF batch under a shared host lease.
+
+**Inputs.** Live CPU context, validated systems, HF method descriptor (Direct all-electron
+or scalar ECP, or all-electron CPU density-fitted, plus admitted preliminary guesses),
+host pool, local byte cap <= INT64_MAX, and ordinary HF batch flags.
+
+**Outputs.** Returns the owning batch covering energy and analytic force replay.
+
+**Lifetime.** Copies inputs and shares the ledger; destroying resources does not close the batch.
+The context must outlive the returned Batch.
+
+**Errors.** Throws Error with native detail on invalid input, unqualified method, or short
+capacity; no alternate retry is attempted.
+
+**Execution.** Synchronous preparation; replay serializes with other users of the pool's scratch.
+
+**Units.** Coordinate lengths in Bohr, energies in Hartree, forces in Hartree/Bohr, caps in bytes.
 
 (native-cpp-generativeqc-batch-destructor-batch)=
 ## generativeqc::Batch::~Batch
