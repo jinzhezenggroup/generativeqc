@@ -4865,7 +4865,11 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
         dispersion->kind > 4)
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "invalid or duplicate KS dispersion owner");
-    if (options.precision_mode != GENERATIVEQC_PRECISION_FP64)
+    // Additive D3/D4/gCP corrections always evaluate in strict FP64; CUDA
+    // precision="auto" applies only to the electronic SCF preconvergence path.
+    const bool cuda_auto_dispersion = context.requested_backend == GENERATIVEQC_BACKEND_CUDA &&
+                                      options.precision_mode == GENERATIVEQC_PRECISION_AUTO;
+    if (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !cuda_auto_dispersion)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "named dispersion requires strict FP64");
     execution_plan.dispersion = *dispersion;

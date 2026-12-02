@@ -771,7 +771,13 @@ class PreparedBatch:
             if (
                 native_graph is not None
                 and self.resource_plan is None
-                and calculator._precision_mode == _native.PRECISION_FP64
+                and (
+                    calculator._precision_mode == _native.PRECISION_FP64
+                    or (
+                        calculator._device_name == "cuda"
+                        and calculator._precision_mode == _native.PRECISION_AUTO
+                    )
+                )
             ):
                 from ._named_ks import select_named_program
 
@@ -1367,11 +1373,13 @@ class PreparedBatch:
         *,
         tile_points: int | None = None,
     ) -> typing.Any:
-        """Execute a stationary CUDA force with an optional fixed-tile request.
+        """Evaluate the bounded CUDA compatibility force for explicit diagnostics.
 
-        Qualification callers and KsOptions bind the force-policy workload and
-        execution to the same explicit tile size. With neither request this
-        generated route retains its existing budget-auto policy.
+        Public ``PreparedBatch.execute`` dispatches CUDA DFT forces exclusively
+        to the native prepared runtime and never calls this method or constructs
+        ``SnapshotGridCache`` / ``PreparedStationaryCudaExecution``. Qualification
+        callers and schedule-trial harnesses invoke this hook explicitly to bind
+        the compatibility workload and execution to a fixed tile size.
         The prepared native-force capability route is separate and does not
         consume this private entry point's request.
         """
