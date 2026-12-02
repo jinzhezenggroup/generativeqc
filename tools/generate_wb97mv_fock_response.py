@@ -11,6 +11,7 @@ sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
 from generativeqc_compiler.method.spec import resolve_method
 from generativeqc_compiler.method.wb97mv_fock_response import fock_maps
+from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
 from generativeqc_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
 
 from tools.generate_df_kernels import write_if_changed
@@ -26,14 +27,13 @@ def generate() -> str:
     count is a measured FLOP rate or an endpoint benchmark.
     """
     programs = fock_maps()
+    extents = {"orbital": "nao", "auxiliary": "naux", "spin": "spins"}
     text = [
         emit_affine_cuda(
             programs,
             namespace="generativeqc_wb97mv_fock_maps",
-            extents={"orbital": "nao", "auxiliary": "naux", "spin": "spins"},
-            tiled_matrix_products=True,
-            reuse_intermediate_storage=True,
-            fuse_io=True,
+            extents=extents,
+            schedule=AFFINE_STANDARD_CUDA_POLICY,
         ),
         "namespace generativeqc_wb97mv_fock_maps {",
     ]
@@ -52,8 +52,8 @@ def generate() -> str:
         emit_affine_work(
             programs,
             namespace="generativeqc_wb97mv_fock_maps",
-            extents={"orbital": "nao", "auxiliary": "naux", "spin": "spins"},
-            tiled_matrix_products=True,
+            extents=extents,
+            schedule=AFFINE_STANDARD_CUDA_POLICY,
         )
     )
     return "\n".join(text) + "\n"
