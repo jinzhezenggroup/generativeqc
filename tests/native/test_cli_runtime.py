@@ -779,7 +779,7 @@ class RuntimeTests(unittest.TestCase):
             ("resources", ("--initial-guess", "huckel", "--backend", "cuda")),
             ("run", ("--initial-guess", "auto", "--backend", "cuda")),
             ("run", ("--initial-guess", "auto", "--precision", "auto")),
-            ("run", ("--initial-guess", "auto", "--density-fitting", "cpu")),
+            ("run", ("--initial-guess", "minao", "--density-fitting", "cpu")),
             ("resources", ("--initial-guess", "auto", "--method", "uhf")),
             ("optimize", ("--initial-guess", "auto")),
             (
@@ -1291,23 +1291,64 @@ class RuntimeTests(unittest.TestCase):
                     {
                         "modeled_host_peak_bytes": peak,
                         "effective_host_limit_bytes": peak,
+                        "owner": "native-cpu-hf-host-lease-v1",
                     },
                 )
                 self.assertEqual(result, json.loads(unbounded.stdout))
                 trace.unlink()
 
-        fitted = self.cli(
+        fitted_plan = json.loads(
+            self.cli("resources", *common, "--density-fitting", "cpu").stdout
+        )
+        fitted_peak = fitted_plan["peak_bytes"]["host"]
+        fitted_short = self.cli(
             "run",
             *common,
             "--density-fitting",
             "cpu",
             "--host-bytes",
+            str(fitted_peak - 1),
+            "--json",
+        )
+        self.assertNotEqual(fitted_short.returncode, 0)
+        self.assertEqual(fitted_short.stdout, "")
+        self.assertFalse(trace.exists())
+
+        fitted_exact = self.cli(
+            "run",
+            *common,
+            "--density-fitting",
+            "cpu",
+            "--host-bytes",
+            str(fitted_peak),
+            "--json",
+        )
+        self.assertEqual(fitted_exact.returncode, 0, fitted_exact.stderr)
+        fitted_payload = json.loads(fitted_exact.stdout)
+        self.assertEqual(
+            fitted_payload["resource_admission"],
+            {
+                "modeled_host_peak_bytes": fitted_peak,
+                "effective_host_limit_bytes": fitted_peak,
+                "owner": "native-cpu-hf-host-lease-v1",
+            },
+        )
+        trace.unlink(missing_ok=True)
+
+        unsupported_fit = self.cli(
+            "run",
+            *common,
+            "--density-fitting",
+            "auto",
+            "--host-bytes",
             "1048576",
             "--json",
         )
-        self.assertNotEqual(fitted.returncode, 0)
-        self.assertEqual(fitted.stdout, "")
-        self.assertIn("requires a supported FP64 CPU HF or KS inventory", fitted.stderr)
+        self.assertNotEqual(unsupported_fit.returncode, 0)
+        self.assertEqual(unsupported_fit.stdout, "")
+        self.assertIn(
+            "requires a supported FP64 CPU HF or KS inventory", unsupported_fit.stderr
+        )
         self.assertFalse(trace.exists())
 
     def test_cpu_hf_cli_fleet_uses_shared_native_aggregation(self) -> None:
@@ -2893,12 +2934,27 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(planned.returncode, 0, planned.stderr)
         ecp_plan = json.loads(planned.stdout)
         self.assertGreater(ecp_plan["ecp_workspace"], 0)
+        ecp_peak = ecp_plan["peak_bytes"]["host"]
+        short_ecp = self.cli("run", *flags, "--host-bytes", str(ecp_peak - 1), "--json")
+        self.assertNotEqual(short_ecp.returncode, 0)
+        self.assertEqual(short_ecp.stdout, "")
         capped = self.cli(
-            "run", *flags, "--host-bytes", str(ecp_plan["peak_bytes"]["host"]), "--json"
+            "run", *flags, "--forces", "--host-bytes", str(ecp_peak), "--json"
         )
-        self.assertNotEqual(capped.returncode, 0)
-        self.assertEqual(capped.stdout, "")
-        self.assertIn("CPU UHF requires an all-electron basis", capped.stderr)
+        self.assertEqual(capped.returncode, 0, capped.stderr)
+        capped_payload = json.loads(capped.stdout)
+        self.assertAlmostEqual(
+            capped_payload["energy_hartree"], payload["energy_hartree"], places=12
+        )
+        self.assertEqual(capped_payload["forces_hartree_per_bohr"], [[0.0, 0.0, 0.0]])
+        self.assertEqual(
+            capped_payload["resource_admission"],
+            {
+                "modeled_host_peak_bytes": ecp_peak,
+                "effective_host_limit_bytes": ecp_peak,
+                "owner": "native-cpu-hf-host-lease-v1",
+            },
+        )
 
         # The same basis has an analytically solvable two-electron singlet at
         # charge -1. Its ECP disables the automatic seed, not the target RHF.

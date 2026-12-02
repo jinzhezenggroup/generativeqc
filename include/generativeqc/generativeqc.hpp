@@ -585,9 +585,10 @@ class Calculation {
       check(generativeqc_calculation_prepare(context_, system.get(), &method, &handle_));
   }
   /** @native-contract generativeqc::Calculation::Calculation-host-resources
-   * @behavior Prepare all-electron Direct FP64 CPU RHF/UHF with a shared host lease.
+   * @behavior Prepare qualified FP64 CPU RHF/UHF (Direct all-electron/ECP or all-electron
+   * CPU density-fitted, with admitted preliminary guesses) under a shared host lease.
    * @inputs Supply a live context, system, method descriptor and host cap. The v1 C
-   * admission rules apply; no fitting, ECP, or preliminary guess provider is allowed.
+   * admission rules apply.
    * @lifetime The lease survives closing the metadata handle and ends with the calculation.
    * The context must outlive the calculation.
    * @errors Throws Error with native detail on capacity or preparation failure.
@@ -921,6 +922,35 @@ class Batch {
     check(generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1(
         context.get(), handles.data(), static_cast<std::uint32_t>(handles.size()), &method, &name,
         flags, resources.get(), maximum_bytes, properties, &batch.handle_));
+    return batch;
+  }
+
+  /** @native-contract generativeqc::Batch::prepare_with_host_resources
+   * @behavior Own a qualified FP64 CPU RHF/UHF batch under a shared host lease.
+   * @inputs Live CPU context, validated systems, HF method descriptor (Direct all-electron
+   * or scalar ECP, or all-electron CPU density-fitted, plus admitted preliminary guesses),
+   * host pool, local byte cap <= INT64_MAX, and ordinary HF batch flags.
+   * @outputs Returns the owning batch covering energy and analytic force replay.
+   * @lifetime Copies inputs and shares the ledger; destroying resources does not close the batch.
+   * The context must outlive the returned Batch.
+   * @errors Throws Error with native detail on invalid input, unqualified method, or short
+   * capacity; no alternate retry is attempted.
+   * @execution Synchronous preparation; replay serializes with other users of the pool's scratch.
+   * @units Coordinate lengths in Bohr, energies in Hartree, forces in Hartree/Bohr, caps in bytes.
+   */
+  static Batch prepare_with_host_resources(
+      Context& context, std::span<const System* const> systems,
+      const generativeqc_method_descriptor& method, const HostResources& resources,
+      std::uint64_t maximum_bytes,
+      generativeqc_batch_flags flags = GENERATIVEQC_BATCH_ENABLE_WARM_STARTS) {
+    Batch batch;
+    batch.atom_counts_.resize(systems.size());
+    const auto handles = batch.batch_system_handles(systems);
+    const auto status = generativeqc_batch_prepare_with_host_resources_v1(
+        context.get(), handles.data(), static_cast<std::uint32_t>(handles.size()), &method, flags,
+        resources.get(), maximum_bytes, &batch.handle_);
+    if (status != GENERATIVEQC_STATUS_SUCCESS)
+      throw Error(status, generativeqc_context_get_last_detail(context.get()));
     return batch;
   }
 

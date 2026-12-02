@@ -629,14 +629,30 @@ class PreparedBatch:
                 raise NotImplementedError(
                     "bound CPU Direct 3c plans require the native host lease"
                 )
+        self._cpu_hf_host_plan = (
+            self.resource_plan is not None
+            and request is not None
+            and request.name == "hf"
+            and request.identity.backend == "cpu"
+            and calculator._device_name == "cpu"
+            and calculator._method in (_native.METHOD_RHF, _native.METHOD_UHF)
+            and calculator._density_fitting_mode
+            in (_native.DENSITY_FITTING_NONE, _native.DENSITY_FITTING_CPU_REFERENCE)
+            and calculator._precision_mode == _native.PRECISION_FP64
+            and (
+                host_resources is not None
+                or self.resource_plan.budget.host_bytes is not None
+            )
+        )
         if host_resources is not None and not (
             self._cpu_df_plan
             or host_hessian_budget
             or self._cpu_direct_host_plan
             or self._cuda_ks_host_plan
+            or self._cpu_hf_host_plan
         ):
             raise NotImplementedError(
-                "shared host resources require a supported CPU KS, CPU Hessian, or CUDA KS energy/force plan"
+                "shared host resources require a supported CPU HF, CPU KS, CPU Hessian, or CUDA KS energy/force plan"
             )
         self._model_signature = calculator._model_signature()
         fixed_cuda_d4 = (
@@ -938,6 +954,49 @@ class PreparedBatch:
                     raise NotImplementedError(
                         "cold RKS Fock damping requires named native KS"
                     )
+                if self._cpu_hf_host_plan:
+                    from generativeqc_compiler.common.resources import MAX_BYTES
+
+                    prepare_hf_host = getattr(
+                        self._library,
+                        "generativeqc_batch_prepare_with_host_resources_v1",
+                        None,
+                    )
+                    if prepare_hf_host is None:
+                        raise NotImplementedError(
+                            "native CPU HF shared host preparation is unavailable"
+                        )
+                    prepare_hf_host.argtypes = [
+                        ctypes.c_void_p,
+                        ctypes.POINTER(ctypes.c_void_p),
+                        ctypes.c_uint32,
+                        ctypes.POINTER(_native.MethodDescriptor),
+                        ctypes.c_uint32,
+                        ctypes.c_void_p,
+                        ctypes.c_uint64,
+                        ctypes.POINTER(ctypes.c_void_p),
+                    ]
+                    prepare_hf_host.restype = ctypes.c_int
+                    limit = self.resource_plan.budget.limits().get("host", MAX_BYTES)
+                    pool_scope = (
+                        HostResources(self.resource_plan.peak_bytes["host"])
+                        if host_resources is None
+                        else nullcontext(host_resources)
+                    )
+                    with (
+                        pool_scope as active_pool,
+                        active_pool._borrow(self._library) as shared,
+                    ):
+                        return prepare_hf_host(
+                            self._context,
+                            handle_array,
+                            count,
+                            ctypes.byref(method),
+                            flags,
+                            shared,
+                            limit,
+                            ctypes.byref(self._batch),
+                        )
                 if self._resource_prepare is not None:
                     return self._resource_prepare(
                         self._context,
@@ -999,6 +1058,7 @@ class PreparedBatch:
                         if host_hessian_budget is not None
                         or self._cuda_ks_host_plan
                         or self._cpu_direct_host_plan
+                        or self._cpu_hf_host_plan
                         else None
                     ),
                 )
@@ -1206,6 +1266,7 @@ class PreparedBatch:
         owner._cpu_df_force_plan = False
         owner._cpu_direct_host_plan = False
         owner._cpu_direct_host_force_plan = False
+        owner._cpu_hf_host_plan = False
         owner._cuda_ks_host_plan = False
         owner._cuda_ks_host_force_plan = False
         owner._cpu_native_energy_plan = False

@@ -99,19 +99,23 @@ void check_prepared_host_lease() {
     auto cap = std::make_unique<generativeqc::HostResources>(combined);
     generativeqc::Calculation owner(first_context, first, rhf, *cap);
     refuse(second_context, second, rhf, *cap, GENERATIVEQC_STATUS_INVALID_ARGUMENT);
-    auto fitted = uhf;
-    fitted.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
-    refuse(second_context, second, fitted, *cap, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
     auto automatic = uhf;
     automatic.precision_mode = GENERATIVEQC_PRECISION_AUTO;
     refuse(second_context, second, automatic, *cap, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
-    auto seeded = rhf;
-    generativeqc_initial_guess_options guess{};
-    guess.struct_size = sizeof(guess);
-    guess.abi_version = GENERATIVEQC_ABI_VERSION;
-    guess.kind = GENERATIVEQC_INITIAL_GUESS_MINAO;
-    seeded.initial_guess = &guess;
-    refuse(first_context, first, seeded, *cap, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
+    auto cuda_fit = uhf;
+    cuda_fit.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CUDA;
+    refuse(second_context, second, cuda_fit, *cap, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
+    auto uhf_minao = uhf;
+    generativeqc_initial_guess_options minao{};
+    minao.struct_size = sizeof(minao);
+    minao.abi_version = GENERATIVEQC_ABI_VERSION;
+    minao.kind = GENERATIVEQC_INITIAL_GUESS_MINAO;
+    uhf_minao.initial_guess = &minao;
+    refuse(second_context, second, uhf_minao, *cap, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
+    auto fitted_minao = rhf;
+    fitted_minao.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
+    fitted_minao.initial_guess = &minao;
+    refuse(first_context, first, fitted_minao, *cap, GENERATIVEQC_STATUS_NOT_IMPLEMENTED);
     expect(*cap, 1, small[0], small[1]);
     auto other = std::make_unique<generativeqc::Calculation>(second_context, second, uhf, *cap);
     expect(*cap, 2, small[0] + large[0], std::max(small[1], large[1]));
@@ -125,6 +129,109 @@ void check_prepared_host_lease() {
     require(result.energy == reference.energy && result.iterations == reference.iterations &&
                 result.forces == reference.forces,
             "closing the host metadata detached a live RHF plan");
+  }
+  {
+    // Fitted CPU RHF and UHF (explicit auxiliary and same-as-orbital) bind to
+    // the exact native HF fleet inventory and match unleaded E/F.
+    generativeqc::System h2_aux(first_context, hydrogen, "def2-svp");
+    auto fitted_rhf = rhf;
+    fitted_rhf.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
+    fitted_rhf.density_fitting_auxiliary_basis = h2_aux.get();
+    const auto fitted_rhf_quote = quote({2, 2, 2, 1, 0, 8, 10, 10, 1, 0, 2, 6, 6, 10});
+    {
+      generativeqc::HostResources short_cap(fitted_rhf_quote[2] - 1);
+      refuse(first_context, first, fitted_rhf, short_cap, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
+      expect(short_cap, 0, 0, 0);
+    }
+    {
+      generativeqc::HostResources exact(fitted_rhf_quote[2]);
+      const auto properties = GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES;
+      generativeqc::Calculation ordinary(first_context, first, fitted_rhf);
+      const auto reference = ordinary.execute(properties);
+      generativeqc::Calculation bounded(first_context, first, fitted_rhf, exact);
+      expect(exact, 1, fitted_rhf_quote[0], fitted_rhf_quote[1]);
+      const auto actual = bounded.execute(properties);
+      require(actual.energy == reference.energy && actual.iterations == reference.iterations &&
+                  actual.forces == reference.forces,
+              "leased fitted RHF E/F changed the scientific endpoint");
+    }
+    auto fitted_uhf = uhf;
+    fitted_uhf.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
+    const auto fitted_uhf_quote = quote({2, 6, 6, 2, 1, 5, 6, 6, 1, 0, 4, 12, 4, 12});
+    {
+      generativeqc::HostResources short_cap(fitted_uhf_quote[2] - 1);
+      refuse(second_context, second, fitted_uhf, short_cap, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
+      expect(short_cap, 0, 0, 0);
+    }
+    {
+      generativeqc::HostResources exact(fitted_uhf_quote[2]);
+      const auto properties = GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES;
+      generativeqc::Calculation ordinary(second_context, second, fitted_uhf);
+      const auto reference = ordinary.execute(properties);
+      generativeqc::Calculation bounded(second_context, second, fitted_uhf, exact);
+      expect(exact, 1, fitted_uhf_quote[0], fitted_uhf_quote[1]);
+      const auto actual = bounded.execute(properties);
+      require(actual.energy == reference.energy && actual.iterations == reference.iterations &&
+                  actual.forces == reference.forces,
+              "leased fitted UHF E/F changed the scientific endpoint");
+    }
+    // Fitted RHF with Huckel preliminary guess composes seed + scratch cleanly.
+    generativeqc_initial_guess_options huckel{};
+    huckel.struct_size = sizeof(huckel);
+    huckel.abi_version = GENERATIVEQC_ABI_VERSION;
+    huckel.kind = GENERATIVEQC_INITIAL_GUESS_HUCKEL;
+    auto fitted_huckel = fitted_rhf;
+    fitted_huckel.initial_guess = &huckel;
+    generativeqc::HostResources probe(1ULL << 30);
+    std::uint64_t huckel_peak = 0;
+    {
+      generativeqc::Calculation seeded(first_context, first, fitted_huckel, probe);
+      const auto snap = probe.snapshot();
+      require(snap.owner_count == 1 && snap.retained_bytes > fitted_rhf_quote[0] &&
+                  snap.workspace_bytes > fitted_rhf_quote[1],
+              "fitted RHF Huckel lease did not charge preliminary seed and workspace");
+      huckel_peak = snap.retained_bytes + snap.workspace_bytes;
+      const auto result =
+          seeded.execute(GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES);
+      require(result.iterations > 0 && result.forces.has_value(),
+              "leased fitted RHF Huckel did not converge with forces");
+    }
+    expect(probe, 0, 0, 0);
+    {
+      generativeqc::HostResources short_cap(huckel_peak - 1);
+      refuse(first_context, first, fitted_huckel, short_cap, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
+      expect(short_cap, 0, 0, 0);
+    }
+    // Batch::prepare_with_host_resources reserves summed retained + max workspace.
+    const std::array<const generativeqc::System*, 2> pair{&first, &first};
+    const auto pair_retained = 2 * small[0];
+    const auto pair_workspace = small[1];
+    const auto pair_peak = pair_retained + pair_workspace;
+    {
+      generativeqc::HostResources short_cap(pair_peak - 1);
+      auto* published = reinterpret_cast<generativeqc_batch*>(1);
+      const std::array<const generativeqc_system*, 2> raw{first.get(), first.get()};
+      require(generativeqc_batch_prepare_with_host_resources_v1(
+                  first_context.get(), raw.data(), 2, &rhf, GENERATIVEQC_BATCH_ENABLE_WARM_STARTS,
+                  short_cap.get(), pair_peak, &published) == GENERATIVEQC_STATUS_OUT_OF_MEMORY &&
+                  published == nullptr,
+              "short batch host pool did not refuse cleanly");
+      expect(short_cap, 0, 0, 0);
+    }
+    {
+      generativeqc::HostResources pool(pair_peak);
+      {
+        auto batch = generativeqc::Batch::prepare_with_host_resources(first_context, pair, rhf,
+                                                                      pool, pair_peak);
+        expect(pool, 1, pair_retained, pair_workspace);
+        const auto results = batch.execute({}, true);
+        require(results.size() == 2 && results[0].status == GENERATIVEQC_STATUS_SUCCESS &&
+                    results[1].status == GENERATIVEQC_STATUS_SUCCESS &&
+                    results[0].forces.size() == 6 && results[1].forces.size() == 6,
+                "leased CPU HF batch execution did not publish converged E/F");
+      }
+      expect(pool, 0, 0, 0);
+    }
   }
 }
 

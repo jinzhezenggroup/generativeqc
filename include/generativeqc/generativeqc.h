@@ -3836,11 +3836,15 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_prepare(
     const generativeqc_method_descriptor* descriptor, generativeqc_calculation** calculation);
 
 /** @native-contract generativeqc_calculation_prepare_with_host_resources_v1
- * @behavior Prepare one all-electron Direct FP64 CPU RHF/UHF provider with a shared
- * modeled host lease covering energy and analytic force replay. Derive capacity from
- * the actual system and method controls before preparing the provider.
+ * @behavior Prepare one qualified FP64 CPU RHF/UHF provider with a shared modeled host
+ * lease covering Direct (all-electron or scalar ECP) and all-electron CPU density-fitted
+ * energy and analytic force replay, plus admitted preliminary initial guesses. Derive
+ * capacity from the actual system, optional auxiliary basis, and method controls before
+ * preparing the provider.
  * @inputs Follow generativeqc_calculation_prepare descriptor rules and provide a live
- * shared host resource handle. V1 excludes fitting, ECP, and preliminary guess providers.
+ * shared host resource handle. Admits Direct FP64 CPU RHF/UHF (including scalar ECP and
+ * supported preliminary guesses on RHF) and all-electron CPU-fitted FP64 RHF/UHF (Hcore
+ * or Huckel on RHF; Hcore on UHF).
  * @outputs Clears the output slot on entry; success publishes one owning calculation.
  * @lifetime The calculation holds its lease until destruction, even if the host metadata
  * handle is destroyed. No lease survives a failed preparation.
@@ -3931,6 +3935,29 @@ generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1(
     const generativeqc_method_descriptor* descriptor, const generativeqc_named_ks_descriptor* name,
     generativeqc_batch_flags flags, const generativeqc_host_resources* resources,
     uint64_t maximum_bytes, generativeqc_property_flags properties, generativeqc_batch** batch);
+
+/** @native-contract generativeqc_batch_prepare_with_host_resources_v1
+ * @behavior Prepare a qualified FP64 CPU RHF/UHF batch under a shared modeled host lease.
+ * Reserve summed retained state (including retained preliminary seeds) and the largest
+ * serialized workspace across the fleet before copying systems or preparing providers.
+ * @inputs Live CPU context, validated systems, HF method descriptor (Direct all-electron
+ * or scalar ECP, or all-electron CPU density-fitted, plus admitted preliminary guesses),
+ * ordinary HF batch flags, a live host ledger, and a local byte limit <= INT64_MAX.
+ * @outputs Clears batch on entry; publishes one owning batch on success covering energy
+ * and analytic force replay.
+ * @lifetime Copies inputs and retains the shared ledger; destroying the host metadata
+ * handle does not close the batch. The context must outlive the batch.
+ * @errors Rejects unqualified methods/providers with NOT_IMPLEMENTED, short local or
+ * shared budgets with OUT_OF_MEMORY, and invalid inputs/flags with INVALID_ARGUMENT;
+ * refusal publishes no batch or lease and performs no unbudgeted retry.
+ * @execution Synchronous preparation and replay serialize against the shared workspace.
+ * @units Coordinates in Bohr, energies in Hartree, forces in Hartree/Bohr, capacities in bytes.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_with_host_resources_v1(
+    generativeqc_context* context, const generativeqc_system* const* systems, uint32_t system_count,
+    const generativeqc_method_descriptor* descriptor, generativeqc_batch_flags flags,
+    const generativeqc_host_resources* resources, uint64_t maximum_bytes,
+    generativeqc_batch** batch);
 
 /** @native-contract generativeqc_batch_prepare_named_ks_with_host_hessian_resources_v1
  * @behavior Prepare a linked CPU Direct FP64 KS fleet for energy replay and

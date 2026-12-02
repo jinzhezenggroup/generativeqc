@@ -76,17 +76,11 @@ generativeqc_status prepare_candidate(
       host_workspace = admission.use_workspace();
       host_lease = admission.reserve();
     } else if (hf_host_resources) {
-      const auto inventory =
-          cpu_direct_hf_host_inventory(context->state.executed_backend, system->data, *descriptor);
-      const auto& ledger = hf_host_resources->ledger;
-      host_workspace = ledger->use_workspace();
-      try {
-        host_lease =
-            std::make_shared<runtime::HostResourceLease>(ledger, inventory[0], inventory[1]);
-      } catch (const std::bad_alloc&) {
-        throw methods::MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
-                                   "Direct CPU HF shared host capacity exceeds the limit");
-      }
+      generativeqc::api::CpuHfHostAdmission admission(context->state.executed_backend, *descriptor,
+                                                      *hf_host_resources);
+      admission.append(system->data, generativeqc::api::native_auxiliary_basis(*descriptor));
+      host_workspace = admission.use_workspace();
+      host_lease = admission.reserve();
     }
     auto candidate = std::make_unique<generativeqc_calculation>();
     candidate->context = context;
