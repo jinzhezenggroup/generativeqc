@@ -251,6 +251,11 @@ std::size_t eri_matrix_primitive_work(const AoBasis& basis, std::size_t base,
 std::string_view map_key(std::size_t spins, std::string_view method_identity) {
   if (spins != 1 && spins != 2) throw std::invalid_argument("invalid host nuclear integral spin");
   if (method_identity.empty()) return spins == 1 ? "unpolarized" : "polarized";
+  if (method_identity == host_hessian_aot::kDirectRksJOnly) {
+    if (spins != 1 || maps::rks_j_only_map_key.empty())
+      throw std::invalid_argument("missing linked Direct RKS Coulomb-only integral maps");
+    return maps::rks_j_only_map_key;
+  }
   const auto key = maps::method_map_key(method_identity, spins);
   if (key.empty()) throw std::invalid_argument("missing linked host nuclear method maps");
   return key;
@@ -402,7 +407,8 @@ class IntegralFrame {
  public:
   IntegralFrame(const core::System& system, const AoBasis& basis,
                 const scf::ResolvedFockBuild& strategy, std::span<const double> density,
-                std::string_view method_identity, std::function<void()> validate_current)
+                std::string_view method_identity, std::function<void()> validate_current,
+                const host_hessian_aot::MethodBinding* user_method)
       : system(system),
         basis(basis),
         strategy(strategy),
@@ -414,8 +420,13 @@ class IntegralFrame {
         primitives(basis.nprimitive),
         spins(strategy.spec.spin == scf::FockSpin::Restricted ? 1 : 2) {
     if (!validator) throw std::invalid_argument("host nuclear integrals require a live owner");
-    const auto* method = host_hessian_aot::find_method(method_identity);
-    if (!method || method->spins != spins || maps::method_map_key(method_identity, spins).empty() ||
+    const auto* method = user_method ? user_method : host_hessian_aot::find_method(method_identity);
+    const bool map_matches =
+        user_method
+            ? method_identity == host_hessian_aot::kDirectRksJOnly && user_method->user_lda &&
+                  user_method->point_domain == host_hessian_aot::PointDomain::user_lda_rks
+            : !maps::method_map_key(method_identity, spins).empty();
+    if (!method || method->spins != spins || !map_matches ||
         (strategy.spec.spin != scf::FockSpin::Restricted &&
          strategy.spec.spin != scf::FockSpin::Unrestricted) ||
         strategy.backend != scf::FockBackend::Cpu ||
@@ -515,9 +526,9 @@ class HostKsNuclearIntegrals::Impl : public IntegralFrame {
   Impl(const core::System& system, const AoBasis& basis, const scf::ResolvedFockBuild& strategy,
        std::span<const double> density, std::string_view method_identity,
        HostNuclearIntegralOptions options, std::function<void()> validate_current,
-       HostNuclearFirstSchedule first_schedule)
+       HostNuclearFirstSchedule first_schedule, const host_hessian_aot::MethodBinding* user_method)
       : IntegralFrame(system, basis, strategy, density, method_identity,
-                      std::move(validate_current)),
+                      std::move(validate_current), user_method),
         options(options),
         resources(HostKsNuclearIntegrals::plan(basis, spins, options.eri_schedule, first_schedule,
                                                method_identity)),
@@ -1040,15 +1051,13 @@ class HostKsNuclearIntegrals::Impl : public IntegralFrame {
   HostNuclearIntegralWork census;
 };
 
-HostKsNuclearIntegrals::HostKsNuclearIntegrals(const core::System& system, const AoBasis& basis,
-                                               const scf::ResolvedFockBuild& strategy,
-                                               std::span<const double> density,
-                                               std::string_view method_identity,
-                                               HostNuclearIntegralOptions options,
-                                               std::function<void()> validate_current,
-                                               HostNuclearFirstSchedule first_schedule)
+HostKsNuclearIntegrals::HostKsNuclearIntegrals(
+    const core::System& system, const AoBasis& basis, const scf::ResolvedFockBuild& strategy,
+    std::span<const double> density, std::string_view method_identity,
+    HostNuclearIntegralOptions options, std::function<void()> validate_current,
+    HostNuclearFirstSchedule first_schedule, const host_hessian_aot::MethodBinding* user_method)
     : impl_(std::make_unique<Impl>(system, basis, strategy, density, method_identity, options,
-                                   std::move(validate_current), first_schedule)) {}
+                                   std::move(validate_current), first_schedule, user_method)) {}
 HostKsNuclearIntegrals::~HostKsNuclearIntegrals() = default;
 void HostKsNuclearIntegrals::apply(std::span<const double> direction,
                                    std::span<double> overlap_direction,
@@ -1182,9 +1191,10 @@ class HostKsNuclearIntegralCurvature::Impl : public IntegralFrame {
   Impl(const core::System& system, const AoBasis& basis, const scf::ResolvedFockBuild& strategy,
        std::span<const double> density, std::span<const double> weighted_density,
        std::string_view method_identity, HostNuclearIntegralOptions options,
-       std::function<void()> validate_current, HostNuclearIntegralCurvatureSchedule schedule)
+       std::function<void()> validate_current, HostNuclearIntegralCurvatureSchedule schedule,
+       const host_hessian_aot::MethodBinding* user_method)
       : IntegralFrame(system, basis, strategy, density, method_identity,
-                      std::move(validate_current)),
+                      std::move(validate_current), user_method),
         weighted_density(weighted_density),
         options(options),
         column_schedule(schedule == HostNuclearIntegralCurvatureSchedule::Column),
@@ -1929,10 +1939,11 @@ HostKsNuclearIntegralCurvature::HostKsNuclearIntegralCurvature(
     const core::System& system, const AoBasis& basis, const scf::ResolvedFockBuild& strategy,
     std::span<const double> density, std::span<const double> weighted_density,
     std::string_view method_identity, HostNuclearIntegralOptions options,
-    std::function<void()> validate_current, HostNuclearIntegralCurvatureSchedule schedule)
+    std::function<void()> validate_current, HostNuclearIntegralCurvatureSchedule schedule,
+    const host_hessian_aot::MethodBinding* user_method)
     : impl_(std::make_unique<Impl>(system, basis, strategy, density, weighted_density,
-                                   method_identity, options, std::move(validate_current),
-                                   schedule)) {}
+                                   method_identity, options, std::move(validate_current), schedule,
+                                   user_method)) {}
 HostKsNuclearIntegralCurvature::~HostKsNuclearIntegralCurvature() = default;
 void HostKsNuclearIntegralCurvature::apply(std::span<const double> left,
                                            std::span<const double> right,

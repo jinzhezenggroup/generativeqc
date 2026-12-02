@@ -20,6 +20,8 @@
 #if GENERATIVEQC_HAS_HOST_HESSIAN
 #include "dft/host_ks_nuclear_hessian.hpp"
 #include "dft/semilocal_family.hpp"
+#include "dft/xc.hpp"
+#include "dft/xc_user_expression_ks_abi.hpp"
 #include "methods/dft_method.hpp"
 #include "methods/named_ks_catalog.hpp"
 #include "molecule/basis.hpp"
@@ -59,7 +61,8 @@ void work_budget(std::size_t needed, std::size_t limit, const char* detail) {
 bool supported_dispersion(const dft::host_hessian_aot::MethodBinding& binding,
                           const methods::named_ks::Dispersion& correction) {
   const bool bare_only = binding.point_domain == dft::host_hessian_aot::PointDomain::lda_rks ||
-                         binding.point_domain == dft::host_hessian_aot::PointDomain::lda_uks;
+                         binding.point_domain == dft::host_hessian_aot::PointDomain::lda_uks ||
+                         binding.point_domain == dft::host_hessian_aot::PointDomain::user_lda_rks;
   return !correction.kind || (!bare_only && correction.kind == 1 && !correction.s9 &&
                               !correction.cn_cutoff && !correction.pair_cutoff &&
                               !correction.pair_switch_width && !correction.composite_profile);
@@ -204,6 +207,7 @@ void reject_sources(const void* data, std::size_t bytes,
   reject_object(source.basis);
   reject_object(source.grid);
   reject_object(source.dispersion);
+  if (source.user_point) reject_object(source.user_point);
 }
 
 void validate_sources(generativeqc_batch& batch, std::size_t index,
@@ -217,7 +221,7 @@ void validate_sources(generativeqc_batch& batch, std::size_t index,
           detail);
   if (current.system != source.system || current.fock != source.fock ||
       current.basis != source.basis || current.grid != source.grid ||
-      current.dispersion != source.dispersion)
+      current.dispersion != source.dispersion || current.user_point != source.user_point)
     throw std::invalid_argument("CPU Hessian native source owner changed");
   if (source.system->atoms.size() != options.expected_atom_count ||
       source.system->charge != options.expected_charge ||
@@ -233,9 +237,41 @@ void validate_sources(generativeqc_batch& batch, std::size_t index,
   }
 }
 
-const dft::host_hessian_aot::MethodBinding& live_binding(
+dft::host_hessian_aot::MethodBinding live_binding(
     const dft::CudaKsFinalStateToken& token,
     const methods::detail::KsHostDerivativeSources& source) {
+  const auto& model = token.identity.model;
+  if (model.functional == dft::user_expression::kFunctionalCode) {
+    const auto* point = source.user_point;
+    const auto& build = token.identity.determinant.model;
+    if (!point || !point->lda_response || !point->expression_identity ||
+        point->expression_identity != model.user_expression_identity ||
+        point->ingredient_mask != 1 ||
+        point->domain_version != dft::user_expression::kDomainVersion ||
+        model.scf_domain_version != point->domain_version || model.spins != 1 ||
+        model.device != -1 || model.range_correction || model.nonlocal_correlation ||
+        model.semilocal_exchange_scale != 1.0 || model.semilocal_correlation_scale != 1.0 ||
+        build.backend != scf::FockBackend::Cpu || build.precision != scf::FockPrecision::Float64 ||
+        build.spec.coulomb.approximation != scf::FockApproximation::Exact ||
+        build.spec.exchange.present || source.dispersion->kind)
+      throw methods::MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "user XC second order requires a bound CPU Direct FP64 LDA RKS response");
+    const dft::host_hessian_aot::MethodBinding expression{
+        point->expression_identity,
+        model.functional,
+        point->domain_version,
+        1,
+        0.0,
+        {},
+        {},
+        {},
+        {},
+        dft::host_hessian_aot::PointDomain::user_lda_rks,
+        point->lda_response};
+    validate_linked_system(*source.system, expression, *source.dispersion);
+    return expression;
+  }
   const dft::host_hessian_aot::MethodBinding* binding{};
   for (const auto& candidate : dft::host_hessian_aot::method_bindings())
     if (candidate.functional == token.identity.model.functional &&
@@ -263,10 +299,11 @@ std::size_t minimum_bytes_for_shape(const core::System& system, std::size_t aos,
                                     const generativeqc_ks_host_hessian_options_v1& options) {
   const auto atoms = system.atoms.size();
   if (!atoms || !aos) throw std::invalid_argument("CPU Hessian requires a nonempty system/basis");
+  const auto integral_identity = dft::host_hessian_aot::integral_map_identity(binding);
   const auto first =
-      dft::HostKsNuclearIntegrals::direction_bytes(atoms, aos, binding.spins, binding.identity);
+      dft::HostKsNuclearIntegrals::direction_bytes(atoms, aos, binding.spins, integral_identity);
   const auto curvature = dft::HostKsNuclearIntegralCurvature::column_bytes(
-      atoms, aos, binding.spins, binding.identity);
+      atoms, aos, binding.spins, integral_identity);
   return mandatory_reservation(system, aos, binding.spins, dense ? size_mul(3, atoms) : directions,
                                !dense && directions > 1, corrected, first, curvature, options)
       .total_bytes;
@@ -302,7 +339,10 @@ generativeqc_ks_host_hessian_receipt_v1 execute(
     options.numeric_bytes = std::min(options.numeric_bytes, batch.cpu_hessian_workspace_bytes);
   reject_sources(options.expected_atoms,
                  size_mul(options.expected_atom_count, sizeof(generativeqc_atom)), source);
-  const auto* binding = &live_binding(token, source);
+  const auto method = live_binding(token, source);
+  const auto* binding = &method;
+  const auto* user_method = method.user_lda ? &method : nullptr;
+  const auto integral_identity = dft::host_hessian_aot::integral_map_identity(method);
   const bool semilocal_only = dft::host_hessian_aot::semilocal_only(binding->point_domain);
   if (recycle_width && (!semilocal_only || binding->spins != 1))
     throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
@@ -327,10 +367,10 @@ generativeqc_ks_host_hessian_receipt_v1 execute(
   constexpr auto eri_schedule = dft::HostNuclearEriSchedule::SymmetryUnique;
   const auto first = dft::HostKsNuclearIntegrals::plan(*source.basis, spins, eri_schedule,
                                                        dft::HostNuclearFirstSchedule::Direction,
-                                                       binding->identity);
+                                                       integral_identity);
   const auto curvature_plan = [&](auto schedule) {
     return dft::HostKsNuclearIntegralCurvature::plan(*source.basis, spins, schedule, eri_schedule,
-                                                     binding->identity);
+                                                     integral_identity);
   };
   const auto curvature = curvature_plan(dft::HostNuclearIntegralCurvatureSchedule::Column);
   const auto mandatory =
@@ -417,7 +457,8 @@ generativeqc_ks_host_hessian_receipt_v1 execute(
         if (identity != token.identity)
           throw std::invalid_argument("CPU Hessian frame identity changed");
         validate();
-      });
+      },
+      user_method);
   response::GmresOptions solver;
   solver.restart = options.restart;
   solver.max_iterations = options.max_iterations;
@@ -439,7 +480,7 @@ generativeqc_ks_host_hessian_receipt_v1 execute(
   if (coordinate_sources) {
     const auto panel = dft::HostKsNuclearIntegrals::plan(
         *source.basis, spins, eri_schedule, dft::HostNuclearFirstSchedule::CoordinatePanel,
-        binding->identity);
+        integral_identity);
     remaining_integral = options.integral_bytes - first.numeric_bytes - curvature.numeric_bytes -
                          panel.numeric_bytes;
   }
@@ -471,7 +512,7 @@ generativeqc_ks_host_hessian_receipt_v1 execute(
       matrix_integrals
           ? size_add(selected_matrix.map_terms,
                      size_mul(columns, dft::HostKsNuclearIntegrals::density_response_terms(
-                                           *source.basis, spins, binding->identity)))
+                                           *source.basis, spins, integral_identity)))
           : size_mul(columns, curvature.map_terms);
   work_budget(size_add(size_mul(first_passes, first.map_terms), curvature_terms),
               options.max_map_terms, "CPU Hessian complete integral-map work cap exceeded");
@@ -680,6 +721,10 @@ void generativeqc::api::validate_host_hessian_system(const core::System& system,
 }
 
 extern "C" std::uint32_t generativeqc_ks_hessian_cpu_version_v1() {
+  return GENERATIVEQC_HAS_HOST_HESSIAN ? 1 : 0;
+}
+
+extern "C" GENERATIVEQC_API std::uint32_t generativeqc_internal_user_xc_cpu_hessian_available_v1() {
   return GENERATIVEQC_HAS_HOST_HESSIAN ? 1 : 0;
 }
 
