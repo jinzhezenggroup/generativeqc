@@ -242,6 +242,7 @@ def cuda_layout_library(library: typing.Any) -> typing.Any:
         return 1
 
     return SimpleNamespace(
+        generativeqc_ks_catalog_plan_v1=library.generativeqc_ks_catalog_plan_v1,
         generativeqc_resource_compose_v1=library.generativeqc_resource_compose_v1,
         generativeqc_resource_hf_cuda_fleet_v1=library.generativeqc_resource_hf_cuda_fleet_v1,
         generativeqc_resource_ecp_workspace_v1=library.generativeqc_resource_ecp_workspace_v1,

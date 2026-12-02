@@ -592,6 +592,7 @@ def _request(
 
     library = SimpleNamespace(
         generativeqc_method_from_name=cpu_library.generativeqc_method_from_name,
+        generativeqc_ks_catalog_plan_v1=cpu_library.generativeqc_ks_catalog_plan_v1,
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_ks_options_version=lambda: 1,
         generativeqc_resource_ks_matrix_provider_cuda_v1=matrix,

@@ -117,6 +117,7 @@ def planning_library(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         generativeqc_resource_ks_cuda_fleet_v1=native.generativeqc_resource_ks_cuda_fleet_v1,
         generativeqc_resource_ks_cuda_fleet_v2=native.generativeqc_resource_ks_cuda_fleet_v2,
         generativeqc_method_from_name=native.generativeqc_method_from_name,
+        generativeqc_ks_catalog_plan_v1=native.generativeqc_ks_catalog_plan_v1,
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_ks_options_version=lambda: 1,
         generativeqc_resource_ks_cuda_v1=state,

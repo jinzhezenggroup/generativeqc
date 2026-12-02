@@ -549,6 +549,7 @@ def test_public_candidate_and_exact_budget_require_native_fleet(
         "generativeqc_ks_options_version": lambda: 1,
         "generativeqc_resource_compose_v1": library.generativeqc_resource_compose_v1,
         "generativeqc_method_from_name": library.generativeqc_method_from_name,
+        "generativeqc_ks_catalog_plan_v1": library.generativeqc_ks_catalog_plan_v1,
         "generativeqc_ks_resource_inventory_version_v1": lambda: 1,
         "generativeqc_resource_ks_cuda_force_limits_v1": library.generativeqc_resource_ks_cuda_force_limits_v1,
     }

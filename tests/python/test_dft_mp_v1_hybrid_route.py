@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 from types import MethodType, SimpleNamespace
+from typing import Any
 
 import pytest
 from generativeqc import Calculator, _native
@@ -164,7 +165,7 @@ def _promoted(
         payload = encode_named_ks_graph(graph).encode("ascii")
         storage = ctypes.create_string_buffer(payload)
 
-        def lookup(selector, count, backend, output):
+        def lookup(selector: bytes, count: int, backend: int, output: Any) -> int:
             assert selector[:count] == (
                 b"r2scan-3c-uks" if spin == "polarized" else b"r2scan-3c-rks"
             )

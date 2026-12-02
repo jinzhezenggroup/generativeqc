@@ -1537,6 +1537,7 @@ def cuda_constructor(
         policy_library,
         generativeqc_ks_options_version=lambda: 1,
         generativeqc_application_precision_version_v2=lambda: 2,
+        generativeqc_application_df_xc_precision_version_v1=lambda: 1,
         generativeqc_method_available=available,
     )
     monkeypatch.setattr(_native, "load_library", lambda **kwargs: library)
@@ -1588,12 +1589,12 @@ def test_failed_execution_admission_restores_the_complete_strict_owner(
 
     def reject_after_partial_admission(self: Calculator, **options: typing.Any) -> None:
         original(self, **options)
-        if self._precision_mode == _native.PRECISION_AUTO:
+        if self._application_precision_budget is not None:
             self._energy_tolerance = 123.0
             self._capabilities = replace(
                 self._capabilities, supported_properties=frozenset()
             )
-            raise NotImplementedError("injected AUTO admission failure")
+            raise NotImplementedError("injected budgeted admission failure")
 
     monkeypatch.setattr(
         Calculator, "_initialize_execution", reject_after_partial_admission
@@ -1657,7 +1658,11 @@ def test_density_fitted_force_context_selects_admitted_precision(
         device="cuda",
         density_fitting="cuda",
         initial_guess=None,
-        ks_options=KsOptions(grid=GridSpec(16, 8, 16)),
+        ks_options=KsOptions(
+            grid=(
+                GridSpec.treutler(level=3) if profile == "fast" else GridSpec(16, 8, 16)
+            )
+        ),
         policy=profile,
     )
     assert calculator._candidate_precision == candidate
