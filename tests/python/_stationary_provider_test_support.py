@@ -118,6 +118,7 @@ def cuda_provider_selection(
         native_geometry_reserve=device_reserve,
         ecp_workspace=0,
         ecp_pair_samples=0,
+        compact_ecp=False,
         source_resources=SimpleNamespace(allocation_bytes=16),
     )
     monkeypatch.setattr(cuda, "_plan_stationary_cuda_tile", lambda *a, **k: layout)

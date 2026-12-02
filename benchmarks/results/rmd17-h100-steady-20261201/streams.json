@@ -1,0 +1,821 @@
+{
+  "schema": "rmd17-pilot-streams/1",
+  "files": {
+    "baseline/analysis.json": {
+      "original": {
+        "bytes": 7404,
+        "sha256": "2c99227e81c0056114d20fefd8b8ad615aba03bb2fa690db7b7cc19919e820e2"
+      },
+      "published": {
+        "bytes": 1644,
+        "sha256": "5212ccdca408220e9eaaba0f52e237cadde98564e0e330c91409167373ead6a4"
+      },
+      "expanded": {
+        "bytes": 7404,
+        "sha256": "2c99227e81c0056114d20fefd8b8ad615aba03bb2fa690db7b7cc19919e820e2"
+      }
+    },
+    "candidate/analysis.json": {
+      "original": {
+        "bytes": 36096,
+        "sha256": "7504f7caeaac07235069c534abdee7d0d8b2eec3f93ea4fd38dbc746dc9c9de0"
+      },
+      "published": {
+        "bytes": 4944,
+        "sha256": "63f8538d2ebbdcdaf7024980fc3b535063793aeadd43ee0ff3c3168ac5b1755d"
+      },
+      "expanded": {
+        "bytes": 36096,
+        "sha256": "7504f7caeaac07235069c534abdee7d0d8b2eec3f93ea4fd38dbc746dc9c9de0"
+      }
+    },
+    "diagnostics.json": {
+      "original": {
+        "bytes": 85365,
+        "sha256": "3e093c37956e4d99a6f2dd02bb6d6531807123c67579f2d2d9e39f6cbb1a2561"
+      },
+      "published": {
+        "bytes": 8928,
+        "sha256": "f2d909db11a63ddf9208486b9f720e343d085fbe4ad7e9e272891f11fdd872ec"
+      },
+      "expanded": {
+        "bytes": 85365,
+        "sha256": "3e093c37956e4d99a6f2dd02bb6d6531807123c67579f2d2d9e39f6cbb1a2561"
+      }
+    }
+  },
+  "bundles": {
+    "baseline": {
+      "published": {
+        "bytes": 124324,
+        "sha256": "0cf3589fcc5ae7f2b137edfe6d87770c3f6d90e84b2d31dd102b6adcaa243952"
+      },
+      "runs": {
+        "aspirin-gpu4pyscf": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 98066,
+              "sha256": "035ed63a42872f0e87e11ff6699208748f62c4e8e02a0a8479039fe7f4008117"
+            },
+            "published": {
+              "bytes": 93221,
+              "sha256": "6c5daa6a4f1cd099900d47c1de1197adc20a9b4ab4ceef874fc94d11ed0a9a42"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2197,
+              "sha256": "d1ee71a49cad156d318654f45408d4612e54c130ab29713830385d5c11380237"
+            },
+            "published": {
+              "bytes": 1974,
+              "sha256": "2ab2fb8e0b05354936249b8d55818c91760c2af707d02a812407a9348fb6660c"
+            }
+          }
+        },
+        "aspirin-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 113454,
+              "sha256": "d451f6daf64f5ff03d492b32cc3ee6ad6a8434b9b520c8a770d90e1175fdd00e"
+            },
+            "published": {
+              "bytes": 107895,
+              "sha256": "70e6cdbae4d19462f720743d28de6c0125061a20c31a9d594b87298c583710bb"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2203,
+              "sha256": "a98070dbe5cb9658d8672d1c6558940de4243fa1b3c3ba20013f3d6212668eb2"
+            },
+            "published": {
+              "bytes": 2003,
+              "sha256": "9f73b9a2f4f53853cfa21ae6165f22ec6f090f7d6c72898f74e8e38324a18cd8"
+            }
+          }
+        },
+        "azobenzene-gpu4pyscf": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 108593,
+              "sha256": "ca557b8ecd60891caf81b1fa4d171479c535ca86d2621c9ad12f4f8afc7fd070"
+            },
+            "published": {
+              "bytes": 103289,
+              "sha256": "e42dd7fd6b02f5c164111e065955631156f248b2f1be5addc1d8322a0629517e"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2199,
+              "sha256": "4096615a753e89b7bc297aed3a4cc2a15c15593edc7fd8f3c74d375651003437"
+            },
+            "published": {
+              "bytes": 1976,
+              "sha256": "18433a640613b3170a1085e6fe57ecc3ffbe2df5f2b1723d6df80dd287e40046"
+            }
+          }
+        },
+        "azobenzene-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 124101,
+              "sha256": "d60dc00b6b8ed06bb76ce2f7b88288c5d80c2e690189217ca3f8584cfa6555ac"
+            },
+            "published": {
+              "bytes": 118083,
+              "sha256": "e269d78cd25fde9ca2b5e6a35840bb76cdf9433b5268d75450504592caff1b2e"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2209,
+              "sha256": "8484bd69a14e89eaf9a21aae52d465529e51353764c36ef8972a09c09d3d6d52"
+            },
+            "published": {
+              "bytes": 2009,
+              "sha256": "e9e98386f2504dc33787fbc92b7b5e064eb81316d93675f4879172f46daf1df6"
+            }
+          }
+        }
+      }
+    },
+    "candidate": {
+      "published": {
+        "bytes": 452308,
+        "sha256": "063099bb7d0e7aa16ab97bf433d9626d38d4c6b6096a11b3e27be1b61961b338"
+      },
+      "runs": {
+        "aspirin-gpu4pyscf": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 98006,
+              "sha256": "2c9555d7997c643977f93093d1535bb271c46abf145d5e4a7c2e81186548ed60"
+            },
+            "published": {
+              "bytes": 93161,
+              "sha256": "ccaa792daa2e0d62fd013b324eb5687db83a068d8b5fb6b6012f4fda5c5aef24"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2187,
+              "sha256": "b582c537e6eec0c9509b37440d569c9081284e6fb09a5cce5c484839f1bb9fa7"
+            },
+            "published": {
+              "bytes": 1964,
+              "sha256": "8b7fb39b800f78c47159da2f756f6690b62caecab48ae46ef2162aa3553a6a26"
+            }
+          }
+        },
+        "aspirin-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 113475,
+              "sha256": "cca898fbc820296f6c24ede09a34f04ad176725b956c70d01304d24cae6ee746"
+            },
+            "published": {
+              "bytes": 107916,
+              "sha256": "4353a52f1acd9d6a1f1751f328534df11ddc584f22d4b47d0f070017939d93d0"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2194,
+              "sha256": "9aa7b1b5856e0be13ed8cf4647255fb4d9885ee419b5732c862b5403c8fd0294"
+            },
+            "published": {
+              "bytes": 1994,
+              "sha256": "6f982498c57b001475c2c1cdeaced348a961f3812cecddd44482e10aeb62411c"
+            }
+          }
+        },
+        "azobenzene-gpu4pyscf": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 108597,
+              "sha256": "cf26cf4608b2b2ae4f9e4d14f081067beef39855ff669bcf9f786e22aa9721ed"
+            },
+            "published": {
+              "bytes": 103293,
+              "sha256": "afd7dfa2039b654e1919e74aa5ac3dd7637feb93ccddee464f05150aadcd310c"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2197,
+              "sha256": "d187b81052c709b8350007c80f43599687d1c4893146395791c6a28c3f251d44"
+            },
+            "published": {
+              "bytes": 1974,
+              "sha256": "7853cc53e13883bc69cab27ab54fc2dc1f8d956f8b224d098381f140625d4a5d"
+            }
+          }
+        },
+        "azobenzene-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 124078,
+              "sha256": "f41fb1d9733833bae989c16ba760c3745053a74bff523d8a082f7d7618e304bb"
+            },
+            "published": {
+              "bytes": 118060,
+              "sha256": "4239a35a853c1f55b89ad22926299bdac704562ca96358e24fdc0d90000ecf36"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2199,
+              "sha256": "499915f6c28aaa90ae8b80f6267c724aee8ba524725036898f7c7639cb1df03d"
+            },
+            "published": {
+              "bytes": 1999,
+              "sha256": "cfe586816d1e028ee7eb5e407f6d192064afc70dc1b6e62dbd72a50a5ad35d67"
+            }
+          }
+        },
+        "benzene-gpu4pyscf": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 66712,
+              "sha256": "b1ad8ccbbd5c6388f530f77b0f57e26fda31b7bd1ca1d646ddc3bcd3a7657dd9"
+            },
+            "published": {
+              "bytes": 63244,
+              "sha256": "c5430cb275c0b4c2f9a449eae887506467c92d8d85affd9257b968f443adfce4"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2191,
+              "sha256": "97606e79cc60bbdbc55facdfc75da023266095a9539de874de225aa96aab61ca"
+            },
+            "published": {
+              "bytes": 1968,
+              "sha256": "4be5617aee05a3aa43cf7d823229380a418da22aa7a1ce2358afd6307947cf80"
+            }
+          }
+        },
+        "benzene-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 82161,
+              "sha256": "88d92867c2f3ded3a7c57b97bfc4ec67f5dd285c0ee212dad813400d07002e8b"
+            },
+            "published": {
+              "bytes": 77979,
+              "sha256": "ab025433e134d76b430c480a595288a45cecf232f36533c4fe921e7702613f49"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2197,
+              "sha256": "9edc13998258aaae0a35671dc6a59b238940620d0c5f79ff0526848f7edfe0d7"
+            },
+            "published": {
+              "bytes": 1997,
+              "sha256": "65a2bfe01b00e546739ccc9e8a4ca4ba7d7b26f5b03c1fa1b160cbf7d907a999"
+            }
+          }
+        },
+        "ethanol-gpu4pyscf": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 55902,
+              "sha256": "434532b3ef2a8a07eaeeca43390fe415dd6a31302a2d72072ffaab7d19d699fb"
+            },
+            "published": {
+              "bytes": 52893,
+              "sha256": "e3003c694b7fd316da5e5d7a19af407076589b9e4ee4f193a2b946bc7c134548"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2192,
+              "sha256": "880144bf44dec3d0583a95f5bea405855c62730784d81fb0553946f3f469a729"
+            },
+            "published": {
+              "bytes": 1969,
+              "sha256": "e8b3b92c3b8655954156340a52167cd29bc6302f3024e8a11521edc292f8cc88"
+            }
+          }
+        },
+        "ethanol-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 71483,
+              "sha256": "7600e4c749b47027638783b56426d298dc691f0dd2279af1c96359b92cf4e0b3"
+            },
+            "published": {
+              "bytes": 67760,
+              "sha256": "47995baef35a47ccb540327f175eebaf4f661cb1a48b36f85ead3c2870a22d9e"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2201,
+              "sha256": "de704d244dd867bb441956cfb94c15ce8e565248fae2ace99520ee5b1797dba8"
+            },
+            "published": {
+              "bytes": 2001,
+              "sha256": "7fa9efeca8688b12cc59ef8e30c4f7576fb1105f2797b3ed045cd12ea2c50a47"
+            }
+          }
+        },
+        "malonaldehyde-gpu4pyscf": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 55873,
+              "sha256": "a7159f937849be7c451a91eb06d9c9fb67643296e4dbe3deb4124794491a9134"
+            },
+            "published": {
+              "bytes": 52864,
+              "sha256": "d194e1dfe2c0f1eb0b7201a06b9c7537458637064f5a12a105bc19f08576fb01"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2204,
+              "sha256": "8956cbd1600be5105404b454b8c9232cb0db2d96e5a924543138436f9f9ffdad"
+            },
+            "published": {
+              "bytes": 1981,
+              "sha256": "61c1957b117ba7740a98535ab6c60a6a147db4ba45674b79cfbd993e945e192d"
+            }
+          }
+        },
+        "malonaldehyde-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 71416,
+              "sha256": "502e036f20451959aba7a5435dadb63f58fcc3cc53f3936cef1d42bda7c7276b"
+            },
+            "published": {
+              "bytes": 67693,
+              "sha256": "8c577886bb8eae99ef0b2f2c5bd03708f5667436a9b94f13abb8376ff5a9a19d"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2211,
+              "sha256": "abf43f80930059f331b040744ef63a642299e8f7bff3f6b69bed04e06a94595a"
+            },
+            "published": {
+              "bytes": 2011,
+              "sha256": "ad96161044b5ddfe42760773db39d08868b5c5fb78ec1f00140ab346b9daa973"
+            }
+          }
+        },
+        "naphthalene-gpu4pyscf": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 87614,
+              "sha256": "c48487987c3e00e6b3f1606ac8e4f444d0145bd11df9595bb4939438e569464f"
+            },
+            "published": {
+              "bytes": 83228,
+              "sha256": "49817c21bd4051e7097fd7897ba7cd73f618b329a3df83c95b72cf0f237bf734"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2201,
+              "sha256": "5cd42882aff38311bba06b4d8f842c8f132c6796133ef54848703a775e2c9cae"
+            },
+            "published": {
+              "bytes": 1978,
+              "sha256": "3e73b2c6713b9bc3e962025f10ac2a9c00d05014ae8e76c528210944e46e3824"
+            }
+          }
+        },
+        "naphthalene-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 103052,
+              "sha256": "80bb35788201168878702699de64d7fb1d0db907b8e6fdfe2c6e6af1876e0c7f"
+            },
+            "published": {
+              "bytes": 97952,
+              "sha256": "7444232337fecbb2d69733d64aa8faeb042e4056158155a6a7fc71b93848f938"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2208,
+              "sha256": "366f7631650a8a0dc455f337f25914a7b43c44ab209280a67969e344399f2885"
+            },
+            "published": {
+              "bytes": 2008,
+              "sha256": "b777a80ca99107fd010ee3252861e9cf2808afbd72a0807d6ac0c442495fea4f"
+            }
+          }
+        },
+        "paracetamol-gpu4pyscf": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 94550,
+              "sha256": "98a698979bbbd814e280121cb51821409277be3c984ea110285f19e62b0b5086"
+            },
+            "published": {
+              "bytes": 89858,
+              "sha256": "02938fe3be7047c43dbb1787294bb4dcfb9b68d069061c3af3cc6bbe49b2312a"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2198,
+              "sha256": "005b443d16b2eb6fdf3ef148f74a4932a8e706beda05f692a328165199514439"
+            },
+            "published": {
+              "bytes": 1975,
+              "sha256": "7f9bd9a91248478763ce29284f0aa9714e5d4d46b3c0e93876c7de2242ae3117"
+            }
+          }
+        },
+        "paracetamol-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 110049,
+              "sha256": "b3f86c496e19e3d68d955ca83a4b7322433edd61423f770435daff62f6dbdae8"
+            },
+            "published": {
+              "bytes": 104643,
+              "sha256": "1917d6bb22f084984f48a0731ba6f90c873e0f48219d974c3f7b6d6bdbdff25c"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2202,
+              "sha256": "21a548448e205897a927ae329f197f6a20400bb4cc9f7aa78594170398085064"
+            },
+            "published": {
+              "bytes": 2002,
+              "sha256": "5d5884456a8547b4147a9b3a13628fd65977d1148de4d4eaf57e9147083c1f96"
+            }
+          }
+        },
+        "salicylic-gpu4pyscf": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 80550,
+              "sha256": "7789f6d210b091ef577e0118af5d372176507cabc74efd5cb6b7c9fa442ef6ac"
+            },
+            "published": {
+              "bytes": 76470,
+              "sha256": "11cbfdea989168bd9a8738caaeaea80184f9337270db6e996e4ea0520123a79e"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2197,
+              "sha256": "bb4f6fc12aa4c9d2eb9fb6ca86687dd36bdc0da0379a27839b58f182b612ea0d"
+            },
+            "published": {
+              "bytes": 1974,
+              "sha256": "90307ba2febe9ef91ca1fd32c90c4400aa55ad8fe6018602e3e3d042d8fc849a"
+            }
+          }
+        },
+        "salicylic-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 96096,
+              "sha256": "7b6c0e64a170a71c6ae664646d5c8822ed4dec6df28be27681b94265c70490b9"
+            },
+            "published": {
+              "bytes": 91302,
+              "sha256": "d1c3afe70f16cf4da24ecf2acd3361d13af99ce92caa3fa27b5264fd7d24f52f"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2199,
+              "sha256": "024c034336c693510b1d429c0dd7bdfe46ab2952dc14bb4034b50b4b3506937b"
+            },
+            "published": {
+              "bytes": 1999,
+              "sha256": "449a89b30098e87ce145c97fe15da4dff41347431c12451521aa0e561ee67596"
+            }
+          }
+        },
+        "toluene-gpu4pyscf": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 76985,
+              "sha256": "1edbcd36eb76b40ab516d29cf6fdc95e3dcff2a7695ab9b8b0830bf3776e1b17"
+            },
+            "published": {
+              "bytes": 73058,
+              "sha256": "0df4e9ec384d9ea102e3e6b2b7e359459526337fd9d5219f5cb01c3130d822ae"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2190,
+              "sha256": "19ee57441d95beccb34809f0c8add6d9a763611fd58ce6a64ebd8d2d95a02359"
+            },
+            "published": {
+              "bytes": 1967,
+              "sha256": "d0ec3fdad2e505c131ddafa62c6f78291487085ed46fdc0d76854a0e31812f0d"
+            }
+          }
+        },
+        "toluene-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 92519,
+              "sha256": "e2cd0508b63a715cd71c019a29145935b6790600f9ea90ce3ec8bea4064c7138"
+            },
+            "published": {
+              "bytes": 87878,
+              "sha256": "6e9afe9e889a4e26a763b166b2aa5a086735888280de34c42f3435fed6c64ebb"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2196,
+              "sha256": "efec1f0ff9a48947d8e1d1e56806740471c0e2a78bc10ac78245090a9268f071"
+            },
+            "published": {
+              "bytes": 1996,
+              "sha256": "a9deb984bb3042645640b4ba3d42aca5c7d0321c43296b810e06b2c2b33ba906"
+            }
+          }
+        },
+        "uracil-gpu4pyscf": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 66420,
+              "sha256": "33a5ffacb959191b9eb6e8f47bf2ec6a517e4cb97d43af3f23ae25c7afeceb8f"
+            },
+            "published": {
+              "bytes": 62952,
+              "sha256": "2fba050d1bd163fd36aeca9540939c7ba1fa8be9178ea2c02f36c9c336da2c4a"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2193,
+              "sha256": "febd0b335bae76e1079c28e5aadb60dc7bce520424ba8bc3a68fb7bb072d4832"
+            },
+            "published": {
+              "bytes": 1970,
+              "sha256": "d4089777e652a7056c56a4be002bc23f6b2cd2f01b97358f3bf95e2597743ada"
+            }
+          }
+        },
+        "uracil-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 81918,
+              "sha256": "cef8b536c2f7b9669905b46ef570d4f9cebfedf8c614889364851230d0e5f0d9"
+            },
+            "published": {
+              "bytes": 77736,
+              "sha256": "3776bbfdc4666212cf22fe72171c437bed8fff6377260ce9f5f37b8845978092"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2198,
+              "sha256": "ab34fd1311ddd7ec54a923b4c0389eedb08f526f37a8aaba1fb85728a7c70dcb"
+            },
+            "published": {
+              "bytes": 1998,
+              "sha256": "988b304e01b06c974071dddc4b990355fa1f7140b65e8ccbc03cb42f2d7408ce"
+            }
+          }
+        }
+      }
+    },
+    "parent-control": {
+      "published": {
+        "bytes": 259816,
+        "sha256": "2a361aa5a7ae753e011ef046b85dcc64e38ea3830c19301c0a742b41a3b16243"
+      },
+      "runs": {
+        "aspirin-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 113493,
+              "sha256": "f0642fb4abd7421231b2fc71bbee169d3b97c4323ec9f580c50147ae6d4d40e6"
+            },
+            "published": {
+              "bytes": 107934,
+              "sha256": "d0adb322295ee93661a31fdcb3f382802c4f9c75d2d0db98dee3d574d3b11c2e"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2195,
+              "sha256": "3250b47394254fe1cfa80ec49e9e4e4222627190b7425512b6d9d41492fbc5c0"
+            },
+            "published": {
+              "bytes": 1995,
+              "sha256": "4ecafcb99f675086fc88681c41f5a5a8d13ea5ef57455cb7dd2437587b341a43"
+            }
+          }
+        },
+        "azobenzene-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 124107,
+              "sha256": "a0c449fada97bed3124cdc1fa71c875ae9ff2d4cb3ba415551a1b3d180cf8dbc"
+            },
+            "published": {
+              "bytes": 118089,
+              "sha256": "020fd818b7da7eb01e4ae92fb34be3f5d4cf89a979f923ef7be38eccb66acaac"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2203,
+              "sha256": "5ea89dc1b844c865bbf478e151fbe282443e23286262923332c1bfb3d64e76eb"
+            },
+            "published": {
+              "bytes": 2003,
+              "sha256": "c7b587cad934f53ebd76f60c9e44b3628a0d25c0b31966579dccffce6e45c473"
+            }
+          }
+        },
+        "benzene-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 82181,
+              "sha256": "8397d1440efda5a9cfa250c9032372b1dc5881a64f6bc7acbea90c3d1987f549"
+            },
+            "published": {
+              "bytes": 77999,
+              "sha256": "9dc2d06379c87254b9c43b751f31a002fe0fc0e4b3d9e3d9ac539d611bf2506b"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2194,
+              "sha256": "efde893011ed105b315ede491e336e9effbd9f65da7af84020d912436241ab12"
+            },
+            "published": {
+              "bytes": 1994,
+              "sha256": "425158c7fbb0bce2316b5c8844854ca624fadfa1741343d3483ca75ea673ba6f"
+            }
+          }
+        },
+        "ethanol-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 71446,
+              "sha256": "0502e359a64e1602d7f4c3fbe55831b5560e5f323836a51cf42a2a128eedbaee"
+            },
+            "published": {
+              "bytes": 67723,
+              "sha256": "589ce6acdf0fc8e5aca0033b7e7522215e4cd6b46064a90b11577bb9e1f21014"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2201,
+              "sha256": "26fc8bbe5a95c86a1ebaed59389cbe92d8ad06d1fa7ce7b9eba4e6a1aa39847b"
+            },
+            "published": {
+              "bytes": 2001,
+              "sha256": "9306a6bb8ddaf257c89c1423da408eeafd7c3ec92946ef1e9ae128f22f8d510a"
+            }
+          }
+        },
+        "malonaldehyde-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 71415,
+              "sha256": "5c0fadcac1978b66e130b3a63767bb32d463b8f46a63f1f3ba358583291843bc"
+            },
+            "published": {
+              "bytes": 67692,
+              "sha256": "0c23678a190192905b1d662548c49b25abccb915cda26d7540876e50443f80be"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2205,
+              "sha256": "de93349b3755e485ec15bf035bf9459df580202afca8846240aa818503d1e9ce"
+            },
+            "published": {
+              "bytes": 2005,
+              "sha256": "9563aaea7adff61e9ebc9ebf32d3433268a3aa9a6db57d60b1342c2ff2980751"
+            }
+          }
+        },
+        "naphthalene-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 102984,
+              "sha256": "03d2dac75ed0d86c2bfe1c48fadd86e95c9324fba16dd3d2116a0b8c18926b45"
+            },
+            "published": {
+              "bytes": 97884,
+              "sha256": "ac880fa2b8a08ab3f184634b29c778fe2e63bb94f3cad505b2aae78aa6aa996d"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2203,
+              "sha256": "c077a1ec4f1a0cfe095d4402adc436c573d47fd547056671a6499f7d302dd4d9"
+            },
+            "published": {
+              "bytes": 2003,
+              "sha256": "1cc734603574de240cbf3d8e65c01fa6370a46def996cc722ee0864c454e0d39"
+            }
+          }
+        },
+        "paracetamol-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 109988,
+              "sha256": "207427cbf8ec165d2643c1e70c68b2c447aba0685dc9a0877ea64ae17d9ed1b7"
+            },
+            "published": {
+              "bytes": 104582,
+              "sha256": "d9e1a5e3556f371216bbe7bd8e70ce9dfa68e0d3c6ef0f7a79852809354f866a"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2203,
+              "sha256": "4a000f7bac6d7685051e3a1061cc721e69fc0b7c65465ea08afead9533b9bef3"
+            },
+            "published": {
+              "bytes": 2003,
+              "sha256": "b96a022a64e8c487b7d0cc5757dbc4cd55c8ccb386bb76e988fc26a78c5a94dc"
+            }
+          }
+        },
+        "salicylic-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 96040,
+              "sha256": "f33b317a13e87a74a08fc0a9430d8ae3737fbbd23ce166cbe0a60798506c43fe"
+            },
+            "published": {
+              "bytes": 91246,
+              "sha256": "195929c7b7ef0b8ec53f31c26485414b0c9801a60ba9b9bd6208292ee2cf9ec2"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2201,
+              "sha256": "392e014776f19efa72263cc0a85eb7ee973f96f88fd875530ef26e72bd053568"
+            },
+            "published": {
+              "bytes": 2001,
+              "sha256": "35f5f45a2ab3a0d87b235b87a09262385b6a21d770983723a33f4284c79029f8"
+            }
+          }
+        },
+        "toluene-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 92522,
+              "sha256": "737c9daad2390a8c8fcc0997d21f7dd13311305980d3873c347a505e9377c04c"
+            },
+            "published": {
+              "bytes": 87881,
+              "sha256": "d11899afb0fd2397c44a64ed4ad522b4ee5f0e22226acdc98531c9661d76fa0f"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2194,
+              "sha256": "358dcbbcd7ae99224d54d7820114cea2c24899fb950158510893aff3faf3eb5a"
+            },
+            "published": {
+              "bytes": 1994,
+              "sha256": "44d403f7b6c832392777b3149668afa8171adc2f5c28e8a9329a27662bcf5734"
+            }
+          }
+        },
+        "uracil-gqc": {
+          "records.jsonl": {
+            "original": {
+              "bytes": 81969,
+              "sha256": "cc8ed4b26d599961c44caaf08251a9b52fea9ff463ab11b9f8fef5c13c98920d"
+            },
+            "published": {
+              "bytes": 77787,
+              "sha256": "3da4159b75e121bb4e616ea9f8887386727953fbc2c71d386b12b5528d57b775"
+            }
+          },
+          "summary.json": {
+            "original": {
+              "bytes": 2194,
+              "sha256": "9f7585da177450da884bee1fd0f4276829564daebc6ccc07d6f7038e22f818c2"
+            },
+            "published": {
+              "bytes": 1994,
+              "sha256": "1c566689b7e912aa59ce9021e283f0bd60041f7015debc1e2e9d9cb568c5e4b1"
+            }
+          }
+        }
+      }
+    }
+  }
+}

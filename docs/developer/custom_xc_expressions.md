@@ -294,8 +294,9 @@ calculator = Calculator(method=method, basis="sto-3g", device="cuda")
 CUDA accepts an architecture-matched `sm_120` module and uses the same
 Direct, strict-FP64, all-electron contract. For explicitly compiled user
 formulas the original features, including an empty UKS spin, enter the evaluator
-without Libxc work-density projection. Analytic forces also require an s/p orbital basis,
-a three-iteration grid partition and a packaged staged stationary consumer
+without Libxc work-density projection. Analytic forces admit s/p orbital bases
+and Cartesian d shells, with a three-iteration grid partition and a packaged
+staged stationary consumer
 for the requested ingredient layout and spin. With a reduced build inventory,
 an energy-only CUDA calculation can work even when no force consumer is linked;
 an explicit force request then raises rather than running on CPU.

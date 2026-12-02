@@ -28,8 +28,9 @@ _LEGACY_CODES = dict(
             "B97M-V",
             "GAS22",
             "WB97X-D3",
+            "WB97X-D",
         ),
-        range(0x40000, 0x4000F),
+        range(0x40000, 0x40010),
         strict=True,
     )
 )

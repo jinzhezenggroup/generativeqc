@@ -182,6 +182,10 @@ class _MissingCpuKsInventory(NotImplementedError):
     """A selected CPU runtime cannot authoritatively size this KS fleet."""
 
 
+class _MissingCudaKsInventory(NotImplementedError):
+    """A selected CUDA runtime cannot authoritatively compose this KS fleet."""
+
+
 def _cpu_host_shape(
     item: typing.Any,
     *,
@@ -196,6 +200,7 @@ def _cpu_host_shape(
 
     Automatic CPU and numeric-budget owners retain the 256-point incumbent;
     the unpromised CUDA preparation policy cannot enlarge a quoted owner.
+    ECP sizing here is for the host; the CUDA device quote owns its radial tile.
     """
     orbital = item["orbital"]
     dimensions = (
@@ -276,8 +281,8 @@ def _native_host_fleet_inventory(
 
     Consumer allowances describe lifetimes, not provider admission. CUDA cache
     and force owners remain retained across replay; CPU force scratch remains
-    a transient floor. A selected CPU runtime must provide fleet sizing and
-    any active ECP workspace sizing. CUDA retains its separate compatibility.
+    a transient floor. A selected runtime must provide fleet sizing and any
+    active ECP workspace sizing. Library-free CPU estimates remain separate.
     Transport consistency checks validate publication without retrying sizing.
     """
     if backend not in ("cpu", "cuda"):
@@ -311,12 +316,20 @@ def _native_host_fleet_inventory(
             raise _MissingCpuKsInventory(
                 f"selected library lacks the CPU KS fleet inventory {symbol}"
             )
+        if cuda and library is not None:
+            raise _MissingCudaKsInventory(
+                f"selected library lacks the CUDA KS host fleet inventory {symbol}"
+            )
         return None
     if (
-        not cuda
-        and any(item["orbital"].get("ecp_terms") for item in items)
+        any(item["orbital"].get("ecp_terms") for item in items)
         and getattr(library, "generativeqc_resource_ecp_workspace_v1", None) is None
     ):
+        if cuda:
+            raise _MissingCudaKsInventory(
+                "selected CUDA library lacks the ECP workspace inventory "
+                "generativeqc_resource_ecp_workspace_v1 required for the KS host quote"
+            )
         raise _MissingCpuKsInventory(
             "selected library lacks the CPU KS ECP workspace inventory "
             "generativeqc_resource_ecp_workspace_v1"
@@ -975,10 +988,10 @@ def _native_cuda_fleet_inventory(
 ) -> tuple[list[dict[str, int]], dict[str, int]] | None:
     """Compose native leaves without Python setup/peak/candidate arithmetic.
 
-    Only absence permits the legacy per-item route. Rejection or an incoherent
-    wire publication is authoritative and never retries portable sizing. The
-    query itself is shape-only, including in CPU-only builds; leaf availability
-    remains the selected CUDA library's separate contract.
+    A selected CUDA runtime without this composition ABI is unsupported.
+    Rejection or an incoherent wire publication also remains authoritative and
+    never retries Python setup/peak/candidate arithmetic. The query itself is
+    shape-only, including in CPU-only builds.
     """
     symbol = (
         "generativeqc_resource_ks_cuda_fleet_v2"
@@ -988,8 +1001,13 @@ def _native_cuda_fleet_inventory(
     query = getattr(library, symbol, None)
     if query is None:
         if fock is not None:
-            raise NotImplementedError(
-                "native Fock capacity requires CUDA fleet inventory v2"
+            raise _MissingCudaKsInventory(
+                "selected library lacks the CUDA KS fleet inventory v2 required "
+                "to compose native Fock capacity"
+            )
+        if library is not None:
+            raise _MissingCudaKsInventory(
+                f"selected library lacks the CUDA KS fleet inventory {symbol}"
             )
         return None
     if len(items) != len(stationary):
@@ -2049,7 +2067,9 @@ def ks_resource_request(
         except (NotImplementedError, RuntimeError, OSError) as error:
             force_policy_error = str(error)
     if has_ecp:
-        controls["ecp_host_inventory"] = _ecp_inventory_owner(library)
+        controls["ecp_host_inventory"] = _ecp_inventory_owner(
+            library, cuda=backend == "cuda"
+        )
     if _application_precision_budget is not None:
         controls["application_precision_budget"] = asdict(_application_precision_budget)
     if backend == "cpu":
@@ -2197,7 +2217,7 @@ def ks_resource_request(
                 name, identity, (), exclusions, unsupported_reason=str(error)
             )
         if has_ecp:
-            controls["ecp_host_inventory"] = _ecp_inventory_owner(library)
+            controls["ecp_host_inventory"] = _ecp_inventory_owner(library, cuda=True)
     try:
         dense_forces = False
         native_inventory = None
@@ -2297,11 +2317,19 @@ def ks_resource_request(
         return ResourceRequest(
             name, identity, (), exclusions, unsupported_reason=str(error)
         )
+    except _MissingCudaKsInventory as error:
+        return ResourceRequest(
+            name, identity, (), exclusions, unsupported_reason=str(error)
+        )
     if native_inventory is not None:
         host, totals, host_phase_peak = native_inventory
         if backend == "cuda":
             controls["cuda_host_fleet_composition"] = "native-declared-capacity"
     else:
+        if backend == "cuda" and library is not None:
+            raise _MissingCudaKsInventory(
+                "selected CUDA KS plans require native host fleet composition"
+            )
         host = [
             _item_host_inventory(
                 item,
@@ -2557,7 +2585,9 @@ def ks_resource_request(
                     "CUDA KS planning does not claim this scaled/global-hybrid execution"
                 )
             if has_ecp:
-                controls["ecp_device_inventory"] = _ecp_inventory_owner(library)
+                controls["ecp_device_inventory"] = _ecp_inventory_owner(
+                    library, cuda=True
+                )
             identity = replace(
                 identity,
                 schedule=json.dumps(
@@ -2594,6 +2624,10 @@ def ks_resource_request(
                 **device_options,
             )
             if native_device is None:
+                if library is not None:
+                    raise _MissingCudaKsInventory(
+                        "selected CUDA KS plans require native device fleet composition"
+                    )
                 device = [
                     _cuda_item_inventory(library, item, **device_options)
                     for item in items
@@ -2686,12 +2720,16 @@ def ks_resource_request(
         )
     cuda_composition_decisions = ()
     if backend == "cuda":
+        if device_totals is None and library is not None:
+            raise _MissingCudaKsInventory(
+                "selected CUDA KS plans require native device fleet composition"
+            )
         cuda_composition_decisions = (
             (
                 "cuda_fleet_composition",
                 "native-declared-capacity"
                 if device_totals is not None
-                else "legacy-leaf-compatibility",
+                else "library-free-portable-metadata",
             ),
         )
     candidate = ResourceCandidate(

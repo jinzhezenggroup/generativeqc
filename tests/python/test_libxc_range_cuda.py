@@ -61,7 +61,14 @@ def test_range_package_uses_the_same_point_science_as_host() -> None:
         assert f"case 0x{entry.code:x}U:" not in emit_shard(index, ())
         for spin in ("unpolarized", "polarized"):
             row = _row(entry.plan.method.identifier, spin)
-            assert row.cpu and row.cuda, row.reason
+            assert row.cpu, row.reason
+            # The electronic point is portable, but the published WB97X-D
+            # graph includes a CPU-only CHG correction.
+            if entry.plan.method.identifier == "WB97X-D":
+                assert entry.code == 0x4000F
+                assert not row.cuda
+            else:
+                assert row.cuda, row.reason
 
 
 def test_default_range_force_package_has_both_spin_bindings() -> None:

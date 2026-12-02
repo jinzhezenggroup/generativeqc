@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -84,6 +85,10 @@ struct NativeKsExecutionPlan {
 };
 
 bool ks_is_unrestricted(const NativeKsExecutionPlan& plan) noexcept;
+/** Narrow host-pool scope for strict FP64 LDA/PBE-RKS with fitted Coulomb only. */
+bool cuda_ks_fitted_df_j_host_eligible(const generativeqc_method_descriptor& descriptor,
+                                       const NativeKsExecutionPlan& plan,
+                                       const scf::ScfOptions& options) noexcept;
 /** The unscaled PBE graph with a nonzero LR-minus-SR correction. */
 bool ks_is_range_pbe(const NativeKsExecutionPlan& plan, const scf::ScfOptions& options) noexcept;
 /** Initial WB97M-V LR transaction; geometry replay freezes the admitted branch. */
@@ -94,6 +99,12 @@ KsRangeExchangePolicy ks_range_exchange_policy(bool fitted_primary,
 
 /** Zero is the native automatic budget, not a zero-sized explicit radial lease. */
 std::size_t ks_fitted_radial_budget(std::size_t bytes, bool split, bool long_range);
+/** Pageable capacity for the admitted fitted semilocal RKS host-pool owner.
+ * Force leases additionally include one-electron derivative staging. */
+std::size_t cuda_ks_fitted_df_j_fock_host_capacity(const core::System& orbital,
+                                                   const core::System* auxiliary,
+                                                   const scf::ScfOptions& options,
+                                                   const NativeKsExecutionPlan& plan, bool forces);
 
 std::uint32_t ks_scf_domain_version(const NativeKsExecutionPlan& plan) noexcept;
 std::uint32_t ks_xc_functional_code(const NativeKsExecutionPlan& plan) noexcept;

@@ -1776,15 +1776,19 @@ void run_hydroxyl(bool pbe) {
           "CUDA occupation stabilization exported iteration matrices");
   physical_check(cpu, basis, grid, pbe, plan.result());
   const auto& history = cold.dft_diagnostic.history;
-  const auto cycle = std::find_if(history.begin(), history.end(), [&](const auto& item) {
-    return item.iteration > 1 && item.energy_change < options.energy_tolerance &&
-           item.physical_residual < options.density_tolerance &&
-           item.density_change >= options.density_tolerance;
-  });
-  if (!pbe) require(cycle != history.end(), "OH regression did not exercise the occupation cycle");
-  if (cycle != history.end()) {
-    require(cycle->iteration < cold.iterations,
-            "stationary energy bypassed the subsequent density-change gate");
+  const auto stabilized = std::find_if(history.begin(), history.end(),
+                                       [](const auto& item) { return item.occupation_stabilized; });
+  if (!pbe)
+    require(stabilized != history.end(), "OH regression did not exercise occupation stabilization");
+  if (stabilized != history.end()) {
+    // The near-frontier policy can catch the jump before the energy and
+    // residual have settled enough for the numerical-tie fallback.
+    require(std::any_of(history.begin(), stabilized,
+                        [&](const auto& item) {
+                          return item.density_change >= options.density_tolerance;
+                        }) &&
+                history.back().density_change < options.density_tolerance,
+            "OH occupation stabilization bypassed the physical density-change gate");
     require(plan.transfers().occupation_stabilized_proposals > 0,
             "CUDA stationary cycle did not apply the CPU-compatible proposal policy");
     require(history.back().occupation_stabilized,
@@ -3109,6 +3113,11 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && std::string(argv[1]) == "--density-provider") {
       run_control("ks_density_provider_cases()", [&] { ks_density_provider_cases(); });
+      return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--hydroxyl") {
+      run_control("LDA OH occupation closure", [&] { run_hydroxyl(false); });
+      run_control("PBE OH occupation closure", [&] { run_hydroxyl(true); });
       return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--df-cold-factor") {

@@ -240,6 +240,8 @@ macro(generativeqc_add_native_tests)
   generativeqc_native_test(generativeqc_tracked_allocator_tests tests/native/test_tracked_allocator.cpp
                      NO_GENERATIVEQC LIBRARIES Threads::Threads)
   generativeqc_native_test(generativeqc_fock_build_tests tests/native/test_fock_build.cpp)
+  generativeqc_native_test(generativeqc_cuda_fitted_lda_host_admission_tests
+                           tests/native/test_cuda_fitted_lda_host_admission.cpp)
   generativeqc_native_test(generativeqc_mixed_rsh_df_sources_tests
                        tests/native/test_mixed_rsh_df_sources.cpp)
   generativeqc_native_test(generativeqc_ecp_projector_tests tests/native/test_ecp_projector.cpp NO_GENERATIVEQC)
@@ -348,7 +350,7 @@ macro(generativeqc_add_native_tests)
   generativeqc_native_test(generativeqc_precision_admission_tests tests/native/test_precision_admission.cpp NO_SRC_INCLUDE)
   generativeqc_native_test(generativeqc_precision_candidate_tests tests/native/test_precision_candidate.cpp NO_SRC_INCLUDE)
   generativeqc_native_test(generativeqc_precision_controls_tests tests/native/test_precision_controls.cpp NO_SRC_INCLUDE)
-  generativeqc_native_test(generativeqc_precision_execution_tests tests/native/test_precision_execution.cpp NO_SRC_INCLUDE)
+  generativeqc_native_test(generativeqc_precision_execution_tests tests/native/test_precision_execution.cpp)
   generativeqc_native_test(generativeqc_observable_comparison_tests tests/native/test_observable_comparison.cpp NO_SRC_INCLUDE)
   generativeqc_native_test(generativeqc_scf_defaults_tests tests/native/test_scf_defaults.cpp)
   generativeqc_native_test(generativeqc_warm_seed_capacity_tests tests/native/test_warm_seed_capacity.cpp)

@@ -88,6 +88,13 @@ propagate instead of silently selecting CPU integral evaluation.
 
 ## Large pure-Coulomb work policy
 
+For a generated restricted Coulomb-only singleton, automatic storage considers
+packed AO pairs when the ordered three-center tensor reaches 128 MiB. Packing
+eliminates duplicate pair generation and allows a full-rank metric solve on
+the contracted charge vector. The resource planner admits the packed owner
+within the existing allowance. Occupied-exchange owners keep the 1 GiB
+resident crossover.
+
 Automatic restricted pure-J preparation can prefer streamed Hermite contraction
 when packed raw values occupy at least 4 GiB and four times the optional Hermite
 reserve is smaller. This uses the original complete resource budget; explicit

@@ -103,16 +103,6 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
   const auto* primitives = packed.data() + 3 * natom;
   const auto* aos = primitives + 2 * nprimitive;
 
-  // Derivative identities are tile invariants. Shell components also share
-  // their displacement, radial contraction and one-axis polynomials. Reuse
-  // those factors without changing any AO jet's primitive/term summation order.
-  std::array<std::array<unsigned, 3>, 20> derivatives{};
-  std::size_t derivative_count = 0;
-  for (unsigned degree = 0; degree <= order; ++degree)
-    for (const auto& derivative : molecule::cartesian_components(degree))
-      derivatives[derivative_count++] = {derivative[0], derivative[1], derivative[2]};
-  if (derivative_count != jets) throw std::logic_error("AO jet enumeration mismatch");
-
   // Ten components cover a Cartesian f shell. Chunking also bounds scratch
   // for packed records that share a contraction across more than one shell.
   // Form groups from selected records only: a sparse map never evaluates an
@@ -191,24 +181,8 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
               const auto& x_powers = powers[0][decoded.angular[0]];
               const auto& y_powers = powers[1][decoded.angular[1]];
               const auto& z_powers = powers[2][decoded.angular[2]];
-              // The common SCF orders have fixed CCA slots. Keep the original
-              // x, y, z product order while reusing the value's prefix products.
-              if constexpr (Order <= 1) {
-                const double radial_x = weighted_radial * x_powers[0];
-                const double radial_xy = radial_x * y_powers[0];
-                jet_values[0] += radial_xy * z_powers[0];
-                if constexpr (Order == 1) {
-                  jet_values[1] += weighted_radial * x_powers[1] * y_powers[0] * z_powers[0];
-                  jet_values[2] += radial_x * y_powers[1] * z_powers[0];
-                  jet_values[3] += radial_xy * z_powers[1];
-                }
-              } else {
-                for (std::size_t jet = 0; jet < JetCount; ++jet) {
-                  const auto& indices = derivatives[jet];
-                  jet_values[jet] += weighted_radial * x_powers[indices[0]] * y_powers[indices[1]] *
-                                     z_powers[indices[2]];
-                }
-              }
+              generated_ao::accumulate_spatial_jets(weighted_radial, x_powers, y_powers, z_powers,
+                                                    jet_values);
             }
           }
         }
