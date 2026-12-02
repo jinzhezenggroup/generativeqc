@@ -1,6 +1,0 @@
-python/generativeqc/_precision_batch.py
-python/generativeqc/_precision_seed_lease.py
-qualification/r4-audit-seed/endpoint-e-f-cpu.py
-tests/python/test_native_api_contracts.py
-tests/python/test_native_precision_execution.py
-tests/python/test_precision_batch.py

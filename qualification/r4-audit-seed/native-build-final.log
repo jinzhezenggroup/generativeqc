@@ -1,6 +1,0 @@
-[0/2] Re-checking globbed directories...
-[1/6] Generating GenerativeQC build identity
-[2/6] Building CXX object CMakeFiles/generativeqc.dir/src/api/c_api_tuning.cpp.o
-[3/6] Building CXX object CMakeFiles/generativeqc.dir/src/api/c_api_precision_admission.cpp.o
-[4/6] Linking CXX shared library libgenerativeqc.so.0.1.0
-[5/6] Creating library symlink libgenerativeqc.so.0 libgenerativeqc.so
