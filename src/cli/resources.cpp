@@ -520,12 +520,16 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
   const Bytes packed_cap =
       derivative ? derivative->cpu_packed_eri_bytes : options.cpu_packed_eri_bytes;
   const bool ks_forces = ks && options.forces;
+  const bool cpu_ks_df_jk = cpu_program && !derivative && !packed_cap && !options.nonlocal_grid &&
+                            !options.basis_program && !options.initial_guess.kind &&
+                            options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+                            method_generated::cpu_df_jk_program(ks_program->identity) != nullptr;
   const bool cpu_ks_df =
-      cpu_program && !derivative && !packed_cap && !options.nonlocal_grid &&
-      (!options.basis_program || bound_3c) && !options.initial_guess.kind &&
-      (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
-       options.density_fitting == GENERATIVEQC_DENSITY_FITTING_AUTO) &&
-      (bound_3c || method_generated::cpu_df_energy_program(ks_program->identity));
+      cpu_ks_df_jk || (cpu_program && !derivative && !packed_cap && !options.nonlocal_grid &&
+                       (!options.basis_program || bound_3c) && !options.initial_guess.kind &&
+                       (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
+                        options.density_fitting == GENERATIVEQC_DENSITY_FITTING_AUTO) &&
+                       (bound_3c || method_generated::cpu_df_energy_program(ks_program->identity)));
   if (derivative) {
     plan["property"] = derivative->operation;
     if (!cpu_backend || options.batch != 1 || options.forces || !ks ||
@@ -777,12 +781,13 @@ Json resource_inventory(const RunOptions& supplied, std::span<const generativeqc
         ks_host_shape(orbital, atoms, spins, options, basis.ecp_terms.size(), ecp_workspace, gga);
     if (cpu_ks_df) {
       shape.cpu_df =
-          scf::CpuKsDfHostShape{auxiliary->nbf, auxiliary->cartesian_nbf, auxiliary->shells,
-                                auxiliary->primitives, auxiliary->angular};
+          scf::CpuKsDfHostShape{auxiliary->nbf,        auxiliary->cartesian_nbf, auxiliary->shells,
+                                auxiliary->primitives, auxiliary->angular,       cpu_ks_df_jk};
       shape.tile_points = options.grid.tile_points ? options.grid.tile_points : 256;
       if (ks_forces)
         shape.tile_points = std::max(shape.tile_points, options.grid.force_tile_points);
-      plan["host_fleet_composition"] = "native-declared-capacity";
+      plan["host_fleet_composition"] =
+          cpu_ks_df_jk ? "native-cpu-df-jk-capacity" : "native-declared-capacity";
     }
     if (bound_3c) plan["host_fleet_composition"] = "native-declared-capacity";
     plan["item_inventory"] = ks_inventory(

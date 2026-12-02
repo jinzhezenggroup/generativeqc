@@ -2817,7 +2817,8 @@ class RuntimeTests(unittest.TestCase):
             ("b3lyp-rks", ("--backend", "cuda")),
             ("b3lyp-d3(bj)-uks", ("--density-fitting", "cpu")),
             ("b3lyp-d4(bj-eeq-atm)-rks", ("--backend", "cuda")),
-            ("pbe0-uks", ("--density-fitting", "cpu")),
+            ("pbe0-uks", ("--density-fitting", "auto")),
+            ("b3lyp-uks", ("--density-fitting", "cpu")),
             ("rccsd", ()),
         ):
             with self.subTest(method=method, extra=extra):

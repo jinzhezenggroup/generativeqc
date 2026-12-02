@@ -1144,12 +1144,22 @@ int run(RunOptions options) {
           host_admission &&
           (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
            options.density_fitting == GENERATIVEQC_DENSITY_FITTING_AUTO);
-      return generativeqc::prepare_named_ks(
+      std::optional<generativeqc::HostResources> df_pool;
+      if (cpu_df_budget) df_pool.emplace(host_admission->effective_limit_bytes);
+      auto prepared = generativeqc::prepare_named_ks(
           context, system, method, std::string(row->name), options.grid,
           options.nonlocal_memory_bytes, options.dispersion_memory_bytes, row->identity.data(),
           options.nonlocal_grid, options.cpu_packed_eri_bytes,
           cpu_df_budget ? host_admission->effective_limit_bytes : 0, cpu_df_budget ? requested : 0u,
-          nullptr, options.cpu_shell_eri_cache_bytes, options.exchange_provider);
+          df_pool ? df_pool->get() : nullptr, options.cpu_shell_eri_cache_bytes,
+          options.exchange_provider);
+      if (df_pool) {
+        const auto lease = df_pool->snapshot();
+        if (lease.owner_count != 1 ||
+            lease.retained_bytes + lease.workspace_bytes != host_admission->peak_bytes)
+          throw std::logic_error("CPU DF KS host lease disagrees with the quoted host inventory");
+      }
+      return prepared;
     }();
     // The prepared model, provider, backend and geometry own force admission.
     if (options.forces && !(calculation.supported_properties() & GENERATIVEQC_PROPERTY_FORCES))

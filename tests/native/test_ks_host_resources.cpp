@@ -22,6 +22,10 @@ extern "C" int generativeqc_resource_ks_cpu_df_fleet_v1(const std::uint64_t*, st
 extern "C" int generativeqc_resource_ks_cpu_df_force_fleet_v1(const std::uint64_t*, std::size_t,
                                                               std::uint64_t, std::uint64_t*,
                                                               std::size_t);
+extern "C" int generativeqc_resource_ks_cpu_df_jk_fleet_v1(const std::uint64_t*, std::size_t,
+                                                           std::uint64_t, std::uint32_t,
+                                                           std::uint64_t, std::uint64_t*,
+                                                           std::size_t);
 extern "C" int generativeqc_resource_ks_cpu_packed_fleet_v1(const std::uint64_t*, std::size_t,
                                                             std::uint64_t, std::uint64_t*,
                                                             std::size_t);
@@ -391,6 +395,46 @@ void test_df_force_fleet_bridge() {
               std::all_of(force.begin(), force.end(), [](auto value) { return value == 9; }),
           "DF derivative fallback topology published a bounded-force inventory");
 }
+
+void test_df_jk_fleet_bridge() {
+  std::array<std::uint64_t, 22> shape{3, 24, 26,  12, 24, 2, 2,  0,  9216, 24, 8,
+                                      8, 8,  100, 1,  0,  0, 64, 68, 16,   32, 2};
+  std::array<std::uint64_t, 31> df_j_energy{}, df_j_force{}, df_jk_energy{}, df_jk_force{};
+  require(generativeqc_resource_ks_cpu_df_fleet_v1(shape.data(), shape.size(), 0,
+                                                   df_j_energy.data(), df_j_energy.size()) == 0 &&
+              generativeqc_resource_ks_cpu_df_force_fleet_v1(
+                  shape.data(), shape.size(), 0, df_j_force.data(), df_j_force.size()) == 0,
+          "DF-J baseline queries failed");
+  constexpr auto cache_cap = generativeqc::scf::defaults::legacy_cpu_rks_ao_cache_bytes;
+  require(
+      generativeqc_resource_ks_cpu_df_jk_fleet_v1(shape.data(), shape.size(), 0, 0, cache_cap,
+                                                  df_jk_energy.data(), df_jk_energy.size()) == 0 &&
+          generativeqc_resource_ks_cpu_df_jk_fleet_v1(shape.data(), shape.size(), 0, 1, cache_cap,
+                                                      df_jk_force.data(), df_jk_force.size()) == 0,
+      "DF-JK queries rejected valid topology");
+  // DF-JK charges additional exchange apply scratch:
+  // for UKS (spins=2), (spins + 4 - 2) * 8 * n^2 + 8 * n = 4 * 8 * 576 + 8 * 24.
+  require(df_jk_energy[12] == df_j_energy[12] &&
+              df_jk_energy[30] == df_j_energy[30] + 4 * 8 * 576 + 8 * 24,
+          "DF-JK energy inventory did not price CPU exchange apply scratch");
+  // DF-JK forces price 6*tensor + 8*n^2 + 13*metric + 128*naux in reverse weights.
+  // On (n=24, c=26, naux=64, caux=68), reverse_jk strictly exceeds both lift and DF-J reverse.
+  const auto reverse_jk = 6 * 8 * 576 * 64 + 8 * 576 + 13 * 8 * 64 * 64 + 128 * 64;
+  const auto projection = 128 * (26 + 24 + 64 + 68 + 24 * 26 + 64 * 68);
+  const auto lift = 8 * (64 * 64 + 576 * 64 + 68 * 68 + 676 * 68) + projection;
+  const auto expected_source = std::max(reverse_jk, lift) + 8 * 576 + 64 * 9;
+  const auto frame = 8 * 2 * (4 * 576 + 24);
+  require(reverse_jk > lift && df_jk_force[30] == expected_source + frame &&
+              df_jk_force[30] > df_j_force[30] && df_jk_force[12] == df_j_force[12],
+          "DF-JK force inventory did not price exchange reverse-weight scratch");
+  df_jk_force.fill(7);
+  require(
+      generativeqc_resource_ks_cpu_df_jk_fleet_v1(shape.data(), shape.size(), 0, 2, cache_cap,
+                                                  df_jk_force.data(), df_jk_force.size()) != 0 &&
+          std::all_of(df_jk_force.begin(), df_jk_force.end(),
+                      [](auto value) { return value == 7; }),
+      "DF-JK query accepted invalid native_forces flag");
+}
 }  // namespace
 
 int main() {
@@ -400,6 +444,7 @@ int main() {
   test_fleet_bridge();
   test_df_fleet_bridge();
   test_df_force_fleet_bridge();
+  test_df_jk_fleet_bridge();
   test_packed_fleet_bridge();
   test_packed_force_fleet_bridge();
   const std::array<std::uint64_t, 17> shape{2,  2, 2,   2, 6,   1, 0, 0, 6144,
