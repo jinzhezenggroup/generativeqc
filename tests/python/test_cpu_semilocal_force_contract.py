@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes
 import json
 import typing
+from dataclasses import replace
 from fractions import Fraction
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -58,7 +59,7 @@ FORCES = frozenset({"energy", "forces"})
 def fake_native(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Use native planning without running a native calculation or SCF."""
     native = _native.load_library(device="cpu")
-    state = SimpleNamespace(fail=False, force_fail=False, force_calls=0, observed=[])
+    state = SimpleNamespace(fail=False, force_fail=False, observed=[])
 
     def available(method: int, output: object) -> int:
         output._obj.value = 1
@@ -78,7 +79,15 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     ) -> int:
         for output in outputs:
             fill(output)
-            output.status = _native.STATUS_NUMERICAL_FAILURE if state.fail else 0
+            if state.fail:
+                output.status = _native.STATUS_NUMERICAL_FAILURE
+                continue
+            if state.force_fail and output.force_count:
+                output.status = _native.STATUS_OUT_OF_MEMORY
+                continue
+            output.status = _native.STATUS_SUCCESS
+            for component in range(output.force_count):
+                output.forces[component] = 1.0
         return 0
 
     def execute_calculation(handle: object, output: object) -> int:
@@ -169,13 +178,6 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(resources_native, "observe_method_call", observe)
 
-    def force(batch: PreparedBatch, index: int, atoms: object) -> tuple:
-        state.force_calls += 1
-        if state.force_fail:
-            raise ValueError("injected force failure")
-        return np.ones((len(atoms), 3)), {}
-
-    state.force = force
     return state
 
 
@@ -380,17 +382,19 @@ def test_energy_defaults_preserve_one_shot_and_batch_domains(
     "method", ["pbe-rks", "libxc:GGA_X_APBE", "libxc-uks:MGGA_X_LTA"]
 )
 def test_explicit_small_force_routes_and_budget_transitions(
-    fake_native: typing.Any, monkeypatch: typing.Any, method: str
+    fake_native: typing.Any, method: str
 ) -> typing.Any:
-    monkeypatch.setattr(PreparedBatch, "_public_dft_cpu_force", fake_native.force)
     calc = Calculator(
         method=method, resource_budget=ResourceBudget(host_bytes=512 << 20)
     )
-    assert calc.singlepoint(H2, properties=FORCES).forces is not None
+    np.testing.assert_array_equal(calc.singlepoint(H2, properties=FORCES).forces, 1.0)
     with calc.prepare_batch([H2]) as batch:
         for properties in (FORCES, ENERGY, FORCES):
             result = batch.execute(strict=True, properties=properties)
-            assert (result.items[0].forces is not None) == (properties == FORCES)
+            if properties == FORCES:
+                np.testing.assert_array_equal(result.items[0].forces, 1.0)
+            else:
+                assert result.items[0].forces is None
             assert (
                 set(batch.resource_plan.requests[0].identity.observables) == properties
             )
@@ -399,7 +403,6 @@ def test_explicit_small_force_routes_and_budget_transitions(
                 == properties
             )
         assert batch.execute(strict=True).items[0].forces is None
-    assert fake_native.force_calls == 3
 
 
 @pytest.mark.parametrize(
@@ -429,10 +432,65 @@ def test_automatic_ecp_context_remains_energy_only(fake_native: typing.Any) -> N
     assert calculator.capabilities.supported_properties == ENERGY
 
 
+@pytest.mark.parametrize("declined", [0, 1])
+def test_conservative_cpu_metadata_preserves_mixed_native_force_results(
+    fake_native: typing.Any, monkeypatch: pytest.MonkeyPatch, declined: int
+) -> None:
+    """Model mixed native force admission independently of the basis catalog."""
+    calculator = Calculator(method="pbe0-rks", device="cpu")
+    monkeypatch.setattr(
+        calculator,
+        "_capabilities",
+        replace(calculator.capabilities, supported_properties=ENERGY),
+    )
+
+    def prepared_properties(handle: object, index: int, output: object) -> int:
+        output._obj.value = _native.PROPERTY_ENERGY
+        if index != declined:
+            output._obj.value |= _native.PROPERTY_FORCES
+        return _native.STATUS_SUCCESS
+
+    def execute(
+        handle: object, inputs: object, count: int, outputs: object, size: int
+    ) -> int:
+        assert size == 2
+        for index, output in enumerate(outputs):
+            assert output.force_count == 6
+            if index == declined:
+                output.status = _native.STATUS_NOT_IMPLEMENTED
+            else:
+                output.status = _native.STATUS_SUCCESS
+                output.converged = 1
+                output.energy = -1.0
+                for component in range(output.force_count):
+                    output.forces[component] = component
+        return _native.STATUS_SUCCESS
+
+    def forbidden(*args: object) -> None:
+        pytest.fail("mixed CPU force replay used the retired compatibility controller")
+
+    library = fake_native.library
+    monkeypatch.setattr(
+        library, "generativeqc_ks_batch_supported_properties_v1", prepared_properties
+    )
+    monkeypatch.setattr(library, "generativeqc_batch_execute", execute)
+    monkeypatch.setattr(PreparedBatch, "_public_dft_cpu_force", forbidden)
+    with calculator.prepare_batch([H2, H2]) as batch:
+        result = batch.execute(properties=FORCES)
+        assert result.failure_indices == (declined,)
+        assert result.items[declined].status == _native.STATUS_NOT_IMPLEMENTED
+        assert result.items[declined].forces is None
+        assert result.items[1 - declined].converged
+        np.testing.assert_array_equal(
+            result.items[1 - declined].forces, np.arange(6).reshape(2, 3)
+        )
+        with pytest.raises(RuntimeError, match=rf"batched item failures: {declined}:"):
+            batch.execute(strict=True, properties=FORCES)
+
+
 def test_force_upgrade_over_budget_preserves_plan_and_skips_replay(
-    fake_native: typing.Any, monkeypatch: typing.Any
+    fake_native: typing.Any,
 ) -> typing.Any:
-    monkeypatch.setattr(PreparedBatch, "_public_dft_cpu_force", fake_native.force)
     calc = Calculator(
         method="pbe-rks", resource_budget=ResourceBudget(host_bytes=128 << 20)
     )
@@ -445,14 +503,12 @@ def test_force_upgrade_over_budget_preserves_plan_and_skips_replay(
         assert batch.execute(strict=True).items[0].forces is None
     with pytest.raises(MemoryError):
         calc.singlepoint(H2, properties=FORCES)
-    assert fake_native.force_calls == 0
 
 
 @pytest.mark.parametrize("fail_force", [False, True])
 def test_failed_replay_does_not_commit_output_plan(
-    fake_native: typing.Any, monkeypatch: typing.Any, fail_force: typing.Any
+    fake_native: typing.Any, fail_force: bool
 ) -> typing.Any:
-    monkeypatch.setattr(PreparedBatch, "_public_dft_cpu_force", fake_native.force)
     calc = Calculator(
         method="pbe-rks", resource_budget=ResourceBudget(host_bytes=512 << 20)
     )
@@ -475,8 +531,9 @@ def test_failed_replay_does_not_commit_output_plan(
         batch.execute(strict=True, properties=FORCES)
         force_plan = batch.resource_plan
         fake_native.force_fail = True
-        with pytest.raises(RuntimeError, match="injected force failure"):
-            batch.execute(strict=True, properties=FORCES)
+        failed_force = batch.execute(properties=FORCES).items[0]
+        assert failed_force.status == _native.STATUS_OUT_OF_MEMORY
+        assert failed_force.forces is None
         assert batch.resource_plan is force_plan
         fake_native.force_fail = False
         fake_native.fail = True
@@ -576,7 +633,7 @@ def test_existing_ecp_and_hf_defaults_stay_force_enabled(
         assert calc._default_properties(batch=True) == FORCES
 
 
-def test_explicit_force_numeric_caps_stay_closed(
+def test_diagnostic_force_numeric_caps_stay_closed(
     fake_native: typing.Any, monkeypatch: typing.Any
 ) -> typing.Any:
     calc = Calculator(method="pbe-rks", basis="def2-svp")
@@ -599,11 +656,9 @@ def test_explicit_force_numeric_caps_stay_closed(
     monkeypatch.setattr(dft, "NativeAO", lambda *args, **kwargs: AO())
     with (
         calc.prepare_batch([WATER]) as batch,
-        pytest.raises(RuntimeError, match="additional-host byte budget exceeded"),
+        pytest.raises(ValueError, match="additional-host byte budget exceeded"),
     ):
-        batch.execute(strict=True, properties=FORCES)
-    with pytest.raises(RuntimeError, match="additional-host byte budget exceeded"):
-        calc.singlepoint(WATER, properties=FORCES)
+        batch._public_dft_cpu_force(0, batch._systems[0])
     for shape in ((17, 3, 22), (2, 9, 6), (2, 2, 129)):
         inventory = cpu_force_inventory(
             SimpleNamespace(
@@ -629,7 +684,7 @@ def test_explicit_force_numeric_caps_stay_closed(
     ),
     ids=("before-snapshot", "no-quote", "one-byte-short", "exact"),
 )
-def test_public_cpu_force_admits_the_direct_reservation_before_execution(
+def test_diagnostic_cpu_force_admits_the_direct_reservation_before_execution(
     fake_native: typing.Any,
     monkeypatch: pytest.MonkeyPatch,
     method: str,
@@ -687,14 +742,14 @@ def test_public_cpu_force_admits_the_direct_reservation_before_execution(
 
     with calc.prepare_batch([H2]) as batch:
         if expected == "admitted":
-            result = batch.execute(strict=True, properties=FORCES)
-            np.testing.assert_array_equal(result.items[0].forces, np.zeros((2, 3)))
+            forces, _ = batch._public_dft_cpu_force(0, batch._systems[0])
+            np.testing.assert_array_equal(forces, np.zeros((2, 3)))
             derivative.assert_called()
         else:
             with pytest.raises(
-                RuntimeError, match="additional-host byte budget exceeded"
+                ValueError, match="additional-host byte budget exceeded"
             ):
-                batch.execute(strict=True, properties=FORCES)
+                batch._public_dft_cpu_force(0, batch._systems[0])
             derivative.assert_not_called()
 
     if expected == "base-refusal":
@@ -725,13 +780,10 @@ def test_constructor_failure_still_releases_handles(
 
 
 def test_supplied_force_plan_and_other_owners_survive_output_changes(
-    fake_native: typing.Any, monkeypatch: pytest.MonkeyPatch
+    fake_native: typing.Any,
 ) -> None:
-    from dataclasses import replace
-
     from generativeqc_compiler.common.resources import plan_resources
 
-    monkeypatch.setattr(PreparedBatch, "_public_dft_cpu_force", fake_native.force)
     calculator = Calculator(method="pbe-rks")
     force_plan = calculator.estimate_resources([H2], properties=FORCES)
     unrelated = replace(force_plan.requests[0], name="unrelated")
@@ -781,7 +833,6 @@ def test_preparation_and_force_replay_admit_only_requested_derivatives(
         return basis_capability(*args, **kwargs)
 
     monkeypatch.setattr(calculator_module, "basis_capability", record)
-    monkeypatch.setattr(PreparedBatch, "_public_dft_cpu_force", fake_native.force)
     with calculator.prepare_batch([H2]) as batch:
         assert ("ao", ao_order) in calls
         assert all(order == 0 for operator, order in calls if operator != "ao")
@@ -831,6 +882,30 @@ def test_d3_composition_reuses_electronic_force_and_adds_gradient_once(
     from generativeqc.dispersion import D3CorrectionResult
 
     requested = []
+    native_force_counts: list[int] = []
+    electronic_force = np.array([[1.0, -2.0, 3.0], [-1.0, 2.0, -3.0]])
+    d3_gradient = 0.25
+    native_execute = fake_native.library.generativeqc_batch_execute
+    execute_electronic = native_execute.side_effect
+
+    def publish_electronic_forces(
+        handle: object,
+        inputs: object,
+        input_count: int,
+        outputs: ctypes.Array[_native.BatchItemResultDescriptor],
+        output_count: int,
+    ) -> int:
+        """Publish electronic forces through the caller-owned native result buffer."""
+        status = execute_electronic(handle, inputs, input_count, outputs, output_count)
+        for output in outputs:
+            native_force_counts.append(output.force_count)
+            if output.force_count:
+                assert output.force_count == electronic_force.size
+                destination = np.ctypeslib.as_array(
+                    output.forces, shape=(output.force_count,)
+                )
+                destination[:] = electronic_force.ravel()
+        return status
 
     class Correction:
         def __init__(
@@ -844,7 +919,7 @@ def test_d3_composition_reuses_electronic_force_and_adds_gradient_once(
                 D3CorrectionResult(
                     0,
                     -0.125,
-                    np.full((count, 3), 0.25) if gradients else None,
+                    np.full((count, 3), d3_gradient) if gradients else None,
                     "cpu",
                     "success",
                     "stub",
@@ -862,7 +937,7 @@ def test_d3_composition_reuses_electronic_force_and_adds_gradient_once(
             pass
 
     monkeypatch.setattr(dispersion_module, "D3CorrectionBatch", Correction)
-    monkeypatch.setattr(PreparedBatch, "_public_dft_cpu_force", fake_native.force)
+    monkeypatch.setattr(native_execute, "side_effect", publish_electronic_forces)
     calculator = Calculator(
         method=resolve_method(method, spin=spin), ks_options=KsOptions(grid=GridSpec())
     )
@@ -872,11 +947,13 @@ def test_d3_composition_reuses_electronic_force_and_adds_gradient_once(
             item = batch.execute(strict=True, properties=properties).items[0]
             assert item.energy == -1.125
             if properties == FORCES:
-                np.testing.assert_array_equal(item.forces, np.full((2, 3), 0.75))
+                np.testing.assert_array_equal(
+                    item.forces, electronic_force - d3_gradient
+                )
             else:
                 assert item.forces is None
     assert requested == [False, True, False]
-    assert fake_native.force_calls == 1
+    assert native_force_counts == [0, electronic_force.size, 0]
 
 
 @pytest.mark.parametrize("spin", ["unpolarized", "polarized"])
