@@ -181,6 +181,13 @@ def run_cached_compiler(
         return outcome(CompileResult(124, True, 0.0, "", ""))
 
 
+def _xdg_dir(name: str, fallback: Path) -> Path:
+    """Resolve an XDG base directory, falling back on unset, empty, or relative values."""
+    configured = os.environ.get(name, "")
+    candidate = Path(configured)
+    return candidate if configured and candidate.is_absolute() else fallback
+
+
 def _shared_sccache_disk_roots() -> tuple[Path, ...]:
     """Conservatively exclude every configured/default shared disk-cache tree.
 
@@ -199,13 +206,8 @@ def _shared_sccache_disk_roots() -> tuple[Path, ...]:
             home / "Library/Preferences/Mozilla.sccache/config",
         ]
     else:
-
-        def xdg(name: str, fallback: Path) -> Path:
-            value = Path(os.environ.get(name, ""))
-            return value if value.is_absolute() else fallback
-
-        default = xdg("XDG_CACHE_HOME", home / ".cache") / "sccache"
-        candidates = [xdg("XDG_CONFIG_HOME", home / ".config") / "sccache/config"]
+        default = _xdg_dir("XDG_CACHE_HOME", home / ".cache") / "sccache"
+        candidates = [_xdg_dir("XDG_CONFIG_HOME", home / ".config") / "sccache/config"]
     config = (
         Path(os.environ["SCCACHE_CONF"])
         if "SCCACHE_CONF" in os.environ
@@ -242,7 +244,7 @@ def _sccache_slot(deadline: float) -> Iterator[tuple[Path, int]]:
     root = (
         Path(configured).expanduser()
         if configured
-        else Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+        else _xdg_dir("XDG_CACHE_HOME", Path.home() / ".cache")
         / "generativeqc"
         / "sccache-jit"
     ).resolve()

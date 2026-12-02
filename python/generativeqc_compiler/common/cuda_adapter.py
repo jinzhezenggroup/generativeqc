@@ -122,13 +122,16 @@ class CudaCompilerAdapter:
             ]
         )
 
-    def _run_compiler(self, command: list[str]) -> CudaCompileResult:
-        """Bound NVCC and every child for either object or shared-library builds."""
+    def _run_compiler(
+        self, command: list[str], *, timeout: float | None = None
+    ) -> CudaCompileResult:
+        """Bound NVCC and every child for object, shared-library, or link builds."""
+        effective_timeout = self.compile_timeout if timeout is None else timeout
         if self.compiler_cache_launcher is None:
-            return run_cached_compiler(command, self.compile_timeout, label="NVCC")
+            return run_cached_compiler(command, effective_timeout, label="NVCC")
         return run_cached_compiler(
             command,
-            self.compile_timeout,
+            effective_timeout,
             label="NVCC",
             launcher=self.compiler_cache_launcher,
         )
@@ -158,7 +161,7 @@ class CudaCompilerAdapter:
             "-o",
             str(executable),
         ]
-        result = run_cached_compiler(command, timeout, label="NVCC")
+        result = self._run_compiler(command, timeout=timeout)
         if result.timed_out:
             raise subprocess.TimeoutExpired(
                 command, timeout, output=result.stdout, stderr=result.stderr

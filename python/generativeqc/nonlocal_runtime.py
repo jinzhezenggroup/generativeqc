@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import typing
+import weakref
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from hashlib import sha256
@@ -90,6 +91,40 @@ class NonlocalResidentForceDiagnostic:
     pair_cache_probes: int | None = None
     pair_cache_hits: int | None = None
     pair_evaluations: int | None = None
+
+
+def _destroy_nonlocal_plan_and_context(
+    library: typing.Any,
+    plan: ctypes.c_void_p,
+    context: ctypes.c_void_p,
+) -> None:
+    """Release a native nonlocal plan before its owning context.
+
+    Passed to ``weakref.finalize`` without capturing the wrapper so unclosed
+    plans remain garbage-collectible.
+    """
+    try:
+        if plan.value:
+            handle = ctypes.c_void_p(plan.value)
+            plan.value = None
+            library.generativeqc_nonlocal_plan_destroy(handle)
+    finally:
+        if context.value:
+            handle = ctypes.c_void_p(context.value)
+            context.value = None
+            library.generativeqc_context_destroy(handle)
+
+
+def _destroy_resident_nonlocal_owner(
+    library: typing.Any,
+    destroy_name: str,
+    owner: ctypes.c_void_p,
+) -> None:
+    """Release a borrowed-context resident nonlocal force handle if open."""
+    if owner.value:
+        handle = ctypes.c_void_p(owner.value)
+        owner.value = None
+        getattr(library, destroy_name)(handle)
 
 
 def _positive_uint32(value: typing.Any, label: str) -> int:
@@ -189,6 +224,13 @@ class NonlocalFixedGridPlan:
             tile_points,
             maximum_bytes,
         )
+        self._finalizer = weakref.finalize(
+            self,
+            _destroy_nonlocal_plan_and_context,
+            self._library,
+            self._plan,
+            self._context,
+        )
         try:
             _native.check(
                 self._library,
@@ -203,44 +245,39 @@ class NonlocalFixedGridPlan:
                 ),
                 context=self._context,
             )
+            source = self._library.generativeqc_get_source_identity().decode()
+            diagnostic = self.diagnostic()
+            self._identity = canonical_hash(
+                {
+                    "schema": "generativeqc.nonlocal-fixed-grid-plan/v2",
+                    "source": source,
+                    "spec": spec.identity,
+                    "variant": spec.variant,
+                    "b": str(spec.b),
+                    "c": str(spec.c),
+                    "coefficient": str(coefficient),
+                    "backend": diagnostic.backend,
+                    "device_id": device_id if diagnostic.backend == "cuda" else None,
+                    "point_count": point_count,
+                    "tile_points": diagnostic.tile_points,
+                    "maximum_bytes": maximum_bytes,
+                    "workspace_bytes": diagnostic.workspace_bytes,
+                    "host_workspace_bytes": diagnostic.host_workspace_bytes,
+                    "device_workspace_bytes": diagnostic.device_workspace_bytes,
+                    "derivatives": ("energy", "vrho", "vsigma", "geometry"),
+                    "response": False,
+                }
+            )
         except Exception:
             self.close()
             raise
-        source = self._library.generativeqc_get_source_identity().decode()
-        diagnostic = self.diagnostic()
-        self._identity = canonical_hash(
-            {
-                "schema": "generativeqc.nonlocal-fixed-grid-plan/v2",
-                "source": source,
-                "spec": spec.identity,
-                "variant": spec.variant,
-                "b": str(spec.b),
-                "c": str(spec.c),
-                "coefficient": str(coefficient),
-                "backend": diagnostic.backend,
-                "device_id": device_id if diagnostic.backend == "cuda" else None,
-                "point_count": point_count,
-                "tile_points": diagnostic.tile_points,
-                "maximum_bytes": maximum_bytes,
-                "workspace_bytes": diagnostic.workspace_bytes,
-                "host_workspace_bytes": diagnostic.host_workspace_bytes,
-                "device_workspace_bytes": diagnostic.device_workspace_bytes,
-                "derivatives": ("energy", "vrho", "vsigma", "geometry"),
-                "response": False,
-            }
-        )
 
     @property
     def identity(self) -> str:
         return self._identity
 
     def close(self) -> None:
-        if self._plan.value:
-            self._library.generativeqc_nonlocal_plan_destroy(self._plan)
-            self._plan.value = None
-        if self._context.value:
-            self._library.generativeqc_context_destroy(self._context)
-            self._context.value = None
+        self._finalizer()
 
     def __enter__(self) -> Self:
         return self
@@ -566,33 +603,42 @@ class _ResidentNonlocalForceOwner:
         self._context = context_pointer
         self._owner = ctypes.c_void_p()
         self._executions = 0
+        self._finalizer = weakref.finalize(
+            self,
+            _destroy_resident_nonlocal_owner,
+            library,
+            self._DESTROY,
+            self._owner,
+        )
 
         def pointer(array: np.ndarray) -> typing.Any:
             return array.ctypes.data_as(double)
 
-        _native.check(
-            library,
-            getattr(library, self._CREATE)(
-                context_pointer,
-                ctypes.byref(model),
-                pointer(points),
-                points.size,
-                pointer(quadrature),
-                quadrature.size,
-                float(density_threshold),
-                ctypes.byref(self._owner),
-            ),
-            context=context_pointer,
-        )
+        try:
+            _native.check(
+                library,
+                getattr(library, self._CREATE)(
+                    context_pointer,
+                    ctypes.byref(model),
+                    pointer(points),
+                    points.size,
+                    pointer(quadrature),
+                    quadrature.size,
+                    float(density_threshold),
+                    ctypes.byref(self._owner),
+                ),
+                context=context_pointer,
+            )
+        except Exception:
+            self.close()
+            raise
 
     def _require_open(self) -> None:
         if not self._owner.value:
             raise RuntimeError("resident nonlocal force owner is closed")
 
     def close(self) -> None:
-        if self._owner.value:
-            getattr(self._library, self._DESTROY)(self._owner)
-            self._owner.value = None
+        self._finalizer()
 
     def __enter__(self) -> Self:
         self._require_open()
