@@ -3711,8 +3711,8 @@ class KsPreparedBatch final : public PreparedBatch,
   bool audit_eligible(std::size_t index) const noexcept {
     if (index >= systems_.size() ||
         (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE && backend_ != GENERATIVEQC_BACKEND_CUDA) ||
-        !warm_enabled_ || !options_.resolved_fock_build || options_.nonlocal_grid ||
-        options_.hooks || options_.reference_provider_initialization ||
+        !options_.resolved_fock_build || options_.nonlocal_grid || options_.hooks ||
+        options_.reference_provider_initialization ||
         options_.reference_provider_initialization_intent ||
         options_.reference_provider_initialization_owner)
       return false;
@@ -3811,7 +3811,7 @@ class KsPreparedBatch final : public PreparedBatch,
                   options.screening_tolerance};
         return std::make_unique<KsPreparedBatch>(
             inputs->capabilities, std::vector<core::System>{std::move(system)}, execution,
-            std::move(options), inputs->grid, inputs->backend, inputs->device, true,
+            std::move(options), inputs->grid, inputs->backend, inputs->device, inputs->warm,
             std::move(auxiliary), inputs->packed_bytes, inputs->cold ? &*inputs->cold : nullptr,
             inputs->streamed, inputs->shell_eri);
       };
