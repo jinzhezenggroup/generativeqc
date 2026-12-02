@@ -229,7 +229,7 @@ time and is not recomputed with other settings.
 separated-fragment products) separately for grid levels 3 and 5 and frozen in
 `stream/gates-measure-l3.json` and `stream/gates-measure-l5.json`. The net
 torque is a property of the grid, not of the engine: on the same structures
-the two engines agree in it to 1e-6 Eh. Tune maxima so far: net force
+the two engines agree in its maximum to 3e-6 Eh. Tune maxima so far: net force
 5e-12 Eh/Bohr in every run; net torque at level 3, 9.5e-4 Eh (ωB97X,
 GPU4PySCF, 95 structures) and 5.7e-4 (B3LYP, both engines, 275); at level 5,
 1.7e-4 (ωB97X, GPU4PySCF, 95) and 3.0e-5 (B3LYP, both engines, 95).
