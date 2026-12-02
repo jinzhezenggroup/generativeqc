@@ -78,7 +78,15 @@ def test_native_gcp_public_wrapper_matches_independent_reference() -> None:
     np.testing.assert_allclose(native.gradient, oracle.gradient, atol=2e-13, rtol=0)
 
 
-def test_r2scan3c_correction_batch_composes_d4_and_gcp_once_on_replay() -> None:
+def test_r2scan3c_correction_batch_composes_d4_and_gcp_once_on_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from generativeqc import dispersion
+
+    def forbidden_gcp(*_args: typing.Any, **_kwargs: typing.Any) -> typing.Any:
+        pytest.fail("R2SCAN3CCorrectionBatch.execute looped gCP in Python")
+
+    monkeypatch.setattr(dispersion, "_evaluate_gcp_result", forbidden_gcp)
     graph = resolve_method("R2SCAN-3c")
     numbers, xyz = _numbers_and_coordinates(H2)
     moved = xyz.copy()
@@ -87,12 +95,17 @@ def test_r2scan3c_correction_batch_composes_d4_and_gcp_once_on_replay() -> None:
     with R2SCAN3CCorrectionBatch(graph, [(numbers, xyz, 0.0)], device="cpu") as batch:
         first = batch.execute(gradients=True)[0]
         replay = batch.execute([moved], gradients=True)[0]
+        energy_only = batch.execute([moved], gradients=False)[0]
         diagnostic = batch.diagnostic()
 
     direct = evaluate_r2scan3c_correction(
         graph, numbers, moved, total_charge=0.0, device="cpu"
     )
-    assert first.ok and replay.ok
+    assert first.ok and replay.ok and energy_only.ok
+    assert energy_only.gradient is None
+    assert energy_only.d4.gradient is None
+    assert energy_only.gcp.gradient is None
+    assert energy_only.energy == pytest.approx(replay.energy, abs=2e-15)
     assert replay.energy == pytest.approx(
         replay.d4.energy + replay.gcp.energy, abs=2e-15
     )
@@ -105,6 +118,49 @@ def test_r2scan3c_correction_batch_composes_d4_and_gcp_once_on_replay() -> None:
     assert diagnostic.method_ir_identity == graph.identity
     assert diagnostic.d4.profile == "r2scan3c"
     assert diagnostic.gcp_backend == "cpu"
+
+
+def test_r2scan3c_correction_batch_ragged_replay_and_failure_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from generativeqc import dispersion
+
+    def forbidden_gcp(*_args: typing.Any, **_kwargs: typing.Any) -> typing.Any:
+        pytest.fail("R2SCAN3CCorrectionBatch.execute looped gCP in Python")
+
+    monkeypatch.setattr(dispersion, "_evaluate_gcp_result", forbidden_gcp)
+    graph = resolve_method("R2SCAN-3c")
+    z0, xyz0 = _numbers_and_coordinates(H2)
+    z1, xyz1 = _numbers_and_coordinates(WATER)
+    moved_water = xyz1.copy()
+    moved_water[1, 0] += 0.04
+    coincident_h2 = np.zeros_like(xyz0)
+
+    with R2SCAN3CCorrectionBatch(
+        graph, [(z0, xyz0, 0.0), (z1, xyz1, 0.0)], device="cpu"
+    ) as batch:
+        cold = batch.execute(gradients=True)
+        partial = batch.execute([None, moved_water], gradients=True)
+        isolated = batch.execute([coincident_h2, moved_water], gradients=True)
+
+    ref_h2 = evaluate_r2scan3c_correction(graph, z0, xyz0, device="cpu")
+    ref_water = evaluate_r2scan3c_correction(graph, z1, moved_water, device="cpu")
+    assert cold[0].ok and cold[1].ok
+    assert partial[0].ok and partial[1].ok
+    assert partial[0].energy == pytest.approx(ref_h2.energy, abs=2e-15)
+    assert partial[1].energy == pytest.approx(ref_water.energy, abs=2e-15)
+    np.testing.assert_allclose(partial[0].gradient, ref_h2.gradient, atol=2e-14, rtol=0)
+    np.testing.assert_allclose(
+        partial[1].gradient, ref_water.gradient, atol=2e-14, rtol=0
+    )
+    assert not isolated[0].ok
+    assert np.isnan(isolated[0].energy)
+    assert isolated[0].gradient is None
+    assert isolated[1].ok
+    assert isolated[1].energy == pytest.approx(ref_water.energy, abs=2e-15)
+    np.testing.assert_allclose(
+        isolated[1].gradient, ref_water.gradient, atol=2e-14, rtol=0
+    )
 
 
 def test_calculator_composes_canonical_r2scan3c_energy_and_binds_basis() -> None:
