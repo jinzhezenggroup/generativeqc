@@ -134,14 +134,15 @@ context or starts an electronic solve.
 
 Exact bundled snapshots require the checksum-bound catalog constructor;
 a missing or inconsistent native catalog is not a portable execution path.
-When the selected library supplies the
-{ref}`built-in record query <native-c-generativeqc-builtin-basis-record-query-v1>`,
-named built-in snapshots and their expansion share the linked catalog without
+The selected library must supply the current
+{ref}`built-in record query <native-c-generativeqc-builtin-basis-record-query-v1>`.
+Named built-in snapshots and their expansion share the linked catalog without
 reading the Python basis pack. Python validates the record checksum, provenance,
-and representation before using the metadata. Catalogs without the additive
-record query use checksum-matched portable metadata; an advertised query that
-fails is not retried through that path. This transport does not admit additional
-basis, ECP, or operator combinations.
+and representation before using the metadata. A missing record query or native
+refusal is an error, not permission to reconstruct the record from portable
+metadata. Library-free snapshots and explicit caller records remain supported;
+standalone metadata-only resource estimates can use their offline basis data.
+This transport does not admit additional basis, ECP, or operator combinations.
 Other admitted `BasisSet` inputs marshal
 only selected unique element templates. Native code owns atom/general-row
 expansion and scalar ECP local-channel mapping. Both constructors use the same
@@ -926,20 +927,22 @@ do not share prepared/estimator state with concurrent workflows.
 `run_progressive_hf` requires the selected target library's native HF execution
 controller. It owns stage order, success-dependent
 projection/density export, reverse-order cleanup and post-cleanup physical-audit
-scheduling. Python callbacks marshal the existing prepared owners; they do not
-replace their scientific kernels. Exceptions never cross the C callback ABI:
-the original exception is re-raised after cleanup, including cancellation.
-`diagnostics["execution_owner"]` reports `native-v1` for the callback-only
-protocol, or `native-v2-*` when the additive synchronous owner-transfer
-protocol is available. V2 adopts only explicitly offered, isolated one-item
-CPU RHF/UHF prepared batch/context pairs from the same native image; batches
-with resource leases, auxiliary providers, custom guesses, profiling, or live
-sidecars retain Python destruction. Native teardown is batch-before-context and
-target-before-source; Python callbacks close their sidecars and clear borrowed
-handles before the native owner destroys them. Other cases continue through the
-existing Python cleanup path. A missing protocol rejects before either prepared
-context is created; a native refusal never retries a Python schedule or loads
-another library. Physical audits outside
+scheduling. For built-in `Calculator` pairs on CPU or CUDA (with or without
+density fitting, preliminary guesses, or scalar ECPs) using the built-in
+projection policy and without external `ResourceBudget` leases, both
+`run_progressive_hf` and `projected_singlepoint` execute end-to-end inside a
+single synchronous native transaction (`generativeqc_progressive_hf_execute_v1`),
+reporting `diagnostics["execution_owner"]` as `native-v3-cpu` or
+`native-v3-cuda` with zero Python stage callbacks. Source and target contexts
+and prepared batches are owned by C++ RAII guards and destroyed in reverse
+order (target batch/context, then source batch/context) strictly before the
+independent fixed-density physical residual audit executes. Custom/duck-typed
+calculators, external resource leases, custom `ProjectionPolicy` subclasses,
+and older libraries retain the synchronous callback protocols (`native-v2-*` or
+`native-v1`), where exceptions never cross the C callback ABI and the original
+exception is re-raised after cleanup, including cancellation. A missing protocol
+rejects before either prepared context is created; a native refusal never
+retries a Python schedule or loads another library. Physical audits outside
 the native provider domain, unbounded final-verification metadata, general
 coarse-to-fine planning and force-aware execution remain separate owners.
 

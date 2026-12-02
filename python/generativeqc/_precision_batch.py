@@ -73,7 +73,7 @@ def _seed_identity(batch: Any) -> bytes:
 
 
 def _native_suspend_admitted(batch: Any) -> bool:
-    """Allow a CPU D3 receipt, but never suspend across a live numeric sidecar.
+    """Allow transport-only native dispersion receipts, never live numeric sidecars.
 
     The receipt holds the Python batch, not a native pointer. Its queries use
     the newly published batch handle after replay, while the suspended shell
@@ -89,11 +89,9 @@ def _native_suspend_admitted(batch: Any) -> bool:
         return False
     receipt = batch._native_dispersion
     return receipt is None or (
-        batch._calculator._device_name == "cpu"
+        batch._calculator._device_name in ("cpu", "cuda")
         and type(receipt) is NativeKsDispersion
         and receipt.batch is batch
-        and not receipt.d4
-        and receipt.gcp is None
     )
 
 
@@ -525,15 +523,15 @@ class PreparedPrecisionBatch:
         *,
         tighter: bool,
     ) -> _NativeAuditReference | None:
-        """Use only a frozen native recipe for the narrow CPU Direct KS lane."""
+        """Prepare an independent strict FP64 auditor from the frozen native recipe."""
         source = self._replay_owner
         if (
             source is None
             or not self._history.replay_bytes
             or not _native_suspend_admitted(source)
-            or source._calculator._device_name != "cpu"
-            or source._calculator._precision_mode != _native.PRECISION_FP64
-            or "forces" not in requested
+            or source._calculator._device_name not in ("cpu", "cuda")
+            or source._calculator._precision_mode
+            not in (_native.PRECISION_FP64, _native.PRECISION_AUTO)
             or (
                 source.resource_plan is None
                 and source._calculator._resource_budget is not None
@@ -542,29 +540,38 @@ class PreparedPrecisionBatch:
             return None
         retained_host = sum(self._history.host_bytes)
         if source.resource_plan is not None:
-            ks_request = next(
+            allowed_requests = {"ks", "hf", "d3", "d4", "gcp", "vv10"}
+            if any(
+                request.name not in allowed_requests
+                for request in source.resource_plan.requests
+            ):
+                return None
+            primary_request = next(
                 (
                     request
                     for request in source.resource_plan.requests
-                    if request.name == "ks"
+                    if request.name in ("ks", "hf")
                 ),
                 None,
             )
-            if (
-                ks_request is None
-                or "forces" not in ks_request.identity.observables
-                or any(
-                    request.name != "ks" for request in source.resource_plan.requests
-                )
+            if primary_request is None or (
+                "forces" in requested
+                and "forces" not in primary_request.identity.observables
             ):
                 return None
-            host_limit = source.resource_plan.budget.limits().get("host", UINT64_MAX)
+            limits = source.resource_plan.budget.limits()
+            host_limit = limits.get("host", UINT64_MAX)
             if (
                 source.resource_plan.peak_bytes.get("host", 0) + retained_host
                 > host_limit
             ):
                 raise MemoryError(
                     "native precision auditor exceeds current host headroom"
+                )
+            device_limit = limits.get("device", UINT64_MAX)
+            if source.resource_plan.peak_bytes.get("device", 0) > device_limit:
+                raise MemoryError(
+                    "native precision auditor exceeds current device headroom"
                 )
 
         expected = self._facade._reference_tolerances(tighter=tighter)
@@ -604,16 +611,16 @@ class PreparedPrecisionBatch:
                 audit_tolerances=native_controls,
             )
             native_batch.value = None
-            if not owner._native_dft_force_eligible(0):
+            if (
+                source._calculator._capabilities.family == "density_functional"
+                and "forces" in requested
+                and not owner._native_dft_force_eligible(0)
+            ):
                 owner.close()
                 return None
             if source._native_dispersion is not None:
                 receipt = source._native_dispersion
-                if (
-                    type(receipt) is not NativeKsDispersion
-                    or receipt.d4
-                    or receipt.gcp is not None
-                ):
+                if type(receipt) is not NativeKsDispersion:
                     owner.close()
                     raise RuntimeError(
                         "native precision auditor received an unsupported correction receipt"
@@ -622,9 +629,9 @@ class PreparedPrecisionBatch:
                 # geometry-only receipt to this independently prepared batch,
                 # not to the candidate handle consumed during suspension.
                 owner._native_dispersion = NativeKsDispersion(owner, receipt.graph)
-                # The native replay already includes D3 in both observables.
-                # The facade receipt only exposes the correction diagnostics.
-                owner._intrinsic_dispersion_energy = True
+                # The native replay already includes dispersion/gCP in its
+                # observables; the facade receipt only exposes diagnostics.
+                owner._intrinsic_dispersion_energy = source._intrinsic_dispersion_energy
         except BaseException:
             if owner is not None:
                 with suppress(Exception):

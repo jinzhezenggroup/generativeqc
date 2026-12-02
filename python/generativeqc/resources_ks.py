@@ -658,8 +658,9 @@ def _cuda_leaf_inventory(
     nonlocal_limit: int | None = None,
     wb97mv: bool = False,
     libxc_recipe: bool = False,
+    _reference_v1: bool = False,
 ) -> typing.Any:
-    """Query the existing allocator-owned leaves without composing lifetimes."""
+    """Query allocator-owned leaves; old metadata is an explicit reference only."""
     orbital = item["orbital"]
     nonlocal_host = extra_quadrature = 0
     if nonlocal_limit is not None:
@@ -729,16 +730,17 @@ def _cuda_leaf_inventory(
     else:
         query = getattr(library, "generativeqc_resource_ks_cuda_v2", None)
         selector = functional_code
-        if query is None:
-            if functional_code >= 0x30000 or requires_tau:
-                raise NotImplementedError(
-                    "tau-dependent CUDA KS planning requires point-program allocation inventory v2"
-                )
+        if (
+            query is None
+            and _reference_v1
+            and functional_code < 0x30000
+            and not requires_tau
+        ):
             query = getattr(library, "generativeqc_resource_ks_cuda_v1", None)
             selector = int(requires_first_ao_derivatives)
         if query is None:
             raise NotImplementedError(
-                "native library has no KS CUDA allocation inventory v1/v2"
+                "selected CUDA KS planning requires point-program allocation inventory v2"
             )
         args = (
             orbital["nbf"],
@@ -823,8 +825,8 @@ def _cuda_leaf_inventory(
 def _cuda_item_inventory(
     library: typing.Any, item: typing.Any, **options: typing.Any
 ) -> typing.Any:
-    """Retain explicit per-item compatibility for libraries without composition."""
-    leaf = _cuda_leaf_inventory(library, item, **options)
+    """Independent per-item metadata reference, not a prepared-fleet route."""
+    leaf = _cuda_leaf_inventory(library, item, _reference_v1=True, **options)
     orbital = item["orbital"]
     cartesian_aos, shells = orbital["cartesian_nbf"], orbital["shells"]
     one_electron = byte_product(
@@ -1186,32 +1188,36 @@ def _cuda_stationary_descriptor(
 def _stationary_method_id(method_name: str, library: typing.Any) -> int:
     """Resolve descriptor identity from the selected native method registry.
 
-    Library-free descriptor construction and older libraries without the
-    registry symbol retain the packaged ABI mapping. Once a selected library
-    advertises the registry, rejection or identity disagreement is final.
+    Library-free descriptor construction retains the packaged ABI mapping.
+    A selected library must supply the current registry; missing symbols,
+    rejection and identity disagreement are final.
     """
     from . import _generated_methods, _native
 
-    if library is not None:
-        query = getattr(library, "generativeqc_method_from_name", None)
-        if query is not None:
-            query.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int32)]
-            query.restype = ctypes.c_int
-            resolved = ctypes.c_int32()
-            status = query(method_name.encode("ascii"), ctypes.byref(resolved))
-            if status == _native.STATUS_INVALID_ARGUMENT:
-                raise RuntimeError(
-                    "selected native method registry rejected a canonical KS carrier"
-                )
-            _native.check(library, status)
-            expected = _generated_methods.METHOD_NAME_TO_ID.get(method_name)
-            if expected is None or resolved.value != expected:
-                raise RuntimeError(
-                    "selected native method registry disagrees with packaged method identity"
-                )
-            return resolved.value
+    if library is None:
+        return _generated_methods.METHOD_NAME_TO_ID[method_name]
 
-    return _generated_methods.METHOD_NAME_TO_ID[method_name]
+    query = getattr(library, "generativeqc_method_from_name", None)
+    if query is None:
+        raise RuntimeError(
+            "selected native library lacks the named method registry "
+            "(generativeqc_method_from_name); install a matching native library"
+        )
+    query.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int32)]
+    query.restype = ctypes.c_int
+    resolved = ctypes.c_int32()
+    status = query(method_name.encode("ascii"), ctypes.byref(resolved))
+    if status == _native.STATUS_INVALID_ARGUMENT:
+        raise RuntimeError(
+            "selected native method registry rejected a canonical KS carrier"
+        )
+    _native.check(library, status)
+    expected = _generated_methods.METHOD_NAME_TO_ID.get(method_name)
+    if expected is None or resolved.value != expected:
+        raise RuntimeError(
+            "selected native method registry disagrees with packaged method identity"
+        )
+    return resolved.value
 
 
 def native_cuda_stationary_model_available(
@@ -2624,19 +2630,10 @@ def ks_resource_request(
                 **device_options,
             )
             if native_device is None:
-                if library is not None:
-                    raise _MissingCudaKsInventory(
-                        "selected CUDA KS plans require native device fleet composition"
-                    )
-                device = [
-                    _cuda_item_inventory(library, item, **device_options)
-                    for item in items
-                ]
-                if model.xc_schedule == "host_unfused":
-                    for item in device:
-                        item["xc"] = 0
-            else:
-                device, device_totals = native_device
+                raise _MissingCudaKsInventory(
+                    "selected CUDA KS plans require native device fleet composition"
+                )
+            device, device_totals = native_device
             if cuda_nonlocal:
                 estimates.append(
                     ResourceEstimate(

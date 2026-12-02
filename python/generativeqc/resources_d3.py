@@ -1,7 +1,7 @@
 """ResourcePlan adapter for the production two-body D3(BJ) owner.
 
 The native query shares src/dft/dispersion/d3_runtime.cpp with the production
-owner. Library-free dry runs and older CUDA libraries retain a portable layout.
+owner. Only library-free dry runs retain the portable layout.
 Neither path creates a context, correction batch or GPU state.
 """
 
@@ -115,9 +115,13 @@ def _d3_inventory(
     counts: tuple[int, ...], backend: str, library: typing.Any
 ) -> dict[str, int]:
     """Query already-loaded native capacity without discovering a provider."""
+    if library is None:
+        return _portable_d3_inventory(counts, backend)
     query = getattr(library, _D3_LAYOUT_SYMBOL, None)
     if query is None:
-        return _portable_d3_inventory(counts, backend)
+        raise NotImplementedError(
+            f"selected library lacks the D3 layout query {_D3_LAYOUT_SYMBOL}"
+        )
     query.argtypes = (
         [ctypes.c_int]
         + [ctypes.c_uint64] * 3
@@ -239,10 +243,10 @@ def d3_resource_request(
 ) -> ResourceRequest:
     """Describe the retained production D3(BJ) owner without allocating it.
 
-    A selected CPU ``library`` must supply the standalone layout query unless
-    the complete KS owner supplies its own inventory. No provider is loaded
-    here. Library-free estimates and older CUDA libraries retain the portable
-    model; native rejections do not retry it.
+    A selected library must supply the standalone layout query whenever that
+    owner is included (including the CPU KS force allowance). No provider is
+    loaded here. Library-free estimates retain the portable model; missing
+    selected protocols and native rejections do not retry it.
     The selected complete KS program uses its distinct per-item native query;
     its equal-share local cap is checked independently of global live storage.
     """
@@ -264,7 +268,7 @@ def d3_resource_request(
     total_atoms = checked_bytes(sum(counts), "D3 total atom count")
     maximum_atoms = max(counts)
     native_layout_available = getattr(library, _D3_LAYOUT_SYMBOL, None) is not None
-    require_native_layout = backend == "cpu" and library is not None and not _native_ks
+    require_native_layout = library is not None and (not _native_ks or backend == "cpu")
 
     controls = {
         "correction_identity": spec.identity,
@@ -315,7 +319,7 @@ def d3_resource_request(
         unsupported = "production D3(BJ) CUDA batches require a signed 32-bit grid X"
     elif require_native_layout and not native_layout_available:
         unsupported = (
-            f"selected CPU library lacks the D3 layout query {_D3_LAYOUT_SYMBOL}"
+            f"selected {backend} library lacks the D3 layout query {_D3_LAYOUT_SYMBOL}"
         )
     if unsupported is not None:
         return ResourceRequest(

@@ -2070,13 +2070,17 @@ def test_basis_counts_fail_closed_when_production_lowering_moves(
             'checked_integer(multiplicity, "multiplicity", low=1, high=2**31 - 1)',
             "None",
         ),
-        ("_create_native_system", "if ecp_terms:", "if False:"),
+        ("_create_native_system", "source.has_ecp", "False"),
         (
             "_create_native_system",
             "!= _native.DENSITY_FITTING_NONE",
             "== _native.DENSITY_FITTING_NONE",
         ),
-        ("_create_native_system", "(*cores)", "(*(0 for _ in cores))"),
+        (
+            "_create_native_system",
+            "isinstance(selected_basis, BasisSet) and not correlation_auxiliary",
+            "False",
+        ),
         (
             "_create_native_system",
             "if auxiliary_consumer:",

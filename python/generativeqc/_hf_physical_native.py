@@ -96,6 +96,36 @@ def _bind(library: typing.Any) -> bool:
     return True
 
 
+def _bind_v2(library: typing.Any) -> bool:
+    query = getattr(library, "generativeqc_hf_physical_audit_query_v2", None)
+    execute = getattr(library, "generativeqc_hf_physical_audit_v2", None)
+    if query is None or execute is None:
+        return False
+    query.argtypes = [
+        ct.c_void_p,
+        ct.c_void_p,
+        ct.c_void_p,
+        ct.POINTER(_Controls),
+        ct.c_uint64,
+        ct.POINTER(_Capacity),
+    ]
+    query.restype = ct.c_int32
+    execute.argtypes = [
+        ct.c_void_p,
+        ct.c_void_p,
+        ct.c_void_p,
+        ct.POINTER(_Controls),
+        ct.c_uint64,
+        ct.c_uint64,
+        ct.POINTER(ct.c_double),
+        ct.c_uint64,
+        ct.c_double,
+        ct.POINTER(_Result),
+    ]
+    execute.restype = ct.c_int32
+    return True
+
+
 def _check(library: typing.Any, status: int, context: typing.Any = None) -> None:
     if not status:
         return
@@ -154,11 +184,10 @@ def audit(
     Array copies here provide immutable input and detached presentation only.
     """
     library = getattr(calculator, "_library", None)
-    if (
-        getattr(calculator, "_device_name", None) != "cpu"
-        or library is None
-        or not _bind(library)
-    ):
+    device_name = getattr(calculator, "_device_name", None)
+    use_v2 = device_name == "cuda" and library is not None and _bind_v2(library)
+    use_v1 = device_name == "cpu" and library is not None and _bind(library)
+    if not (use_v1 or use_v2):
         return None
     if not 0 < maximum_host_bytes < 2**64 or not 0 <= calculator._diis_history < 2**32:
         return None
@@ -192,9 +221,14 @@ def audit(
                 context, atoms, charge, multiplicity, calculator._auxiliary_basis
             )
         capacity = _Capacity(ct.sizeof(_Capacity), _native.ABI_VERSION)
-        status = library.generativeqc_hf_physical_audit_cpu_query_v1(
-            system, auxiliary, ct.byref(request), ct.byref(capacity)
-        )
+        if use_v2:
+            status = library.generativeqc_hf_physical_audit_query_v2(
+                context, system, auxiliary, ct.byref(request), 0, ct.byref(capacity)
+            )
+        else:
+            status = library.generativeqc_hf_physical_audit_cpu_query_v1(
+                system, auxiliary, ct.byref(request), ct.byref(capacity)
+            )
         if status == _native.STATUS_NOT_IMPLEMENTED:
             return None
         _check(library, status)
@@ -217,16 +251,31 @@ def audit(
             overlap.ctypes.data_as(ct.POINTER(ct.c_double)),
             overlap.size,
         )
-        status = library.generativeqc_hf_physical_audit_cpu_v1(
-            context,
-            system,
-            auxiliary,
-            ct.byref(request),
-            owned_density.ctypes.data_as(ct.POINTER(ct.c_double)),
-            owned_density.size,
-            target_energy,
-            ct.byref(result),
-        )
+        if use_v2:
+            device_budget = calculator._density_fitting_memory_budget_bytes or 0
+            status = library.generativeqc_hf_physical_audit_v2(
+                context,
+                system,
+                auxiliary,
+                ct.byref(request),
+                device_budget,
+                0,
+                owned_density.ctypes.data_as(ct.POINTER(ct.c_double)),
+                owned_density.size,
+                target_energy,
+                ct.byref(result),
+            )
+        else:
+            status = library.generativeqc_hf_physical_audit_cpu_v1(
+                context,
+                system,
+                auxiliary,
+                ct.byref(request),
+                owned_density.ctypes.data_as(ct.POINTER(ct.c_double)),
+                owned_density.size,
+                target_energy,
+                ct.byref(result),
+            )
         _check(library, status, context)
         if result.fock_builds != 1 or not np.isfinite(overlap).all():
             raise RuntimeError("inconsistent native physical audit result receipt")
@@ -248,8 +297,10 @@ def audit(
         execution = canonical_hash(
             {
                 "operator": operator,
-                "backend": "cpu",
-                "owner": "native-physical-audit-v1",
+                "backend": device_name,
+                "owner": (
+                    "native-physical-audit-v2" if use_v2 else "native-physical-audit-v1"
+                ),
                 "source": library.generativeqc_get_source_identity().decode(),
                 "auxiliary_rank": result.auxiliary_rank,
             }
