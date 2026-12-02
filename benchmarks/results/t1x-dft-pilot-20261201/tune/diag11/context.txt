@@ -1,0 +1,6 @@
+job-1ee60333-147e-45b5-a4ce-8cee86d0651b-worker-0
+NVIDIA H100 80GB HBM3, GPU-a7838311-3dd7-2879-07bd-a03e604d0bd4, 00000000:BB:00.0
+192
+44b1b4c04601eb78e68df4f0d5a58492a8a17b2efa792587b7b122b7584e6016  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-diag11/stream/dft_stream.py
+0a212403a179afa6bd164b60af43f0b9246382271a8e7351fbf620f7d5f1fe8f  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/work-diag11/stream/run_streams.py
+478662bdb80be85de00db41ab7a859b69970d9922cb7a4163a7a5b7ebcb60e19  /inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-9d0b83c/build/libgenerativeqc.so
