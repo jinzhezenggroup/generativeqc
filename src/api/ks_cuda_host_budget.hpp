@@ -11,6 +11,7 @@
 
 #include "core/types.hpp"
 #include "dft/cuda_stationary_capacity.hpp"
+#include "dft/global_hybrid_fock.hpp"
 #include "methods/dft_method.hpp"
 #include "methods/dft_method_preparation.hpp"
 #include "methods/method.hpp"
@@ -30,21 +31,33 @@ class CudaKsHostInventory {
     auto options = methods::detail::dft_options(descriptor, GENERATIVEQC_BACKEND_CUDA, plan);
     grid_ = methods::detail::ks_grid_options(descriptor, options, plan);
     fitted_df_j_ = methods::detail::cuda_ks_fitted_df_j_host_eligible(descriptor, plan, options);
-    if ((plan.semilocal_family != dft::SemilocalFamily::Lda &&
-         plan.semilocal_family != dft::SemilocalFamily::Pbe) ||
-        plan.automatic_program || plan.generated_split_hybrid || plan.nonlocal_correlation ||
-        plan.d4_correction || plan.range_exchange || plan.cosx_v1 ||
-        plan.full_range_exchange != 0 || options.nonlocal_grid_spec ||
+    // PBE0 uses the same Direct provider for J and K. A selected device ledger
+    // keeps optional incremental anchors and host-resident J/K caches out of
+    // this lease; switching on either owner would require new accounting.
+    const bool pbe = plan.semilocal_family == dft::SemilocalFamily::Pbe;
+    const auto& fock = options.resolved_fock_build->spec;
+    const auto exact = scf::FockApproximation::Exact;
+    direct_pbe0_rks_ =
+        pbe && !plan.automatic_program && !plan.generated_split_hybrid && plan.spin_channels == 1 &&
+        fock.coulomb.approximation == exact && fock.exchange.approximation == exact &&
+        dft::global_hybrid_coefficients_match(fock, methods::detail::ks_xc_functional_code(plan),
+                                              plan.spin_channels, options.semilocal_exchange_scale,
+                                              options.semilocal_correlation_scale);
+    if ((plan.semilocal_family != dft::SemilocalFamily::Lda && !pbe) || plan.automatic_program ||
+        plan.generated_split_hybrid || plan.nonlocal_correlation || plan.d4_correction ||
+        plan.range_exchange || plan.cosx_v1 ||
+        (plan.full_range_exchange != 0 && !direct_pbe0_rks_) || options.nonlocal_grid_spec ||
         (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE && !fitted_df_j_) ||
         options.precision_mode != GENERATIVEQC_PRECISION_FP64 || options.preliminary_guess ||
         options.incremental_direct_jk ||
         options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused)
-      throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                                 "shared host resources require admitted Direct FP64 CUDA LDA/PBE "
-                                 "or fitted FP64 LDA/PBE RKS energy/force without a seed");
+      throw methods::MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "shared host resources require admitted Direct FP64 CUDA LDA/PBE or PBE0 RKS "
+          "or fitted FP64 LDA/PBE RKS energy/force without a seed");
     options_ = std::move(options);
     spins_ = plan.spin_channels;
-    first_derivatives_ = plan.semilocal_family == dft::SemilocalFamily::Pbe;
+    first_derivatives_ = pbe;
   }
 
   void append(const core::System& system, const core::System* auxiliary) {
@@ -55,9 +68,9 @@ class CudaKsHostInventory {
       primitives = size_add(primitives, shell.primitives.size());
       angular = std::max(angular, std::size_t{shell.angular_momentum});
     }
-    // Through-f is only a candidate for Direct E/F. The same representation-
-    // aware binding as the actual force below still has to accept the model.
-    const auto maximum_angular = forces_ && !fitted_df_j_ ? 3U : 2U;
+    // The PBE0 and fitted DF-J leases stay through-d. The semilocal Direct
+    // E/F lane still uses its representation-aware force binding for through-f.
+    const auto maximum_angular = forces_ && !fitted_df_j_ && !direct_pbe0_rks_ ? 3U : 2U;
     if (angular > maximum_angular || !system.ecp_terms.empty() ||
         std::any_of(system.atoms.begin(), system.atoms.end(),
                     [](const auto& atom) { return atom.ecp_core != 0; }))
@@ -134,6 +147,7 @@ class CudaKsHostInventory {
   std::uint64_t spins_{};
   bool first_derivatives_{};
   bool fitted_df_j_{};
+  bool direct_pbe0_rks_{};
   scf::KsHostFleetResources fleet_;
   std::size_t templates_{}, coordinates_{}, binding_{}, stationary_host_{}, force_output_{};
 };
