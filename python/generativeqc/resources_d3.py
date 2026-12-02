@@ -240,6 +240,7 @@ def d3_resource_request(
     last_phase: int = 0,
     library: typing.Any = None,
     _native_ks: bool = False,
+    _cpu_native_only: bool = False,
 ) -> ResourceRequest:
     """Describe the retained production D3(BJ) owner without allocating it.
 
@@ -285,6 +286,10 @@ def d3_resource_request(
         "method_ir_identity": method.identity,
         "schedule": "retained-native-ks-d3" if _native_ks else "retained-native-d3-bj",
     }
+    if _native_ks and backend == "cpu" and _cpu_native_only:
+        # Complete Direct CPU KS leases own both energy and force D3 evaluation
+        # natively and forbid spawning a duplicate standalone compatibility peer.
+        controls["cpu_force_peer"] = "forbidden"
     identity = ResourceIdentity(
         method.identifier,
         "native-d3-bj-v1",
@@ -370,7 +375,7 @@ def d3_resource_request(
             kind="persistent",
         ),
     ]
-    if _native_ks and backend == "cpu":
+    if _native_ks and backend == "cpu" and not _cpu_native_only:
         # Native CPU force admission is per prepared item and includes bounded
         # derivative work, which this correction-only shape query cannot prove.
         # An unadmitted electronic force may retain the established standalone

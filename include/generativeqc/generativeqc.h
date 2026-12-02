@@ -3965,8 +3965,10 @@ GENERATIVEQC_API generativeqc_status generativeqc_batch_prepare_named_ks_v1(
     generativeqc_batch_flags flags, generativeqc_batch** batch);
 
 /** @native-contract generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1
- * @behavior Prepare an admitted ordinary all-electron Direct CPU FP64 KS fleet. Reserve
- * retained capacity and the largest serialized workspace on the supplied host ledger.
+ * @behavior Prepare an admitted Direct CPU FP64 named KS fleet (ordinary semilocal,
+ * full-range hybrid, named D3/D4, r2SCAN-3c, admitted packed spherical ERIs, uncorrected
+ * scalar ECPs, and admitted preliminary initial guesses). Reserve retained capacity and
+ * the largest serialized workspace on the supplied host ledger.
  * @inputs Live CPU context, named systems, solver controls, a live host ledger and an effective
  * local byte limit no greater than INT64_MAX. Request ENERGY or ENERGY | FORCES; force
  * admission requires KS export.

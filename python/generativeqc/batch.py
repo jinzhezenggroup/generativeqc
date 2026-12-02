@@ -445,22 +445,52 @@ class PreparedBatch:
             # Implicit calculator budgets also create a plan here; its force
             # authority has the same preparation and replay requirements.
             self._dense_force_plan = native_dense_force_request(request)
+            private_host_budget_requested = host_resources is None and (
+                (
+                    resource_plan is not None
+                    and resource_plan.budget.host_bytes is not None
+                )
+                or (
+                    calculator._resource_budget is not None
+                    and calculator._resource_budget.host_bytes is not None
+                )
+            )
             if (
-                host_resources is not None
+                (host_resources is not None or private_host_budget_requested)
                 and host_hessian_workspace_bytes is None
                 and not self._cpu_df_plan
                 and calculator._device_name == "cpu"
                 and request.name == "ks"
                 and request.identity.backend == "cpu"
-            ):
-                from ._named_ks import select_named_program
-
-                native_graph = calculator.method_ir
-                resource_native_name = resource_native_name or select_named_program(
-                    self._library,
-                    native_graph,
-                    _native.BACKEND_CPU_REFERENCE,
+                and calculator._density_fitting_mode == _native.DENSITY_FITTING_NONE
+                and calculator._precision_mode == _native.PRECISION_FP64
+                and calculator._compiled_user_xc is None
+                and (
+                    calculator._ks_options is None
+                    or not calculator._ks_options.has_nonlocal_correlation
                 )
+            ):
+                if host_resources is not None:
+                    from ._named_ks import select_named_program
+
+                    native_graph = calculator.method_ir
+                    resource_native_name = resource_native_name or select_named_program(
+                        self._library,
+                        native_graph,
+                        _native.BACKEND_CPU_REFERENCE,
+                    )
+                elif resource_native_name is None:
+                    # Private host budgets only opt into the native lease for
+                    # qualified graphs; unqualified graphs keep the base route.
+                    from ._named_ks import direct_cpu_host_program
+
+                    candidate_graph = calculator.method_ir
+                    qualified_name = direct_cpu_host_program(
+                        self._library, candidate_graph
+                    )
+                    if qualified_name is not None:
+                        native_graph = candidate_graph
+                        resource_native_name = qualified_name
             dispersion_request = calculator._dispersion_resource_request(
                 self._systems,
                 request,
@@ -602,17 +632,75 @@ class PreparedBatch:
             and calculator._cpu_r2scan3c_catalog_binding() is not None
         )
 
+        private_direct_host_qualified = False
+        if (
+            host_resources is None
+            and not bound_direct_3c
+            and self.resource_plan is not None
+            and self.resource_plan.budget.host_bytes is not None
+            and resource_native_name is not None
+            and request is not None
+            and hasattr(
+                self._library,
+                "generativeqc_batch_prepare_named_ks_with_direct_host_resources_v1",
+            )
+        ):
+            from ._named_ks import (
+                _DIRECT_CPU_HYBRID_D4_PROGRAMS,
+                direct_cpu_host_program,
+            )
+            from .basis import BasisSet
+
+            basis_has_ecp = isinstance(calculator._basis, BasisSet) and any(
+                element.ecp_core_electrons for element in calculator._basis.elements
+            )
+            private_direct_host_qualified = (
+                direct_cpu_host_program(self._library, native_graph) is not None
+                and "incremental_direct_jk" not in request.identity.schedule
+                and (
+                    not calculator._cpu_packed_eri_maximum_bytes
+                    or (
+                        calculator._basis_representation == _native.BASIS_SPHERICAL
+                        and resource_native_name not in _DIRECT_CPU_HYBRID_D4_PROGRAMS
+                    )
+                )
+                and (
+                    calculator._initial_guess is None
+                    or (native_graph is not None and native_graph.spin == "unpolarized")
+                )
+                and (dispersion_request is None or not basis_has_ecp)
+                and (
+                    "forces" in direct_host_observables
+                    or (
+                        resource_plan is not None
+                        and calculator._direct_cpu_sealed_energy_plan(
+                            self._effective_ks_options
+                        )
+                    )
+                )
+            )
+
         self._cpu_direct_host_force_plan = "forces" in direct_host_observables
         self._cpu_direct_host_plan = (
-            (host_resources is not None or bound_direct_3c)
+            (
+                host_resources is not None
+                or bound_direct_3c
+                or private_direct_host_qualified
+            )
             and self.resource_plan is not None
             and calculator._device_name == "cpu"
             and request.name == "ks"
             and request.identity.backend == "cpu"
+            and calculator._density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and calculator._precision_mode == _native.PRECISION_FP64
+            and calculator._compiled_user_xc is None
+            and (
+                calculator._ks_options is None
+                or not calculator._ks_options.has_nonlocal_correlation
+            )
             and direct_host_observables
             in (frozenset({"energy"}), frozenset({"energy", "forces"}))
             and not self._cpu_df_plan
-            and not calculator._cpu_packed_eri_maximum_bytes
             and host_hessian_budget is None
             and _hessian_request is None
             and _cold_rks_fock is None
@@ -620,7 +708,7 @@ class PreparedBatch:
             and resource_native_name is not None
             and (
                 not self._cpu_direct_host_force_plan
-                or (self._dense_force_plan and ks_export)
+                or ((self._dense_force_plan or self._packed_force_plan) and ks_export)
             )
         )
         if not self._cpu_direct_host_plan:
@@ -896,9 +984,7 @@ class PreparedBatch:
                     # closes. A caller-supplied shared pool is only borrowed.
                     pool_scope = (
                         HostResources(self.resource_plan.peak_bytes["host"])
-                        if bound_direct_3c
-                        and cpu_direct_host_budget
-                        and host_resources is None
+                        if cpu_direct_host_budget and host_resources is None
                         else nullcontext(host_resources)
                     )
                     with (
@@ -1097,6 +1183,21 @@ class PreparedBatch:
 
                 self._native_dispersion = NativeKsDispersion(self, native_graph)
                 self._intrinsic_dispersion_energy = True
+            elif (
+                native_name is not None
+                and self._intrinsic_dispersion_energy
+                and calculator._ks_options is not None
+                and hasattr(self._library, "generativeqc_ks_batch_dispersion_result_v1")
+            ):
+                # Intrinsic native PBE-D4 owns its D4 evaluation inside the C++
+                # batch and subtracts the D4 gradient from native analytic forces;
+                # borrow its native receipt instead of spawning a duplicate
+                # Python D4CorrectionBatch and double-subtracting the gradient.
+                from ._named_ks import NativeKsDispersion
+
+                self._native_dispersion = NativeKsDispersion(
+                    self, calculator._ks_options.method_ir
+                )
             if (
                 calculator._dispersion_method_ir is not None
                 and self._native_dispersion is None
@@ -2067,11 +2168,20 @@ class PreparedBatch:
             )
         if (
             compute_forces
+            and self.resource_plan is not None
+            and self._calculator._cpu_packed_eri_maximum_bytes
+            and not self._packed_force_plan
+        ):
+            raise NotImplementedError(
+                "packed ERI energy-only plans cannot replay forces; prepare with an explicit force plan"
+            )
+        if (
+            compute_forces
             and self._cpu_direct_host_plan
             and not self._cpu_direct_host_force_plan
         ):
             raise NotImplementedError(
-                "force replay is outside the admitted Direct CPU KS host budget"
+                "energy-only resource plans cannot replay forces outside the admitted Direct CPU KS host budget"
             )
         if compute_forces and self._cpu_hybrid_energy_plan:
             raise NotImplementedError(
@@ -2083,15 +2193,6 @@ class PreparedBatch:
             )
         if compute_forces and self._cpu_df_plan and not self._cpu_df_force_plan:
             raise NotImplementedError("CPU DF KS host resource plans cover energy only")
-        if (
-            compute_forces
-            and self.resource_plan is not None
-            and self._calculator._cpu_packed_eri_maximum_bytes
-            and not self._packed_force_plan
-        ):
-            raise NotImplementedError(
-                "packed ERI energy-only plans cannot replay forces; prepare with an explicit force plan"
-            )
         if compute_forces and not self._ks_export:
             raise ValueError("forces require ks_export=True")
         public_dft_forces = (
@@ -2433,7 +2534,11 @@ class PreparedBatch:
                 and dispersion is not None
                 and compute_forces
                 and not (
-                    self._native_dispersion is not None and native_dft_forces[index]
+                    (
+                        self._native_dispersion is not None
+                        or self._intrinsic_dispersion_energy
+                    )
+                    and native_dft_forces[index]
                 )
             ):
                 if dispersion.gradient is None:
