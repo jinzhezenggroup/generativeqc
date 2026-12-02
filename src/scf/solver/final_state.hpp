@@ -171,6 +171,15 @@ bool validate_final_state(const FinalStateIdentity& current, const reference::Ma
                           const FinalStateLimits& limits, FinalStateDiagnostic& diagnostic,
                           std::string& detail, const FinalStateOperations* operations = nullptr,
                           const reference::Matrix* overlap_root = nullptr);
+/** UKS may have an inverted frontier. Validate the identical physical state
+ * and density gates without requiring ascending order across its frontier. */
+bool validate_occupation_ordered_final_state(
+    const FinalStateIdentity& current, const reference::Matrix& overlap,
+    const reference::Matrix& hcore, double nuclear_energy,
+    const std::vector<reference::Matrix>& density, const PhysicalFockFrame& fock,
+    const FinalFrameCandidate& orbitals, const FinalStateLimits& limits,
+    FinalStateDiagnostic& diagnostic, std::string& detail, const FinalStateOperations* operations,
+    const reference::Matrix* overlap_root);
 
 /** Owned, validated output. W is empty unless requested after strict checks;
  * no cached W is accepted as input. Consumers must preserve this identity when

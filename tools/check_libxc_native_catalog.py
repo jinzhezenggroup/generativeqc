@@ -25,6 +25,7 @@ from generativeqc_compiler.xc.capability_transition import (
     capability_regressions,
     require_acknowledged_capability_regressions,
 )
+from generativeqc_compiler.xc.libxc_bulk_capabilities import CAPABILITY_STAGES
 
 from tools.generativeqc_validation.libxc_catalog import (
     ingest,
@@ -39,9 +40,16 @@ MANIFEST = ROOT / "manifests/libxc/native-qualification.json"
 
 
 def render(report: dict, previous: dict) -> str:
-    """Render one current catalog; measured successes and DAG admission differ."""
+    """Render a qualification snapshot, not a runtime support inventory."""
+    summary = report["summary"]
     lines = [
         "# Native automatic Libxc qualification",
+        "",
+        "This report tracks **retained numerical evidence**, not which selectors or",
+        "execution paths are available. See [Public methods](../public_methods.md) for",
+        "the selector inventory and [Libxc execution scope](../user/libxc.md#current-execution-scope)",
+        "for backend and property requirements. Missing or stale receipts do not",
+        "disable a selector.",
         "",
         f"Measured source revision: `{report['measured_source_commit']}`.",
         f"Retained measured source inputs: `{report['measured_source_identity']}`.",
@@ -49,40 +57,57 @@ def render(report: dict, previous: dict) -> str:
         f"Retained executed native library SHA-256: `{report['native_library']['sha256']}`.",
         "Independent oracle: PySCF 2.14.0 / Libxc 7.0.0.",
         (
-            f"Structurally selectable non-curated automatic registrations: {report['structurally_selectable']}; "
-            f"registrations without a retained native campaign: {len(report['unmeasured_functionals'])}."
+            f"Evidence inventory: {summary['total_functionals']} registrations, of which "
+            f"{len(report['unmeasured_functionals'])} have no retained native campaign."
         ),
         "",
-        "This offline qualification inventory does not restrict structural public selection.",
-        "The automatic count excludes registrations already owned by curated components.",
-        "Counts apply only to the exact retained native contexts; no response, Hessian,",
-        "HVP, higher-l, mixed/Fast, ECP or DF scope is inferred.",
-        "The `public-method` row counts the optional stronger admission receipt,",
-        "not available public selectors. Its absence does not disable a method.",
+        "## Evidence stages",
+        "",
+        "The `public-method` stage counts an optional qualification receipt and is",
+        "not a count of available methods. These stages provide no blanket response,",
+        "Hessian, HVP, higher-l, mixed/Fast, ECP or DF qualification.",
         "A successful default check establishes archival consistency only. Use",
         "`python tools/check_libxc_native_catalog.py --require-current` for representative",
         "dependency-current paired energy/force acceptance across families, backends and spins.",
         "",
-        "```text",
-        render_capability_summary(report["summary"]),
-        "```",
-        "",
-        "| Family | Backend | Spin | Product | Qualified registrations |",
-        "| --- | --- | --- | --- | ---: |",
+        "| Stage | Qualified | Ready | Blocked |",
+        "| --- | ---: | ---: | ---: |",
     ]
-    for row in report["endpoint_counts"]:
-        lines.append(
-            "| {family} | {backend} | {spin} | {product} | {count} |".format(**row)
-        )
+    for stage in CAPABILITY_STAGES:
+        counts = [
+            summary[f"{status}_counts"][stage]
+            for status in ("qualified", "ready", "blocked")
+        ]
+        lines.append(f"| `{stage}` | {counts[0]} | {counts[1]} | {counts[2]} |")
+
     lines += [
         "",
-        f"Dependency-current backend/spin lifecycle records: {len(report['observed_endpoints'])}.",
-        "Historical measurements remain in the retained campaign; stale receipts are not",
-        "counted as dependency-current admitted contexts. Unchanged dependencies can",
-        "inherit evidence; this does not claim a new binary was measured. Records retain exact",
-        "geometry, grid, precision, binary and derivative scope.",
+        "## Dependency-current coverage",
+        "",
+        f"Backend/spin lifecycle records counted as dependency-current in this snapshot: {len(report['observed_endpoints'])}.",
+        "Stale receipts remain in the campaign but do not count here. Unchanged",
+        "dependencies can inherit evidence; this does not claim a new measurement.",
+        "Records retain exact geometry, grid, precision, binary and derivative scope.",
         "The [manifest](../../manifests/libxc/native-qualification.json) locates the",
         "compressed machine-readable snapshot and independent numerical receipts.",
+    ]
+    if report["endpoint_counts"]:
+        lines += [
+            "",
+            "| Family | Backend | Spin | Product | Qualified registrations |",
+            "| --- | --- | --- | --- | ---: |",
+        ]
+        for row in report["endpoint_counts"]:
+            lines.append(
+                "| {family} | {backend} | {spin} | {product} | {count} |".format(**row)
+            )
+    else:
+        lines += [
+            "",
+            "No energy or force endpoints have dependency-current receipts in this snapshot.",
+        ]
+
+    lines += [
         "",
         "## Retained executions",
         "",
@@ -114,25 +139,29 @@ def render(report: dict, previous: dict) -> str:
         lines.append(
             f"| `{row['name']}` | {row['backend']} | {', '.join(row['products'])} | {row['reason']} |"
         )
-    lines += [
-        "",
-        "## Qualified registrations",
-        "",
-        "| Registration | Backend | Product | Qualified spin layouts |",
-        "| --- | --- | --- | --- |",
-    ]
     scopes: dict[tuple[str, str, str], set[str]] = {}
     for row in report["endpoints"]:
         scopes.setdefault((row["name"], row["backend"], row["product"]), set()).add(
             row["spin"]
         )
-    for (name, backend, product), spins in sorted(scopes.items()):
-        lines.append(
-            f"| `{name}` | {backend} | {product} | {', '.join(sorted(spins))} |"
-        )
+    if scopes:
+        lines += [
+            "",
+            "## Qualified registrations",
+            "",
+            "| Registration | Backend | Product | Qualified spin layouts |",
+            "| --- | --- | --- | --- |",
+        ]
+        for (name, backend, product), spins in sorted(scopes.items()):
+            lines.append(
+                f"| `{name}` | {backend} | {product} | {', '.join(sorted(spins))} |"
+            )
     lines += [
         "",
         "## Explicit blockers",
+        "",
+        "These include both structural exclusions and gaps in this evidence snapshot.",
+        "Missing receipts or required revalidation are not runtime exclusions.",
         "",
     ]
     for name, reason in report["structural_blockers"].items():

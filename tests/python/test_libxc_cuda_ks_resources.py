@@ -300,8 +300,10 @@ def test_automatic_final_model_authenticates_actual_backend_program(
     assert final_model_admission(cuda, spins, mutation, density_only) == admitted
 
 
-def _library(calls: list[tuple[Any, ...]], status: int = 0) -> SimpleNamespace:
-    """Provide only shape transports and record the exact functional selector."""
+def _library(
+    policy_library: ctypes.CDLL, calls: list[tuple[Any, ...]], status: int = 0
+) -> SimpleNamespace:
+    """Use real device-free fleet composition while recording the XC leaf selector."""
 
     def query(*arguments: Any) -> int:
         calls.append(arguments[:-2])
@@ -323,6 +325,8 @@ def _library(calls: list[tuple[Any, ...]], status: int = 0) -> SimpleNamespace:
     return SimpleNamespace(
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_ks_options_version=lambda: 1,
+        generativeqc_resource_ks_cuda_host_fleet_v1=policy_library.generativeqc_resource_ks_cuda_host_fleet_v1,
+        generativeqc_resource_ks_cuda_fleet_v1=policy_library.generativeqc_resource_ks_cuda_fleet_v1,
         generativeqc_resource_ks_cuda_v1=forbidden,
         generativeqc_resource_ks_cuda_v2=query,
         generativeqc_resource_quadrature_cuda_v1=quadrature,
@@ -333,7 +337,7 @@ def _library(calls: list[tuple[Any, ...]], status: int = 0) -> SimpleNamespace:
 @pytest.mark.parametrize("name", ("LDA_C_CHACHIYO", "GGA_X_APBE", "MGGA_X_LTA"))
 @pytest.mark.parametrize("spins", (1, 2))
 def test_automatic_resource_shape_binds_exact_static_program(
-    monkeypatch: pytest.MonkeyPatch, name: str, spins: int
+    monkeypatch: pytest.MonkeyPatch, policy_library: ctypes.CDLL, name: str, spins: int
 ) -> None:
     monkeypatch.setattr(resources_ks, "_cuda_library_identity", lambda _: {})
     calls: list[tuple[Any, ...]] = []
@@ -341,7 +345,7 @@ def test_automatic_resource_shape_binds_exact_static_program(
         [H2],
         method=f"libxc-{'rks' if spins == 1 else 'uks'}:{name}",
         backend="cuda",
-        library=_library(calls),
+        library=_library(policy_library, calls),
         charges=[0 if spins == 1 else 1],
         multiplicities=[spins],
     )
@@ -367,11 +371,11 @@ def test_automatic_resource_shape_binds_exact_static_program(
 
 @pytest.mark.parametrize("missing_query", (False, True))
 def test_missing_packaged_provider_has_no_cpu_or_legacy_shape_fallback(
-    monkeypatch: pytest.MonkeyPatch, missing_query: bool
+    monkeypatch: pytest.MonkeyPatch, policy_library: ctypes.CDLL, missing_query: bool
 ) -> None:
     monkeypatch.setattr(resources_ks, "_cuda_library_identity", lambda _: {})
     calls: list[tuple[Any, ...]] = []
-    library = _library(calls, status=1)
+    library = _library(policy_library, calls, status=1)
     if missing_query:
         del library.generativeqc_resource_ks_cuda_v2
     request = resources_ks.ks_resource_request(
@@ -391,7 +395,7 @@ def test_missing_packaged_provider_has_no_cpu_or_legacy_shape_fallback(
 
 
 def test_missing_force_artifact_does_not_borrow_energy_capability(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, policy_library: ctypes.CDLL
 ) -> None:
     """A working energy provider cannot grant an absent stationary consumer."""
     monkeypatch.setattr(resources_ks, "_cuda_library_identity", lambda _: {})
@@ -399,7 +403,7 @@ def test_missing_force_artifact_does_not_borrow_energy_capability(
         [H2],
         method="libxc:GGA_X_APBE",
         backend="cuda",
-        library=_library([]),
+        library=_library(policy_library, []),
         include_forces=True,
     )
     assert request.candidates == ()

@@ -3219,7 +3219,7 @@ class Calculator:
             "df_metric"
         )
         if not correlation_auxiliary and _basis_builtin.is_catalog_record(
-            selected_basis
+            selected_basis, library=self._library
         ):
             return _basis_builtin.create_system(
                 self._library, context, selected_basis, atoms, charge, multiplicity
@@ -4111,9 +4111,10 @@ class Calculator:
         With ``host_resources``, ``host_hessian_workspace_bytes`` reserves one
         shared derivative workspace for a linked Direct CPU KS fleet. This
         mode admits energy replay and Hessian-vector products, not forces.
-        A Direct CUDA LDA/PBE energy resource plan with ``initial_guess=None``
-        can instead share its host capacity across prepared fleets; it does not
-        admit derivatives.
+        Admitted FP64 CUDA LDA/PBE plans with ``initial_guess=None`` can share
+        host capacity across prepared fleets. For both Direct and fitted plans,
+        force replay requires an energy-and-forces plan admitted by the linked
+        stationary force provider.
         Qualified FP64 CPU Direct/DF r2SCAN-3c Hcore plans can share a complete
         KS plus D4/gCP host lease. Force replay requires an energy-and-forces
         plan admitted by the linked stationary force provider.

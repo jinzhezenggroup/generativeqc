@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -180,6 +181,38 @@ generativeqc_status publish_sequence(void* data, std::size_t index,
     else
       state.solutions.emplace_back();
     if (state.invalidate_after_publication) state.lease_valid = false;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+  }
+}
+
+struct RecycledSequenceState {
+  Operator action;
+  bool lease_valid{true}, fail_publication{};
+  std::uint64_t validations{};
+  std::vector<std::vector<double>> solutions;
+  std::vector<std::int32_t> reasons;
+};
+
+generativeqc_status validate_recycled_sequence(void* data) {
+  auto& state = *static_cast<RecycledSequenceState*>(data);
+  ++state.validations;
+  return state.lease_valid ? GENERATIVEQC_STATUS_SUCCESS : GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+}
+
+generativeqc_status publish_recycled_sequence(void* data, std::size_t index,
+                                              const generativeqc_response_result_view_v1* view) {
+  auto& state = *static_cast<RecycledSequenceState*>(data);
+  try {
+    if (index != state.reasons.size() || view->dimension != 3)
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    if (state.fail_publication && index == 1) return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    state.reasons.push_back(view->reason);
+    if (view->solution_count)
+      state.solutions.emplace_back(view->solution, view->solution + view->solution_count);
+    else
+      state.solutions.emplace_back();
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
     return GENERATIVEQC_STATUS_INTERNAL_ERROR;
@@ -386,12 +419,117 @@ void sequence_contract() {
           "empty sequence skipped the live reference lease");
 }
 
+void recycled_sequence_contract() {
+  RecycledSequenceState state;
+  std::array<double, 9> rhs{{1.5, 3.0, 0.0, -5.0, -10.0, 0.0, 2.0, 4.0, 0.0}};
+  std::array<std::uint64_t, 3> recycled_counts{}, workspace{};
+  std::array<double, 3> recycling_seconds{};
+  generativeqc_response_recycled_sequence_descriptor_v1 descriptor{};
+  descriptor.struct_size = sizeof(descriptor);
+  descriptor.abi_version = GENERATIVEQC_ABI_VERSION;
+  descriptor.gmres = request();
+  descriptor.gmres.flags =
+      GENERATIVEQC_RESPONSE_COLLECT_HISTORY | GENERATIVEQC_RESPONSE_COLLECT_TIMING;
+  descriptor.gmres.apply = apply;
+  descriptor.gmres.apply_data = &state.action;
+  descriptor.rhs.struct_size = sizeof(descriptor.rhs);
+  descriptor.rhs.abi_version = GENERATIVEQC_ABI_VERSION;
+  descriptor.rhs.storage = rhs.data();
+  descriptor.rhs.element_count = rhs.size();
+  descriptor.rhs.rows = 3;
+  descriptor.rhs.columns = 3;
+  descriptor.rhs.row_stride = 3;
+  descriptor.rhs.column_stride = 1;
+  descriptor.max_numeric_bytes = 1 << 20;
+  descriptor.recycled_vector_counts = recycled_counts.data();
+  descriptor.workspace_bytes = workspace.data();
+  descriptor.recycling_seconds = recycling_seconds.data();
+  descriptor.validate = validate_recycled_sequence;
+  descriptor.validate_data = &state;
+  descriptor.publish = publish_recycled_sequence;
+  descriptor.publish_data = &state;
+  generativeqc_response_recycled_sequence_summary_v1 summary{};
+  summary.struct_size = sizeof(summary);
+  summary.abi_version = GENERATIVEQC_ABI_VERSION;
+  generativeqc::check(generativeqc_response_recycled_sequence_solve_v1(&descriptor, &summary));
+  require(!summary.workspace_limited && summary.published_count == 3 &&
+              summary.converged_count == 3 && summary.rhs_rank == 1 && summary.rank_deficient_rhs &&
+              summary.operator_actions == state.action.actions && state.reasons.size() == 3 &&
+              state.validations >= 8,
+          "native recycled sequence lost rank, validation or actual-work accounting");
+  require(recycled_counts[0] == 0 && recycled_counts[1] > 0 && recycled_counts[2] > 0 &&
+              workspace[0] > 0 && workspace[1] > 0 && recycling_seconds[0] >= 0.0,
+          "native recycled sequence failed per-RHS recycle diagnostics");
+  require(state.reasons[0] == GENERATIVEQC_RESPONSE_CONVERGED &&
+              (state.reasons[1] == GENERATIVEQC_RESPONSE_INITIAL_RESIDUAL ||
+               state.reasons[1] == GENERATIVEQC_RESPONSE_CONVERGED) &&
+              state.reasons[2] == GENERATIVEQC_RESPONSE_INITIAL_RESIDUAL,
+          "native recycle projection did not preserve exact/zero initial residuals");
+  const std::array<double, 3> expected{{1.0, -2.0, 0.5}};
+  for (std::size_t row = 0; row < 3; ++row) {
+    require(std::abs(state.solutions[0][row] - expected[row]) < 2e-12 &&
+                std::abs(state.solutions[1][row] - 2.0 * expected[row]) < 2e-12 &&
+                state.solutions[2][row] == 0.0,
+            "native recycled sequence differs from the exact nonsymmetric solution");
+  }
+  for (std::size_t column = 0; column < 3; ++column) {
+    const auto scale = column == 0 ? 1.0 : column == 1 ? 2.0 : 0.0;
+    const std::array<double, 3> b{{1.5 * scale, -5.0 * scale, 2.0 * scale}};
+    for (std::size_t row = 0; row < 3; ++row) {
+      double image = 0.0;
+      for (std::size_t inner = 0; inner < 3; ++inner)
+        image += state.action.matrix[row * 3 + inner] * state.solutions[column][inner];
+      require(std::abs(b[row] - image) <= 1e-12,
+              "published solution failed an independent true-residual check");
+    }
+  }
+
+  state.solutions.clear();
+  state.reasons.clear();
+  state.fail_publication = true;
+  state.action.actions = 0;
+  summary.published_count = 777;
+  require(generativeqc_response_recycled_sequence_solve_v1(&descriptor, &summary) ==
+                  GENERATIVEQC_STATUS_NUMERICAL_FAILURE &&
+              summary.published_count == 777 && state.reasons.size() == 1,
+          "native recycled publication failure continued or committed a summary");
+
+  state.fail_publication = false;
+  state.solutions.clear();
+  state.reasons.clear();
+  state.action.actions = 0;
+  descriptor.max_numeric_bytes = 1;
+  generativeqc::check(generativeqc_response_recycled_sequence_solve_v1(&descriptor, &summary));
+  require(
+      summary.workspace_limited && summary.published_count == 3 && summary.converged_count == 0 &&
+          state.action.actions == 0 &&
+          std::all_of(state.reasons.begin(), state.reasons.end(),
+                      [](auto reason) { return reason == GENERATIVEQC_RESPONSE_WORKSPACE_LIMIT; }),
+      "native recycled rank-workspace refusal reached physics or lost diagnostics");
+
+  state.reasons.clear();
+  summary.published_count = 777;
+  descriptor.max_numeric_bytes = 1 << 20;
+  descriptor.rhs.abi_version += 1;
+  require(generativeqc_response_recycled_sequence_solve_v1(&descriptor, &summary) ==
+                  GENERATIVEQC_STATUS_ABI_MISMATCH &&
+              summary.published_count == 777 && state.reasons.empty() && state.action.actions == 0,
+          "recycled sequence accepted a nested ABI mismatch or changed output");
+  descriptor.rhs.abi_version -= 1;
+  descriptor.gmres.initial_guess = rhs.data();
+  require(generativeqc_response_recycled_sequence_solve_v1(&descriptor, &summary) ==
+                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+              summary.published_count == 777 && state.reasons.empty() && state.action.actions == 0,
+          "recycled sequence accepted unsupported initial guesses or changed output");
+}
+
 }  // namespace
 
 int main() {
   try {
     run();
     sequence_contract();
+    recycled_sequence_contract();
     small_pivot_contracts();
     return 0;
   } catch (const std::exception& error) {

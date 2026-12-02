@@ -4700,6 +4700,24 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
+    "generativeqc/extensions/tensor.py:CompiledTensorProgram.__enter__": {
+      "kind": "function",
+      "profile": "lifecycle",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-tensor-errors",
+        "ownership": "docs/reference/python_contracts.md#python-tensor-ownership"
+      }
+    },
+    "generativeqc/extensions/tensor.py:CompiledTensorProgram.__exit__": {
+      "kind": "function",
+      "profile": "lifecycle",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-tensor-errors",
+        "ownership": "docs/reference/python_contracts.md#python-tensor-ownership"
+      }
+    },
     "generativeqc/extensions/tensor.py:CompiledTensorProgram.__init__": {
       "kind": "function",
       "profile": "execution",
@@ -4716,6 +4734,15 @@
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
+      }
+    },
+    "generativeqc/extensions/tensor.py:CompiledTensorProgram.close": {
+      "kind": "function",
+      "profile": "lifecycle",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-tensor-errors",
+        "ownership": "docs/reference/python_contracts.md#python-tensor-ownership"
       }
     },
     "generativeqc/extensions/tensor.py:CompiledTensorProgram.execute": {

@@ -1443,13 +1443,12 @@ DensityFittingTilePlan plan_requested_density_fitting_tiles(
 
   try {
     auto dense_plan = dense();
-    // Above a GiB of dense source values, retaining both AO pair orders pays
-    // substantial generation/whitening traffic even when capacity permits it.
-    // Use the existing symmetric physical-source owner for this work crossover,
-    // provided it also retains the requested occupied projection. Small resident
-    // owners keep their lower-overhead dense schedule; explicit policies and
-    // the original streamed-to-resident capacity crossover remain unchanged.
-    constexpr long double resident_packing_bytes = 1024.0L * 1024 * 1024;
+    // A restricted Coulomb-only owner can contract the raw AO pairs and solve
+    // the metric on a vector. Avoiding tensor whitening pays off sooner than
+    // packing a fitted owner that must still serve occupied exchange.
+    const bool coulomb_only =
+        allow_method_owned_packing && !packed_rank_capacity && !automatic_rhf_rank;
+    const auto resident_packing_bytes = coulomb_only ? (128ULL << 20) : (1ULL << 30);
     const bool large_resident_source =
         static_cast<long double>(nbf) * nbf * naux * sizeof(double) >= resident_packing_bytes;
     if (dense_plan.stores_full_three_center && !large_resident_source) return dense_plan;
