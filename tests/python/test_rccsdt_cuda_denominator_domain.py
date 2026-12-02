@@ -7,6 +7,7 @@ formula. It does not qualify CUDA launches, reductions, or complete RCCSD(T).
 from __future__ import annotations
 
 import ctypes
+import importlib.util
 import math
 import shutil
 import subprocess
@@ -16,17 +17,30 @@ from pathlib import Path
 import pytest
 
 
+def _load_rccsdt_native_generator(root: Path) -> typing.Any:
+    module_path = root / "tools/generate_rccsdt_native.py"
+    spec = importlib.util.spec_from_file_location("generate_rccsdt_native", module_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture(scope="module")
 def guard(tmp_path_factory: pytest.TempPathFactory) -> typing.Any:
     compiler = shutil.which("c++")
     if compiler is None:
         pytest.skip("requires a host C++ compiler")
-    source_path = Path(__file__).resolve().parents[2] / "tools/generate_rccsdt_cuda.py"
+    root = Path(__file__).resolve().parents[2]
+    native_generator = _load_rccsdt_native_generator(root)
+    source_path = root / "tools/generate_rccsdt_cuda.py"
     text = source_path.read_text()
     start = text.index("    const double physical_denominator =")
     end = text.index("    double contribution = 0.0;", start)
     # These escaped braces are literal C++ in the source() f-string.
     body = text[start:end].replace("{{", "{").replace("}}", "}")
+    # Include the shared emitted triples_degeneracy helper referenced by the CUDA guard.
+    seed_helpers = native_generator.emit_seed_functions("inline")
     directory = tmp_path_factory.mktemp("triples-denominator")
     cpp = directory / "guard.cpp"
     cpp.write_text(
@@ -39,6 +53,9 @@ void fail_once(int* error, int code) { if (!*error) *error = code; }
 void atomic_min_positive(double* value, double other) {
   *value = std::min(*value, other);
 }
+"""
+        + seed_helpers
+        + """
 extern "C" int guard(double occupied_energy, double virtual_energy,
     std::size_t a, std::size_t b, std::size_t c, double denominator_threshold,
     double* reciprocal) {

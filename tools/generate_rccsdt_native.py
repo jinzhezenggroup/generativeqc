@@ -82,7 +82,8 @@ if W_TERMS != EXPECTED_W or V_TERMS != EXPECTED_V:
     )
 
 
-def _arrays() -> str:
+def emit_tables(storage_qualifier: str = "inline constexpr") -> str:
+    """Emit the audited RCCSD(T) permutation and contraction tables once for CPU and CUDA."""
     label_index = {label: i for i, label in enumerate(_LABELS)}
     virtual = ",\n".join(
         "    {" + ",".join(str(x) for x in VP[label]) + "}" for label in _LABELS
@@ -106,17 +107,48 @@ def _arrays() -> str:
         rows.append("    {" + ",".join(entries) + "}")
     contraction = ",\n".join(rows)
     return f"""
-inline constexpr int kVirtualPermutations[6][3] = {{
+{storage_qualifier} int kVirtualPermutations[6][3] = {{
 {virtual}
 }};
-inline constexpr int kR3Coefficients[6] = {{{r3_coeff}}};
-inline constexpr int kR3Permutations[6][3] = {{
+{storage_qualifier} int kR3Coefficients[6] = {{{r3_coeff}}};
+{storage_qualifier} int kR3Permutations[6][3] = {{
 {r3_perm}
 }};
 struct ContractionTerm {{ int w; int p[3]; }};
-inline constexpr ContractionTerm kContraction[6][6] = {{
+{storage_qualifier} ContractionTerm kContraction[6][6] = {{
 {contraction}
 }};
+"""
+
+
+def emit_seed_functions(func_qualifier: str = "inline") -> str:
+    """Emit the single-source RCCSD(T) W/V seeds and triangular degeneracy formula."""
+    return f"""
+{func_qualifier} double triples_degeneracy(std::size_t a, std::size_t b,
+                                         std::size_t c) {{
+  return (a == c) ? 6.0 : ((a == b || b == c) ? 2.0 : 1.0);
+}}
+{func_qualifier} double w_seed(std::size_t o, std::size_t v, const double* ovvv,
+                               const double* ovoo, const double* t2,
+                               std::size_t a, std::size_t b, std::size_t c,
+                               std::size_t i, std::size_t j, std::size_t k) {{
+  double value = 0.0;
+  for (std::size_t f = 0; f < v; ++f)
+    value += ovvv[((i * v + a) * v + f) * v + b] *
+             t2[((k * o + j) * v + c) * v + f];
+  for (std::size_t m = 0; m < o; ++m)
+    value -= ovoo[((i * v + a) * o + j) * o + m] *
+             t2[((m * o + k) * v + b) * v + c];
+  return value;
+}}
+{func_qualifier} double v_seed(std::size_t o, std::size_t v, const double* ovov,
+                               const double* fov, const double* t1,
+                               const double* t2, std::size_t a, std::size_t b,
+                               std::size_t c, std::size_t i, std::size_t j,
+                               std::size_t k) {{
+  return ovov[((i * v + a) * o + j) * v + b] * t1[k * v + c] +
+         t2[((i * o + j) * v + a) * v + b] * fov[k * v + c];
+}}
 """
 
 
@@ -133,7 +165,7 @@ def header() -> str:
 
 namespace generativeqc::cc::triples::generated {{
 inline constexpr const char* inventory_hash = "{INVENTORY_HASH}";
-{_arrays()}
+{emit_tables("inline constexpr")}
 inline std::size_t checked_mul(std::size_t a, std::size_t b) {{
   if (a && b > std::numeric_limits<std::size_t>::max() / a)
     throw std::length_error("RCCSD(T) triples size overflow");
@@ -149,26 +181,7 @@ inline std::size_t permuted_index(const int p[3], std::size_t i, std::size_t j,
   for (int axis = 0; axis < 3; ++axis) src[p[axis]] = out[axis];
   return index3(src[0], src[1], src[2], o);
 }}
-inline double w_seed(std::size_t o, std::size_t v, const double* ovvv,
-                     const double* ovoo, const double* t2, std::size_t a,
-                     std::size_t b, std::size_t c, std::size_t i,
-                     std::size_t j, std::size_t k) {{
-  double value = 0.0;
-  for (std::size_t f = 0; f < v; ++f)
-    value += ovvv[((i * v + a) * v + f) * v + b] *
-             t2[((k * o + j) * v + c) * v + f];
-  for (std::size_t m = 0; m < o; ++m)
-    value -= ovoo[((i * v + a) * o + j) * o + m] *
-             t2[((m * o + k) * v + b) * v + c];
-  return value;
-}}
-inline double v_seed(std::size_t o, std::size_t v, const double* ovov,
-                     const double* fov, const double* t1, const double* t2,
-                     std::size_t a, std::size_t b, std::size_t c,
-                     std::size_t i, std::size_t j, std::size_t k) {{
-  return ovov[((i * v + a) * o + j) * v + b] * t1[k * v + c] +
-         t2[((i * o + j) * v + a) * v + b] * fov[k * v + c];
-}}
+{emit_seed_functions("inline")}
 struct Result {{
   double energy{{}};
   double minimum_absolute_denominator{{std::numeric_limits<double>::infinity()}};
@@ -200,7 +213,7 @@ inline Result evaluate(std::size_t o, std::size_t v, const double* ovvv,
     for (std::size_t b = 0; b <= a; ++b)
       for (std::size_t c = 0; c <= b; ++c) {{
         const std::size_t triple[3] = {{a, b, c}};
-        const double degeneracy = (a == c) ? 6.0 : ((a == b || b == c) ? 2.0 : 1.0);
+        const double degeneracy = triples_degeneracy(a, b, c);
         ++result.virtual_triples;
         for (int p = 0; p < 6; ++p) {{
           const auto pa = triple[kVirtualPermutations[p][0]];

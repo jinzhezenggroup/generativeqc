@@ -173,7 +173,9 @@ __global__ void d3_ragged_kernel(std::uint32_t systems, const std::uint32_t* off
       if (cn_cutoff > 0.0 && r2 > cn_cutoff * cn_cutoff) continue;
       const double radius = tables.elements[z[atom] - 1].covalent_radius +
                             tables.elements[z[other] - 1].covalent_radius;
-      value += d3_detail::logistic(16.0 * (radius / sqrt(r2) - 1.0));
+      double cn_pair[2];
+      ::generativeqc::generated::dispersion::d3_coordination<false>(sqrt(r2), radius, cn_pair);
+      value += cn_pair[0];
     }
     cn[atom] = value;
     adjoints[atom] = 0.0;

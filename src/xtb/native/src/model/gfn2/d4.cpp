@@ -1,6 +1,6 @@
-#include "runtime/bounded_workspace.hpp"
-
 #include "model/gfn2/d4.hpp"
+
+#include "runtime/bounded_workspace.hpp"
 // xtbloom's CUDA/MKL additional permission is in CUDA_MKL_LINKING_EXCEPTION.
 
 #include <algorithm>
@@ -58,7 +58,7 @@ constexpr double kTwoBodyCutoff = 50.0;
 constexpr double kAtmCutoff = 25.0;
 constexpr double kD4CutoffSwitchWidth = 0.05;
 constexpr double kMinimumDistanceSquared = 1.0e-12;
-constexpr double kAtmExponent = 16.0;
+constexpr double kAtmExponent = d4_math::kAtmExponent;
 
 static_assert(d4_data::kElementCount == parameters::gfn2::kElementCount,
               "D4 and GFN2 element domains must match");
@@ -160,7 +160,7 @@ generativeqc_xtb_status_t validate_plan(const D4Plan& plan, std::string& error) 
 }
 
 generativeqc_xtb_status_t validate_workspace(const D4Plan& plan, const D4Workspace& workspace,
-                                       std::string& error) {
+                                             std::string& error) {
   const D4PlanData& data = *plan.identity();
   if (workspace.plan_identity != plan.identity() ||
       !aligned(workspace.workspace_base, kD4WorkspaceAlignment) ||
@@ -197,7 +197,7 @@ generativeqc_xtb_status_t validate_workspace(const D4Plan& plan, const D4Workspa
 }
 
 generativeqc_xtb_status_t validate_cache(const D4Plan& plan, const D4GeometryCache& cache,
-                                   std::string& error) {
+                                         std::string& error) {
   if (cache.plan_identity != plan.identity() || cache.geometry_generation == 0u ||
       !aligned(cache.pair_data, alignof(double)) ||
       !aligned(cache.coordination_numbers, alignof(double)) ||
@@ -270,8 +270,8 @@ void prepare_weight_slice(const D4PlanData& data, const double* coordination, co
 }
 
 generativeqc_xtb_status_t prepare_weights(const D4PlanData& data, const double* coordination,
-                                    const double* charges, bool derivatives,
-                                    const D4Workspace& workspace, std::string& error) {
+                                          const double* charges, bool derivatives,
+                                          const D4Workspace& workspace, std::string& error) {
   const std::size_t atom_count = static_cast<std::size_t>(data.total_atoms);
   if (!finite_values(coordination, atom_count) || !finite_values(charges, atom_count)) {
     error = "D4 coordination numbers and charges must be finite";
@@ -492,9 +492,9 @@ std::size_t D4Plan::resident_bytes() const noexcept {
 const D4PlanData* D4Plan::identity() const noexcept { return data_.get(); }
 
 generativeqc_xtb_status_t make_d4_plan(std::int64_t batch_size, std::int64_t total_atoms,
-                                 const std::int64_t* atom_offsets,
-                                 const std::int32_t* atomic_numbers, D4Plan& plan,
-                                 std::string& error) {
+                                       const std::int64_t* atom_offsets,
+                                       const std::int32_t* atomic_numbers, D4Plan& plan,
+                                       std::string& error) {
   if (batch_size <= 0 || total_atoms <= 0 || !valid_count(batch_size) ||
       !valid_count(total_atoms) || atom_offsets == nullptr || atomic_numbers == nullptr ||
       atom_offsets[0] != 0 || atom_offsets[batch_size] != total_atoms) {
@@ -619,8 +619,8 @@ generativeqc_xtb_status_t make_d4_plan(std::int64_t batch_size, std::int64_t tot
 }
 
 generativeqc_xtb_status_t bind_d4_workspace(const D4Plan& plan, void* workspace,
-                                      std::size_t workspace_size, D4Workspace& view,
-                                      std::string& error) {
+                                            std::size_t workspace_size, D4Workspace& view,
+                                            std::string& error) {
   generativeqc_xtb_status_t status = validate_plan(plan, error);
   if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
     return status;
@@ -766,9 +766,10 @@ generativeqc_xtb_status_t update_d4_geometry_cache_cpu(
 }
 
 generativeqc_xtb_status_t evaluate_d4_two_body_cpu(const D4Plan& plan, const D4GeometryCache& cache,
-                                             const double* atomic_charges, double* energies,
-                                             double* atomic_potentials,
-                                             const D4Workspace& workspace, std::string& error) {
+                                                   const double* atomic_charges, double* energies,
+                                                   double* atomic_potentials,
+                                                   const D4Workspace& workspace,
+                                                   std::string& error) {
   generativeqc_xtb_status_t status = validate_plan(plan, error);
   if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
     return status;
@@ -987,26 +988,27 @@ generativeqc_xtb_status_t evaluate_d4_two_body_system_cpu(
   return GENERATIVEQC_XTB_STATUS_SUCCESS;
 }
 
-generativeqc_xtb_status_t add_d4_two_body_gradient_cpu(const D4Plan& plan, const D4GeometryCache& cache,
-                                                 const double* positions,
-                                                 const double* atomic_charges, double* gradients,
-                                                 const D4Workspace& workspace, std::string& error) {
+generativeqc_xtb_status_t add_d4_two_body_gradient_cpu(
+    const D4Plan& plan, const D4GeometryCache& cache, const double* positions,
+    const double* atomic_charges, double* gradients, const D4Workspace& workspace,
+    std::string& error) {
   return evaluate_shared_molecular_d4_component(plan, cache, positions, atomic_charges, true, false,
                                                 nullptr, gradients, workspace, error);
 }
 
 generativeqc_xtb_status_t evaluate_d4_atm_cpu(const D4Plan& plan, const D4GeometryCache& cache,
-                                        const double* positions, const double* atomic_charges,
-                                        double* energies, const D4Workspace& workspace,
-                                        std::string& error) {
+                                              const double* positions, const double* atomic_charges,
+                                              double* energies, const D4Workspace& workspace,
+                                              std::string& error) {
   return evaluate_shared_molecular_d4_component(plan, cache, positions, atomic_charges, false, true,
                                                 energies, nullptr, workspace, error);
 }
 
 generativeqc_xtb_status_t add_d4_atm_gradient_cpu(const D4Plan& plan, const D4GeometryCache& cache,
-                                            const double* positions, const double* atomic_charges,
-                                            double* gradients, const D4Workspace& workspace,
-                                            std::string& error) {
+                                                  const double* positions,
+                                                  const double* atomic_charges, double* gradients,
+                                                  const D4Workspace& workspace,
+                                                  std::string& error) {
   return evaluate_shared_molecular_d4_component(plan, cache, positions, atomic_charges, false, true,
                                                 nullptr, gradients, workspace, error);
 }
