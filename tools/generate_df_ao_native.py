@@ -15,14 +15,21 @@ from generativeqc_compiler.method.df_ao_source import (
     factor_programs,
 )
 from generativeqc_compiler.tensor import prepare_for_backend
-
-from tools.generate_rccsd_native import (
+from generativeqc_compiler.tensor.native_dynamic import (
     CudaKernelPool,
-    _cpu_function,
-    _cuda_program,
-    _required_function,
 )
-from tools.generate_uccsd_native import _work
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cpu_function as _cpu_function,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_work_query as _work,
+)
 
 
 def prepared() -> dict:

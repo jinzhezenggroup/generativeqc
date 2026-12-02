@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from generativeqc_compiler.cc.native_support import iteration_program
 from generativeqc_compiler.tensor import Node, Program
+from generativeqc_compiler.tensor import native_dynamic as dynamic
 from generativeqc_compiler.tensor.ir import (
     add,
     divide,
@@ -29,7 +31,7 @@ if TYPE_CHECKING:
 
 def test_kernel_pool_preserves_executable_contracts() -> None:
     """Names may share; arithmetic, layout, precision and reduction policy may not."""
-    pool = codegen.CudaKernelPool("probe")
+    pool = dynamic.CudaKernelPool("probe")
     occupied = IndexSpace("occupied", "occupied", 3)
     virtual = IndexSpace("virtual", "virtual", 3)
 
@@ -62,7 +64,7 @@ def test_kernel_pool_preserves_executable_contracts() -> None:
     assert batched != symbol and emitted
     for ownership in ({"emit_kernels": False}, {"kernel_prefix": "external"}):
         with pytest.raises(ValueError, match="ownership"):
-            codegen._cuda_program(
+            dynamic.emit_cuda_program(
                 Program({"out": add(left, right)}),
                 "runner",
                 "Output",
@@ -76,7 +78,7 @@ def test_kernel_pool_preserves_executable_contracts() -> None:
 )
 def test_kernel_pool_requires_a_valid_owner(owner: str) -> None:
     with pytest.raises(ValueError, match="owner"):
-        codegen.CudaKernelPool(owner)
+        dynamic.CudaKernelPool(owner)
 
 
 def test_identical_workers_in_distinct_units_link_and_execute(
@@ -88,7 +90,7 @@ def test_identical_workers_in_distinct_units_link_and_execute(
     node = add(source, source)
     units = []
     for owner in ("left_unit", "right_unit"):
-        symbol, kernel = codegen.CudaKernelPool(owner).emit(node)
+        symbol, kernel = dynamic.CudaKernelPool(owner).emit(node)
         unit = tmp_path / f"{owner}.cpp"
         unit.write_text(
             """
@@ -145,13 +147,13 @@ def test_shared_runners_preserve_values_arenas_and_node_errors(
         Program({"matrix": add(left, right), "energy": einsum("ij,ij->", left, right)}),
         Program({"matrix": add(squared, right), "energy": reduce_sum(squared, (0, 1))}),
     )
-    pool = codegen.CudaKernelPool("probe")
+    pool = dynamic.CudaKernelPool("probe")
     definitions = []
     cases = []
     for index, program in enumerate(programs):
-        definitions.append(codegen._required_function(program, f"required_{index}"))
+        definitions.append(dynamic.emit_required_function(program, f"required_{index}"))
         for variant in ("legacy", "shared"):
-            emitted = codegen._cuda_program(
+            emitted = dynamic.emit_cuda_program(
                 program,
                 f"{variant}_{index}",
                 "Outputs",
@@ -252,7 +254,7 @@ def test_shared_kernels_keep_signed_singular_and_invalid_index_errors(
     values = input_tensor("values", TensorSpec((occupied,), role="input"))
     mapping = input_tensor("map", TensorSpec((batch,), dtype="int64", role="input"))
     selection = runtime_indexed_select(values, ((0, mapping),), batch)
-    pool = codegen.CudaKernelPool("probe")
+    pool = dynamic.CudaKernelPool("probe")
     quotient_symbol, quotient_kernel = pool.emit(quotient)
     selection_symbol, selection_kernel = pool.emit(selection, batch_dim=True)
     unit = tmp_path / "errors.cpp"
@@ -337,12 +339,12 @@ def _kernel_paths(source: str, entry: str) -> tuple[tuple[str, ...], ...]:
 
 
 def _iteration_scalar_reductions() -> tuple[tuple[int, object], ...]:
-    program = codegen._prepare_production(
-        codegen.iteration_program(*codegen.REPRESENTATIVE), "cuda"
+    program = dynamic.prepare_production(
+        iteration_program(*dynamic.REPRESENTATIVE), "cuda"
     )
     return tuple(
         (number, node)
-        for number, node in enumerate(codegen._execution_nodes(program))
+        for number, node in enumerate(dynamic.execution_nodes(program))
         if not node.spec.indices and node.op in ("reduce", "einsum")
     )
 
@@ -353,14 +355,14 @@ def test_scalar_iteration_reduction_has_fixed_parallel_tree_and_serial_fallback(
     reductions = _iteration_scalar_reductions()
     assert reductions
     for number, node in reductions:
-        parallel = codegen._cuda_kernel(
+        parallel = dynamic.emit_cuda_kernel(
             node,
             number,
             "probe",
             {},
             parallel_scalar_reductions=True,
         )
-        serial = codegen._cuda_kernel(node, number, "probe_serial", {})
+        serial = dynamic.emit_cuda_kernel(node, number, "probe_serial", {})
 
         assert "const std::size_t reduction_count=" in parallel
         assert "if(reduction_count<32)" in parallel
@@ -401,7 +403,7 @@ def test_complete_orbital_scalar_kernel_declares_runtime_extent(
     tmp_path: Path, native_cxx: NativeCxx, operation: str, shared: bool
 ) -> None:
     """Compile the CuMetal branch and execute its real full-domain serial fallback."""
-    space = IndexSpace("complete", "orbital", codegen.REPRESENTATIVE_ORBITALS)
+    space = IndexSpace("complete", "orbital", dynamic.REPRESENTATIVE_ORBITALS)
     source = input_tensor("x", TensorSpec((Index("p", space),), role="input"))
     node = (
         reduce_sum(source, (0,))
@@ -409,12 +411,12 @@ def test_complete_orbital_scalar_kernel_declares_runtime_extent(
         else einsum("p,p->", source, source)
     )
     if shared:
-        symbol, kernel = codegen.CudaKernelPool("complete").emit(
+        symbol, kernel = dynamic.CudaKernelPool("complete").emit(
             node, parallel_scalar_reductions=True
         )
     else:
         symbol = "complete_node_0"
-        kernel = codegen._cuda_kernel(
+        kernel = dynamic.emit_cuda_kernel(
             node, 0, "complete", {}, parallel_scalar_reductions=True
         )
     arguments = ",".join(

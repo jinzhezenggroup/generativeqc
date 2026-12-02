@@ -837,6 +837,10 @@ macro(generativeqc_register_host_generated_sources target)
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/cc_denominators.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/complexity.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/materialization.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_dynamic.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_dynamic_common.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_dynamic_cpu.py"
+       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_dynamic_cuda.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/optimize.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py")
   set(GENERATIVEQC_GFN2_SDQ_CPU_HEADER
@@ -895,11 +899,10 @@ macro(generativeqc_register_host_generated_sources target)
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_ao_native.py"
     OUTPUTS "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_ao_source.hpp"
     DEPENDS ${GENERATIVEQC_RCCSD_GENERATOR_INPUTS}
-      "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_uccsd_native.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/df_ao_source.py"
     ARGS --cpu-header "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_ao_source.hpp")
 
-  # The DF families share the existing RCCSD emitter. Their CPU queries
+  # The DF families share the dynamic TensorIR backend. Their CPU queries
   # also own exact admission sizes for CUDA; generate once for both backends.
   foreach(_df_family IN ITEMS native core hoisted spectator_pairs)
     if(_df_family STREQUAL "native")
@@ -916,7 +919,6 @@ macro(generativeqc_register_host_generated_sources target)
         "${CMAKE_CURRENT_BINARY_DIR}/generated/${_df_prefix}_cuda.cuh"
         "${CMAKE_CURRENT_BINARY_DIR}/generated/${_df_prefix}_cuda.cu"
       DEPENDS ${GENERATIVEQC_RCCSD_GENERATOR_INPUTS}
-        "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_rccsd_native.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_ccsd_native.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_ccsd_core.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_ccsd_hoisted.py"
@@ -932,8 +934,6 @@ macro(generativeqc_register_host_generated_sources target)
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_cc_source_cuda.cuh"
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_cc_source_cuda.cu"
     DEPENDS ${GENERATIVEQC_RCCSD_GENERATOR_INPUTS}
-      "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_rccsd_native.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_ccsd_hoisted.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_ccsd_core.py"
     ARGS ${_generativeqc_native_arena_args} --output-dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
   if(GENERATIVEQC_ENABLE_CUDA)
@@ -952,8 +952,6 @@ macro(generativeqc_register_host_generated_sources target)
     DEPENDS ${GENERATIVEQC_RCCSD_GENERATOR_INPUTS}
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/rhf_orbital_response.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/rhf_orbital_preconditioner.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_rccsd_native.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_df_ccsd_hoisted.py"
     ARGS ${_generativeqc_native_arena_args} --output-dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
   if(GENERATIVEQC_ENABLE_CUDA)
     target_sources(${target} PRIVATE

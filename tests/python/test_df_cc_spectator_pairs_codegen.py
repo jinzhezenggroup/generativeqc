@@ -21,17 +21,21 @@ from generativeqc_compiler.tensor import (
     execute,
     input_tensor,
 )
+from generativeqc_compiler.tensor.native_dynamic import (
+    dim_expr as _dim,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_ordered_batch_accumulation as ordered_batch_accumulation,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    uses_occupied_pairs as _uses_occupied_pairs,
+)
 from test_df_cc_native_solver import _case
 from test_df_cc_spectator_pairs import _summands
 
 from tools import generate_df_ccsd_spectator_pairs as generator
 from tools.generate_df_ccsd_core import cuda_header as core_cuda_header
 from tools.generate_df_ccsd_hoisted import cuda_header as hoisted_cuda_header
-from tools.generate_rccsd_native import (
-    _dim,
-    _uses_occupied_pairs,
-    ordered_batch_accumulation,
-)
 
 ROOT = Path(__file__).resolve().parents[2]
 

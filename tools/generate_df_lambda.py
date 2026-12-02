@@ -28,24 +28,38 @@ from generativeqc_compiler.tensor.iteration_reuse import (
     analyze_iteration_reuse,
     invariant_frontier,
 )
-from generativeqc_compiler.tensor.program import node_hashes
-
-from tools.generate_df_ccsd_core import programs as core_programs
-from tools.generate_df_ccsd_hoisted import contraction_query
-from tools.generate_df_ccsd_native import programs as virtual_programs
-from tools.generate_rccsd_native import (
+from generativeqc_compiler.tensor.native_dynamic import (
     REPRESENTATIVE,
     CudaKernelPool,
-    _cuda_program,
-    _packed_batched_matrix_gemm,
-    _packed_matrix_gemm,
-    _required_function,
-    _size,
     add_cross_size_arena_argument,
     cross_size_arena_candidate,
     cross_size_arena_selected,
-    ordered_batch_accumulation,
 )
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_contraction_query as contraction_query,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_ordered_batch_accumulation as ordered_batch_accumulation,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    packed_matrix_gemm as _packed_matrix_gemm,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    size_expr as _size,
+)
+from generativeqc_compiler.tensor.program import node_hashes
+
+from tools.generate_df_ccsd_core import programs as core_programs
+from tools.generate_df_ccsd_native import programs as virtual_programs
 
 if typing.TYPE_CHECKING:
     from generativeqc_compiler.tensor import Program

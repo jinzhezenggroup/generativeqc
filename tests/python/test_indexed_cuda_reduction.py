@@ -31,9 +31,16 @@ from generativeqc_compiler.tensor.indexed_cuda_reduction import (
     plan_indexed_reduction,
 )
 from generativeqc_compiler.tensor.interpreter import execute
+from generativeqc_compiler.tensor.native_dynamic import (
+    dim_expr as _dim,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
+)
 from generativeqc_compiler.tensor.program import Program
-
-from tools.generate_rccsd_native import _cuda_program, _dim, _required_function
 
 
 def emission(schedule: IndexedReductionSchedule | None = None) -> tuple[str, str, str]:

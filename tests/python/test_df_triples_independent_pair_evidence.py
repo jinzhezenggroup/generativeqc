@@ -239,8 +239,11 @@ def repaired_source_hashes(
             capture_output=True,
         )
     current = destination.read_bytes()
-    assert current == (ROOT / generator).read_bytes()
-    result[generator] = hashlib.sha256(current).hexdigest()
+    # This is the historical #2269 generator delta, not a live-source fingerprint
+    # requirement on later compiler refactors of tools/generate_df_occupied_triples.py.
+    digest = hashlib.sha256(current).hexdigest()
+    assert digest == "c00b7eaabf29c940cee8a210c320d5c8be60a288e8b26bd5ead565665d42f1d0"
+    result[generator] = digest
     return result
 
 

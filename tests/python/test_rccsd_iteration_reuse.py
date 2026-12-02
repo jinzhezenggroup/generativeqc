@@ -13,8 +13,12 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 from _cc_owner_test_support import compile_owner, write_df_cpu_headers
+from generativeqc_compiler.cc.native_support import (
+    iteration_program,
+    iteration_reuse_plan,
+)
+from generativeqc_compiler.tensor import native_dynamic as dynamic
 
-from tools import generate_rccsd_native as codegen
 from tools.generativeqc_cc.oracle import DeterminantOracle, dense_feeds, random_case
 
 if TYPE_CHECKING:
@@ -24,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _program(backend: str) -> Program:
-    return codegen._prepare_production(codegen.iteration_program(2, 3), backend)
+    return dynamic.prepare_production(iteration_program(2, 3), backend)
 
 
 @pytest.mark.parametrize("cross_size", [False, True])
@@ -32,20 +36,18 @@ def test_shared_plan_retained_slots_exclude_every_dynamic_write(
     cross_size: bool,
 ) -> None:
     cpu, cuda = (_program(backend) for backend in ("cpu", "cuda"))
-    plans = [codegen._iteration_reuse_plan(program) for program in (cpu, cuda)]
+    plans = [iteration_reuse_plan(program) for program in (cpu, cuda)]
     assert plans[0].identity == plans[1].identity
     assert len(plans[0].invariant_nodes) > 0
     arenas = []
     for program, plan in zip((cpu, cuda), plans, strict=True):
-        nodes = codegen._execution_nodes(program)
+        nodes = dynamic.execution_nodes(program)
         numbers = {node: number for number, node in enumerate(nodes)}
-        with codegen.cross_size_arena_candidate(cross_size):
-            arena = codegen._arena_plan(program, retained_nodes=plan.invariant_nodes)
-            unretained = codegen._arena_plan(program)
+        with dynamic.cross_size_arena_candidate(cross_size):
+            arena = dynamic.arena_plan(program, retained_nodes=plan.invariant_nodes)
+            unretained = dynamic.arena_plan(program)
         # Retained owners keep their established exclusive layout in either mode.
-        assert arena == codegen._arena_plan(
-            program, retained_nodes=plan.invariant_nodes
-        )
+        assert arena == dynamic.arena_plan(program, retained_nodes=plan.invariant_nodes)
         arenas.append(arena)
         pinned = {arena.node_slots[numbers[node]] for node in plan.invariant_nodes}
         assert len(pinned) == len(plan.invariant_nodes)
@@ -71,22 +73,20 @@ def test_shared_plan_retained_slots_exclude_every_dynamic_write(
             )
     assert arenas[0] == arenas[1]
     with pytest.raises(ValueError, match="conventional"):
-        codegen._iteration_reuse_plan(
-            codegen.iteration_program(2, 3, external_virtual_correction=True)
-        )
+        iteration_reuse_plan(iteration_program(2, 3, external_virtual_correction=True))
 
 
 def test_cuda_phase_launches_use_the_same_proof_and_keep_prepare_errors() -> None:
     program = _program("cuda")
-    plan = codegen._iteration_reuse_plan(program)
-    nodes = codegen._execution_nodes(program)
+    plan = iteration_reuse_plan(program)
+    nodes = dynamic.execution_nodes(program)
     numbers = {node: number for number, node in enumerate(nodes)}
     expected = {
         "prepare": {numbers[node] for node in plan.invariant_nodes},
         "dynamic": {numbers[node] for node in plan.dynamic_nodes},
     }
     for phase, output in (("prepare", "void"), ("dynamic", "DeviceIterationOutputs")):
-        emitted = codegen._cuda_program(
+        emitted = dynamic.emit_cuda_program(
             program,
             "iteration_reuse_" + phase,
             output,
@@ -129,9 +129,9 @@ def _case_source(o: int, v: int) -> str:
     d2 = d1[:, None, :, None] + d1[None, :, None, :]
     feeds.update(d1=d1, d2=d2)
     oracle = DeterminantOracle(f, g, o)
-    plan = codegen._iteration_reuse_plan(_program("cpu"))
+    plan = iteration_reuse_plan(_program("cpu"))
     retained = sum(
-        math.prod({"o": o, "v": v}[codegen._dim(i)] for i in node.spec.indices)
+        math.prod({"o": o, "v": v}[dynamic.dim_expr(i)] for i in node.spec.indices)
         for node in plan.invariant_nodes
     )
     lines = [f"static void case_{o}_{v}(){{", f"Problem p; p.nocc={o};p.nvir={v};"]

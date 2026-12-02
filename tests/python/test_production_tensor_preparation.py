@@ -65,11 +65,14 @@ def test_cuda_planner_runs_exact_shared_preparation_before_lowering() -> None:
 
 def test_production_generators_cannot_restore_private_optimizer_bypasses() -> None:
     rccsd = (ROOT / "tools/generate_rccsd_native.py").read_text()
+    dynamic_common = (
+        ROOT / "python/generativeqc_compiler/tensor/native_dynamic_common.py"
+    ).read_text()
     mp2 = (ROOT / "tools/generate_mp2_native.py").read_text()
 
     assert '"optimize": lambda program: program' not in rccsd
-    assert "prepare_for_backend" in rccsd
-    assert rccsd.count("_prepare_production(") >= 12
+    assert "prepare_for_backend" in dynamic_common
+    assert rccsd.count("prepare_production(") >= 12
 
     assert "prepare_for_backend" in mp2
     assert mp2.count("prepare_for_backend(") >= 2

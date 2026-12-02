@@ -20,13 +20,14 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     transpose,
 )
+from generativeqc_compiler.tensor.native_dynamic import (
+    packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    packed_matrix_gemm as _packed_matrix_gemm,
+)
 from test_df_cc_auxiliary_reduction import _contraction_terms
 from test_df_cc_native_solver import _case
-
-from tools.generate_rccsd_native import (
-    _packed_batched_matrix_gemm,
-    _packed_matrix_gemm,
-)
 
 
 def _operand(name: str, labels: str, dimensions: dict[str, int]) -> Node:

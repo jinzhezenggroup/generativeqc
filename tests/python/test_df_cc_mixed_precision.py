@@ -16,17 +16,21 @@ from generativeqc_compiler.cc.df_mixed_precision import (
     auxiliary_warmup_program,
 )
 from generativeqc_compiler.tensor import describe_precision, execute
+from generativeqc_compiler.tensor.native_dynamic import (
+    arena_plan as _arena_plan,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    cross_size_arena_candidate,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
 from test_df_cc_native_solver import _case, _run, _stream
 from test_df_cc_native_solver import solver_probe as _solver_probe
 
 from tools.generate_df_ccsd_hoisted import (
     batched_auxiliary_program,
     mixed_auxiliary_program,
-)
-from tools.generate_rccsd_native import (
-    _arena_plan,
-    _cuda_program,
-    cross_size_arena_candidate,
 )
 
 solver_probe = _solver_probe

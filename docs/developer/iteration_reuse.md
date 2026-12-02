@@ -79,8 +79,8 @@ scratch floor, so reducing the uncached layout cannot refuse the existing cache.
 
 Native source qualification selects it with
 `tools/generate_rccsd_native.py --cross-size-arena`. Generate matching CPU capacity
-headers and CUDA sources in the same scope. Imported DF emitters can use
-`tools.generate_rccsd_native.cross_size_arena_candidate()` around **all** associated
+headers and CUDA sources in the same scope. Imported DF emitters use
+`generativeqc_compiler.tensor.native_dynamic.cross_size_arena_candidate()` around **all** associated
 headers and sources. Never combine smaller capacity queries with baseline pointer
 assignments. Storage identity uses schema v2 for maximum-product capacities;
 scientific equation identities are unchanged. Standalone CLI generation without

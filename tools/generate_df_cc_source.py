@@ -24,18 +24,27 @@ from generativeqc_compiler.mp2.equations import (
     df_energy_response_program,
 )
 from generativeqc_compiler.tensor.cuda_gemm import gemm_contract
-from generativeqc_compiler.tensor.scaled_arithmetic import emit_scaled_bilinear
-
-from tools.generate_df_ccsd_hoisted import contraction_query
-from tools.generate_rccsd_native import (
+from generativeqc_compiler.tensor.native_dynamic import (
     REPRESENTATIVE,
-    _cpu_function,
-    _cuda_program,
-    _label_dims,
-    _required_function,
     add_cross_size_arena_argument,
     cross_size_arena_candidate,
 )
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_contraction_query as contraction_query,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cpu_function as _cpu_function,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    label_dims as _label_dims,
+)
+from generativeqc_compiler.tensor.scaled_arithmetic import emit_scaled_bilinear
 
 RESPONSE_INPUTS = (
     *PHYSICAL_FACTORS,

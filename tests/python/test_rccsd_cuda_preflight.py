@@ -5,8 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-
-from tools.generate_rccsd_native import canonical_denominators_cpp
+from generativeqc_compiler.method.cc_denominators import canonical_denominators_cpp
 
 ROOT = Path(__file__).resolve().parents[2]
 
