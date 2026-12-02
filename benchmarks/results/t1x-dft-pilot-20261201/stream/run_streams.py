@@ -14,8 +14,10 @@ Usage: python -I run_streams.py CAMPAIGN_CONFIG.json INPUT_DIR BASIS_DIR BLOCK M
 G4P_CONV is 'default' or 'CONV_TOL:CONV_TOL_GRAD' for the GPU4PySCF arms.
 GQC_CONV=<energy_tolerance>:<density_tolerance> tightens the GenerativeQC arms (tune reference only).
 RESIDUALS=1 adds the post-call GPU4PySCF residual diagnostics (tune only).
+NLC_GRID=<level> sets an explicit VV10 grid level for methods with VV10.
 WARMUP=1 computes each stream's uncounted warm-up structure first (measure).
 THREADS=<n> replaces the single math thread for every arm (thread check only).
+STEP_SAMPLER=1 admits an output root already containing the chain's nvidia-smi.csv.
 CACHE_ROOT=<dir> keeps one persistent cache directory per arm across streams,
 so every process after the first of an arm starts with warm kernel caches.
 """
@@ -40,7 +42,11 @@ def main() -> int:
     arms = arm_list.split(",")
     config = json.loads(Path(config_path).read_text())
     inputs, basis, out_root = Path(inputs), Path(basis), Path(out_root)
-    out_root.mkdir(parents=True, exist_ok=False)
+    if os.environ.get("STEP_SAMPLER") == "1":
+        if not out_root.is_dir() or {path.name for path in out_root.iterdir()} != {"nvidia-smi.csv"}:
+            raise ValueError(f"expected a new step output directory with only nvidia-smi.csv: {out_root}")
+    else:
+        out_root.mkdir(parents=True, exist_ok=False)
     streams = selected or (inputs / f"{block}-streams.txt").read_text().split()
     rows = []
     for index, stream in enumerate(streams):
@@ -67,6 +73,8 @@ def main() -> int:
                     "--ids", str(inputs / "ids" / f"{name}.txt"),
                     "--orbital-basis", str(basis / ORBITAL), "--aux-basis", str(basis / AUXILIARY),
                     "--grid-level", grid, "--gates", gates, "--out", str(out), "--repeat-first"]
+            if os.environ.get("NLC_GRID"):
+                argv += ["--nlc-grid-level", os.environ["NLC_GRID"]]
             if "energy" in flags:
                 argv.append("--energy-only")
             if engine == "gpu4pyscf" and g4p_conv != "default":
@@ -89,7 +97,7 @@ def main() -> int:
                          "arm_process_index": sum(1 for r in rows if r["arm"] == arm)})
             (out_root / "runs.json").write_text(json.dumps(rows, indent=1) + "\n")
             print("RUN", json.dumps(rows[-1]), flush=True)
-    return 0
+    return int(any(row["returncode"] for row in rows))
 
 
 if __name__ == "__main__":

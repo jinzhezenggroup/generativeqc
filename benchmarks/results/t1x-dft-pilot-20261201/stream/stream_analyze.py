@@ -65,7 +65,7 @@ def load(root: Path) -> dict:
         stream_name, arm = summary_path.parent.name.split("--")
         summary = json.loads(summary_path.read_text())
         records = [json.loads(line) for line in (summary_path.parent / "records.jsonl").read_text().splitlines()]
-        arms[arm][summary["stream"]] = {"summary": summary,
+        arms[arm][summary["stream"]] = {"summary": summary, "directory": summary_path.parent, "records": records,
                                         "production": [r for r in records if r["role"] == "production"]}
     return arms
 

@@ -253,6 +253,8 @@ build, rounded up to one significant digit. With the GPU4PySCF values above
 that gives 2e-3 Eh at level 3 and 4e-4 Eh at level 5; the GenerativeQC ωB97X
 values enter when they exist.
 
+For the formal measurement, this rule uses the tune maximum of the formal method (see the draft below).
+
 ## Estimates (`stream/stream_analyze.py`)
 
 With N_b published configurations and R_b published reactions in bin b, and
@@ -305,3 +307,53 @@ GenerativeQC `1cb7b7b16` does not run ωB97X on CUDA
 lowerer`). Tune-block work at this revision uses GPU4PySCF for ωB97X and both
 engines for B3LYP and ωB97M-V. The measure block waits for the CUDA ωB97X
 endpoint and uses the master revision that carries it.
+
+## Functional for the formal measurement (2026-12-02)
+
+**Draft.** The user chose ωB97M-V/6-31G(d) on 2026-12-02, before any measure-block
+data existed. GenerativeQC's CUDA ωB97X cannot yet compute forces for 6-31G(d).
+Open PR #3420 covers energies and s/p Direct forces only, and issue #3444
+tracks spherical-d forces and density fitting. ωB97M-V is the range-separated
+hybrid available on GPU in both programs. Endpoint availability determined
+the choice independently of tune-block throughput ratios. The scripts take
+the method as an argument, so ωB97X can use the same protocol once its CUDA
+force endpoint is available.
+
+### VV10 grid
+
+Set the Treutler VV10 grid explicitly to level 3 in both programs at both XC
+levels. Record the requested level and resolved grid for each arm, including
+the first-structure point count and its source. GPU4PySCF reports its
+post-pruning point count. Counts are TBD.
+
+### Quality gates and engine-agreement caps
+
+G3 is fixed at 1e-8 Eh/Bohr. Freeze G4 separately at each XC level by doubling
+the largest tune-block net torque across all four arms and rounding up to
+one significant digit. At each XC level and for each J/K treatment, double
+the largest absolute energy difference and the largest absolute force-component
+difference between the two engines on the tune block. Round each up to one
+significant digit. G4 thresholds and agreement caps are TBD.
+
+Report agreement and cap exceedances by structure ID for the full measure
+block. If either engine fails to return a G1-converged result, report
+agreement as unavailable for that structure. Exceeding a cap leaves the
+label's QC status unchanged.
+
+### Device memory
+
+Record each process's GPU memory after each structure and the peak per arm
+and stream. Also record device-wide sampled peaks within the stream's wall
+interval when sampler data are available. Report observed jumps by structure
+ID, including any jump like the earlier C6H12O/rxn5941 increase. Peaks and
+observed jumps are TBD.
+
+### Reference program
+
+Use a fresh GPU4PySCF 1.9.3 installation with gpu4pyscf-libxc 0.9.0,
+CuPy 14.2.0, PySCF 2.15.1, and cutensor-cu12 2.8.1. The re-tune is this
+stack's tune pass.
+
+### GenerativeQC build
+
+Use origin/master at `9d0b83c23`. Run the re-tune on this build.
