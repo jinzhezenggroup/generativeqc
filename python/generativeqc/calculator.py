@@ -1562,17 +1562,27 @@ class Calculator:
                 )
             )
         cpu_direct_semilocal_force = qualified_direct_semilocal_context(self)
-        self._cuda_libxc_recipe = (
-            self._device_name == "cuda"
-            and self._ks_options is not None
-            and find_host_range_point(self._ks_options.execution_plan) is not None
+        libxc_point = (
+            find_host_range_point(self._ks_options.execution_plan)
+            if self._device_name == "cuda" and self._ks_options is not None
+            else None
+        )
+        self._cuda_libxc_recipe = libxc_point is not None
+        wb97x_df = (
+            libxc_point is not None
+            and libxc_point.plan.method.identifier == "WB97X"
+            and self._ks_options.method_ir.spin == "unpolarized"
+            and density_fitting_mode == _native.DENSITY_FITTING_CUDA
+            and self._auxiliary_basis is not None
+            and self._representation_name == "spherical"
+            and self._dispersion_method_ir is None
         )
         automatic_cuda_force = False
         if (
             (self._automatic_libxc_name is not None or self._cuda_libxc_recipe)
             and self._device_name == "cuda"
             and self._precision_mode == _native.PRECISION_FP64
-            and density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and (density_fitting_mode == _native.DENSITY_FITTING_NONE or wb97x_df)
             and self._ks_options.xc_schedule == "device_fused"
             and not basis_has_ecp
         ):
@@ -1587,6 +1597,12 @@ class Calculator:
                 energy_tolerance=self._energy_tolerance,
                 density_tolerance=self._density_tolerance,
                 screening_tolerance=self._screening_tolerance,
+                fitted=(
+                    self._density_fitting_memory_budget_bytes,
+                    self._density_fitting_relative_threshold,
+                )
+                if wb97x_df
+                else None,
             )
         semilocal_force = (
             (
@@ -1725,6 +1741,7 @@ class Calculator:
                         or cuda_nonlocal_force
                     )
                 )
+                or (wb97x_df and automatic_cuda_force)
                 or density_fitted_force
                 or (
                     self._ks_options is not None

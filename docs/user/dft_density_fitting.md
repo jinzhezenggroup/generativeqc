@@ -56,12 +56,6 @@ the independent provider streams with device events, without a successful-path
 host fence during SCF. A cross-provider occupied-factor force response orders
 the producer before entering its synchronous derivative consumer.
 
-CUDA `wb97x-rks` with `density_fitting="cuda"` uses complete RI-J/K for
-energy with an explicit all-electron spherical auxiliary basis through g and
-all-electron spherical orbital shells through d. Both radial fits are required
-under this selector. `GENERATIVEQC_DF_RANGE_EXCHANGE` controls the established
-ωB97M-V and range-PBE routes.
-
 With complete RI-J/K selected for ωB97M-V, FP64 CPU and CUDA analytic-force implementations
 differentiate both fitted operators, including auxiliary-center and metric
 response, self-consistent VV10, Pulay and moving-grid response. Admission follows
@@ -72,6 +66,21 @@ automatic mixed precision. Full-range DF forces
 continue to differentiate the same auxiliary basis and Coulomb metric used by
 the energy, including auxiliary-center and metric response. This interface does not change
 the selected functional or grid.
+
+## CUDA WB97X RKS
+
+`PrecisionCalculator(method="wb97x-rks", device="cuda", density_fitting="cuda",
+basis_representation="spherical", basis=orbital, auxiliary_basis=jkfit)` uses
+complete RI-J/K for strict-FP64 energies and analytic forces. Supply an
+all-electron spherical orbital basis through d, such as 6-31G(d), and an explicit
+all-electron spherical auxiliary basis through g, such as def2-universal-JKFIT
+for H, C, N and O. The force differentiates both radial fits, including the
+three-center integrals, metric and auxiliary-center motion, together with the
+one-electron, Pulay and moving-grid terms. Both metrics must admit first-order
+response at the selected cutoff. Use `density_fitting="none"` with the orbital
+basis alone for exact Direct J/K.
+
+## Radial exchange controls for ωB97M-V and range PBE
 
 `GENERATIVEQC_DF_RANGE_EXCHANGE=direct` explicitly selects the mixed
 scheme: full-range DF J/K plus exact Direct LR. `auto`, `df` and `direct` are
