@@ -5,7 +5,6 @@ import json
 import os
 from collections.abc import Callable
 from dataclasses import asdict
-from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +12,7 @@ import numpy as np
 import pytest
 from generativeqc import Calculator, GridSpec, KsOptions, _native
 from generativeqc._ks_snapshot import NativeKsSnapshot
+from generativeqc._model_resolution import _basis_pack
 from test_dft_batch import restore_snapshots, warm_snapshot
 
 pytestmark = pytest.mark.skipif(
@@ -23,10 +23,7 @@ pytestmark = pytest.mark.skipif(
 
 def oracle_basis(basis: str) -> dict:
     """Return bundled coefficients for independent PySCF overlap integration."""
-    pack = json.loads(
-        files("generativeqc").joinpath("data/basis_pack.json").read_text()
-    )
-    elements = pack["bases"][basis]["elements"]
+    elements = _basis_pack()["bases"][basis]["elements"]
     return {
         symbol: [
             [

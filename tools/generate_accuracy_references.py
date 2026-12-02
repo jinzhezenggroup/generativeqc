@@ -53,9 +53,7 @@ def generate(destination: Path) -> dict[str, typing.Any]:
                 root / "tools/generativeqc_numerics/fixtures.py"
             ),
             "libcint_sha256": file_hash(libcint),
-            "basis_pack_sha256": file_hash(
-                root / "python/generativeqc/data/basis_pack.json"
-            ),
+            "basis_pack_sha256": file_hash(root / "data/basis_pack.json"),
             "purpose": "independent held-out HF accuracy references",
         }
         destination.mkdir(parents=True, exist_ok=True)

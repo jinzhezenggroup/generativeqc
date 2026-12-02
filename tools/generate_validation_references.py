@@ -204,9 +204,7 @@ def _generate(destination: Path, compare: Path | None = None) -> dict:
             ROOT / "tools/generativeqc_validation/fixtures.py"
         ),
         "libcint_sha256": file_hash(libcint),
-        "basis_pack_sha256": file_hash(
-            ROOT / "python/generativeqc/data/basis_pack.json"
-        ),
+        "basis_pack_sha256": file_hash(ROOT / "data/basis_pack.json"),
         "purpose": "independent test/reference generation only",
     }
     destination.mkdir(parents=True, exist_ok=True)

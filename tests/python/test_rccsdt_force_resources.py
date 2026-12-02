@@ -69,9 +69,9 @@ def test_native_force_exact_cap_and_nested_live_allocations(
                     ROOT / "tests/reference_data/cc/gradients/ch4_degenerate.json"
                 ).read_text()
             )["inputs"]
-        elements = json.loads(
-            (ROOT / "python/generativeqc/data/basis_pack.json").read_text()
-        )["bases"]["sto-3g"]["elements"]
+        elements = json.loads((ROOT / "data/basis_pack.json").read_text())["bases"][
+            "sto-3g"
+        ]["elements"]
         numbers = [{"H": 1, "C": 6, "O": 8}[z] for z, _ in atoms]
         inputs = {
             "atomic_numbers": numbers,

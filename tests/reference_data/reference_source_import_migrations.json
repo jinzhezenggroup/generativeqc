@@ -1,14 +1,14 @@
 {
   "schema": "generativeqc.reference-source-import-migrations.v1",
   "source_base_commit": "09820aade255ab42c5d4a17fe90d080621f8e93b",
-  "scope": "Exact reviewed import and GenerativeQC identifier/path/schema rename; no new reference execution, numerical values or historical archive identity. Unlisted source changes remain rejected.",
+  "scope": "Exact reviewed import and GenerativeQC identifier/path/schema migrations, including the bundled basis pack path in fresh exporter metadata; no new reference execution, numerical values or historical archive identity. Unlisted source changes remain rejected.",
   "normalization": "Current non-import AST is fingerprinted exactly, including renamed literals and paths; remove only Import/ImportFrom nodes and empty Python-version-specific type_params fields.",
   "sources": [
     {
       "path": "tools/generate_accuracy_references.py",
       "historical_sha256": "a21a587f51f954ef12742482d0f0a9a97a30714136f9fe16921c664b33993b45",
-      "current_sha256": "58122d600708cd854b21f355eee4c42b5b03c6fb0aee2b93eb16dee11b16d3bd",
-      "non_import_ast_sha256": "486398b0c5d68e6ecc55c108986ef4eb024b606005e3aa8a241ee1620ffd3fe5",
+      "current_sha256": "7f3f1817d05ea55a7d23483960c065920772a7cd5f76f33d72cfbbd76ff5eb81",
+      "non_import_ast_sha256": "edd0e020e3cf7f29c519b08d2dd6ffb5794b9bfc18f45e281ec3e9ebee1d2f79",
       "removed_imports": [
         "from tools.generativeqc_validation.schema import canonical_hash, file_hash"
       ],
@@ -45,8 +45,8 @@
     {
       "path": "tools/generate_validation_references.py",
       "historical_sha256": "210765088eda3366537b0e7baefb89dacc634ee82b032bf972bf991475168b3e",
-      "current_sha256": "798e5e696b23a0721fc5840505748c094a8d4a68011dd8dfa9db044e3c5f450b",
-      "non_import_ast_sha256": "ed1ffc1f5f09bcd43bfd860c733b0354ed57c29b678aa6814550b9b9e35e1fb4",
+      "current_sha256": "c9cb72eea54d6fe8da615621bdf17dc80ba3a7ef53d5fb298c1db70dcf5d5079",
+      "non_import_ast_sha256": "769e8a4785ceb3c96f06942c9614d7b91502835a1d0ad1ce796c49b0fb5ff1eb",
       "removed_imports": [
         "from tools.generativeqc_validation.schema import block_error, canonical_hash, file_hash"
       ],
@@ -69,8 +69,8 @@
     {
       "path": "tools/generativeqc_validation/fixtures.py",
       "historical_sha256": "7259560d24fbb675e3e527678ccf058ec6bb417116349170381d16b1979baef5",
-      "current_sha256": "c14325583b310da2623e822f6ca3cefeb9e5a24bed4c3d87efb6fab19f780b4f",
-      "non_import_ast_sha256": "e0c0162202ca4f96c572ed2c3eaa7f55a774e07111bc9523ef3c9f85b142c503",
+      "current_sha256": "3356ac57a9e2eccf9de508b5ffdb7588cf57e789528ae9239b176a1a3f1dd09a",
+      "non_import_ast_sha256": "22edb1bab449c392f8e07e3db54b3a1e773a176c555dd0550f175520c1a4c9c3",
       "removed_imports": [
         "from .schema import canonical_hash"
       ],
@@ -108,6 +108,36 @@
         "from generativeqc_compiler.cc.triples import triples_energy"
       ],
       "source_base_commit": "99c1193b4365fe80e63cdeb49441373ab7e7bb56"
+    },
+    {
+      "path": "tools/generate_accuracy_references.py",
+      "historical_sha256": "58122d600708cd854b21f355eee4c42b5b03c6fb0aee2b93eb16dee11b16d3bd",
+      "current_sha256": "7f3f1817d05ea55a7d23483960c065920772a7cd5f76f33d72cfbbd76ff5eb81",
+      "non_import_ast_sha256": "edd0e020e3cf7f29c519b08d2dd6ffb5794b9bfc18f45e281ec3e9ebee1d2f79",
+      "removed_imports": [],
+      "added_imports": [],
+      "source_base_commit": "630b8e4662818b502bb08cbaf8306433606c16e0",
+      "migration_kind": "basis-pack-path-only"
+    },
+    {
+      "path": "tools/generate_validation_references.py",
+      "historical_sha256": "798e5e696b23a0721fc5840505748c094a8d4a68011dd8dfa9db044e3c5f450b",
+      "current_sha256": "c9cb72eea54d6fe8da615621bdf17dc80ba3a7ef53d5fb298c1db70dcf5d5079",
+      "non_import_ast_sha256": "769e8a4785ceb3c96f06942c9614d7b91502835a1d0ad1ce796c49b0fb5ff1eb",
+      "removed_imports": [],
+      "added_imports": [],
+      "source_base_commit": "630b8e4662818b502bb08cbaf8306433606c16e0",
+      "migration_kind": "basis-pack-path-only"
+    },
+    {
+      "path": "tools/generativeqc_validation/fixtures.py",
+      "historical_sha256": "c14325583b310da2623e822f6ca3cefeb9e5a24bed4c3d87efb6fab19f780b4f",
+      "current_sha256": "3356ac57a9e2eccf9de508b5ffdb7588cf57e789528ae9239b176a1a3f1dd09a",
+      "non_import_ast_sha256": "22edb1bab449c392f8e07e3db54b3a1e773a176c555dd0550f175520c1a4c9c3",
+      "removed_imports": [],
+      "added_imports": [],
+      "source_base_commit": "630b8e4662818b502bb08cbaf8306433606c16e0",
+      "migration_kind": "basis-pack-path-only"
     }
   ]
 }

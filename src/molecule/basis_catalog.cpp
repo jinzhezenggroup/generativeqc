@@ -15,12 +15,16 @@ constexpr char normalized_basis_character(char value) noexcept {
 }
 
 const basis_generated::BasisRow* find_basis(std::string_view name) noexcept {
+  const auto matches = [name](std::string_view candidate) {
+    return std::equal(name.begin(), name.end(), candidate.begin(), candidate.end(),
+                      [](char selector, char canonical) {
+                        return normalized_basis_character(selector) == canonical;
+                      });
+  };
   for (const auto& basis : basis_generated::kBases)
-    if (std::equal(name.begin(), name.end(), basis.name.begin(), basis.name.end(),
-                   [](char selector, char canonical) {
-                     return normalized_basis_character(selector) == canonical;
-                   }))
-      return &basis;
+    if (matches(basis.name)) return &basis;
+  for (const auto& alias : basis_generated::kAliases)
+    if (matches(alias.name)) return &basis_generated::kBases[alias.basis_index];
   return nullptr;
 }
 

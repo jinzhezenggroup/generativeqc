@@ -100,14 +100,22 @@ class RuntimeTests(unittest.TestCase):
         )
 
     def test_builtin_basis_aliases_share_cli_topology_identity(self) -> None:
-        alias = self.resources("--basis", "STO_3G")
-        canonical = self.resources("--basis", "sto-3g")
-        self.assertEqual(alias.returncode, 0, alias.stderr)
-        self.assertEqual(canonical.returncode, 0, canonical.stderr)
-        self.assertEqual(
-            json.loads(alias.stdout)["topology_identity"],
-            json.loads(canonical.stdout)["topology_identity"],
-        )
+        for alias, name in (("STO_3G", "sto-3g"), ("6-31G(d,p)", "6-31g**")):
+            with self.subTest(alias=alias):
+                aliased = self.resources("--basis", alias)
+                canonical = self.resources("--basis", name)
+                self.assertEqual(aliased.returncode, 0, aliased.stderr)
+                self.assertEqual(canonical.returncode, 0, canonical.stderr)
+                self.assertEqual(
+                    json.loads(aliased.stdout)["topology_identity"],
+                    json.loads(canonical.stdout)["topology_identity"],
+                )
+
+    def test_builtin_basis_list_matches_shared_pack(self) -> None:
+        pack = json.loads((SOURCE / "data/basis_pack.json").read_text(encoding="utf-8"))
+        result = self.cli("basis", "list", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), sorted(pack["bases"]))
 
     def test_named_ks_aliases_reuse_complete_programs(self) -> None:
         molecule = SOURCE / "tests/data/h2_bohr.xyz"

@@ -3,6 +3,7 @@
 # gate on Windows as well as Linux; new reference helpers live separately.
 src/scf/cuda_rhf.cu text eol=lf
 tests/reference_data/validation/*.json linguist-generated=true
+data/basis_pack.json linguist-generated=true text eol=lf
 benchmarks/results/cg01/*.json linguist-generated=true
 benchmarks/results/f-shell-135/*.json linguist-generated=true
 benchmarks/results/tensor-cuda-146/*.json linguist-generated=true

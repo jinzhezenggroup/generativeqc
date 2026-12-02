@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
     "relative",
     [
         "tools/generate_cli_basis_pack.py",
-        "python/generativeqc/data/basis_pack.json",
+        "data/basis_pack.json",
     ],
 )
 def test_bundled_catalog_inputs_change_native_source_identity(

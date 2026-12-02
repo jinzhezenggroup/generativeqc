@@ -6,7 +6,6 @@ Run with one BLAS/OpenMP thread for reproducible small-cluster qualification.
 """
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
@@ -17,6 +16,7 @@ from pyscf.grad import ccsd_t as gradients
 
 from benchmarks._retention import raw_output_path
 from benchmarks.readme_hf_scaling import scaling_cases
+from tools.basis_pack_provenance import original_basis_pack_sha256
 
 
 def main() -> None:
@@ -27,9 +27,7 @@ def main() -> None:
     args = parser.parse_args()
     if pyscf.__version__ != "2.14.0":
         raise RuntimeError("reference qualification requires PySCF 2.14.0")
-    pack_path = (
-        Path(__file__).resolve().parents[1] / "python/generativeqc/data/basis_pack.json"
-    )
+    pack_path = Path(__file__).resolve().parents[1] / "data/basis_pack.json"
     pack = json.loads(pack_path.read_text())["bases"]["sto-3g"]["elements"]
     basis = {
         gto.mole._symbol(int(z)): [
@@ -50,7 +48,7 @@ def main() -> None:
     record = {
         "schema": "generativeqc.ccsdt-cluster-oracle.v1",
         "pyscf": pyscf.__version__,
-        "basis_pack_sha256": hashlib.sha256(pack_path.read_bytes()).hexdigest(),
+        "basis_pack_sha256": original_basis_pack_sha256(pack_path),
         "units": {"coordinates": "bohr", "energy": "hartree", "forces": "hartree/bohr"},
         "rows": [],
     }

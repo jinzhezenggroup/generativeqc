@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +11,7 @@ import pytest
 from generativeqc import Calculator, method_capabilities
 from generativeqc_compiler.cc.triples import INVENTORY_HASH
 
+from tools.basis_pack_provenance import original_basis_pack_sha256
 from tools.validate_ccsd_t_gradient import analytic_oracle
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,8 +53,8 @@ def test_cluster_force_reference_warm_state_and_directional_energy(
     Regenerate the independent records with benchmarks/ccsdt_cluster_oracle.py.
     """
     oracle = json.loads((GRADIENTS / "water_clusters_ccsdt.json").read_text())
-    pack = ROOT / "python/generativeqc/data/basis_pack.json"
-    assert hashlib.sha256(pack.read_bytes()).hexdigest() == oracle["basis_pack_sha256"]
+    pack = ROOT / "data/basis_pack.json"
+    assert original_basis_pack_sha256(pack) == oracle["basis_pack_sha256"]
     rows = {
         row["geometry"]: row for row in oracle["rows"] if row["atoms"] == atoms_count
     }
@@ -129,10 +129,8 @@ def test_degenerate_methane_force_and_directional_energy(
     guard against a zero, clipped, or double-counted same-space Fock seed.
     """
     reference = json.loads((GRADIENTS / "ch4_degenerate.json").read_text())
-    pack = ROOT / "python/generativeqc/data/basis_pack.json"
-    assert (
-        hashlib.sha256(pack.read_bytes()).hexdigest() == reference["basis_pack_sha256"]
-    )
+    pack = ROOT / "data/basis_pack.json"
+    assert original_basis_pack_sha256(pack) == reference["basis_pack_sha256"]
     inputs = reference["inputs"]
     coords = np.asarray([xyz for _, xyz in inputs])
     coords[1, 2] += displacement

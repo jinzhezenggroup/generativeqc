@@ -65,7 +65,7 @@ def test_catalog_matches_independent_complete_source_pack(catalog_probe: Path) -
                 ),
             )
         )
-    pack = json.loads((ROOT / "python/generativeqc/data/basis_pack.json").read_text())
+    pack = json.loads((ROOT / "data/basis_pack.json").read_text())
     expected = {
         (name, atomic_number): [
             (
@@ -101,9 +101,13 @@ def test_only_exact_snapshots_are_recognized_without_loading_native(
         raise AssertionError("basis preflight must not load the native library")
 
     monkeypatch.setattr(_native, "load_library", forbidden_native)
-    for name in ("STO_3G", "def2-svp", "def2-tzvp"):
+    for name in ("STO_3G", "def2-svp", "def2-tzvp", "6-31G(d,p)", "AUG_CC_PVTZ"):
         for representation in ("cartesian", "spherical"):
             basis = _model_resolution.snapshot_basis(name, representation)
+            assert (
+                basis.provenance.source
+                == "generativeqc/data/basis_pack.json; Basis Set Exchange"
+            )
             assert _model_resolution._bundled_basis_name(basis) == basis.name
             assert (
                 _model_resolution._bundled_basis_name(
@@ -401,13 +405,49 @@ def test_public_sdk_runtime_without_interpreter_compiler_or_data(
     )
 
 
-@pytest.mark.parametrize("basis_name", ["sto-3g", "def2-svp", "def2-tzvp"])
-def test_native_h2_energy_and_force_against_independent_pyscf(basis_name: str) -> None:
+@pytest.mark.parametrize(
+    ("basis_name", "representation"),
+    [
+        ("sto-3g", "cartesian"),
+        ("def2-svp", "cartesian"),
+        ("def2-tzvp", "cartesian"),
+        ("6-31g**", "cartesian"),
+        ("aug-cc-pvdz", "spherical"),
+    ],
+)
+def test_native_h2_energy_and_force_against_independent_pyscf(
+    basis_name: str, representation: str
+) -> None:
     pyscf = pytest.importorskip("pyscf")
     atoms = [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]
-    result = Calculator(basis=basis_name, device="cpu").singlepoint(atoms)
+    result = Calculator(
+        basis=basis_name, basis_representation=representation, device="cpu"
+    ).singlepoint(atoms)
+    oracle_basis = basis_name
+    if basis_name == "6-31g**":
+        # PySCF's named Pople table rounds differently. Hold the BSE input
+        # fixed while using independent PySCF integrals, SCF and gradients.
+        pack = json.loads((ROOT / "data/basis_pack.json").read_text(encoding="utf-8"))
+        oracle_basis = {
+            "H": [
+                [
+                    shell["angular_momentum"],
+                    *[
+                        [float(exponent), float(coefficient)]
+                        for exponent, coefficient in zip(
+                            shell["exponents"], shell["coefficients"], strict=True
+                        )
+                    ],
+                ]
+                for shell in pack["bases"][basis_name]["elements"]["1"]
+            ]
+        }
     molecule = pyscf.gto.M(
-        atom=atoms, basis=basis_name, unit="Bohr", cart=True, verbose=0
+        atom=atoms,
+        basis=oracle_basis,
+        unit="Bohr",
+        cart=representation == "cartesian",
+        verbose=0,
     )
     oracle = pyscf.scf.RHF(molecule)
     oracle.conv_tol = 1e-12

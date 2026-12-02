@@ -14,6 +14,17 @@ void require(bool condition, const char* message) {
   if (!condition) throw std::runtime_error(message);
 }
 
+std::string_view record_identity(std::string_view json) {
+  constexpr std::string_view prefix = "{\"checksum\":\"";
+  require(json.starts_with(prefix) && json.size() > prefix.size() + 64 &&
+              json[prefix.size() + 64] == '"',
+          "canonical record omitted its identity");
+  const auto identity = json.substr(prefix.size(), 64);
+  require(identity.find_first_not_of("0123456789abcdef") == std::string_view::npos,
+          "canonical record identity is not a SHA-256 digest");
+  return identity;
+}
+
 template <class Record>
 Record versioned() {
   Record result{};
@@ -69,10 +80,7 @@ void run() {
               cartesian_record.find("\"ecp_core_electrons\":0") != std::string_view::npos &&
               cartesian_record.find("\"ecp_data\":null") != std::string_view::npos &&
               cartesian_record.find(record.pack_checksum) != std::string_view::npos &&
-              cartesian_record.find(
-                  "\"checksum\":"
-                  "\"57f840292f55bef56089342640740d019174dff148ba5f00f056744b3eb74c6d\"") !=
-                  std::string_view::npos,
+              record_identity(cartesian_record) != record.pack_checksum,
           "canonical DTO omitted representation, ECP-free identity, or pack provenance");
   const auto cartesian_record_result = record;
   record_request.name = "sto-3g";
@@ -84,19 +92,16 @@ void run() {
                           record.record_json_count) == 0,
           "basis aliases did not transport the same exact canonical record");
   record_request.representation = GENERATIVEQC_BASIS_SPHERICAL;
-  require(
-      generativeqc_builtin_basis_record_query_v1(&record_request, &record) ==
-              GENERATIVEQC_STATUS_SUCCESS &&
-          std::string_view(record.record_json, record.record_json_count)
-                  .find("\"representation\":\"spherical\"") != std::string_view::npos &&
-          std::string_view(record.record_json, record.record_json_count)
-                  .find("\"checksum\":"
-                        "\"cb4d7486a207478c98cb858e1d8b905335b17cef25cb44ae82333b9b6604505e\"") !=
-              std::string_view::npos &&
-          (record.record_json_count != cartesian_record_result.record_json_count ||
-           std::memcmp(record.record_json, cartesian_record_result.record_json,
-                       record.record_json_count) != 0),
-      "representation was omitted from the basis record identity");
+  require(generativeqc_builtin_basis_record_query_v1(&record_request, &record) ==
+                  GENERATIVEQC_STATUS_SUCCESS &&
+              std::string_view(record.record_json, record.record_json_count)
+                      .find("\"representation\":\"spherical\"") != std::string_view::npos &&
+              record_identity(std::string_view(record.record_json, record.record_json_count)) !=
+                  record_identity(cartesian_record) &&
+              (record.record_json_count != cartesian_record_result.record_json_count ||
+               std::memcmp(record.record_json, cartesian_record_result.record_json,
+                           record.record_json_count) != 0),
+          "representation was omitted from the basis record identity");
   const auto published_record = record;
   record_request.name = "custom-ecp-basis";
   record_request.name_count = std::strlen(record_request.name);

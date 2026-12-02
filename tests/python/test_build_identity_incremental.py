@@ -33,6 +33,7 @@ def test_source_identity_tracks_incremental_inventory_changes(
     source.mkdir()
     for directory in (
         "cmake",
+        "data",
         "src",
         "include",
         "python",

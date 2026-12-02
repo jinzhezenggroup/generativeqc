@@ -2,7 +2,7 @@
 
 The JSON contains eight independent metric/admission fixtures: water/STO-3G,
 water/def2-SVP, methane, OH-, F-, Cl-, Na+ and H2. Atomic coordinates are in
-Bohr. Target bases come from `python/generativeqc/data/basis_pack.json`.
+Bohr. Target bases come from `data/basis_pack.json`.
 Occupied ANO contractions/occupations use PySCF blob
 `a2e714f9e4eb395904b115cb1153aa3715a35fc7`, the same pinned source as the raw
 native projection; no native integral or eigensolver produced these numbers.

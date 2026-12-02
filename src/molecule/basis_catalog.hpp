@@ -61,7 +61,8 @@ BasisExpansionCapacity bundled_basis_capacity(std::string_view name,
                                               generativeqc_basis_representation representation);
 
 /** Expand raw contractions in atom/source order, preserving zeros and coefficients.
- * Case and underscore aliases are accepted. Unknown names/elements, invalid
+ * Selectors accept case/underscore normalization and explicit catalog aliases.
+ * Unknown names/elements, invalid
  * representations and dimensions outside the descriptor domain are rejected.
  * This is metadata work, not integral evaluation or scientific normalization.
  */

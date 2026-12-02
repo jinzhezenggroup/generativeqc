@@ -3,8 +3,8 @@
 
 The generated JSON is intentionally data-only: the native engine still owns
 normalization, validation, and all scientific execution. Regenerate it only
-from the pinned Basis Set Exchange revision recorded in
-``tools/reference_sources.toml`` and review any numerical diff.
+from the pinned Basis Set Exchange 0.11 distribution and review any numerical
+diff.
 """
 
 from __future__ import annotations
@@ -94,11 +94,29 @@ def main() -> None:
     )
     parser.add_argument("--maximum-element", type=int, default=18)
     args = parser.parse_args()
-    names = args.bases or ["sto-3g", "def2-svp", "def2-tzvp"]
+    if bse.__version__ != "0.11":
+        raise RuntimeError("catalog regeneration requires basis_set_exchange==0.11")
+    names = args.bases or [
+        "sto-3g",
+        "6-31g",
+        "6-31g*",
+        "6-31g**",
+        "def2-svp",
+        "def2-tzvp",
+        "cc-pvdz",
+        "cc-pvtz",
+        "aug-cc-pvdz",
+        "aug-cc-pvtz",
+    ]
     if not 1 <= args.maximum_element <= 118:
         raise ValueError("--maximum-element must be in [1, 118]")
 
     pack = make_pack(names, args.maximum_element)
+    if "6-31g**" in pack["bases"] and "6-31g(d,p)" not in pack["bases"]:
+        equivalent = make_pack(["6-31g(d,p)"], args.maximum_element)
+        if pack["bases"]["6-31g**"] != equivalent["bases"]["6-31g(d,p)"]:
+            raise ValueError("BSE 6-31G** and 6-31G(d,p) data differ")
+        pack["aliases"] = {"6-31g(d,p)": "6-31g**"}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(pack, indent=2, sort_keys=True) + "\n", encoding="utf-8"
