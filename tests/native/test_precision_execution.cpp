@@ -306,7 +306,7 @@ void native_fleet_owns_item_transitions() {
   std::array<generativeqc_internal_precision_fleet_item_v1, 3> items{};
   FleetState state{};
   state.candidate_statuses.assign(statuses.begin(), statuses.end());
-  require(generativeqc_internal_precision_fleet_execute_v1(&context, returned_statuses.data(),
+  require(generativeqc_internal_precision_fleet_execute_v2(&context, returned_statuses.data(),
                                                            fleet_operation, &state, items.data()) ==
               GENERATIVEQC_STATUS_SUCCESS,
           "native precision fleet controller failed");
@@ -320,7 +320,8 @@ void native_fleet_owns_item_transitions() {
   require(
       items[1].action == GENERATIVEQC_PRECISION_CANDIDATE_ACTION_RETRY_FP64 &&
           items[1].outcome == GENERATIVEQC_INTERNAL_PRECISION_FLEET_VERIFIED &&
-          items[1].attempted_events == (bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_FP64_FALLBACK) |
+          items[1].attempted_events == (bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_SUSPEND_CANDIDATE) |
+                                        bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_FP64_FALLBACK) |
                                         bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_CLASSIFY) |
                                         bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_RELEASE) |
                                         bit(GENERATIVEQC_INTERNAL_PRECISION_FLEET_AUDIT) |
@@ -335,6 +336,7 @@ void native_fleet_owns_item_transitions() {
               std::vector<std::pair<std::uint32_t, std::uint32_t>>{
                   {0, GENERATIVEQC_INTERNAL_PRECISION_FLEET_CANDIDATE},
                   {0, GENERATIVEQC_INTERNAL_PRECISION_FLEET_CLASSIFY},
+                  {1, GENERATIVEQC_INTERNAL_PRECISION_FLEET_SUSPEND_CANDIDATE},
                   {1, GENERATIVEQC_INTERNAL_PRECISION_FLEET_FP64_FALLBACK},
                   {1, GENERATIVEQC_INTERNAL_PRECISION_FLEET_CLASSIFY},
                   {1, GENERATIVEQC_INTERNAL_PRECISION_FLEET_RELEASE},
@@ -357,7 +359,7 @@ void native_fleet_isolates_item_failures() {
   state.candidate_statuses.assign(statuses.begin(), statuses.end());
   state.audit_index = 0;
   state.item_failure = 0;
-  require(generativeqc_internal_precision_fleet_execute_v1(&context, returned_statuses.data(),
+  require(generativeqc_internal_precision_fleet_execute_v2(&context, returned_statuses.data(),
                                                            fleet_operation, &state, items.data()) ==
               GENERATIVEQC_STATUS_SUCCESS,
           "recoverable precision item failure aborted independent peers");
@@ -382,14 +384,14 @@ void native_fleet_rejects_invalid_status_before_item_dispatch() {
   std::array<generativeqc_internal_precision_fleet_item_v1, 2> items{};
   FleetState state{};
   state.candidate_statuses.assign(statuses.begin(), statuses.end());
-  require(generativeqc_internal_precision_fleet_execute_v1(&context, returned_statuses.data(),
+  require(generativeqc_internal_precision_fleet_execute_v2(&context, returned_statuses.data(),
                                                            fleet_operation, &state, items.data()) ==
                   GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
               state.events.empty() && state.candidate_batches == 1,
           "invalid candidate status dispatched per-item scientific operations");
   context.item_count = 0;
   state.candidate_statuses.clear();
-  require(generativeqc_internal_precision_fleet_execute_v1(
+  require(generativeqc_internal_precision_fleet_execute_v2(
               &context, nullptr, fleet_operation, &state, nullptr) == GENERATIVEQC_STATUS_SUCCESS,
           "empty precision fleet was not a no-op");
   require(state.candidate_batches == 1, "empty fleet unexpectedly executed a candidate batch");
@@ -404,7 +406,7 @@ void native_fleet_rejects_missing_status_before_item_dispatch() {
   FleetState state{};
   state.candidate_statuses.assign(2, GENERATIVEQC_STATUS_SUCCESS);
   state.omitted_candidate_status = 1;
-  require(generativeqc_internal_precision_fleet_execute_v1(&context, returned_statuses.data(),
+  require(generativeqc_internal_precision_fleet_execute_v2(&context, returned_statuses.data(),
                                                            fleet_operation, &state, items.data()) ==
                   GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
               state.events.empty() && state.candidate_batches == 1,
