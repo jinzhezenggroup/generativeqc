@@ -721,7 +721,12 @@ def _cuda_leaf_inventory(
     else:
         query = getattr(library, "generativeqc_resource_ks_cuda_v2", None)
         selector = functional_code
-        if query is None and _reference_v1 and functional_code < 0x30000 and not requires_tau:
+        if (
+            query is None
+            and _reference_v1
+            and functional_code < 0x30000
+            and not requires_tau
+        ):
             query = getattr(library, "generativeqc_resource_ks_cuda_v1", None)
             selector = int(requires_first_ao_derivatives)
         if query is None:

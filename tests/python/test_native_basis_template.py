@@ -25,6 +25,7 @@ from generativeqc import (
 )
 from generativeqc._basis_native import NativeBasisTemplate
 from generativeqc.ecp import resolve_ecp
+
 from tools.generativeqc_validation.native_registry_stub import raw_basis_template_oracle
 
 if TYPE_CHECKING:
@@ -362,11 +363,12 @@ def test_unused_unqualified_element_metadata_does_not_change_the_selected_model(
     np.testing.assert_array_equal(actual.forces, expected.forces)
 
 
-
 def test_selected_template_abi_is_required() -> None:
     calculator = Calculator(basis=custom_basis("cartesian"), device="cpu")
     calculator._library = LibraryView(
         calculator._library, legacy=True, forbid_expanded=True
     )
-    with pytest.raises(RuntimeError, match="generativeqc_system_create_basis_template_v1"):
+    with pytest.raises(
+        RuntimeError, match="generativeqc_system_create_basis_template_v1"
+    ):
         calculator.prepare_batch([H2])

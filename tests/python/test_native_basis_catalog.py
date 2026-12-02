@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from generativeqc import Calculator, _basis_builtin, _model_resolution, _native
 from generativeqc.profiles import canonical_hash
+
 from tools.generativeqc_validation.native_registry_stub import raw_basis_template_oracle
 
 if TYPE_CHECKING:
@@ -171,7 +172,9 @@ def test_native_and_explicit_data_agree_across_complete_ragged_lifecycles(
         ),
         device="cpu",
     )
-    explicit._library = ExplicitBasisLibrary(explicit._library, raw_oracle=explicit._basis)
+    explicit._library = ExplicitBasisLibrary(
+        explicit._library, raw_oracle=explicit._basis
+    )
     with (
         native.prepare_batch(systems, warm_start=True) as planned_native,
         explicit.prepare_batch(systems, warm_start=True) as planned_explicit,

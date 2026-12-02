@@ -3209,7 +3209,9 @@ class Calculator:
         template_create = getattr(
             self._library, "generativeqc_system_create_basis_template_v1", None
         )
-        use_template = isinstance(selected_basis, BasisSet) and not correlation_auxiliary
+        use_template = (
+            isinstance(selected_basis, BasisSet) and not correlation_auxiliary
+        )
         if use_template:
             if template_create is None:
                 raise RuntimeError(

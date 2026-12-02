@@ -203,7 +203,6 @@ def install_registry_stub(
         install_scf_defaults_stub(library)
 
 
-
 def raw_basis_template_oracle(library: Any, basis: Any) -> Any:
     """Explicit independent CPU reference adapter; never used by the facade."""
     from generativeqc import Atom
