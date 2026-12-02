@@ -2622,21 +2622,26 @@ def ks_resource_request(
                 or direct_hybrid_energy
             )
             if radial_fock:
-                entries = [
-                    _native_radial_fock_inventory(
-                        library,
-                        item,
-                        memory_budget=fitted_budget if _fitted is not None else 0,
-                        radial_model=1
-                        if wb97mv
-                        else 2
-                        if range_pbe
-                        else 3
-                        if wb97x_rks
-                        else 0,
+                try:
+                    entries = [
+                        _native_radial_fock_inventory(
+                            library,
+                            item,
+                            memory_budget=fitted_budget if _fitted is not None else 0,
+                            radial_model=1
+                            if wb97mv
+                            else 2
+                            if range_pbe
+                            else 3
+                            if wb97x_rks
+                            else 0,
+                        )
+                        for item in items
+                    ]
+                except MemoryError as error:
+                    return ResourceRequest(
+                        name, identity, (), exclusions, infeasible_reason=str(error)
                     )
-                    for item in items
-                ]
                 fock, modes = zip(*entries, strict=True)
                 if len(set(modes)) != 1:
                     raise ValueError(

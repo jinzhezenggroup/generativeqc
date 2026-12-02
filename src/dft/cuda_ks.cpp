@@ -1928,9 +1928,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         fitted_local_rks && functional == semilocal_family_code(SemilocalFamily::Pbe);
     const bool ordinary_fitted_auto = fitted_pbe && !application_precision;
     unsigned maximum_angular = 0;
-    if (application_precision || ordinary_fitted_auto)
-      for (const auto& shell : provider.system().shells)
-        maximum_angular = std::max(maximum_angular, shell.angular_momentum);
+    for (const auto& shell : provider.system().shells)
+      maximum_angular = std::max(maximum_angular, shell.angular_momentum);
     const auto aos = (application_precision || ordinary_fitted_auto)
                          ? molecule::ao_count(provider.system())
                          : 0U;
