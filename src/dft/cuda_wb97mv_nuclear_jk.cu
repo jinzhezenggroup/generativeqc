@@ -1113,7 +1113,9 @@ std::size_t frozen_owner_count(const Schedule& window, const CudaWb97mvJkShape& 
   return window.plan.panels + 3 * shape.atoms;
 }
 
-bool separate_frozen_fold(const Layout& plan) { return plan.max_quartets > shared_frozen_quartets; }
+bool frozen_field_plane_reserved(const Layout& plan) {
+  return plan.max_quartets > shared_frozen_quartets;
+}
 
 /** Size one reusable window slot, before allocating either copy of the lists.
  * Use the active incidence count and the maximum possible segment count. */
@@ -1187,7 +1189,7 @@ bool build_frozen_owners(const Schedule& window, const CudaWb97mvJkShape& shape,
                  group.shells[column_slot[incidence]].ao_count;
       }
       const auto relative = group.projected_offset - run.offset;
-      const auto field_offset = separate_frozen_fold(window.plan) ? fields : 0;
+      const auto field_offset = frozen_field_plane_reserved(window.plan) ? fields : 0;
       std::uint32_t last{};
       if (field_offset + slots > group.quartets * 41 ||
           !frozen_jk::partial_offset(relative, field_offset, slots - 1, last))
@@ -2252,16 +2254,29 @@ __device__ void fold_frozen_group(CudaWb97mvJkShape shape, const DeviceGroup* gr
     for (unsigned previous = 0; previous < center; ++previous)
       first = first && group->atoms[previous] != group->atoms[center];
     if (first) {
+      const auto* hvp = fields + (motion_fields + axis) * stride;
+      unsigned matching{};
+      for (unsigned slot = center; slot < 4; ++slot)
+        if (group->atoms[slot] == group->atoms[center]) matching |= 1U << slot;
       double value{};
-      for (std::size_t quartet = 0; quartet < group->quartets; ++quartet)
-        for (unsigned slot = center; slot < 4; ++slot)
-          if (group->atoms[slot] == group->atoms[center])
-            value += fields[(motion_fields + 3 * slot + axis) * stride + quartet];
+      if (matching == (1U << center)) {
+        const auto* field = hvp + 3 * center * stride;
+        for (std::size_t quartet = 0; quartet < group->quartets; ++quartet) value += field[quartet];
+      } else {
+        for (std::size_t quartet = 0; quartet < group->quartets; ++quartet) {
+#pragma unroll
+          for (unsigned slot = 0; slot < 4; ++slot)
+            if (matching & (1U << slot)) value += hvp[3 * slot * stride + quartet];
+        }
+      }
       output[threadIdx.x] = value;
     }
   }
-  constexpr unsigned pairs[4][2] = {{0, 1}, {2, 3}, {0, 2}, {1, 3}};
+  // The trailing slots are the two rest axes in lexicographic order.
+  constexpr unsigned pairs[4][4] = {{0, 1, 2, 3}, {2, 3, 0, 1}, {0, 2, 1, 3}, {1, 3, 0, 2}};
   const auto incidences = fock_incidence_count(group->kernel);
+  const std::size_t c = group->shells[2].ao_count, d = group->shells[3].ao_count;
+  const std::size_t steps[] = {group->shells[1].ao_count * c * d, c * d, d, 1};
   unsigned slots = 12;
   for (unsigned incidence = 0; incidence < incidences; ++incidence)
     slots += shape.spins * group->shells[pairs[incidence][0]].ao_count *
@@ -2275,18 +2290,14 @@ __device__ void fold_frozen_group(CudaWb97mvJkShape shape, const DeviceGroup* gr
       const auto size = shape.spins * group->shells[row].ao_count * width;
       if (pair < size) {
         const auto spin = pair % shape.spins, local_pair = pair / shape.spins;
-        unsigned rest[2], used{};
-        std::size_t local[4]{};
-        local[row] = local_pair / width;
-        local[column] = local_pair % width;
-        for (unsigned i = 0; i < 4; ++i)
-          if (i != row && i != column) rest[used++] = i;
-        const auto* motion = fields + (incidence * shape.spins + spin) * stride;
+        const auto first = pairs[incidence][2], second = pairs[incidence][3];
+        const auto* motion = fields + (incidence * shape.spins + spin) * stride +
+                             (local_pair / width) * steps[row] +
+                             (local_pair % width) * steps[column];
         double value{};
-        for (local[rest[0]] = 0; local[rest[0]] < group->shells[rest[0]].ao_count; ++local[rest[0]])
-          for (local[rest[1]] = 0; local[rest[1]] < group->shells[rest[1]].ao_count;
-               ++local[rest[1]])
-            value += motion[quartet_index(local, group)];
+        for (std::size_t i = 0; i < group->shells[first].ao_count; ++i)
+          for (std::size_t j = 0; j < group->shells[second].ao_count; ++j)
+            value += motion[i * steps[first] + j * steps[second]];
         output[slot] = value;
         break;
       }
@@ -2295,9 +2306,10 @@ __device__ void fold_frozen_group(CudaWb97mvJkShape shape, const DeviceGroup* gr
   }
 }
 
-// Small groups keep their fields in shared memory. Larger groups use their
-// original 41*quartets slice of arena scratch for both fields and partials.
-template <bool Shared>
+// The same CTA owns projection and local folding. Small groups keep their
+// fields in shared memory even in a wide window. Segment offsets retain the
+// original window layout. Large groups use their reserved arena field plane.
+template <bool FieldPlaneReserved>
 __global__ void project_frozen_batches(CudaWb97mvJkShape shape, const DeviceGroup* groups,
                                        std::size_t first, std::size_t count, std::size_t offset,
                                        const double* basis, const double* direction,
@@ -2305,40 +2317,22 @@ __global__ void project_frozen_batches(CudaWb97mvJkShape shape, const DeviceGrou
                                        const double* resident, double* projected,
                                        long long frozen_atom, int* status,
                                        FrozenMixedColumn mixed) {
-  __shared__ double shared[Shared ? frozen_fields * shared_frozen_quartets : 1];
-  if constexpr (Shared) {
-    if (__syncthreads_or(threadIdx.x == 0 && projection_failed(status))) return;
-  } else if (projection_failed(status)) {
-    return;
-  }
+  __shared__ double shared[frozen_fields * shared_frozen_quartets];
   for (std::size_t index = first + blockIdx.x; index < first + count; index += gridDim.x) {
     const auto* group = groups + index;
     if (!aot::active_eri_centers(group->atoms, frozen_atom)) continue;
+    // Also fences the preceding group's reads before reusing shared fields.
+    if (__syncthreads_or(threadIdx.x == 0 && projection_failed(status))) return;
     auto* output = projected + (group->projected_offset - offset);
-    const auto stride = Shared ? shared_frozen_quartets : group->quartets;
-    auto* fields = Shared ? shared : output;
+    const bool use_shared = !FieldPlaneReserved || group->quartets <= shared_frozen_quartets;
+    auto* fields = use_shared ? shared : output;
+    if constexpr (FieldPlaneReserved)
+      output += (frozen_motion_fields(*group, shape.spins) + 12) * group->quartets;
     const auto jet = frozen_jet(*group, resident, mixed, frozen_atom);
     project_values<true>(shape, group, basis, direction, density, delta_density, jet.value_gradient,
-                         fields, status, threadIdx.x, blockDim.x, stride, jet.jvp);
-    if constexpr (Shared) {
-      __syncthreads();
-      fold_frozen_group(shape, group, fields, stride, output);
-      if (index + gridDim.x < first + count) __syncthreads();
-    }
-  }
-}
-
-__global__ void fold_frozen_batches(CudaWb97mvJkShape shape, const DeviceGroup* groups,
-                                    std::size_t first, std::size_t count, std::size_t offset,
-                                    double* projected, long long frozen_atom, int* status) {
-  if (projection_failed(status)) return;
-  for (std::size_t index = first + blockIdx.x; index < first + count; index += gridDim.x) {
-    const auto* group = groups + index;
-    if (!aot::active_eri_centers(group->atoms, frozen_atom)) continue;
-    auto* fields = projected + (group->projected_offset - offset);
-    const auto stride = group->quartets;
-    const auto motion_fields = frozen_motion_fields(*group, shape.spins);
-    fold_frozen_group(shape, group, fields, stride, fields + (motion_fields + 12) * stride);
+                         fields, status, threadIdx.x, blockDim.x, group->quartets, jet.jvp);
+    __syncthreads();
+    fold_frozen_group(shape, group, fields, group->quartets, output);
   }
 }
 
@@ -2737,15 +2731,16 @@ cudaError_t run_batched(const Schedule& selected, CudaWb97mvJkShape shape, char*
       project_single_frozen_batches<<<blocks(count), 128, 0, stream>>>(
           shape, groups, first, count, run.offset, basis, direction, density, delta_density,
           resident, projected, atom, status, mixed);
-    else if (bin && separate_frozen_fold(plan))
-      project_frozen_batches<false><<<projection_blocks, 128, 0, stream>>>(
-          shape, groups, first, count, run.offset, basis, direction, density, delta_density,
-          resident, projected, atom, status, mixed);
-    else if (bin)
-      project_frozen_batches<true><<<projection_blocks, 128, 0, stream>>>(
-          shape, groups, first, count, run.offset, basis, direction, density, delta_density,
-          resident, projected, atom, status, mixed);
-    else
+    else if (bin) {
+      if (frozen_field_plane_reserved(plan))
+        project_frozen_batches<true><<<projection_blocks, 64, 0, stream>>>(
+            shape, groups, first, count, run.offset, basis, direction, density, delta_density,
+            resident, projected, atom, status, mixed);
+      else
+        project_frozen_batches<false><<<projection_blocks, 64, 0, stream>>>(
+            shape, groups, first, count, run.offset, basis, direction, density, delta_density,
+            resident, projected, atom, status, mixed);
+    } else
       project_batches<<<projection_blocks, 128, 0, stream>>>(
           shape, groups, first, count, run.offset, basis, direction, density, delta_density,
           resident, projected, atom, status, mixed);
@@ -2753,13 +2748,6 @@ cudaError_t run_batched(const Schedule& selected, CudaWb97mvJkShape shape, char*
     ++work.projection_launches;
     if (error != cudaSuccess) break;
     if (bin) {
-      if (separate_frozen_fold(plan)) {
-        fold_frozen_batches<<<projection_blocks, 128, 0, stream>>>(
-            shape, groups, first, count, run.offset, projected, atom, status);
-        error = cudaGetLastError();
-        if (error != cudaSuccess) break;
-        ++work.frozen_local_fold_launches;
-      }
       const std::size_t segments = bin->end - bin->first;
       reduce_frozen_segments<<<std::min<std::size_t>((segments + 3) / 4, 65535), 128, 0, stream>>>(
           frozen.segments + bin->first, segments, frozen.values, projected, plan.panels,
