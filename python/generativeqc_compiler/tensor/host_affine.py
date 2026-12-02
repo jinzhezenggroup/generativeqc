@@ -1,18 +1,25 @@
 """Build-time, runtime-sized FP64 TensorIR lowering into a borrowed CPU arena.
 
-This materializing schedule is deliberately explicit about work and storage.
-It preserves every definition (including AD primal validation), never allocates
-numeric arrays, and does not select a method, compile at runtime or dispatch to
-an interpreter. Scientific equations remain in the supplied TensorIR programs.
+Shares the composable middle-end pass pipeline in ``affine_passes.py`` (exact
+CSE, elementwise fusion, liveness/cross-size arena reuse, and race-free in-place
+``add`` donation) while preserving every definition (including AD primal
+validation), original equation identity, transactional overlap/finite guards,
+and optional SIMD-ordered binary contractions.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from fractions import Fraction
 from math import isfinite
 from typing import TYPE_CHECKING
 
+from .affine_passes import (
+    AFFINE_BASELINE_POLICY,
+    AffineSchedulePolicy,
+    plan_affine_schedule,
+)
 from .cuda_affine import emit_affine_work
 
 if TYPE_CHECKING:
@@ -28,22 +35,27 @@ def emit_affine_host(
     namespace: str,
     extents: Mapping[str, str],
     ordered_binary_contractions: bool = False,
+    schedule: AffineSchedulePolicy | None = None,
+    cse: bool | None = None,
+    fuse_elementwise: bool | None = None,
+    reuse_intermediate_storage: bool | None = None,
+    cross_size_arena_reuse: bool | None = None,
+    inplace_add: bool | None = None,
 ) -> str:
     """Emit checked host kernels with exact runtime shapes and no aliasing.
 
     Only full-range FP64 input, uniform constant, add/multiply, einsum,
     sum-reduction, transpose and broadcast are admitted. Empty reductions are
-    zero. One workspace contains all non-input nodes; outputs publish only
-    after every input/intermediate passes its finite check. Inputs, outputs
-    and workspace must not overlap (distinct inputs may share storage).
-
-    The explicit ordered-binary schedule packs independent output columns,
-    never reduction terms. It admits only two rank-two operands, one reduced
-    label and an exact unit coefficient; other nodes and unsupported CPUs keep
-    the original serial lowering. Equations, work and arena layouts are shared.
+    zero. One borrowed workspace contains all materialized non-input nodes
+    (optionally compacted via liveness/cross-size arena reuse and elementwise
+    fusion); outputs publish only after every input and intermediate passes its
+    finite check. ``Program.equation`` always retains the original mathematical
+    ``program.logical_hash`` regardless of middle-end scheduling passes.
     """
     if type(ordered_binary_contractions) is not bool:
         raise TypeError("ordered_binary_contractions must be an explicit boolean")
+    if schedule is not None and not isinstance(schedule, AffineSchedulePolicy):
+        raise TypeError("schedule must be an AffineSchedulePolicy or None")
     if not programs or any(
         re.fullmatch(r"[A-Za-z_]\w*", name, flags=re.ASCII) is None
         for name in (namespace, *programs, *extents.values())
@@ -52,22 +64,35 @@ def emit_affine_host(
             "host affine lowering requires nonempty identifier-named bindings"
         )
 
-    def dimensions(node: Node) -> list[str]:
-        result = []
-        for axis in node.spec.indices:
-            if axis.start or axis.stop != axis.space.size or axis.selection is not None:
-                raise ValueError(
-                    "host affine lowering requires full-range unselected axes"
-                )
-            if axis.space.name not in extents:
-                raise ValueError(f"unbound runtime index space: {axis.space.name}")
-            result.append("shape." + extents[axis.space.name])
-        return result
+    base = AFFINE_BASELINE_POLICY if schedule is None else schedule
+    updates: dict[str, bool] = {}
+    for key, value in (
+        ("cse", cse),
+        ("fuse_elementwise", fuse_elementwise),
+        ("reuse_intermediate_storage", reuse_intermediate_storage),
+        ("cross_size_arena_reuse", cross_size_arena_reuse),
+        ("inplace_add", inplace_add),
+    ):
+        if value is not None:
+            updates[key] = value
+    # Host lowering keeps contractions materialized so ordered_binary_contractions
+    # SIMD kernels stay eligible and does not use CUDA tiling/cooperative passes.
+    policy = replace(
+        base,
+        **updates,
+        fuse_contraction_epilogues=False,
+        fuse_io=False,
+        parallel_scalar_reduction=False,
+        parallel_output_reduction=False,
+        tiled_matrix_products=False,
+        tiled_ao_adjoints=False,
+        interleave_epilogue_reductions=False,
+    )
 
-    def product(values: list[str]) -> str:
+    def product(values: list[str] | tuple[str, ...]) -> str:
         return " * ".join(values) or "1"
 
-    def address(coordinates: list[str], shape: list[str]) -> str:
+    def address(coordinates: list[str], shape: list[str] | tuple[str, ...]) -> str:
         expression = "0"
         for coordinate, extent in zip(coordinates, shape, strict=True):
             expression = f"({expression} * {extent} + {coordinate})"
@@ -80,7 +105,12 @@ def emit_affine_host(
             raise ValueError("host affine coefficient is not finite FP64")
         return literal.hex()
 
-    def ordered_call(node: Node, index: int, positions: Mapping[Node, int]) -> str:
+    def ordered_call(
+        node: Node,
+        index: int,
+        positions: Mapping[Node, int],
+        node_dims: Mapping[Node, tuple[str, ...]],
+    ) -> str:
         if (
             not ordered_binary_contractions
             or node.op != "einsum"
@@ -105,7 +135,7 @@ def emit_affine_host(
             return ""
         label_extents: dict[int, str] = {}
         for source, source_labels in zip(node.inputs, labels, strict=True):
-            for label, extent in zip(source_labels, dimensions(source), strict=True):
+            for label, extent in zip(source_labels, node_dims[source], strict=True):
                 if label in label_extents and label_extents[label] != extent:
                     raise ValueError(
                         "host affine contraction binds one label to different runtime spaces"
@@ -113,7 +143,7 @@ def emit_affine_host(
                 label_extents[label] = extent
         arguments = [label_extents[label] for label in (*output, reduction)]
         for source, source_labels in zip(node.inputs, labels, strict=True):
-            shape = dimensions(source)
+            shape = node_dims[source]
             strides = {
                 label: product(shape[axis + 1 :])
                 for axis, label in enumerate(source_labels)
@@ -159,21 +189,24 @@ def emit_affine_host(
         "struct Input { const double* data{}; std::size_t elements{}; };",
         "struct Output { double* data{}; std::size_t elements{}; };",
         r"""
-inline bool append(std::initializer_list<std::size_t> dimensions, bool allocate,
-                   std::size_t& size, std::size_t& offset, std::size_t& elements) noexcept {
+inline bool extent_product(std::initializer_list<std::size_t> dimensions,
+                           std::size_t& size) noexcept {
   size = 1;
   for (auto extent : dimensions) {
     if (extent && size > std::numeric_limits<std::size_t>::max() / extent) return false;
     size *= extent;
   }
-  if (size > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) / sizeof(double))
-    return false;
+  return size <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) / sizeof(double);
+}
+inline bool reserve_slot(std::initializer_list<std::size_t> capacities,
+                         std::size_t& offset, std::size_t& elements) noexcept {
+  std::size_t size = 0;
+  for (auto candidate : capacities)
+    if (candidate > size) size = candidate;
   offset = elements;
-  if (allocate) {
-    if (size > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) / sizeof(double) - elements)
-      return false;
-    elements += size;
-  }
+  if (size > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) / sizeof(double) - elements)
+    return false;
+  elements += size;
   return true;
 }
 inline bool overlap(const double* first, std::size_t first_count,
@@ -195,38 +228,25 @@ inline bool aligned(const double* values) noexcept {
 """,
     ]
     metadata = []
-    for name, program in sorted(programs.items()):
-        nodes = program.nodes
-        positions = {node: index for index, node in enumerate(nodes)}
-        inputs = sorted(
-            (node for node in nodes if node.op == "input"),
-            key=lambda node: node.attrs["name"],
+    for name, original_program in sorted(programs.items()):
+        plan = plan_affine_schedule(
+            original_program,
+            name=name,
+            extents=extents,
+            backend="host",
+            policy=policy,
+            allow_symmetries=False,
         )
+        program = plan.program
+        nodes = plan.nodes
+        positions = plan.positions
+        inputs = plan.inputs
+        node_dims = plan.node_dims
+        absorbed = plan.absorbed
+        kernel_inputs = plan.kernel_inputs
+        arena = plan.arena
         outputs = tuple(program.outputs.items())
-        if len({node.attrs["name"] for node in inputs}) != len(inputs):
-            raise ValueError("host affine lowering requires unique input definitions")
-        for node in nodes:
-            if (
-                node.spec.dtype != "float64"
-                or node.spec.symmetries
-                or node.op
-                not in (
-                    "input",
-                    "constant",
-                    "add",
-                    "multiply",
-                    "einsum",
-                    "reduce",
-                    "transpose",
-                    "broadcast",
-                )
-            ):
-                raise ValueError(
-                    f"unqualified host affine primitive/dtype/symmetry: {node.op}"
-                )
-            dimensions(node)
-            if node.op == "reduce" and node.attrs.get("operation", "sum") != "sum":
-                raise ValueError("host affine lowering supports only sum reductions")
+
         text.extend(
             [
                 f"inline bool layout_{name}(Extents shape, std::size_t* sizes, std::size_t* offsets, std::size_t& count) noexcept {{",
@@ -235,9 +255,18 @@ inline bool aligned(const double* values) noexcept {
         )
         for index, node in enumerate(nodes):
             text.append(
-                f" if (!append({{{', '.join(dimensions(node))}}}, "
-                f"{'false' if node.op == 'input' else 'true'}, sizes[{index}], offsets[{index}], count)) return false;"
+                f" if (!extent_product({{{', '.join(node_dims[node])}}}, sizes[{index}])) return false;"
             )
+            text.append(f" offsets[{index}] = 0;")
+        for slot in arena.shared_slots:
+            caps = ", ".join(f"sizes[{idx}]" for idx in slot.representative_indices)
+            slot_var = f"slot_{slot.slot_id}"
+            text.append(f" std::size_t {slot_var} = 0;")
+            text.append(
+                f" if (!reserve_slot({{{caps}}}, {slot_var}, count)) return false;"
+            )
+            for idx in slot.member_indices:
+                text.append(f" offsets[{idx}] = {slot_var};")
         text.extend(
             [
                 " return true; }",
@@ -253,15 +282,15 @@ inline bool aligned(const double* values) noexcept {
                 " if (count && !aligned(arena.data())) return Status::invalid_binding;",
             ]
         )
-        for slot, node in enumerate(inputs):
+        for slot_index, node in enumerate(inputs):
             text.append(
-                f" if (inputs[{slot}].elements != sizes[{positions[node]}] || "
-                f"(inputs[{slot}].elements && (!inputs[{slot}].data || !aligned(inputs[{slot}].data)))) return Status::invalid_binding;"
+                f" if (inputs[{slot_index}].elements != sizes[{positions[node]}] || "
+                f"(inputs[{slot_index}].elements && (!inputs[{slot_index}].data || !aligned(inputs[{slot_index}].data)))) return Status::invalid_binding;"
             )
-        for slot, (_, node) in enumerate(outputs):
+        for slot_index, (_, node) in enumerate(outputs):
             text.append(
-                f" if (outputs[{slot}].elements != sizes[{positions[node]}] || "
-                f"(outputs[{slot}].elements && (!outputs[{slot}].data || !aligned(outputs[{slot}].data)))) return Status::invalid_binding;"
+                f" if (outputs[{slot_index}].elements != sizes[{positions[node]}] || "
+                f"(outputs[{slot_index}].elements && (!outputs[{slot_index}].data || !aligned(outputs[{slot_index}].data)))) return Status::invalid_binding;"
             )
         text.append(r"""
  for (const auto& input : inputs)
@@ -278,15 +307,15 @@ inline bool aligned(const double* values) noexcept {
  for (const auto& input : inputs)
    if (!finite(input.data, input.elements)) return Status::nonfinite;
 """)
-        for slot, node in enumerate(inputs):
+        for slot_index, node in enumerate(inputs):
             text.append(
-                f" const double* value_{positions[node]} = inputs[{slot}].data;"
+                f" const double* value_{positions[node]} = inputs[{slot_index}].data;"
             )
         for index, node in enumerate(nodes):
-            if node.op == "input":
+            if node.op == "input" or node in absorbed:
                 continue
             text.append(f" double* value_{index} = arena.data() + offsets[{index}];")
-            ordered = ordered_call(node, index, positions)
+            ordered = ordered_call(node, index, positions, node_dims)
             if ordered:
                 text.extend(
                     [
@@ -299,39 +328,72 @@ inline bool aligned(const double* values) noexcept {
             text.append(
                 f" for (std::size_t position = 0; position < sizes[{index}]; ++position) {{"
             )
-            shape = dimensions(node)
+            shape = node_dims[node]
             coordinates = [f"coordinate_{axis}" for axis in range(len(shape))]
-            for axis, extent in enumerate(shape):
-                text.append(
-                    f" [[maybe_unused]] const auto {coordinates[axis]} = "
-                    f"(position / ({product(shape[axis + 1 :])})) % {extent};"
-                )
-            operands = [f"value_{positions[source]}" for source in node.inputs]
-            if node.op == "constant":
-                values = node.attrs["values"]
-                if not values or len(set(values)) != 1:
-                    raise ValueError(
-                        "host affine constants require uniform nonempty witness literals"
+            need_coords = node.op in ("einsum", "reduce", "transpose", "broadcast")
+            if need_coords:
+                for axis, extent in enumerate(shape):
+                    text.append(
+                        f" [[maybe_unused]] const auto {coordinates[axis]} = "
+                        f"(position / ({product(shape[axis + 1 :])})) % {extent};"
                     )
-                expression = coefficient(values[0])
-            elif node.op == "add":
-                expression = "0.0 + " + " + ".join(
-                    f"{coefficient(weight)} * {operand}[position]"
-                    for weight, operand in zip(
-                        node.attrs["coefficients"], operands, strict=True
+            if node.op in ("constant", "add", "multiply"):
+                local_values = {
+                    source: f"value_{positions[source]}[position]"
+                    for source in kernel_inputs[node]
+                }
+
+                def emit_elementwise(
+                    source: Node,
+                    root: Node,
+                    values: dict[Node, str],
+                    positions_map: Mapping[Node, int],
+                ) -> str:
+                    if source in values:
+                        return values[source]
+                    identifier = f"fused_{positions_map[source]}"
+                    args = [
+                        emit_elementwise(child, root, values, positions_map)
+                        for child in source.inputs
+                    ]
+                    if source.op == "constant":
+                        literals = source.attrs["values"]
+                        if not literals or len(set(literals)) != 1:
+                            raise ValueError(
+                                "host affine constants require uniform nonempty witness literals"
+                            )
+                        expr = coefficient(literals[0])
+                    elif source.op == "multiply":
+                        expr = " * ".join(args)
+                    else:
+                        expr = "0.0 + " + " + ".join(
+                            f"{coefficient(weight)} * {arg}"
+                            for weight, arg in zip(
+                                source.attrs["coefficients"], args, strict=True
+                            )
+                        )
+                    if source is root:
+                        return expr
+                    text.append(f" const double {identifier} = {expr};")
+                    text.append(
+                        f" if (!std::isfinite({identifier})) return Status::nonfinite;"
                     )
-                )
-            elif node.op == "multiply":
-                expression = " * ".join(operand + "[position]" for operand in operands)
+                    values[source] = identifier
+                    return identifier
+
+                expression = emit_elementwise(node, node, local_values, positions)
             elif node.op == "transpose":
+                operands = [f"value_{positions[source]}" for source in node.inputs]
                 source_coordinates = [""] * len(shape)
                 for axis, source_axis in enumerate(node.attrs["axes"]):
                     source_coordinates[source_axis] = coordinates[axis]
-                expression = f"{operands[0]}[{address(source_coordinates, dimensions(node.inputs[0]))}]"
+                expression = f"{operands[0]}[{address(source_coordinates, node_dims[node.inputs[0]])}]"
             elif node.op == "broadcast":
+                operands = [f"value_{positions[source]}" for source in node.inputs]
                 source_coordinates = [coordinates[axis] for axis in node.attrs["axes"]]
-                expression = f"{operands[0]}[{address(source_coordinates, dimensions(node.inputs[0]))}]"
+                expression = f"{operands[0]}[{address(source_coordinates, node_dims[node.inputs[0]])}]"
             else:
+                operands = [f"value_{positions[source]}" for source in node.inputs]
                 if node.op == "reduce":
                     labels = (tuple(range(len(node.inputs[0].spec.indices))),)
                     output_labels = tuple(
@@ -339,10 +401,10 @@ inline bool aligned(const double* values) noexcept {
                     )
                 else:
                     labels, output_labels = node.attrs["labels"], node.attrs["output"]
-                label_dimensions = {}
+                label_dimensions: dict[int, str] = {}
                 for source, source_labels in zip(node.inputs, labels, strict=True):
                     for label, extent in zip(
-                        source_labels, dimensions(source), strict=True
+                        source_labels, node_dims[source], strict=True
                     ):
                         if (
                             label in label_dimensions
@@ -367,7 +429,7 @@ inline bool aligned(const double* values) noexcept {
                     )
                 ]
                 terms.extend(
-                    f"{operand}[{address([label_coordinates[label] for label in source_labels], dimensions(source))}]"
+                    f"{operand}[{address([label_coordinates[label] for label in source_labels], node_dims[source])}]"
                     for operand, source, source_labels in zip(
                         operands, node.inputs, labels, strict=True
                     )
@@ -384,9 +446,9 @@ inline bool aligned(const double* values) noexcept {
             )
             if ordered:
                 text.append(" }")
-        for slot, (_, node) in enumerate(outputs):
+        for slot_index, (_, node) in enumerate(outputs):
             text.append(
-                f" if (sizes[{positions[node]}]) std::copy_n(value_{positions[node]}, sizes[{positions[node]}], outputs[{slot}].data);"
+                f" if (sizes[{positions[node]}]) std::copy_n(value_{positions[node]}, sizes[{positions[node]}], outputs[{slot_index}].data);"
             )
         text.append(" return Status::success; }")
         for label, names in (
@@ -398,12 +460,20 @@ inline bool aligned(const double* values) noexcept {
                 + ", ".join('"' + item + '"' for item in names)
                 + "}};"
             )
+        # Preserve the original mathematical program hash as equation identity.
         metadata.append(
-            f' {{"{name}", "{program.logical_hash}", {name}_inputs, {name}_outputs, '
+            f' {{"{name}", "{plan.original_logical_hash}", {name}_inputs, {name}_outputs, '
             f"workspace_{name}, work_{name}, evaluate_{name}}}"
         )
     text.append("}")
-    text.append(emit_affine_work(programs, namespace=namespace, extents=extents))
+    text.append(
+        emit_affine_work(
+            programs,
+            namespace=namespace,
+            extents=extents,
+            schedule=policy,
+        )
+    )
     text.extend(
         [
             f"namespace {namespace} {{",

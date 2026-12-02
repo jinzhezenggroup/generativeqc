@@ -1,18 +1,27 @@
 """Build-only FP64 CUDA lowering for full-range, runtime-sized affine tensors.
 
-This deliberately narrow materializing schedule preserves every definition of
-the supplied program, including AD primal validation. It is not the optimized
-TensorIR planner, a runtime compiler, or an implicit backend fallback.
+All scheduling and optimization decisions (CSE, elementwise/epilogue fusion,
+multi-RHS invariance, shared-memory matrix and point/AO tiling, register-budget
+splitting, and partitioned liveness/cross-size arena reuse) are owned by the
+composable PassManager pipeline in ``affine_passes.py``. This module emits
+checked CUDA kernels and launchers directly from ``AffineProgramSchedule``.
 """
 
 from __future__ import annotations
 
 import re
 import typing
-from collections import Counter
+from dataclasses import replace
 from fractions import Fraction
 
-from .program import _topological
+from .affine_passes import (
+    AFFINE_BASELINE_POLICY,
+    AffineProgramSchedule,
+    AffineSchedulePolicy,
+    matrix_axes,
+    matrix_extents,
+    plan_affine_schedule,
+)
 
 if typing.TYPE_CHECKING:
     from collections.abc import Mapping
@@ -22,6 +31,9 @@ if typing.TYPE_CHECKING:
 
 
 _TILE = 16
+# Retain internal aliases for existing compiler/test callers.
+_matrix_axes = matrix_axes
+_matrix_extents = matrix_extents
 
 
 def _authenticated_inputs(
@@ -40,39 +52,49 @@ def _authenticated_inputs(
     return selected
 
 
-def _matrix_axes(node: Node) -> tuple[tuple[int, ...], ...] | None:
-    """Flatten a two-panel contraction into batch, row, column and inner axes."""
-    if node.op != "einsum":
-        return None
-    operands = [axes for axes in node.attrs["labels"] if axes]
-    if len(operands) != 2 or any(len(set(axes)) != len(axes) for axes in operands):
-        return None
-    lhs, rhs = map(set, operands)
-    output = node.attrs["output"]
-    free = set(output)
-    if (lhs ^ rhs) - free:
-        return None  # One-sided reductions are not matrix products.
-    axes = (
-        tuple(axis for axis in output if axis in lhs & rhs),
-        tuple(axis for axis in output if axis in lhs - rhs),
-        tuple(axis for axis in output if axis in rhs - lhs),
-        tuple(sorted((lhs & rhs) - free)),
-    )
-    return axes if all(axes[1:]) else None
-
-
-def _matrix_extents(
-    node: Node, axes: tuple[tuple[int, ...], ...], extents: Mapping[str, str]
-) -> tuple[str, ...]:
-    """Use identical runtime dimensions for layout, dispatch and admission."""
-    dimensions = {
-        label: f"shape.{extents[index.space.name]}"
-        for operand, labels in zip(node.inputs, node.attrs["labels"], strict=True)
-        for label, index in zip(labels, operand.spec.indices, strict=True)
-    }
-    return tuple(
-        " * ".join(dimensions[label] for label in group) or "1" for group in axes
-    )
+def _resolve_cuda_policy(
+    *,
+    schedule: AffineSchedulePolicy | None,
+    cse: bool | None,
+    fuse_elementwise: bool | None,
+    fuse_contraction_epilogues: bool | None,
+    parallel_scalar_reduction: bool | None,
+    parallel_output_reduction: bool | None,
+    tiled_matrix_products: bool | None,
+    reuse_intermediate_storage: bool | None,
+    cross_size_arena_reuse: bool | None,
+    inplace_add: bool | None,
+    interleave_epilogue_reductions: bool | None,
+    fuse_io: bool | None,
+    has_right_inputs: bool,
+) -> AffineSchedulePolicy:
+    """Resolve an explicit AffineSchedulePolicy and optional keyword overrides."""
+    if schedule is not None and not isinstance(schedule, AffineSchedulePolicy):
+        raise TypeError("schedule must be an AffineSchedulePolicy or None")
+    base = AFFINE_BASELINE_POLICY if schedule is None else schedule
+    updates: dict[str, bool] = {}
+    for key, value in (
+        ("cse", cse),
+        ("fuse_elementwise", fuse_elementwise),
+        ("fuse_contraction_epilogues", fuse_contraction_epilogues),
+        ("parallel_scalar_reduction", parallel_scalar_reduction),
+        ("parallel_output_reduction", parallel_output_reduction),
+        ("tiled_matrix_products", tiled_matrix_products),
+        ("reuse_intermediate_storage", reuse_intermediate_storage),
+        ("cross_size_arena_reuse", cross_size_arena_reuse),
+        ("inplace_add", inplace_add),
+        ("interleave_epilogue_reductions", interleave_epilogue_reductions),
+        ("fuse_io", fuse_io),
+    ):
+        if value is not None:
+            updates[key] = value
+    if has_right_inputs:
+        effective_fuse_io = updates.get("fuse_io", base.fuse_io)
+        if not effective_fuse_io:
+            if fuse_io is False:
+                raise ValueError("right lanes require fused I/O")
+            updates["fuse_io"] = True
+    return replace(base, **updates) if updates else base
 
 
 def emit_affine_work(
@@ -80,16 +102,16 @@ def emit_affine_work(
     *,
     namespace: str,
     extents: Mapping[str, str],
-    tiled_matrix_products: bool = False,
+    tiled_matrix_products: bool | None = None,
     authenticated_inputs: Mapping[str, tuple[str, ...]] | None = None,
+    schedule: AffineSchedulePolicy | None = None,
+    cse: bool | None = None,
 ) -> str:
     """Count scheduled scalar term visits, including AD primal validation.
 
-    This companion to the materializing affine schedule is resource admission,
-    not a FLOP or endpoint-performance estimate. Reductions count their input
-    domain; einsums count the union of label domains. Repeated operands sharing
-    an index do not introduce an extra contraction loop. An authenticated
-    input omits only the corresponding launch-time finite scan.
+    When ``schedule`` or ``cse`` is supplied, work is counted on the exact
+    post-CSE program and matrix-tiling admission used by the emitter so work
+    receipts stay aligned with the executed kernels.
     """
     if not programs or any(
         not re.fullmatch(r"[A-Za-z_]\w*", value)
@@ -98,6 +120,24 @@ def emit_affine_work(
         raise ValueError(
             "affine work requires nonempty identifier-named programs/extents"
         )
+    if schedule is not None and not isinstance(schedule, AffineSchedulePolicy):
+        raise TypeError("schedule must be an AffineSchedulePolicy or None")
+    base = AFFINE_BASELINE_POLICY if schedule is None else schedule
+    effective_tiled = (
+        base.tiled_matrix_products
+        if tiled_matrix_products is None
+        else tiled_matrix_products
+    )
+    effective_cse = base.cse if cse is None else cse
+    effective_policy = replace(
+        base,
+        cse=effective_cse,
+        tiled_matrix_products=effective_tiled,
+        reuse_intermediate_storage=False,
+        cross_size_arena_reuse=False,
+        inplace_add=False,
+        tiled_ao_adjoints=False,
+    )
     authenticated_inputs = _authenticated_inputs(programs, authenticated_inputs)
     text = [
         f"namespace {namespace} {{",
@@ -112,12 +152,20 @@ def emit_affine_work(
         "}",
     ]
     for name, program in programs.items():
-        tiled_arg = ", std::size_t& tiled" if tiled_matrix_products else ""
-        reset_tiled = " tiled = 0;" if tiled_matrix_products else ""
+        plan = plan_affine_schedule(
+            program,
+            name=name,
+            extents=extents,
+            backend="cuda",
+            policy=effective_policy,
+            authenticated_inputs=authenticated_inputs.get(name, ()),
+        )
+        tiled_arg = ", std::size_t& tiled" if effective_tiled else ""
+        reset_tiled = " tiled = 0;" if effective_tiled else ""
         text.append(
             f"inline bool work_{name}(Extents shape, std::size_t& terms{tiled_arg}) {{ terms = 0;{reset_tiled}"
         )
-        for node in program.nodes:
+        for node in plan.nodes:
             if node.op == "input" and node.attrs["name"] in authenticated_inputs.get(
                 name, ()
             ):
@@ -134,13 +182,13 @@ def emit_affine_work(
             else:
                 indices = node.spec.indices
             factors = [f"shape.{extents[index.space.name]}" for index in indices]
-            matrix = _matrix_axes(node) if tiled_matrix_products else None
-            if matrix:
+            matrix = plan.matrix_tiles.get(node) if effective_tiled else None
+            if matrix is not None:
                 text.append(" { std::size_t batch{}, rows{}, columns{}, inner{};")
                 for name_, axes in zip(
-                    ("batch", "rows", "columns", "inner"), matrix, strict=True
+                    ("batch", "rows", "columns", "inner"), matrix.axes, strict=True
                 ):
-                    dimensions = _matrix_extents(
+                    dimensions = matrix_extents(
                         node, tuple((axis,) for axis in axes), extents
                     )
                     text.append(
@@ -158,11 +206,88 @@ def emit_affine_work(
             text.append(
                 " if (!add_work(terms, {" + ", ".join(factors) + "})) return false;"
             )
-            if matrix:
+            if matrix is not None:
                 text.append(" }")
         text.append(" return true; }")
     text.append("}")
     return "\n".join(text)
+
+
+def plan_affine_cuda_programs(
+    programs: Mapping[str, Program],
+    *,
+    extents: Mapping[str, str],
+    schedule: AffineSchedulePolicy | None = None,
+    cse: bool | None = None,
+    fuse_elementwise: bool | None = None,
+    fuse_contraction_epilogues: bool | None = None,
+    parallel_scalar_reduction: bool | None = None,
+    parallel_output_reduction: bool | None = None,
+    tiled_matrix_products: bool | None = None,
+    reuse_intermediate_storage: bool | None = None,
+    cross_size_arena_reuse: bool | None = None,
+    inplace_add: bool | None = None,
+    interleave_epilogue_reductions: bool | None = None,
+    first_outputs: Mapping[str, tuple[str, ...]] | None = None,
+    symmetric_outputs: Mapping[str, tuple[str, ...]] | None = None,
+    authenticated_inputs: Mapping[str, tuple[str, ...]] | None = None,
+    fuse_io: bool | None = None,
+    right_inputs: Mapping[str, tuple[str, ...]] | None = None,
+    tiled_ao_adjoints: tuple[str, ...] = (),
+) -> dict[str, AffineProgramSchedule]:
+    """Run the composable affine middle-end pass pipeline for a map of programs."""
+    first_outputs = first_outputs or {}
+    if first_outputs.keys() - programs.keys():
+        raise ValueError("affine evaluation order references an unknown program")
+    symmetric_outputs = symmetric_outputs or {}
+    if symmetric_outputs.keys() - programs.keys():
+        raise ValueError("affine symmetric publication references an unknown program")
+    authenticated_inputs = _authenticated_inputs(programs, authenticated_inputs)
+    right_inputs = _authenticated_inputs(programs, right_inputs)
+    if set(tiled_ao_adjoints) - programs.keys():
+        raise ValueError("AO adjoint tiles reference an unknown program")
+
+    policy = _resolve_cuda_policy(
+        schedule=schedule,
+        cse=cse,
+        fuse_elementwise=fuse_elementwise,
+        fuse_contraction_epilogues=fuse_contraction_epilogues,
+        parallel_scalar_reduction=parallel_scalar_reduction,
+        parallel_output_reduction=parallel_output_reduction,
+        tiled_matrix_products=tiled_matrix_products,
+        reuse_intermediate_storage=reuse_intermediate_storage,
+        cross_size_arena_reuse=cross_size_arena_reuse,
+        inplace_add=inplace_add,
+        interleave_epilogue_reductions=interleave_epilogue_reductions,
+        fuse_io=fuse_io,
+        has_right_inputs=bool(right_inputs),
+    )
+
+    if tiled_ao_adjoints and (
+        set(tiled_ao_adjoints) - right_inputs.keys()
+        or not (policy.fuse_elementwise and policy.fuse_contraction_epilogues)
+    ):
+        raise ValueError("AO adjoint tiles require right-batched contraction epilogues")
+
+    plans: dict[str, AffineProgramSchedule] = {}
+    for name, program in sorted(programs.items()):
+        strict_ao = name in tiled_ao_adjoints
+        program_policy = (
+            replace(policy, tiled_ao_adjoints=True) if strict_ao else policy
+        )
+        plans[name] = plan_affine_schedule(
+            program,
+            name=name,
+            extents=extents,
+            backend="cuda",
+            policy=program_policy,
+            first_outputs=first_outputs.get(name, ()),
+            symmetric_outputs=symmetric_outputs.get(name, ()),
+            authenticated_inputs=authenticated_inputs.get(name, ()),
+            right_inputs=right_inputs.get(name, ()),
+            strict_ao_tiles=strict_ao,
+        )
+    return plans
 
 
 def emit_affine_cuda(
@@ -170,95 +295,82 @@ def emit_affine_cuda(
     *,
     namespace: str,
     extents: Mapping[str, str],
-    fuse_elementwise: bool = False,
-    fuse_contraction_epilogues: bool = False,
-    parallel_scalar_reduction: bool = False,
-    parallel_output_reduction: bool = False,
-    tiled_matrix_products: bool = False,
-    reuse_intermediate_storage: bool = False,
-    inplace_add: bool = False,
+    schedule: AffineSchedulePolicy | None = None,
+    cse: bool | None = None,
+    fuse_elementwise: bool | None = None,
+    fuse_contraction_epilogues: bool | None = None,
+    parallel_scalar_reduction: bool | None = None,
+    parallel_output_reduction: bool | None = None,
+    tiled_matrix_products: bool | None = None,
+    reuse_intermediate_storage: bool | None = None,
+    cross_size_arena_reuse: bool | None = None,
+    inplace_add: bool | None = None,
+    interleave_epilogue_reductions: bool | None = None,
     first_outputs: Mapping[str, tuple[str, ...]] | None = None,
     symmetric_outputs: Mapping[str, tuple[str, ...]] | None = None,
     authenticated_inputs: Mapping[str, tuple[str, ...]] | None = None,
-    fuse_io: bool = False,
+    fuse_io: bool | None = None,
     right_inputs: Mapping[str, tuple[str, ...]] | None = None,
     tiled_ao_adjoints: tuple[str, ...] = (),
 ) -> str:
-    """Emit checked borrowed-arena launchers, binding spaces by identity/name.
+    """Emit checked borrowed-arena CUDA launchers driven by composable passes.
 
-    Only FP64 input, uniform constant, add, multiply, einsum, sum-reduce, transpose and
-    broadcast are admitted. Slices, selections, nonuniform witness literals and
-    other operations fail at generation time. Empty contractions sum to zero.
-    All device arithmetic and finite checks run on the caller's CUDA stream.
-    The caller may authenticate a finite input as immutable before submission;
-    only its redundant input scan is omitted, never an intermediate check.
-    Optional single-consumer elementwise fusion preserves each intermediate
-    finite check and arithmetic order. Optional scalar reductions use a fixed
-    128-lane FP64 tree: this deliberately changes summation order, never dtype,
-    and requires consumer-specific independent numerical qualification.
-    Single-consumer contraction epilogues may share the consumer's output
-    coordinates, retaining the original inner loops and finite checks without
-    recomputing any contraction or changing its reduction order.
-    Optional slot reuse is restricted to equal runtime extents and ends a
-    value's lifetime only after its final consumer has executed on the stream.
-    With ``inplace_add``, a lane-local add may overwrite a dead internal
-    operand at the same address it reads. Inputs and outputs are not donors.
-    Specifying first outputs evaluates their dependencies depth-first before
-    the remaining graph. Publication still follows all finite checks.
-    A consumer may declare a provably symmetric square output. Its publication
-    reads one canonical triangle so transposed coordinates have identical FP64
-    values even if the intermediate reduction order differs. This is a storage
-    contract, not a symmetry check on a general matrix.
-    Fused I/O submits all input scans together and publishes disjoint outputs
-    together after the numerical gate. Overlapping outputs publish in order.
-    Right-batched elementwise schedules share all nodes independent of the
-    declared right inputs. Each lane has its own scratch and output stride.
-    Selected point/AO adjoints can tile ordered output reductions in shared
-    memory and submit their terminal outputs together.
+    Accepts either a declarative ``AffineSchedulePolicy`` (such as
+    ``AFFINE_STANDARD_CUDA_POLICY``) or individual optimization flags, all of
+    which compose cleanly through ``affine_passes.plan_affine_schedule``:
+    - Exact CSE preserving AD primal ``program.definitions``.
+    - Single-consumer elementwise and contraction-epilogue fusion.
+    - Multi-RHS invariance partitioning and strided lane batching.
+    - Shared-memory 2D matrix product tiling and point/AO adjoint tiling.
+    - Target-budget register/accumulator-group splitting.
+    - Partitioned liveness + cross-size symbolic arena reuse and in-place ``add``.
+    - Coalesced panel I/O with runtime alias serialization.
     """
     identifiers = (namespace, *programs, *extents.values())
-    if tiled_matrix_products and (fuse_elementwise or parallel_output_reduction):
-        raise ValueError("matrix tiles require separately materialized contractions")
-    if reuse_intermediate_storage and fuse_elementwise:
-        raise ValueError("storage reuse requires separately materialized dependencies")
-    if inplace_add and not reuse_intermediate_storage:
-        raise ValueError("in-place adds require intermediate storage reuse")
-    first_outputs = first_outputs or {}
-    if first_outputs.keys() - programs.keys():
-        raise ValueError("affine evaluation order references an unknown program")
-    symmetric_outputs = symmetric_outputs or {}
-    authenticated_inputs = _authenticated_inputs(programs, authenticated_inputs)
-    right_inputs = _authenticated_inputs(programs, right_inputs)
-    if right_inputs and (
-        not fuse_io
-        or tiled_matrix_products
-        or parallel_scalar_reduction
-        or parallel_output_reduction
-        or reuse_intermediate_storage
-    ):
-        raise ValueError(
-            "right lanes require disjoint noncooperative affine storage and fused I/O"
-        )
-    if tiled_ao_adjoints:
-        from .cuda_ao_adjoint_tile import TILE_SUPPORT, AoAdjointTile
-
-        if set(tiled_ao_adjoints) - right_inputs.keys() or not (
-            fuse_elementwise and fuse_contraction_epilogues
-        ):
-            raise ValueError(
-                "AO adjoint tiles require right-batched contraction epilogues"
-            )
-    if symmetric_outputs.keys() - programs.keys():
-        raise ValueError("affine symmetric publication references an unknown program")
     if not programs or any(
         not re.fullmatch(r"[A-Za-z_]\w*", value) for value in identifiers
     ):
         raise ValueError(
             "affine CUDA requires nonempty, identifier-named programs/extents"
         )
+
+    plans = plan_affine_cuda_programs(
+        programs,
+        extents=extents,
+        schedule=schedule,
+        cse=cse,
+        fuse_elementwise=fuse_elementwise,
+        fuse_contraction_epilogues=fuse_contraction_epilogues,
+        parallel_scalar_reduction=parallel_scalar_reduction,
+        parallel_output_reduction=parallel_output_reduction,
+        tiled_matrix_products=tiled_matrix_products,
+        reuse_intermediate_storage=reuse_intermediate_storage,
+        cross_size_arena_reuse=cross_size_arena_reuse,
+        inplace_add=inplace_add,
+        interleave_epilogue_reductions=interleave_epilogue_reductions,
+        first_outputs=first_outputs,
+        symmetric_outputs=symmetric_outputs,
+        authenticated_inputs=authenticated_inputs,
+        fuse_io=fuse_io,
+        right_inputs=right_inputs,
+        tiled_ao_adjoints=tiled_ao_adjoints,
+    )
+
+    sample_policy = next(iter(plans.values())).policy
+    target = sample_policy.target
+    any_fuse_io = any(plan.policy.fuse_io for plan in plans.values())
+    any_batched = any(plan.batched for plan in plans.values())
+    any_symmetric = any(plan.symmetric_outputs for plan in plans.values())
+    any_matrix_tiles = any(plan.policy.tiled_matrix_products for plan in plans.values())
+    any_ao_tiles = any(plan.ao_tiles for plan in plans.values())
+
+    if any_ao_tiles:
+        from .cuda_ao_adjoint_tile import AoAdjointTile, emit_ao_tile_support
+
     fields = sorted(set(extents.values()))
     text = [
         "#pragma once",
+        *(["#include <algorithm>"] if any_ao_tiles else []),
         "#include <cuda_runtime.h>",
         "#include <cmath>",
         "#include <cstddef>",
@@ -269,20 +381,24 @@ def emit_affine_cuda(
         + " ".join(f"std::size_t {field};" for field in fields)
         + " };",
         """
-inline bool append(std::initializer_list<std::size_t> dimensions, bool allocate,
-                   std::size_t& size, std::size_t& offset, std::size_t& elements) {
+inline bool extent_product(std::initializer_list<std::size_t> dimensions, std::size_t& size) {
   size = 1;
   for (auto extent : dimensions) {
     if (extent && size > std::numeric_limits<std::size_t>::max() / extent) return false;
     size *= extent;
   }
-  offset = elements;
-  if (allocate) {
-    if (size > std::numeric_limits<std::size_t>::max() / sizeof(double) - elements)
-      return false;
-    elements += size;
-  }
   return size <= std::numeric_limits<std::size_t>::max() / sizeof(double);
+}
+inline bool reserve_slot(std::initializer_list<std::size_t> capacities,
+                         std::size_t& offset, std::size_t& elements) {
+  std::size_t size = 0;
+  for (auto candidate : capacities)
+    if (candidate > size) size = candidate;
+  offset = elements;
+  if (size > std::numeric_limits<std::size_t>::max() / sizeof(double) - elements)
+    return false;
+  elements += size;
+  return true;
 }
 inline unsigned blocks(std::size_t size) {
   return static_cast<unsigned>(size / 128 + (size % 128 != 0) > 65535
@@ -301,9 +417,7 @@ __global__ void publish(const double* input, double* output, std::size_t size, i
 }
 """,
     ]
-    if tiled_ao_adjoints:
-        text.insert(1, "#include <algorithm>")
-    if symmetric_outputs:
+    if any_symmetric:
         text.append("""
 __global__ void publish_symmetric(const double* input, double* output, std::size_t size,
                                   std::size_t extent, int* status) {
@@ -315,7 +429,7 @@ __global__ void publish_symmetric(const double* input, double* output, std::size
   }
 }
 """)
-    if fuse_io:
+    if any_fuse_io:
         text.append("""
 struct IoPanel {
   const double* input;
@@ -420,7 +534,7 @@ inline cudaError_t launch_panel_io(IoPanels<Count> set, int* status,
   return cudaGetLastError();
 }
 """)
-    if right_inputs:
+    if any_batched:
         text.append("""
 template <unsigned Count> struct LaneStrides { std::size_t offsets[Count]; };
 template <unsigned Inputs, unsigned Outputs> struct RightBatch {
@@ -429,26 +543,16 @@ template <unsigned Inputs, unsigned Outputs> struct RightBatch {
   LaneStrides<Inputs> input{};
   LaneStrides<Outputs> output{};
 """)
-        if tiled_ao_adjoints:
+        if any_ao_tiles or tiled_ao_adjoints:
             text.append("  bool tiled_ao{};")
         text.append("};")
-    if tiled_ao_adjoints:
-        text.append(TILE_SUPPORT)
+    if any_ao_tiles:
+        text.append(emit_ao_tile_support(target))
 
-    def dims(node: Node) -> list[str]:
-        result = []
-        for axis in node.spec.indices:
-            if axis.start or axis.stop != axis.space.size or axis.selection is not None:
-                raise ValueError("affine CUDA requires full-range unselected axes")
-            if axis.space.name not in extents:
-                raise ValueError(f"unbound runtime index space: {axis.space.name}")
-            result.append(f"shape.{extents[axis.space.name]}")
-        return result
-
-    def product(values: list[str]) -> str:
+    def product(values: list[str] | tuple[str, ...]) -> str:
         return " * ".join(values) or "1"
 
-    def address(coordinates: list[str], dimensions: list[str]) -> str:
+    def address(coordinates: list[str], dimensions: list[str] | tuple[str, ...]) -> str:
         expression = "0"
         for coordinate, extent in zip(coordinates, dimensions, strict=True):
             expression = f"({expression} * {extent} + {coordinate})"
@@ -458,8 +562,8 @@ template <unsigned Inputs, unsigned Outputs> struct RightBatch {
         value = Fraction(*pair)
         return f"({value.numerator}.0 / {value.denominator}.0)"
 
-    if tiled_matrix_products:
-        text.append(f"inline constexpr unsigned matrix_tile = {_TILE};")
+    if any_matrix_tiles:
+        text.append(f"inline constexpr unsigned matrix_tile = {target.matrix_tile};")
         text.append("""
 __host__ __device__ inline std::size_t matrix_tile_count(std::size_t extent) {
   return extent / matrix_tile + (extent % matrix_tile != 0);
@@ -469,14 +573,23 @@ inline bool use_matrix_tiles(std::size_t rows, std::size_t columns, std::size_t 
 }
 """)
 
-    def matrix_kernel(node: Node, symbol: str, parameters: str, axes: tuple) -> None:
+    def matrix_kernel(
+        node: Node,
+        symbol: str,
+        parameters: str,
+        axes: tuple,
+        node_dims: Mapping[Node, tuple[str, ...]],
+        *,
+        lane_parameters: str = "",
+        lane_binding: str = "",
+    ) -> None:
         labels = node.attrs["labels"]
         panel_indices = [index for index, indices in enumerate(labels) if indices]
         lhs, rhs = panel_indices
         extents_by_label = {
             label: dimension
             for operand, operand_labels in zip(node.inputs, labels, strict=True)
-            for label, dimension in zip(operand_labels, dims(operand), strict=True)
+            for label, dimension in zip(operand_labels, node_dims[operand], strict=True)
         }
 
         def addresses(operand_labels: tuple, flattened: tuple[str, ...]) -> str:
@@ -514,17 +627,17 @@ inline bool use_matrix_tiles(std::size_t rows, std::size_t columns, std::size_t 
         )
         text.append(f"""
 __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t rows,
-    std::size_t columns, std::size_t inner{parameters}, double* output, int* status) {{
+    std::size_t columns, std::size_t inner{parameters}, double* output, int* status{lane_parameters}) {{
   __shared__ double lhs_tile[matrix_tile][matrix_tile + 1];
   __shared__ double rhs_tile[matrix_tile][matrix_tile + 1];
   __shared__ int failed;
   if (!threadIdx.x) failed = atomicAdd(status, 0);
   __syncthreads();
   if (failed) return;
-  const auto lane_row = threadIdx.x / matrix_tile, lane_column = threadIdx.x % matrix_tile;
+{lane_binding}  const auto lane_row = threadIdx.x / matrix_tile, lane_column = threadIdx.x % matrix_tile;
   const auto row_tiles = matrix_tile_count(rows), column_tiles = matrix_tile_count(columns);
   for (std::size_t tile = blockIdx.x; tile < tiles; tile += gridDim.x) {{
-    const auto batch = tile / row_tiles / column_tiles;
+    [[maybe_unused]] const auto batch = tile / row_tiles / column_tiles;
     const auto row = (tile / column_tiles % row_tiles) * matrix_tile + lane_row;
     const auto column = (tile % column_tiles) * matrix_tile + lane_column;
     double sum = 0.0;
@@ -548,144 +661,27 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
 }}
 """)
 
-    for name, program in sorted(programs.items()):
-        nodes = program.nodes
-        symmetric = set(symmetric_outputs.get(name, ()))
-        if symmetric - program.outputs.keys():
-            raise ValueError(
-                "affine symmetric publication references an unknown output"
-            )
-        for output in symmetric:
-            axes = program.outputs[output].spec.indices
-            if len(axes) != 2 or axes[0].space != axes[1].space:
-                raise ValueError(
-                    "affine symmetric publication requires a square matrix"
-                )
-        if name in first_outputs:
-            priority = first_outputs[name]
-            if set(priority) - program.outputs.keys():
-                raise ValueError("affine evaluation order references an unknown output")
-            roots = tuple(
-                program.outputs[output] for output in (*priority, *program.outputs)
-            )
-            nodes = _topological((*roots, *nodes))
-        positions = {node: index for index, node in enumerate(nodes)}
-        inputs = sorted(
-            (node for node in nodes if node.op == "input"),
-            key=lambda node: node.attrs["name"],
-        )
-        if len({node.attrs["name"] for node in inputs}) != len(inputs):
-            raise ValueError("affine CUDA requires unique input definitions")
-        for node in nodes:
-            if node.spec.dtype != "float64" or node.op not in (
-                "input",
-                "constant",
-                "add",
-                "multiply",
-                "einsum",
-                "reduce",
-                "transpose",
-                "broadcast",
-            ):
-                raise ValueError(f"unqualified affine CUDA primitive/dtype: {node.op}")
-            dims(node)
-        uses = Counter(source for node in nodes for source in node.inputs)
-        outputs = set(program.outputs.values())
-        cooperative = {}
-        for node in nodes:
-            if (
-                (
-                    parallel_output_reduction
-                    if node.spec.indices
-                    else parallel_scalar_reduction
-                )
-                and node.op in ("einsum", "reduce")
-                and 0 < len(node.inputs) <= 4
-            ):
-                labels = (
-                    (tuple(range(len(node.inputs[0].spec.indices))),)
-                    if node.op == "reduce"
-                    else node.attrs["labels"]
-                )
-                output_labels = (
-                    tuple(axis for axis in labels[0] if axis not in node.attrs["axes"])
-                    if node.op == "reduce"
-                    else node.attrs["output"]
-                )
-                dimensions_by_label = {
-                    label: extent
-                    for source, source_labels in zip(node.inputs, labels, strict=True)
-                    for label, extent in zip(source_labels, dims(source), strict=True)
-                }
-                reduced = dimensions_by_label.keys() - set(output_labels)
-                if len(reduced) == 1:
-                    cooperative[node] = (
-                        labels,
-                        output_labels,
-                        dimensions_by_label,
-                        next(iter(reduced)),
-                    )
-        absorbed = {
-            source
-            for node in nodes
-            for source in node.inputs
-            if fuse_elementwise
-            and node.op in ("add", "multiply")
-            and (
-                source.op in ("constant", "add", "multiply")
-                or (
-                    fuse_contraction_epilogues
-                    and source.op in ("einsum", "reduce")
-                    and source not in cooperative
-                )
-            )
-            and source not in outputs
-            and uses[source] == 1
-            and dims(source) == dims(node)
-        }
-
-        def leaves(node: Node, absorbed: set[Node]) -> list[Node]:
-            return (
-                [leaf for source in node.inputs for leaf in leaves(source, absorbed)]
-                if node in absorbed
-                else [node]
-            )
-
-        kernel_inputs = {
-            node: (
-                tuple(
-                    dict.fromkeys(
-                        leaf
-                        for source in node.inputs
-                        for leaf in leaves(source, absorbed)
-                    )
-                )
-                if any(source in absorbed for source in node.inputs)
-                else node.inputs
-            )
-            for node in nodes
-        }
-        batched = name in right_inputs
-        varying = set()
-        if batched:
-            for node in nodes:
-                if node.attrs.get("name") in right_inputs[name] or any(
-                    source in varying for source in node.inputs
-                ):
-                    varying.add(node)
-        # Shared values needed by lane-dependent kernels still inhabit the tile
-        # scratch. Only the shared-output-only subgraph can be retired.
-        needed = set(varying) - absorbed
-        for node in reversed(nodes):
-            if node in needed:
-                needed.update(kernel_inputs[node])
-        matrices = {
-            node: axes
-            for node in nodes
-            if tiled_matrix_products and (axes := _matrix_axes(node)) is not None
-        }
-        ao_tiles = {}
-        ao_groups: dict[int, list[Node]] = {}
+    for name, plan in plans.items():
+        program = plan.program
+        nodes = plan.nodes
+        positions = plan.positions
+        inputs = plan.inputs
+        node_dims = plan.node_dims
+        symmetric = plan.symmetric_outputs
+        authenticated = plan.authenticated_inputs
+        batched = plan.batched
+        varying = plan.varying
+        needed = plan.needed_for_varying
+        matrices = plan.matrix_tiles
+        cooperative = plan.cooperative_reductions
+        absorbed = plan.absorbed
+        kernel_inputs = plan.kernel_inputs
+        epilogue_splits = plan.epilogue_splits
+        ao_tile_specs = plan.ao_tiles
+        ao_tile_groups = plan.ao_tile_groups
+        program_policy = plan.policy
+        program_target = program_policy.target
+        ao_tiles_emitted: dict[Node, tuple[str, tuple[int, int]]] = {}
 
         for index, node in enumerate(nodes):
             if node.op == "input" or node in absorbed:
@@ -695,64 +691,6 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                 for number in range(len(kernel_inputs[node]))
             )
             parameters = f", {operands}" if operands else ""
-            if node in matrices:
-                matrix_kernel(node, f"{name}_node_{index}", parameters, matrices[node])
-            if node in cooperative:
-                labels, output_labels, dimensions_by_label, reduced = cooperative[node]
-                extent = dimensions_by_label[reduced]
-                text.extend(
-                    [
-                        f"__global__ void {name}_node_{index}(Extents shape, std::size_t size{parameters}, double* output, int* status) {{",
-                        " __shared__ int failed;",
-                        " __shared__ double partials[128];",
-                        " if (!threadIdx.x) failed = atomicAdd(status, 0);",
-                        " __syncthreads(); if (failed) return;",
-                        " for (std::size_t position = blockIdx.x; position < size; position += gridDim.x) {",
-                    ]
-                )
-                dimensions = dims(node)
-                coordinates = [f"coordinate_{axis}" for axis in range(len(dimensions))]
-                for axis, dimension in enumerate(dimensions):
-                    text.append(
-                        f" const auto {coordinates[axis]} = (position / ({product(dimensions[axis + 1 :])})) % {dimension};"
-                    )
-                label_coordinates = dict(zip(output_labels, coordinates, strict=True))
-                label_coordinates[reduced] = "radial"
-                text.extend(
-                    [
-                        " double sum = 0.0;",
-                        f" for (std::size_t radial = threadIdx.x; radial < {extent}; radial += 128) {{",
-                    ]
-                )
-                term = " * ".join(
-                    [
-                        factor(
-                            (1, 1) if node.op == "reduce" else node.attrs["coefficient"]
-                        ),
-                        *(
-                            f"operand_{operand}[{address([label_coordinates[label] for label in source_labels], dims(source))}]"
-                            for operand, (source, source_labels) in enumerate(
-                                zip(node.inputs, labels, strict=True)
-                            )
-                        ),
-                    ]
-                )
-                text.extend(
-                    [
-                        f"  sum += {term};",
-                        " }",
-                        " if (!isfinite(sum)) atomicExch(status, 1);",
-                        " partials[threadIdx.x] = sum; __syncthreads();",
-                        " for (unsigned stride = 64; stride; stride /= 2) {",
-                        "  if (threadIdx.x < stride) partials[threadIdx.x] += partials[threadIdx.x + stride];",
-                        "  __syncthreads();",
-                        " }",
-                        " if (!threadIdx.x) { output[position] = partials[0]; if (!isfinite(partials[0])) atomicExch(status, 1); }",
-                        " __syncthreads(); }",
-                        "}",
-                    ]
-                )
-                continue
             lane_parameters = ""
             lane_binding = ""
             if batched and node in varying:
@@ -763,6 +701,79 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                     if source in varying
                 )
                 lane_binding += f"  output += blockIdx.y * lane.offsets[{len(kernel_inputs[node])}];\n"
+
+            if node in matrices:
+                matrix_kernel(
+                    node,
+                    f"{name}_node_{index}",
+                    parameters,
+                    matrices[node].axes,
+                    node_dims,
+                    lane_parameters=lane_parameters,
+                    lane_binding=lane_binding,
+                )
+
+            if node in cooperative:
+                spec = cooperative[node]
+                coop_threads = spec.threads
+                extent = spec.dimensions_by_label[spec.reduced_label]
+                text.extend(
+                    [
+                        f"__global__ void {name}_node_{index}(Extents shape, std::size_t size{parameters}, double* output, int* status{lane_parameters}) {{",
+                        " __shared__ int failed;",
+                        f" __shared__ double partials[{coop_threads}];",
+                        " if (!threadIdx.x) failed = atomicAdd(status, 0);",
+                        " __syncthreads(); if (failed) return;",
+                        *(lane_binding.splitlines() if lane_binding else ()),
+                        " for (std::size_t position = blockIdx.x; position < size; position += gridDim.x) {",
+                    ]
+                )
+                dimensions = node_dims[node]
+                coordinates = [f"coordinate_{axis}" for axis in range(len(dimensions))]
+                for axis, dimension in enumerate(dimensions):
+                    text.append(
+                        f" const auto {coordinates[axis]} = (position / ({product(dimensions[axis + 1 :])})) % {dimension};"
+                    )
+                label_coordinates = dict(
+                    zip(spec.output_labels, coordinates, strict=True)
+                )
+                label_coordinates[spec.reduced_label] = "radial"
+                text.extend(
+                    [
+                        " double sum = 0.0;",
+                        f" for (std::size_t radial = threadIdx.x; radial < {extent}; radial += {coop_threads}) {{",
+                    ]
+                )
+                term = " * ".join(
+                    [
+                        factor(
+                            (1, 1) if node.op == "reduce" else node.attrs["coefficient"]
+                        ),
+                        *(
+                            f"operand_{operand}[{address([label_coordinates[label] for label in source_labels], node_dims[source])}]"
+                            for operand, (source, source_labels) in enumerate(
+                                zip(node.inputs, spec.labels, strict=True)
+                            )
+                        ),
+                    ]
+                )
+                text.extend(
+                    [
+                        f"  sum += {term};",
+                        " }",
+                        " if (!isfinite(sum)) atomicExch(status, 1);",
+                        " partials[threadIdx.x] = sum; __syncthreads();",
+                        f" for (unsigned stride = {coop_threads // 2}; stride; stride /= 2) {{",
+                        "  if (threadIdx.x < stride) partials[threadIdx.x] += partials[threadIdx.x + stride];",
+                        "  __syncthreads();",
+                        " }",
+                        " if (!threadIdx.x) { output[position] = partials[0]; if (!isfinite(partials[0])) atomicExch(status, 1); }",
+                        " __syncthreads(); }",
+                        "}",
+                    ]
+                )
+                continue
+
             text.append(
                 f"__global__ void {name}_node_{index}(Extents shape, std::size_t size"
                 f"{parameters}, double* output, int* status{lane_parameters}) {{\n"
@@ -771,13 +782,13 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                 "  for (std::size_t position = blockIdx.x * blockDim.x + threadIdx.x; position < size;\n"
                 "       position += static_cast<std::size_t>(blockDim.x) * gridDim.x) {"
             )
-            dimensions = dims(node)
+            dimensions = node_dims[node]
             coordinates = [f"coordinate_{axis}" for axis in range(len(dimensions))]
             indexed_dimensions = (
                 dimensions
                 if node.op in ("einsum", "reduce", "transpose", "broadcast")
-                or fuse_contraction_epilogues
-                else []
+                or program_policy.fuse_contraction_epilogues
+                else ()
             )
             for axis, extent in enumerate(indexed_dimensions):
                 text.append(
@@ -786,17 +797,17 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                 )
             if node.op in ("constant", "add", "multiply"):
                 tile = None
-                if name in tiled_ao_adjoints and node in outputs and node in varying:
-                    if uses[node] or dims(node) != ["shape.points", "shape.nao"]:
-                        raise ValueError(
-                            "tiled AO adjoints require terminal point/AO outputs"
-                        )
+                if node in ao_tile_specs:
                     tile = AoAdjointTile(
-                        f"{name}_tile_{index}", kernel_inputs[node], varying
+                        f"{name}_tile_{index}",
+                        kernel_inputs[node],
+                        varying,
+                        target=program_target,
                     )
                 epilogue_begin = len(text)
+                split_spec = epilogue_splits.get(node)
                 ordered_sums: dict[str, list[tuple[str, str]]] | None = (
-                    {} if batched else None
+                    {} if (split_spec is not None or tile is not None) else None
                 )
                 local_values = {
                     source: f"operand_{operand}[position]"
@@ -807,19 +818,20 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                     source: Node,
                     root: Node,
                     values: dict[Node, str],
-                    positions: dict[Node, int],
+                    positions_map: Mapping[Node, int],
+                    dims_map: Mapping[Node, tuple[str, ...]],
                     pointers: dict[Node, str],
-                    coordinates: list[str],
+                    coords: list[str],
                     sums: dict[str, list[tuple[str, str]]] | None,
-                    tile: AoAdjointTile | None,
+                    tile_builder: typing.Any,
                 ) -> str:
                     if source in values:
-                        if tile is not None and source in pointers:
+                        if tile_builder is not None and source in pointers:
                             raise ValueError(
                                 "unsupported direct operand in tiled AO epilogue"
                             )
                         return values[source]
-                    identifier = f"fused_{positions[source]}"
+                    identifier = f"fused_{positions_map[source]}"
                     if source.op in ("einsum", "reduce"):
                         if source.op == "reduce":
                             labels = (tuple(range(len(source.inputs[0].spec.indices))),)
@@ -839,11 +851,11 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                                 source.inputs, labels, strict=True
                             )
                             for label, extent in zip(
-                                source_labels, dims(operand), strict=True
+                                source_labels, dims_map[operand], strict=True
                             )
                         }
                         label_coordinates = dict(
-                            zip(output_labels, coordinates, strict=True)
+                            zip(output_labels, coords, strict=True)
                         )
                         reduced = sorted(
                             dimensions_by_label.keys() - label_coordinates.keys()
@@ -877,11 +889,11 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                         ):
                             offset = address(
                                 [label_coordinates[label] for label in source_labels],
-                                dims(operand),
+                                dims_map[operand],
                             )
                             terms.append(f"{pointers[operand]}[{offset}]")
                         term = " * ".join(terms)
-                        if tile is not None:
+                        if tile_builder is not None:
                             if (
                                 not interleave
                                 or dimensions_by_label[reduced[0]] != "shape.nao"
@@ -889,7 +901,7 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                                 raise ValueError(
                                     "tiled AO adjoints require one ordered AO sum"
                                 )
-                            tile.add(source, identifier, terms[0])
+                            tile_builder.add(source, identifier, terms[0])
                         if interleave and sums is not None:
                             sums.setdefault(dimensions_by_label[reduced[0]], []).append(
                                 (identifier, term)
@@ -907,11 +919,12 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                             value,
                             root,
                             values,
-                            positions,
+                            positions_map,
+                            dims_map,
                             pointers,
-                            coordinates,
+                            coords,
                             sums,
-                            tile,
+                            tile_builder,
                         )
                         for value in source.inputs
                     ]
@@ -945,6 +958,7 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                     node,
                     local_values,
                     positions,
+                    node_dims,
                     {
                         source: f"operand_{operand}"
                         for operand, source in enumerate(kernel_inputs[node])
@@ -953,29 +967,36 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                     ordered_sums,
                     tile,
                 )
+                epilogue: list[str] = []
                 if ordered_sums:
                     epilogue = text[epilogue_begin:]
                     del text[epilogue_begin:]
+                    acc_limit = (
+                        split_spec.accumulator_limit
+                        if split_spec is not None
+                        else program_target.effective_accumulator_limit
+                    )
                     for extent, sums in ordered_sums.items():
-                        # Limit the live accumulator group in the largest AO
-                        # epilogue instead of requiring all terms at once.
-                        for start in range(0, len(sums), 8):
-                            group = sums[start : start + 8]
+                        # Split interleaved accumulators according to the
+                        # register-budget pass instead of holding all terms live.
+                        for start in range(0, len(sums), acc_limit):
+                            group = sums[start : start + acc_limit]
                             text.extend(
-                                f"    double {name} = 0.0;" for name, _ in group
+                                f"    double {acc_name} = 0.0;" for acc_name, _ in group
                             )
                             text.append(
                                 f"    for (std::size_t inner = 0; inner < {extent}; ++inner) {{"
                             )
                             text.extend(
-                                f"      {name} += {term};" for name, term in group
+                                f"      {acc_name} += {acc_term};"
+                                for acc_name, acc_term in group
                             )
                             text.append("    }")
                     text.extend(epilogue)
                 if tile is not None:
                     if not ordered_sums:
                         raise ValueError("tiled AO adjoint output has no AO reduction")
-                    ao_tiles[node] = tile.emit(
+                    ao_tiles_emitted[node] = tile.emit(
                         [
                             *epilogue,
                             f"  const double value = {expression};",
@@ -984,21 +1005,14 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                             "  if (!isfinite(value)) atomicExch(status, 1);",
                         ]
                     )
-                    # Split the largest epilogue from the lighter blocks so
-                    # register and shared-memory limits are set independently.
-                    ao_groups.setdefault((len(tile.sums) - 1) // 8, []).append(node)
             elif node.op == "transpose":
                 input_coordinates = [""] * len(coordinates)
                 for axis, source in enumerate(node.attrs["axes"]):
                     input_coordinates[source] = coordinates[axis]
-                expression = (
-                    f"operand_0[{address(input_coordinates, dims(node.inputs[0]))}]"
-                )
+                expression = f"operand_0[{address(input_coordinates, node_dims[node.inputs[0]])}]"
             elif node.op == "broadcast":
                 input_coordinates = [coordinates[axis] for axis in node.attrs["axes"]]
-                expression = (
-                    f"operand_0[{address(input_coordinates, dims(node.inputs[0]))}]"
-                )
+                expression = f"operand_0[{address(input_coordinates, node_dims[node.inputs[0]])}]"
             else:
                 if node.op == "reduce":
                     labels = (tuple(range(len(node.inputs[0].spec.indices))),)
@@ -1011,7 +1025,7 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                 label_dimensions = {}
                 for source, source_labels in zip(node.inputs, labels, strict=True):
                     label_dimensions.update(
-                        zip(source_labels, dims(source), strict=True)
+                        zip(source_labels, node_dims[source], strict=True)
                     )
                 label_coordinates = dict(zip(output_labels, coordinates, strict=True))
                 reduced = sorted(label_dimensions.keys() - label_coordinates.keys())
@@ -1030,7 +1044,7 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                     zip(node.inputs, labels, strict=True)
                 ):
                     terms.append(
-                        f"operand_{operand}[{address([label_coordinates[label] for label in source_labels], dims(source))}]"
+                        f"operand_{operand}[{address([label_coordinates[label] for label in source_labels], node_dims[source])}]"
                     )
                 text.append("      sum += " + " * ".join(terms) + ";")
                 text.extend("    }" for _ in reduced)
@@ -1045,86 +1059,120 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                 ]
             )
 
-        if name in tiled_ao_adjoints:
-            if ao_tiles.keys() != outputs & varying:
-                raise ValueError("unsupported right-lane AO adjoint output")
-            text.extend(code for code, _ in ao_tiles.values())
-            for group, members in ao_groups.items():
+        if ao_tiles_emitted:
+            text.extend(code for code, _ in ao_tiles_emitted.values())
+            for group in ao_tile_groups:
+                members = group.members
                 tile_arity = max(len(kernel_inputs[node]) for node in members)
                 tile_sizes = ", ".join(
                     f"ao_tile_storage({matrix_count}, {panel_count})"
                     for _, (matrix_count, panel_count) in (
-                        ao_tiles[node] for node in members
+                        ao_tiles_emitted[node] for node in members
                     )
                 )
-                task_type = f"AoTileTasks_{name}_{group}"
+                task_type = f"AoTileTasks_{name}_{group.group_id}"
                 text.append(
                     f"struct {task_type} {{ AoTileTask<{tile_arity}> panels[{len(members)}]; }};\n"
-                    f"__global__ void {name}_tiles_{group}(Extents shape, unsigned rights,\n"
+                    f"__global__ void {name}_tiles_{group.group_id}(Extents shape, unsigned rights,\n"
                     f"    const __grid_constant__ {task_type} tasks, int* status) {{\n"
                     "  if (__syncthreads_or(!threadIdx.x && atomicAdd(status, 0))) return;\n"
                     f"  constexpr auto shared_words = std::max({{{tile_sizes}}});\n"
-                    "  static_assert(shared_words * sizeof(double) <= 48 * 1024);\n"
+                    f"  static_assert(shared_words * sizeof(double) <= {program_target.max_shared_bytes});\n"
                     "  __shared__ double tile_scratch[shared_words];\n"
                     "  switch (blockIdx.z) {"
                 )
-                for task, node in enumerate(members):
+                for task_index, node in enumerate(members):
                     text.append(
-                        f"    case {task}: {name}_tile_{positions[node]}(shape, rights, "
-                        f"tasks.panels[{task}], tile_scratch, status); break;"
+                        f"    case {task_index}: {name}_tile_{positions[node]}(shape, rights, "
+                        f"tasks.panels[{task_index}], tile_scratch, status); break;"
                     )
                 text.append("  }\n}")
 
-        text.append(
-            f"inline bool layout_{name}(Extents shape, std::size_t* sizes, "
-            "std::size_t* offsets, std::size_t& bytes) {\n  std::size_t elements = 0;"
-        )
-        last_use = {node: index for index, node in enumerate(nodes)}
-        for index, node in enumerate(nodes):
-            for source in node.inputs:
-                last_use[source] = index
-        for node in outputs:
-            last_use[node] = len(nodes)
-        slots: dict[tuple[str, ...], list[tuple[int, int]]] = {}
-        slot_value: dict[int, int] = {}
-        for index, node in enumerate(nodes):
-            allocate = node.op != "input" and node not in absorbed
-            previous = None
-            if reuse_intermediate_storage and allocate:
-                compatible = slots.setdefault(tuple(sorted(dims(node))), [])
-                donors = (
-                    {
-                        positions[source]
-                        for source in node.inputs
-                        if source.op != "input" and last_use[source] == index
-                    }
-                    if inplace_add and node.op == "add"
-                    else set()
-                )
-                for slot, (original, live_through) in enumerate(compatible):
-                    if live_through < index or (
-                        live_through == index and slot_value[original] in donors
-                    ):
-                        previous = original
-                        compatible[slot] = (original, last_use[node])
-                        break
-                if previous is None:
-                    compatible.append((index, last_use[node]))
-                slot_value[index if previous is None else previous] = index
-                allocate = previous is None
+        # Emit partitioned liveness/cross-size arena layout.
+        arena = plan.arena
+        if batched:
             text.append(
-                f"  if (!append({{{', '.join(dims(node))}}}, "
-                f"{'true' if allocate else 'false'}, sizes[{index}], offsets[{index}], elements)) return false;"
+                f"inline bool layout_{name}(Extents shape, std::size_t* sizes, "
+                "std::size_t* offsets, std::size_t& shared_elements, "
+                "std::size_t& lane_elements) {\n"
+                "  (void)shape; shared_elements = 0; lane_elements = 0;"
             )
-            if previous is not None:
-                text.append(f"  offsets[{index}] = offsets[{previous}];")
-        text.append("  bytes = elements * sizeof(double);\n  return true;\n}")
-        text.append(
-            f"inline cudaError_t workspace_{name}(Extents shape, std::size_t& bytes) {{\n"
-            f"  std::size_t sizes[{len(nodes)}]{{}}, offsets[{len(nodes)}]{{}};\n"
-            "  bytes = 0;\n"
-            f"  return layout_{name}(shape, sizes, offsets, bytes) ? cudaSuccess : cudaErrorInvalidValue;\n}}"
-        )
+            for index, node in enumerate(nodes):
+                text.append(
+                    f"  if (!extent_product({{{', '.join(node_dims[node])}}}, sizes[{index}])) return false;"
+                )
+                text.append(f"  offsets[{index}] = 0;")
+            for slot in arena.shared_slots:
+                caps = ", ".join(f"sizes[{idx}]" for idx in slot.representative_indices)
+                slot_var = f"shared_slot_{slot.slot_id}"
+                text.append(
+                    f"  std::size_t {slot_var} = 0;\n"
+                    f"  if (!reserve_slot({{{caps}}}, {slot_var}, shared_elements)) return false;"
+                )
+                for idx in slot.member_indices:
+                    text.append(f"  offsets[{idx}] = {slot_var};")
+            for slot in arena.varying_slots:
+                caps = ", ".join(f"sizes[{idx}]" for idx in slot.representative_indices)
+                slot_var = f"lane_slot_{slot.slot_id}"
+                text.append(
+                    f"  std::size_t {slot_var} = 0;\n"
+                    f"  if (!reserve_slot({{{caps}}}, {slot_var}, lane_elements)) return false;"
+                )
+                for idx in slot.member_indices:
+                    text.append(f"  offsets[{idx}] = shared_elements + {slot_var};")
+            text.extend(
+                [
+                    "  if (lane_elements > std::numeric_limits<std::size_t>::max() / sizeof(double) - shared_elements) return false;",
+                    "  return true;",
+                    "}",
+                    (
+                        f"inline cudaError_t workspace_{name}(Extents shape, std::size_t& bytes) {{\n"
+                        f"  std::size_t sizes[{len(nodes)}]{{}}, offsets[{len(nodes)}]{{}}, shared_elements{{}}, lane_elements{{}};\n"
+                        "  bytes = 0;\n"
+                        f"  if (!layout_{name}(shape, sizes, offsets, shared_elements, lane_elements)) return cudaErrorInvalidValue;\n"
+                        "  bytes = (shared_elements + lane_elements) * sizeof(double);\n"
+                        "  return cudaSuccess;\n}"
+                    ),
+                    (
+                        f"inline cudaError_t workspace_{name}_batch(Extents shape, unsigned lanes, std::size_t& bytes) {{\n"
+                        f"  std::size_t sizes[{len(nodes)}]{{}}, offsets[{len(nodes)}]{{}}, shared_elements{{}}, lane_elements{{}};\n"
+                        "  bytes = 0;\n"
+                        f"  if (!lanes || lanes > 65535 || !layout_{name}(shape, sizes, offsets, shared_elements, lane_elements)) return cudaErrorInvalidValue;\n"
+                        "  const auto max_elements = std::numeric_limits<std::size_t>::max() / sizeof(double);\n"
+                        "  if (lane_elements && lane_elements > (max_elements - shared_elements) / lanes) return cudaErrorInvalidValue;\n"
+                        "  bytes = (shared_elements + std::size_t(lanes) * lane_elements) * sizeof(double);\n"
+                        "  return cudaSuccess;\n}"
+                    ),
+                ]
+            )
+        else:
+            text.append(
+                f"inline bool layout_{name}(Extents shape, std::size_t* sizes, "
+                "std::size_t* offsets, std::size_t& bytes) {\n"
+                "  (void)shape; std::size_t elements = 0;"
+            )
+            for index, node in enumerate(nodes):
+                text.append(
+                    f"  if (!extent_product({{{', '.join(node_dims[node])}}}, sizes[{index}])) return false;"
+                )
+                text.append(f"  offsets[{index}] = 0;")
+            for slot in arena.shared_slots:
+                caps = ", ".join(f"sizes[{idx}]" for idx in slot.representative_indices)
+                slot_var = f"slot_{slot.slot_id}"
+                text.append(
+                    f"  std::size_t {slot_var} = 0;\n"
+                    f"  if (!reserve_slot({{{caps}}}, {slot_var}, elements)) return false;"
+                )
+                for idx in slot.member_indices:
+                    text.append(f"  offsets[{idx}] = {slot_var};")
+            text.append("  bytes = elements * sizeof(double);\n  return true;\n}")
+            text.append(
+                f"inline cudaError_t workspace_{name}(Extents shape, std::size_t& bytes) {{\n"
+                f"  std::size_t sizes[{len(nodes)}]{{}}, offsets[{len(nodes)}]{{}};\n"
+                "  bytes = 0;\n"
+                f"  return layout_{name}(shape, sizes, offsets, bytes) ? cudaSuccess : cudaErrorInvalidValue;\n}}"
+            )
+
         parameters = [f"const double* input_{node.attrs['name']}" for node in inputs]
         parameters += [f"double* output_{output}" for output in program.outputs]
         lane_arg = (
@@ -1132,28 +1180,41 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
             if batched
             else ""
         )
-        text.append(
-            f"inline cudaError_t launch_{name}(Extents shape, {', '.join(parameters)}, "
-            f"void* workspace, std::size_t workspace_bytes, int* status, cudaStream_t stream{lane_arg}) {{\n"
-            f"  std::size_t sizes[{len(nodes)}]{{}}, offsets[{len(nodes)}]{{}}, bytes{{}};\n"
-            f"  if (!layout_{name}(shape, sizes, offsets, bytes) || bytes > workspace_bytes || !status ||\n"
-            "      (bytes && (!workspace || reinterpret_cast<std::size_t>(workspace) % alignof(double))))\n"
-            "    return cudaErrorInvalidValue;\n  auto* base = static_cast<double*>(workspace);"
-        )
         if batched:
             text.append(
-                "  if (!lanes.count || lanes.count > 65535 || bytes > workspace_bytes / lanes.count)"
-                " return cudaErrorInvalidValue;\n"
-                "  const auto lane_words = bytes / sizeof(double);"
+                f"inline cudaError_t launch_{name}(Extents shape, {', '.join(parameters)}, "
+                f"void* workspace, std::size_t workspace_bytes, int* status, cudaStream_t stream{lane_arg}) {{\n"
+                f"  std::size_t sizes[{len(nodes)}]{{}}, offsets[{len(nodes)}]{{}}, shared_elements{{}}, lane_elements{{}};\n"
+                f"  if (!lanes.count || lanes.count > 65535 || !status || !layout_{name}(shape, sizes, offsets, shared_elements, lane_elements))\n"
+                "    return cudaErrorInvalidValue;\n"
+                "  const std::size_t shared_bytes = shared_elements * sizeof(double);\n"
+                "  const std::size_t lane_bytes = lane_elements * sizeof(double);\n"
+                "  if (shared_bytes > workspace_bytes || (lane_bytes && lane_bytes > (workspace_bytes - shared_bytes) / lanes.count))\n"
+                "    return cudaErrorInvalidValue;\n"
+                "  const std::size_t required_bytes = shared_bytes + std::size_t(lanes.count) * lane_bytes;\n"
+                "  if (required_bytes && (!workspace || reinterpret_cast<std::size_t>(workspace) % alignof(double)))\n"
+                "    return cudaErrorInvalidValue;\n"
+                "  auto* base = static_cast<double*>(workspace);\n"
+                "  const std::size_t lane_words = lane_elements;"
             )
-        if ao_tiles:
+        else:
+            text.append(
+                f"inline cudaError_t launch_{name}(Extents shape, {', '.join(parameters)}, "
+                f"void* workspace, std::size_t workspace_bytes, int* status, cudaStream_t stream) {{\n"
+                f"  std::size_t sizes[{len(nodes)}]{{}}, offsets[{len(nodes)}]{{}}, bytes{{}};\n"
+                f"  if (!layout_{name}(shape, sizes, offsets, bytes) || bytes > workspace_bytes || !status ||\n"
+                "      (bytes && (!workspace || reinterpret_cast<std::size_t>(workspace) % alignof(double))))\n"
+                "    return cudaErrorInvalidValue;\n  auto* base = static_cast<double*>(workspace);"
+            )
+
+        if ao_tiles_emitted:
             text.append(
                 "  const bool tiled = lanes.tiled_ao && lanes.count > 1 &&\n"
                 "      use_ao_adjoint_tiles(shape) && shape.points &&\n"
                 "      ((shape.points - 1) / ao_tile_points + 1) <= 2147483647 / (shape.nao / ao_tile_rows);"
             )
-        pointers = {}
-        strides = {}
+        pointers: dict[Node, str] = {}
+        strides: dict[Node, str] = {}
         for i, node in enumerate(inputs):
             index = positions[node]
             pointer = f"input_{node.attrs['name']}"
@@ -1169,10 +1230,10 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
         text.append("  cudaError_t error = cudaSuccess;")
         scans = []
         for node in inputs:
-            if node.attrs["name"] in authenticated_inputs.get(name, ()):
+            if node.attrs["name"] in authenticated:
                 continue
             index = positions[node]
-            if fuse_io:
+            if program_policy.fuse_io:
                 count = f"sizes[{index}]"
                 if batched and node not in varying:
                     count = f"lanes.shared_ready ? 0 : {count}"
@@ -1206,6 +1267,7 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                 if node in cooperative
                 else f"blocks(sizes[{index}])"
             )
+            threads = cooperative[node].threads if node in cooperative else 128
             lane_offsets = ""
             if batched and node in varying:
                 grid = f"dim3({grid}, lanes.count)"
@@ -1219,21 +1281,27 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
             shared_guard = (
                 " && !lanes.shared_ready" if batched and node not in needed else ""
             )
-            if node in ao_tiles:
+            if node in ao_tiles_emitted:
                 shared_guard += " && !tiled"
             if node in matrices:
-                batch, rows, columns, inner = _matrix_extents(
-                    node, matrices[node], extents
+                batch, rows, columns, inner = matrix_extents(
+                    node, matrices[node].axes, extents
+                )
+                mat_grid = (
+                    "dim3(static_cast<unsigned>(tiles < 65535 ? tiles : 65535), lanes.count)"
+                    if batched and node in varying
+                    else "static_cast<unsigned>(tiles < 65535 ? tiles : 65535)"
                 )
                 text.append(f"""
-  if (sizes[{index}] && use_matrix_tiles({rows}, {columns}, {inner})) {{
+  if (sizes[{index}]{shared_guard} && use_matrix_tiles({rows}, {columns}, {inner})) {{
     const auto tiles = ({batch}) * matrix_tile_count({rows}) * matrix_tile_count({columns});
-    {name}_node_{index}_matrix<<<static_cast<unsigned>(tiles < 65535 ? tiles : 65535),
+    {name}_node_{index}_matrix<<<{mat_grid},
         matrix_tile * matrix_tile, 0, stream>>>(shape, tiles, {rows}, {columns}, {inner},
-        {operands}, {pointers[node]}, status);
+        {operands}, {pointers[node]}, status{lane_offsets});
+    if ((error = cudaGetLastError()) != cudaSuccess) return error;
   }} else""")
             launch = (
-                f"{name}_node_{index}<<<{grid}, 128, 0, stream>>>"
+                f"{name}_node_{index}<<<{grid}, {threads}, 0, stream>>>"
                 f"(shape, sizes[{index}], {operands + ', ' if operands else ''}{pointers[node]}, status{lane_offsets});"
             )
             if shared_guard:
@@ -1243,16 +1311,17 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                 )
             else:
                 text.append(
-                    f"  if (sizes[{index}]) {launch}\n"
-                    "  if ((error = cudaGetLastError()) != cudaSuccess) return error;"
+                    f"  if (sizes[{index}]) {{\n    {launch}\n"
+                    "    if ((error = cudaGetLastError()) != cudaSuccess) return error;\n  }"
                 )
-        if ao_tiles:
+        if ao_tiles_emitted:
             text.append(
                 "  if (tiled) {\n"
                 "    const auto blocks_x = (shape.nao / ao_tile_rows) * ((shape.points - 1) / ao_tile_points + 1);\n"
                 "    const auto blocks_y = (lanes.count - 1) / ao_tile_rights + 1;"
             )
-            for group, members in ao_groups.items():
+            for group in ao_tile_groups:
+                members = group.members
                 tasks = []
                 for node in members:
                     operands = ", ".join(
@@ -1265,9 +1334,9 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                         f"{{{{{operands}}}, {{{{{offsets}}}}}, {pointers[node]}, lane_words}}"
                     )
                 text.append(
-                    f"    {name}_tiles_{group}<<<dim3(blocks_x, blocks_y, {len(members)}),\n"
+                    f"    {name}_tiles_{group.group_id}<<<dim3(blocks_x, blocks_y, {len(members)}),\n"
                     f"        ao_tile_threads, 0, stream>>>(shape, lanes.count,\n"
-                    f"        AoTileTasks_{name}_{group}{{{{"
+                    f"        AoTileTasks_{name}_{group.group_id}{{{{"
                     + ", ".join(tasks)
                     + "}}, status);\n"
                     "    if ((error = cudaGetLastError()) != cudaSuccess) return error;"
@@ -1276,8 +1345,8 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
         publications = []
         for i, (output, node) in enumerate(program.outputs.items()):
             index = positions[node]
-            if fuse_io:
-                extent = dims(node)[0] if output in symmetric else "0"
+            if program_policy.fuse_io:
+                extent = node_dims[node][0] if output in symmetric else "0"
                 count = f"sizes[{index}]"
                 stride = f"lanes.output.offsets[{i}]" if node in varying else "0"
                 if batched and node not in varying:
@@ -1287,7 +1356,7 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                 )
                 continue
             kernel = "publish_symmetric" if output in symmetric else "publish"
-            extent = f"{dims(node)[0]}, " if output in symmetric else ""
+            extent = f"{node_dims[node][0]}, " if output in symmetric else ""
             text.append(
                 f"  if (sizes[{index}]) {kernel}<<<blocks(sizes[{index}]), 128, 0, stream>>>"
                 f"({pointers[node]}, output_{output}, sizes[{index}], {extent}status);\n"

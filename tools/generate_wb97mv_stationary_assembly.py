@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +15,7 @@ from generativeqc_compiler.dft._generated_native_semilocal import SEMILOCAL_FAMI
 from generativeqc_compiler.method.ks_execution import compile_ks_execution_plan
 from generativeqc_compiler.method.spec import resolve_method
 from generativeqc_compiler.method.wb97mv_stationary_assembly import assembly_maps
+from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
 from generativeqc_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
 
 from tools.generate_df_kernels import write_if_changed
@@ -31,11 +33,16 @@ def generate() -> str:
         "assembly_axis": "axes",
         "assembly_neighbor": "neighbors",
     }
+    schedule = replace(AFFINE_STANDARD_CUDA_POLICY, tiled_matrix_products=False)
     return (
         "\n".join(
             (
-                emit_affine_cuda(programs, namespace=namespace, extents=extents),
-                emit_affine_work(programs, namespace=namespace, extents=extents),
+                emit_affine_cuda(
+                    programs, namespace=namespace, extents=extents, schedule=schedule
+                ),
+                emit_affine_work(
+                    programs, namespace=namespace, extents=extents, schedule=schedule
+                ),
             )
         )
         + "\n"

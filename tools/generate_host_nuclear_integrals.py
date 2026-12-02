@@ -19,6 +19,7 @@ from generativeqc_compiler.method.host_nuclear_integrals import (
     quartet_direction_program,
 )
 from generativeqc_compiler.method.spec import resolve_method
+from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_HOST_POLICY
 from generativeqc_compiler.tensor.host_affine import emit_affine_host
 
 from tools.generate_df_kernels import write_if_changed
@@ -79,6 +80,7 @@ def generate(payload: dict) -> str:
         contractions,
         namespace="generativeqc_host_integral_maps",
         extents={"ordered_terms": "terms", "density_spin": "spins"},
+        schedule=AFFINE_STANDARD_HOST_POLICY,
     )
     source += "namespace generativeqc_host_integral_maps {\n"
     source += (

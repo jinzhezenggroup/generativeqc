@@ -1,59 +1,66 @@
-"""Fixed-order shared-memory schedule for the affine point/AO adjoints."""
+"""Target-parameterized shared-memory schedule for affine point/AO adjoints."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .affine_passes import AffineTargetConfig
+
 if TYPE_CHECKING:
     from .ir import Node
 
 
-TILE_SUPPORT = """
+_DEFAULT_TARGET = AffineTargetConfig()
+
+
+def emit_ao_tile_support(target: AffineTargetConfig = _DEFAULT_TARGET) -> str:
+    """Emit shared-memory AO adjoint tile helpers sized from ``target``."""
+    return f"""
 // One warp per (point, right direction), with one output AO per lane.
-inline constexpr unsigned ao_tile_rows = 32, ao_tile_inner = 16;
-inline constexpr unsigned ao_tile_points = 2, ao_tile_rights = 2;
+inline constexpr unsigned ao_tile_rows = {target.ao_tile_rows}, ao_tile_inner = {target.ao_tile_inner};
+inline constexpr unsigned ao_tile_points = {target.ao_tile_points}, ao_tile_rights = {target.ao_tile_rights};
 inline constexpr unsigned ao_tile_threads = ao_tile_rows * ao_tile_points * ao_tile_rights;
 inline constexpr unsigned ao_tile_matrix = ao_tile_inner * (ao_tile_rows + 1);
 inline constexpr unsigned ao_tile_panel = ao_tile_inner * ao_tile_points;
 
-constexpr unsigned ao_tile_storage(unsigned matrices, unsigned panels) {
+__host__ __device__ constexpr unsigned ao_tile_storage(unsigned matrices, unsigned panels) {{
   return matrices * ao_tile_matrix + panels * ao_tile_panel;
-}
+}}
 
-inline bool use_ao_adjoint_tiles(Extents shape) {
+inline bool use_ao_adjoint_tiles(Extents shape) {{
   return shape.nao >= ao_tile_rows && shape.nao % ao_tile_rows == 0;
-}
+}}
 
-template <unsigned Inputs> struct AoTileTask {
+template <unsigned Inputs> struct AoTileTask {{
   const double* inputs[Inputs];
   LaneStrides<Inputs> strides;
   double* output;
   std::size_t output_stride;
-};
+}};
 
 template <bool Varying, bool ContractColumn>
 __device__ __forceinline__ void load_ao_tile_matrix(
     const double* input, std::size_t stride, std::size_t nao, std::size_t orbital,
-    std::size_t begin, unsigned right, unsigned rights, double* tile) {
+    std::size_t begin, unsigned right, unsigned rights, double* tile) {{
   for (unsigned i = threadIdx.x; i < (Varying ? ao_tile_rights : 1) *
-                                           ao_tile_inner * ao_tile_rows; i += ao_tile_threads) {
+                                           ao_tile_inner * ao_tile_rows; i += ao_tile_threads) {{
     const unsigned lane = i / (ao_tile_inner * ao_tile_rows);
     const unsigned k = ContractColumn ? i % ao_tile_inner : i / ao_tile_rows % ao_tile_inner;
     const unsigned j = ContractColumn ? i / ao_tile_inner % ao_tile_rows : i % ao_tile_rows;
-    if ((!Varying || right + lane < rights) && begin + k < nao) {
+    if ((!Varying || right + lane < rights) && begin + k < nao) {{
       const auto offset = ContractColumn ? (orbital + j) * nao + begin + k
                                          : (begin + k) * nao + orbital + j;
       tile[lane * ao_tile_matrix + k * (ao_tile_rows + 1) + j] =
           input[(Varying ? (right + lane) * stride : 0) + offset];
-    }
-  }
-}
+    }}
+  }}
+}}
 
 template <bool Varying, bool Weighted>
 __device__ __forceinline__ void load_ao_tile_panel(
     Extents shape, const double* input, std::size_t stride,
     const double* weight, std::size_t weight_stride, double coefficient,
-    std::size_t point, std::size_t begin, unsigned right, unsigned rights, double* tile) {
+    std::size_t point, std::size_t begin, unsigned right, unsigned rights, double* tile) {{
   constexpr unsigned count = (Varying ? ao_tile_rights : 1) * ao_tile_panel;
   if (threadIdx.x >= count) return;
   const unsigned lane = threadIdx.x / ao_tile_panel;
@@ -65,19 +72,28 @@ __device__ __forceinline__ void load_ao_tile_panel(
     tile[threadIdx.x] = (coefficient * weight[(right + lane) * weight_stride + p]) * ao;
   else
     tile[threadIdx.x] = ao;
-}
+}}
 """
+
+
+TILE_SUPPORT = emit_ao_tile_support()
 
 
 class AoAdjointTile:
     """Tile the operands of an existing ordered epilogue, without rewriting its sums."""
 
     def __init__(
-        self, name: str, operands: tuple[Node, ...], varying: set[Node]
+        self,
+        name: str,
+        operands: tuple[Node, ...],
+        varying: frozenset[Node] | set[Node],
+        *,
+        target: AffineTargetConfig = _DEFAULT_TARGET,
     ) -> None:
         self.name = name
         self.operands = operands
         self.varying = varying
+        self.target = target
         self.panels: dict[tuple[Node, Node | None, str], str] = {}
         self.matrices: dict[tuple[Node, bool], str] = {}
         self.weights: dict[tuple[Node, str], str] = {}
@@ -143,6 +159,8 @@ class AoAdjointTile:
         self.sums.append((name, term))
 
     def emit(self, epilogue: list[str]) -> tuple[str, tuple[int, int]]:
+        """Emit one device tile helper and return its (matrix_tiles, panel_tiles) counts."""
+
         def binding(node: Node) -> tuple[str, str]:
             index = self.operands.index(node)
             return f"task.inputs[{index}]", f"task.strides.offsets[{index}]"
@@ -150,12 +168,13 @@ class AoAdjointTile:
         def varying(node: Node | None) -> str:
             return "true" if node in self.varying else "false"
 
+        rights_factor = self.target.ao_tile_rights
         allocation, loads = [], []
         matrices = panels = 0
         for (matrix, column), name in self.matrices.items():
             input_, stride = binding(matrix)
             allocation.append(f"  auto* {name} = scratch;")
-            count = 2 if matrix in self.varying else 1
+            count = rights_factor if matrix in self.varying else 1
             matrices += count
             allocation.append(f"  scratch += {count} * ao_tile_matrix;")
             loads.append(
@@ -169,7 +188,7 @@ class AoAdjointTile:
             )
             per_right = ao in self.varying or weight in self.varying
             allocation.append(f"  auto* {name} = scratch;")
-            count = 2 if per_right else 1
+            count = rights_factor if per_right else 1
             panels += count
             allocation.append(f"  scratch += {count} * ao_tile_panel;")
             loads.append(

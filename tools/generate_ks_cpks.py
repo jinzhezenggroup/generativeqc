@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
 from generativeqc_compiler.method.ks_cpks import build_ks_cpks_maps
+from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
 from generativeqc_compiler.tensor.cuda_affine import emit_affine_cuda
 
 from tools.generate_df_kernels import write_if_changed
@@ -31,6 +32,7 @@ def generate() -> str:
             "cpks_occupied": "nocc",
             "cpks_virtual": "nvir",
         },
+        schedule=AFFINE_STANDARD_CUDA_POLICY,
     )
 
 

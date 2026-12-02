@@ -6,6 +6,7 @@ import argparse
 import itertools
 import sys
 from collections import defaultdict
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,6 +22,7 @@ from generativeqc_compiler.method.wb97mv_nuclear_grid import (
     nuclear_grid_ao_adjoints,
     nuclear_grid_maps,
 )
+from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
 from generativeqc_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
 
 from tools.generate_df_kernels import write_if_changed
@@ -326,27 +328,35 @@ def generate() -> str:
     programs = nuclear_grid_maps()
     adjoints = nuclear_grid_ao_adjoints()
     extents = {"point": "points", "ao": "nao", "grid_value": "values"}
+    nuclear_schedule = replace(
+        AFFINE_STANDARD_CUDA_POLICY,
+        tiled_matrix_products=False,
+        parallel_scalar_reduction=True,
+        parallel_output_reduction=True,
+    )
+    adjoint_schedule = replace(
+        AFFINE_STANDARD_CUDA_POLICY,
+        tiled_matrix_products=False,
+        tiled_ao_adjoints=True,
+    )
     text = [
         emit_affine_cuda(
             programs,
             namespace="generativeqc_wb97mv_nuclear_maps",
             extents=extents,
-            fuse_elementwise=True,
-            fuse_contraction_epilogues=True,
-            parallel_scalar_reduction=True,
-            parallel_output_reduction=True,
-            fuse_io=True,
+            schedule=nuclear_schedule,
         ),
         emit_affine_work(
-            programs, namespace="generativeqc_wb97mv_nuclear_maps", extents=extents
+            programs,
+            namespace="generativeqc_wb97mv_nuclear_maps",
+            extents=extents,
+            schedule=nuclear_schedule,
         ),
         emit_affine_cuda(
             adjoints,
             namespace="generativeqc_wb97mv_nuclear_ao_adjoints",
             extents={"point": "points", "ao": "nao"},
-            fuse_elementwise=True,
-            fuse_contraction_epilogues=True,
-            fuse_io=True,
+            schedule=adjoint_schedule,
             right_inputs={
                 "feature_direction": (
                     "bar_g0",
@@ -363,6 +373,7 @@ def generate() -> str:
             adjoints,
             namespace="generativeqc_wb97mv_nuclear_ao_adjoints",
             extents={"point": "points", "ao": "nao"},
+            schedule=adjoint_schedule,
         ),
         _fused_ao_adjoints(adjoints),
         "namespace generativeqc_wb97mv_nuclear_ad {",

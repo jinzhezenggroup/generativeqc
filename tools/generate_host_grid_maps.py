@@ -14,7 +14,8 @@ from generativeqc_compiler.method.stationary_grid_second import (
     feature_programs,
 )
 from generativeqc_compiler.method.wb97mv_nuclear_grid import nuclear_grid_maps
-from generativeqc_compiler.tensor import Program, linearize, rewrite, transpose_program
+from generativeqc_compiler.tensor import Program, linearize, transpose_program
+from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_HOST_POLICY
 from generativeqc_compiler.tensor.host_affine import emit_affine_host
 
 from tools.generate_df_kernels import write_if_changed
@@ -37,6 +38,7 @@ def generate(*, ordered_binary_contractions: bool = True) -> str:
         namespace="generativeqc_host_grid_maps",
         extents={"point": "points", "ao": "nao"},
         ordered_binary_contractions=ordered_binary_contractions,
+        schedule=AFFINE_STANDARD_HOST_POLICY,
     )
 
 
@@ -67,10 +69,11 @@ def generate_curvature(*, ordered_binary_contractions: bool = True) -> str:
         "pullback_direction_relaxed": pullback_relaxed,
     }
     return emit_affine_host(
-        {name: rewrite(program, "exact_cse") for name, program in programs.items()},
+        programs,
         namespace="generativeqc_host_curvature_maps",
         extents={"point": "points", "ao": "nao"},
         ordered_binary_contractions=ordered_binary_contractions,
+        schedule=AFFINE_STANDARD_HOST_POLICY,
     )
 
 

@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
 from generativeqc_compiler.method.wb97mv_df_response import df_response_maps
+from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
 from generativeqc_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
 
 from tools.generate_df_kernels import write_if_changed
@@ -28,7 +29,7 @@ def generate() -> str:
     schedule = {
         "namespace": namespace,
         "extents": extents,
-        "tiled_matrix_products": True,
+        "schedule": AFFINE_STANDARD_CUDA_POLICY,
         # The native fitted owner authenticates and audits the reference raw
         # source at preparation, and retains it read-only on the same stream.
         "authenticated_inputs": {
@@ -50,8 +51,6 @@ def generate() -> str:
             (
                 emit_affine_cuda(
                     programs,
-                    reuse_intermediate_storage=True,
-                    inplace_add=True,
                     first_outputs=response_order,
                     **schedule,
                 ),
