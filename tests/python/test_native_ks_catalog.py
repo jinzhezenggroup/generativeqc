@@ -564,7 +564,10 @@ def test_identity_only_v2_does_not_authorize_graph_construction(
     cpu = _native.BACKEND_CPU_REFERENCE
     with pytest.raises(RuntimeError, match="generativeqc_ks_catalog_lookup_v3"):
         _named_ks.resolve_named_model(legacy, "pbe-rks", cpu)
-    assert _named_ks.native_named_model_identity(legacy, "pbe-rks", cpu) == expected.identity
+    assert (
+        _named_ks.native_named_model_identity(legacy, "pbe-rks", cpu)
+        == expected.identity
+    )
     monkeypatch.setattr(library, "generativeqc_ks_catalog_lookup_v3", forbidden)
     assert (
         _named_ks.native_named_model_identity(library, "pbe-rks", cpu)

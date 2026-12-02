@@ -22,7 +22,9 @@ def select_catalog_plan(
         return False
     query = getattr(library, "generativeqc_ks_catalog_plan_v1", None)
     if query is None:
-        raise RuntimeError("selected native library lacks generativeqc_ks_catalog_plan_v1")
+        raise RuntimeError(
+            "selected native library lacks generativeqc_ks_catalog_plan_v1"
+        )
     identity = method.identity.encode("ascii")
     prefix = _native.KsOptionsDescriptor.from_buffer(descriptor)
     before = bytes(descriptor)

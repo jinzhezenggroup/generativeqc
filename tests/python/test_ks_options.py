@@ -259,7 +259,10 @@ def test_method_ir_mismatch_fails_at_binding(
 
         from generativeqc import _named_ks
         from generativeqc_compiler.method.named_ks_graph import encode_named_ks_graph
-        from tools.generativeqc_validation.native_registry_stub import install_registry_stub
+
+        from tools.generativeqc_validation.native_registry_stub import (
+            install_registry_stub,
+        )
 
         canonical_identity = resolve_method("PBE").identity.encode("ascii")
         payload = encode_named_ks_graph(graph).encode("ascii")
@@ -281,7 +284,10 @@ def test_method_ir_mismatch_fails_at_binding(
         library = SimpleNamespace(generativeqc_ks_catalog_lookup_v3=lookup)
         install_registry_stub(library, frozenset({"energy"}))
         monkeypatch.setattr(_native, "load_library", lambda **kwargs: library)
-        with pytest.raises(RuntimeError, match="native KS catalog .*identity disagrees|invalid native KS catalog graph"):
+        with pytest.raises(
+            RuntimeError,
+            match="native KS catalog .*identity disagrees|invalid native KS catalog graph",
+        ):
             Calculator(method="pbe-rks")
         return
 
@@ -294,7 +300,10 @@ def test_method_ir_mismatch_fails_at_binding(
     if consumer == "catalog-miss-calculator":
         # An authoritative current catalog miss selects the compiler resolver.
         from types import SimpleNamespace
-        from tools.generativeqc_validation.native_registry_stub import install_registry_stub
+
+        from tools.generativeqc_validation.native_registry_stub import (
+            install_registry_stub,
+        )
 
         library = SimpleNamespace()
         install_registry_stub(library, frozenset({"energy"}))

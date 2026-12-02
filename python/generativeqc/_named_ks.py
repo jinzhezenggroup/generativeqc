@@ -407,7 +407,10 @@ def matches_catalog_method(
     if library is None:
         from generativeqc_compiler.method import resolve_method
 
-        return graph.identity == resolve_method(legacy_identifier, spin=graph.spin).identity
+        return (
+            graph.identity
+            == resolve_method(legacy_identifier, spin=graph.spin).identity
+        )
     binding = _lookup_named_catalog_binding(library, selector, backend)
     return binding is not None and (
         binding.spin == graph.spin and binding.identity == graph.identity
@@ -425,9 +428,7 @@ def matches_bound_catalog_manifest(
             graph.manifest_identity
             == resolve_method(legacy_identifier, spin=graph.spin).manifest_identity
         )
-    binding = _lookup_named_catalog_binding(
-        library, selector, backend, with_graph=True
-    )
+    binding = _lookup_named_catalog_binding(library, selector, backend, with_graph=True)
     return (
         binding is not None
         and binding.correction_role is CorrectionRole.BOUND

@@ -166,9 +166,14 @@ def test_cuda_calculator_resolves_named_identity_from_selected_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from generativeqc import Calculator, _named_ks
-    from generativeqc._named_ks import CorrectionRole, NamedExecutionPolicy, _CatalogBindingV3
+    from generativeqc._named_ks import (
+        CorrectionRole,
+        NamedExecutionPolicy,
+        _CatalogBindingV3,
+    )
     from generativeqc_compiler.method import resolve_method
     from generativeqc_compiler.method.named_ks_graph import encode_named_ks_graph
+
     from tools.generativeqc_validation.native_registry_stub import install_registry_stub
 
     graph = resolve_method("PBE", spin="unpolarized")

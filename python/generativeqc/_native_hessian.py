@@ -73,7 +73,9 @@ def canonical_cuda_split_hybrid_domain(
     selector = f"{graph.identifier.lower()}-{'rks' if spin == 'unpolarized' else 'uks'}"
     binding = _lookup_named_catalog_binding(library, selector, _native.BACKEND_CUDA)
     if binding is None:
-        raise NotImplementedError(f"selected native KS catalog does not contain {selector}")
+        raise NotImplementedError(
+            f"selected native KS catalog does not contain {selector}"
+        )
     if binding.spin != spin:
         raise RuntimeError("incomplete native KS catalog binding")
     return domain if graph.identity == binding.identity else None
