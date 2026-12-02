@@ -160,13 +160,14 @@ retains the original two-legged FP32 contraction; the strict schedule and its
 guard are unchanged. Invalid arithmetic remains an explicit numerical failure,
 not a clipped density or a successful Fast result after strict recovery.
 
-### Experimental automatic AOT plumbing
+### Automatic Libxc AOT
 
 `GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT=ON` builds static ordinary E/vxc
-entries from the common structural automatic registry. It is off by default;
-the disabled registry returns no automatic entries. An enabled library can
-prepare public automatic semilocal and registered global-hybrid RKS/UKS energy endpoints through the
-ordinary native KS owner. The contract is strict-FP64, device-fused, all-electron
+entries from the common structural automatic registry. It is on by default
+in CUDA builds; the disabled registry returns no automatic entries. An enabled
+library can prepare public automatic semilocal and registered global-hybrid
+RKS/UKS energy endpoints through the ordinary native KS owner. The contract is
+strict-FP64, device-fused, all-electron
 execution with J and, for a global hybrid, matching full-range K. Missing static providers fail with a build-option
 diagnostic; there is no CPU fallback or runtime NVCC/Maple/Libxc.
 With `GENERATIVEQC_ENABLE_NATIVE_STATIONARY_CUDA=ON` and a matching linked force
@@ -186,11 +187,10 @@ spin birth. Fixed-density point/XC execution retains that raw-work contract.
 This admission restriction does not change the CPU or curated CUDA KS domains.
 
 For bounded packages, set `GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS` to a
-semicolon-separated list of exact structural registration names, for example
-`"LDA_C_VWN_4;GGA_X_APBE;MGGA_X_LTA"`. Both CUDA and the automatic AOT option
+semicolon-separated list of exact structural registration names or generated
+range/VV10 method identifiers, for example `"GGA_X_APBE;WB97"`. Both CUDA and the automatic AOT option
 must be enabled; a selected package cannot use the CPU-only compiler fallback.
-An empty list preserves the full-catalog opt-in behavior, while the AOT option
-remains off by default. Selected entries retain their original codes and
+An empty list selects the full catalog. Selected entries retain their original codes and
 canonical mathematical identities. Packaged source identities record their
 actual entry-point sets, shared workers and immutable parameter bindings. Omitted entries
 have no executable dispatch case and return a null static descriptor.

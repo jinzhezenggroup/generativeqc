@@ -29,6 +29,17 @@ const Method* cpu_df_energy_program(std::string_view identity) noexcept {
   return nullptr;
 }
 
+const Method* cpu_df_jk_program(std::string_view identity) noexcept {
+  if (identity.empty()) return nullptr;
+  for (const auto name : {"pbe0-rks", "pbe0-uks"}) {
+    const auto* entry = find_method(name);
+    if (entry && entry->cpu && entry->identity == identity && entry->exchange_count == 1 &&
+        !entry->dispersion.kind && !entry->nonlocal.variant)
+      return entry;
+  }
+  return nullptr;
+}
+
 const Method* cpu_r2scan3c_host_program(std::string_view identity) noexcept {
   if (identity.empty()) return nullptr;
   for (const auto selector : {"r2scan-3c-rks", "r2scan-3c-uks"}) {
@@ -141,6 +152,15 @@ extern "C" generativeqc_status generativeqc_ks_cpu_df_energy_program_v1(const ch
   if (!identity || !name || !valid_method_identity(identity))
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   const auto* entry = generativeqc::methods::named_ks::cpu_df_energy_program(identity);
+  *name = entry ? entry->name.data() : nullptr;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+extern "C" generativeqc_status generativeqc_ks_cpu_df_jk_program_v1(const char* identity,
+                                                                    const char** name) {
+  if (!identity || !name || !valid_method_identity(identity))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const auto* entry = generativeqc::methods::named_ks::cpu_df_jk_program(identity);
   *name = entry ? entry->name.data() : nullptr;
   return GENERATIVEQC_STATUS_SUCCESS;
 }

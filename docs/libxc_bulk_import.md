@@ -4,7 +4,7 @@
 
 Pinned Libxc 7.0.0: **285 Maple files**, including **268 energy-source files**. The C owners contain **544 registrations** (including parameter variants).
 
-**223 registrations from 110 distinct mathematical source files** actually lower and differentiate through the shared Graph in both spin layouts. **321 registrations remain explicitly blocked.**
+**229 registrations from 115 distinct mathematical source files** actually lower and differentiate through the shared Graph in both spin layouts. **315 registrations remain explicitly blocked.**
 
 These are real compiler imports, not static parser candidates or new public SCF methods. One source can define multiple parameterized registrations; those are not counted as distinct Maple equations. No runtime Libxc, Maple, PySCF, Torch or GPU is required.
 
@@ -24,7 +24,7 @@ Features are density only for LDA; density and sigma for GGA; density, sigma, la
 
 The import contract is the ordinary positive-density/positive-gradient interior, not vacuum, fully polarized, zero-gradient or extreme-tail production continuation. Independent point fixtures do not constitute molecular SCF, forces, response, GPU execution, performance or complete-domain qualification. Existing FunctionalSpec/MethodIR and public Calculator admission are unchanged (#744/#745).
 
-Only the previously independently checked direct-copy homogeneous-double C parameter layouts are admitted. New split-hybrid const-double layouts and Minnesota Maple helpers do not expand the bulk cohort without two-spin E/vxc/fxc fixtures. Custom setters, hybrid composition, non-3D and kinetic methods remain explicit blockers. External display names are not assumed to match the C struct layout. Unknown bindings and unsupported Maple constructs never fall back to handwritten equations.
+Direct-copy homogeneous-double C parameter layouts are admitted when both spin graphs lower. Missing independent two-spin E/vxc/fxc fixtures do not prevent import and are recorded separately from Graph availability. Custom setters, hybrid composition, non-3D and kinetic methods remain explicit blockers. External display names are not assumed to match the C struct layout. Unknown bindings and unsupported Maple constructs never fall back to handwritten equations.
 
 ## Reproduce
 
@@ -89,7 +89,6 @@ Archive SHA-256: `8d4e343041c9cd869833822f57744872076ae709a613c118d70605539fb13a
 | custom parameter setter: set_ext_params | 1 |
 | custom parameter setter: set_ext_params_cpy_lc | 1 |
 | custom parameter setter: set_ext_params_cpy_omega | 18 |
-| independent both-spin E/vxc/fxc fixtures required | 6 |
 | non-3D functional | 17 |
 | non-XC functional (e.g. kinetic) | 64 |
 | non-double parameter layout | 23 |

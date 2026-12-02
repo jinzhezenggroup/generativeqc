@@ -1534,6 +1534,7 @@ class Calculator:
         )
         from .ks import (
             cpu_stationary_all_electron_force_eligible,
+            find_host_range_point,
             stationary_second_order_eligible,
         )
 
@@ -1561,9 +1562,14 @@ class Calculator:
                 )
             )
         cpu_direct_semilocal_force = qualified_direct_semilocal_context(self)
+        self._cuda_libxc_recipe = (
+            self._device_name == "cuda"
+            and self._ks_options is not None
+            and find_host_range_point(self._ks_options.execution_plan) is not None
+        )
         automatic_cuda_force = False
         if (
-            self._automatic_libxc_name is not None
+            (self._automatic_libxc_name is not None or self._cuda_libxc_recipe)
             and self._device_name == "cuda"
             and self._precision_mode == _native.PRECISION_FP64
             and density_fitting_mode == _native.DENSITY_FITTING_NONE
@@ -1584,7 +1590,7 @@ class Calculator:
             )
         semilocal_force = (
             (
-                self._automatic_libxc_name is None
+                (self._automatic_libxc_name is None and not self._cuda_libxc_recipe)
                 or cpu_direct_semilocal_force
                 or automatic_cuda_force
             )
@@ -1630,6 +1636,7 @@ class Calculator:
         )
         cuda_nonlocal_force = (
             self._device_name == "cuda"
+            and not self._cuda_libxc_recipe
             and not basis_has_ecp
             and self._ks_options is not None
             and self._ks_options.execution_plan.nonlocal_correlation is not None
@@ -1712,6 +1719,7 @@ class Calculator:
                     density_fitting_mode == _native.DENSITY_FITTING_NONE
                     and (
                         semilocal_force
+                        or automatic_cuda_force
                         or cpu_composed_all_electron_force
                         or cuda_hybrid_force
                         or cuda_nonlocal_force
@@ -2249,6 +2257,7 @@ class Calculator:
             )
             or qualified_direct_semilocal_context(self)
             or self._automatic_libxc_name is not None
+            or self._cuda_libxc_recipe
             or (
                 self._cpu_packed_eri_maximum_bytes and self._resource_budget is not None
             )
@@ -3653,6 +3662,7 @@ class Calculator:
             from .ks import (
                 composite_stationary_second_order_eligible,
                 electronic_method_ir,
+                find_host_range_point,
                 resolve_ks_options,
             )
             from .resources_ks import ks_resource_request
@@ -3682,6 +3692,10 @@ class Calculator:
             )
             cuda_output_aware = (
                 named_cuda_correction
+                or (
+                    self._device_name == "cuda"
+                    and find_host_range_point(options.execution_plan) is not None
+                )
                 or self._cuda_split_hybrid_stationary is not None
                 or self._cuda_direct_hybrid_energy_plan
                 or self._cuda_pbe_range_stationary
@@ -3785,6 +3799,9 @@ class Calculator:
                 _cpu_direct_3c_catalog_program=cpu_composite_binding
                 if direct_cpu_3c
                 else None,
+                _cpu_df_explicit=(
+                    self._density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
+                ),
                 _application_precision_budget=getattr(
                     self, "_application_precision_budget", None
                 ),

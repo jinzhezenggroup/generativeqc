@@ -589,7 +589,13 @@ def emit_geometry_cuda(
     variational_split_hybrid: bool = False,
 ) -> typing.Any:
     """Lower AO bilinear AD; the caller supplies one exact semilocal selector."""
-    code = _functional_code(functional, pbe)
+    # Staged geometry is typed by its FunctionalSpec and borrows the exact
+    # point program at runtime. It does not dispatch by a local XC code.
+    code = (
+        0
+        if staged_point and semilocal is not None
+        else _functional_code(functional, pbe)
+    )
     if variational_r2scan and (
         staged_point
         or SEMILOCAL_FAMILY_BY_CODE.get(code, {}).get("stationary_kernel") != "r2scan"

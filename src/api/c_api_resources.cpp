@@ -801,33 +801,33 @@ GENERATIVEQC_API generativeqc_status generativeqc_resource_ks_cpu_nonlocal_v1(
   }
 }
 
-/** Canonical r2SCAN+rVV10 or WB97M-V with an optional second grid. The VV10
+/** Nonlocal KS with an optional second grid. The VV10
  * provider bound covers the KS resident pair arena, not the grid/XC lease.
  * The optional extra quadrature peak includes the second retained grid. */
-generativeqc_status generativeqc_resource_ks_cuda_nonlocal_v1(
+generativeqc_status generativeqc_resource_ks_cuda_nonlocal_v2(
     std::size_t nao, std::size_t atoms, std::size_t primitives, std::size_t points,
     std::size_t diis_history, std::size_t spins, std::size_t tile_points,
-    std::size_t nonlocal_points, std::size_t separate_grid, std::size_t wb97mv,
-    std::uint64_t nonlocal_limit, std::uint64_t* output, std::size_t count) {
+    std::size_t nonlocal_points, std::size_t separate_grid, std::size_t functional,
+    std::size_t exchange, std::size_t range_correction, std::uint64_t nonlocal_limit,
+    std::uint64_t* output, std::size_t count) {
   if (!output || count != 4 || diis_history > 64 || (spins != 1 && spins != 2) || !tile_points ||
       tile_points > std::numeric_limits<std::uint32_t>::max() || !nonlocal_points ||
       nonlocal_points > std::numeric_limits<std::uint32_t>::max() / 3u || separate_grid > 1 ||
-      wb97mv > 1 || (!separate_grid && points != nonlocal_points) || !nonlocal_limit)
+      functional > std::numeric_limits<std::uint32_t>::max() || exchange > 1 ||
+      range_correction > 1 || (!separate_grid && points != nonlocal_points) || !nonlocal_limit)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
 #if GENERATIVEQC_HAS_CUDA
   using namespace generativeqc;
-  if (!wb97mv && !dft::kCudaR2scanVariational) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   try {
     const auto vv10 = dft::nlc::Vv10Plan::resource_usage(GENERATIVEQC_BACKEND_CUDA, nonlocal_points,
                                                          tile_points, nonlocal_limit);
     if (vv10.workspace_bytes > nonlocal_limit) return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
-    const auto state = runtime::size_add(
-        dft::cuda_ks_rebuild_state_bytes(nao, spins, diis_history, wb97mv != 0, wb97mv != 0),
-        vv10.device_workspace_bytes);
-    const auto functional = wb97mv ? dft::semilocal_family_code(dft::SemilocalFamily::Wb97mv)
-                                   : dft::kCudaR2scanVariationalDomain;
-    const auto xc =
-        ks_cuda_xc_and_grid_bytes(nao, atoms, primitives, points, spins, functional, tile_points);
+    const auto state =
+        runtime::size_add(dft::cuda_ks_rebuild_state_bytes(nao, spins, diis_history, exchange != 0,
+                                                           range_correction != 0),
+                          vv10.device_workspace_bytes);
+    const auto xc = ks_cuda_xc_and_grid_bytes(nao, atoms, primitives, points, spins,
+                                              static_cast<std::uint32_t>(functional), tile_points);
     const auto separate_xc =
         separate_grid ? ks_cuda_xc_and_grid_bytes(
                             nao, atoms, primitives, nonlocal_points, spins,
@@ -843,6 +843,25 @@ generativeqc_status generativeqc_resource_ks_cuda_nonlocal_v1(
   } catch (...) {
     return generativeqc::api::map_exception(nullptr);
   }
+#else
+  return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
+}
+
+generativeqc_status generativeqc_resource_ks_cuda_nonlocal_v1(
+    std::size_t nao, std::size_t atoms, std::size_t primitives, std::size_t points,
+    std::size_t diis_history, std::size_t spins, std::size_t tile_points,
+    std::size_t nonlocal_points, std::size_t separate_grid, std::size_t wb97mv,
+    std::uint64_t nonlocal_limit, std::uint64_t* output, std::size_t count) {
+  if (wb97mv > 1) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+#if GENERATIVEQC_HAS_CUDA
+  using namespace generativeqc;
+  if (!wb97mv && !dft::kCudaR2scanVariational) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  const auto functional = wb97mv ? dft::semilocal_family_code(dft::SemilocalFamily::Wb97mv)
+                                 : dft::kCudaR2scanVariationalDomain;
+  return generativeqc_resource_ks_cuda_nonlocal_v2(
+      nao, atoms, primitives, points, diis_history, spins, tile_points, nonlocal_points,
+      separate_grid, functional, wb97mv, wb97mv, nonlocal_limit, output, count);
 #else
   return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
 #endif
@@ -1781,7 +1800,8 @@ static int ks_cpu_fleet(
     const std::uint64_t* shapes, std::size_t shape_count, std::uint64_t workspace_floor,
     std::uint64_t packed_cap, std::uint64_t* values, std::size_t value_count, bool forces = false,
     bool fitted = false,
-    std::uint64_t ao_cache_bytes = generativeqc::scf::defaults::legacy_cpu_rks_ao_cache_bytes) {
+    std::uint64_t ao_cache_bytes = generativeqc::scf::defaults::legacy_cpu_rks_ao_cache_bytes,
+    bool df_exchange = false) {
   const std::size_t item_width = fitted ? 22 : 17;
   if (!shapes || !shape_count || shape_count % item_width || !values) return -1;
   const auto item_count = shape_count / item_width;
@@ -1810,7 +1830,8 @@ static int ks_cpu_fleet(
               workspace != item.ecp_workspace)
             throw std::invalid_argument("CPU DF KS fleet requires the native ECP workspace");
         }
-        item.cpu_df = scf::CpuKsDfHostShape{shape[17], shape[18], shape[19], shape[20], shape[21]};
+        item.cpu_df = scf::CpuKsDfHostShape{shape[17], shape[18], shape[19],
+                                            shape[20], shape[21], df_exchange};
       }
       return item;
     };
@@ -1887,6 +1908,20 @@ int generativeqc_resource_ks_cpu_df_force_fleet_v1(const std::uint64_t* shapes,
                                                    std::uint64_t* values, std::size_t value_count) {
   if (generativeqc::scf::cpu_materialized_df_derivatives_requested()) return 2;
   return ks_cpu_fleet(shapes, shape_count, workspace_floor, 0, values, value_count, true, true);
+}
+
+/** Distinct CPU DF-JK hybrid fleet capacity (explicit PBE0 RKS/UKS).
+ * Charges CPU exchange application and reverse-weight derivative scratch
+ * without substituting DF-J or Direct ERIs. Return 2 when diagnostic
+ * materialized DF derivatives are requested. */
+GENERATIVEQC_API int generativeqc_resource_ks_cpu_df_jk_fleet_v1(
+    const std::uint64_t* shapes, std::size_t shape_count, std::uint64_t workspace_floor,
+    std::uint32_t native_forces, std::uint64_t ao_cache_bytes, std::uint64_t* values,
+    std::size_t value_count) {
+  if (native_forces > 1 || ao_cache_bytes > std::numeric_limits<std::size_t>::max()) return -1;
+  if (generativeqc::scf::cpu_materialized_df_derivatives_requested()) return 2;
+  return ks_cpu_fleet(shapes, shape_count, workspace_floor, 0, values, value_count,
+                      native_forces != 0, true, ao_cache_bytes, true);
 }
 
 /** Same host shape and transactional output layout, for caller-validated
