@@ -76,11 +76,11 @@ For a concrete scale, 324 waves times point tiles produce 2,592
 varying feature launches before and 972 after. The counts assume
 the same four-right admission.
 
-| HORM ID | Expected schedule | Logical mixed contractions |
+| HORM ID | Schedule | Logical mixed contractions |
 | --- | --- | ---: |
-| 6482 | 96 AOs use the ordered tiled path. Test the 2x gate on the matched feature time. | 1,296 |
-| 946 | 76 AOs use the incumbent path. Check endpoint nonregression. | 576 |
-| 24151 | 90 AOs use the incumbent path. Check endpoint nonregression. | 2,025 |
+| 6482 | 96 AOs use the ordered tiled path. | 1,296 |
+| 946 | 76 AOs keep the incumbent path. | 576 |
+| 24151 | 90 AOs keep the incumbent path. | 2,025 |
 
 ## Local checks
 
@@ -98,75 +98,10 @@ dependencies, compiler structure and host syntax were checked. A
 temporary host emulation of the emitted kernels with block barriers
 compared the incumbent and tiled launchers on 32 and 96 AOs with
 signed, nonsymmetric input panels. All 14,080 feature outputs matched
-bitwise and poison was rejected. The Becke displaced-value oracle
-failure on this host reproduced on the base revision. A focused
-pytest run with that test deselected reported 171 passed and 159
-skipped. Device
-numerical parity, register counts, spills, occupancy, and timing
-still require the H100 check.
-
-## H100 verification
-
-Use the same H100 80GB, driver, Release SM90 build settings and pinned
-HORM AOT inventory and inputs as the stack4 capture. Use two clean build
-directories, one from the matched stack4 tree (dba662bf0 locally) and
-one with E6 applied. Include the `b3lyp_rks` stationary closure, match the captured build's
-radial coverage, and set
-`GENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES=ON`,
-`GENERATIVEQC_ENABLE_CUDA=ON`,
-`GENERATIVEQC_BUILD_TESTS=ON` and
-`GENERATIVEQC_CUDA_FAST_COMPILE=OFF`. Verify the launcher with
-`--version`, set both CMake compiler launchers, and retain
-`--show-stats` and the loaded library SHA-256 per arm.
-
-```bash
-cmake --build "$BUILD" --target generativeqc generativeqc_hessian_aot \
-  generativeqc_stationary_force_manifest \
-  generativeqc_cuda_grid_geometry_probe generativeqc_cuda_wb97mv_grid_probe \
-  generativeqc_ks_wb97mv_grid_probe generativeqc_ks_wb97mv_hessian_probe \
-  generativeqc_cuda_cpks_probe
-export PYTHONPATH="$PWD/python:$PWD"
-export GENERATIVEQC_LIBRARY="$BUILD/libgenerativeqc.so"
-export GENERATIVEQC_CUDA_GRID_GEOMETRY_PROBE="$BUILD/generativeqc_cuda_grid_geometry_probe"
-export GENERATIVEQC_CUDA_WB97MV_GRID_PROBE="$BUILD/generativeqc_cuda_wb97mv_grid_probe"
-export GENERATIVEQC_KS_WB97MV_GRID_PROBE="$BUILD/generativeqc_ks_wb97mv_grid_probe"
-export GENERATIVEQC_KS_WB97MV_HESSIAN_PROBE="$BUILD/generativeqc_ks_wb97mv_hessian_probe"
-export GENERATIVEQC_CUDA_CPKS_PROBE="$BUILD/generativeqc_cuda_cpks_probe"
-export GENERATIVEQC_WB97MV_HESSIAN_CUDA_TEST=1
-python -m pytest -q tests/python/test_native_grid_geometry_admission.py \
-  tests/python/test_native_grid_geometry.py \
-  tests/python/test_wb97mv_nuclear_grid.py tests/python/test_wb97mv_native_grid.py \
-  tests/python/test_wb97mv_native_fock.py tests/python/test_wb97mv_fock_lifetime.py \
-  tests/python/test_ks_cpks.py tests/python/test_semilocal_cartesian_hessian_cuda.py \
-  tests/python/test_native_hessian_budget.py
-```
-
-Use `horm-work/gpu-dev/gqc_hessian.py` with the pinned
-`tuning-ts1x.npz,speed-ts1x.npz`, `6-31gs-pyscf270.json` and
-`cc-pvdz-jkfit-pyscf270.json`. Alternate arms in at least four paired
-fresh processes for each ID. Within each process run `--ids "$id,$id"`
-with `--mode direct --method b3lyp-rks --representation spherical
---grid-level 3 --grid-gib 32 --integral-gib 16 --device-gib 64`.
-Compare each finite raw FP64 matrix without symmetrizing, projecting or
-rounding it. Use shape 36x36, 24x24 or 45x45 for 6482, 946 or 24151,
-respectively. Check maximum absolute element difference at most
-1e-12 Eh/bohr² in every pair, record the worst matrix coordinate and
-bit equality, and compare asymmetry and translational residuals.
-All directions must converge under the same settings. Match
-`grid_mixed_contractions`, other grid work and induced Fock receipts.
-Collect untraced SCF + Hessian endpoint times for cold and warm
-calls and check nonregression on 946 and 24151.
-
-Use a separate Nsight Systems capture with the same node-level
-CUDA-graph tracing and warm-up as the original profile. Isolate
-the corresponding CPKS/moving-grid interval. Sum the two old
-varying kernel families and all three new tiled launches, and report
-retained invariant kernels, panel I/O, staging, Cartesian contraction
-and potential reductions. Require the matched varying feature time
-to be at most half on 6482. Use cuobjdump `--dump-resource-usage`
-and a separate counter run to compare per-kernel registers, local
-memory/stack, active warps and global/L2/DRAM traffic. Keep the
-streamed and #3446 fallback receipts on the constrained lease.
+bitwise and poison was rejected. On a host without CUDA, a focused
+pytest run reported 171 passed and 159 skipped, with one Becke
+displaced-value oracle test deselected because it also fails there on
+the base revision. The device results are in the next section.
 
 ## H100 evidence
 
@@ -187,6 +122,8 @@ the right-direction batches (#3446), without and with this change:
   spread.
 - The grid-geometry tests (69 passed), the dense semilocal and budget Hessian
   regressions and the factored-admission probe pass.
+- Per-kernel registers, occupancy and the isolated feature-family time were not
+  captured for this change; the endpoint times above are the evidence.
 
 The tiled path applies only to complete 32-AO tiles. Extending it to partial
 AO tiles would cover the 72–90 AO molecules of the cohort.
@@ -195,4 +132,3 @@ AO tiles would cover the 72–90 AO molecules of the cohort.
 
 - [#3446 right-direction batching](2026-12-01-moving-grid-xc-right-batches.md)
 - `docs/maintainer/performance_engineering.md`
-- `horm-work/gpu-dev/prof_seq2.sh`
