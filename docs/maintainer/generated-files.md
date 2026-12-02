@@ -1,17 +1,30 @@
 # Generated documentation and data
 
-Some paths under `docs/` are machine-readable repository interfaces and should not be moved merely for visual cleanliness.
+## Build and check the documentation
 
-Current examples include:
+From the repository root, with a Python virtual environment active:
 
-- `docs/public_methods.md`, a source shell populated during Sphinx `source-read` by `tools/render_public_methods_doc.py` from the native/composite manifest and automatic Libxc capability sources;
-- `python/generativeqc/_generated_methods.py` is intentionally **not** generated; it is a stable runtime loader that derives Python metadata from the canonical public-method manifest, which is bundled into wheels;
-- `docs/codegen_capabilities.json`, consumed by validation tooling; and
-- `docs/cuda_ownership/`, consumed by ownership/reporting tools;
-- `docs/libxc_bulk_import.md`, a registered hashed importer report; and
-- `docs/libxc_maple_coverage.md`, the generated importer-coverage snapshot.
+```console
+python -m pip install -r docs/requirements.txt
+python -m sphinx -W --keep-going -b html docs docs/_build/html
+```
 
-Reader-facing pages should link these authoritative artifacts rather than duplicate them. A future relocation should update producers, consumers, CI checks, and docs atomically.
+Open `docs/_build/html/index.html`. The build renders the Python API and
+method catalog from the source checkout.
+
+## Generated inputs and outputs
+
+| Path | Owner or consumer |
+| --- | --- |
+| `docs/public_methods.md` | `tools/render_public_methods_doc.py` fills the shell at Sphinx `source-read` from the method manifest and automatic Libxc data. |
+| `docs/reference/api.md` | `tools/render_python_api_doc.py` fills the shell from the public Python modules and docstrings. |
+| `docs/codegen_capabilities.json` | Code-generation validation tooling. |
+| `docs/cuda_ownership/` | CUDA ownership and reporting tools. |
+| `docs/libxc_bulk_import.md` and `docs/libxc_maple_coverage.md` | The hashed Libxc importer report and generated importer-coverage snapshot. |
+
+`python/generativeqc/_generated_methods.py` is the runtime loader for the
+public-method manifest bundled into wheels. To relocate a generated artifact,
+update its producer, consumers and CI checks together.
 
 ## Public Python API documentation
 
