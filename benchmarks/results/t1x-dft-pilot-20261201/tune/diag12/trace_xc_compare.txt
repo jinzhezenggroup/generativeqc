@@ -1,0 +1,126 @@
+
+A-df-L5 provisional: 65 Focks, median host completion 201.0 ms, point-batch tiles 32, AO visits 64.43M
+  cuda_ks_xc_shared                calls       1  gpu    201.0 ms  host    174.8 ms
+  xc_ao                            calls    2279  gpu     38.5 ms  host    147.2 ms
+  xc_compact_density               calls      66  gpu     20.6 ms  host      2.0 ms
+  xc_compact_potential             calls      66  gpu    106.0 ms  host      3.3 ms
+  xc_density_features              calls     192  gpu      1.6 ms  host      4.2 ms
+  xc_matrix_projection             calls     192  gpu      2.6 ms  host      9.5 ms
+  xc_points                        calls      72  gpu      9.7 ms  host      1.4 ms
+  xc_potential                     calls     192  gpu     12.5 ms  host      6.8 ms
+
+A-df-L5 target: 12 Focks, median host completion 456.1 ms, point-batch tiles 32, AO visits 64.54M
+  cuda_ks_xc_shared                calls       1  gpu    456.0 ms  host    413.7 ms
+  nonlocal_ao_potential            calls       1  gpu    106.0 ms  host    130.1 ms
+  nonlocal_density_domain          calls       1  gpu      0.0 ms  host      0.0 ms
+  nonlocal_pair_features           calls       1  gpu     62.0 ms  host      0.1 ms
+  semilocal_density_features       calls       1  gpu     88.4 ms  host    108.0 ms
+  xc_ao                            calls    3125  gpu     52.7 ms  host    165.2 ms
+  xc_compact_density               calls      66  gpu     20.6 ms  host      2.1 ms
+  xc_compact_potential             calls      66  gpu    106.0 ms  host      3.2 ms
+  xc_density_features              calls    1038  gpu      9.1 ms  host     27.2 ms
+  xc_matrix_projection             calls    1038  gpu     12.8 ms  host     24.7 ms
+  xc_points                        calls     918  gpu     26.7 ms  host     21.2 ms
+  xc_potential                     calls    1038  gpu     32.1 ms  host     29.8 ms
+
+C-df-L5 provisional: 65 Focks, median host completion 89.2 ms, point-batch tiles 16, AO visits 65.49M
+  cuda_ks_xc_shared                calls       1  gpu     89.2 ms  host     47.9 ms
+  xc_ao                            calls     570  gpu     11.8 ms  host     43.7 ms
+  xc_compact_density               calls      36  gpu     21.5 ms  host      0.7 ms
+  xc_compact_potential             calls      36  gpu     49.2 ms  host      1.7 ms
+  xc_points                        calls      36  gpu      4.6 ms  host      1.1 ms
+
+C-df-L5 target: 12 Focks, median host completion 278.5 ms, point-batch tiles 16, AO visits 65.59M
+  cuda_ks_xc_shared                calls       1  gpu    278.5 ms  host    120.4 ms
+  nonlocal_ao_potential            calls       1  gpu     94.0 ms  host      5.8 ms
+  nonlocal_density_domain          calls       1  gpu      0.0 ms  host      0.0 ms
+  nonlocal_pair_features           calls       1  gpu     61.5 ms  host      0.2 ms
+  semilocal_density_features       calls       1  gpu     34.4 ms  host     66.7 ms
+  xc_ao                            calls     782  gpu     16.4 ms  host     54.0 ms
+  xc_compact_density               calls      36  gpu     21.5 ms  host      0.7 ms
+  xc_compact_potential             calls      36  gpu     49.2 ms  host      1.7 ms
+  xc_density_features              calls     212  gpu      2.0 ms  host     10.7 ms
+  xc_matrix_projection             calls     212  gpu      3.5 ms  host      8.7 ms
+  xc_points                        calls     248  gpu      9.1 ms  host     18.1 ms
+  xc_potential                     calls     212  gpu     14.1 ms  host     14.0 ms
+
+A-direct-L5 provisional: 65 Focks, median host completion 201.1 ms, point-batch tiles 32, AO visits 64.43M
+  cuda_ks_xc_shared                calls       1  gpu    201.1 ms  host    175.2 ms
+  xc_ao                            calls    2279  gpu     38.6 ms  host    147.7 ms
+  xc_compact_density               calls      66  gpu     20.6 ms  host      2.0 ms
+  xc_compact_potential             calls      66  gpu    105.7 ms  host      3.2 ms
+  xc_density_features              calls     192  gpu      1.7 ms  host      4.2 ms
+  xc_matrix_projection             calls     192  gpu      2.7 ms  host      9.5 ms
+  xc_points                        calls      72  gpu      9.7 ms  host      1.4 ms
+  xc_potential                     calls     192  gpu     12.4 ms  host      6.8 ms
+
+A-direct-L5 target: 12 Focks, median host completion 457.3 ms, point-batch tiles 32, AO visits 64.54M
+  cuda_ks_xc_shared                calls       1  gpu    457.2 ms  host    414.6 ms
+  nonlocal_ao_potential            calls       1  gpu    106.4 ms  host    130.7 ms
+  nonlocal_density_domain          calls       1  gpu      0.0 ms  host      0.0 ms
+  nonlocal_pair_features           calls       1  gpu     62.0 ms  host      0.1 ms
+  semilocal_density_features       calls       1  gpu     88.8 ms  host    108.4 ms
+  xc_ao                            calls    3125  gpu     52.9 ms  host    165.5 ms
+  xc_compact_density               calls      66  gpu     20.6 ms  host      2.1 ms
+  xc_compact_potential             calls      66  gpu    105.8 ms  host      3.2 ms
+  xc_density_features              calls    1038  gpu      9.1 ms  host     27.7 ms
+  xc_matrix_projection             calls    1038  gpu     12.8 ms  host     25.0 ms
+  xc_points                        calls     918  gpu     26.8 ms  host     21.2 ms
+  xc_potential                     calls    1038  gpu     32.4 ms  host     30.2 ms
+
+C-direct-L5 provisional: 65 Focks, median host completion 89.0 ms, point-batch tiles 16, AO visits 65.49M
+  cuda_ks_xc_shared                calls       1  gpu     89.0 ms  host     47.7 ms
+  xc_ao                            calls     570  gpu     11.8 ms  host     43.6 ms
+  xc_compact_density               calls      36  gpu     21.5 ms  host      0.7 ms
+  xc_compact_potential             calls      36  gpu     49.0 ms  host      1.7 ms
+  xc_points                        calls      36  gpu      4.7 ms  host      1.1 ms
+
+C-direct-L5 target: 12 Focks, median host completion 278.7 ms, point-batch tiles 16, AO visits 65.59M
+  cuda_ks_xc_shared                calls       1  gpu    278.7 ms  host    120.6 ms
+  nonlocal_ao_potential            calls       1  gpu     93.9 ms  host      5.8 ms
+  nonlocal_density_domain          calls       1  gpu      0.0 ms  host      0.0 ms
+  nonlocal_pair_features           calls       1  gpu     61.8 ms  host      0.2 ms
+  semilocal_density_features       calls       1  gpu     34.5 ms  host     66.8 ms
+  xc_ao                            calls     782  gpu     16.4 ms  host     54.1 ms
+  xc_compact_density               calls      36  gpu     21.5 ms  host      0.7 ms
+  xc_compact_potential             calls      36  gpu     49.1 ms  host      1.7 ms
+  xc_density_features              calls     212  gpu      2.0 ms  host     10.7 ms
+  xc_matrix_projection             calls     212  gpu      3.5 ms  host      8.7 ms
+  xc_points                        calls     248  gpu      9.1 ms  host     18.0 ms
+  xc_potential                     calls     212  gpu     14.1 ms  host     14.1 ms
+
+A-df-L3 provisional: 59 Focks, median host completion 72.6 ms, point-batch tiles 32, AO visits 23.99M
+  cuda_ks_xc_shared                calls       1  gpu     72.5 ms  host     46.8 ms
+  xc_ao                            calls     846  gpu     14.4 ms  host     44.8 ms
+  xc_compact_density               calls      27  gpu      8.1 ms  host      0.7 ms
+  xc_compact_potential             calls      27  gpu     43.8 ms  host      0.8 ms
+  xc_points                        calls      27  gpu      3.4 ms  host      0.4 ms
+
+A-df-L3 target: 16 Focks, median host completion 202.1 ms, point-batch tiles 32, AO visits 24.03M
+  cuda_ks_xc_shared                calls       1  gpu    202.1 ms  host    182.5 ms
+  nonlocal_ao_potential            calls       1  gpu     65.3 ms  host    128.2 ms
+  nonlocal_density_domain          calls       1  gpu      0.0 ms  host      0.0 ms
+  nonlocal_pair_features           calls       1  gpu     62.0 ms  host      0.1 ms
+  semilocal_density_features       calls       1  gpu     74.8 ms  host     54.1 ms
+  xc_ao                            calls     846  gpu     14.4 ms  host     42.7 ms
+  xc_compact_density               calls      27  gpu     10.4 ms  host      5.1 ms
+  xc_compact_potential             calls      27  gpu     43.8 ms  host      0.5 ms
+  xc_points                        calls      27  gpu      3.4 ms  host      5.7 ms
+
+C-df-L3 provisional: 59 Focks, median host completion 33.9 ms, point-batch tiles 16, AO visits 24.59M
+  cuda_ks_xc_shared                calls       1  gpu     33.9 ms  host      2.6 ms
+  xc_ao                            calls     212  gpu      4.4 ms  host      2.0 ms
+  xc_compact_density               calls      14  gpu      8.1 ms  host      0.2 ms
+  xc_compact_potential             calls      14  gpu     19.0 ms  host      0.3 ms
+  xc_points                        calls      14  gpu      1.7 ms  host      0.1 ms
+
+C-df-L3 target: 16 Focks, median host completion 148.4 ms, point-batch tiles 16, AO visits 24.63M
+  cuda_ks_xc_shared                calls       1  gpu    148.4 ms  host     29.1 ms
+  nonlocal_ao_potential            calls       1  gpu     52.3 ms  host     25.6 ms
+  nonlocal_density_domain          calls       1  gpu      0.0 ms  host      0.0 ms
+  nonlocal_pair_features           calls       1  gpu     61.7 ms  host      0.1 ms
+  semilocal_density_features       calls       1  gpu     34.6 ms  host      3.3 ms
+  xc_ao                            calls     212  gpu      4.4 ms  host      2.0 ms
+  xc_compact_density               calls      14  gpu      8.6 ms  host      0.9 ms
+  xc_compact_potential             calls      14  gpu     19.1 ms  host      0.3 ms
+  xc_points                        calls      14  gpu      1.7 ms  host      0.1 ms

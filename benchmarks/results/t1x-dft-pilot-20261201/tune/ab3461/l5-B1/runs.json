@@ -1,0 +1,146 @@
+[
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gqc:df:energy",
+  "returncode": 0,
+  "wall_seconds": 18.077397108078003,
+  "start_unix": 1796217888.5345552,
+  "cache": "empty",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gqc:direct:energy",
+  "returncode": 0,
+  "wall_seconds": 16.229682445526123,
+  "start_unix": 1796217906.6129138,
+  "cache": "empty",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 17.613853931427002,
+  "start_unix": 1796217922.8432693,
+  "cache": "empty",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 20.415557146072388,
+  "start_unix": 1796217940.457948,
+  "cache": "empty",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gqc:direct:energy",
+  "returncode": 0,
+  "wall_seconds": 21.24424719810486,
+  "start_unix": 1796217960.8742936,
+  "cache": "empty",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 22.30787491798401,
+  "start_unix": 1796217982.1192505,
+  "cache": "empty",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 26.412803649902344,
+  "start_unix": 1796218004.4278653,
+  "cache": "empty",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gqc:df:energy",
+  "returncode": 0,
+  "wall_seconds": 18.964442014694214,
+  "start_unix": 1796218030.84138,
+  "cache": "empty",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 30.707791090011597,
+  "start_unix": 1796218049.8065536,
+  "cache": "empty",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 38.78321075439453,
+  "start_unix": 1796218080.5151203,
+  "cache": "empty",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gqc:df:energy",
+  "returncode": 0,
+  "wall_seconds": 27.054930448532104,
+  "start_unix": 1796218119.299144,
+  "cache": "empty",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gqc:direct:energy",
+  "returncode": 0,
+  "wall_seconds": 30.024019479751587,
+  "start_unix": 1796218146.3547924,
+  "cache": "empty",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 41.98446846008301,
+  "start_unix": 1796218176.3796477,
+  "cache": "empty",
+  "arm_process_index": 3
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gqc:df:energy",
+  "returncode": 0,
+  "wall_seconds": 28.944106340408325,
+  "start_unix": 1796218218.3648667,
+  "cache": "empty",
+  "arm_process_index": 3
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gqc:direct:energy",
+  "returncode": 0,
+  "wall_seconds": 31.766937255859375,
+  "start_unix": 1796218247.3097582,
+  "cache": "empty",
+  "arm_process_index": 3
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gqc:df",
+  "returncode": 0,
+  "wall_seconds": 33.41616868972778,
+  "start_unix": 1796218279.0776393,
+  "cache": "empty",
+  "arm_process_index": 3
+ }
+]

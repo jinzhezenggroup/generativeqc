@@ -1,0 +1,10 @@
+-rw-r--r-- 1 root root 513 Dec  2 14:39 /tmp/pytest-of-root/pytest-3/test_automatic_tile_preserves_0/tiles.cpp
+direct exit 0
+sccache: error: path must be shorter than SUN_LEN
+sccache exit 2
+sccache /tmp-uds exit 0
+Compile requests                      1
+Compile requests executed             1
+Cache hits                            0
+Cache misses                          1
+Cache misses (C/C++)                  1

@@ -1,0 +1,8 @@
+/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261027-fd06/env/bin/sccache
+/usr/bin/g++-12
+-std=c++20
+-I/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/build-5088c78/source/src
+-c
+/tmp/pytest-of-root/pytest-3/test_automatic_tile_preserves_0/tiles.cpp
+-o
+/tmp/pytest-of-root/pytest-3/test_automatic_tile_preserves_0/.tiles.0.o
