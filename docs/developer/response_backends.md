@@ -108,11 +108,12 @@ performing a second final-state export. Coulomb compatibility statistics report 
 traffic. Borrowed SCF/eigensolver storage, preparation temporaries, host arrays
 and solver workspace, CUDA context and library-private memory are outside the
 retained response device budget. The generic `solve(response, ...)` compatibility
-adapter, blocked `solve_many`, and recycled calls outside the native host
-admission gate still own host orbital/Krylov vectors; their existence does not
-change the native scalar endpoint's transfer contract. Eligible automatic CPU
-recycled schedules use the native response sequence controller, while their
-method callbacks and result publication remain Python-owned.
+adapter and blocked or recycled calls outside the native host admission gate
+still own host orbital/Krylov vectors; their existence does not change the
+native scalar endpoint's transfer contract. Eligible CPU sequential, blocked,
+and recycled (automatic and caller-owned host) schedules use the shared native
+response controllers, while their method callbacks and result publication remain
+Python-owned.
 This increment does not qualify resident CPKS density/W reconstruction, nuclear
 RHS preparation, molecular HVP/Hessian, or complete endpoint performance.
 Native results do not export an Arnoldi basis/history or infer separately timed

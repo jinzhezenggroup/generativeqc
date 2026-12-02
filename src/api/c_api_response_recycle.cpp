@@ -3,12 +3,8 @@
 #include <stdexcept>
 
 #include "api/error.hpp"
+#include "api/response_recycle_internal.hpp"
 #include "generativeqc/generativeqc.h"
-#include "response/recycle.hpp"
-
-struct generativeqc_response_recycle {
-  generativeqc::response::ResponseRecycleSpace data;
-};
 
 namespace {
 
