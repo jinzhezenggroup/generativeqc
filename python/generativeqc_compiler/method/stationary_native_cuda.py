@@ -29,6 +29,8 @@ from generativeqc_compiler.xc.density_work import (
 )
 from generativeqc_compiler.xc.host_range_point import (
     DOMAIN as RANGE_WORK_DOMAIN,
+)
+from generativeqc_compiler.xc.host_range_point import (
     DOMAIN_VERSION as RANGE_WORK_VERSION,
 )
 from generativeqc_compiler.xc.libxc_work import LIBXC_WORK_DOMAIN_VERSION
