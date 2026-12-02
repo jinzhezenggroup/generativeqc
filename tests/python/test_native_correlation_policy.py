@@ -293,6 +293,147 @@ def test_cbs_policy_rejects_without_publication(library: Any, mode: str) -> None
     assert bytes(result) == before
 
 
+@pytest.mark.parametrize(
+    "requested",
+    (
+        {},
+        {"energy_tolerance": 1e-13, "ccsd_residual_tolerance": 1e-10},
+        {
+            "energy_tolerance": 1e-8,
+            "density_tolerance": 1e-9,
+            "ccsd_energy_tolerance": 1e-8,
+            "ccsd_residual_tolerance": 1e-7,
+        },
+        {"density_tolerance": 1e-14, "ccsd_energy_tolerance": 1e-13},
+    ),
+)
+@pytest.mark.parametrize(
+    "budget,standard",
+    (
+        (None, False),
+        (None, True),
+        (TargetErrorBudget(1e-12, 1e-11), False),
+        (TargetErrorBudget(1e-4, 1e-3), False),
+    ),
+)
+def test_cbs_solver_policy_preserves_prior_controls(
+    library: Any, requested: dict[str, float], budget: TargetErrorBudget | None,
+    standard: bool,
+) -> None:
+    """Compare both spin paths with the prior workflow's independent control recipe."""
+    plan = native_cbs_plan(library, 2, 3, 3.0, 1.63, "exponential")
+    actual = policy.cbs_solver_policy(
+        library, plan, 0, budget, requested, default_standard=standard
+    )
+    prior = policy.cbs_convergence_policy(
+        library, plan, 0, budget, default_standard=standard
+    )
+    scale, limits = reference_policy(prior.component_budget)
+    names = (
+        "energy_tolerance",
+        "density_tolerance",
+        "ccsd_energy_tolerance",
+        "ccsd_residual_tolerance",
+    )
+    defaults = dict(zip(names, (1e-12, 1e-10, 1e-12, 1e-10), strict=True))
+    controls = {**defaults, **requested}
+    if scale:
+        controls = {
+            name: min(requested.get(name, limits[name]), limits[name])
+            for name in names
+        }
+    controls["density_tolerance"] = min(controls["density_tolerance"], 1e-11)
+    controls["ccsd_residual_tolerance"] = min(controls["ccsd_residual_tolerance"], 1e-7)
+    _, strict = reference_policy(None)
+    unrestricted = {name: min(controls[name], strict[name]) for name in names}
+    assert actual.convergence.coefficient_l1 == prior.coefficient_l1
+    assert actual.convergence.total_budget == prior.total_budget
+    assert actual.convergence.component_budget == prior.component_budget
+    assert actual.convergence.scale == scale
+    assert actual.restricted == controls
+    assert actual.unrestricted == unrestricted
+    assert actual.convergence.limits == {
+        **limits,
+        **{name: min(controls[name], limits[name]) for name in names},
+    }
+    assert actual.unrestricted_limits == {**strict, **unrestricted}
+    assert (actual.max_iterations, actual.ccsd_max_iterations) == (200, 150)
+
+
+@pytest.mark.parametrize("mode", ("mask", "reserved", "nan", "zero", "abi"))
+def test_cbs_solver_policy_rejects_without_publication(library: Any, mode: str) -> None:
+    plan = native_cbs_plan(library, 2, 3, 3.0, 1.63, "exponential")
+    descriptor = policy._cbs_descriptor(plan, 0, None, default_standard=True)
+    overrides = policy._CBSSolverOverrides(
+        ctypes.sizeof(policy._CBSSolverOverrides), _native.ABI_VERSION, 1, 0
+    )
+    overrides.tolerances[0] = 1e-12
+    result = policy._CBSSolverPolicy(
+        ctypes.sizeof(policy._CBSSolverPolicy), _native.ABI_VERSION
+    )
+    if mode == "mask":
+        overrides.tolerance_mask = 16
+    elif mode == "reserved":
+        overrides.reserved = 1
+    elif mode == "nan":
+        overrides.tolerances[0] = math.nan
+    elif mode == "zero":
+        overrides.tolerances[0] = 0
+    elif mode == "abi":
+        overrides.abi_version += 1
+    query = library.generativeqc_cbs_solver_policy_query_v1
+    query.argtypes = [
+        ctypes.POINTER(policy._CBSDescriptor),
+        ctypes.POINTER(policy._CBSSolverOverrides),
+        ctypes.POINTER(policy._CBSSolverPolicy),
+    ]
+    query.restype = ctypes.c_int
+    expected = (
+        _native.STATUS_ABI_MISMATCH
+        if mode == "abi"
+        else _native.STATUS_INVALID_ARGUMENT
+    )
+    before = bytes(result)
+    assert query(ctypes.byref(descriptor), ctypes.byref(overrides), ctypes.byref(result)) == expected
+    assert bytes(result) == before
+
+
+def test_cbs_solver_receipt_controls_both_facade_paths(
+    library: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A changed valid native receipt must reach actual solver inputs."""
+    query = library.generativeqc_cbs_solver_policy_query_v1
+    query.argtypes = [
+        ctypes.POINTER(policy._CBSDescriptor),
+        ctypes.POINTER(policy._CBSSolverOverrides),
+        ctypes.POINTER(policy._CBSSolverPolicy),
+    ]
+    query.restype = ctypes.c_int
+
+    def selected(descriptor: Any, overrides: Any, output: Any) -> int:
+        status = query(descriptor, overrides, output)
+        assert status == _native.STATUS_SUCCESS
+        result = ctypes.cast(output, ctypes.POINTER(policy._CBSSolverPolicy)).contents
+        result.restricted_tolerances[0] = 2e-14
+        result.convergence.limits.energy_tolerance = 2e-14
+        result.unrestricted_tolerances[0] = 1e-14
+        result.unrestricted_limits.energy_tolerance = 1e-14
+        result.max_iterations = 201
+        return status
+
+    monkeypatch.setattr(library, "generativeqc_cbs_solver_policy_query_v1", selected)
+    monkeypatch.setattr(_native, "load_library", lambda **options: library)
+    bases = (CBSBasis(snapshot_basis("sto-3g"), 2), CBSBasis(snapshot_basis("def2-svp"), 3))
+    workflow = CCSDTCBSCalculator(bases, calculator_options={"ccsd_max_iterations": 151})
+    assert workflow._options["energy_tolerance"] == 2e-14
+    assert workflow._convergence["limits"]["energy_tolerance"] == 2e-14
+    assert workflow._unrestricted_options["energy_tolerance"] == 1e-14
+    assert workflow._unrestricted_convergence["limits"]["energy_tolerance"] == 1e-14
+    assert workflow._options["max_iterations"] == 201
+    assert workflow._options["ccsd_max_iterations"] == 151
+    assert workflow._unrestricted_options["ccsd_max_iterations"] == 151
+
+
 def test_cbs_production_planning_uses_native(
     library: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
