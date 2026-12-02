@@ -18,24 +18,40 @@ from generativeqc_compiler.cc.df_hoist import (
 )
 from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
 from generativeqc_compiler.cc.df_mixed_precision import auxiliary_warmup_program
+from generativeqc_compiler.cc.native_support import with_jacobi_update
 from generativeqc_compiler.tensor import Program
-
-from tools.generate_df_ccsd_core import INPUTS as CORE_INPUTS
-from tools.generate_rccsd_native import (
+from generativeqc_compiler.tensor.native_dynamic import (
     REPRESENTATIVE,
     CudaKernelPool,
-    _cpu_function,
-    _cuda_program,
-    _packed_batched_matrix_gemm,
-    _packed_matrix_gemm,
-    _required_function,
-    _size,
     add_cross_size_arena_argument,
-    contraction_query,
     cross_size_arena_candidate,
-    ordered_batch_accumulation,
-    with_jacobi_update,
 )
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_contraction_query as contraction_query,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cpu_function as _cpu_function,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_ordered_batch_accumulation as ordered_batch_accumulation,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    packed_matrix_gemm as _packed_matrix_gemm,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    size_expr as _size,
+)
+
+from tools.generate_df_ccsd_core import INPUTS as CORE_INPUTS
 
 EXTRA_INPUTS = ("bov", "bvv", "df_tau", *(f"df_{name}" for name in AUXILIARY_OUTPUTS))
 INPUTS = (*CORE_INPUTS, *EXTRA_INPUTS)

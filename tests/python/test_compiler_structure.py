@@ -274,9 +274,32 @@ def test_rccsd_generator_imports_canonical_equations_without_tools_package() -> 
         "generativeqc_compiler.cc.gradient_equations",
         "generativeqc_compiler.cc.lambda_equations",
         "generativeqc_compiler.cc.triples_tiles",
+        "generativeqc_compiler.tensor.native_dynamic",
     } <= imports
     assert not any(name.startswith("tools.generativeqc_cc") for name in imports)
     assert 'types.ModuleType("tools.generativeqc_cc")' not in source
+
+
+def test_generators_consume_canonical_dynamic_tensor_backend_not_rccsd_script() -> None:
+    import ast
+
+    for script in sorted((ROOT / "tools").glob("generate_*.py")):
+        tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.ImportFrom)
+                and node.module == "tools.generate_rccsd_native"
+            ):
+                raise AssertionError(
+                    f"{script.name} imports from tools.generate_rccsd_native; "
+                    "use generativeqc_compiler.tensor.native_dynamic or cc.native_support"
+                )
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "tools.generate_rccsd_native":
+                        raise AssertionError(
+                            f"{script.name} imports tools.generate_rccsd_native directly"
+                        )
 
 
 def test_xc_source_metadata_import_is_independent_of_method_composition() -> None:

@@ -16,18 +16,27 @@ if __package__ in (None, ""):
     sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
 from generativeqc_compiler.cc.doubles import build_ccsd_program
-from generativeqc_compiler.tensor import Program, optimize, reassociate_einsums
-
-from tools.generate_rccsd_native import (
+from generativeqc_compiler.cc.native_support import (
     INPUT_NAMES,
+    iteration_program,
+    restricted_pairs_cpp,
+)
+from generativeqc_compiler.method.cc_denominators import canonical_denominators_cpp
+from generativeqc_compiler.tensor import Program, optimize, reassociate_einsums
+from generativeqc_compiler.tensor.native_dynamic import (
     REPRESENTATIVE,
     CudaKernelPool,
-    _cpu_function,
-    _cuda_program,
-    _required_function,
     add_cross_size_arena_argument,
     cross_size_arena_candidate,
-    iteration_program,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cpu_function as _cpu_function,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
 )
 
 INPUTS = tuple(k for k in INPUT_NAMES if k not in ("ovvv", "vvvv")) + (
@@ -74,11 +83,6 @@ def programs() -> dict[str, Program]:
 
 def cpu_header() -> str:
     """Share core admission metadata, retaining borrowed replay only for C++."""
-    from tools.generate_rccsd_native import (
-        canonical_denominators_cpp,
-        restricted_pairs_cpp,
-    )
-
     lines = [
         "// Generated retained DF RCCSD equations; do not edit.",
         "#pragma once",

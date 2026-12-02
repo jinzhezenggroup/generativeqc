@@ -7,8 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
-
-from tools.generate_rccsd_native import cross_size_arena_selected
+from generativeqc_compiler.tensor.native_dynamic import cross_size_arena_selected
 
 ROOT = Path(__file__).resolve().parents[2]
 FAMILIES = (

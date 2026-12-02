@@ -33,19 +33,29 @@ from generativeqc_compiler.cc.uccsd_triples_fock import (
 from generativeqc_compiler.common.evidence import canonical_hash
 from generativeqc_compiler.mp2.equations import unrestricted_energy_program
 from generativeqc_compiler.tensor import Program, prepare_for_backend, transpose_program
-from generativeqc_compiler.tensor.scaled_arithmetic import emit_scaled_bilinear
-
-from tools.generate_rccsd_native import (
+from generativeqc_compiler.tensor.native_dynamic import (
     CudaKernelPool,
-    _cpu_function,
-    _cuda_program,
-    _dim,
-    _execution_nodes,
-    _label_dims,
-    _required_function,
-    _scaled_bilinear_cpp,
-    _size,
+    emit_work_query,
 )
+from generativeqc_compiler.tensor.native_dynamic import (
+    dim_expr as _dim,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cpu_function as _cpu_function,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    scaled_bilinear_cpp as _scaled_bilinear_cpp,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    size_expr as _size,
+)
+from generativeqc_compiler.tensor.scaled_arithmetic import emit_scaled_bilinear
 
 DIMENSIONS = ("oa", "ob", "va", "vb")
 PARAMETERS = ",".join(f"std::size_t {name}" for name in DIMENSIONS)
@@ -64,13 +74,7 @@ def _work(
     program: Program, name: str, *, dimensions: tuple[str, ...] = DIMENSIONS
 ) -> str:
     """Publish checked scalar summands for complete-endpoint work admission."""
-    parameters = ",".join(f"std::size_t {dimension}" for dimension in dimensions)
-    lines = [f"inline std::size_t {name}({parameters}){{", "std::size_t work=0;"]
-    for node in _execution_nodes(program):
-        if node.op == "einsum":
-            extents = ",".join(_label_dims(node).values()) or "1"
-            lines.append(f"work=checked_add(work,checked_product({{{extents}}}));")
-    return "\n".join([*lines, "return work;}"])
+    return emit_work_query(program, name, dimensions=dimensions)
 
 
 def _cpu_only(source: str) -> str:

@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 import numpy as np
 import pytest
 from generativeqc_compiler.tensor import Program, execute, input_tensor, multiply
+from generativeqc_compiler.tensor import native_dynamic as dynamic
 from generativeqc_compiler.tensor.complexity import analyze_complexity
 from generativeqc_compiler.tensor.types import TensorSpec
 
@@ -40,10 +41,10 @@ def test_independent_reassociation_bounds_contraction_degree() -> None:
     expanded = codegen.build_ccsd_program(2, 3, form="expanded", diagnostics=False)
     lambdas = codegen.build_lambda_programs(2, 3, form="expanded")
     for program in (expanded, lambdas.residual_vjp.program):
-        strict = codegen._prepare_production(
+        strict = dynamic.prepare_production(
             program, "cpu", preserve_reduction_order=True
         )
-        fast = codegen._reassociated_independent(program, "cpu")
+        fast = dynamic.reassociated_independent(program, "cpu")
         assert analyze_complexity(strict).max_work_degree == 8
         assert analyze_complexity(fast).max_work_degree <= 6
 

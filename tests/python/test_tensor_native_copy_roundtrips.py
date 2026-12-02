@@ -23,6 +23,7 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     multiply,
 )
+from generativeqc_compiler.tensor import native_dynamic as native
 from generativeqc_compiler.tensor.native_arena import (
     NativeCopyRoundTrips,
     analyze_native_copy_roundtrips,
@@ -30,7 +31,6 @@ from generativeqc_compiler.tensor.native_arena import (
 )
 
 from tools import generate_df_ccsd_spectator_pairs as paired
-from tools import generate_rccsd_native as native
 
 
 def _input(name: str, size: int = 3) -> Node:
@@ -51,7 +51,7 @@ def _chain(copies: int = 2, *, size: int = 3) -> Program:
 def _plan(program: Program) -> NativeCopyRoundTrips:
     return analyze_native_copy_roundtrips(
         program,
-        dimension_symbol=native._dim,
+        dimension_symbol=native.dim_expr,
         execution_nodes=program.dependency_order,
     )
 
@@ -62,7 +62,7 @@ def test_copy_roundtrip_has_original_storage_and_graph_identity() -> None:
     nodes = program.dependency_order
     plan = _plan(program)
     arena = plan_symbolic_arena(
-        program, dimension_symbol=native._dim, execution_nodes=nodes
+        program, dimension_symbol=native.dim_expr, execution_nodes=nodes
     )
     assert plan.triples == ((2, 3, 4),)
     assert plan.elided_nodes == (3, 4)
@@ -127,7 +127,7 @@ def test_interleaved_execution_is_not_a_roundtrip() -> None:
     program = Program({"result": final, "other": independent})
     order = (left, right, source, independent, first, final)
     plan = analyze_native_copy_roundtrips(
-        program, dimension_symbol=native._dim, execution_nodes=order
+        program, dimension_symbol=native.dim_expr, execution_nodes=order
     )
     assert not plan.elided_nodes
 
@@ -138,7 +138,7 @@ def _native_replay(
     """Independently execute native term/slot semantics, not TensorIR's zero seed."""
     nodes = program.dependency_order
     arena = plan_symbolic_arena(
-        program, dimension_symbol=native._dim, execution_nodes=nodes
+        program, dimension_symbol=native.dim_expr, execution_nodes=nodes
     )
     removed = set(_plan(program).elided_nodes) if elide else set()
     storage = [np.full(values.shape, 17.0) for _ in arena.slots]
@@ -203,8 +203,8 @@ def test_df_copy_plans_elide_only_the_proven_six_operations() -> None:
         program = paired.programs()[name]
         plan = analyze_native_copy_roundtrips(
             program,
-            dimension_symbol=native._dim,
-            execution_nodes=native._execution_nodes(program),
+            dimension_symbol=native.dim_expr,
+            execution_nodes=native.execution_nodes(program),
         )
         assert len(plan.triples) == 3
         assert len(plan.elided_nodes) == 6
@@ -213,8 +213,8 @@ def test_df_copy_plans_elide_only_the_proven_six_operations() -> None:
             "output_fields": paired.FIELDS,
             "batch_dim": name.endswith("batched"),
         }
-        legacy = native._cuda_program(program, "proof", "Outputs", **arguments)
-        selected = native._cuda_program(
+        legacy = native.emit_cuda_program(program, "proof", "Outputs", **arguments)
+        selected = native.emit_cuda_program(
             program,
             "proof",
             "Outputs",
@@ -232,7 +232,7 @@ def test_df_copy_plans_elide_only_the_proven_six_operations() -> None:
 )
 def test_partial_kernel_schedules_refuse_copy_elision(arguments: dict) -> None:
     with pytest.raises(ValueError, match="complete original kernel schedule"):
-        native._cuda_program(
+        native.emit_cuda_program(
             _chain(),
             "proof",
             "Outputs",
@@ -259,7 +259,7 @@ def test_cuda_copy_roundtrips_preserve_bits_canaries_and_first_error(
         for selected in (False, True):
             prefix = f"{'selected' if selected else 'original'}_{copies}"
             programs.append(
-                native._cuda_program(
+                native.emit_cuda_program(
                     program,
                     prefix,
                     "Outputs",

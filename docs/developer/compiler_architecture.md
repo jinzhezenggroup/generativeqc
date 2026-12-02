@@ -62,13 +62,18 @@ fallback. Native scientific ownership and retirement are tracked by the
 [CUDA ownership ledger](../maintainer/cuda_ownership.md).
 
 The compiler also owns the [shared iteration-invariant proof and symbolic native
-arena schedule](iteration_reuse.md). RCCSD and DF Lambda generators bind their
-scientific domains to this common TensorIR planner rather than owning storage
-coloring. Native owners retain complete-budget admission, allocation, epoch
-invalidation, solver state, failure handling, and output publication. Shared
-provider-source batching in `common.source_reuse` remains a distinct ordered
-traversal optimization; it is not proof of cross-iteration numeric validity.
-The ownership decision and overlap audit are retained in the
+arena schedule](iteration_reuse.md) as well as the canonical dynamic-shape
+TensorIR CPU/CUDA lowering backend in `tensor.native_dynamic` (backed by
+`native_dynamic_common`, `native_dynamic_cpu`, and `native_dynamic_cuda`).
+RCCSD, UCCSD, DF-CCSD, DF Lambda, occupied triples, DF-AO, and RHF frame
+response generators import that shared backend directly rather than reaching
+into `tools/generate_rccsd_native.py`; CC-specific iteration/Jacobi helpers live
+in `cc.native_support`, and canonical denominator codegen lives in
+`method.cc_denominators`. Native owners retain complete-budget admission,
+allocation, epoch invalidation, solver state, failure handling, and output
+publication. Shared provider-source batching in `common.source_reuse` remains a
+distinct ordered traversal optimization; it is not proof of cross-iteration
+numeric validity. The ownership decision and overlap audit are retained in the
 [symbolic arena Agent Note](../../.agents/notes/implemented/architecture/2026-10-10-compiler-symbolic-native-arena.md).
 
 `dft.ao.NativeAO` is an explicit adapter to the existing normalized native

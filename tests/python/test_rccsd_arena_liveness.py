@@ -3,6 +3,13 @@
 from collections import defaultdict
 
 import pytest
+from generativeqc_compiler.tensor import (
+    native_dynamic as dynamic,
+)
+from generativeqc_compiler.tensor import (
+    native_dynamic_cpu,
+    native_dynamic_cuda,
+)
 from generativeqc_compiler.tensor.native_arena import SymbolicArenaPlan
 from generativeqc_compiler.tensor.program import Program
 
@@ -29,8 +36,10 @@ def programs() -> Programs:
             cuda[name] = program
             return ""
 
-        patch.setattr(codegen, "_cpu_function", collect_cpu)
-        patch.setattr(codegen, "_cuda_program", collect_cuda)
+        patch.setattr(codegen, "emit_cpu_function", collect_cpu)
+        patch.setattr(native_dynamic_cpu, "emit_cpu_function", collect_cpu)
+        patch.setattr(codegen, "emit_cuda_program", collect_cuda)
+        patch.setattr(native_dynamic_cuda, "emit_cuda_program", collect_cuda)
         codegen.cpu_header()
         codegen.cuda_source()
     return cpu, cuda
@@ -51,14 +60,14 @@ def test_cuda_uses_the_same_plan_as_host_admission(
         "hamiltonian_weights",
     } <= cuda.keys()
     assert any(
-        codegen._packed_matrix_gemm(node) is not None
+        dynamic.packed_matrix_gemm(node) is not None
         for node in cuda["iteration_prepared"].live_nodes
     )
     for name, program in cuda.items():
         cpu_name = "iteration" if name == "iteration_prepared" else name
         assert program.logical_hash == cpu[cpu_name].logical_hash, name
-        with codegen.cross_size_arena_candidate(cross_size):
-            assert codegen._arena_plan(program) == codegen._arena_plan(cpu[cpu_name]), (
+        with dynamic.cross_size_arena_candidate(cross_size):
+            assert dynamic.arena_plan(program) == dynamic.arena_plan(cpu[cpu_name]), (
                 name
             )
 
@@ -71,22 +80,22 @@ def test_every_slot_excludes_live_inputs_and_retains_all_outputs(
     """Check pairwise intervals, independently of the allocator's free lists."""
     cpu, _ = programs
     for name, program in cpu.items():
-        nodes = codegen._execution_nodes(program)
+        nodes = dynamic.execution_nodes(program)
         numbers = {id(node): index for index, node in enumerate(nodes)}
         outputs = {id(node) for node in program.outputs.values()}
         consumers = defaultdict(list)
         for index, node in enumerate(nodes):
             for source in node.inputs:
                 consumers[id(source)].append(index)
-        with codegen.cross_size_arena_candidate(cross_size):
-            plan = codegen._arena_plan(program)
+        with dynamic.cross_size_arena_candidate(cross_size):
+            plan = dynamic.arena_plan(program)
         assert isinstance(plan, SymbolicArenaPlan)
         owners = defaultdict(list)
         for number, slot in plan.node_slots.items():
             node = nodes[number]
             assert node.op != "input"
             assert (
-                tuple(sorted(codegen._dim(index) for index in node.spec.indices))
+                tuple(sorted(dynamic.dim_expr(index) for index in node.spec.indices))
                 in plan.slots[slot]
             )
             end = len(nodes) if id(node) in outputs else max(consumers[id(node)])
@@ -120,16 +129,16 @@ def test_arena_capacity_reduces_without_shape_specialization(
         "triples_response",
     ):
         program = cpu[name]
-        plan = codegen._arena_plan(program)
+        plan = dynamic.arena_plan(program)
         old = sum(
-            elements(tuple(codegen._dim(index) for index in node.spec.indices))
+            elements(tuple(dynamic.dim_expr(index) for index in node.spec.indices))
             for node in program.live_nodes
             if node.op != "input"
         )
         new = sum(max(elements(shape) for shape in capacity) for capacity in plan.slots)
         assert 0 < new < old, (name, o, v, q, old, new)
-        with codegen.cross_size_arena_candidate():
-            candidate = codegen._arena_plan(program)
+        with dynamic.cross_size_arena_candidate():
+            candidate = dynamic.arena_plan(program)
         merged = sum(
             max(elements(shape) for shape in capacity) for capacity in candidate.slots
         )

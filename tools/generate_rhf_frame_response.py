@@ -15,17 +15,28 @@ from generativeqc_compiler.method.rhf_orbital_preconditioner import (
     build_rhf_df_preconditioner,
 )
 from generativeqc_compiler.method.rhf_orbital_response import build_rhf_frame_response
-
-from tools.generate_df_ccsd_hoisted import contraction_query
-from tools.generate_rccsd_native import (
+from generativeqc_compiler.tensor.native_dynamic import (
     REPRESENTATIVE,
-    _cpu_function,
-    _cuda_program,
-    _packed_batched_matrix_gemm,
-    _packed_matrix_gemm,
-    _required_function,
     add_cross_size_arena_argument,
     cross_size_arena_candidate,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_contraction_query as contraction_query,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cpu_function as _cpu_function,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
+)
+from generativeqc_compiler.tensor.native_dynamic import (
+    packed_matrix_gemm as _packed_matrix_gemm,
 )
 
 if typing.TYPE_CHECKING:
