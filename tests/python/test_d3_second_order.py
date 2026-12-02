@@ -208,3 +208,31 @@ def test_finite_cutoff_domains_do_not_inherit_uncut_second_order(field: str) -> 
     )
     with pytest.raises(NotImplementedError, match="uncut two-body BJ"):
         compiled.coordinate_hvp()
+
+
+def test_linked_d3_second_order_validates_elements_work_and_table_digests(
+    tmp_path: Path,
+) -> None:
+    """Reject int32-wrapping atomic numbers, work overruns and mismatched digests."""
+    with pytest.raises(ValueError, match="atomic numbers 1 through 86"):
+        NativeD3SecondOrder(
+            SPEC,
+            [2**32 + 1, 1],
+            POSITIONS[:2],
+            cache=tmp_path,
+        )
+    with pytest.raises(ValueError, match="work budget"):
+        NativeD3SecondOrder(
+            SPEC,
+            [28],
+            [[0.0, 0.0, 0.0]],
+            cache=tmp_path,
+            max_work=10,
+        )
+    with pytest.raises(RuntimeError, match="pinned specification digests"):
+        NativeD3SecondOrder(
+            replace(SPEC, table_sha256="0" * 64),
+            NUMBERS,
+            POSITIONS,
+            cache=tmp_path,
+        )

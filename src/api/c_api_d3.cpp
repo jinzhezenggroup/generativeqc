@@ -271,12 +271,17 @@ generativeqc_status generativeqc_d3_batch_execute(
   }
 }
 
-/** Required linear host workspace bytes for linked AOT D3(BJ) second-order HVP. */
+/** Required linear host workspace bytes for linked AOT D3(BJ) second-order HVP,
+ * accounting for both the response scratch and the transactional output buffer. */
 GENERATIVEQC_API uint64_t generativeqc_d3_bj_hvp_workspace_bytes_v1(uint32_t atom_count) {
   if (!atom_count || atom_count > generativeqc::dft::dispersion::kD3ReplayAtomLimit) return 0;
-  const auto elements = generativeqc::dft::dispersion::d3_hessian_workspace_elements(atom_count);
-  if (elements > std::numeric_limits<std::uint64_t>::max() / sizeof(double)) return 0;
-  return static_cast<std::uint64_t>(elements) * sizeof(double);
+  const auto scratch_elements =
+      generativeqc::dft::dispersion::d3_hessian_workspace_elements(atom_count);
+  const auto candidate_elements = 3u * static_cast<std::size_t>(atom_count);
+  constexpr auto kMaxElements = std::numeric_limits<std::uint64_t>::max() / sizeof(double);
+  if (scratch_elements > kMaxElements || candidate_elements > kMaxElements - scratch_elements)
+    return 0;
+  return (static_cast<std::uint64_t>(scratch_elements) + candidate_elements) * sizeof(double);
 }
 
 /** Private linked AOT CPU uncut two-body D3(BJ) Hessian-vector product.

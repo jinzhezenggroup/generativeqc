@@ -122,6 +122,8 @@ class NativeD3SecondOrder:
             raise ValueError("D3 elements must be a one-dimensional integer sequence")
         if numbers.size == 0:
             raise ValueError("D3 elements must be nonempty")
+        if np.any((numbers < 1) | (numbers > 86)):
+            raise ValueError("D3 supports atomic numbers 1 through 86")
         pairs = numbers.size * (numbers.size - 1) // 2
         reference_entries = pairs * D3_REFERENCE_SLOTS**2
         if reference_entries > max_work:
@@ -162,8 +164,6 @@ class NativeD3SecondOrder:
                 raise NotImplementedError(
                     "D3 second order requires uncut two-body BJ parameters"
                 )
-            if np.any((self._numbers < 1) | (self._numbers > 86)):
-                raise ValueError("D3 supports atomic numbers 1 through 86")
             library = _native.load_library(device="cpu")
             if (
                 getattr(library, "generativeqc_d3_bj_hvp_v1", None) is None
@@ -178,15 +178,23 @@ class NativeD3SecondOrder:
             )
             if required_bytes <= 0 or reserve + required_bytes > max_workspace_bytes:
                 raise MemoryError("D3 coordinate/response workspace exceeds budget")
+            scalar_work = max(1, pairs * D3_REFERENCE_SLOTS**2 + numbers.size * 24)
+            if scalar_work > max_work:
+                raise ValueError("D3 second-order HVP exceeds work budget")
+            table_sha = library.generativeqc_d3_table_sha256().decode("ascii")
+            radii_sha = library.generativeqc_d3_radii_sha256().decode("ascii")
+            if (
+                table_sha != compiler_spec.table_sha256
+                or radii_sha != compiler_spec.radii_sha256
+            ):
+                raise RuntimeError(
+                    "loaded GENERATIVEQC D3 tables do not match pinned specification digests"
+                )
             self._linked_library = library
             self._compiler_spec = compiler_spec
             self._spec_identity = compiler_spec.identity
             self._required_native_bytes = required_bytes
-            self._scalar_work_per_hvp = max(
-                1, pairs * D3_REFERENCE_SLOTS**2 + numbers.size * 24
-            )
-            table_sha = library.generativeqc_d3_table_sha256().decode("ascii")
-            radii_sha = library.generativeqc_d3_radii_sha256().decode("ascii")
+            self._scalar_work_per_hvp = scalar_work
             self.identity = canonical_hash(
                 {
                     "kind": "native-d3-bj-second-order/v2-linked-aot",
