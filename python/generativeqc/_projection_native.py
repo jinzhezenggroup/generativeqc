@@ -1,4 +1,4 @@
-"""Optional installed CPU basis transport; missing protocol is explicit compatibility."""
+"""CPU basis transport; only library-free/custom domains use compatibility."""
 
 from __future__ import annotations
 
@@ -103,7 +103,9 @@ def _load(path: str) -> Any:
     query = getattr(library, "generativeqc_basis_projection_query_v1", None)
     operation = getattr(library, "generativeqc_basis_project_cpu_v1", None)
     if query is None or operation is None:
-        return None
+        raise RuntimeError(
+            "selected native library lacks the current basis projection protocol"
+        )
     library.generativeqc_get_abi_version.argtypes = []
     library.generativeqc_get_abi_version.restype = ctypes.c_uint32
     if library.generativeqc_get_abi_version() != _native.ABI_VERSION:
@@ -160,7 +162,7 @@ def _supported_policy(policy: Any) -> bool:
 def numeric_capacity(
     library: Any, source_ao: int, target_ao: int, occupied: int, policy: Any
 ) -> int | None:
-    """Use the prepared owner's additive query; old/custom metadata stays portable.
+    """Use the prepared owner's query; library-free/custom metadata stays portable.
 
     A discovered query error is not evidence for Python fallback. This numeric
     subplan excludes the surrounding prepared fleet/provider/retained budgets.
@@ -170,12 +172,16 @@ def numeric_capacity(
         for value in (source_ao, target_ao, occupied)
     ):
         return None
+    if library is None:
+        return None
     query = getattr(library, "generativeqc_basis_projection_query_v1", None)
     if (
         query is None
         or getattr(library, "generativeqc_basis_project_cpu_v1", None) is None
     ):
-        return None
+        raise RuntimeError(
+            "selected native library lacks the current basis projection protocol"
+        )
     query.argtypes = [ctypes.POINTER(Descriptor), ctypes.POINTER(Capacity)]
     query.restype = ctypes.c_int
     descriptor = Descriptor(

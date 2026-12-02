@@ -177,6 +177,9 @@ def _abi_library(
         generativeqc_ks_resource_inventory_version_v1=lambda: 1,
         generativeqc_resource_ks_cuda_force_limits_v1=cuda_force_limits_query,
     )
+    from tools.generativeqc_validation.native_registry_stub import install_registry_stub
+
+    install_registry_stub(library, frozenset({"energy", "forces"}))
     if version is not None:
         library.generativeqc_ks_options_version = lambda: version
     if cpu_fleet_query is not None:

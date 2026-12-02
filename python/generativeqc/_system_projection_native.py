@@ -1,6 +1,6 @@
 """Typed transport for native CPU overlap preparation and all-spin HF projection.
 
-Only missing protocol or explicitly unsupported metadata uses compatibility.
+Only explicitly unsupported metadata or backend domains use compatibility.
 An admitted execution failure never retries Python scientific preparation.
 """
 
@@ -64,7 +64,9 @@ def bind(library: typing.Any) -> bool:
     query = getattr(library, "generativeqc_hf_system_projection_query_v1", None)
     operation = getattr(library, "generativeqc_hf_system_project_cpu_v1", None)
     if query is None or operation is None:
-        return False
+        raise RuntimeError(
+            "selected native library lacks the current system projection protocol"
+        )
     query.argtypes = [
         ct.c_void_p,
         ct.c_void_p,

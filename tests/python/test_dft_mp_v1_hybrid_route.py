@@ -5,10 +5,12 @@ they do not load a native library or claim AUTO numerical qualification.
 """
 
 import ast
+import ctypes
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 from types import MethodType, SimpleNamespace
+from typing import Any
 
 import pytest
 from generativeqc import Calculator, _native
@@ -153,6 +155,38 @@ def _promoted(
             resolve_method(composite, spin=spin) if composite is not None else None
         ),
     )
+    if composite == "R2SCAN-3c":
+        from generativeqc._named_ks import CorrectionRole, _CatalogBindingV3
+        from generativeqc_compiler.method.named_ks_graph import encode_named_ks_graph
+
+        graph = resolve_method("R2SCAN-3c", spin=spin)
+        identifier = graph.identifier.encode("utf-8")
+        identity = graph.identity.encode("ascii")
+        manifest = graph.manifest_identity.encode("ascii")
+        payload = encode_named_ks_graph(graph).encode("ascii")
+        storage = ctypes.create_string_buffer(payload)
+
+        def lookup(selector: bytes, count: int, backend: int, output: Any) -> int:
+            assert selector[:count] == (
+                b"r2scan-3c-uks" if spin == "polarized" else b"r2scan-3c-rks"
+            )
+            assert backend == owner._backend
+            record = ctypes.cast(output, ctypes.POINTER(_CatalogBindingV3)).contents
+            record.identifier = identifier
+            record.identity = identity
+            record.spin = 2 if spin == "polarized" else 1
+            record.correction_role = CorrectionRole.BOUND
+            record.facade_carrier = (
+                _native.METHOD_PBE_UKS
+                if spin == "polarized"
+                else _native.METHOD_PBE_RKS
+            )
+            record.graph_data = ctypes.addressof(storage)
+            record.graph_size = len(payload)
+            record.manifest_identity = manifest
+            return _native.STATUS_SUCCESS
+
+        owner._library.generativeqc_ks_catalog_lookup_v3 = lookup
     owner._density_fitted_composite_force_eligible = MethodType(
         Calculator._density_fitted_composite_force_eligible, owner
     )

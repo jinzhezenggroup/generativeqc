@@ -998,12 +998,9 @@ def run_native_cpu(
         raise ValueError("native CPU result/staging exceeds output_budget_bytes")
     batch_controls = {}
     host_lease = None
-    # Size nondefault integral caps with the native mandatory-storage formula
-    # before SCF. Do not rebuild the normalized system for the default case, or
-    # require a new query from older libraries that still enforce caps in execute.
-    check_integral_cap = options.integral_bytes != _DEFAULT_INTEGRAL_BYTES and hasattr(
-        calculator._library, "generativeqc_ks_hessian_cpu_minimum_bytes_v1"
-    )
+    # Nondefault integral limits require pre-SCF sizing by the native owner.
+    # Missing selected sizing support must not defer the check until after SCF.
+    check_integral_cap = options.integral_bytes != _DEFAULT_INTEGRAL_BYTES
     if calculator._compiled_user_xc is None and (
         calculator._resource_budget is not None
         or numeric_budget_bytes is not None

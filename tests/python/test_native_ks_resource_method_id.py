@@ -84,6 +84,11 @@ def test_native_method_identity_mismatch_fails_closed() -> None:
         _stationary_method_id("pbe-rks", library)
 
 
-def test_legacy_library_without_method_registry_keeps_manifest_fallback() -> None:
+def test_selected_library_without_method_registry_fails_closed() -> None:
+    with pytest.raises(RuntimeError, match="generativeqc_method_from_name"):
+        _stationary_method_id("pbe-rks", SimpleNamespace())
+
+
+def test_library_free_descriptor_keeps_manifest_mapping() -> None:
     expected = METHOD_NAME_TO_ID["pbe-rks"]
-    assert _stationary_method_id("pbe-rks", SimpleNamespace()) == expected
+    assert _stationary_method_id("pbe-rks", None) == expected

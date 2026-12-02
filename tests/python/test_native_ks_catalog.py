@@ -222,7 +222,7 @@ def test_cpu_constructor_cannot_retry_a_native_identity_mismatch(
     ("selector", "canonical"),
     [("pbeh-rks", "PBEH"), ("lda-rks", "LDA_XC_PW"), ("r2scan-3c", "R2SCAN-3c")],
 )
-def test_cpu_constructor_preserves_older_catalog_compatibility(
+def test_cpu_constructor_rejects_older_catalog(
     library: Any, monkeypatch: pytest.MonkeyPatch, selector: str, canonical: str
 ) -> None:
     class PreviousLibrary:
@@ -236,8 +236,8 @@ def test_cpu_constructor_preserves_older_catalog_compatibility(
             return getattr(library, name)
 
     monkeypatch.setattr(_native, "load_library", lambda **kwargs: PreviousLibrary())
-    calculator = Calculator(method=selector)
-    assert calculator.method_ir.identity == resolve_method(canonical).identity
+    with pytest.raises(RuntimeError, match="generativeqc_ks_catalog_lookup_v3"):
+        Calculator(method=selector)
 
 
 @pytest.mark.parametrize(
@@ -318,7 +318,7 @@ def test_fitted_3c_admission_requires_the_bound_catalog_manifest(
         )
 
 
-def test_native_named_identity_miss_is_final_but_missing_abi_is_legacy(
+def test_native_named_identity_miss_and_missing_abi_are_final(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from generativeqc import _named_ks
@@ -341,13 +341,10 @@ def test_native_named_identity_miss_is_final_but_missing_abi_is_legacy(
             selected, "b3lyp-d3(bj)-rks", _native.BACKEND_CPU_REFERENCE
         )
 
-    legacy = SimpleNamespace()
-    assert (
+    with pytest.raises(RuntimeError, match="lacks the KS catalog lookup"):
         native_named_model_identity(
-            legacy, "b3lyp-d3(bj)-rks", _native.BACKEND_CPU_REFERENCE
+            SimpleNamespace(), "b3lyp-d3(bj)-rks", _native.BACKEND_CPU_REFERENCE
         )
-        is None
-    )
 
 
 def _v3_only_catalog(selector: str, graph: Any) -> Any:
@@ -461,18 +458,11 @@ def test_current_named_correction_uses_catalog_not_compiler_carrier(
     atoms = [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))]
     options = KsOptions(grid=GridSpec(8, 4, 8))
 
-    class V1Catalog:
-        def __getattr__(self, name: str) -> Any:
-            if name in (
-                "generativeqc_ks_catalog_lookup_v2",
-                "generativeqc_ks_catalog_lookup_v3",
-            ):
-                raise AttributeError(name)
-            return getattr(library, name)
+    from generativeqc._named_ks import resolve_named_model
 
-    with monkeypatch.context() as patch:
-        patch.setattr(_native, "load_library", lambda **kwargs: V1Catalog())
-        legacy = Calculator(method=selector, ks_options=options)
+    model = resolve_named_model(library, selector, _native.BACKEND_CPU_REFERENCE)
+    assert model is not None
+    legacy = Calculator(method=model.graph, ks_options=options)
 
     def forbidden(*_args: Any) -> None:
         pytest.fail("current catalog retried compiler carrier selection")
@@ -560,7 +550,7 @@ def test_v3_graph_failure_cannot_retry_legacy_lookup(
         _named_ks.resolve_named_model(pretend, "pbe-rks", cpu)
 
 
-def test_identity_only_and_legacy_v2_do_not_read_graph_receipt(
+def test_identity_only_v2_does_not_authorize_graph_construction(
     library: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from generativeqc import _named_ks
@@ -572,10 +562,11 @@ def test_identity_only_and_legacy_v2_do_not_read_graph_receipt(
     legacy = SimpleNamespace(generativeqc_ks_catalog_lookup_v2=old_lookup)
     expected = resolve_method("PBE")
     cpu = _native.BACKEND_CPU_REFERENCE
-    model = _named_ks.resolve_named_model(legacy, "pbe-rks", cpu)
+    with pytest.raises(RuntimeError, match="generativeqc_ks_catalog_lookup_v3"):
+        _named_ks.resolve_named_model(legacy, "pbe-rks", cpu)
     assert (
-        model is not None
-        and model.graph.manifest_identity == expected.manifest_identity
+        _named_ks.native_named_model_identity(legacy, "pbe-rks", cpu)
+        == expected.identity
     )
     monkeypatch.setattr(library, "generativeqc_ks_catalog_lookup_v3", forbidden)
     assert (
@@ -813,11 +804,11 @@ def test_same_name_custom_graph_remains_exact_explicit_compiler_work(
     assert program(selected) == program(portable)
 
 
-def test_older_library_keeps_explicit_portable_plan() -> None:
+def test_selected_older_library_cannot_retry_portable_plan() -> None:
     options = resolve_ks_options("pbe0-uks", KsOptions(grid=GridSpec(8, 6, 12)))
-    assert program(native_ks_options(options, library=SimpleNamespace())) == program(
-        native_ks_options(options)
-    )
+    with pytest.raises(RuntimeError, match="generativeqc_ks_catalog_plan_v1"):
+        native_ks_options(options, library=SimpleNamespace())
+    assert program(native_ks_options(options))
 
 
 def test_native_refusal_never_retries_compiler_lowering(

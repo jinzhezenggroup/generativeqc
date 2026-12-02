@@ -55,11 +55,8 @@ def test_public_d3_bounds_distinguish_native_and_dry_run_plans(
     assert controls[0]["inventory_owner"] == "native-d3-layout-v1"
     assert controls[2]["inventory_owner"] == "portable-d3-layout-v1"
     assert requests[0].identity != requests[2].identity
-    if backend == "cpu":
-        assert not requests[1].candidates
-        assert "generativeqc_resource_d3_layout_v1" in requests[1].unsupported_reason
-    else:
-        assert requests[1] == requests[2]
+    assert not requests[1].candidates
+    assert "generativeqc_resource_d3_layout_v1" in requests[1].unsupported_reason
 
     def forbidden(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:
         pytest.fail("dry-run planning loaded a native provider")
