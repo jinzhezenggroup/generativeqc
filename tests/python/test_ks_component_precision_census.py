@@ -60,6 +60,7 @@ def test_component_precision_census_preserves_complete_inventory(
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include "scf/solver/occupation_policy.hpp"
 #include "scf/types.hpp"
 namespace scf = generativeqc::scf;
 namespace cuda_ks_detail { void orbital_gradient(int, int, double*, int, int) {} }
@@ -105,6 +106,7 @@ struct Owner {
   bool pending_mixed_resident{}, pending_mixed_range_resident{};
   bool device_chunk_mode{}, has_exchange{true}, has_range_correction{true};
   bool stabilize_occupations{}, final_closure{}, is_active{}, is_failed{}, device_nonlocal{};
+  generativeqc::scf::solver::OpenShellRootFollowing root_following;
   bool final_state_ready{true}, occupied_fitted_factor_ready{};
   bool pending_nonlocal_seed{}, pending_nonlocal_frozen{}, nonlocal_cache_enabled{};
   void* nonlocal_correlation{};
@@ -280,6 +282,13 @@ int main() {
                                  : scf::PrecisionWorkEventKind::StrictFock));
       assert(!p.output.precision_work.complete && !p.output.precision_work.operator_inventory_complete);
     }
+  for (bool closure : {false, true}) {
+    Owner followed;
+    assert(followed.root_following.observe(1, true, true, 0.01, 0.1, 0.0));
+    followed.final_closure = closure;
+    followed.complete(false, false, 0);
+    check_inventory(followed, false, false, true, closure);
+  }
   Owner p;
   p.complete(false, false, 0);
   p.complete(true, false, 11);

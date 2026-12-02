@@ -31,6 +31,7 @@ from ._precision_candidate import (
 from ._precision_execution import (
     PrecisionEvent,
     PrecisionOutcome,
+    PrecisionProtocolError,
     require_precision_schedule,
     run_precision_schedule,
 )
@@ -401,6 +402,7 @@ def _solve_record(
     requested: frozenset[str],
     atom_count: int,
     backend: str,
+    native_tolerances: tuple[float, float, float] | None = None,
 ) -> PrecisionSolve:
     """Check publication and retain only execution-owned semantic work counts.
 
@@ -436,9 +438,15 @@ def _solve_record(
         int("forces" in requested),
         fock_builds,
         result.executed_backend,
-        calculator._energy_tolerance,
-        calculator._density_tolerance,
-        calculator._screening_tolerance,
+        *(
+            native_tolerances
+            if native_tolerances is not None
+            else (
+                calculator._energy_tolerance,
+                calculator._density_tolerance,
+                calculator._screening_tolerance,
+            )
+        ),
     )
 
 
@@ -664,6 +672,23 @@ class PrecisionCalculator:
         with self._lock:
             self._candidate.clear_cache()
 
+    def _reference_tolerances(self, *, tighter: bool) -> dict[str, float]:
+        """Resolve the facade's expected strict and verification tolerances."""
+        scale = 0.1 if tighter else 1.0
+        tolerances = {}
+        for name, ceiling in (
+            ("energy_tolerance", 1e-12),
+            ("density_tolerance", 1e-10),
+            ("screening_tolerance", 1e-14),
+        ):
+            requested = self._options.get(name)
+            tolerances[name] = (
+                min(ceiling, ceiling if requested is None else requested) * scale
+            )
+            if tolerances[name] <= 0:
+                raise ValueError("precision reference tolerance underflowed")
+        return tolerances
+
     def _reference(
         self, *, tighter: bool = False, _host_reservation: tuple | None = None
     ) -> Calculator:
@@ -683,18 +708,7 @@ class PrecisionCalculator:
                     host_reserve_bytes=budget.host_reserve_bytes + reserved_bytes,
                 )
             )
-        scale = 0.1 if tighter else 1.0
-        for name, ceiling in (
-            ("energy_tolerance", 1e-12),
-            ("density_tolerance", 1e-10),
-            ("screening_tolerance", 1e-14),
-        ):
-            requested = options.get(name)
-            options[name] = (
-                min(ceiling, ceiling if requested is None else requested) * scale
-            )
-            if options[name] <= 0:
-                raise ValueError("precision reference tolerance underflowed")
+        options.update(self._reference_tolerances(tighter=tighter))
         return Calculator(**options, precision="fp64")
 
     def prepare_batch(
@@ -903,12 +917,41 @@ class PrecisionCalculator:
         started: float,
         reference_factory: typing.Callable | None = None,
     ) -> typing.Any:
-        """Adapt endpoint owners to the selected native execution controller.
+        """Run one endpoint through the native-selected validation lifecycle."""
+        operation, finish = self._precision_endpoint_operations(
+            candidate_calculator=candidate_calculator,
+            candidate_precision=candidate_precision,
+            requested=requested,
+            route_reasons=route_reasons,
+            model=model,
+            solves=solves,
+            solve=solve,
+            started=started,
+            reference_factory=reference_factory,
+        )
+        outcome = run_precision_schedule(
+            candidate_calculator._library, operation, retry_candidate=self._budget_fock
+        )
+        return finish(outcome)
 
-        Numerical qualification and observable measurement keep their existing
-        owners. Native code alone chooses candidate retry, audit and bounded
-        replacement verification; Python only executes each requested operation
-        and publishes a complete detached validation after receipt checks.
+    def _precision_endpoint_operations(
+        self,
+        *,
+        candidate_calculator: Calculator,
+        candidate_precision: str,
+        requested: frozenset[str],
+        route_reasons: list[str],
+        model: str,
+        solves: list[PrecisionSolve],
+        solve: typing.Callable,
+        started: float,
+        reference_factory: typing.Callable | None = None,
+    ) -> tuple[typing.Callable[[PrecisionEvent], int], typing.Callable]:
+        """Build operation adapters and receipt publication without owning order.
+
+        The native scalar or fleet controller chooses every transition. These
+        closures only run the selected solve, native classification/comparison,
+        cleanup, and detached Python result formatting for the caller's owner.
         """
         target = self.policy.target
         if reference_factory is None:
@@ -935,7 +978,7 @@ class PrecisionCalculator:
                 candidate = solve(candidate_calculator, "fp64_fallback", "fp64")
                 return 0
             if candidate is None:
-                raise RuntimeError(
+                raise PrecisionProtocolError(
                     "native precision controller has no completed candidate"
                 )
             if event == PrecisionEvent.CLASSIFY:
@@ -954,7 +997,7 @@ class PrecisionCalculator:
                 self._candidate.clear_cache()
                 return 0
             if target is None:
-                raise RuntimeError(
+                raise PrecisionProtocolError(
                     "native precision controller requested an undeclared audit"
                 )
             if event == PrecisionEvent.AUDIT:
@@ -963,7 +1006,7 @@ class PrecisionCalculator:
                 return int(all(error.met for error in errors))
             if event == PrecisionEvent.VERIFY:
                 if reference is None:
-                    raise RuntimeError(
+                    raise PrecisionProtocolError(
                         "native precision controller has no independent auditor"
                     )
                 rejected = errors
@@ -979,42 +1022,49 @@ class PrecisionCalculator:
                     target, candidate, verification, library=selected_library
                 )
                 return int(all(error.met for error in errors))
-            raise RuntimeError(
+            raise PrecisionProtocolError(
                 "native precision controller requested an unknown operation"
             )
 
-        outcome = run_precision_schedule(
-            selected_library, operation, retry_candidate=self._budget_fock
-        )
-        if outcome == PrecisionOutcome.QUALIFIED:
-            if publication is None:
-                raise RuntimeError(
-                    "native precision controller omitted candidate publication"
+        def finish(outcome: PrecisionOutcome) -> Result:
+            if outcome == PrecisionOutcome.QUALIFIED:
+                if publication is None:
+                    raise PrecisionProtocolError(
+                        "native precision controller omitted candidate publication"
+                    )
+                return replace(
+                    candidate,
+                    precision_validation=replace(
+                        publication, endpoint_seconds=perf_counter() - started
+                    ),
                 )
-            return replace(
-                candidate,
-                precision_validation=replace(
-                    publication, endpoint_seconds=perf_counter() - started
-                ),
+            validation = PrecisionValidation(
+                self.policy.profile,
+                target,
+                model,
+                "observed_unmet"
+                if outcome == PrecisionOutcome.REJECTED
+                else "observed_met",
+                tuple(route_reasons),
+                errors,
+                rejected,
+                tuple(solves),
+                perf_counter() - started,
+                budget=self.policy.budget,
+                gradient_admission=gradient_admission,
             )
-        validation = PrecisionValidation(
-            self.policy.profile,
-            target,
-            model,
-            "observed_unmet"
-            if outcome == PrecisionOutcome.REJECTED
-            else "observed_met",
-            tuple(route_reasons),
-            errors,
-            rejected,
-            tuple(solves),
-            perf_counter() - started,
-            budget=self.policy.budget,
-            gradient_admission=gradient_admission,
-        )
-        if outcome == PrecisionOutcome.REJECTED:
-            raise PrecisionBudgetError(validation)
-        return replace(candidate, precision_validation=validation)
+            if outcome == PrecisionOutcome.REJECTED:
+                raise PrecisionBudgetError(validation)
+            if outcome not in (
+                PrecisionOutcome.AUDITED,
+                PrecisionOutcome.VERIFIED,
+            ):
+                raise PrecisionProtocolError(
+                    "native precision controller returned an invalid outcome"
+                )
+            return replace(candidate, precision_validation=validation)
+
+        return operation, finish
 
     def _classify_candidate(
         self,

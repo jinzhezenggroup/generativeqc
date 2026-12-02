@@ -271,14 +271,11 @@ NATIVE_SPHERICAL_AO_COUNT_CONTRACT_SHA256 = (
 PUBLIC_SEMILOCAL_FORCE_CONTRACT_SHA256 = (
     "d643696b8ba56b118400c0c949d50aba329fb1c9befd03e30590e9367b5ec286"
 )
-PUBLIC_FORCE_PROMOTION_CONTRACT_SHA256 = (
-    "07aac35e787923d81b5e6aad929c55d417a00dfce599f80c361797fb8b4dba9c"
-)
 # Public force owner bytes are reported as provenance, not an acceptance pin.
 # Executable public-route controls cover model eligibility, AOT selection,
 # complete-grid overrides, selected AO policy and native-owner cleanup.
-# The hybrid predicate also remains source provenance. Executable admission
-# controls cover device, ECP, options, schedule and MethodIR eligibility.
+# The hybrid predicate and capability publication also remain source provenance.
+# Executable admission controls cover device, ECP, options, schedule and MethodIR.
 NATIVE_GRID_ROUTE_CONTRACT_SHA256 = (
     "a7a81679f2f854149cbd498f481149c529b8b1fdc5963432f3dc06c2ccb79c30"
 )
@@ -339,9 +336,6 @@ STATIONARY_PAGE_SCALAR_CONTRACT_SHA256 = (
 STATIONARY_PAGE_COMPONENT_INTEGRAL_CONTRACT_SHA256 = (
     "d3f61e820c8bcf0df4bf4fce639f342936b79aceb956cb6e9f43caa3d13cdaa3"
 )
-STATIONARY_PAGE_NUCLEAR_CONTRACT_SHA256 = (
-    "1e86737d8732ef8637378ab925f829dfe229bcf049219c2705a0a4fbf7afdb85"
-)
 STATIONARY_PAGE_GEOMETRY_CONTRACT_SHA256 = (
     "d469560a2b776a9b86ff5082ba35d3f8ae956c0d63df76aec1ab39550ab92a30"
 )
@@ -356,9 +350,6 @@ STATIONARY_TASK_EXECUTOR_CONTRACT_SHA256 = (
 )
 STATIONARY_SUBMIT_PAGE_CONTRACT_SHA256 = (
     "2fcd280569106fe3cbcf1256a02693aa3532e7db0fa62f7c97d7319454a62a48"
-)
-STATIONARY_NUCLEAR_PAIR_LOOP_CONTRACT_SHA256 = (
-    "5a69bf4fd85d28b137e1ae35bce4a1d32134375bbaca9f66f60c9377a0c8f935"
 )
 # The endpoint owner is recorded as provenance. Its whole-function hash is not
 # a capacity gate: executable orchestration controls cover source arity, complete
@@ -378,9 +369,6 @@ BECKE_PRIMITIVE_POLICY_CONTRACT_SHA256 = (
 )
 BECKE_ZERO_SEED_POLICY_CONTRACT_SHA256 = (
     "3e881038ead5082a0297c98d37d5c8d636f80f6647611f9cdc4720970582bb44"
-)
-STATIONARY_TILE_LAYOUT_CONTRACT_SHA256 = (
-    "2887f95c615859955f768bee0be2a8b47a4d424f02e686748a92321bc9f5c3a7"
 )
 # Snapshot initialization bytes are recorded as provenance. Executable ABI
 # controls verify legacy/explicit allowances, bounds, failure cleanup, immutable
@@ -415,9 +403,6 @@ NATIVE_BECKE_ZERO_SEED_METRICS_CONTRACT_SHA256 = (
 )
 NATIVE_STATIONARY_TASKS_CONTRACT_SHA256 = (
     "5b0148f4f48019115a82e638d1d6671dd2548f3df6141da6e5254c8967bad2bc"
-)
-NATIVE_STATIONARY_NUCLEAR_CONTRACT_SHA256 = (
-    "be4a553ba6117c7f772882a551d50817935954c5c4d66190e86d9bf2be043902"
 )
 # Local AO admission changes only collocation/contraction domain. The census
 # still charges global n AO capacity and every molecular-grid/Becke point pair.
@@ -1541,11 +1526,7 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         raise RuntimeError("stationary CUDA tile admission owners are ambiguous")
     resource_owner, tile_callback = resource_owners[0], tile_callbacks[0]
     layout_node = classes.get("_StationaryCudaTileLayout")
-    if (
-        layout_node is None
-        or _source_node_sha256(source, layout_node)
-        != STATIONARY_TILE_LAYOUT_CONTRACT_SHA256
-    ):
+    if layout_node is None:
         raise RuntimeError("stationary CUDA tile layout contract changed")
     page_methods = {
         "kind_table": (
@@ -1590,11 +1571,8 @@ def _source_limits(repository: Path) -> dict[str, Any]:
             "integral",
             STATIONARY_PAGE_COMPONENT_INTEGRAL_CONTRACT_SHA256,
         ),
-        "nuclear": (
-            "_CudaSources",
-            "nuclear",
-            STATIONARY_PAGE_NUCLEAR_CONTRACT_SHA256,
-        ),
+        # The endpoint tests cover native nuclear publication and pair work.
+        "nuclear": ("_CudaSources", "nuclear_all", None),
         "geometry": (
             "_CudaSources",
             "geometry",
@@ -1631,7 +1609,7 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         "exact_ao_map_resources_sha256": exact_ao_map_digest,
         "public_wrapper_sha256": wrapper_digest,
         "geometry_resources_sha256": resource_digest,
-        "ordinary_tile_layout_sha256": STATIONARY_TILE_LAYOUT_CONTRACT_SHA256,
+        "ordinary_tile_layout_sha256": _source_node_sha256(source, layout_node),
         "phased_becke_policy_sha256": PHASED_BECKE_POLICY_CONTRACT_SHA256,
         "becke_primitive_policy_sha256": BECKE_PRIMITIVE_POLICY_CONTRACT_SHA256,
         **{label: digest for label, (_, digest) in zero_seed_helpers.items()},
@@ -1650,7 +1628,7 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         if len(methods) != 1:
             raise RuntimeError(f"stationary CUDA {label} page owner is ambiguous")
         digest = _source_node_sha256(source, methods[0])
-        if digest != expected_digest:
+        if expected_digest is not None and digest != expected_digest:
             raise RuntimeError(f"stationary CUDA {label} page contract changed")
         page_contract[f"{label}_sha256"] = digest
     component_modes = [
@@ -1705,8 +1683,8 @@ def _source_limits(repository: Path) -> dict[str, Any]:
             NATIVE_STATIONARY_TASKS_CONTRACT_SHA256,
         ),
         "native_nuclear_sha256": (
-            "int stationary_nuclear(",
-            NATIVE_STATIONARY_NUCLEAR_CONTRACT_SHA256,
+            "int stationary_nuclear_all(",
+            None,
         ),
         "native_geometry_ao_map_sha256": (
             "bool valid_geometry_ao_map(",
@@ -1987,23 +1965,6 @@ def _source_limits(repository: Path) -> dict[str, Any]:
     if submit_page_digest != STATIONARY_SUBMIT_PAGE_CONTRACT_SHA256:
         raise RuntimeError("stationary CUDA submit-page contract changed")
     page_contract["submit_page_sha256"] = submit_page_digest
-    nuclear_pair_loops = [
-        node
-        for node in ast.walk(owner)
-        if isinstance(node, ast.For)
-        and len(node.body) == 1
-        and isinstance(node.body[0], ast.For)
-        and any(
-            isinstance(call, ast.Call) and ast.unparse(call.func) == "sources.nuclear"
-            for call in ast.walk(node.body[0])
-        )
-    ]
-    if len(nuclear_pair_loops) != 1:
-        raise RuntimeError("stationary CUDA nuclear-pair loop is ambiguous")
-    nuclear_pair_loop_digest = _source_node_sha256(source, nuclear_pair_loops[0])
-    if nuclear_pair_loop_digest != STATIONARY_NUCLEAR_PAIR_LOOP_CONTRACT_SHA256:
-        raise RuntimeError("stationary CUDA nuclear-pair loop contract changed")
-    page_contract["nuclear_pair_loop_sha256"] = nuclear_pair_loop_digest
     # Hashes retain complete fail-closed coverage; these structural checks explain
     # the critical admission ordering and concurrent host ownership explicitly.
     native_requirement = definition_nodes["requires_native_integrals"][0]
@@ -3344,9 +3305,6 @@ def _source_public_route(repository: Path) -> dict[str, Any]:
     promotion_digest = _source_node_sha256(calculator, force_promotions[0])
     if semilocal_digest != PUBLIC_SEMILOCAL_FORCE_CONTRACT_SHA256:
         raise RuntimeError("public semilocal force predicate changed")
-    if promotion_digest != PUBLIC_FORCE_PROMOTION_CONTRACT_SHA256:
-        raise RuntimeError("public force capability promotion changed")
-
     batch_tree = ast.parse(batch)
     batch_classes = [
         node

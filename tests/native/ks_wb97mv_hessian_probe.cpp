@@ -389,6 +389,7 @@ void run(bool unrestricted, const std::string& mode, bool full) {
   const bool pbe_d4 = mode.find("-pbe-d4") != std::string::npos;
   const bool d3_hard_cutoff = mode.find("-d3-hard-cutoff") != std::string::npos;
   const bool b3lyp = mode.find("-b3lyp") != std::string::npos;
+  const bool projected_cpks = mode.find("-projected-cpks") != std::string::npos;
   const bool r2scan = mode.find("-r2scan") != std::string::npos;
   const bool revised = mode.find("-r2scan-rvv10") != std::string::npos;
   const bool composite = mode.find("-r2scan-3c") != std::string::npos;
@@ -546,6 +547,14 @@ void run(bool unrestricted, const std::string& mode, bool full) {
     ks.radial_points = 80;
     ks.angular_polar = 16;
     ks.angular_azimuth = 26;
+  }
+  if (projected_cpks) {
+    require(full && b3lyp && !unrestricted && !fitted && orbital_d,
+            "complete projection regression needs the d-shell B3LYP RKS Hessian");
+    // Increase the point count without extending the rational grid's radial
+    // tail beyond the ordinary d-shell fixture.
+    ks.radial_points = 8;
+    ks.angular_polar = ks.angular_azimuth = 16;
   }
   if (split_treutler) {
     ks.grid_version = 4;
@@ -911,7 +920,8 @@ void run(bool unrestricted, const std::string& mode, bool full) {
                         cudaMemcpyHostToDevice, lease.stream));
   dft::CudaKsWb97mvHessian endpoint;
   using Mode = dft::CudaKsWb97mvHessianMode;
-  const auto preparation = (full || d3_hard_cutoff) ? Mode::dense_and_action : Mode::action_only;
+  const auto preparation =
+      (full && !projected_cpks) || d3_hard_cutoff ? Mode::dense_and_action : Mode::action_only;
   dft::CudaKsWb97mvHessianOptions options;
   if (mode.find("-fp32-cpks") != std::string::npos)
     options.cpks.resident_precision = response::CudaCpksResidentPrecision::fp32_proposal;
@@ -1214,9 +1224,20 @@ void run(bool unrestricted, const std::string& mode, bool full) {
   }
   std::cout << ",\"resident_integral_bytes\":" << endpoint.work().exact.resident_integral_bytes;
   std::cout << ",\"batched_workspace_bytes\":" << endpoint.work().exact.batched_workspace_bytes;
+  dft::CudaKsWb97mvHessian dense_owner;
+  const auto& receipt_owner = projected_cpks ? dense_owner : endpoint;
   if (full) {
     const auto started = std::chrono::steady_clock::now();
-    check(endpoint.hessian(matrix, lease.stream, result));
+    if (projected_cpks) {
+      const auto projection_mode = mode.find("-automatic-cpks") == std::string::npos
+                                       ? Mode::dense_only_force_projection_for_testing
+                                       : Mode::dense_only;
+      const auto prepared = dense_owner.prepare(*batch, 0, token, projection_mode, options, detail);
+      require(prepared == GENERATIVEQC_STATUS_SUCCESS, detail);
+      check(dense_owner.hessian(matrix, lease.stream, result));
+    } else {
+      check(endpoint.hessian(matrix, lease.stream, result));
+    }
     const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started);
     require(result.converged() && result.completed_directions == coordinates,
             "complete Hessian was not accepted");
@@ -1243,7 +1264,7 @@ void run(bool unrestricted, const std::string& mode, bool full) {
                 download(matrix, untouched.size()) == untouched,
             "nonconverged response published a partial Hessian");
   }
-  const auto work = endpoint.work();
+  const auto work = receipt_owner.work();
   if (split_grid) {
     require(work.grid.nuclear_response_pairs == 0 && work.induced.grid.reference_pairs == 0 &&
                 work.separate_vv10.nuclear_response_pairs > 0 &&
@@ -1266,6 +1287,7 @@ void run(bool unrestricted, const std::string& mode, bool full) {
   std::cout << ",\"device_bytes\":" << work.device_bytes
             << ",\"cpks_operator_bytes\":" << work.cpks_operator_bytes
             << ",\"cpks_operator_columns\":" << work.cpks_operator_columns
+            << ",\"direct_projection_products\":" << work.induced.direct_projection_products
             << ",\"cpks_cached_actions\":" << work.cpks_cached_actions
             << ",\"cpks_physical_checks\":" << work.cpks_physical_checks
             << ",\"cpks_proposal_seeds\":" << work.cpks_proposal_seeds

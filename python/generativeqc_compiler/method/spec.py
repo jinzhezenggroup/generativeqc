@@ -25,10 +25,12 @@ from generativeqc_compiler.xc._generated_libxc_methods import (
 from generativeqc_compiler.xc._generated_split_hybrids import SPLIT_HYBRIDS
 from generativeqc_compiler.xc.spec import COMPONENTS, FunctionalSpec
 from generativeqc_compiler.xc.spec import VERSION as XC_VERSION
+from generativeqc_compiler.xc.user_expression import UserExpression
 
 from .basis_binding import BasisBinding, r2scan3c_def2_mtzvpp_h_ar
 from .dispersion import (
     D4_METHOD_SUFFIX,
+    ChgSpec,
     D3Spec,
     D4Spec,
     DispersionCorrectionPrimitive,
@@ -41,6 +43,7 @@ from .dispersion import (
     pbe_d3_zero_spec,
     pbe_d4_eeq_spec,
     r2scan3c_d4_eeq,
+    wb97x_d3_zero_spec,
 )
 from .gcp import GCPSpec, GeometricCounterpoisePrimitive, r2scan3c_gcp
 from .nonlocal_correlation import (
@@ -91,7 +94,7 @@ class MethodSpec:
     long_range_exchange: Fraction = Fraction(0)
     range_omega: Fraction = Fraction(0)
     version: str = METHOD_CATALOG_VERSION
-    dispersion: D3Spec | D4Spec | None = None
+    dispersion: D3Spec | D4Spec | ChgSpec | None = None
     nonlocal_correlation: NonlocalCorrelationSpec | None = None
     basis: BasisBinding | None = None
     gcp: GCPSpec | None = None
@@ -129,9 +132,9 @@ class MethodSpec:
         ):
             raise TypeError("nonlocal correlation requires NonlocalCorrelationSpec")
         if self.dispersion is not None and not isinstance(
-            self.dispersion, (D3Spec, D4Spec)
+            self.dispersion, (D3Spec, D4Spec, ChgSpec)
         ):
-            raise TypeError("dispersion requires a D3Spec or D4Spec")
+            raise TypeError("dispersion requires a D3Spec, D4Spec or ChgSpec")
         if self.basis is not None and not isinstance(self.basis, BasisBinding):
             raise TypeError("basis requires BasisBinding")
         if self.gcp is not None and not isinstance(self.gcp, GCPSpec):
@@ -249,6 +252,32 @@ class SemilocalXCPrimitive:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class UserExpressionXCPrimitive:
+    """Original user XC mathematics; never inherits audited XC components."""
+
+    expression: UserExpression
+    kind: ClassVar[str] = "user_expression_xc"
+    derivative_capabilities: ClassVar[tuple[str, ...]] = (
+        "energy-density",
+        "feature-gradient",
+    )
+
+    def __post_init__(self) -> None:
+        if type(self.expression) is not UserExpression:
+            raise TypeError("user XC primitive requires UserExpression")
+
+    def semantic_payload(self) -> dict:
+        return {
+            "kind": self.kind,
+            "expression_identity": self.expression.identity,
+            "derivative_capabilities": self.derivative_capabilities,
+        }
+
+    def to_payload(self) -> dict:
+        return {**self.semantic_payload(), "expression": self.expression.to_payload()}
+
+
 @dataclass(frozen=True)
 class RangeSeparatedExchangePrimitive:
     """Explicit SR/LR exact exchange with one immutable inverse-Bohr omega."""
@@ -350,6 +379,7 @@ class ExactExchangePrimitive:
 
 MethodPrimitive = (
     SemilocalXCPrimitive
+    | UserExpressionXCPrimitive
     | ExactExchangePrimitive
     | NonlocalCorrelationPrimitive
     | RangeSeparatedExchangePrimitive
@@ -390,6 +420,7 @@ class MethodIR:
             raise UnsupportedMethod("MethodIR requires at least one primitive")
         allowed = (
             SemilocalXCPrimitive,
+            UserExpressionXCPrimitive,
             ExactExchangePrimitive,
             NonlocalCorrelationPrimitive,
             RangeSeparatedExchangePrimitive,
@@ -400,7 +431,7 @@ class MethodIR:
             raise UnsupportedMethod("MethodIR contains an unsupported primitive")
 
         def primitive_order(primitive: MethodPrimitive) -> int:
-            if isinstance(primitive, SemilocalXCPrimitive):
+            if isinstance(primitive, (SemilocalXCPrimitive, UserExpressionXCPrimitive)):
                 return 0
             if isinstance(primitive, ExactExchangePrimitive):
                 return 1
@@ -424,6 +455,12 @@ class MethodIR:
         ]
         if semilocal and semilocal[0].functional.spin != self.spin:
             raise UnsupportedMethod("semilocal primitive spin does not match MethodIR")
+        if any(isinstance(p, UserExpressionXCPrimitive) for p in self.primitives) and (
+            len(self.primitives) != 1 or self.basis is not None
+        ):
+            raise UnsupportedMethod(
+                "user XC MethodIR currently requires a standalone expression"
+            )
         if self.basis is not None and not isinstance(self.basis, BasisBinding):
             raise TypeError("MethodIR basis requires BasisBinding")
         gcp = [
@@ -504,6 +541,9 @@ class MethodIR:
             if isinstance(primitive, SemilocalXCPrimitive):
                 ingredients.update(primitive.functional.ingredients)
                 operators.append("semilocal-xc")
+            elif isinstance(primitive, UserExpressionXCPrimitive):
+                ingredients.update(primitive.expression.ingredients)
+                operators.append("user-expression-xc")
             elif isinstance(
                 primitive, (ExactExchangePrimitive, RangeSeparatedExchangePrimitive)
             ):
@@ -519,8 +559,10 @@ class MethodIR:
                         operators.append("geometry-d3-bj-atm")
                     else:
                         operators.append("geometry-d3-bj")
-                else:
+                elif isinstance(primitive.specification, D4Spec):
                     operators.append("geometry-d4-bj-eeq")
+                else:
+                    operators.append("geometry-chg-wb97x-d")
             else:
                 operators.append("geometry-gcp")
         result = {
@@ -655,6 +697,11 @@ def _generated_libxc_method_specs() -> dict[str, MethodSpec]:
                 _generated_fraction(b, "VV10 b"),
                 _generated_fraction(c, "VV10 c"),
             )
+        dispersion = None
+        if identifier == "WB97X-D":
+            dispersion = ChgSpec()
+        elif identifier == "WB97X-D3":
+            dispersion = wb97x_d3_zero_spec()
         result[identifier] = MethodSpec(
             identifier,
             components,
@@ -668,6 +715,7 @@ def _generated_libxc_method_specs() -> dict[str, MethodSpec]:
                 record["long_range_exchange"], "long-range exchange"
             ),
             range_omega=_generated_fraction(record["range_omega"], "range omega"),
+            dispersion=dispersion,
             nonlocal_correlation=nonlocal_correlation,
         )
     return result

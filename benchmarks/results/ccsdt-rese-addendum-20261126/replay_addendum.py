@@ -10,6 +10,7 @@ import sys
 from importlib import import_module
 from pathlib import Path
 from statistics import median
+from tempfile import TemporaryDirectory
 from types import ModuleType
 from typing import Any
 
@@ -25,6 +26,49 @@ def read_archive(path: Path) -> JsonObject | list[JsonObject]:
 def archive(path: Path, records: JsonObject | list[JsonObject]) -> None:
     with lzma.open(path, "xt", encoding="utf8") as stream:
         json.dump(records, stream, separators=(",", ":"), allow_nan=False)
+
+
+def cpu_cases(raw: Path, replay: ModuleType) -> JsonObject:
+    """Capture receipts, including cases without any completed displacement."""
+    return {
+        case.name: replay.files(case) for case in sorted(raw.iterdir()) if case.is_dir()
+    }
+
+
+def capture_superseded_cpu(paths: list[Path], replay: ModuleType) -> None:
+    """Add attempts to the ledger without replacing existing runs.
+
+    Capture is a single-writer operation. Publish only after the whole batch has
+    been validated and compressed, so an interrupted write leaves the ledger intact.
+    """
+    target = ROOT / "superseded-cpu-receipts.json.xz"
+    try:
+        receipts = read_archive(target)
+    except FileNotFoundError:
+        receipts = {"runs": {}}
+    else:
+        if (
+            not isinstance(receipts, dict)
+            or not isinstance(receipts.get("provenance"), dict)
+            or not isinstance(receipts.get("runs"), dict)
+        ):
+            raise ValueError(f"invalid superseded CPU ledger: {target}")
+
+    runs = receipts["runs"]
+    previous_count = len(runs)
+    for raw in paths:
+        provenance = replay.read_json(raw / "provenance.json")
+        if receipts.setdefault("provenance", provenance) != provenance:
+            raise ValueError(f"superseded CPU environment differs: {raw}")
+        run = raw.parent.name
+        cases = cpu_cases(raw, replay)
+        if runs.setdefault(run, cases) != cases:
+            raise ValueError(f"superseded CPU run has conflicting receipts: {run}")
+    if len(runs) != previous_count:
+        with TemporaryDirectory(dir=target.parent) as directory:
+            staged = Path(directory) / target.name
+            archive(staged, receipts)
+            staged.replace(target)
 
 
 def numerical_range(values: list[float]) -> dict[str, float] | None:
@@ -304,17 +348,16 @@ def main() -> None:
                 for raw in args.gpu
             ],
         )
-    for raw in args.cpu + args.superseded_cpu:
-        cases = {
-            case.name: replay.files(case)
-            for case in sorted(raw.iterdir())
-            if case.is_dir()
-        }
-        prefix = "superseded-" if raw in args.superseded_cpu else ""
+    for raw in args.cpu:
         archive(
-            ROOT / f"{prefix}{raw.parent.name}.json.xz",
-            {"provenance": replay.read_json(raw / "provenance.json"), "cases": cases},
+            ROOT / f"{raw.parent.name}.json.xz",
+            {
+                "provenance": replay.read_json(raw / "provenance.json"),
+                "cases": cpu_cases(raw, replay),
+            },
         )
+    if args.superseded_cpu:
+        capture_superseded_cpu(args.superseded_cpu, replay)
     gpu_path = ROOT / "gpu-records.json.xz"
     gpu = read_archive(gpu_path) if gpu_path.is_file() else []
     cpu = [read_archive(path) for path in sorted(ROOT.glob("cpu-*.json.xz"))]

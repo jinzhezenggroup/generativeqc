@@ -209,7 +209,7 @@ generativeqc_status dft_cuda_integral_gradient_cached(
     const std::vector<scf::reference::Matrix>& density,
     const std::vector<scf::reference::Matrix>& weighted_density, std::vector<double>& output,
     std::size_t maximum_bytes, std::array<std::uint64_t, 9>& work, std::string& detail,
-    bool combined_two_electron = false);
+    bool combined_two_electron = false, bool separate_ecp = false);
 
 /** Token-checked CPU VV10 compatibility sources from the prepared pair plan. */
 generativeqc_status dft_cpu_semilocal_compat_gradient_cached(
@@ -224,8 +224,6 @@ generativeqc_status dft_cpu_nonlocal_compat_gradient_cached(
     std::vector<double>& output, std::size_t maximum_bytes, std::array<std::uint64_t, 2>& work,
     std::string& detail);
 
-/** Token-checked exact CPU compatibility sources: [H, Pulay, J, K, nuclear].
- * H excludes residual ECP, which the caller accounts for as separate parts.
 /** Token-checked density-fitted stationary integral sources for CPU or CUDA.
  * Output is source-major [hcore, overlap/Pulay, J_DF, K_DF], each block
  * containing 3*Natom values. D/W must be the already validated snapshot frame. */
@@ -235,15 +233,24 @@ generativeqc_status dft_density_fitted_integral_gradient_cached(
     const std::vector<scf::reference::Matrix>& weighted_density, std::vector<double>& output,
     std::size_t maximum_bytes, std::array<std::uint64_t, 9>& work, std::string& detail);
 
+/** Reservation and usage receipt for the native CPU weighted LR source. */
+struct CpuMixedRangeWork {
+  std::size_t maximum_bytes{};
+  std::array<std::uint64_t, 4> usage{};
+};
+
 /** Mixed fitted-primary/exact-LR sources through the shared native composer.
- * CPU binds a compiler-generated compact weighted LR correction; CUDA owns
+ * On CPU, a non-null cpu_range selects native LR within cpu_range->maximum_bytes
+ * and requires an empty lr_correction. Legacy CPU callers with cpu_range ==
+ * nullptr pass their already weighted correction in lr_correction. CUDA owns
  * its resident derivative execution. Output is [H, Pulay, J_DF, K_SR, K_LR]. */
 generativeqc_status dft_mixed_density_fitted_integral_gradient_cached(
     PreparedBatch& batch, std::size_t index, const dft::CudaKsFinalStateToken& expected,
     const std::vector<scf::reference::Matrix>& density,
     const std::vector<scf::reference::Matrix>& weighted_density,
     std::span<const double> lr_correction, std::vector<double>& output, std::size_t maximum_bytes,
-    std::array<std::uint64_t, 9>& work, std::string& detail);
+    std::array<std::uint64_t, 9>& work, std::string& detail,
+    CpuMixedRangeWork* cpu_range = nullptr);
 
 /** Token-checked full-range J'/K' through the prepared Direct shell owner.
  * Output is source-major [J,K], each block containing 3*Natom values. */
@@ -361,7 +368,8 @@ std::unique_ptr<PreparedBatch> prepare_composed_dft_batch(
     const Capabilities&, core::ContextState&, std::vector<core::System>,
     const generativeqc_method_descriptor&, generativeqc_batch_flags, const core::System*,
     const named_ks::Dispersion*, std::uint64_t maximum_bytes, std::uint64_t cpu_packed_eri_bytes,
-    const scf::RksColdFockDamping* cold_damping, std::uint64_t cpu_shell_eri_cache_bytes);
+    const scf::RksColdFockDamping* cold_damping, std::uint64_t cpu_shell_eri_cache_bytes,
+    std::shared_ptr<const dft::SemilocalPointProgram> user_point = {});
 
 }  // namespace generativeqc::methods::detail
 

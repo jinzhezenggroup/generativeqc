@@ -1,0 +1,186 @@
+{
+  "bounds": {
+    "cross_energy_eh": 1e-08,
+    "cross_force_eh_bohr": 1e-05,
+    "prior_gqc_energy_eh": 1e-08,
+    "prior_gqc_force_eh_bohr": 1e-06,
+    "repeat_energy_eh": 1e-09,
+    "repeat_force_eh_bohr": 1e-07
+  },
+  "ratios": {
+    "aspirin": {
+      "steady": 1.297276065870945,
+      "end_to_end": 1.402094138686404
+    },
+    "azobenzene": {
+      "steady": 1.1682980809705423,
+      "end_to_end": 1.257337047584662
+    },
+    "benzene": {
+      "steady": 1.5287082223417783,
+      "end_to_end": 1.9177105120528823
+    },
+    "ethanol": {
+      "steady": 2.5012303873521335,
+      "end_to_end": 2.9497859609624117
+    },
+    "malonaldehyde": {
+      "steady": 2.0149838610050934,
+      "end_to_end": 2.4667851910737446
+    },
+    "naphthalene": {
+      "steady": 1.659003937312684,
+      "end_to_end": 1.8604829787340174
+    },
+    "paracetamol": {
+      "steady": 1.6710272393748904,
+      "end_to_end": 1.867481965083304
+    },
+    "salicylic": {
+      "steady": 1.4465277621309764,
+      "end_to_end": 1.6152611441944804
+    },
+    "toluene": {
+      "steady": 1.4049707390568253,
+      "end_to_end": 1.6765910362390382
+    },
+    "uracil": {
+      "steady": 1.5979676532835638,
+      "end_to_end": 1.8064341209399783
+    }
+  },
+  "molecules": {
+    "aspirin": {
+      "cross_energy_eh": 2.4499513529008254e-10,
+      "cross_force_eh_bohr": 5.757071799283864e-06,
+      "prior_gqc_energy_eh": 9.868017514236271e-11,
+      "prior_gqc_force_eh_bohr": 5.062293289004316e-06,
+      "repeat_energy_eh": 2.7284841053187847e-12,
+      "repeat_force_eh_bohr": 3.126388037344441e-13
+    },
+    "azobenzene": {
+      "cross_energy_eh": 2.6830093702301383e-10,
+      "cross_force_eh_bohr": 3.2702792847061346e-06,
+      "prior_gqc_energy_eh": 8.321876521222293e-11,
+      "prior_gqc_force_eh_bohr": 1.7561979675784212e-06,
+      "repeat_energy_eh": 9.094947017729282e-13,
+      "repeat_force_eh_bohr": 2.575717417130363e-13
+    },
+    "benzene": {
+      "cross_energy_eh": 2.7546320779947564e-10,
+      "cross_force_eh_bohr": 2.804223293684238e-06,
+      "prior_gqc_energy_eh": 6.011191544530448e-11,
+      "prior_gqc_force_eh_bohr": 1.2392172008546254e-06,
+      "repeat_energy_eh": 1.7053025658242404e-13,
+      "repeat_force_eh_bohr": 7.016609515630989e-14
+    },
+    "ethanol": {
+      "cross_energy_eh": 1.2826717465941329e-10,
+      "cross_force_eh_bohr": 2.295250830286477e-06,
+      "prior_gqc_energy_eh": 0.0,
+      "prior_gqc_force_eh_bohr": 5.684341886080802e-14,
+      "repeat_energy_eh": 5.684341886080802e-14,
+      "repeat_force_eh_bohr": 3.552713678800501e-14
+    },
+    "malonaldehyde": {
+      "cross_energy_eh": 2.38344455283368e-10,
+      "cross_force_eh_bohr": 7.641981261130582e-06,
+      "prior_gqc_energy_eh": 0.0,
+      "prior_gqc_force_eh_bohr": 8.171241461241152e-14,
+      "repeat_energy_eh": 1.1937117960769683e-12,
+      "repeat_force_eh_bohr": 9.592326932761353e-14
+    },
+    "naphthalene": {
+      "cross_energy_eh": 2.644924279593397e-10,
+      "cross_force_eh_bohr": 3.192439406718428e-06,
+      "prior_gqc_energy_eh": 1.1726797310984693e-10,
+      "prior_gqc_force_eh_bohr": 2.5103595091557906e-06,
+      "repeat_energy_eh": 2.0463630789890885e-12,
+      "repeat_force_eh_bohr": 3.410605131648481e-13
+    },
+    "paracetamol": {
+      "cross_energy_eh": 1.581383912707679e-10,
+      "cross_force_eh_bohr": 5.397200238066446e-06,
+      "prior_gqc_energy_eh": 8.003553375601768e-11,
+      "prior_gqc_force_eh_bohr": 3.418755050832445e-06,
+      "repeat_energy_eh": 4.547473508864641e-13,
+      "repeat_force_eh_bohr": 1.9539925233402755e-13
+    },
+    "salicylic": {
+      "cross_energy_eh": 2.0440893422346562e-10,
+      "cross_force_eh_bohr": 6.433026595864533e-06,
+      "prior_gqc_energy_eh": 9.174527804134414e-11,
+      "prior_gqc_force_eh_bohr": 5.879843559597475e-06,
+      "repeat_energy_eh": 4.547473508864641e-13,
+      "repeat_force_eh_bohr": 2.4513724383723456e-13
+    },
+    "toluene": {
+      "cross_energy_eh": 2.2743051886209287e-10,
+      "cross_force_eh_bohr": 4.2377650144587165e-06,
+      "prior_gqc_energy_eh": 5.2807536121690646e-11,
+      "prior_gqc_force_eh_bohr": 1.9645654791844436e-06,
+      "repeat_energy_eh": 2.2737367544323206e-12,
+      "repeat_force_eh_bohr": 1.3589129821411916e-13
+    },
+    "uracil": {
+      "cross_energy_eh": 2.1532287064474076e-10,
+      "cross_force_eh_bohr": 8.337710749373173e-06,
+      "prior_gqc_energy_eh": 9.57243173616007e-11,
+      "prior_gqc_force_eh_bohr": 5.974092473381987e-06,
+      "repeat_energy_eh": 1.1368683772161603e-12,
+      "repeat_force_eh_bohr": 1.7053025658242404e-13
+    }
+  },
+  "failures": [
+    [
+      "aspirin",
+      "prior_gqc_force_eh_bohr",
+      5.062293289004316e-06,
+      1e-06
+    ],
+    [
+      "azobenzene",
+      "prior_gqc_force_eh_bohr",
+      1.7561979675784212e-06,
+      1e-06
+    ],
+    [
+      "benzene",
+      "prior_gqc_force_eh_bohr",
+      1.2392172008546254e-06,
+      1e-06
+    ],
+    [
+      "naphthalene",
+      "prior_gqc_force_eh_bohr",
+      2.5103595091557906e-06,
+      1e-06
+    ],
+    [
+      "paracetamol",
+      "prior_gqc_force_eh_bohr",
+      3.418755050832445e-06,
+      1e-06
+    ],
+    [
+      "salicylic",
+      "prior_gqc_force_eh_bohr",
+      5.879843559597475e-06,
+      1e-06
+    ],
+    [
+      "toluene",
+      "prior_gqc_force_eh_bohr",
+      1.9645654791844436e-06,
+      1e-06
+    ],
+    [
+      "uracil",
+      "prior_gqc_force_eh_bohr",
+      5.974092473381987e-06,
+      1e-06
+    ]
+  ],
+  "all_accuracy_gates_passed": false,
+  "all_ten_lead": true
+}

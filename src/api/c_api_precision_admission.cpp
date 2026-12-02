@@ -2,6 +2,7 @@
 #include <span>
 
 #include "api/error.hpp"
+#include "api/precision_fleet_execution.h"
 #include "api/precision_seed_lease.h"
 #include "runtime/observable_comparison.hpp"
 #include "runtime/precision_admission.hpp"
@@ -82,6 +83,20 @@ extern "C" generativeqc_status generativeqc_precision_execution_run_v1(
       generativeqc::runtime::run_precision_execution(copied, callback, state, receipt);
   *output = receipt;
   return status;
+}
+
+extern "C" generativeqc_status generativeqc_internal_precision_fleet_execute_v1(
+    const generativeqc_internal_precision_fleet_context_v1* context, uint32_t* candidate_statuses,
+    generativeqc_internal_precision_fleet_callback_v1 callback, void* state,
+    generativeqc_internal_precision_fleet_item_v1* output) {
+  if (!context || !callback) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(context)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  const auto copied = *context;
+  if (copied.retry_policy > GENERATIVEQC_PRECISION_CANDIDATE_RETRY_BUDGET_FOCK ||
+      (copied.item_count && (!candidate_statuses || !output)))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  return generativeqc::runtime::run_precision_fleet_execution(copied, candidate_statuses, callback,
+                                                              state, output);
 }
 
 extern "C" generativeqc_status generativeqc_observable_comparison_query_v1(

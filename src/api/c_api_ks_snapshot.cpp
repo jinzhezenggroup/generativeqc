@@ -18,11 +18,15 @@
 #include "integrals/ecp.hpp"
 #include "integrals/ecp_cuda.hpp"
 #include "integrals/ecp_gaussian.hpp"
+#include "integrals/s_integrals.hpp"
 #include "libxc_semilocal_cpu/generated_libxc_semilocal_registry.hpp"
 #include "methods/dft_method.hpp"
 #include "molecule/basis.hpp"
+#include "molecule/nuclear_gradient.hpp"
 #include "response/resident_krylov.hpp"
 #include "runtime/bounded_workspace.hpp"
+#include "scf/fock_prepared.hpp"
+#include "scf/stationary_integral_gradient.hpp"
 #if GENERATIVEQC_HAS_CUDA
 #include "dft/cuda_xc.hpp"
 #include "dft/grid_task_view.cuh"
@@ -83,6 +87,104 @@ generativeqc_status check_current(const generativeqc_batch& batch, std::size_t i
 generativeqc_status check_current(const generativeqc_batch& batch,
                                   const generativeqc_ks_snapshot& snapshot) {
   return check_current(batch, snapshot.index, snapshot.token);
+}
+
+struct CpuDirectRangeOwner {
+  const generativeqc::dft::AoBasis* basis{};
+  double short_coefficient{}, long_coefficient{}, omega{};
+};
+
+/** Bind both physical operators to the converged native model. The SCF
+ * correction coefficient is long-minus-short, not the standalone LR weight. */
+generativeqc_status borrow_cpu_direct_range_owner(generativeqc_batch& batch,
+                                                  const generativeqc_ks_snapshot& snapshot,
+                                                  CpuDirectRangeOwner& owner) {
+  using namespace generativeqc;
+  const auto& model = snapshot.token.identity.model;
+  if (!model.range_correction || !scf::cpu_stationary_direct_range_available())
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  auto& detail = batch.context->last_detail;
+  methods::detail::KsHostDerivativeSources sources;
+  const auto status = methods::detail::borrow_dft_host_derivative_sources(
+      *batch.plan, snapshot.index, snapshot.token, sources, detail);
+  if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+  if (!sources.fock || !sources.system || !sources.basis ||
+      sources.system->atoms.size() != snapshot.atoms ||
+      !sources.fock->matches_system(*sources.system))
+    return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+  const auto& primary = sources.fock->strategy();
+  const auto& main = primary.spec;
+  const auto& correction = *model.range_correction;
+  const auto& term = correction.spec.exchange;
+  const auto exact_full = [](const scf::FockTermSpec& candidate) {
+    return candidate.approximation == scf::FockApproximation::Exact &&
+           candidate.op == scf::FockOperator::FullRange && candidate.omega == 0.0;
+  };
+  const double short_coefficient = main.exchange.present ? main.exchange.coefficient : 0.0;
+  const double long_coefficient = short_coefficient + term.coefficient;
+  if (primary.backend != scf::FockBackend::Cpu || correction.backend != scf::FockBackend::Cpu ||
+      !main.coulomb.present || !exact_full(main.coulomb) || main.coulomb.coefficient != 1.0 ||
+      (main.exchange.present && !exact_full(main.exchange)) || correction.spec.coulomb.present ||
+      main.derivative_order != 0 || correction.spec.derivative_order != 0 ||
+      main.spin != correction.spec.spin ||
+      (main.spin != scf::FockSpin::Restricted && main.spin != scf::FockSpin::Unrestricted) ||
+      model.spins != (main.spin == scf::FockSpin::Restricted ? 1U : 2U) || !term.present ||
+      term.op != scf::FockOperator::LongRange ||
+      term.approximation != scf::FockApproximation::Exact || !std::isfinite(term.omega) ||
+      term.omega <= 0.0 || !std::isfinite(short_coefficient) || !std::isfinite(long_coefficient) ||
+      !scf::cpu_stationary_direct_force_work_admitted(*sources.system, true, 0, 1))
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  if (snapshot.stationary_density.size() != model.spins)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  owner = {sources.basis, short_coefficient, long_coefficient, term.omega};
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+generativeqc_status borrow_cpu_direct_integral_owner(
+    generativeqc_batch& batch, const generativeqc_ks_snapshot& snapshot,
+    generativeqc::methods::detail::KsHostDerivativeSources& sources, std::string& detail) {
+  using namespace generativeqc;
+  if (snapshot.token.identity.determinant.model.backend != scf::FockBackend::Cpu ||
+      snapshot.token.identity.model.range_correction ||
+      snapshot.token.identity.model.nonlocal_correlation)
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  auto status = methods::detail::borrow_dft_host_derivative_sources(
+      *batch.plan, snapshot.index, snapshot.token, sources, detail);
+  if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+  if (!sources.system || !sources.fock || !sources.fock->matches_system(*sources.system) ||
+      sources.system->atoms.size() != snapshot.atoms)
+    return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+  const auto& strategy = sources.fock->strategy();
+  const auto exact_full_range = [](const scf::FockTermSpec& term) {
+    return !term.present || (term.approximation == scf::FockApproximation::Exact &&
+                             term.op == scf::FockOperator::FullRange && term.omega == 0.0);
+  };
+  const auto spins = snapshot.token.identity.model.spins;
+  if (strategy.backend != scf::FockBackend::Cpu || strategy.spec.derivative_order != 0 ||
+      !strategy.spec.coulomb.present || strategy.spec.coulomb.coefficient != 1.0 ||
+      !exact_full_range(strategy.spec.coulomb) || !exact_full_range(strategy.spec.exchange) ||
+      (strategy.spec.exchange.present && (!std::isfinite(strategy.spec.exchange.coefficient) ||
+                                          strategy.spec.exchange.coefficient >= 0.0)) ||
+      (spins != 1 && spins != 2) ||
+      spins != (strategy.spec.spin == scf::FockSpin::Restricted ? 1U : 2U) ||
+      !integrals::has_packaged_cpu_eri_shell_derivatives() ||
+      !scf::cpu_stationary_direct_force_work_admitted(*sources.system,
+                                                      strategy.spec.exchange.present, 0, 1))
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  if (snapshot.stationary_density.size() != spins ||
+      snapshot.stationary_weighted_density.size() != spins)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const auto matrix =
+      runtime::size_mul(sources.fock->one_electron().nbf, sources.fock->one_electron().nbf);
+  const auto finite_matrix = [matrix](const auto& values) {
+    return values.size() == matrix &&
+           std::ranges::all_of(values, [](double value) { return std::isfinite(value); });
+  };
+  for (unsigned spin = 0; spin < spins; ++spin)
+    if (!finite_matrix(snapshot.stationary_density[spin]) ||
+        !finite_matrix(snapshot.stationary_weighted_density[spin]))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  return GENERATIVEQC_STATUS_SUCCESS;
 }
 
 #if GENERATIVEQC_HAS_CUDA
@@ -992,6 +1094,122 @@ generativeqc_status generativeqc_ks_snapshot_copy_range_v1(const generativeqc_ba
   }
 }
 
+generativeqc_status generativeqc_ks_snapshot_cpu_nuclear_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count) {
+  if (!batch || !batch->context || !snapshot || !values || !count)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    const auto current = check_current(*batch, *snapshot);
+    if (current != GENERATIVEQC_STATUS_SUCCESS) return current;
+    if (snapshot->token.identity.determinant.model.backend != generativeqc::scf::FockBackend::Cpu)
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    const generativeqc::core::System* system = nullptr;
+    const auto status = generativeqc::methods::detail::borrow_dft_integral_system(
+        *batch->plan, snapshot->index, snapshot->token, system, batch->context->last_detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (!system || count != generativeqc::runtime::size_mul(3, system->atoms.size()))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    std::vector<double> gradient(count, 0.0);
+    generativeqc::molecule::add_nuclear_repulsion_gradient(*system, gradient);
+    if (!std::ranges::all_of(gradient, [](double value) { return std::isfinite(value); }))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    std::ranges::copy(gradient, values);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
+generativeqc_status generativeqc_ks_snapshot_ecp_stationary_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::size_t maximum_bytes,
+    double* values, std::size_t count, std::uint64_t* work, std::size_t work_count) {
+  if (!batch || !batch->context || !snapshot || !maximum_bytes || !values || !work ||
+      work_count != 5)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    const auto current = check_current(*batch, *snapshot);
+    if (current != GENERATIVEQC_STATUS_SUCCESS) return current;
+    if (snapshot->token.identity.determinant.model.backend != generativeqc::scf::FockBackend::Cpu)
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    using generativeqc::runtime::size_add;
+    using generativeqc::runtime::size_mul;
+    const generativeqc::core::System* system = nullptr;
+    auto& detail = batch->context->last_detail;
+    const auto status = generativeqc::methods::detail::borrow_dft_integral_system(
+        *batch->plan, snapshot->index, snapshot->token, system, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (!system || system->ecp_terms.empty() || system->atoms.size() != snapshot->atoms ||
+        count != size_mul(6, snapshot->atoms))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    const auto aos = generativeqc::molecule::ao_count(*system);
+    const auto matrix = size_mul(aos, aos);
+    const auto spins = snapshot->token.identity.model.spins;
+    if (!matrix || (spins != 1 && spins != 2) || snapshot->stationary_density.size() != spins)
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    const auto finite = [](double value) { return std::isfinite(value); };
+    for (const auto& density : snapshot->stationary_density)
+      if (density.size() != matrix || !std::ranges::all_of(density, finite))
+        return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+    const bool gaussian = generativeqc::integrals::gaussian_ecp_supported(*system);
+    const auto provider =
+        gaussian ? generativeqc::integrals::gaussian_ecp_gradient_components_capacity(*system)
+                 : generativeqc::integrals::checked_ecp_cpu_grid_derivative_capacity(
+                       aos, snapshot->atoms);
+    const auto workspace =
+        size_add(provider, size_mul(sizeof(double), size_add(count, spins == 2 ? matrix : 0)));
+    if (workspace > maximum_bytes) {
+      detail = "CPU ECP stationary gradient exceeds its provider workspace";
+      return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    }
+    // Only the UKS sum allocates another AO matrix. The Gaussian provider then
+    // contracts the pair jets directly; no coordinate/AO output panel is retained.
+    std::vector<double> summed;
+    std::span<const double> weights = snapshot->stationary_density[0];
+    if (spins == 2) {
+      summed.assign(weights.begin(), weights.end());
+      for (std::size_t item = 0; item < matrix; ++item)
+        summed[item] += snapshot->stationary_density[1][item];
+      if (!std::ranges::all_of(summed, finite)) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      weights = summed;
+    }
+    std::vector<double> candidate;
+    std::size_t dense_elements = 0;
+    if (gaussian) {
+      candidate = generativeqc::integrals::gaussian_ecp_gradient_components(*system, weights);
+    } else {
+      // Preserve the existing checked coarse/fine quadrature and its convergence
+      // gate. Its dense derivative panels are kept inside the native bound.
+      const auto ecp = generativeqc::integrals::checked_ecp_integrals(*system, true);
+      const auto coordinates = count / 2;
+      const auto panel = size_mul(coordinates, matrix);
+      if (ecp.local_derivative.size() != panel || ecp.nonlocal_derivative.size() != panel)
+        return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+      dense_elements = size_mul(2, panel);
+      candidate.assign(count, 0.0);
+      for (std::size_t coord = 0; coord < coordinates; ++coord)
+        for (std::size_t item = 0; item < matrix; ++item) {
+          candidate[coord] += weights[item] * ecp.local_derivative[coord * matrix + item];
+          candidate[coordinates + coord] +=
+              weights[item] * ecp.nonlocal_derivative[coord * matrix + item];
+        }
+    }
+    if (candidate.size() != count || !std::ranges::all_of(candidate, finite))
+      return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+    const auto verified = check_current(*batch, *snapshot);
+    if (verified != GENERATIVEQC_STATUS_SUCCESS) return verified;
+    const std::array<std::uint64_t, 5> receipt{workspace, dense_elements, count, spins,
+                                               gaussian ? 2U : 1U};
+    std::ranges::copy(candidate, values);
+    std::ranges::copy(receipt, work);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
 // Borrow the authenticated native geometry, never a caller-supplied ECP model.
 generativeqc_status generativeqc_ks_snapshot_ecp_gaussian_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint32_t operation,
@@ -1126,6 +1344,96 @@ generativeqc_status generativeqc_ks_snapshot_ecp_derivatives_v1(
   } catch (...) {
     return generativeqc::api::map_exception(&batch->context->last_detail);
   }
+}
+
+generativeqc_status generativeqc_ks_snapshot_cuda_ecp_gradient_capacity_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint64_t* bytes,
+    std::size_t count) {
+  if (!batch || !batch->context || !snapshot || !bytes || count != 2)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+#if GENERATIVEQC_HAS_CUDA
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    auto status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (snapshot->token.identity.determinant.model.backend !=
+            generativeqc::scf::FockBackend::Cuda ||
+        snapshot->all_electron)
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    const generativeqc::core::System* system{};
+    auto& detail = batch->context->last_detail;
+    status = generativeqc::methods::detail::borrow_dft_integral_system(
+        *batch->plan, snapshot->index, snapshot->token, system, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (!system || system->ecp_terms.empty() || system->atoms.size() != snapshot->atoms)
+      return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+    const auto capacity = generativeqc::integrals::quote_ecp_cuda_gradient(*system);
+    const auto host = generativeqc::runtime::size_add(
+        capacity.host_staging_bytes,
+        generativeqc::runtime::size_mul(snapshot->atoms, 6 * sizeof(double)));
+    bytes[0] = capacity.device_bytes;
+    bytes[1] = host;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+#else
+  return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
+}
+
+generativeqc_status generativeqc_ks_snapshot_cuda_ecp_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count, std::size_t maximum_device_bytes) {
+  if (!batch || !batch->context || !snapshot || !values)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+#if GENERATIVEQC_HAS_CUDA
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    std::array<std::uint64_t, 2> capacity{};
+    auto status = generativeqc_ks_snapshot_cuda_ecp_gradient_capacity_v1(
+        batch, snapshot, capacity.data(), capacity.size());
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (count != generativeqc::runtime::size_mul(snapshot->atoms, 6))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    if (capacity[0] > maximum_device_bytes) return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    auto& detail = batch->context->last_detail;
+    const generativeqc::core::System* system{};
+    status = generativeqc::methods::detail::borrow_dft_integral_system(
+        *batch->plan, snapshot->index, snapshot->token, system, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    int device{};
+    const double *alpha{}, *beta{};
+    std::size_t matrix{};
+    unsigned spins{};
+    void* stream{};
+    status = generativeqc::methods::detail::dft_cuda_resident_density(
+        *batch->plan, snapshot->index, snapshot->token, device, alpha, beta, matrix, spins, stream,
+        detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (!alpha || (spins != 1 && spins != 2) || (spins == 2 && !beta))
+      return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+    const std::span<const double> beta_density =
+        spins == 2 ? std::span<const double>(beta, matrix) : std::span<const double>{};
+    std::vector<double> gradient(count);
+    status = generativeqc::integrals::ecp_gradient_cuda(device, *system, stream, {alpha, matrix},
+                                                        beta_density, gradient,
+                                                        maximum_device_bytes, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (!std::ranges::all_of(gradient, [](double value) { return std::isfinite(value); }))
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    std::ranges::copy(gradient, values);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+#else
+  (void)count;
+  (void)maximum_device_bytes;
+  return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 /** Private all-electron full-range derivative source. The native prepared
@@ -1321,13 +1629,15 @@ generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v1(
                                                             maximum_bytes, work, work_count);
 }
 
-generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v2(
+static generativeqc_status cuda_integral_gradient_snapshot(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, int combined,
     double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* work,
-    std::size_t work_count) {
+    std::size_t work_count, bool separate_ecp) {
   if (!batch || !snapshot || !values || !work || work_count != 9 || !maximum_bytes)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (combined != 0 && combined != 1) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (separate_ecp && (snapshot->all_electron || snapshot->token.identity.model.range_correction))
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   if (combined && snapshot->token.identity.model.range_correction)
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
@@ -1344,7 +1654,7 @@ generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v2(
     status = generativeqc::methods::detail::dft_cuda_integral_gradient_cached(
         *batch->plan, snapshot->index, snapshot->token, snapshot->stationary_density,
         snapshot->stationary_weighted_density, candidate, maximum_bytes, usage, detail,
-        combined != 0);
+        combined != 0, separate_ecp);
     if (status != GENERATIVEQC_STATUS_SUCCESS) {
       batch->context->last_detail = detail;
       return status;
@@ -1358,6 +1668,21 @@ generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v2(
   } catch (...) {
     return generativeqc::api::map_exception(&batch->context->last_detail);
   }
+}
+
+generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v2(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, int combined,
+    double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* work,
+    std::size_t work_count) {
+  return cuda_integral_gradient_snapshot(batch, snapshot, combined, values, count, maximum_bytes,
+                                         work, work_count, false);
+}
+
+generativeqc_status generativeqc_ks_snapshot_cuda_ecp_integral_complement_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count, std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count) {
+  return cuda_integral_gradient_snapshot(batch, snapshot, 0, values, count, maximum_bytes, work,
+                                         work_count, true);
 }
 
 generativeqc_status generativeqc_ks_snapshot_cpu_semilocal_compat_gradient_v1(
@@ -1429,6 +1754,135 @@ generativeqc_status generativeqc_ks_snapshot_cpu_nonlocal_compat_gradient_v1(
   }
 }
 
+generativeqc_status generativeqc_ks_snapshot_cpu_direct_integral_gradient_capacity_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint64_t* bytes) {
+  if (!batch || !batch->context || !snapshot || !bytes) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    auto status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    generativeqc::methods::detail::KsHostDerivativeSources sources;
+    auto& detail = batch->context->last_detail;
+    status = borrow_cpu_direct_integral_owner(*batch, *snapshot, sources, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    const auto& spec = sources.fock->strategy().spec;
+    const auto capacity = generativeqc::scf::cpu_stationary_direct_integral_gradient_capacity(
+        *sources.system, spec.exchange.present, snapshot->token.identity.model.spins == 2, false);
+    status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    *bytes = capacity;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
+generativeqc_status generativeqc_ks_snapshot_cpu_direct_integral_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count, std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count,
+    double* omitted_bounds, std::size_t bound_count) {
+  if (!batch || !batch->context || !snapshot || !values || !maximum_bytes || !work ||
+      work_count != 4 || !omitted_bounds || bound_count != 2)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    auto status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    generativeqc::methods::detail::KsHostDerivativeSources sources;
+    auto& detail = batch->context->last_detail;
+    status = borrow_cpu_direct_integral_owner(*batch, *snapshot, sources, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    const auto coordinates = generativeqc::runtime::size_mul(3, snapshot->atoms);
+    if (count != generativeqc::runtime::size_mul(4, coordinates))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    const auto spins = snapshot->token.identity.model.spins;
+    const std::span<const double> empty;
+    const auto candidate = generativeqc::scf::cpu_stationary_integral_gradient(
+        *sources.fock, snapshot->stationary_density[0], snapshot->stationary_weighted_density[0],
+        maximum_bytes,
+        spins == 2 ? std::span<const double>(snapshot->stationary_density[1]) : empty,
+        spins == 2 ? std::span<const double>(snapshot->stationary_weighted_density[1]) : empty,
+        generativeqc::scf::CpuStationaryForceScreening::Conservative, false);
+    if (candidate.sources.size() != count || candidate.numeric_capacity > maximum_bytes ||
+        !std::ranges::all_of(candidate.sources, [](double value) { return std::isfinite(value); }))
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    const auto verified = check_current(*batch, *snapshot);
+    if (verified != GENERATIVEQC_STATUS_SUCCESS) return verified;
+    const std::array<std::uint64_t, 4> receipt{candidate.numeric_capacity, candidate.shell_quartets,
+                                               candidate.primitive_evaluations,
+                                               candidate.screened_quartets};
+    const std::array<double, 2> bounds{candidate.omitted_coulomb_bound,
+                                       candidate.omitted_exchange_bound};
+    std::ranges::copy(candidate.sources, values);
+    std::ranges::copy(receipt, work);
+    std::ranges::copy(bounds, omitted_bounds);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
+generativeqc_status generativeqc_ks_snapshot_cpu_direct_range_capacity_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint64_t* bytes) {
+  if (!batch || !batch->context || !snapshot || !bytes) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    auto status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    CpuDirectRangeOwner owner;
+    status = borrow_cpu_direct_range_owner(*batch, *snapshot, owner);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    *bytes = generativeqc::scf::cpu_stationary_direct_range_capacity(snapshot->atoms);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
+generativeqc_status generativeqc_ks_snapshot_cpu_direct_range_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::size_t maximum_bytes,
+    double* values, std::size_t count, std::uint64_t* work, std::size_t work_count) {
+  if (!batch || !batch->context || !snapshot || !values || !work || work_count != 7 ||
+      !maximum_bytes)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    auto status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    CpuDirectRangeOwner owner;
+    status = borrow_cpu_direct_range_owner(*batch, *snapshot, owner);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    const auto coordinates = generativeqc::runtime::size_mul(3, snapshot->atoms);
+    if (count != generativeqc::runtime::size_mul(2, coordinates))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    const auto spins = snapshot->token.identity.model.spins;
+    const auto beta = spins == 2 ? std::span<const double>(snapshot->stationary_density[1])
+                                 : std::span<const double>{};
+    const auto result = generativeqc::scf::cpu_stationary_direct_range_derivatives(
+        *owner.basis, snapshot->stationary_density[0], beta, spins, owner.short_coefficient,
+        owner.long_coefficient, owner.omega, maximum_bytes);
+    status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    const auto& [short_range, long_range] = result;
+    if (short_range.sources.size() != coordinates || long_range.sources.size() != coordinates)
+      return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+    const std::array<std::uint64_t, 7> receipt{
+        std::max(short_range.numeric_capacity, long_range.numeric_capacity),
+        short_range.canonical_ao_quartets,
+        short_range.primitive_records,
+        short_range.recurrence_evaluations,
+        long_range.canonical_ao_quartets,
+        long_range.primitive_records,
+        long_range.recurrence_evaluations};
+    std::ranges::copy(short_range.sources, values);
+    std::ranges::copy(long_range.sources, values + coordinates);
+    std::ranges::copy(receipt, work);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
 generativeqc_status generativeqc_ks_snapshot_density_fitted_integral_gradient_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
     std::size_t count, std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count) {
@@ -1489,6 +1943,45 @@ generativeqc_status generativeqc_ks_snapshot_mixed_density_fitted_integral_gradi
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     std::copy(candidate.begin(), candidate.end(), values);
     std::copy(usage.begin(), usage.end(), work);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
+generativeqc_status generativeqc_ks_snapshot_cpu_mixed_integral_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count, std::size_t maximum_bytes, std::size_t range_maximum_bytes,
+    std::uint64_t* work, std::size_t work_count) {
+  if (!batch || !snapshot || !values || !work || work_count != 13 || !maximum_bytes ||
+      !range_maximum_bytes)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    auto status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (count != generativeqc::runtime::size_mul(snapshot->atoms, 15))
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    std::vector<double> candidate;
+    std::array<std::uint64_t, 9> usage{};
+    generativeqc::methods::detail::CpuMixedRangeWork range{range_maximum_bytes};
+    std::string detail;
+    status = generativeqc::methods::detail::dft_mixed_density_fitted_integral_gradient_cached(
+        *batch->plan, snapshot->index, snapshot->token, snapshot->stationary_density,
+        snapshot->stationary_weighted_density, {}, candidate, maximum_bytes, usage, detail, &range);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) {
+      batch->context->last_detail = detail;
+      return status;
+    }
+    if (candidate.size() != count || !usage[3] || usage[3] > maximum_bytes || !range.usage[0] ||
+        range.usage[0] > range_maximum_bytes ||
+        !std::ranges::all_of(candidate, [](double value) { return std::isfinite(value); }))
+      return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+    status = check_current(*batch, *snapshot);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    std::copy(candidate.begin(), candidate.end(), values);
+    std::copy(usage.begin(), usage.end(), work);
+    std::copy(range.usage.begin(), range.usage.end(), work + usage.size());
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
     return generativeqc::api::map_exception(&batch->context->last_detail);

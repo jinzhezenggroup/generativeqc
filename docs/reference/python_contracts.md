@@ -134,6 +134,14 @@ context or starts an electronic solve.
 
 Exact bundled snapshots require the checksum-bound catalog constructor;
 a missing or inconsistent native catalog is not a portable execution path.
+When the selected library supplies the
+{ref}`built-in record query <native-c-generativeqc-builtin-basis-record-query-v1>`,
+named built-in snapshots and their expansion share the linked catalog without
+reading the Python basis pack. Python validates the record checksum, provenance,
+and representation before using the metadata. Catalogs without the additive
+record query use checksum-matched portable metadata; an advertised query that
+fails is not retried through that path. This transport does not admit additional
+basis, ECP, or operator combinations.
 Other admitted `BasisSet` inputs marshal
 only selected unique element templates. Native code owns atom/general-row
 expansion and scalar ECP local-channel mapping. Both constructors use the same
@@ -288,7 +296,8 @@ its budgets without changing the target method, basis, grid, precision or final
 tolerances. Existing explicit/imported/retained densities take precedence.
 
 `KsOptions.tile_points=None` selects the native backend default: ordinary CUDA
-semilocal XC uses 1024-point SCF and force tiles without installing a profile.
+semilocal XC uses 1024-point force tiles and 1024-point SCF tiles by default.
+Large grids with compact fitted GGA panels can use 2048 SCF points.
 See [SCF and force tile policies](../user/ks_options.md#scf-and-force-tile-policies)
 for explicit overrides, resource promises, CPU/nonlocal defaults and bounded
 allocation-failure retries.
@@ -438,8 +447,9 @@ mapping; preserve the declared metric when consuming adjoints.
 `extensions.tensor.execute` defaults to independent NumPy CPU reference
 execution. Optional namespace validation is limited to explicitly portable
 primitives; it is not a production execution plan. `compile` is an explicit
-CPU-only `mode="jit"` action with lazy toolchain activation and bounded resource
-admission. A compiler-cache launcher is required on a cache miss; artifact hits
+`mode="jit"` action with lazy toolchain activation and bounded resource
+admission. It supports CPU and the [bounded FP64 CUDA extension](../developer/extensions.md#tensorir)
+with explicit `cuda_arch="sm_120"`. A compiler-cache launcher is required on a cache miss; artifact hits
 do not require compilation. `compile_capabilities` lowers/inspects without
 probing a compiler or creating cache artifacts. Its `compilable` result proves
 lowerability within requested bounds, not installed toolchains or validated
@@ -746,7 +756,10 @@ membership. The CPU point bridge remains unscaled semilocal; CUDA also requires
 generated component-scaling capability for non-unit X/C weights and admits
 authenticated full-range exact exchange. CUDA `solve` defaults to the native
 resident single-RHS endpoint; explicit `solve_resident` requires CUDA. Generic
-`solve(response, ...)` and blocked/recycled `solve_many` retain host vectors.
+`solve(response, ...)`, blocked `solve_many`, and recycled calls outside the
+native host admission gate retain host vectors. Eligible automatic CPU recycled
+`solve_many` calls use the native sequence controller; Python continues to own
+their validated physical callbacks and result publication.
 Tau, range-separated exchange, nonlocal, DF and ECP response sources remain
 unsupported. This is not blanket support for arbitrary functionals or spin.
 See [native response backend boundaries](../developer/response_backends.md).

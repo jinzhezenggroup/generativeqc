@@ -210,6 +210,8 @@ def test_method_ir_projection_preserves_catalog_identity(
     options = resolve_ks_options(method)
     expected = functional(identifier, spin=spin)
     assert options.functional.identity == expected.identity
+    calculator = Calculator(method=method, device="cpu")
+    assert calculator.ks_options.functional.identity == expected.identity
     assert options.method_ir.spin == spin
     assert options.method_ir.primitives[0].semantic_payload() == (
         SemilocalXCPrimitive(expected).semantic_payload()
@@ -270,8 +272,16 @@ def test_method_ir_mismatch_fails_at_binding(
         library = SimpleNamespace(generativeqc_ks_catalog_lookup_v1=lookup)
         monkeypatch.setattr(_native, "load_library", lambda **kwargs: library)
         monkeypatch.setattr(compiler, "resolve_method", lambda *args, **kwargs: graph)
-        with pytest.raises(RuntimeError, match="native KS catalog identity disagrees"):
-            Calculator(method="pbe-rks")
+        # Exercise the legacy receipt with a cold cache; an earlier valid
+        # binding can otherwise bypass the injected legacy resolver.
+        _named_ks._resolve_authenticated_catalog_graph.cache_clear()
+        try:
+            with pytest.raises(
+                RuntimeError, match="native KS catalog identity disagrees"
+            ):
+                Calculator(method="pbe-rks")
+        finally:
+            _named_ks._resolve_authenticated_catalog_graph.cache_clear()
         return
 
     def forbidden(*args: typing.Any, **kwargs: typing.Any) -> None:

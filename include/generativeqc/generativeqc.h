@@ -720,6 +720,25 @@ typedef struct generativeqc_ks_options {
   uint64_t force_tile_points;
 } generativeqc_ks_options;
 
+/** Explicit full-range exchange execution provider, independent of MethodIR. */
+typedef int32_t generativeqc_ks_exchange_provider;
+enum {
+  GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT = 0,
+  /** CUDA FP64 PBE0/B3LYP, RI-J and version-1 full-range COSX K. */
+  GENERATIVEQC_KS_EXCHANGE_PROVIDER_COSX_V1 = 1,
+};
+
+/** Size-tagged explicit exchange policy. Set base.struct_size to sizeof this
+ * descriptor and reserved to zero. COSX-v1 requires explicit CUDA RI-J. Its
+ * independent grid is reference-v1 (6 radial, 4 polar, 8 azimuth nodes,
+ * 3 Becke iterations, 1e-12 Bohr coincidence tolerance, unit radii). K is
+ * symmetrized, overlap-unfitted and unscreened. This is not an AUTO policy. */
+typedef struct generativeqc_ks_exchange_provider_options {
+  generativeqc_ks_options base;
+  generativeqc_ks_exchange_provider exchange_provider;
+  uint32_t reserved;
+} generativeqc_ks_exchange_provider_options;
+
 /** Size-tagged execution allowances for KS preparation. base.struct_size is
  * sizeof(generativeqc_ks_precision_options); base.abi_version is unchanged.
  * Zero allowances retain strict FP64 execution. Nonzero finite, nonnegative
@@ -2666,6 +2685,71 @@ GENERATIVEQC_API generativeqc_status generativeqc_response_sequence_workspace_v1
 GENERATIVEQC_API generativeqc_status generativeqc_response_sequence_solve_v1(
     const generativeqc_response_sequence_descriptor_v1* descriptor,
     generativeqc_response_sequence_summary_v1* summary);
+
+/** Native-owned independent-RHS controller with the existing bounded recycle policy.
+ * gmres supplies common controls/actions; gmres.rhs and gmres.initial_guess are ignored and
+ * gmres.initial_guess must be NULL. rhs is a signed-stride matrix with dimension rows and
+ * one column per request. The recycle space is local to this call and never retains pointers.
+ * Per-request output arrays have rhs.columns entries and are written only as requests publish.
+ */
+typedef struct generativeqc_response_recycled_sequence_descriptor_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  generativeqc_response_gmres_descriptor_v1 gmres;
+  generativeqc_response_columns_v1 rhs;
+  uint64_t max_numeric_bytes;
+  uint64_t* recycled_vector_counts;
+  uint64_t* workspace_bytes;
+  double* recycling_seconds;
+  generativeqc_response_validate_v1 validate;
+  void* validate_data;
+  generativeqc_response_publish_v1 publish;
+  void* publish_data;
+} generativeqc_response_recycled_sequence_descriptor_v1;
+
+/** Output is valid only on API success. Numeric workspace excludes borrowed RHS storage,
+ * physical operator callbacks/providers and allocator/object metadata. */
+typedef struct generativeqc_response_recycled_sequence_summary_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  int32_t workspace_limited;
+  int32_t rank_deficient_rhs;
+  uint64_t published_count;
+  uint64_t converged_count;
+  uint64_t operator_actions;
+  uint64_t preconditioner_actions;
+  uint64_t rhs_rank;
+  uint64_t peak_workspace_bytes;
+  uint64_t retained_solution_basis_bytes;
+  uint64_t rank_workspace_bytes;
+  uint64_t staging_peak_bytes;
+} generativeqc_response_recycled_sequence_summary_v1;
+
+/** @native-contract generativeqc_response_recycled_sequence_solve_v1
+ * @behavior Run independent RHS GMRES requests in order, carrying a bounded native recycle
+ * space between converged solves. Rank diagnostics, admission, projection, replacement and
+ * the per-RHS controller loop stay inside the response owner; physical actions remain the
+ * caller's nonsymmetric method callbacks and every solve accepts only a fresh true residual.
+ * @inputs Full-size current-ABI descriptor and initialized summary. RHS is finite FP64 storage
+ * matching dimension x request count. max_numeric_bytes bounds the response-side workspace
+ * after the caller has accounted for its retained RHS allocation. The nested GMRES workspace
+ * remains an independent per-solve cap. The validate callback is run before numeric work and
+ * at request/publication boundaries.
+ * @outputs Publishes each result in order and writes the summary on API success only. Capacity
+ * refusal returns allocation-free WORKSPACE_LIMIT diagnostics, preserving any admitted prefix.
+ * Per-request recycle-count/workspace/time arrays are caller-owned diagnostics.
+ * @lifetime Borrows arrays and callbacks synchronously. Result views expire when publish
+ * returns; the native recycle space and all staging are destroyed before this function exits.
+ * Earlier callback side effects are not rolled back on later callback failure.
+ * @errors Invalid shapes/strides/options return INVALID_ARGUMENT; bad headers return
+ * ABI_MISMATCH; callback statuses propagate; allocation failures return OUT_OF_MEMORY. A
+ * failed selected native call never retries a Python controller.
+ * @execution Synchronous CPU response control. No method symmetry, physical operator, CUDA
+ * execution or complete endpoint allocation is inferred by this generic controller.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_response_recycled_sequence_solve_v1(
+    const generativeqc_response_recycled_sequence_descriptor_v1* descriptor,
+    generativeqc_response_recycled_sequence_summary_v1* summary);
 
 /** Query whether a method is currently executable. */
 /** @native-contract generativeqc_method_available

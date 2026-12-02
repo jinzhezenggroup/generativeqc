@@ -110,6 +110,12 @@ generativeqc_status generativeqc_ks_snapshot_cuda_integral_gradient_v2(
     double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* work,
     std::size_t work_count);
 
+/** Private Direct scalar-ECP complement: effective-charge Hcore, Pulay, J and
+ * K. Residual local/nonlocal ECP is deliberately absent from Hcore. */
+generativeqc_status generativeqc_ks_snapshot_cuda_ecp_integral_complement_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count, std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count);
+
 /** Private CPU semilocal compatibility publication. Returns AO, moving-grid,
  * and Becke blocks and the owned numeric byte bound. Both caller buffers are
  * unchanged if the source or capacity check fails. */
@@ -125,10 +131,31 @@ generativeqc_status generativeqc_ks_snapshot_cpu_nonlocal_compat_gradient_v1(
     double* values, std::size_t count, std::size_t maximum_bytes, std::uint64_t* work,
     std::size_t work_count);
 
-/** Private CPU Direct compatibility publication. Returns five source-major
- * gradients: H' without residual ECP, Pulay, J, full-range K, and nuclei.
- * Receipt: numeric bytes, canonical shell quartets, primitive evaluations.
- * Both caller buffers remain untouched unless the live source succeeds. */
+/** Quote the live CPU Direct provider's owned source/weight capacity. This is
+ * not a recurrence-scratch or process-memory bound and does no integral work. */
+generativeqc_status generativeqc_ks_snapshot_cpu_direct_integral_gradient_capacity_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint64_t* bytes);
+/** Publish source-major [H' without residual ECP, Pulay, J, full-range K] from
+ * the exact prepared CPU Direct owner. ECP local/nonlocal components remain a
+ * separate diagnostic. Work is [owned numeric bytes, shell quartets, primitive
+ * evaluations, screened quartets]; bounds are omitted J/K bounds in Eh/Bohr.
+ * Owned bytes exclude recurrence scratch, allocator overhead and the retained
+ * SCF owner. Both caller buffers remain untouched on failure. */
+generativeqc_status generativeqc_ks_snapshot_cpu_direct_integral_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count, std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count,
+    double* omitted_bounds, std::size_t bound_count);
+/** Resolve and quote the live exact CPU range pair without doing integral work. */
+generativeqc_status generativeqc_ks_snapshot_cpu_direct_range_capacity_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint64_t* bytes);
+/** Publish separate source-major erfc and erf terms. Receipt: peak modeled
+ * bytes, then (canonical quartets, primitive records, recurrence evaluations)
+ * for each source. Neither buffer is modified on failure. */
+generativeqc_status generativeqc_ks_snapshot_cpu_direct_range_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::size_t maximum_bytes,
+    double* values, std::size_t count, std::uint64_t* work, std::size_t work_count);
+/** Private density-fitted stationary integral publication. Returns four
+ * source-major [H', Pulay, J, K] blocks, with provider-specific scope in work. */
 generativeqc_status generativeqc_ks_snapshot_density_fitted_integral_gradient_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
     std::size_t count, std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count);
@@ -139,6 +166,14 @@ generativeqc_status generativeqc_ks_snapshot_mixed_density_fitted_integral_gradi
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot,
     const double* lr_correction, std::size_t correction_count, double* values, std::size_t count,
     std::size_t maximum_bytes, std::uint64_t* work, std::size_t work_count);
+
+/** Private CPU mixed-DF route owning an exact LR correction from the snapshot D.
+ * Work contains the nine mixed-DF receipts followed by LR numeric bytes,
+ * canonical quartet count, primitive records and recurrence evaluations. */
+generativeqc_status generativeqc_ks_snapshot_cpu_mixed_integral_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count, std::size_t maximum_bytes, std::size_t range_maximum_bytes,
+    std::uint64_t* work, std::size_t work_count);
 
 generativeqc_status generativeqc_ks_snapshot_cuda_resident_density_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, int* device,
@@ -228,6 +263,25 @@ generativeqc_status generativeqc_xc_uks_response_batch_v2(
 generativeqc_status generativeqc_ks_snapshot_ecp_derivatives_v1(
     generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
     std::size_t count);
+/** Publish local/nonlocal atom gradients from the live CPU density. Work reports
+ * owned bytes, dense coordinate/AO values, output size, spin count and provider. */
+generativeqc_status generativeqc_ks_snapshot_ecp_stationary_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::size_t maximum_bytes,
+    double* values, std::size_t count, std::uint64_t* work, std::size_t work_count);
+/** Signed +dE_nuclear/dR in prepared-atom order, using effective ionic charges. */
+generativeqc_status generativeqc_ks_snapshot_cpu_nuclear_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count);
+
+/** Exact-token CUDA ECP derivative contraction. Capacity words are device
+ * scratch and host staging (including the native compact publication copy).
+ * Neither query nor execution writes to caller storage on refusal. */
+generativeqc_status generativeqc_ks_snapshot_cuda_ecp_gradient_capacity_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint64_t* bytes,
+    std::size_t count);
+generativeqc_status generativeqc_ks_snapshot_cuda_ecp_gradient_v1(
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, double* values,
+    std::size_t count, std::size_t maximum_device_bytes);
 
 /** Private CPU Gaussian-ECP bridge, bound to the live snapshot's integral system.
  * operation=0 exports [local,nonlocal][value,3N first derivatives][AO,AO] and

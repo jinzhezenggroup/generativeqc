@@ -33,6 +33,7 @@ def _prepared_batch(library: Any) -> PreparedBatch:
             "_library": library,
             "_batch": ctypes.c_void_p(0x101),
             "_context": ctypes.c_void_p(0x102),
+            "_owns_context": True,
             "_progressive_native_handles_owned": False,
             "resource_plan": None,
             "_resource_ledger": None,
@@ -99,6 +100,27 @@ def test_live_sidecar_keeps_python_cleanup_owner(tmp_path: Path) -> None:
     batch._snapshot_grid_cache = object()
 
     assert batch._progressive_native_handle_transfer(scheduler_library=library) is None
+
+
+def test_borrowed_context_cannot_transfer_and_is_not_destroyed(tmp_path: Path) -> None:
+    image = tmp_path / "libgenerativeqc.so"
+    image.touch()
+    library = _library(image, b"source")
+    destroyed = []
+    library.generativeqc_batch_destroy = lambda handle: destroyed.append(
+        ("batch", handle.value)
+    )
+    library.generativeqc_context_destroy = lambda handle: destroyed.append(
+        ("context", handle.value)
+    )
+    batch = _prepared_batch(library)
+    batch._owns_context = False
+
+    assert batch._progressive_native_handle_transfer(scheduler_library=library) is None
+    batch.close()
+
+    assert destroyed == [("batch", 0x101)]
+    assert batch._batch.value is None and batch._context.value is None
 
 
 def test_close_skips_transferred_handles_but_clears_python_references(

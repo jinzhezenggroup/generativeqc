@@ -387,6 +387,15 @@ class RksColdFockOptions(ctypes.Structure):
     ]
 
 
+class ExchangeProviderKsOptionsDescriptor(KsOptionsDescriptor):
+    """Mirror the public size-tagged generativeqc_ks_exchange_provider_options."""
+
+    _fields_ = [
+        ("exchange_provider", ctypes.c_int32),
+        ("exchange_provider_reserved", ctypes.c_uint32),
+    ]
+
+
 class ApplicationPrecisionKsOptionsDescriptor(KsOptionsDescriptor):
     """Mirror the public size-tagged generativeqc_ks_precision_options."""
 
@@ -1427,6 +1436,45 @@ class ResponseSequenceSummary(ctypes.Structure):
     ]
 
 
+class ResponseRecycledSequenceDescriptor(ctypes.Structure):
+    """Borrowed response matrix plus a native-owned per-RHS recycle schedule."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("gmres", ResponseGmresDescriptor),
+        ("rhs", ResponseColumns),
+        ("max_numeric_bytes", ctypes.c_uint64),
+        ("recycled_vector_counts", ctypes.POINTER(ctypes.c_uint64)),
+        ("workspace_bytes", ctypes.POINTER(ctypes.c_uint64)),
+        ("recycling_seconds", ctypes.POINTER(ctypes.c_double)),
+        ("validate", ResponseValidate),
+        ("validate_data", ctypes.c_void_p),
+        ("publish", ResponsePublish),
+        ("publish_data", ctypes.c_void_p),
+    ]
+
+
+class ResponseRecycledSequenceSummary(ctypes.Structure):
+    """Native rank, prefix-admission and recycling diagnostics."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("workspace_limited", ctypes.c_int32),
+        ("rank_deficient_rhs", ctypes.c_int32),
+        ("published_count", ctypes.c_uint64),
+        ("converged_count", ctypes.c_uint64),
+        ("operator_actions", ctypes.c_uint64),
+        ("preconditioner_actions", ctypes.c_uint64),
+        ("rhs_rank", ctypes.c_uint64),
+        ("peak_workspace_bytes", ctypes.c_uint64),
+        ("retained_solution_basis_bytes", ctypes.c_uint64),
+        ("rank_workspace_bytes", ctypes.c_uint64),
+        ("staging_peak_bytes", ctypes.c_uint64),
+    ]
+
+
 @lru_cache(maxsize=8)
 def _load_response_library(path: str) -> ctypes.CDLL | None:
     """Bind only the additive CPU response protocol; an older library is explicit compatibility."""
@@ -1493,6 +1541,21 @@ def optional_response_sequence_library() -> ctypes.CDLL | None:
         ctypes.POINTER(ResponseSequenceSummary),
     ]
     library.generativeqc_response_sequence_solve_v1.restype = ctypes.c_int32
+    return library
+
+
+def optional_response_recycled_sequence_library() -> ctypes.CDLL | None:
+    """Bind native independent-RHS recycling when its controller ABI is present."""
+    library = optional_response_library()
+    name = "generativeqc_response_recycled_sequence_solve_v1"
+    if library is None or not hasattr(library, name):
+        return None
+    function = getattr(library, name)
+    function.argtypes = [
+        ctypes.POINTER(ResponseRecycledSequenceDescriptor),
+        ctypes.POINTER(ResponseRecycledSequenceSummary),
+    ]
+    function.restype = ctypes.c_int32
     return library
 
 

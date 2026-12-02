@@ -3,7 +3,12 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <vector>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <dlfcn.h>
+#endif
 
 #include "api/device_resources.hpp"
 #include "api/error.hpp"
@@ -21,11 +26,114 @@
 #include "api/precision.hpp"
 #include "api/prepared_publication.hpp"
 #include "dft/cuda_ks_hessian_reference_scope.hpp"
+#include "dft/xc.hpp"
+#include "dft/xc_user_expression_ks_abi.hpp"
 #include "generativeqc/generativeqc.h"
 #include "methods/batch_capabilities.hpp"
 #include "methods/method.hpp"
 #include "runtime/host_component_trace.hpp"
 #include "scf/rks_cold_fock.hpp"
+
+#if GENERATIVEQC_HAS_CUDA
+#include "dft/cuda_xc_point_program.hpp"
+#endif
+
+namespace {
+
+struct UserPointArtifact {
+  const char* path;
+  const char* expression_identity;
+  unsigned ingredient_mask;
+  const char* cuda_path;
+};
+
+std::shared_ptr<const generativeqc::dft::SemilocalPointProgram> load_user_point(
+    const UserPointArtifact& artifact, int device) {
+  using namespace generativeqc;
+#if defined(__unix__) || defined(__APPLE__)
+  const std::string_view expected(artifact.expression_identity);
+  if (expected.size() != 64 || expected.find_first_not_of("0123456789abcdef") != expected.npos ||
+      artifact.path[0] != '/')
+    throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                               "user XC requires an absolute artifact path and canonical identity");
+  struct PointOwner {
+    std::shared_ptr<void> library;
+    std::shared_ptr<void> cuda_library;
+    dft::SemilocalPointProgram program;
+  };
+  auto owner = std::make_shared<PointOwner>();
+  owner->library = {dlopen(artifact.path, RTLD_NOW | RTLD_LOCAL), [](void* handle) {
+                      if (handle) dlclose(handle);
+                    }};
+  if (!owner->library)
+    throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                               "cannot load compiled user XC module");
+  using ReadIdentity = const char* (*)() noexcept;
+  const auto read_identity =
+      reinterpret_cast<ReadIdentity>(dlsym(owner->library.get(), "xc_user_expression_identity_v1"));
+  using ReadIngredients = unsigned (*)() noexcept;
+  const auto read_ingredients = reinterpret_cast<ReadIngredients>(
+      dlsym(owner->library.get(), "xc_user_expression_ingredients_v1"));
+  const auto evaluate = reinterpret_cast<dft::SemilocalPointEvaluator>(
+      dlsym(owner->library.get(), "xc_user_expression_point_v1"));
+  const char* actual = read_identity ? read_identity() : nullptr;
+  if (!evaluate || !actual || expected != actual || !read_ingredients ||
+      read_ingredients() != artifact.ingredient_mask)
+    throw methods::MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH,
+                               "compiled user XC point ABI or expression identity mismatch");
+  owner->program = {"user-expression semilocal polynomial", actual, artifact.ingredient_mask,
+                    dft::user_expression::kDomainVersion, evaluate};
+  if (device >= 0) {
+#if GENERATIVEQC_HAS_CUDA
+    if (!artifact.cuda_path || artifact.cuda_path[0] != '/')
+      throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                                 "CUDA user XC requires an explicitly compiled CUDA artifact");
+    owner->cuda_library = {dlopen(artifact.cuda_path, RTLD_NOW | RTLD_LOCAL), [](void* handle) {
+                             if (handle) dlclose(handle);
+                           }};
+    if (!owner->cuda_library)
+      throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                                 "cannot load compiled CUDA user XC module");
+    using ReadProgram = const dft::CudaXcPointProgram* (*)() noexcept;
+    const auto read_program = reinterpret_cast<ReadProgram>(
+        dlsym(owner->cuda_library.get(), "xc_user_expression_cuda_point_v1"));
+    const auto read_target = reinterpret_cast<ReadIdentity>(
+        dlsym(owner->cuda_library.get(), "xc_user_expression_cuda_target_v1"));
+    const auto* program = read_program ? read_program() : nullptr;
+    int major{}, minor{};
+    if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device) != cudaSuccess ||
+        cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device) != cudaSuccess)
+      throw methods::MethodError(GENERATIVEQC_STATUS_CUDA_ERROR,
+                                 "cannot determine CUDA user XC target architecture");
+    if (major != 12 || minor != 0)
+      throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                                 "CUDA user XC is qualified on sm_120 devices only");
+    const char* target = read_target ? read_target() : nullptr;
+    if (!target || target != "sm_" + std::to_string(major) + std::to_string(minor) || !program ||
+        program->functional_code != dft::user_expression::kFunctionalCode ||
+        !program->matches_cpu_science(expected, "", artifact.ingredient_mask,
+                                      dft::user_expression::kDomainVersion) ||
+        program->feature_terms != (artifact.ingredient_mask == 1   ? 1U
+                                   : artifact.ingredient_mask == 7 ? 4U
+                                                                   : 5U) ||
+        !program->launch || !program->launch_stationary)
+      throw methods::MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH,
+                                 "CUDA user XC point identity, layout or target mismatch");
+    owner->program.cuda_program = program;
+#else
+    throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "CUDA user XC is not built");
+#endif
+  }
+  return {owner, &owner->program};
+#else
+  (void)artifact;
+  (void)device;
+  throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                             "compiled user XC requires POSIX dynamic loading");
+#endif
+}
+
+}  // namespace
 
 extern "C" {
 
@@ -178,7 +286,8 @@ static generativeqc_status prepare_batch(
     const generativeqc::scf::RksColdFockDamping* cold_damping = nullptr,
     const HostHessianAdmission* hessian_admission = nullptr,
     const CudaKsHostAdmission* cuda_host = nullptr,
-    const DirectCpuKsHostAdmission* direct_cpu_host = nullptr) {
+    const DirectCpuKsHostAdmission* direct_cpu_host = nullptr,
+    const UserPointArtifact* user_point = nullptr) {
   generativeqc::runtime::host_trace::Region trace("batch_prepare");
   if (context == nullptr || systems == nullptr || system_count == 0 || descriptor == nullptr ||
       batch == nullptr) {
@@ -194,6 +303,9 @@ static generativeqc_status prepare_batch(
 
   std::lock_guard<std::recursive_mutex> context_lock(context->mutex);
   try {
+    if (user_point && context->state.executed_backend != context->state.requested_backend)
+      throw generativeqc::methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                                               "compiled user XC forbids backend fallback");
     if (resource_owner) {
       if (context->state.executed_backend != generativeqc::core::kCudaBackend)
         return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
@@ -260,7 +372,8 @@ static generativeqc_status prepare_batch(
       else if (direct_cpu_host_admission)
         direct_cpu_host_admission->append(systems[i]->data);
       else if (cuda_host_inventory)
-        cuda_host_inventory->append(systems[i]->data);
+        cuda_host_inventory->append(systems[i]->data,
+                                    generativeqc::api::native_auxiliary_basis(*descriptor));
       else
         native_systems.push_back(systems[i]->data);
       atom_counts.push_back(static_cast<std::uint32_t>(systems[i]->data.atoms.size()));
@@ -323,7 +436,12 @@ static generativeqc_status prepare_batch(
                                                                : nullptr,
         named_inputs ? named_inputs->selection.dispersion_maximum_bytes : 0,
         named_inputs ? named_inputs->selection.cpu_packed_eri_maximum_bytes : 0, cold_damping,
-        named_inputs ? named_inputs->selection.cpu_shell_eri_cache_maximum_bytes : 0);
+        named_inputs ? named_inputs->selection.cpu_shell_eri_cache_maximum_bytes : 0,
+        user_point ? load_user_point(*user_point,
+                                     context->state.executed_backend == GENERATIVEQC_BACKEND_CUDA
+                                         ? context->state.device_id
+                                         : -1)
+                   : nullptr);
     if ((cpu_host_admission && cpu_host_admission->forces()) ||
         (direct_cpu_host_admission && direct_cpu_host_admission->forces())) {
       for (std::uint32_t index = 0; index < system_count; ++index) {
@@ -357,6 +475,23 @@ generativeqc_status generativeqc_batch_prepare(generativeqc_context* context,
                                                generativeqc_batch_flags flags,
                                                generativeqc_batch** batch) {
   return prepare_batch(context, systems, system_count, descriptor, flags, {}, batch, nullptr);
+}
+
+/** Internal bridge for the trusted explicit Python compiler output, not an
+ * external plugin ABI. Native preparation checks and retains the loaded point. */
+GENERATIVEQC_API generativeqc_status generativeqc_internal_batch_prepare_user_xc_v1(
+    generativeqc_context* context, const generativeqc_system* const* systems, uint32_t system_count,
+    const generativeqc_method_descriptor* descriptor, const char* artifact_path,
+    const char* expression_identity, unsigned ingredient_mask, const char* cuda_path,
+    generativeqc_batch_flags flags, generativeqc_batch** batch) {
+  if (!artifact_path || !expression_identity ||
+      (ingredient_mask != 1 && ingredient_mask != 7 && ingredient_mask != 15)) {
+    if (batch) *batch = nullptr;
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  const UserPointArtifact point{artifact_path, expression_identity, ingredient_mask, cuda_path};
+  return prepare_batch(context, systems, system_count, descriptor, flags, {}, batch, nullptr,
+                       nullptr, nullptr, nullptr, nullptr, &point);
 }
 
 generativeqc_status generativeqc_batch_prepare_named_ks_v1(

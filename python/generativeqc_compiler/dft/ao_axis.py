@@ -1,16 +1,23 @@
 """Gaussian Cartesian axis primals and automatically differentiated jets.
 
-CPU coefficient lowering retains zero-coefficient IEEE operations. CUDA lowers
-the same primal to radial-free scalar expressions. Neither schedule evaluates
-another exponential or divides by a potentially underflowed Gaussian.
+CPU coefficient lowering retains zero-coefficient IEEE operations and shares
+ordered spatial jet products. CUDA lowers the same axis primal to radial-free
+scalar expressions. Neither evaluates another exponential or divides by a
+potentially underflowed Gaussian.
 """
 
 from fractions import Fraction
 from functools import cache
 from typing import cast
 
-from generativeqc_compiler.integral.expr import AlgebraForm, Expr, Graph
+from generativeqc_compiler.integral.expr import (
+    AlgebraForm,
+    Expr,
+    Graph,
+    RematerializationPolicy,
+)
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
+from generativeqc_compiler.integral.shell_spec import AXES, cartesian_components
 
 
 def _gaussian_primal(power: int) -> tuple[Graph, Expr, Expr, Expr]:
@@ -145,8 +152,51 @@ def axis_bound_transitions(
     return tuple(columns)
 
 
+def spatial_jet_products(order: int) -> tuple[Graph, tuple[Expr, ...]]:
+    """Lower each CCA slot to the original left-to-right radial/axis product.
+
+    Operands are precomputed scalars for one primitive/expansion term, so
+    structural value numbering can share a prefix between slots without
+    reassociating multiplication or touching the sums over terms/primitives.
+    """
+    if type(order) is not int or not 0 <= order <= 3:
+        raise ValueError("CPU AO spatial jet order must be in [0,3]")
+    graph = Graph()
+    radial = graph.variable("radial")
+    roots = []
+    for degree in range(order + 1):
+        for component in cartesian_components(degree):
+            product = radial
+            for axis in AXES:
+                factor = graph.variable(f"{axis}_factors[{component.count(axis)}]")
+                product = graph.ordered_multiply(product, factor)
+            roots.append(product)
+    return graph, tuple(roots)
+
+
+def _emit_spatial_jet_accumulator(order: int) -> list[str]:
+    graph, roots = spatial_jet_products(order)
+    plan = graph.materialization_plan(
+        roots, RematerializationPolicy.inline_single_use_values()
+    )
+    emitter = ScalarCEmitter(graph, {}, plan)
+    emitter.emit(roots)
+    factors = f"const std::array<double, {order + 1}>&"
+    return [
+        "static inline void accumulate_spatial_jets(double radial,",
+        f"    {factors} x_factors, {factors} y_factors, {factors} z_factors,",
+        f"    std::array<double, {len(roots)}>& values) {{",
+        *emitter.lines,
+        *(
+            f"  values[{slot}] += {emitter.reference(root)};"
+            for slot, root in enumerate(roots)
+        ),
+        "}",
+    ]
+
+
 def emit_axis_header() -> str:
-    """Emit bounded coefficient schedules, preserving legacy nonfinite admission.
+    """Emit CPU axis coefficients and ordered spatial jet accumulation.
 
     Keeping all intermediate coefficients, including zeros, preserves Inf*0
     rejection for extreme finite exponents. Only the differentiation and
@@ -231,6 +281,12 @@ def emit_axis_header() -> str:
             "  }",
             "  return axis_internal_nonzero(angular, derivative, a, x);",
             "}",
+        ]
+    )
+    for order in range(4):
+        lines.extend(_emit_spatial_jet_accumulator(order))
+    lines.extend(
+        [
             "}",
             "#undef GENERATIVEQC_AO_AXIS_NOINLINE",
             "",

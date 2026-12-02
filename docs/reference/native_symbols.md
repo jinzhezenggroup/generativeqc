@@ -56,6 +56,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_response_publish_v1](#native-c-generativeqc-response-publish-v1)
 - [generativeqc_response_sequence_workspace_v1](#native-c-generativeqc-response-sequence-workspace-v1)
 - [generativeqc_response_sequence_solve_v1](#native-c-generativeqc-response-sequence-solve-v1)
+- [generativeqc_response_recycled_sequence_solve_v1](#native-c-generativeqc-response-recycled-sequence-solve-v1)
 - [generativeqc_method_available](#native-c-generativeqc-method-available)
 - [generativeqc_method_from_name](#native-c-generativeqc-method-from-name)
 - [generativeqc_method_get_name](#native-c-generativeqc-method-get-name)
@@ -299,6 +300,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_cbs_execute_v1](#native-c-generativeqc-cbs-execute-v1)
 - [generativeqc_cbs_execution_result_release_v1](#native-c-generativeqc-cbs-execution-result-release-v1)
 - [generativeqc_r2scan3c_basis_record_v1](#native-c-generativeqc-r2scan3c-basis-record-v1)
+- [generativeqc_builtin_basis_record_query_v1](#native-c-generativeqc-builtin-basis-record-query-v1)
 
 (native-c-generativeqc-ks-nonlocal-grid-version-v1)=
 ## generativeqc_ks_nonlocal_grid_version_v1
@@ -1456,6 +1458,41 @@ failure returns OUT_OF_MEMORY. Never retries another solver on error.
 
 **Units.** FP64 vector units belong to the method; storage bounds are numeric bytes, not a
 complete callback/provider/publisher physical allocation receipt.
+
+(native-c-generativeqc-response-recycled-sequence-solve-v1)=
+## generativeqc_response_recycled_sequence_solve_v1
+
+Source: [generativeqc.h](../../include/generativeqc/generativeqc.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_response_recycled_sequence_solve_v1 ( const generativeqc_response_recycled_sequence_descriptor_v1 * descriptor , generativeqc_response_recycled_sequence_summary_v1 * summary ) ;
+```
+
+**Behavior.** Run independent RHS GMRES requests in order, carrying a bounded native recycle
+space between converged solves. Rank diagnostics, admission, projection, replacement and
+the per-RHS controller loop stay inside the response owner; physical actions remain the
+caller's nonsymmetric method callbacks and every solve accepts only a fresh true residual.
+
+**Inputs.** Full-size current-ABI descriptor and initialized summary. RHS is finite FP64 storage
+matching dimension x request count. max_numeric_bytes bounds the response-side workspace
+after the caller has accounted for its retained RHS allocation. The nested GMRES workspace
+remains an independent per-solve cap. The validate callback is run before numeric work and
+at request/publication boundaries.
+
+**Outputs.** Publishes each result in order and writes the summary on API success only. Capacity
+refusal returns allocation-free WORKSPACE_LIMIT diagnostics, preserving any admitted prefix.
+Per-request recycle-count/workspace/time arrays are caller-owned diagnostics.
+
+**Lifetime.** Borrows arrays and callbacks synchronously. Result views expire when publish
+returns; the native recycle space and all staging are destroyed before this function exits.
+Earlier callback side effects are not rolled back on later callback failure.
+
+**Errors.** Invalid shapes/strides/options return INVALID_ARGUMENT; bad headers return
+ABI_MISMATCH; callback statuses propagate; allocation failures return OUT_OF_MEMORY. A
+failed selected native call never retries a Python controller.
+
+**Execution.** Synchronous CPU response control. No method symmetry, physical operator, CUDA
+execution or complete endpoint allocation is inferred by this generic controller.
 
 (native-c-generativeqc-method-available)=
 ## generativeqc_method_available
@@ -6576,7 +6613,7 @@ selects the force schedule independently with automatic SCF tiling.
 Source: [ks.hpp](../../include/generativeqc/ks.hpp)
 
 ```cpp
-inline Calculation prepare_named_ks ( Context & context , const System & system , generativeqc_method_descriptor method , const std :: string & name , KsGrid grid = { } , std :: uint64_t nonlocal_bytes = 256 ull < < 20 , std :: uint64_t dispersion_bytes = 256 ull < < 20 , const char * identity = nullptr , std :: optional < KsGrid > nonlocal_grid = std :: nullopt , std :: uint64_t packed_eri_bytes = 0 , std :: uint64_t cpu_df_host_bytes = 0 , generativeqc_property_flags cpu_df_host_properties = 0 , const generativeqc_host_resources * host_resources = nullptr , std :: uint64_t shell_eri_cache_bytes = 0 )
+inline Calculation prepare_named_ks ( Context & context , const System & system , generativeqc_method_descriptor method , const std :: string & name , KsGrid grid = { } , std :: uint64_t nonlocal_bytes = 256 ull < < 20 , std :: uint64_t dispersion_bytes = 256 ull < < 20 , const char * identity = nullptr , std :: optional < KsGrid > nonlocal_grid = std :: nullopt , std :: uint64_t packed_eri_bytes = 0 , std :: uint64_t cpu_df_host_bytes = 0 , generativeqc_property_flags cpu_df_host_properties = 0 , const generativeqc_host_resources * host_resources = nullptr , std :: uint64_t shell_eri_cache_bytes = 0 , generativeqc_ks_exchange_provider exchange_provider = GENERATIVEQC_KS_EXCHANGE_PROVIDER_DEFAULT )
 ```
 
 **Behavior.** Prepare a catalog KS graph, including range exchange, nonlocal correlation and
@@ -6594,6 +6631,8 @@ host_resources to additionally reserve from a shared cap.
 shell_eri_cache_bytes opts into screened CPU shell-direct values instead;
 it caps cached ERIs, cannot be combined with packed storage or host leases,
 and does not authorize new derivative properties.
+exchange_provider explicitly selects a versioned full-range K provider;
+COSX-v1 uses CUDA RI-J and a separate, fixed COSX grid for qualified global hybrids.
 
 **Outputs.** Returns one owned Calculation.
 
@@ -7989,3 +8028,34 @@ runtime file access, provider initialization or numerical execution.
 
 **Units.** Decimal strings preserve the canonical source values; the record is spherical and
 basis exponents use inverse Bohr squared.
+
+(native-c-generativeqc-builtin-basis-record-query-v1)=
+## generativeqc_builtin_basis_record_query_v1
+
+Source: [builtin_basis_record.h](../../include/generativeqc/builtin_basis_record.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_builtin_basis_record_query_v1 ( const generativeqc_builtin_basis_record_request_v1 * request , generativeqc_builtin_basis_record_v1 * record ) ;
+```
+
+**Behavior.** Return the complete canonical BasisSet DTO generated from the same immutable
+bundled catalog as native basis expansion, including exact decimal strings, selected
+representation, ECP-free element identity, and source-pack provenance.
+
+**Inputs.** Versioned request/output records, an exact byte-counted built-in selector, and a
+Cartesian or real-spherical representation. The selector is not a path or custom record.
+
+**Outputs.** Publishes the canonical name, complete UTF-8 JSON record, and source-pack SHA-256.
+The JSON includes the BasisSet record checksum; representation participates in that checksum.
+
+**Lifetime.** Returned pointers borrow immutable loaded-library storage and require no context.
+Request name and both records are borrowed only during the call. Output extension tails stay
+intact. Refusal leaves the output record unchanged.
+
+**Errors.** ABI_MISMATCH for incompatible records; INVALID_ARGUMENT for malformed input,
+unsupported representation, unknown/custom name, aliasing or overflow. No fallback is tried.
+
+**Execution.** Synchronous host metadata lookup; no runtime JSON/file read, Python import, device,
+provider, normalization or scientific admission occurs.
+
+**Units.** Name/JSON/checksum counts are bytes; checksum count is 64.

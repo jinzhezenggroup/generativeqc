@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <limits>
+#include <numeric>
 #include <vector>
 
 #include "../tensor/cuda_runtime.cuh"
@@ -22,6 +23,14 @@
 namespace generativeqc_stationary_cuda {
 using namespace generativeqc_tensor;
 constexpr size_t record_stride = 26, task_stride = 9;
+struct OrderedAoTaskInput {
+  const int64_t *ao_ranges{}, *component_counts{}, *component_labels{};
+  const double* component_coefficients{};
+  const int64_t *kinds{}, *attraction_kinds{};
+  const double* ionic_charges{};
+  size_t component_width{}, component_stride{};
+};
+
 struct Owner {
   Context context;
 #if defined(GENERATIVEQC_NATIVE_STAGED_POINT)
@@ -1220,6 +1229,154 @@ int stationary_tasks(void* pointer, const int64_t* tasks, const double* charges,
     profile_elapsed(*p, p->primitive_reduction_ms, p->stage2, p->stage3);
   });
 }
+
+/** Own the ordered AO fallback schedule without changing the generated task
+ * kernels. Reuse the caller's descriptor staging and sort only one bounded
+ * submission at a time. The compiler still determines kind IDs and Cartesian
+ * coefficients; this code only resolves their transport order. */
+int stationary_ordered_ao_tasks_v1(void* pointer, int64_t source, unsigned rank,
+                                   const generativeqc_stationary_cuda::OrderedAoTaskInput* input,
+                                   int64_t* scratch, double* scratch_charges, size_t capacity,
+                                   uint64_t* receipt, size_t receipt_count, char* error,
+                                   size_t size) {
+  using namespace generativeqc_stationary_cuda;
+  auto* owner = static_cast<Owner*>(pointer);
+  int status = 0;
+  const int admission = guarded(owner, error, size, [&] {
+    if (!owner || !input || !scratch || !scratch_charges || !receipt || receipt_count != 4 ||
+        !capacity || capacity > owner->task_capacity || capacity > SIZE_MAX / task_stride ||
+        !stationary_integral_source(source) || (rank != 2 && rank != 4) || !owner->aos ||
+        !input->ao_ranges || !input->kinds || !input->component_labels || !input->component_width ||
+        (input->component_stride != 1 && input->component_stride != 3) ||
+        ((input->component_counts != nullptr) != (input->component_stride == 3)) ||
+        ((input->component_coefficients != nullptr) != (input->component_stride == 3)) ||
+        ((input->attraction_kinds != nullptr) != (input->ionic_charges != nullptr)) ||
+        (input->attraction_kinds && rank != 2))
+      throw std::invalid_argument("invalid ordered stationary AO task binding");
+    check(*owner);
+    size_t logical_size = 1, kind_size = 1, largest_contraction = 0;
+    for (unsigned axis = 0; axis < rank; ++axis) {
+      if (logical_size > SIZE_MAX / owner->aos || kind_size > SIZE_MAX / input->component_width)
+        throw std::invalid_argument("ordered stationary AO task extent overflow");
+      logical_size *= owner->aos;
+      kind_size *= input->component_width;
+    }
+    for (size_t ao = 0; ao < owner->aos; ++ao) {
+      const auto primitives = input->ao_ranges[2 * ao + 1];
+      const auto terms = input->component_counts ? input->component_counts[ao] : 1;
+      if (primitives <= 0 || uint64_t(primitives) > owner->primitives || terms <= 0 ||
+          uint64_t(terms) > input->component_stride)
+        throw std::invalid_argument("invalid ordered stationary AO topology");
+      largest_contraction = std::max(largest_contraction, size_t(primitives));
+      for (size_t term = 0; term < size_t(terms); ++term) {
+        const auto index = ao * input->component_stride + term;
+        const auto label = input->component_labels[index];
+        if (label < 0 || size_t(label) >= input->component_width ||
+            (input->component_coefficients && !std::isfinite(input->component_coefficients[index])))
+          throw std::invalid_argument("invalid ordered stationary AO component");
+      }
+    }
+    if (input->ionic_charges)
+      for (size_t atom = 0; atom < owner->atoms; ++atom)
+        if (!std::isfinite(input->ionic_charges[atom]))
+          throw std::invalid_argument("invalid ordered stationary ionic charge");
+    size_t maximum_descriptor = 1;
+    for (unsigned axis = 0; axis < rank; ++axis) {
+      if (maximum_descriptor > owner->max_page_primitive_work / largest_contraction)
+        throw std::invalid_argument(
+            "stationary CUDA descriptor exceeds primitive page work budget");
+      maximum_descriptor *= largest_contraction;
+    }
+
+    // A permutation plus a sorted 10-word page replaces Python's charged
+    // sort staging. Do not use stable_sort's implementation-dependent buffer.
+    std::vector<size_t> order(capacity);
+    std::vector<int64_t> sorted(capacity * task_stride);
+    std::vector<double> sorted_charges(capacity);
+    size_t used = 0, pending = 0, logical_pages = 0, submitted = 0, peak = 0, descriptors = 0;
+    const auto flush = [&] {
+      if (!used) return true;
+      std::iota(order.begin(), order.begin() + used, size_t{0});
+      std::sort(order.begin(), order.begin() + used, [&](size_t left, size_t right) {
+        const auto lhs = scratch[left * task_stride], rhs = scratch[right * task_stride];
+        return lhs != rhs ? lhs < rhs : left < right;
+      });
+      for (size_t index = 0; index < used; ++index) {
+        std::copy_n(scratch + order[index] * task_stride, task_stride,
+                    sorted.data() + index * task_stride);
+        sorted_charges[index] = scratch_charges[order[index]];
+      }
+      status = stationary_tasks(pointer, sorted.data(), sorted_charges.data(), used, error, size);
+      if (status) return false;
+      ++submitted;
+      peak = std::max(peak, pending);
+      used = pending = 0;
+      return true;
+    };
+    const auto emit = [&](size_t begin, size_t end, const int64_t* kinds, int64_t nucleus,
+                          double charge) {
+      for (auto logical = begin; logical < end; ++logical) {
+        size_t aos[4]{}, terms[4]{}, fanout = 1, primitive_work = 1, ordinal = logical;
+        for (unsigned axis = rank; axis-- > 0;) {
+          const auto ao = aos[axis] = ordinal % owner->aos;
+          ordinal /= owner->aos;
+          terms[axis] = input->component_counts ? input->component_counts[ao] : 1;
+          fanout *= terms[axis];
+          primitive_work *= size_t(input->ao_ranges[2 * ao + 1]);
+        }
+        for (size_t component = 0; component < fanout; ++component) {
+          size_t selected[4]{}, remaining = component;
+          for (unsigned axis = rank; axis-- > 0;) {
+            selected[axis] = aos[axis] * input->component_stride + remaining % terms[axis];
+            remaining /= terms[axis];
+          }
+          size_t key = 0;
+          double coefficient = 1.0;
+          for (unsigned axis = 0; axis < rank; ++axis) {
+            key = key * input->component_width + size_t(input->component_labels[selected[axis]]);
+            if (input->component_coefficients)
+              coefficient *= input->component_coefficients[selected[axis]];
+          }
+          const auto kind = kinds[key];
+          if (kind < 0)
+            throw std::invalid_argument("ordered stationary task uses an unavailable kind");
+          if ((used == capacity || pending > owner->max_page_primitive_work - primitive_work) &&
+              !flush())
+            return false;
+          auto* task = scratch + used * task_stride;
+          task[0] = kind;
+          task[1] = source;
+          task[2] = rank;
+          task[3] = nucleus;
+          for (unsigned axis = 0; axis < 4; ++axis)
+            task[4 + axis] = axis < rank ? int64_t(aos[axis]) : -1;
+          task[8] = int64_t(primitive_work);
+          scratch_charges[used++] = charge * coefficient;
+          pending += primitive_work;
+          ++descriptors;
+        }
+      }
+      return true;
+    };
+    for (size_t begin = 0; begin < logical_size;) {
+      const auto end = begin + std::min(capacity, logical_size - begin);
+      if (!emit(begin, end, input->kinds, -1, 1.0)) return;
+      if (input->attraction_kinds)
+        for (size_t atom = 0; atom < owner->atoms; ++atom)
+          if (!emit(begin, end, input->attraction_kinds, int64_t(atom), input->ionic_charges[atom]))
+            return;
+      ++logical_pages;
+      begin = end;
+    }
+    if (!flush()) return;
+    receipt[0] = logical_pages;
+    receipt[1] = submitted;
+    receipt[2] = peak;
+    receipt[3] = descriptors;
+  });
+  return admission ? admission : status;
+}
+
 int stationary_nuclear(void* pointer, unsigned kind, int64_t a, int64_t b, double za, double zb,
                        char* error, size_t size) {
   using namespace generativeqc_stationary_cuda;
@@ -1618,6 +1775,117 @@ int stationary_point_binding_metrics_v1(void* pointer, uint64_t* output, size_t 
   output[3] = owner->general_point_batches;
   output[4] = owner->general_point_count;
   return 0;
+}
+
+using StationaryDenseGridEvaluate = int (*)(void*, const double*, size_t, int, const size_t*,
+                                            size_t, double*, double*, char*, size_t);
+using StationaryIndexedGridEvaluate = int (*)(void*, const double*, size_t, size_t, const char*,
+                                              char*, size_t);
+using StationaryGridBorrow = int (*)(void*, generativeqc::dft::GridTaskView*, char*, size_t);
+using StationaryGridDensity = int (*)(void*, uint64_t, unsigned, const double**, uint64_t*, char*,
+                                      size_t);
+
+/** Submit one admitted FP64 molecular-grid window. The caller leases
+ * both owners and passes native grid entry points so a generated runtime never
+ * links against a second grid owner. Each borrowed view is consumed on its
+ * own producer stream before the next tile reuses that storage. */
+static int stationary_geometry_resident_chunk_impl(
+    void* pointer, void* grid, const double* points, const double* weights, const double* raw,
+    size_t begin, size_t count, size_t tile_points, size_t points_per_atom, unsigned jets,
+    int restricted_point, StationaryDenseGridEvaluate dense, StationaryIndexedGridEvaluate indexed,
+    StationaryGridBorrow borrow, StationaryGridDensity density, const char* map_identity,
+    uint64_t* indexed_work, size_t indexed_work_count, uintptr_t* stream, char* error,
+    size_t size) {
+  using namespace generativeqc_stationary_cuda;
+  auto* owner = static_cast<Owner*>(pointer);
+  enum Work { visits, square_sum, active_sum, active_min, active_max, empty, partial, work_size };
+  const auto admission = guarded(owner, error, size, [&] {
+    if (!owner || !grid || !points || !weights || !raw || (!dense && !indexed) || !borrow ||
+        !density || !stream || !count || !tile_points || tile_points > owner->points ||
+        (jets != 1 && jets != 4) || (restricted_point != 0 && restricted_point != 1) ||
+        1 + (count - 1) / tile_points > 4096 ||
+        !stationary_grid_span(*owner, begin, count, points_per_atom) ||
+        begin + count > SIZE_MAX / (3 * sizeof(double)))
+      throw std::invalid_argument("invalid resident stationary grid window");
+    if (indexed &&
+        (!map_identity || !*map_identity || !indexed_work || indexed_work_count != work_size ||
+         begin % tile_points || !owner->aos || count > UINT64_MAX / owner->aos / owner->aos))
+      throw std::invalid_argument("invalid indexed stationary grid window");
+    check(*owner);
+  });
+  if (admission) return admission;
+  const auto end = begin + count;
+  uintptr_t grid_stream = 0;
+  uint64_t work_summary[work_size]{};
+  work_summary[active_min] = owner->aos;
+  for (auto offset = begin; offset < end;) {
+    const auto extent = std::min(tile_points, end - offset);
+    auto status =
+        indexed ? indexed(grid, points + 3 * offset, extent, offset, map_identity, error, size)
+                : dense(grid, points + 3 * offset, extent, 1, nullptr, owner->aos, nullptr, nullptr,
+                        error, size);
+    if (status) return status;
+    generativeqc::dft::GridTaskView view;
+    status = borrow(grid, &view, error, size);
+    if (status) return status;
+    const auto current_stream = reinterpret_cast<uintptr_t>(view.stream);
+    if (view.version != 1 || view.npoint != extent || view.nao != owner->aos ||
+        (!indexed && (view.nactive != view.nao || view.ao_ids)) || !current_stream ||
+        (grid_stream && grid_stream != current_stream)) {
+      return guarded(owner, error, size, [] {
+        throw std::invalid_argument("resident stationary grid produced an incompatible tile");
+      });
+    }
+    grid_stream = current_stream;
+    const double* work = nullptr;
+    uint64_t flags = 0;
+    status = density(grid, view.generation, jets, &work, &flags, error, size);
+    if (status) return status;
+    status = stationary_geometry_molecular_resident_weights_enqueue_impl(
+        pointer, &view, work, offset, points_per_atom, weights + offset, raw + offset,
+        restricted_point != 0, view.generation, flags, error, size);
+    if (status) return status;
+    if (indexed) {
+      const uint64_t active = view.nactive;
+      work_summary[visits] += extent * active;
+      work_summary[square_sum] += extent * active * active;
+      work_summary[active_sum] += active;
+      work_summary[active_min] = std::min(work_summary[active_min], active);
+      work_summary[active_max] = std::max(work_summary[active_max], active);
+      work_summary[empty] += active == 0;
+      work_summary[partial] += active && active < view.nao;
+    }
+    offset += extent;
+  }
+  if (indexed) std::copy_n(work_summary, work_size, indexed_work);
+  *stream = grid_stream;
+  return 0;
+}
+
+int stationary_geometry_resident_chunk_v1(
+    void* pointer, void* grid, const double* points, const double* weights, const double* raw,
+    size_t begin, size_t count, size_t tile_points, size_t points_per_atom, unsigned jets,
+    int restricted_point, StationaryDenseGridEvaluate evaluate, StationaryGridBorrow borrow,
+    StationaryGridDensity density, uintptr_t* stream, char* error, size_t size) {
+  return stationary_geometry_resident_chunk_impl(pointer, grid, points, weights, raw, begin, count,
+                                                 tile_points, points_per_atom, jets,
+                                                 restricted_point, evaluate, nullptr, borrow,
+                                                 density, nullptr, nullptr, 0, stream, error, size);
+}
+
+/** The existing grid owner validates each CSR/bitmask span against the
+ * immutable map and derives IDs on device. Only aggregate host metadata is
+ * published here; the density proof and AO panel remain same-stream borrows. */
+int stationary_geometry_resident_indexed_chunk_v1(
+    void* pointer, void* grid, const double* points, const double* weights, const double* raw,
+    size_t begin, size_t count, size_t tile_points, size_t points_per_atom, unsigned jets,
+    int restricted_point, StationaryIndexedGridEvaluate evaluate, StationaryGridBorrow borrow,
+    StationaryGridDensity density, const char* map_identity, uint64_t* work, size_t work_count,
+    uintptr_t* stream, char* error, size_t size) {
+  return stationary_geometry_resident_chunk_impl(
+      pointer, grid, points, weights, raw, begin, count, tile_points, points_per_atom, jets,
+      restricted_point, nullptr, evaluate, borrow, density, map_identity, work, work_count, stream,
+      error, size);
 }
 
 /** Diagnostic arithmetic transport for the phased/composite owner. It borrows

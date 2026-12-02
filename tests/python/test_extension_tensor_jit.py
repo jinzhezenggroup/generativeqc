@@ -181,7 +181,7 @@ def test_tensor_jit_rejects_unsupported_requests_before_toolchain_activation(
 
     with pytest.raises(ValueError, match="mode='jit'"):
         tensor.compile(program, mode="aot")
-    with pytest.raises(ValueError, match="target='cpu'"):
+    with pytest.raises(ValueError, match="cuda_arch"):
         tensor.compile(program, target="cuda")
     with pytest.raises(TypeError, match="tensor compilation requires Program"):
         tensor.compile(object())  # type: ignore[arg-type]

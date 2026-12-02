@@ -5,10 +5,12 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "dft/cosx_ks_model.hpp"
 #include "dft/global_hybrid_fock.hpp"
 #include "dft/host_range_program.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
 #include "dft/semilocal_family.hpp"
+#include "dft/xc_user_expression_ks_abi.hpp"
 #include "generated_m06_2x_stationary_host.hpp"
 #include "generated_mn15_stationary_host.hpp"
 #include "libxc_semilocal_cpu/generated_libxc_semilocal_registry.hpp"
@@ -87,6 +89,18 @@ bool valid_model(const KsFinalStateIdentity& identity) {
 #endif
   const auto automatic_entry = generated::automatic_libxc_entry(model.functional);
   const bool automatic_libxc = static_cast<bool>(automatic_entry);
+  const bool user_xc = model.functional == user_expression::kFunctionalCode;
+  if (user_xc) {
+    const auto& expression = model.user_expression_identity;
+    if (expression.size() != 64 ||
+        expression.find_first_not_of("0123456789abcdef") != std::string::npos ||
+        fock.spec.exchange.present ||
+        fock.spec.coulomb.approximation != scf::FockApproximation::Exact ||
+        model.range_correction || model.nonlocal_correlation || model.nonlocal_grid)
+      return false;
+  } else if (!model.user_expression_identity.empty()) {
+    return false;
+  }
   // Detached evidence cannot reopen a product rejected by live preparation.
   // This checks the determinant's occupations, not a display name or a zeroed
   // potential: empty-spin raw-work coefficients remain available to XC users.
@@ -111,13 +125,14 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                          restricted->domain_version == cpu.domain_version));
   }
 #endif
-  const auto* family_metadata = split_hybrid || automatic_libxc || host_range
+  const bool point_program = automatic_libxc || host_range || user_xc;
+  const auto* family_metadata = split_hybrid || point_program
                                     ? nullptr
                                     : semilocal_family_metadata_from_code(model.functional);
-  if (!split_hybrid && !automatic_libxc && !host_range && !family_metadata) return false;
-  const auto family = split_hybrid ? SemilocalFamily::R2scan
-                                   : (automatic_libxc || host_range ? SemilocalFamily::Lda
-                                                                    : family_metadata->family);
+  if (!split_hybrid && !point_program && !family_metadata) return false;
+  const auto family = split_hybrid
+                          ? SemilocalFamily::R2scan
+                          : (point_program ? SemilocalFamily::Lda : family_metadata->family);
   const bool scalable_semilocal =
       family_metadata && family_metadata->component_coefficients_are_native_scales;
   const bool wb97mv = family_metadata && family == SemilocalFamily::Wb97mv;
@@ -141,6 +156,14 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                                   model.semilocal_exchange_scale,
                                   model.semilocal_correlation_scale);
   const bool cuda_scaled_global_hybrid = scalable_semilocal && cuda_matched_global_hybrid;
+  const bool cuda_global_hybrid_cosx =
+      family_metadata && !model.range_correction && !model.nonlocal_correlation &&
+      cosx_ks_fock_matches(fock, family, model.spins, model.semilocal_exchange_scale,
+                           model.semilocal_correlation_scale) &&
+      fock.spec.derivative_order == 1 &&
+      fock.spec.coulomb.approximation == scf::FockApproximation::DensityFitted &&
+      fock.spec.exchange.cosx == public_cosx_v1_spec() && fock.screening_tolerance == 1e-12 &&
+      fock.metric_relative_threshold == 1e-10;
   // Ordinary semilocal K remains Direct-only; global hybrids, regardless of
   // whether their XC is GGA or meta-GGA, use the same exact/DF provider rule.
   const bool cuda_primary_exchange =
@@ -179,7 +202,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
            correction.screening_tolerance == fock.screening_tolerance;
   }();
   const std::uint32_t expected_domain_version =
-      host_range        ? host_range->program->domain_version
+      user_xc           ? user_expression::kDomainVersion
+      : host_range      ? host_range->program->domain_version
       : automatic_libxc ? automatic_entry.program->domain_version
       : split_hybrid    ? split_domain
       : (kCudaR2scanVariational && fock.backend == scf::FockBackend::Cuda &&
@@ -194,8 +218,9 @@ bool valid_model(const KsFinalStateIdentity& identity) {
         (fock.backend == scf::FockBackend::Cuda && model.device >= 0)) ||
       identity.determinant.occupied.size() != model.spins ||
       (fock.spec.spin == scf::FockSpin::Restricted ? 1U : 2U) != model.spins ||
-      fock.precision != scf::FockPrecision::Float64 || fock.spec.derivative_order != 0 ||
-      !fock.spec.coulomb.present || fock.spec.coulomb.coefficient != 1.0 ||
+      fock.precision != scf::FockPrecision::Float64 ||
+      (fock.spec.derivative_order != 0 && !cuda_global_hybrid_cosx) || !fock.spec.coulomb.present ||
+      fock.spec.coulomb.coefficient != 1.0 ||
       (fock.spec.coulomb.approximation != scf::FockApproximation::Exact &&
        fock.spec.coulomb.approximation != scf::FockApproximation::DensityFitted) ||
       fock.spec.coulomb.op != scf::FockOperator::FullRange ||
@@ -208,7 +233,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
       (fock.spec.exchange.present &&
        (fock.spec.exchange.op != scf::FockOperator::FullRange ||
         (fock.spec.exchange.approximation != scf::FockApproximation::Exact &&
-         fock.spec.exchange.approximation != scf::FockApproximation::DensityFitted) ||
+         fock.spec.exchange.approximation != scf::FockApproximation::DensityFitted &&
+         !cuda_global_hybrid_cosx) ||
         fock.spec.exchange.coefficient >= 0)) ||
       (family_metadata && model.nonlocal_correlation &&
        !family_metadata->native_nonlocal_correlation && !revised) ||
@@ -221,8 +247,9 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                    model.grid.partition_iterations != 3 ||
                    (model.nonlocal_grid && model.nonlocal_grid->partition_iterations != 3))) ||
       (!canonical_global_hybrid && !host_split && !wb97mv && !host_range &&
-       (!scalable_semilocal || (fock.backend == scf::FockBackend::Cuda &&
-                                !cuda_scaled_global_hybrid && !cuda_range_exchange)) &&
+       (!scalable_semilocal ||
+        (fock.backend == scf::FockBackend::Cuda && !cuda_scaled_global_hybrid &&
+         !cuda_range_exchange && !cuda_global_hybrid_cosx)) &&
        (model.semilocal_exchange_scale != 1 || model.semilocal_correlation_scale != 1 ||
         (fock.spec.exchange.present && !cuda_primary_exchange && !cuda_range_exchange) ||
         (model.range_correction && !cuda_range_exchange))) ||
@@ -233,7 +260,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
          (!fock.spec.exchange.present ||
           fock.spec.exchange.coefficient !=
               -hybrid.exact_exchange / (model.spins == 1 ? 2.0 : 1.0))) ||
-        (fock.backend == scf::FockBackend::Cuda && !cuda_matched_global_hybrid))))
+        (fock.backend == scf::FockBackend::Cuda && !cuda_matched_global_hybrid &&
+         !cuda_global_hybrid_cosx))))
     return false;
   try {
     if (wb97mv) {
@@ -404,9 +432,11 @@ bool validate_ks_final_state(const KsFinalStateIdentity& current,
                                             candidate.fock_density_generation,
                                             candidate.physical_origin, candidate.spins};
   scf::solver::FinalStateDiagnostic determinant;
-  if (!scf::solver::validate_final_state(
-          current.determinant, overlap, hcore, physical.components.nuclear, physical.density, fock,
-          orbitals, limits, determinant, detail, operations, overlap_root))
+  const auto validate = current.model.spins == 2 && physical.root_followed
+                            ? scf::solver::validate_occupation_ordered_final_state
+                            : scf::solver::validate_final_state;
+  if (!validate(current.determinant, overlap, hcore, physical.components.nuclear, physical.density,
+                fock, orbitals, limits, determinant, detail, operations, overlap_root))
     return false;
   determinant.energy = component_energy;
   determinant.energy_change = 0;

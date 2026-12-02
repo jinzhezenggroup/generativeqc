@@ -1,0 +1,25 @@
+{
+  "shared": {
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "memory_mib": 81559,
+    "nvidia_smi": "595.58.03",
+    "driver": "595.58.03",
+    "driver_reported_cuda": "13.2",
+    "mig": "disabled",
+    "compute_mode": "Default"
+  },
+  "runs": {
+    "tune-v1": {
+      "snapshot_local": "Sat Nov 28 13:13:18 2026",
+      "pci_bus_id": "00000000:AB:00.0",
+      "memory_in_use_mib": 0,
+      "raw_nvidia_smi_sha256": "353aa86cb8896d718691b29c82f429efbeb0cb6af88fd365dfca9ebad427965a"
+    },
+    "measure-v1": {
+      "snapshot_local": "Sat Nov 28 13:38:27 2026",
+      "pci_bus_id": "00000000:CB:00.0",
+      "memory_in_use_mib": 0,
+      "raw_nvidia_smi_sha256": "9d0db0cf88b1fcf3e43c350a698767660cb1e1d641d8d5450af5992a3a5712af"
+    }
+  }
+}
