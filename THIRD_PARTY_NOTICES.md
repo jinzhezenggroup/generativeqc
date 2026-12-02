@@ -154,9 +154,9 @@ see `LICENSES/mstore-Apache-2.0.txt`.
 
 ## xTBloom GFN2-xTB runtime bootstrap
 
-GenerativeQC issue #560 embeds a reviewed source snapshot of xTBloom commit
-`5a67cc59ace94c8296e873503b2ae1298e7c2861` under
-`src/xtb/native/` to provide the first production GFN2-xTB runtime:
+GenerativeQC retains a reviewed source snapshot of xTBloom commit
+`5a67cc59ace94c8296e873503b2ae1298e7c2861` (introduced in issue #560) under
+`src/xtb/native/` for the production GFN2-xTB SCC/runtime boundary:
 intrinsic-basis integrals, H0, ES2/ES3/AES2, generalized eigensolution,
 occupations, Mulliken/multipole state, SCC mixing, repulsion, self-consistent
 D4, spin terms, total energy, and analytic nuclear forces. GenerativeQC compiles the required common/GFN2/CPU-runtime sources from that
@@ -169,7 +169,7 @@ correctness backport from xTBloom #487 that passes CUDA kernel descriptors by
 value rather than launcher-stack reference.
 `src/xtb/native/CUDA_SOURCE_PROVENANCE.json` records the exact source
 set and per-file upstream/vendored hashes. No GFN1 runtime is compiled or
-admitted, and CUDA wheel admission remains a separate gate. The former broad
+admitted, and CUDA wheel admission remains separate from native SDK builds. The former broad
 xTBloom subproject is not restored, and an installed xTBloom library or
 executable is not a runtime dependency. Its GPL-3.0-or-later terms, additional
 CUDA/MKL permission, full third-party notices, and retained license texts ship
@@ -181,9 +181,11 @@ content-qualified dependency edge; repair vendors and collision-renames the
 OpenBLAS cohort into the GenerativeQC wheel. `scipy-openblas32` is a build input only,
 not an end-user Python runtime dependency.
 
-This is a transitional scientific owner: compiler-generated GFN2 pieces from
-#504/#505 are intended to replace duplicated handwritten equations after
-independent qualification, while the GenerativeQC-owned SCC/runtime boundary remains.
+Compiler-generated GFN2 scientific modules (coordination and repulsion, S/D/Q
+primitives, electronic pair Hamiltonian, ES2/ES3/AES2, H0, and spin terms,
+originally planned under #504/#505) are integrated into the production CPU and
+CUDA GFN2 paths, while the GenerativeQC-owned SCC/runtime boundary in
+`src/xtb/native/` remains (see `docs/developer/xtb_native_ownership.md`).
 
 ## GPU4PySCF-aligned MD Coulomb engine
 

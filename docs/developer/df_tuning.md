@@ -38,12 +38,14 @@ conflict cannot silently become a combined winner. Neither tool writes the
 production manifest. Hardware occupancy is not inferred from theoretical
 resource occupancy.
 
-Example from a configured checkout (set the Python environment first):
+Example from a configured checkout (set the Python environment first, supplying
+exported workload profile JSONs such as those described in
+[issue395-df-work](../../benchmarks/results/issue395-df-work/README.md)):
 
 ```bash
 python tools/benchmark_df_derivatives.py \
-  --profile benchmarks/results/issue395-df-work/work/384.json --pair-mode symmetric \
-  --profile benchmarks/results/issue395-df-work/work/768.json --pair-mode packed \
+  --profile <profile-384.json> --pair-mode symmetric \
+  --profile <profile-768.json> --pair-mode packed \
   --directory .artifacts/df-derivatives --nvcc /path/to/cuda/bin/nvcc \
   --generated build/cuda-release/generated \
   --oracle-library build/cpu/libgenerativeqc.so --compile-jobs 2

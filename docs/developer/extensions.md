@@ -40,6 +40,21 @@ Representability and execution support remain separate: constructing an IR does
 not imply that energy, gradients, Hessians, or a particular backend are
 available.
 
+## Custom XC scalar expressions
+
+`generativeqc.extensions.xc` also exposes a restricted string-based scalar XC
+expression surface matching `xc.__all__`:
+
+- `xc.expression` and `xc.expression_program` capture and lower polynomial or
+  semilocal energy-density strings (`UserExpression`, `UserExpressionProgram`)
+  over `rho`, optional `sigma`, and optional `tau`.
+- `xc.compile_expression` compiles a point evaluator (`NativeUserExpression`),
+  and `xc.compile_expression_method` compiles a molecular KS method binding
+  (`CompiledExpressionMethod`) through explicit opt-in compilation.
+
+See the [custom XC scalar expression contract](custom_xc_expressions.md) for
+the grammar, domain checks, bounds, and molecular admission limits.
+
 ## TensorIR
 
 `generativeqc.extensions.tensor` exposes a curated backend-neutral TensorIR subset:
@@ -89,8 +104,10 @@ There is no device-buffer/stream borrowing or silent CPU fallback.
 
 ## Current boundary
 
-The public API supports composition of already-audited XC/method primitives and
-a documented TensorIR subset with explicit CPU and bounded CUDA JIT. It
+The public API supports composition of already-audited XC/method primitives,
+restricted string-declared custom XC scalar expressions
+(`xc.expression` / `xc.compile_expression` / `xc.compile_expression_method`),
+and a documented TensorIR subset with explicit CPU and bounded CUDA JIT. It
 intentionally does not expose arbitrary Python callbacks, an XC expression
 decorator, a third-party plugin loader, or a custom-primitive device ABI. Those features require
 separate versioned contracts rather than leaking current compiler internals.

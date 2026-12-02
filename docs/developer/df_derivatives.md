@@ -238,130 +238,23 @@ binds the complete five-sample, 18-case comparison to the source and original
 optimized objects that include the old response's removal. It retains all four
 energy-plus-force geometry phases and the separate energy-only numerical and
 2% non-regression gates. Independent CPU/libcint/PySCF comparisons, full native
-and Python integration tests and actual-library sanitizer results accompany it.
-Historical opt-in timings below describe their recorded source only.
+and Python integration tests, and actual-library sanitizer results accompany it.
 
-## Historical validation and reproduction
+## Validation and archived evidence
 
-The archive below describes the earlier opt-in implementation at its recorded
-revisions. Reproduce selector comparisons from those checkouts; the current tree
-cannot select the deleted coordinate-wise implementation. These historical
-measurements alone do not establish promotion of the current shared traversal.
+Numerical and integration tests cover arbitrary nonsymmetric weights, mixed
+basis representations, auxiliary shell permutation, shared and independent
+centers, constrained budgets, partial tiles, deterministic repeats, and
+allocation rejection. Complete HF checks compare RHF and UHF against
+independent PySCF energies, analytic forces, and finite differences, including
+auxiliary-only atom motion, replay, and rank-crossing diagnostics.
 
-The raw RTX 5090 archive at
-`benchmarks/results/df-derivatives-rtx5090/` contains 162 fixtures and 67,679
-primitive records. The maximum absolute error over all Cartesian and spherical
-blocks is **3.63e-13**. The emitted header is 715,626 bytes, the raw object is
-1,663,096 bytes, and isolated compilation takes 5.277 seconds. The raw kernel
-uses 244 registers, a 664-byte stack, and no reported spill stores/loads. These
-isolated measurements describe raw derivatives, not complete HF performance.
-
-The numerical gates cover arbitrary nonsymmetric weights, mixed basis
-representations, auxiliary shell permutation, shared and independent centers,
-two constrained budgets, partial tiles, deterministic repeats, and allocation
-rejection. CPU HF weight tests contract against independent raw derivative
-tensors before the corresponding CUDA HF tests. Complete HF checks compare
-both RHF and UHF with the previous response and independent PySCF, including
-energy finite differences, auxiliary-only atom motion, replay, and rank
-crossing diagnostics.
-
-Initial complete integration on Slurm job 9104 passes all 13 native CUDA tests and 116
-Python GPU tests: 27 DF response, 29 one-electron response, 41 checkpoint,
-14 resource-budget and 5 basis-projection cases. The matching CPU build passes
-13 native tests and 156 Python tests. No enabled tier skips tests. Exact
-source and binary hashes, logs and XML reports are recorded under
-`benchmarks/results/df-derivatives-rtx5090/integration/`.
-After review fixes, Slurm job 9107 passes 13 native CUDA tests and 118 Python
-GPU tests, including both accepted selector aliases in 16 resource tests.
-The 131 affected DF/XC/CPKS tests also pass under Python 3.11 with coverage.
-These final reports and exact identities are in `review-integration/`; the
-generated CUDA derivative header is unchanged by the iterative DAG-clone fix.
-
-Reproduction scripts resolve their checkout relative to their own location.
-Set `PYTHON` and optionally `CUDA_HOME`, `NSYS`, `CXX`, and `GENERATIVEQC_LIBRARY` for
-the local environment. Each hardware script creates a fresh directory under
-`/tmp`, named by Slurm job and script, and writes that run's source/binary
-provenance there. Set `OUTPUT_DIR` to choose a different new directory;
-existing directories are rejected so historical records cannot be overwritten.
-The profile runner also regenerates its summary from that run's trace databases.
-Run every hardware script through a finite allocation:
-
-```bash
-srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 \
-  --time=00:20:00 bash benchmarks/results/df-derivatives-rtx5090/gpu-validation.sh
-```
-
-`gpu-benchmarks.sh` compares interleaved complete cold, unchanged, and changed
-geometry endpoints. `gpu-profiles.sh` captures comparable warm replays with
-Nsight Systems. Derivative generation and contraction are fused in one kernel;
-its measured time is reported jointly, without inventing separate stages.
-`gpu-components.sh` compares the full raw, previous source-streamed, and new
-weighted HF responses and records scoped bytes and explicit transfers. Its
-process host high-water includes an allocated CPU oracle, as the field name
-states; it cannot establish the host peak of a tensor-free SCF workflow.
-
-## RTX 5090 endpoint evidence
-
-Five interleaved repeats hold generated one-electron response constant and
-change only the DF response selector. Median complete energy-plus-force
-latencies are milliseconds, shown as reference / generated:
-
-| Workload | DF budget | Cold | Unchanged geometry | Changed geometry |
-| --- | ---: | ---: | ---: | ---: |
-| sp8, batch 3 | default resident | 63.698 / 61.481 | 5.514 / 4.574 | 13.969 / 12.315 |
-| sp8, batch 3 | 1 MiB source | 211.774 / 133.992 | 114.406 / 36.458 | 153.786 / 78.905 |
-| sp8, batch 3 | 4 MiB source | 212.245 / 134.084 | 114.272 / 36.345 | 154.158 / 78.278 |
-| sdf18, batch 1 | 4 MiB source | 261.069 / 131.993 | 157.897 / 39.144 | 229.232 / 113.130 |
-| sp8, batch 1, eight primitives/shell | 1 MiB source | 16948.300 / 8004.180 | 11313.560 / 2366.852 | 15783.557 / 7144.788 |
-
-All paired energy differences are zero and maximum force differences are
-below 1.80e-13 Hartree/Bohr across all five reports. The larger workload exceeds
-the current 16-AO whole-HF resource-inventory capability; its endpoint runs
-without that ledger. Separate component counters still cover its generated
-response allocations.
-
-Component tests use identical arbitrary symmetric densities and Hamiltonians,
-with auxiliary weight caps 3/7 for sp8 and 5/11 for sdf18. Every cap leaves a
-final partial block. Source plans use auxiliary tiles of three and AO-pair
-tiles of one row for both consumers. These deliberately small tiles are
-different from endpoint planner choices; their large streamed speedups must
-not be interpreted as complete-HF speedups. Resident reference timings begin
-with full raw derivative tensors already available. For RHF, generated
-resident contraction takes 0.727 ms versus 0.638 ms on sp8 and 7.074 ms versus
-2.086 ms on sdf18. Generated response staging is bounded: sp8 uses 7,568 /
-11,536 host bytes at 16/64 KiB, while sdf18 uses 43,872 / 74,976 at 64/128 KiB.
-The largest component error is 3.71e-13. The reference component has no scoped
-allocation counters; its `null` resource field does not mean zero storage.
-
-The four Nsight traces each capture five warm calls of three systems. At a
-1 MiB request, generated response reduces complete-call D2H from 1,576,950 to
-241,350 bytes, while H2D rises from 79,360 to 161,920 bytes and explicit stream
-synchronizations rise from 545 to 605. Its fused derivative/contraction kernels
-take 4.176 ms total; raw value generation remains the dominant kernel at
-116.804 ms. In resident mode, H2D falls from 557,940 to 148,980 bytes, D2H
-remains 40,830 bytes, and stream synchronizations rise from 75 to 210. The
-resident fused kernel total is 2.300 ms. These are complete captured windows,
-not counts attributed solely to the DF consumer.
-
-Separate fresh processes measure complete-HF host resident high-water without
-a CPU integral oracle. The six sp8 measurements range from 1079.770 to
-1084.625 MiB, including interpreter, driver and library startup. Candidate and
-reference differ by at most 1.875 MiB; these runs establish no host-peak win.
-Both report owned device peaks of 628,324 bytes in resident mode and 617,130
-bytes in source mode. For sdf18 the process peaks are 1071.918 / 1071.922 MiB;
-whole-HF device-ledger data is explicitly unavailable at that AO dimension.
-
-`provenance.json` and the compressed scientific-source patch preserve the
-measured implementation independently of subsequent integration fixes.
-Those fixes align automatic resource planning with the J/K/response budget
-split, charge UHF spin staging, preserve structured resource exceptions, and
-invalidate retained plans when the metric cutoff changes. Their validation
-is archived separately and does not overwrite performance provenance.
-
-At these archived revisions the generated path remained opt-in. The artificial
-small workloads supported integration, but did not establish the broader
-real-molecule promotion gate. Direct-HF and one-electron derivatives have separate
-promotion requirements.
+The compact archived RTX 5090 summary and Nsight profile CSVs from the earlier
+opt-in qualification remain under
+[`benchmarks/results/df-derivatives-rtx5090/raw-summary.json`](../../benchmarks/results/df-derivatives-rtx5090/raw-summary.json)
+(162 fixtures, 67,679 primitive records, maximum error 3.63e-13). Those
+historical snapshots describe their recorded revision only; the retired
+coordinate-wise selector no longer exists in the current tree.
 
 When live free memory is smaller than the desired reservation, automatic DF
 planning retains its half-free fallback and reports the actual reservation,

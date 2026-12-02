@@ -24,8 +24,8 @@ site's scheduler and preserve its assigned device visibility.
 
 ```python
 from pathlib import Path
-from generativeqc_compiler.integral.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.integral.cuda_target import cuda_target_info
+from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generativeqc_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.tensor.cuda_plan import plan_cuda, Reservations
 from generativeqc_compiler.tensor.cuda_execute import compile_cuda, PreparedCuda
 from generativeqc_compiler.tensor.examples import example_cases

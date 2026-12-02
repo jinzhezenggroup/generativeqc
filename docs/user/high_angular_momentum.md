@@ -61,29 +61,17 @@ closed before code emission.
   planner derives its scratch bound from the supplied orbital/auxiliary l.
 * The production DF Rys root and axis tables remain through f. Opt-in g DF
   component DAGs require `subset_wick`. No larger root family is guessed.
-* On measured implementation commit `1c551ddb46bdf377fcae573eb5e9ca746af0d081`,
-  the generic g-s-s-s four-center `xxxx` component was executed on an allocated
-  RTX 4090 (compute capability 8.9, driver 550.163.01) with CUDA 12.9.86. The
-  `sm_89` build took 2.074 s, produced 50,160 B of source and a 1,210,768 B
-  shared object, and PTXAS reported 128 registers, a 48 B stack frame, zero
-  spills, 0 B shared memory and 0 B local memory. Six selected high-l CUDA numerical gates passed, including the
-  existing S/T/V/DF cases. This is resource and numerical qualification for the
-  opt-in scalar route, not a complete CUDA molecular endpoint or production
-  promotion.
-  The later candidate head `af5313627c178ab4a1cd791093dff8dc6e5f6c92`
-  could not be re-executed on a GPU because current qz 4090/H200 notebook
-  requests were unschedulable under the available node-memory/priority
-  constraints. The measured `1c551ddb` implementation and final candidate are
-  byte-identical in the bounded emitter, four-center component builder and
-  high-angular test source; this is retained as source-equivalence evidence,
-  not reported as a final-head rerun.
-* The matching CPU qualification rebuilt the native library from the same
-  source and ran the high-angular suite with molecular gates enabled: 38 passed
-  and 6 CUDA-only cases skipped. Loaded orbital-g HeH+ RHF remained within
-  6.15e-11 Hartree/Bohr of PySCF forces; g-auxiliary DF-RHF remained within
-  1.92e-13 Hartree/Bohr. The detailed snapshot is in
-  `benchmarks/results/high-angular-170-four-center/` and the catalog-retention
-  rationale is recorded in the linked Agent Note.
+* Qualification covers both the CPU reference molecular endpoints (orbital-g
+  HeH+ RHF and g-auxiliary DF-RHF energies and analytic forces checked against
+  independent PySCF) and the opt-in bounded CUDA scalar component emitter
+  (S/T/V, DF, and four-center g components). Detailed qualification snapshots
+  are archived in
+  [`benchmarks/results/high-angular-170-four-center/`](../../benchmarks/results/high-angular-170-four-center/README.md),
+  and the catalog-retention rationale is recorded in the
+  [architecture note](../../.agents/notes/implemented/architecture/2026-09-22-generic-high-l-four-center.md).
+  These gates verify numerical correctness and bounded resource usage for the
+  opt-in scalar route; they do not establish a complete CUDA molecular g
+  endpoint or production profile promotion.
 
 ## Opt-in generated components
 

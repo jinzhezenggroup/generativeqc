@@ -38,7 +38,6 @@ exclude_patterns = [
     "Thumbs.db",
     ".DS_Store",
     "AGENTS.md",
-    "superpowers/**",
 ]
 
 html_theme = "sphinx_book_theme"

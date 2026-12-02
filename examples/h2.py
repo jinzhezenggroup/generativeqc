@@ -1,11 +1,13 @@
 from generativeqc import Calculator
 
-calculator = Calculator(method="rhf", basis="sto-3g", device="cuda")
+# Set device="cuda" to run on a CUDA installation.
+calculator = Calculator(method="rhf", basis="sto-3g", device="cpu")
 result = calculator.singlepoint(
     [
         ("H", (0.0, 0.0, -0.7)),
         ("H", (0.0, 0.0, 0.7)),
-    ]
+    ],
+    properties=("energy", "forces"),
 )
 
 print(f"energy = {result.energy:.12f} Eh")

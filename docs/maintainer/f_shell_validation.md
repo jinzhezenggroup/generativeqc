@@ -14,7 +14,8 @@ Selection is reported explicitly; validation does not silently alter dispatch
 or mechanically promote 34 classes.
 
 The provenance audit traces FPPS selection to commit
-`c0683c5b0a66b6330d16117ab8a4dd812956843b`. Its `docs/shell_codegen.md` records
+`c0683c5b0a66b6330d16117ab8a4dd812956843b`. Its historical `docs/shell_codegen.md`
+(now maintained at [shell codegen](../developer/shell_codegen.md)) records
 water/def2-TZVP profiling, a 2.27x isolated speedup, 15-sample endpoint speedups
 of 1.0022x/1.0054x/1.0060x at batches 1/4/8, and a maximum force difference of
 7.17e-13 hartree/bohr. This historical reason for selection is preserved; it

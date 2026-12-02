@@ -2845,11 +2845,28 @@ CUDA execution. Finite differences and reference evaluators are test oracles onl
 
 ## Qualified execution boundary
 
-The linked LDA/PBE CPU domain is Direct all-electron closed-shell FP64 with
-Cartesian or real-spherical AOs. The Python compatibility path remains Cartesian.
-Canonical CUDA LDA/PBE/PBE0/B3LYP use the native RKS/UKS domain above.
-Canonical WB97M-V additionally admits the spin, representation, backend,
-fitting and ECP domains described here, subject to their resource, quadrature
-and fixed-branch gates. The CPU fitted path still requires full rank. Other
-functional families and mixed precision are not inferred from generated
-component kernels.
+The authoritative public support matrix is in the
+[Hessians user guide](../user/hessians.md#supported-methods) and
+[Python execution contracts](../reference/python_execution_contracts.md).
+Summarizing the shipped domains:
+
+- **CPU Direct FP64**: Linked native CPU owners cover canonical all-electron
+  LDA and PBE RKS/UKS (with optional uncut two-body D3(BJ), ATM off, for PBE),
+  canonical all-electron PBE0 and B3LYP RKS/UKS (with optional uncut two-body
+  D3(BJ), ATM off), and scalar ECPs for linked canonical B3LYP RKS/UKS, in
+  Cartesian or real-spherical AOs. The Python compatibility paths additionally
+  cover bare Cartesian LDA/PBE RKS and all-electron PBE0 RKS / B3LYP RKS/UKS
+  semilocal compositions with full-range exchange coefficients in `(0, 1]` and
+  optional uncut two-body D3(BJ).
+- **CUDA native AOT**: Linked CUDA stationary endpoints cover canonical
+  strict-FP64 LDA, PBE, PBE0, and B3LYP RKS/UKS (Direct or CUDA DF,
+  all-electron or scalar semilocal ECPs), range-separated PBE compositions,
+  named D3/D4 corrections, r²SCAN / r²SCAN-3c / r²SCAN+rVV10, and opt-in
+  M06-2X / MN15 builds, subject to linked AOT inventory and resource gates.
+- **Canonical ωB97M-V**: Both CPU and CUDA admit RKS/UKS, Cartesian and
+  real-spherical AOs through f, Direct/DF, and all-electron/scalar-semilocal
+  ECPs in strict FP64, subject to resource, quadrature, and fixed-branch gates.
+  The CPU fitted path requires full rank and exact LR exchange.
+
+Other functional families and lower-precision physical Hessian arithmetic are
+not inferred from generated component kernels.
