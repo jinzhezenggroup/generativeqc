@@ -71,7 +71,8 @@ HostKsResponse::HostKsResponse(const VerifiedKsFinalState& state, const core::Sy
                                const scf::PreparedFockPlan& fock, HostGgaResponseShape grid_shape,
                                std::string_view method_identity, HostGgaTileReader reader,
                                ValidateCurrent validate_current, std::size_t max_numeric_bytes,
-                               double minimum_orbital_gap, bool recycle_rhs_groups)
+                               double minimum_orbital_gap, bool recycle_rhs_groups,
+                               const host_hessian_aot::MethodBinding* user_method)
     : state_(state),
       system_(system),
       fock_(fock),
@@ -80,7 +81,7 @@ HostKsResponse::HostKsResponse(const VerifiedKsFinalState& state, const core::Sy
       shape_(grid_shape),
       max_numeric_bytes_(max_numeric_bytes),
       recycle_rhs_groups_(recycle_rhs_groups) {
-  const auto* binding = host_hessian_aot::find_method(method_identity);
+  const auto* binding = user_method ? user_method : host_hessian_aot::find_method(method_identity);
   const auto& model = identity_.model;
   const auto& strategy = identity_.determinant.model;
   // The semilocal binding is for canonical unscaled J-only KS, not a
@@ -102,6 +103,9 @@ HostKsResponse::HostKsResponse(const VerifiedKsFinalState& state, const core::Sy
       strategy.precision != scf::FockPrecision::Float64 || strategy != fock_.strategy() ||
       model.version != 1 || model.functional != binding->functional ||
       model.scf_domain_version != binding->scf_domain || model.spins != binding->spins ||
+      (user_method &&
+       (binding->point_domain != host_hessian_aot::PointDomain::user_lda_rks ||
+        !binding->user_lda || binding->identity != model.user_expression_identity)) ||
       model.spins != shape_.spins || model.device != -1 || model.range_correction ||
       model.nonlocal_correlation ||
       strategy.spec.coulomb.approximation != scf::FockApproximation::Exact ||
@@ -180,7 +184,7 @@ HostKsResponse::HostKsResponse(const VerifiedKsFinalState& state, const core::Sy
   }
   xc_ = std::make_unique<HostGgaXcResponse>(
       shape_, xc_bytes, density_, binding->xc_identity, binding->coefficient_response_identity,
-      std::move(reader), [this] { validate(); }, binding->point_domain);
+      std::move(reader), [this] { validate(); }, binding->point_domain, binding->user_lda);
   auto spin_reference = reference_;
   if (restricted) {
     std::transform(density_.begin(), density_.end(), half_density_.begin(),

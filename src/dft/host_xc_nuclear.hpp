@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "dft/host_grid_geometry.hpp"
+#include "dft/host_hessian_aot.hpp"
 
 namespace generativeqc::dft {
 
@@ -41,7 +42,8 @@ class HostGgaNuclearXc {
 
   HostGgaNuclearXc(HostGridGeometry& geometry, std::size_t spins, std::span<const double> density,
                    std::string_view method_identity, HostGgaNuclearPlan limits,
-                   std::function<void()> validate_current);
+                   std::function<void()> validate_current,
+                   const host_hessian_aot::MethodBinding* user_method = nullptr);
   ~HostGgaNuclearXc();
   HostGgaNuclearXc(const HostGgaNuclearXc&) = delete;
   HostGgaNuclearXc& operator=(const HostGgaNuclearXc&) = delete;

@@ -124,6 +124,7 @@ def compile_expression_method(
     cache: str | Path,
     spin: str = "unpolarized",
     cuda_compiler: CudaCompilerAdapter | None = None,
+    response_order: int = 1,
 ) -> CompiledExpressionMethod:
     """Explicitly compile a semilocal expression for native RKS or UKS.
 
@@ -131,6 +132,7 @@ def compile_expression_method(
     program supplies the electronic Fock and moving-grid nuclear forces. Pass
     ``cuda_compiler`` to also emit a device point module; the native build and
     prepared system must separately admit CUDA energy or analytic forces.
+    ``response_order=2`` also compiles the smooth LDA response leaf for CPU RKS.
     """
     from generativeqc_compiler.method.spec import MethodIR, UserExpressionXCPrimitive
     from generativeqc_compiler.xc.user_expression_native import (
@@ -140,8 +142,15 @@ def compile_expression_method(
 
     primitive = UserExpressionXCPrimitive(formula)
     graph = MethodIR(formula.name, spin, (primitive,))
+    if type(response_order) is not int or response_order not in (1, 2):
+        raise ValueError("molecular XC response order must be 1 or 2")
+    if response_order == 2 and (spin != "unpolarized" or cuda_compiler is not None):
+        raise ValueError("molecular XC second order is limited to CPU RKS")
     program = expression_program(formula, order=1)
-    artifact = compile_ks_point(program, compiler=compiler, cache=cache)
+    response = expression_program(formula, order=2) if response_order == 2 else None
+    artifact = compile_ks_point(
+        program, compiler=compiler, cache=cache, response=response
+    )
     cuda = (
         compile_ks_cuda_point(program, compiler=cuda_compiler, cache=cache)
         if cuda_compiler is not None
@@ -153,6 +162,7 @@ def compile_expression_method(
         artifact.metadata["binary_sha256"],
         cuda.library if cuda else None,
         cuda.metadata["binary_sha256"] if cuda else None,
+        response_order,
     )
 
 

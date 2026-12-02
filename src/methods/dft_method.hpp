@@ -18,7 +18,8 @@
 
 namespace generativeqc::dft {
 class AoBasis;
-}
+struct SemilocalPointProgram;
+}  // namespace generativeqc::dft
 namespace generativeqc::scf {
 class PreparedFockPlan;
 }
@@ -104,6 +105,7 @@ struct KsHostDerivativeSources {
   const dft::AoBasis* basis{};
   const dft::MolecularGrid* grid{};
   const named_ks::Dispersion* dispersion{};
+  const dft::SemilocalPointProgram* user_point{};
 };
 
 /** Authenticate the exact token before borrowing; every failure clears output.

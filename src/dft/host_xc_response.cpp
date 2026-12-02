@@ -121,16 +121,19 @@ HostGgaXcResponse::HostGgaXcResponse(HostGgaResponseShape shape, std::size_t bud
                                      std::string_view coefficient_response_identity,
                                      HostGgaTileReader reader,
                                      std::function<void()> validate_current,
-                                     host_hessian_aot::PointDomain domain)
+                                     host_hessian_aot::PointDomain domain, UserLdaResponse user_lda)
     : shape_(shape),
       density_(density),
       domain_(domain),
+      user_lda_(user_lda),
       reader_(std::move(reader)),
       validate_current_(std::move(validate_current)) {
   const auto bytes = workspace_bytes(shape);
   if (bytes > budget_bytes) throw std::length_error("host XC response scratch budget exceeded");
   if (density.size() != matrix_elements(shape) || !density.data() || !reader_ || !validate_current_)
     throw std::invalid_argument("host XC response requires density and live grid/state owners");
+  if (static_cast<bool>(user_lda_) != (domain_ == host_hessian_aot::PointDomain::user_lda_rks))
+    throw std::invalid_argument("host XC response requires an exact user-LDA binding");
   if (domain_ != host_hessian_aot::PointDomain::linked_ad) {
     if (shape.spins != host_hessian_aot::physical_spins(domain_) || !xc_identity.empty() ||
         !coefficient_response_identity.empty())
@@ -379,6 +382,8 @@ void HostGgaXcResponse::apply_batch(std::span<const double> directions, std::spa
         else
           evaluate_physical.template operator()<4>(
               [this](const auto& field, const auto& direction) {
+                if (user_lda_)
+                  return host_hessian_point::user_lda_point(user_lda_, field, direction).second;
                 return host_hessian_point::response(domain_, field, direction);
               });
       } else {

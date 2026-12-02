@@ -92,7 +92,7 @@ def emit_native(program: UserExpressionProgram) -> tuple[str, dict]:
 
 
 def _validate_molecular_program(program: UserExpressionProgram) -> None:
-    """A molecular formula must have vacuum energy zero and finite first derivatives."""
+    """A molecular formula must have vacuum energy zero and finite derivatives."""
     graph, roots = program.scalar_graph()
     if program.expression.language == "semilocal":
         require_physical_domain(graph, roots, program.features)
@@ -103,15 +103,53 @@ def _validate_molecular_program(program: UserExpressionProgram) -> None:
         raise ValueError("molecular user XC derivatives must be finite at vacuum")
 
 
+def _lda_response_source(program: UserExpressionProgram) -> list[str]:
+    """Emit ordered, nonsingular order-two rho derivatives for the native owner."""
+    if program.order != 2 or program.expression.ingredients != ("rho",):
+        raise ValueError("molecular XC response requires order-two LDA")
+    if program.expression.language != "polynomial":
+        raise ValueError(
+            "molecular XC response requires a smooth bounded LDA polynomial"
+        )
+    graph, roots = program.scalar_graph()
+    require_physical_domain(graph, roots, program.features)
+    _validate_molecular_program(program)
+    return [
+        'extern "C" bool xc_user_expression_lda_response_v1(',
+        "    const double rho[2], double output[6]) noexcept {",
+        "  if (!rho || !output || !std::isfinite(rho[0]) || !std::isfinite(rho[1]) ||",
+        "      rho[0] < 0.0 || rho[1] < 0.0) return false;",
+        "  double values[6]{};",
+        *_scalar_body(program),
+        "  for (unsigned row = 0; row != 6; ++row)",
+        "    if (!std::isfinite(values[row])) return false;",
+        "  for (unsigned row = 0; row != 6; ++row) output[row] = values[row];",
+        "  return true;",
+        "}",
+    ]
+
+
 def compile_ks_point(
-    program: UserExpressionProgram, *, compiler: CppCompilerAdapter, cache: str | Path
+    program: UserExpressionProgram,
+    *,
+    compiler: CppCompilerAdapter,
+    cache: str | Path,
+    response: UserExpressionProgram | None = None,
 ) -> CudaArtifact:
-    """Build the dedicated CPU molecular point ABI outside SCF preparation."""
+    """Build an explicit CPU point artifact with an optional LDA response leaf."""
     if type(program) is not UserExpressionProgram or program.order != 1:
         raise TypeError("KS requires an order-one user-expression program")
     if not isinstance(compiler, CppCompilerAdapter):
         raise TypeError("KS requires a C++ compiler adapter")
     _validate_molecular_program(program)
+    if (
+        response is not None
+        and response.expression.identity != program.expression.identity
+    ):
+        raise ValueError(
+            "molecular XC response expression identity differs from the SCF point"
+        )
+    response_source = _lda_response_source(response) if response is not None else []
     mask = {2: 1, 5: 7, 7: 15}[len(program.features)]
     source = "\n".join(
         [
@@ -128,6 +166,7 @@ def compile_ks_point(
             *_scalar_body(program),
             "  });",
             "}",
+            *response_source,
             "",
         ]
     )

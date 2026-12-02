@@ -256,11 +256,30 @@ def linked_method(library: Any, method_identity: str) -> bool:
     return version() == 1 and query(method_identity.encode("ascii")) == 1
 
 
+def compiled_expression_available(library: Any) -> bool:
+    """Inspect the package without loading an expression or preparing SCF."""
+    query = getattr(
+        library, "generativeqc_internal_user_xc_cpu_hessian_available_v1", None
+    )
+    if query is None:
+        return False
+    query.argtypes, query.restype = [], ct.c_uint32
+    return query() == 1
+
+
 def preflight(calculator: Calculator) -> None:
     """Authenticate linked electronic and complete correction selectors before SCF."""
     if calculator._device_name != "cpu":
         raise NotImplementedError("native CPU Hessian requires a CPU prepared owner")
     library = calculator._library
+    if calculator._compiled_user_xc is not None:
+        if not calculator._native_cpu_second_order or not compiled_expression_available(
+            library
+        ):
+            raise NotImplementedError("native CPU user XC second order is unavailable")
+        # A local artifact has no catalog selector. Execute authenticates it
+        # using the ready batch and its exact accepted determinant instead.
+        return
     version = getattr(library, "generativeqc_ks_hessian_cpu_version_v1", None)
     query = getattr(library, "generativeqc_ks_hessian_cpu_method_v1", None)
     if (
@@ -985,7 +1004,7 @@ def run_native_cpu(
     check_integral_cap = options.integral_bytes != _DEFAULT_INTEGRAL_BYTES and hasattr(
         calculator._library, "generativeqc_ks_hessian_cpu_minimum_bytes_v1"
     )
-    if (
+    if calculator._compiled_user_xc is None and (
         calculator._resource_budget is not None
         or numeric_budget_bytes is not None
         or response_budget_bytes is not None

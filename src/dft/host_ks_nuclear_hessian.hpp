@@ -74,8 +74,8 @@ class HostKsNuclearHessian {
   HostKsNuclearHessian(const VerifiedKsFinalState& state, const core::System& system,
                        const scf::PreparedFockPlan& fock, HostGridColumnGeometry& geometry,
                        std::string_view method_identity, std::optional<dispersion::D3Parameters> bj,
-                       HostKsHessianLimits limits,
-                       HostKsResponse::ValidateCurrent validate_current);
+                       HostKsHessianLimits limits, HostKsResponse::ValidateCurrent validate_current,
+                       const host_hessian_aot::MethodBinding* user_method = nullptr);
   ~HostKsNuclearHessian();
   HostKsNuclearHessian(const HostKsNuclearHessian&) = delete;
   HostKsNuclearHessian& operator=(const HostKsNuclearHessian&) = delete;

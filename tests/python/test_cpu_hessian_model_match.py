@@ -57,6 +57,7 @@ def test_preflight_uses_native_total_pair_without_rechecking_individual_links(
 
     stub = SimpleNamespace(
         _device_name="cpu",
+        _compiled_user_xc=None,
         _library=linked_library,
         ks_options=SimpleNamespace(method_ir=resolve_method("B3LYP")),
         method_ir=corrected.method_ir,

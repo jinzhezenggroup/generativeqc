@@ -86,6 +86,23 @@ def generate(payload: dict) -> str:
         + json.dumps(projection)
         + ";\n"
     )
+    # The integral graph does not use the semilocal formula. Reuse a linked
+    # restricted, Coulomb-only map without borrowing its method identity.
+    rks_j_only_key = next(
+        (
+            key
+            for key, method in methods.items()
+            if method.spin == "unpolarized"
+            and tuple(primitive.kind for primitive in method.primitives)
+            == ("semilocal_xc",)
+        ),
+        "",
+    )
+    source += (
+        "inline constexpr std::string_view rks_j_only_map_key = "
+        + json.dumps(rks_j_only_key)
+        + ";\n"
+    )
     source += (
         "inline std::string_view method_map_key(std::string_view identity, "
         "std::size_t spins) noexcept {\n"

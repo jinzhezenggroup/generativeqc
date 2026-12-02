@@ -1428,7 +1428,12 @@ class KsPreparedState final : public KsSingleOwnerPort {
       detail = "native CPU derivative sources have a stale final-state token";
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     }
-    output = {&system_, &fock_, &basis_, &grid_, &execution_plan_.dispersion};
+    output = {&system_,
+              &fock_,
+              &basis_,
+              &grid_,
+              &execution_plan_.dispersion,
+              execution_plan_.user_point.get()};
     detail.clear();
     return GENERATIVEQC_STATUS_SUCCESS;
   }

@@ -83,6 +83,9 @@ std::shared_ptr<const generativeqc::dft::SemilocalPointProgram> load_user_point(
                                "compiled user XC point ABI or expression identity mismatch");
   owner->program = {"user-expression semilocal polynomial", actual, artifact.ingredient_mask,
                     dft::user_expression::kDomainVersion, evaluate};
+  if (device < 0 && artifact.ingredient_mask == 1)
+    owner->program.lda_response = reinterpret_cast<dft::UserLdaResponse>(
+        dlsym(owner->library.get(), "xc_user_expression_lda_response_v1"));
   if (device >= 0) {
 #if GENERATIVEQC_HAS_CUDA
     if (!artifact.cuda_path || artifact.cuda_path[0] != '/')

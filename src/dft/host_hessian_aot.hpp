@@ -5,6 +5,8 @@
 #include <span>
 #include <string_view>
 
+#include "dft/xc_user_expression_ks_abi.hpp"
+
 namespace generativeqc::dft::host_hessian_aot {
 
 /** Allocation-free linked CPU scalar AD, not a complete Hessian capability.
@@ -38,6 +40,7 @@ enum class PointDomain {
   scaled_pbe0_uks,
   pbe_uks,
   lda_uks,
+  user_lda_rks,
 };
 
 /** Physical fields have four Cartesian components per density block. */
@@ -52,7 +55,8 @@ constexpr std::size_t physical_spins(PointDomain domain) noexcept {
 /** The canonical semilocal bindings use unit XC scales and no Fock exchange. */
 constexpr bool semilocal_only(PointDomain domain) noexcept {
   return domain == PointDomain::lda_rks || domain == PointDomain::pbe_rks ||
-         domain == PointDomain::pbe_uks || domain == PointDomain::lda_uks;
+         domain == PointDomain::pbe_uks || domain == PointDomain::lda_uks ||
+         domain == PointDomain::user_lda_rks;
 }
 
 /** One complete fixed-grid scalar closure bound to native KS model metadata.
@@ -71,9 +75,18 @@ struct MethodBinding {
   /** Optional independent frozen-energy mixed closure; not response or assembly. */
   std::string_view energy_mixed_identity;
   PointDomain point_domain{PointDomain::linked_ad};
+  /** Only set on a binding borrowed from an authenticated user artifact. */
+  UserLdaResponse user_lda{};
 };
 
 std::span<const MethodBinding> method_bindings() noexcept;
 const MethodBinding* find_method(std::string_view identity) noexcept;
+
+/** User LDA reuses the spin-only Direct integral maps without assuming the
+ * identity of a named XC method. */
+inline constexpr std::string_view kDirectRksJOnly = "direct/full-range/rks-j-v1";
+inline std::string_view integral_map_identity(const MethodBinding& method) noexcept {
+  return method.point_domain == PointDomain::user_lda_rks ? kDirectRksJOnly : method.identity;
+}
 
 }  // namespace generativeqc::dft::host_hessian_aot

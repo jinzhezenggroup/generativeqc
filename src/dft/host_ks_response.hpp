@@ -66,7 +66,8 @@ class HostKsResponse {
                  const scf::PreparedFockPlan& fock, HostGgaResponseShape grid_shape,
                  std::string_view method_identity, HostGgaTileReader reader,
                  ValidateCurrent validate_current, std::size_t max_numeric_bytes,
-                 double minimum_orbital_gap = 1e-12, bool recycle_rhs_groups = false);
+                 double minimum_orbital_gap = 1e-12, bool recycle_rhs_groups = false,
+                 const host_hessian_aot::MethodBinding* user_method = nullptr);
 
   [[nodiscard]] std::size_t dimension() const noexcept { return dimension_; }
   [[nodiscard]] HostKsResponseResources resources(const response::GmresOptions& options,

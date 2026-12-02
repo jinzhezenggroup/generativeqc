@@ -98,6 +98,7 @@ def compile_method(
         ingredients: tuple[str, ...] = ("rho",),
         cuda_compiler: CudaCompilerAdapter | None = None,
         language: str = "polynomial",
+        response_order: int = 1,
     ) -> xc.CompiledExpressionMethod:
         return xc.compile_expression_method(
             xc.expression(formula, ingredients=ingredients, language=language),
@@ -105,9 +106,133 @@ def compile_method(
             cache=cache,
             spin=spin,
             cuda_compiler=cuda_compiler,
+            response_order=response_order,
         )
 
     return build
+
+
+def test_compiled_lda_response_leaf(compile_method: Callable) -> None:
+    """Compare the native ABI with hand derivatives at vacuum and spin boundaries."""
+    formula = "rho_a**3/4 - rho_a*rho_b/3 + rho_b**2/7"
+    first_order = compile_method(formula=formula)
+    second_order = compile_method(formula=formula, response_order=2)
+    assert first_order.method_ir.identity == second_order.method_ir.identity
+    assert first_order._binary_sha256 != second_order._binary_sha256
+    library = ctypes.CDLL(str(second_order._path))
+    evaluate = library.xc_user_expression_lda_response_v1
+    evaluate.argtypes = [ctypes.POINTER(ctypes.c_double)] * 2
+    evaluate.restype = ctypes.c_bool
+    for alpha, beta in [(0.0, 0.0), (0.7, 0.0), (0.0, 0.8), (0.3, 0.9)]:
+        rho = (ctypes.c_double * 2)(alpha, beta)
+        values = (ctypes.c_double * 6)()
+        assert evaluate(rho, values)
+        np.testing.assert_allclose(
+            values[:],
+            [
+                alpha**3 / 4 - alpha * beta / 3 + beta**2 / 7,
+                3 * alpha**2 / 4 - beta / 3,
+                -alpha / 3 + 2 * beta / 7,
+                1.5 * alpha,
+                -1 / 3,
+                2 / 7,
+            ],
+            atol=1e-15,
+            rtol=0.0,
+        )
+    sentinel = (ctypes.c_double * 6)(*[8.0] * 6)
+    for invalid in [-1.0, np.nan, np.inf, 1e300]:
+        assert not evaluate((ctypes.c_double * 2)(invalid, 0.0), sentinel)
+        assert sentinel[:] == [8.0] * 6
+
+
+def test_molecular_lda_response_refuses_unqualified_input(
+    compile_method: Callable,
+) -> None:
+    with pytest.raises(ValueError, match="smooth bounded LDA polynomial"):
+        compile_method(formula=SLATER, language="semilocal", response_order=2)
+    with pytest.raises(ValueError, match="order-two LDA"):
+        compile_method(
+            formula=FORMULA + SIGMA, ingredients=("rho", "sigma"), response_order=2
+        )
+    with pytest.raises(ValueError, match="CPU RKS"):
+        compile_method(spin="polarized", response_order=2)
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_user_lda_analytic_hvp_and_hessian(
+    compile_method: Callable, moved: bool
+) -> None:
+    """Compare analytic native columns with independently reconverged forces."""
+    from generativeqc._native_cpu_hessian import (
+        compiled_expression_available,
+        execute_batch,
+    )
+
+    if not compiled_expression_available(_native.load_library()):
+        pytest.skip("requires the native host expression Hessian owner")
+    formula = f"({FORMULA}) + (rho_a**3 + rho_b**3)/900"
+    second_order = compile_method(formula=formula, response_order=2)
+    first_order = compile_method(formula=formula)
+    basis = resolve_record(_native.load_library(), "sto-3g", "cartesian")
+    calculator = Calculator(method=second_order, basis=basis, density_tolerance=1e-10)
+    force_only = Calculator(method=first_order, basis=basis, density_tolerance=1e-10)
+    elements = ("He", "H")
+    geometry = np.array([(0.12, -0.19, 0.04), (0.31, 0.18, 1.78)])
+    if moved:
+        geometry += 4 * GEOMETRY_SHIFT[: len(elements)]
+    direction = np.array([[0.28, -0.31, 0.13], [0.17, 0.09, -0.52]])
+
+    def atoms(positions: np.ndarray) -> list:
+        return list(zip(elements, positions, strict=True))
+
+    def forces(positions: np.ndarray) -> np.ndarray:
+        with force_only.prepare_batch(
+            [atoms(positions)], charges=[1], warm_start=False
+        ) as batch:
+            item = batch.execute(properties=("energy", "forces"), strict=True).items[0]
+            assert item.converged
+            return item.forces
+
+    step = 2e-4
+    numeric = (
+        forces(geometry - step * direction) - forces(geometry + step * direction)
+    ) / (2 * step)
+    hvp = calculator.hessian_vector_product(atoms(geometry), direction, charge=1)
+    np.testing.assert_allclose(hvp.value, numeric, atol=2e-6, rtol=0)
+    assert hvp.diagnostics["response_residual_norm"] < 2e-10
+    assert hvp.diagnostics["response_xc_point_visits"] > 0
+    assert hvp.diagnostics["assembly_scope"] == "complete-native-response"
+
+    if moved:
+        initial = geometry - 4 * GEOMETRY_SHIFT[: len(elements)]
+        with calculator.prepare_batch(
+            [atoms(initial)], charges=[1], warm_start=False
+        ) as batch:
+            batch.execute(properties=("energy",), strict=True)
+            batch.execute([geometry], properties=("energy",), strict=True)
+            replay = execute_batch(
+                calculator,
+                batch,
+                calculator._checked_rks_second_order_atoms(
+                    atoms(geometry), multiplicity=1, endpoint="hvp"
+                ),
+                charge=1,
+                multiplicity=1,
+                direction=direction,
+            )
+            np.testing.assert_allclose(replay.value, hvp.value, atol=2e-10, rtol=0)
+
+    matrix = calculator.hessian(atoms(geometry), charge=1).matrix
+    np.testing.assert_allclose(matrix, matrix.T, atol=2e-9, rtol=0)
+    np.testing.assert_allclose(
+        matrix @ direction.ravel(), hvp.value.ravel(), atol=2e-10, rtol=0
+    )
+    np.testing.assert_allclose(
+        matrix @ np.tile(np.eye(3), (len(elements), 1)), 0, atol=2e-8, rtol=0
+    )
+    with pytest.raises(NotImplementedError, match="does not expose public hvp"):
+        force_only.hessian_vector_product(atoms(geometry), direction, charge=1)
 
 
 def _independent_reference(
