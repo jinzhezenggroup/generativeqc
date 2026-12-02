@@ -3709,56 +3709,20 @@ class KsPreparedBatch final : public PreparedBatch,
   }
 
   bool audit_eligible(std::size_t index) const noexcept {
-    const bool unrestricted = ks_is_unrestricted(execution_plan_);
-    const auto& dispersion = execution_plan_.dispersion;
-    const bool supported_dispersion =
-        dispersion.kind == 0 || ((dispersion.kind == 1 || dispersion.kind == 2) &&
-                                 dispersion.s9 == 0.0 && dispersion.composite_profile == 0);
-    if (index >= systems_.size() || backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
-        !warm_enabled_ || execution_plan_.spin_channels != (unrestricted ? 2u : 1u) ||
-        execution_plan_.range_exchange || execution_plan_.nonlocal_correlation ||
-        execution_plan_.d4_correction || !supported_dispersion ||
-        execution_plan_.automatic_program || execution_plan_.automatic_restricted_program ||
-        execution_plan_.generated_split_hybrid || execution_plan_.full_range_exchange != 0.0 ||
-        execution_plan_.short_range_exchange != 0.0 || execution_plan_.long_range_exchange != 0.0 ||
-        execution_plan_.range_omega != 0.0 ||
-        (execution_plan_.semilocal_family != dft::SemilocalFamily::Lda &&
-         execution_plan_.semilocal_family != dft::SemilocalFamily::Pbe) ||
-        ks_xc_functional_code(execution_plan_) !=
-            dft::semilocal_family_code(execution_plan_.semilocal_family) ||
-        options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
-        options_.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
-        // Rebuild only deterministic native Hückel starts; never copy a candidate density.
-        (options_.preliminary_guess &&
-         options_.preliminary_guess->kind != scf::initial_guess::PreliminaryKind::Huckel) ||
-        options_.incremental_direct_jk || options_.incremental_direct_jk_auto || options_.hooks ||
-        options_.reference_provider_initialization ||
+    if (index >= systems_.size() ||
+        (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE && backend_ != GENERATIVEQC_BACKEND_CUDA) ||
+        !warm_enabled_ || !options_.resolved_fock_build || options_.nonlocal_grid ||
+        options_.hooks || options_.reference_provider_initialization ||
         options_.reference_provider_initialization_intent ||
-        options_.reference_provider_initialization_owner || options_.nonlocal_grid_spec ||
-        options_.semilocal_exchange_scale != 1.0 || options_.semilocal_correlation_scale != 1.0 ||
-        !options_.resolved_fock_build || auxiliary_ || packed_eri_ || shell_eri_ || cold_damping_ ||
-        require_streamed_cpu_df_ ||
-        !(items_[index].prepared_properties & GENERATIVEQC_PROPERTY_FORCES))
+        options_.reference_provider_initialization_owner)
       return false;
-
-    const auto& strategy = *options_.resolved_fock_build;
-    const auto& spec = strategy.spec;
-    const auto& coulomb = spec.coulomb;
-    const auto spin = unrestricted ? scf::FockSpin::Unrestricted : scf::FockSpin::Restricted;
-    if (strategy.backend != scf::FockBackend::Cpu ||
-        strategy.precision != scf::FockPrecision::Float64 || spec.spin != spin ||
-        !coulomb.present || coulomb.coefficient != 1.0 ||
-        coulomb.op != scf::FockOperator::FullRange || coulomb.omega != 0.0 ||
-        coulomb.approximation != scf::FockApproximation::Exact || coulomb.cosx.version != 0 ||
-        spec.exchange.present)
+    if (options_.precision_mode && *options_.precision_mode != GENERATIVEQC_PRECISION_FP64 &&
+        *options_.precision_mode != GENERATIVEQC_PRECISION_AUTO)
       return false;
+    if (!(items_[index].prepared_properties & GENERATIVEQC_PROPERTY_ENERGY)) return false;
 
     const auto& system = systems_[index];
-    // The qualified open-shell seed is a doublet; higher multiplicities and
-    // broken-symmetry singlets retain the existing independent preparation.
-    return system.electron_count > 0 && system.multiplicity == (unrestricted ? 2u : 1u) &&
-           system.ecp_terms.empty() &&
-           std::ranges::all_of(system.atoms, [](const auto& atom) { return atom.ecp_core == 0; });
+    return system.electron_count > 0;
   }
 
   bool audit_fleet_eligible() const noexcept {
@@ -3771,6 +3735,7 @@ class KsPreparedBatch final : public PreparedBatch,
     struct RecipeInputs {
       Capabilities capabilities;
       std::vector<core::System> systems;
+      std::vector<bool> item_df_range_exchange;
       NativeKsExecutionPlan execution;
       scf::ScfOptions options;
       dft::GridSpec grid;
@@ -3783,10 +3748,13 @@ class KsPreparedBatch final : public PreparedBatch,
       bool streamed;
       std::optional<scf::CpuShellEriPreparation> shell_eri;
     };
+    std::vector<bool> item_df_range(items_.size(), false);
+    for (std::size_t i = 0; i < items_.size(); ++i)
+      item_df_range[i] = items_[i].density_fitted_range_exchange;
     auto inputs = std::make_shared<const RecipeInputs>(RecipeInputs{
-        capabilities_, systems_, execution_plan_, options_, grid_spec_, backend_, device_,
-        warm_enabled_, auxiliary_, packed_eri_ ? packed_eri_->maximum_bytes : 0, cold_damping_,
-        require_streamed_cpu_df_, shell_eri_});
+        capabilities_, systems_, std::move(item_df_range), execution_plan_, options_, grid_spec_,
+        backend_, device_, warm_enabled_, auxiliary_, packed_eri_ ? packed_eri_->maximum_bytes : 0,
+        cold_damping_, require_streamed_cpu_df_, shell_eri_});
 
     KsBatchReplay replay;
     replay.prepare = [inputs] {
@@ -3809,6 +3777,12 @@ class KsPreparedBatch final : public PreparedBatch,
         for (std::size_t atom = 0; atom < system.atoms.size(); ++atom)
           std::copy_n(coordinates.data() + 3 * atom, 3, system.atoms[atom].position.begin());
 
+        std::optional<core::System> auxiliary = inputs->auxiliary;
+        if (auxiliary && auxiliary->atoms.size() == system.atoms.size()) {
+          for (std::size_t atom = 0; atom < auxiliary->atoms.size(); ++atom)
+            std::copy_n(coordinates.data() + 3 * atom, 3, auxiliary->atoms[atom].position.begin());
+        }
+
         auto options = inputs->options;
         const std::array requested{options.energy_tolerance, options.density_tolerance,
                                    options.screening_tolerance};
@@ -3818,13 +3792,28 @@ class KsPreparedBatch final : public PreparedBatch,
         options.energy_tolerance = controls[0];
         options.density_tolerance = controls[1];
         options.screening_tolerance = controls[2];
+        // The independent auditor always executes strictly in FP64 without
+        // candidate application-precision relaxations or automatic incremental JK.
         options.precision_mode = GENERATIVEQC_PRECISION_FP64;
+        options.application_precision_budget = {};
+        options.incremental_direct_jk = false;
+        options.incremental_direct_jk_auto = false;
+        if (options.resolved_fock_build) {
+          options.resolved_fock_build->precision = scf::FockPrecision::Float64;
+          options.resolved_fock_build->screening_tolerance = options.screening_tolerance;
+        }
+        auto execution = inputs->execution;
+        if (execution.range_exchange && index < inputs->item_df_range_exchange.size()) {
+          execution.density_fitted_range_exchange = inputs->item_df_range_exchange[index];
+          execution.automatic_density_fitted_range_exchange = false;
+        }
         output = {role, options.energy_tolerance, options.density_tolerance,
                   options.screening_tolerance};
         return std::make_unique<KsPreparedBatch>(
-            inputs->capabilities, std::vector<core::System>{std::move(system)}, inputs->execution,
-            std::move(options), inputs->grid, inputs->backend, inputs->device, true, std::nullopt,
-            0, nullptr, false, std::nullopt);
+            inputs->capabilities, std::vector<core::System>{std::move(system)}, execution,
+            std::move(options), inputs->grid, inputs->backend, inputs->device, true,
+            std::move(auxiliary), inputs->packed_bytes, inputs->cold ? &*inputs->cold : nullptr,
+            inputs->streamed, inputs->shell_eri);
       };
     }
     return replay;

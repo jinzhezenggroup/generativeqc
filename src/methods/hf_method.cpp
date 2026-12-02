@@ -13,6 +13,8 @@
 #include "methods/batch_capabilities.hpp"
 #include "methods/scf_common_options.hpp"
 #include "runtime/execution_context.hpp"
+#include "runtime/precision_facade_policy.hpp"
+#include "runtime/resource_usage.hpp"
 #include "scf/fleet.hpp"
 #include "scf/fock_prepared.hpp"
 #include "scf/hf_fock_work.hpp"
@@ -308,18 +310,127 @@ class HfPreparedBatch final : public PreparedBatch,
   HfPreparedBatch(Capabilities capabilities, const runtime::ExecutionContext& execution,
                   std::vector<core::System> systems, scf::ScfOptions options,
                   generativeqc_batch_flags flags, std::optional<core::System> auxiliary_template)
-      : PreparedBatch(execution.backend(), execution.device_id()),
+      : HfPreparedBatch(capabilities, execution.backend(), execution.device_id(),
+                        std::move(systems), std::move(options), flags,
+                        std::move(auxiliary_template)) {}
+
+  HfPreparedBatch(Capabilities capabilities, generativeqc_backend backend, int device_id,
+                  std::vector<core::System> systems, scf::ScfOptions options,
+                  generativeqc_batch_flags flags, std::optional<core::System> auxiliary_template)
+      : PreparedBatch(backend, device_id),
+        capabilities_(capabilities),
+        backend_(backend),
+        device_id_(device_id),
+        systems_(systems),
+        options_(options),
+        flags_(flags),
+        auxiliary_template_(auxiliary_template),
         plan_(std::move(systems), capabilities.method, options,
               (flags & GENERATIVEQC_BATCH_ENABLE_WARM_STARTS) != 0,
               options.resolved_fock_build->schedule == scf::FockSchedule::CudaFused,
               (flags & GENERATIVEQC_BATCH_ENABLE_SHELL_CLASS_PROFILING) != 0,
-              (flags & GENERATIVEQC_BATCH_ENABLE_INACTIVE_EIGENSOLVER_PROFILING) != 0,
-              execution.device_id(), std::move(auxiliary_template),
+              (flags & GENERATIVEQC_BATCH_ENABLE_INACTIVE_EIGENSOLVER_PROFILING) != 0, device_id,
+              std::move(auxiliary_template),
               options.resolved_fock_build->schedule == scf::FockSchedule::CudaDfResident),
         counted_cuda_df_(options.resolved_fock_build->schedule ==
                          scf::FockSchedule::CudaDfResident) {}
 
   [[nodiscard]] std::size_t size() const noexcept override { return plan_.size(); }
+
+  [[nodiscard]] std::size_t replay_input_bytes() const noexcept {
+    if (options_.hooks || options_.reference_provider_initialization ||
+        options_.reference_provider_initialization_intent ||
+        options_.reference_provider_initialization_owner || !options_.resolved_fock_build ||
+        !(flags_ & GENERATIVEQC_BATCH_ENABLE_WARM_STARTS))
+      return 0;
+    try {
+      using runtime::size_add;
+      using runtime::size_mul;
+      const auto system_bytes = [](const core::System& system) {
+        auto bytes = runtime::vector_capacities(system.atoms, system.shells, system.ecp_terms);
+        for (const auto& shell : system.shells)
+          bytes = size_add(bytes, size_mul(shell.primitives.capacity(), sizeof(core::Primitive)));
+        return bytes;
+      };
+      auto bytes = size_add(sizeof(HfPreparedBatch), runtime::vector_capacities(systems_));
+      for (const auto& system : systems_) bytes = size_add(bytes, system_bytes(system));
+      if (auxiliary_template_) bytes = size_add(bytes, system_bytes(*auxiliary_template_));
+      return bytes;
+    } catch (const std::overflow_error&) {
+      return 0;
+    }
+  }
+
+  [[nodiscard]] KsBatchReplay stage_replay() const {
+    struct RecipeInputs {
+      Capabilities capabilities;
+      generativeqc_backend backend;
+      int device_id;
+      std::vector<core::System> systems;
+      scf::ScfOptions options;
+      generativeqc_batch_flags flags;
+      std::optional<core::System> auxiliary;
+    };
+    auto inputs = std::make_shared<const RecipeInputs>(RecipeInputs{
+        capabilities_, backend_, device_id_, systems_, options_, flags_, auxiliary_template_});
+
+    KsBatchReplay replay;
+    replay.prepare = [inputs] {
+      return std::make_unique<HfPreparedBatch>(inputs->capabilities, inputs->backend,
+                                               inputs->device_id, inputs->systems, inputs->options,
+                                               inputs->flags, inputs->auxiliary);
+    };
+    const bool valid_precision = !options_.precision_mode ||
+                                 *options_.precision_mode == GENERATIVEQC_PRECISION_FP64 ||
+                                 *options_.precision_mode == GENERATIVEQC_PRECISION_AUTO;
+    if ((backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE || backend_ == GENERATIVEQC_BACKEND_CUDA) &&
+        valid_precision && options_.resolved_fock_build) {
+      replay.prepare_auditor = [inputs](std::size_t index, std::uint32_t role,
+                                        std::span<const double> coordinates,
+                                        KsAuditControls& output) {
+        if (index >= inputs->systems.size() || role > 1)
+          throw std::invalid_argument("invalid native HF audit recipe request");
+        auto system = inputs->systems[index];
+        if (coordinates.size() != runtime::size_mul(system.atoms.size(), 3) ||
+            std::any_of(coordinates.begin(), coordinates.end(),
+                        [](double value) { return !std::isfinite(value); }))
+          throw std::invalid_argument("native HF audit coordinates are malformed");
+        for (std::size_t atom = 0; atom < system.atoms.size(); ++atom)
+          std::copy_n(coordinates.data() + 3 * atom, 3, system.atoms[atom].position.begin());
+
+        std::optional<core::System> auxiliary = inputs->auxiliary;
+        if (auxiliary && auxiliary->atoms.size() == system.atoms.size()) {
+          for (std::size_t atom = 0; atom < auxiliary->atoms.size(); ++atom)
+            std::copy_n(coordinates.data() + 3 * atom, 3, auxiliary->atoms[atom].position.begin());
+        }
+
+        auto options = inputs->options;
+        const std::array requested{options.energy_tolerance, options.density_tolerance,
+                                   options.screening_tolerance};
+        std::array<double, 3> controls{};
+        if (!runtime::precision_facade_controls(role + 1, 7, {}, requested, controls))
+          throw std::invalid_argument("native HF audit source controls are invalid");
+        options.energy_tolerance = controls[0];
+        options.density_tolerance = controls[1];
+        options.screening_tolerance = controls[2];
+        options.precision_mode = GENERATIVEQC_PRECISION_FP64;
+        options.application_precision_budget = {};
+        options.incremental_direct_jk = false;
+        options.incremental_direct_jk_auto = false;
+        if (options.resolved_fock_build) {
+          options.resolved_fock_build->precision = scf::FockPrecision::Float64;
+          options.resolved_fock_build->screening_tolerance = options.screening_tolerance;
+        }
+        output = {role, options.energy_tolerance, options.density_tolerance,
+                  options.screening_tolerance};
+        return std::make_unique<HfPreparedBatch>(
+            inputs->capabilities, inputs->backend, inputs->device_id,
+            std::vector<core::System>{std::move(system)}, std::move(options),
+            GENERATIVEQC_BATCH_ENABLE_WARM_STARTS, std::move(auxiliary));
+      };
+    }
+    return replay;
+  }
 
   std::vector<BatchItemResult> execute_impl(const Coordinates& coordinates,
                                             bool compute_forces = true) override {
@@ -407,6 +518,13 @@ class HfPreparedBatch final : public PreparedBatch,
   }
 
  private:
+  Capabilities capabilities_{};
+  generativeqc_backend backend_{GENERATIVEQC_BACKEND_CPU_REFERENCE};
+  int device_id_{-1};
+  std::vector<core::System> systems_;
+  scf::ScfOptions options_;
+  generativeqc_batch_flags flags_{};
+  std::optional<core::System> auxiliary_template_;
   scf::FleetPlan plan_;
   bool counted_cuda_df_{};
 };
@@ -512,6 +630,16 @@ std::unique_ptr<PreparedBatch> prepare_hf_batch(const Capabilities& capabilities
   }
   return std::make_unique<HfPreparedBatch>(capabilities, execution, std::move(systems), options,
                                            flags, auxiliary);
+}
+
+std::size_t hf_batch_replay_bytes(const PreparedBatch& batch) noexcept {
+  const auto* hf = dynamic_cast<const HfPreparedBatch*>(&batch);
+  return hf ? hf->replay_input_bytes() : 0;
+}
+
+KsBatchReplay stage_hf_batch_replay(const PreparedBatch& batch) {
+  const auto* hf = dynamic_cast<const HfPreparedBatch*>(&batch);
+  return hf ? hf->stage_replay() : KsBatchReplay{};
 }
 
 }  // namespace generativeqc::methods::detail

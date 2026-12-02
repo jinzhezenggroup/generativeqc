@@ -890,7 +890,9 @@ instance serialize; use independent instances for concurrent execution.
 The selected native library owns candidate configuration attempt order,
 including property-specific FP64 reconstruction, the model-default/caller
 control merge, and the strict audit and verification recipe. The native
-prepared KS auditor uses that same reference recipe. Independent reference
+prepared KS and HF auditors (CPU and CUDA, covering Direct, fitted,
+corrected, scalar ECP, energy-only, and `auto`-candidate plans) use that
+same reference recipe. Independent reference
 and property-fallback facades retain the candidate's selected library.
 
 The selected native library also owns the bounded per-item candidate, eligible FP64
