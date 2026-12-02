@@ -134,14 +134,15 @@ context or starts an electronic solve.
 
 Exact bundled snapshots require the checksum-bound catalog constructor;
 a missing or inconsistent native catalog is not a portable execution path.
-When the selected library supplies the
-{ref}`built-in record query <native-c-generativeqc-builtin-basis-record-query-v1>`,
-named built-in snapshots and their expansion share the linked catalog without
+The selected library must supply the current
+{ref}`built-in record query <native-c-generativeqc-builtin-basis-record-query-v1>`.
+Named built-in snapshots and their expansion share the linked catalog without
 reading the Python basis pack. Python validates the record checksum, provenance,
-and representation before using the metadata. Catalogs without the additive
-record query use checksum-matched portable metadata; an advertised query that
-fails is not retried through that path. This transport does not admit additional
-basis, ECP, or operator combinations.
+and representation before using the metadata. A missing record query or native
+refusal is an error, not permission to reconstruct the record from portable
+metadata. Library-free snapshots and explicit caller records remain supported;
+standalone metadata-only resource estimates can use their offline basis data.
+This transport does not admit additional basis, ECP, or operator combinations.
 Other admitted `BasisSet` inputs marshal
 only selected unique element templates. Native code owns atom/general-row
 expansion and scalar ECP local-channel mapping. Both constructors use the same

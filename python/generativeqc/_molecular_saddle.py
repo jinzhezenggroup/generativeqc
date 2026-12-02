@@ -276,12 +276,6 @@ def run(
                 "b3lyp-d3(bj)-rks",
                 _native.BACKEND_CPU_REFERENCE,
             )
-            if qualified_method_identity is None:
-                from generativeqc_compiler.method import resolve_method
-
-                qualified_method_identity = resolve_method(
-                    "B3LYP-D3(BJ)", spin="unpolarized"
-                ).identity
             cs46 = family == 55 and damping is not None
             # Larger I28 trial steps failed occupied continuity even from a cold SCF.
             i28 = (

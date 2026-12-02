@@ -133,14 +133,13 @@ def test_cuda_policy_refusal_never_retries_python_defaults(
         Calculator(method="r2scan+rvv10-rks", device="cuda", initial_guess=None)
 
 
-def test_cuda_older_library_retains_python_default_compatibility(
+def test_cuda_older_library_refuses_python_default_compatibility(
     library: ct.CDLL, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(Calculator, "_initialize_execution", lambda self, **_: None)
     monkeypatch.setattr(library, "generativeqc_ks_catalog_execution_policy_v2", None)
-    calculator = Calculator(method="pbe-rks", device="cuda", initial_guess=None)
-    assert calculator._ks_options.grid == GridSpec.treutler(3)
-    assert calculator._ks_options.scf_domain == ks.SCF_DOMAIN
+    with pytest.raises(RuntimeError, match="CUDA KS execution policy"):
+        Calculator(method="pbe-rks", device="cuda", initial_guess=None)
 
 
 def test_cuda_explicit_composition_does_not_borrow_catalog_defaults(

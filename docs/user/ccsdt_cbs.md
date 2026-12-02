@@ -178,11 +178,10 @@ Tight endpoints retain FP64 because conversion and a fresh strict iteration
 can offset the savings. An explicit mixed request bypasses these shape gates,
 but never the resource/provider checks or final numerical requirements.
 
-Older libraries without the independent execution capability retain their
-legacy schedule for `auto` and report
-`preconvergence_fallback="native_execution_transport_unavailable"`. Explicit
-`mixed` or `fp64` selections on fitted Standard/Tight/Fast require that
-capability. Mixed selection requires auxiliary bases. `policy="fp64"` rejects
+All selected `auto`, `mixed` and `fp64` preconvergence requests on
+fitted Standard/Tight/Fast require the current independent execution capability.
+A missing or incompatible transport rejects the request rather than selecting
+a legacy schedule. Mixed selection requires auxiliary bases. `policy="fp64"` rejects
 an explicit mixed request. Libraries without correlated convergence transport
 reject budget-scaled Standard/Fast before execution; they cannot silently
 substitute a different stopping policy. DF budget-scaled calls also require

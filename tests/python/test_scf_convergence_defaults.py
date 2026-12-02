@@ -179,6 +179,7 @@ def library(monkeypatch: pytest.MonkeyPatch, policy_library: Any) -> SimpleNames
     native = SimpleNamespace(
         generativeqc_resource_compose_v1=policy_library.generativeqc_resource_compose_v1,
         generativeqc_precision_controls_query_v1=policy_library.generativeqc_precision_controls_query_v1,
+        generativeqc_application_precision_version_v2=lambda: 2,
         generativeqc_ks_options_version=lambda: 1,
         generativeqc_method_available=available,
         generativeqc_precision_admission_query_v1=(

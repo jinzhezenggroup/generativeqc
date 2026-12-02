@@ -14,13 +14,17 @@ def select_catalog_plan(
     """Select only a complete matching compiled graph, never a named substitute.
 
     A successful zero selection explicitly leaves custom/noncatalog graphs with
-    the compiler. Missing-symbol compatibility is independent of that route.
+    the compiler. A selected library must implement the current plan query.
     Query failure, mutated unselected output or invalid publication is final;
     no native rejection may retry Python lowering or library discovery.
     """
+    if library is None:
+        return False
     query = getattr(library, "generativeqc_ks_catalog_plan_v1", None)
     if query is None:
-        return False
+        raise RuntimeError(
+            "selected native library lacks generativeqc_ks_catalog_plan_v1"
+        )
     identity = method.identity.encode("ascii")
     prefix = _native.KsOptionsDescriptor.from_buffer(descriptor)
     before = bytes(descriptor)

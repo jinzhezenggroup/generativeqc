@@ -108,7 +108,7 @@ def _initialize_from_compatibility(
     maximum_host_bytes: int,
     start: float,
 ) -> typing.Any:
-    """Explicit old-protocol/custom/unsupported preparation; never native retry."""
+    """Explicit custom/unsupported preparation; never native retry."""
     count = target.system_count
     states = (_native.HfWarmState * count)(*(_descriptor() for _ in range(count)))
     storage, reports = [], []

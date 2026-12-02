@@ -83,9 +83,10 @@ use the same C++ occupied transport as native initial-guess consumers. The
 native owner validates metric spectra, source purity and occupied rank,
 reconstructs pure densities, and produces all numerical diagnostics. Python
 retains shape/finite conversion, immutable presentation and explicit compatibility
-for old libraries, custom policies/scalars and integers outside the native range.
-A selected-library load, ABI or native execution failure never retries Python
-projection science. Custom compatibility is not advertised as native execution.
+for library-free calls, custom policies/scalars and integers outside the native range.
+A selected-library load, missing protocol, ABI or native execution failure never
+retries Python projection science. Custom compatibility is not advertised as
+native execution.
 Each detached proposal exposes its actual `execution_owner` (`native_cpu` or
 `python_compatibility`); prepared item reports preserve these per-spin values
 in `projection_owners`. Library availability alone is not execution provenance.
@@ -99,8 +100,10 @@ only after every scientific gate succeeds. A zero native workspace limit is
 unbounded. Caller arrays, metadata, allocator and provider-internal retained
 overhead are separate: this numeric declaration is not a complete physical
 allocation or RSS bound. Prepared initialization consumes this native numeric
-subplan before admitting projection; old/custom domains retain the explicit
-portable subplan. Surrounding fleet/provider budgets remain separate.
+subplan before admitting projection; library-free/custom domains retain the
+explicit portable subplan. An eligible same-library CPU prepared fleet requires
+its current system/fleet projection protocol. Surrounding fleet/provider budgets
+remain separate.
 
 The original native initial-guess entry preserves its own historical relative
 Gram cutoff and roundoff residual snapping. Explicit controls select the public

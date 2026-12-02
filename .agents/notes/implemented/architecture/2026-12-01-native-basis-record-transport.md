@@ -89,3 +89,8 @@ explicit/custom JSON retain their separate paths.
 - `include/generativeqc/builtin_basis_record.h`
 - `tools/generate_cli_basis_pack.py`
 - `src/molecule/basis_catalog.cpp`
+
+## Superseding decision
+
+The selected-runtime absence fallback is retired by
+[the R6.6 current-protocol decision](../compatibility/2026-12-02-retire-selected-basis-and-method-abi-fallbacks.md).

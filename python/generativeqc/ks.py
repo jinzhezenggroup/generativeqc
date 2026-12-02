@@ -108,9 +108,7 @@ def _automatic_libxc_prefix(method: typing.Any) -> tuple[str, str] | None:
 
 
 def _native_libxc_alias_registered(library: typing.Any, selector: str) -> bool:
-    """Prefer an installed named alias while retaining old-library fallback."""
-    if getattr(library, "generativeqc_ks_catalog_registry_carrier_v1", None) is None:
-        return False
+    """Use the selected registry, including authoritative successful misses."""
     from ._named_ks import registry_carrier
 
     return registry_carrier(library, _named_catalog_selector(selector)) is not None
@@ -1598,8 +1596,8 @@ def native_ks_options(
     """Lower one compiler KS execution plan into the current semantic C ABI.
 
     Already-selected libraries own compiled exact-identity catalog programs.
-    Custom/noncatalog graphs and missing-symbol/library-free metadata retain
-    explicit compiler lowering; a selected native refusal never retries it.
+    Custom/noncatalog graphs and library-free metadata retain explicit compiler
+    lowering. Missing selected plan support or native refusal never retries it.
     """
     import ctypes
 

@@ -44,3 +44,8 @@ graphs, prepare a calculation, or execute CUDA work.
 The method catalog publishes an owned resource descriptor that makes this
 Python ABI bridge unnecessary, or support for libraries without the registry
 symbol is intentionally retired.
+
+## Superseding decision
+
+The selected-runtime absence fallback is retired by
+[the R6.6 current-protocol decision](../compatibility/2026-12-02-retire-selected-basis-and-method-abi-fallbacks.md).

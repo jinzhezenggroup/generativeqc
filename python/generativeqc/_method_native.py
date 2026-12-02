@@ -19,7 +19,10 @@ def resolve_canonical_id(library: Any, public_name: str) -> int | None:
     """
     lookup = getattr(library, "generativeqc_method_from_name", None)
     if lookup is None:
-        return None
+        raise RuntimeError(
+            "selected native library lacks the named method registry "
+            "(generativeqc_method_from_name); install a matching native library"
+        )
     name = public_name.lower()
     try:
         encoded_name = name.encode("ascii")

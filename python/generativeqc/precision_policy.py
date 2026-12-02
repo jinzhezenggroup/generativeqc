@@ -607,6 +607,14 @@ class PrecisionCalculator:
         method_transport = getattr(
             calculator._library, "generativeqc_application_precision_version_v2", None
         )
+        if (
+            policy.budget is not None
+            and device == "cuda"
+            and (method_transport is None or method_transport() != 2)
+        ):
+            raise NotImplementedError(
+                "selected native library lacks current application precision transport v2"
+            )
         facts = RouteFacts(0)
         if policy.budget is not None:
             facts |= RouteFacts.BUDGET
@@ -621,7 +629,7 @@ class PrecisionCalculator:
                 and resolved_ks.execution_plan.nonlocal_correlation is not None
             ):
                 facts |= RouteFacts.NONLOCAL
-        if method_transport is not None:
+        if method_transport is not None and method_transport() == 2:
             facts |= RouteFacts.METHOD_TRANSPORT
         plan = configuration(calculator._library, facts)
         fock_controls = {}
@@ -634,20 +642,23 @@ class PrecisionCalculator:
         elif plan.route == Route.AUTO_BACKEND_UNAVAILABLE:
             self._route_reasons.append("auto_scf_unavailable_on_backend")
         elif plan.route == Route.BUDGET_ATTEMPTS:
+            if plan.transport != Transport.METHOD:
+                raise NotImplementedError(
+                    "selected native library lacks current application precision transport v2"
+                )
             for precision in plan.attempts:
                 try:
                     configure(
                         precision,
                         fock_controls,
                         policy.budget,
-                        legacy_ks_transport=plan.transport == Transport.LEGACY_KS,
                     )
                 except NotImplementedError:
                     continue
                 self._candidate_precision = precision
                 self._budget_native = True
                 self._budget_fock = bool(fock_controls) and precision == "auto"
-                self._budget_transport_v2 = plan.transport == Transport.METHOD
+                self._budget_transport_v2 = True
                 break
             else:
                 self._route_reasons.append("application_warmup_unavailable_for_model")

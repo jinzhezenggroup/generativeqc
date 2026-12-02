@@ -210,25 +210,43 @@ def test_explicit_custom_and_unbounded_compatibility(
     assert result.execution_owner == "python_compatibility"
 
 
-def test_missing_protocol_is_compatibility(
+def test_missing_selected_protocol_is_not_compatibility(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     path = tmp_path / "old-library.so"
     path.touch()
     monkeypatch.setattr(_native, "_candidate_paths", lambda: [path])
     monkeypatch.setattr(ctypes, "CDLL", lambda selected: SimpleNamespace())
-    result = projection.project_occupied(np.eye(2), np.eye(2), np.eye(2), np.eye(2))
-    np.testing.assert_array_equal(result.density, 2 * np.eye(2))
+    with pytest.raises(RuntimeError, match="current basis projection protocol"):
+        projection.project_occupied(np.eye(2), np.eye(2), np.eye(2), np.eye(2))
+
+
+@pytest.mark.parametrize(
+    "module_name,symbol",
+    (
+        ("_fleet_projection_native", "prepared fleet projection"),
+        ("_system_projection_native", "system projection"),
+    ),
+)
+def test_selected_prepared_projection_requires_current_protocol(
+    module_name: str, symbol: str
+) -> None:
+    import importlib
+
+    module = importlib.import_module(f"generativeqc.{module_name}")
+    with pytest.raises(RuntimeError, match=symbol):
+        module.bind(SimpleNamespace())
 
 
 def test_prepared_projection_honors_native_capacity(
     native_projection: typing.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from generativeqc import Calculator, _fleet_projection_native
+    from generativeqc import Calculator
 
-    # Exercise the older numeric-only protocol; prepared-fleet capacity has
-    # separate real exact/below-limit coverage in test_native_fleet_projection.
-    monkeypatch.setattr(_fleet_projection_native, "bind", lambda library: False)
+    # Exercise the explicit custom-policy compatibility workflow. The current
+    # prepared-fleet capacity has separate real exact/below-limit coverage.
+    class CustomPolicy(projection.ProjectionPolicy):
+        pass
 
     atoms = [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]
     source = Calculator(basis="sto-3g")
@@ -240,7 +258,9 @@ def test_prepared_projection_honors_native_capacity(
             _projection_native, "numeric_capacity", lambda *args: maximum + 1
         )
         with pytest.raises(MemoryError, match="maximum_host_bytes"):
-            large.initialize_from(small, strict=False, maximum_host_bytes=maximum)
+            large.initialize_from(
+                small, policy=CustomPolicy(), strict=False, maximum_host_bytes=maximum
+            )
         result = large.execute(strict=True).items[0]
         assert result.succeeded and result.converged and result.restart_origin == "cold"
 

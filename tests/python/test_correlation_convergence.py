@@ -91,7 +91,7 @@ def test_preconvergence_transport_compatibility(
     version: int | None,
     selection: str,
 ) -> None:
-    """Older libraries keep auto's legacy schedule; explicit requests fail closed."""
+    """All selected preconvergence requests require the current transport."""
     library = _native.load_library(device="cpu", device_id=0)
     monkeypatch.setattr(_native, "load_library", lambda **kwargs: library)
     monkeypatch.setattr(
@@ -108,20 +108,8 @@ def test_preconvergence_transport_compatibility(
         "device": "cuda",
         "_correlation_preconvergence": selection,
     }
-    if selection != "auto":
-        with pytest.raises(NotImplementedError, match="preconvergence transport"):
-            Calculator(**options)
-    else:
-        owner = Calculator(**options)
-        assert owner._correlation_preconvergence is None
-        assert (
-            owner._correlation_preconvergence_fallback
-            == "native_execution_transport_unavailable"
-        )
-        assert owner._method_descriptor().struct_size == ctypes.sizeof(
-            _native.MethodDescriptor
-        )
-        owner.clear_cache()
+    with pytest.raises(NotImplementedError, match="preconvergence transport"):
+        Calculator(**options)
 
 
 @pytest.mark.parametrize("selection,selector", (("fp64", 1), ("mixed", 2)))

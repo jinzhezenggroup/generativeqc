@@ -38,7 +38,7 @@ def test_cbs_rejects_external_budget_before_loading_execution(
         pytest.fail("unsupported CBS budget selected a native basis catalog")
 
     monkeypatch.setattr(cbs_module._native, "load_library", reject_runtime_load)
-    monkeypatch.setattr(cbs_module, "resolve_record_if_selected", reject_catalog_query)
+    monkeypatch.setattr(cbs_module, "resolve_record", reject_catalog_query)
     inline_bases = (CBSBasis("sto-3g", 2), CBSBasis("def2-svp", 3))
     with pytest.raises(NotImplementedError, match="external ResourceBudget"):
         CCSDTCBSCalculator(
@@ -756,14 +756,14 @@ def test_cbs_selected_basis_refusal_and_identity_change_are_final(
     def reject_selected_basis(*_args: object, **_options: object) -> None:
         raise NotImplementedError("selected catalog refused the CBS basis")
 
-    monkeypatch.setattr(cbs_module, "resolve_record_if_selected", reject_selected_basis)
+    monkeypatch.setattr(cbs_module, "resolve_record", reject_selected_basis)
     with pytest.raises(NotImplementedError, match="selected catalog refused"):
         CCSDTCBSCalculator(bases)
 
     changed = replace(bases[0].basis, representation="cartesian")
     monkeypatch.setattr(
         cbs_module,
-        "resolve_record_if_selected",
+        "resolve_record",
         lambda _library, selector, _representation: (
             changed
             if selector == "sto-3g"
@@ -780,8 +780,6 @@ def test_cbs_explicit_basis_and_json_keep_their_compatibility_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Explicit records and canonical JSON are not built-in catalog selectors."""
-    from generativeqc import _model_resolution
-
     record = CBSBasis("sto-3g", 2).basis
     explicit = replace(
         record,
@@ -797,19 +795,26 @@ def test_cbs_explicit_basis_and_json_keep_their_compatibility_path(
             policy_library.generativeqc_bundled_basis_catalog_sha256
         ),
     )
-    old_catalog_record = cbs_module._basis_snapshot("sto-3g", library=legacy_library)
+    with pytest.raises(
+        RuntimeError, match="generativeqc_builtin_basis_record_query_v1"
+    ):
+        cbs_module._basis_snapshot("sto-3g", library=legacy_library)
+    with pytest.raises(
+        RuntimeError, match="generativeqc_builtin_basis_record_query_v1"
+    ):
+        CBSBasis("sto-3g", 2)._for_selected_library(legacy_library)
+    with pytest.raises(
+        RuntimeError, match="generativeqc_builtin_basis_resolve_name_v1"
+    ):
+        CBSBasis("sto-3g", 2)._for_selected_library(SimpleNamespace())
 
     def forbidden_catalog(*_args: object, **_options: object) -> None:
         pytest.fail("explicit CBS basis selected the built-in catalog")
 
-    monkeypatch.setattr(cbs_module, "resolve_record_if_selected", forbidden_catalog)
+    monkeypatch.setattr(cbs_module, "resolve_record", forbidden_catalog)
     assert cbs_module._basis_snapshot(explicit, library=policy_library) is explicit
     from_json = cbs_module._basis_snapshot(str(path), library=policy_library)
     assert from_json.identity == explicit.identity
-    assert (
-        old_catalog_record.identity
-        == _model_resolution._named_basis_record("sto-3g", "spherical").identity
-    )
 
 
 @pytest.fixture

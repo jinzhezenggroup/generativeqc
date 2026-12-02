@@ -122,9 +122,10 @@ supplies the facade carrier and correction role for represented named programs.
 A detached D3/D4 role selects the separate electronic view and qualifies only
 the correction shape for later budget planning; it does not admit provider
 layouts, derivatives, or a particular capacity. Intrinsic PBE-D4 and
-basis-bound r2SCAN-3c remain distinct. A missing catalog entry retains the
-explicit compiler/compatibility route, but a selected catalog error does not
-retry it.
+basis-bound r2SCAN-3c remain distinct. Only a successful catalog miss retains
+the explicit compiler route. Selected graph construction requires v3; missing
+protocols or native errors do not reconstruct the graph through Python.
+Identity-only queries may use the current smaller native identity receipts.
 
 For a default named graph, the installed catalog resolves implicit
 standard/tight XC quadrature and the default independent VV10 level when the

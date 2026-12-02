@@ -132,11 +132,12 @@ def test_canonical_method_registry_identity_mismatch_fails_closed() -> None:
         resolve_canonical_id(MismatchedLibrary(), "rhf")
 
 
-def test_missing_method_name_symbol_retains_legacy_id_fallback() -> None:
+def test_missing_method_name_symbol_rejects_legacy_id_fallback() -> None:
     class NumericOnlyLibrary:
         generativeqc_method_from_name = None
 
-    assert resolve_canonical_id(NumericOnlyLibrary(), "rhf") is None
+    with pytest.raises(RuntimeError, match="generativeqc_method_from_name"):
+        resolve_canonical_id(NumericOnlyLibrary(), "rhf")
 
 
 def test_calculator_constructs_canonical_method_without_python_name_lookup(
