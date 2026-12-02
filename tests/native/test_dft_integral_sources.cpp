@@ -423,8 +423,7 @@ void test_prepared_cpu_pbe_batch_forces(generativeqc_density_fitting_mode fittin
   compare_reference(1, single_forces.data(), single.energy);
   generativeqc_batch_destroy(batch);
 
-  // Unqualified methods retain the pre-existing
-  // fail-closed whole-batch force behavior, without writing caller storage.
+  // The CPU batch returns per-item refusals, even when no force slot qualifies.
   method.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
   method.method = unrestricted ? GENERATIVEQC_METHOD_PBE_UKS : GENERATIVEQC_METHOD_PBE_RKS;
   auto unqualified = *Environment::pbe0_options(unrestricted);
@@ -440,20 +439,37 @@ void test_prepared_cpu_pbe_batch_forces(generativeqc_density_fitting_mode fittin
                   GENERATIVEQC_STATUS_SUCCESS &&
               batch != nullptr,
           "CPU Direct DFT batch negative-control preparation failed");
-  prepared_properties = 0;
-  require(generativeqc_ks_batch_supported_properties_v1(batch, 0, &prepared_properties) ==
-                  GENERATIVEQC_STATUS_SUCCESS &&
-              !(prepared_properties & GENERATIVEQC_PROPERTY_FORCES),
-          "unqualified scaled PBE graph incorrectly claimed a force owner");
-  reset_outputs();
+  for (std::uint32_t index = 0; index < outputs.size(); ++index) {
+    prepared_properties = 0;
+    require(generativeqc_ks_batch_supported_properties_v1(batch, index, &prepared_properties) ==
+                    GENERATIVEQC_STATUS_SUCCESS &&
+                (prepared_properties & GENERATIVEQC_PROPERTY_ENERGY) &&
+                !(prepared_properties & GENERATIVEQC_PROPERTY_FORCES),
+            "unqualified scaled PBE graph did not report energy-only capability");
+  }
   first.fill(1111.);
   second.fill(2222.);
-  require(generativeqc_batch_execute(batch, nullptr, 0, outputs.data(), outputs.size()) ==
-              GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-          "unqualified CPU Direct batch forces were admitted");
+  require(execute() == GENERATIVEQC_STATUS_SUCCESS,
+          "unqualified CPU Direct batch did not return per-item force statuses");
+  for (const auto& output : outputs)
+    require(output.status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+            "unqualified CPU Direct item forces were admitted");
   require(std::all_of(first.begin(), first.end(), [](double x) { return x == 1111.; }) &&
               std::all_of(second.begin(), second.end(), [](double x) { return x == 2222.; }),
           "unqualified batch request published partial DFT forces");
+
+  reset_outputs();
+  for (auto& output : outputs) {
+    output.forces = nullptr;
+    output.force_count = 0;
+  }
+  require(generativeqc_batch_execute(batch, nullptr, 0, outputs.data(), outputs.size()) ==
+              GENERATIVEQC_STATUS_SUCCESS,
+          "energy-only CPU Direct replay failed after force refusal");
+  for (const auto& output : outputs)
+    require(output.status == GENERATIVEQC_STATUS_SUCCESS && output.converged &&
+                std::isfinite(output.energy),
+            "CPU Direct item did not publish a converged energy after force refusal");
   generativeqc_batch_destroy(batch);
 }
 

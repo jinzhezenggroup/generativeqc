@@ -228,7 +228,16 @@ def test_public_ecp_budgeted_ragged_replay_and_failure_recovery(
     with bounded.prepare_batch(
         systems, charges=charges, multiplicities=multiplicities
     ) as batch:
-        assert batch._native_dft_force_eligible() == (not compatibility_only)
+        if compatibility_only:
+            batch.execute(strict=True, properties=("energy",))
+            generated = []
+            for index, atoms in enumerate(batch._systems):
+                forces, work = batch._public_dft_cpu_force(index, atoms)
+                assert np.isfinite(forces).all()
+                generated.append({"index": index, "work": work})
+            record_property("generated_force", generated)
+            return
+        assert batch._native_dft_force_eligible()
         started = perf_counter()
         cold = batch.execute(strict=True)
         record_property("batch_cold_seconds", perf_counter() - started)
@@ -300,7 +309,7 @@ def test_public_ecp_budgeted_ragged_replay_and_failure_recovery(
 
 @pytest.mark.parametrize("representation", ["cartesian", "spherical"])
 @pytest.mark.parametrize("budget", ["max_ecp_pair_samples", "max_host_bytes"])
-def test_public_ecp_force_failure_is_transactional_and_closes_snapshot(
+def test_cpu_ecp_diagnostic_budget_refusal_closes_snapshot_and_preserves_native_replay(
     monkeypatch: typing.Any, representation: typing.Any, budget: typing.Any
 ) -> None:
     from generativeqc import _stationary_cpu
@@ -325,23 +334,29 @@ def test_public_ecp_force_failure_is_transactional_and_closes_snapshot(
         pytest.fail("ECP provider ran after rejected work admission")
 
     with calc.prepare_batch([atoms, fragment]) as batch:
+
+        def forbidden_cpu_controller(*args: typing.Any, **kwargs: typing.Any) -> None:
+            pytest.fail("public CPU ECP force entered the retired Python controller")
+
         with monkeypatch.context() as patch:
-            # Exercise the compatibility admission without removing the ABI.
-            patch.setattr(batch, "_native_dft_force_eligible", lambda index=None: False)
+            patch.setattr(batch, "_public_dft_cpu_force", forbidden_cpu_controller)
+            public = batch.execute(strict=True)
+        assert all(
+            item.succeeded and np.isfinite(item.forces).all() for item in public.items
+        )
+
+        with monkeypatch.context() as patch:
             patch.setattr(_stationary_cpu, "complete_rks_gradient_diagnostic", rejected)
             patch.setattr(NativeKsSnapshot, "ecp_derivatives", forbidden)
-            result = batch.execute()
-            assert result.items[0].status == _native.STATUS_INVALID_ARGUMENT
-            assert result.items[0].forces is None
-            assert (
-                result.items[1].succeeded and np.isfinite(result.items[1].forces).all()
-            )
-            with pytest.raises(RuntimeError):
-                batch.execute(strict=True)
+            with pytest.raises(ValueError):
+                batch._public_dft_cpu_force(0, batch._systems[0])
         assert sources and all(not source._handle for source in sources)
+
         energy = batch.execute(strict=True, properties=("energy",))
         assert all(item.forces is None for item in energy.items)
-        recovered = batch.execute(strict=True)
+        with monkeypatch.context() as patch:
+            patch.setattr(batch, "_public_dft_cpu_force", forbidden_cpu_controller)
+            recovered = batch.execute(strict=True)
         assert all(
             item.succeeded and np.isfinite(item.forces).all()
             for item in recovered.items
@@ -510,14 +525,14 @@ def check_spd_paired_endpoint(
     monkeypatch: typing.Any,
     record_property: typing.Any,
 ) -> None:
-    """Same-runner complete batches, exact budgets, replay and failure recovery.
+    """Compare explicitly invoked compatibility diagnostics on the same inputs.
 
     The shared mathematical source cache is populated by the numerical gates;
-    cold here means a fresh prepared SCF batch, not a fresh C++ toolchain cache.
+    the prepared energy state feeds the retained diagnostic consumer, not the
+    public production force route.
     """
     from generativeqc import _stationary_cpu, resources_ks
     from generativeqc._ks_snapshot import NativeKsSnapshot
-    from generativeqc.batch import PreparedBatch
 
     original = _stationary_cpu.complete_rks_gradient_diagnostic
     fleet_inventory = resources_ks._native_host_fleet_inventory
@@ -545,15 +560,8 @@ def check_spd_paired_endpoint(
             return value
 
         with monkeypatch.context() as patch:
-            # This compares the two retained compatibility component consumers;
-            # native end-to-end ownership has its own independent force gates.
-            patch.setattr(
-                PreparedBatch,
-                "_native_dft_force_eligible",
-                lambda self, index=None: False,
-            )
-            # Compare the same ordered work when the prepared Direct owner
-            # cannot offer a quote; otherwise the native consumer bypasses it.
+            # Compare both retained diagnostic component consumers without
+            # changing native admission or public force routing.
             patch.setattr(
                 NativeKsSnapshot,
                 "cpu_direct_integral_source_capacity",

@@ -550,13 +550,31 @@ def test_user_xc_cannot_use_compatibility_forces(
     calculator = Calculator(method=compile_method(), basis="sto-3g")
     atoms = [("H", (0, 0, 0)), ("H", (0, 0, 1.4))]
     with calculator.prepare_batch([atoms]) as batch:
+
+        def forbidden(*_args: Any, **_kwargs: Any) -> None:
+            pytest.fail("compiled user XC entered a compatibility force adapter")
+
+        monkeypatch.setattr(batch, "_public_dft_cpu_force", forbidden)
+        monkeypatch.setattr(batch, "_public_dft_cuda_force", forbidden)
         monkeypatch.setattr(
             batch, "_native_dft_force_eligible", lambda index=None: False
         )
-        with pytest.raises(NotImplementedError, match="lacks native analytic forces"):
-            batch.execute(properties=("energy", "forces"), strict=True)
+        # CPU executes via the prepared native owner even when the facade's
+        # capability query is conservative. No alternate force controller runs.
+        native = batch.execute(properties=("energy", "forces"), strict=True).items[0]
+        assert native.converged and np.isfinite(native.forces).all()
+
+        # Exercise the retained CUDA compatibility refusal without a device:
+        # only the routing decision is simulated, not CUDA scientific results.
+        with monkeypatch.context() as patch:
+            patch.setattr(calculator, "_device_name", "cuda")
+            with pytest.raises(
+                NotImplementedError, match="lacks native analytic forces"
+            ):
+                batch.execute(properties=("energy", "forces"), strict=True)
         result = batch.execute(properties=("energy",), strict=True).items[0]
         assert result.converged
+        assert result.energy == pytest.approx(native.energy, abs=1e-10, rel=0)
 
 
 @pytest.mark.parametrize("spin,elements,charge,multiplicity,position", CASES[1:5])
