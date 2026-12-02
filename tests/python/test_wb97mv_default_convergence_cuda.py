@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -11,12 +12,50 @@ if TYPE_CHECKING:
 
 import numpy as np
 import pytest
-from generativeqc import Calculator
+from generativeqc import Calculator, GridSpec, KsOptions
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("GENERATIVEQC_DFT_CUDA_TEST") != "1",
     reason="allocated CUDA WB97M-V default-convergence qualification",
 )
+
+
+@pytest.mark.parametrize("density_fitting", ("none", "cuda"), ids=("direct", "df"))
+def test_small_nonlocal_automatic_tile_matches_explicit_256(
+    density_fitting: str,
+) -> None:
+    """Exercise automatic SCF selection and compare complete FP64 endpoints."""
+    import cupy as cp
+
+    if "H100" not in cp.cuda.runtime.getDeviceProperties(0)["name"].decode():
+        pytest.skip("the enlarged automatic tile is checked on H100")
+
+    atoms = [("O", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.8)), ("H", (1.7, 0.0, -0.6))]
+    options = KsOptions(grid=GridSpec.treutler(4), nonlocal_grid=GridSpec.treutler(3))
+    controls = {
+        "method": "wb97m-v-rks",
+        "device": "cuda",
+        "basis": "def2-svp",
+        "basis_representation": "spherical",
+        "density_fitting": density_fitting,
+        "auxiliary_basis": "def2-svp" if density_fitting == "cuda" else None,
+        "precision": "fp64",
+    }
+    properties = ("energy", "forces")
+    automatic = Calculator(**controls, ks_options=options).singlepoint(
+        atoms, properties=properties
+    )
+    explicit = Calculator(
+        **controls, ks_options=replace(options, tile_points=256)
+    ).singlepoint(atoms, properties=properties)
+    for result, tile in ((automatic, 1024), (explicit, 256)):
+        assert result.converged and result.executed_backend == "cuda"
+        assert result.ks_diagnostic is not None
+        assert result.ks_diagnostic.tile_points == tile
+        assert result.forces is not None and np.isfinite(result.forces).all()
+
+    assert automatic.energy == pytest.approx(explicit.energy, abs=1e-10, rel=0)
+    np.testing.assert_allclose(automatic.forces, explicit.forces, atol=1e-8, rtol=0)
 
 
 @pytest.mark.parametrize("displacement", (0.0, 0.02))

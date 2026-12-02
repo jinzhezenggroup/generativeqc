@@ -140,8 +140,9 @@ The baseline keeps native automatic tiling unless an exact local winner is
 already active. Ordinary CUDA semilocal XC, including global hybrids, now
 defaults to 1024-point SCF and force tiles without a profile. Compact fitted
 GGA panels on large grids can use 2048 SCF points. CPU and explicit
-resource-plan defaults remain bounded at 256; nonlocal CUDA retains its own
-policy. Explicit user tiles and qualified profile overrides still take
+resource-plan defaults remain bounded at 256. See the
+[prepared KS tile policies](../developer/ks_execution.md#scf-and-force-tile-policies)
+for CUDA nonlocal defaults. Explicit user tiles and qualified profile overrides take
 precedence, and automatic allocation failures retain bounded smaller retries.
 Use `--retune` to reconsider a local winner.
 Autotuned winners additionally match the full basis data, representation, batch
