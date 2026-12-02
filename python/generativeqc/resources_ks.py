@@ -1573,9 +1573,16 @@ def ks_resource_request(
         )
     automatic_name = None if cpu_fitted else _automatic_semilocal_name(model.method_ir)
     automatic = automatic_name is not None
-    libxc_recipe = (
-        backend == "cuda" and find_host_range_point(model.execution_plan) is not None
+    libxc_point = (
+        find_host_range_point(model.execution_plan) if backend == "cuda" else None
     )
+    libxc_recipe = libxc_point is not None
+    wb97x_rks = (
+        libxc_point is not None
+        and libxc_point.plan.method.identifier == "WB97X"
+        and model.method_ir.spin == "unpolarized"
+    )
+    wb97x_df = wb97x_rks and _fitted is not None
     automatic_cuda = backend == "cuda" and (automatic or libxc_recipe)
     rvv10 = (
         backend == "cuda"
@@ -1664,12 +1671,19 @@ def ks_resource_request(
             "automatic CUDA KS requires strict-FP64 device-fused execution"
         )
     if libxc_recipe and (
-        _fitted is not None
-        or _application_precision_budget is not None
+        _application_precision_budget is not None
         or model.grid.partition_iterations != 3
     ):
         raise NotImplementedError(
-            "CUDA Libxc recipe capacity requires exact Direct Fock and order-3 grids"
+            "CUDA Libxc recipe capacity requires strict FP64 and order-3 grids"
+        )
+    if (
+        libxc_recipe
+        and _fitted is not None
+        and not (wb97x_df and _fitted[0] is not None and not include_forces)
+    ):
+        raise NotImplementedError(
+            "CUDA Libxc recipe fitting requires WB97X RKS energy with an explicit auxiliary"
         )
     if backend == "cuda" and model.has_nonlocal_correlation and not cuda_nonlocal:
         raise NotImplementedError(
@@ -1709,7 +1723,11 @@ def ks_resource_request(
             or precision != "fp64"
             or model.xc_schedule != "device_fused"
             or not (
-                cuda_nonlocal or canonical_fitted or split_hybrid_energy or range_pbe
+                cuda_nonlocal
+                or canonical_fitted
+                or split_hybrid_energy
+                or range_pbe
+                or wb97x_df
             )
             or _application_precision_budget is not None
             or (
@@ -1906,8 +1924,24 @@ def ks_resource_request(
             # Hessians prepare only fitted values; the stationary package
             # checks second-order closure independently of this SCF envelope.
             orbital_limit, auxiliary_limit = (
-                (3, 3) if cpu_fitted else (1, 1) if include_forces else (3, 4)
+                (3, 3)
+                if cpu_fitted
+                else (2, 4)
+                if wb97x_df
+                else (1, 1)
+                if include_forces
+                else (3, 4)
             )
+            if wb97x_df and (
+                orbital["representation"] != "spherical"
+                or auxiliary["representation"] != "spherical"
+                or orbital.get("ecp_terms")
+                or any(orbital.get("ecp_core_electrons", ()))
+                or any(auxiliary.get("ecp_core_electrons", ()))
+            ):
+                raise NotImplementedError(
+                    "CUDA WB97X RKS fitting requires all-electron spherical bases"
+                )
             if (
                 orbital["maximum_angular"] > orbital_limit
                 or auxiliary["maximum_angular"] > auxiliary_limit
@@ -2480,7 +2514,13 @@ def ks_resource_request(
                         library,
                         item,
                         memory_budget=fitted_budget if _fitted is not None else 0,
-                        radial_model=1 if wb97mv else 2 if range_pbe else 0,
+                        radial_model=1
+                        if wb97mv
+                        else 2
+                        if range_pbe
+                        else 3
+                        if wb97x_rks
+                        else 0,
                     )
                     for item in items
                 ]
@@ -2493,6 +2533,8 @@ def ks_resource_request(
                     controls["wb97mv_range_exchange"] = modes[0]
                 if range_pbe:
                     controls["pbe_range_exchange"] = modes[0]
+                if wb97x_rks:
+                    controls["wb97x_range_exchange"] = modes[0]
             elif _fitted is not None:
                 fock = [
                     _native_fitted_fock_inventory(

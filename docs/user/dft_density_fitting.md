@@ -100,7 +100,13 @@ the independent provider streams with device events, without a successful-path
 host fence during SCF. A cross-provider occupied-factor force response orders
 the producer before entering its synchronous derivative consumer.
 
-With complete RI-J/K selected, FP64 CPU and CUDA analytic-force implementations
+CUDA `wb97x-rks` with `density_fitting="cuda"` uses complete RI-J/K for
+energy with an explicit all-electron spherical auxiliary basis through g and
+all-electron spherical orbital shells through d. Both radial fits are required
+under this selector. `GENERATIVEQC_DF_RANGE_EXCHANGE` controls the established
+ωB97M-V and range-PBE routes.
+
+With complete RI-J/K selected for ωB97M-V, FP64 CPU and CUDA analytic-force implementations
 differentiate both fitted operators, including auxiliary-center and metric
 response, self-consistent VV10, Pulay and moving-grid response. Admission follows
 the resolved primitive graph and

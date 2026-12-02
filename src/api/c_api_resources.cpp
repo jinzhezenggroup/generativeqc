@@ -866,7 +866,7 @@ generativeqc_status generativeqc_resource_ks_cuda_radial_fock_v1(const std::uint
       if (shape[index] > std::numeric_limits<std::size_t>::max() ||
           shape[index] > std::numeric_limits<std::int64_t>::max())
         return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-    if (shape[11] > 1 || shape[12] > 2 || shape[10] > shape[1] ||
+    if (shape[11] > 1 || shape[12] > 3 || shape[10] > shape[1] ||
         (!shape[11] && (shape[9] || shape[10])) || (shape[11] && !shape[12]))
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     const auto basis = [&](std::size_t offset) {
@@ -876,11 +876,15 @@ generativeqc_status generativeqc_resource_ks_cuda_radial_fock_v1(const std::uint
     const auto orbital = basis(1);
     const auto auxiliary = basis(5);
     const bool fitted = shape[11] != 0;
-    // Model defaults match preparation: no LR (0), WB97M-V (1), range-PBE (2).
-    const auto policy = shape[12] ? ks_range_exchange_policy(
-                                        fitted, shape[12] == 1 ? KsRangeExchangePolicy::Automatic
-                                                               : KsRangeExchangePolicy::Exact)
-                                  : KsRangeExchangePolicy::Exact;
+    // Model defaults match preparation: no LR (0), WB97M-V (1), range-PBE (2),
+    // and the explicit Direct or complete RI-J/K WB97X recipe (3).
+    auto policy = KsRangeExchangePolicy::Exact;
+    if (shape[12] == 3) {
+      if (fitted) policy = KsRangeExchangePolicy::Fitted;
+    } else if (shape[12]) {
+      policy = ks_range_exchange_policy(
+          fitted, shape[12] == 1 ? KsRangeExchangePolicy::Automatic : KsRangeExchangePolicy::Exact);
+    }
     const auto bare_one_electron = scf::cuda_ks_one_electron_capacity(
         orbital.cartesian_aos, orbital.atoms, orbital.shells, orbital.primitives);
     std::uint64_t ecp_device{}, ecp_host{};

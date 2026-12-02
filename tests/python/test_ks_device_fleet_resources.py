@@ -253,6 +253,33 @@ def test_direct_nonlocal_fock_rejects_large_topology_without_publication(
     assert tuple(values) == saved
 
 
+def test_wb97x_radial_inventory_keeps_both_fits(
+    library: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The explicit WB97X fit budgets two owners even with a mixed-route override."""
+    query = library.generativeqc_resource_ks_cuda_radial_fock_v1
+    query.argtypes = [
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.c_size_t,
+    ]
+    query.restype = ctypes.c_int
+    budget = (1 << 20) + 1
+    shape = (ctypes.c_uint64 * 14)(2, 2, 2, 2, 6, *([2048] * 4), budget, 1, 1, 3, 0)
+    values = (ctypes.c_uint64 * 5)()
+    monkeypatch.setenv("GENERATIVEQC_DF_RANGE_EXCHANGE", "direct")
+    status = query(shape, len(shape), values, len(values))
+    if status == _native.STATUS_NOT_IMPLEMENTED:
+        pytest.skip("native library has no CUDA Fock inventory")
+    assert status == 0
+    retained, _, late, host, policy = saved = tuple(values)
+    assert retained == budget and late > 0 and host > 0 and policy == 1
+    shape[9] = 1
+    assert query(shape, len(shape), values, len(values)) == _native.STATUS_OUT_OF_MEMORY
+    assert tuple(values) == saved
+
+
 def test_radial_ecp_setup_is_late_only_for_separate_range_owner(
     library: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
