@@ -37,6 +37,7 @@ class CompiledExpressionMethod:
     _binary_sha256: str
     _cuda_path: Path | None = None
     _cuda_sha256: str | None = None
+    response_order: int = 1
 
     def _prepare(
         self,

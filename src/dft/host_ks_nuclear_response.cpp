@@ -52,14 +52,17 @@ class HostKsNuclearResponse::Impl {
  public:
   Impl(const VerifiedKsFinalState& state, const core::System& system,
        const scf::PreparedFockPlan& fock, HostGridGeometry& geometry, std::string_view method,
-       HostKsNuclearLimits limits, HostKsResponse::ValidateCurrent validator)
+       HostKsNuclearLimits limits, HostKsResponse::ValidateCurrent validator,
+       const host_hessian_aot::MethodBinding* user_method)
       : state(state),
         system(system),
         fock(fock),
         geometry(geometry),
         ao_prefix(geometry.basis(), geometry.grid(), geometry.tile_points()),
         identity(state.identity),
-        method_identity(method),
+        integral_identity(user_method ? host_hessian_aot::integral_map_identity(*user_method)
+                                      : method),
+        user_method(user_method),
         limits(limits),
         validator(std::move(validator)) {
     if (!this->validator || !limits.max_numeric_bytes || !limits.perturbation_map_terms ||
@@ -81,7 +84,9 @@ class HostKsNuclearResponse::Impl {
     assembly_terms = size_mul(spins, assembly_terms);
     if (assembly_terms > limits.assembly_map_terms)
       throw std::length_error("native nuclear response assembly work cap exceeded");
-    const auto integral_plan = HostKsNuclearIntegrals::plan(geometry.basis(), spins);
+    const auto integral_plan =
+        HostKsNuclearIntegrals::plan(geometry.basis(), spins, limits.integrals.eri_schedule,
+                                     HostNuclearFirstSchedule::Direction, integral_identity);
     const auto xc_plan = HostGgaNuclearXc::plan(geometry, spins);
     const auto ecp_plan = integrals::ecp_direction_plan(system);
     admit_ecp(ecp_plan.limits, limits.ecp);
@@ -96,7 +101,7 @@ class HostKsNuclearResponse::Impl {
           authenticate(identity);
         },
         [this](const auto& current) { authenticate(current); }, limits.max_numeric_bytes, 1e-12,
-        limits.recycle_rhs_groups);
+        limits.recycle_rhs_groups, user_method);
     perturbation = std::make_unique<HostKsPerturbation>(
         *response,
         HostKsPerturbationOptions{limits.max_numeric_bytes, limits.perturbation_map_terms});
@@ -130,9 +135,10 @@ class HostKsNuclearResponse::Impl {
                 density.begin() + spin * matrix);
     const auto validate = [this] { this->validate(); };
     integral_source = std::make_unique<HostKsNuclearIntegrals>(
-        system, geometry.basis(), fock.strategy(), density, method, limits.integrals, validate);
-    xc_source =
-        std::make_unique<HostGgaNuclearXc>(geometry, spins, density, method, limits.xc, validate);
+        system, geometry.basis(), fock.strategy(), density, integral_identity, limits.integrals,
+        validate, HostNuclearFirstSchedule::Direction, user_method);
+    xc_source = std::make_unique<HostGgaNuclearXc>(geometry, spins, density, method, limits.xc,
+                                                   validate, user_method);
     this->validate();
   }
 
@@ -267,9 +273,9 @@ class HostKsNuclearResponse::Impl {
     if (!limits.coordinate_source_bytes ||
         !HostKsNuclearIntegrals::coordinate_density_supported(density))
       return false;
-    const auto plan = HostKsNuclearIntegrals::plan(geometry.basis(), identity.model.spins,
-                                                   limits.integrals.eri_schedule,
-                                                   HostNuclearFirstSchedule::CoordinatePanel);
+    const auto plan = HostKsNuclearIntegrals::plan(
+        geometry.basis(), identity.model.spins, limits.integrals.eri_schedule,
+        HostNuclearFirstSchedule::CoordinatePanel, integral_identity);
     const auto current = resources(options, directions);
     if (!current.admitted || plan.numeric_bytes > limits.coordinate_source_bytes ||
         plan.numeric_bytes >
@@ -279,8 +285,8 @@ class HostKsNuclearResponse::Impl {
     panel_options.limits.numeric_bytes = plan.numeric_bytes;
     try {
       coordinate_source = std::make_unique<HostKsNuclearIntegrals>(
-          system, geometry.basis(), fock.strategy(), density, method_identity, panel_options,
-          [this] { validate(); }, HostNuclearFirstSchedule::CoordinatePanel);
+          system, geometry.basis(), fock.strategy(), density, integral_identity, panel_options,
+          [this] { validate(); }, HostNuclearFirstSchedule::CoordinatePanel, user_method);
     } catch (const std::bad_alloc&) {
       return false;
     }
@@ -294,7 +300,8 @@ class HostKsNuclearResponse::Impl {
   HostGridGeometry& geometry;
   HostAoPrefix ao_prefix;
   KsFinalStateIdentity identity;
-  std::string method_identity;
+  std::string integral_identity;
+  const host_hessian_aot::MethodBinding* user_method;
   HostKsNuclearLimits limits;
   HostKsResponse::ValidateCurrent validator;
   std::size_t matrix{}, matrices{}, map_bytes{}, assembly_terms{}, fixed_bytes{}, storage_count{};
@@ -317,9 +324,10 @@ HostKsNuclearResponse::HostKsNuclearResponse(const VerifiedKsFinalState& state,
                                              const scf::PreparedFockPlan& fock,
                                              HostGridGeometry& geometry, std::string_view method,
                                              HostKsNuclearLimits limits,
-                                             HostKsResponse::ValidateCurrent validate_current)
+                                             HostKsResponse::ValidateCurrent validate_current,
+                                             const host_hessian_aot::MethodBinding* user_method)
     : impl_(std::make_unique<Impl>(state, system, fock, geometry, method, limits,
-                                   std::move(validate_current))) {}
+                                   std::move(validate_current), user_method)) {}
 HostKsNuclearResponse::~HostKsNuclearResponse() = default;
 
 bool HostKsNuclearResponse::admit_coordinate_sources(const response::GmresOptions& options,

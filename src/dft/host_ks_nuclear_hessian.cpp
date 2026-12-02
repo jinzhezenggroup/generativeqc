@@ -67,13 +67,16 @@ class HostKsNuclearHessian::Impl {
   Impl(const VerifiedKsFinalState& state, const core::System& system,
        const scf::PreparedFockPlan& fock, HostGridColumnGeometry& geometry, std::string_view method,
        std::optional<dispersion::D3Parameters> bj, HostKsHessianLimits limits,
-       HostKsResponse::ValidateCurrent validator)
+       HostKsResponse::ValidateCurrent validator,
+       const host_hessian_aot::MethodBinding* user_method)
       : state(state),
         system(system),
         fock(fock),
         geometry(geometry),
         identity(state.identity),
-        method_identity(method),
+        integral_identity(user_method ? host_hessian_aot::integral_map_identity(*user_method)
+                                      : method),
+        user_method(user_method),
         limits(limits),
         validator(std::move(validator)),
         expected_components(state.components),
@@ -174,13 +177,13 @@ class HostKsNuclearHessian::Impl {
     }
     response = std::make_unique<HostKsNuclearResponse>(
         state, system, fock, base, method, limits.response,
-        [this](const auto& current) { authenticate(current); });
+        [this](const auto& current) { authenticate(current); }, user_method);
     const auto validate = [this] { this->validate(); };
     integral = std::make_unique<HostKsNuclearIntegralCurvature>(
-        system, base.basis(), fock.strategy(), density, weighted, method, limits.integrals,
-        validate, HostNuclearIntegralCurvatureSchedule::Column);
+        system, base.basis(), fock.strategy(), density, weighted, integral_identity,
+        limits.integrals, validate, HostNuclearIntegralCurvatureSchedule::Column, user_method);
     xc = std::make_unique<HostGgaNuclearColumn>(geometry, spins, density, method, limits.xc,
-                                                validate);
+                                                validate, user_method);
     const auto ecp_plan = integrals::ecp_curvature_plan(system).limits;
     if (limits.ecp.workspace_bytes < ecp_plan.workspace_bytes ||
         limits.ecp.gaussian_kernel_blocks < ecp_plan.gaussian_kernel_blocks ||
@@ -534,7 +537,8 @@ class HostKsNuclearHessian::Impl {
   const scf::PreparedFockPlan& fock;
   HostGridColumnGeometry& geometry;
   KsFinalStateIdentity identity;
-  std::string method_identity;
+  std::string integral_identity;
+  const host_hessian_aot::MethodBinding* user_method;
   HostKsHessianLimits limits;
   HostKsResponse::ValidateCurrent validator;
   EnergyComponents expected_components;
@@ -569,9 +573,10 @@ HostKsNuclearHessian::HostKsNuclearHessian(
     const VerifiedKsFinalState& state, const core::System& system,
     const scf::PreparedFockPlan& fock, HostGridColumnGeometry& geometry, std::string_view method,
     std::optional<dispersion::D3Parameters> bj, HostKsHessianLimits limits,
-    HostKsResponse::ValidateCurrent validate_current)
+    HostKsResponse::ValidateCurrent validate_current,
+    const host_hessian_aot::MethodBinding* user_method)
     : impl_(std::make_unique<Impl>(state, system, fock, geometry, method, bj, limits,
-                                   std::move(validate_current))) {}
+                                   std::move(validate_current), user_method)) {}
 HostKsNuclearHessian::~HostKsNuclearHessian() = default;
 bool HostKsNuclearHessian::admit_coordinate_sources(const response::GmresOptions& options) {
   SourceInvocation guard(impl_->busy);
@@ -602,7 +607,7 @@ bool HostKsNuclearHessian::admit_integral_matrix(HostNuclearIntegralPlan allowan
     return false;
   const auto plan = HostKsNuclearIntegralCurvature::plan(
       impl_->geometry.geometry().basis(), impl_->spins, schedule,
-      impl_->limits.integrals.eri_schedule, impl_->method_identity);
+      impl_->limits.integrals.eri_schedule, impl_->integral_identity);
   const auto matrix_fields =
       size_add(size_add(1, impl_->dimension), size_mul(impl_->dimension, impl_->dimension));
   const auto storage_count = size_add(matrix_fields, impl_->dimension);
@@ -620,7 +625,8 @@ bool HostKsNuclearHessian::admit_integral_matrix(HostNuclearIntegralPlan allowan
   try {
     candidate = std::make_unique<HostKsNuclearIntegralCurvature>(
         impl_->system, impl_->geometry.geometry().basis(), impl_->fock.strategy(), impl_->density,
-        impl_->weighted, impl_->method_identity, options, [this] { impl_->validate(); }, schedule);
+        impl_->weighted, impl_->integral_identity, options, [this] { impl_->validate(); }, schedule,
+        impl_->user_method);
     storage = std::make_unique<double[]>(storage_count);
   } catch (const std::bad_alloc&) {
     return false;
