@@ -24,7 +24,15 @@ def _cuda_arch() -> str | None:
         ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
         text=True,
     ).splitlines()[0]
-    return "sm_" + cap.strip().replace(".", "")
+    cc = cap.strip().replace(".", "")
+    nvcc = shutil.which("nvcc")
+    if nvcc:
+        supported = subprocess.check_output(
+            [nvcc, "--list-gpu-arch"], text=True
+        ).splitlines()
+        if f"compute_{cc}" not in supported and supported:
+            return supported[-1].strip()
+    return f"sm_{cc}"
 
 
 def test_contracted_values_and_nuclear_response(tmp_path: Path) -> None:

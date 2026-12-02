@@ -131,7 +131,15 @@ class GeminalIntegralTests(unittest.TestCase):
                 ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
                 text=True,
             ).splitlines()[0]
-            flags = ["-arch=sm_" + cap.strip().replace(".", ""), "-Xcompiler=-fPIC"]
+            cc = cap.strip().replace(".", "")
+            supported = subprocess.check_output(
+                [compiler, "--list-gpu-arch"], text=True
+            ).splitlines()
+            if f"compute_{cc}" in supported:
+                arch_flag = f"-arch=sm_{cc}"
+            else:
+                arch_flag = f"-arch={supported[-1].strip()}"
+            flags = [arch_flag, "-Xcompiler=-fPIC"]
         obj = str(folder / "probe.o")
         lib = folder / "probe.so"
         for command in (
