@@ -330,6 +330,42 @@ inline bool io_overlap(const double* a, std::size_t an, const double* b, std::si
   return an && bn && (x <= y ? y - x < an * sizeof(double) : x - y < bn * sizeof(double));
 }
 
+// Lanes after the first exist only for panels with a right stride.
+inline unsigned io_lanes(const IoPanel& panel, unsigned rights) {
+  return panel.size && (panel.input_stride || panel.output_stride) ? rights : 1;
+}
+
+// One right lane of a panel as an unstrided panel.
+inline IoPanel io_lane(IoPanel panel, unsigned right) {
+  if (right) {
+    panel.input += right * panel.input_stride;
+    if (panel.output) panel.output += right * panel.output_stride;
+  }
+  panel.input_stride = panel.output_stride = 0;
+  return panel;
+}
+
+// True when a publication lane reads or writes memory written by an earlier
+// lane, in panel-major then lane order. Such programs publish serially.
+template <unsigned Count>
+inline bool io_requires_serial(const IoPanels<Count>& set, unsigned rights) {
+  for (unsigned i = 0; i < Count; ++i)
+    for (unsigned r = 0; r < io_lanes(set.panels[i], rights); ++r) {
+      const auto a = io_lane(set.panels[i], r);
+      for (unsigned j = 0; j <= i; ++j) {
+        const auto lanes = j == i ? r : io_lanes(set.panels[j], rights);
+        for (unsigned s = 0; s < lanes; ++s) {
+          const auto b = io_lane(set.panels[j], s);
+          if (io_overlap(a.output, a.size, b.output, b.size) ||
+              io_overlap(a.output, a.size, b.input, b.size) ||
+              io_overlap(a.input, a.size, b.output, b.size))
+            return true;
+        }
+      }
+    }
+  return false;
+}
+
 template <bool Publish, unsigned Count>
 __global__ void panel_io(IoPanels<Count> set, int* status) {
   if (Publish && atomicAdd(status, 0)) return;
@@ -364,26 +400,19 @@ inline cudaError_t launch_panel_io(IoPanels<Count> set, int* status,
   }
   if (!width) return cudaSuccess;
   if constexpr (Publish) {
-    // Legacy callers can alias outputs or make one output the source of
-    // another copy. Preserve the program's publication order in that case.
-    bool serial = false;
-    if (rights == 1)
-      for (unsigned i = 0; i < Count; ++i)
-        for (unsigned j = 0; j < i; ++j) {
-          const auto& a = set.panels[i];
-          const auto& b = set.panels[j];
-          serial |= io_overlap(a.output, a.size, b.output, b.size) ||
-                    io_overlap(a.output, a.size, b.input, b.size) ||
-                    io_overlap(a.input, a.size, b.output, b.size);
+    // Callers can alias outputs or make one output the source of another
+    // copy, also across right lanes. Preserve the program's publication
+    // order, one lane at a time, in that case.
+    if (io_requires_serial(set, rights)) {
+      for (const auto& panel : set.panels)
+        for (unsigned right = 0; right < io_lanes(panel, rights); ++right) {
+          auto lane = io_lane(panel, right);
+          if (!lane.size) continue;
+          lane.block_end = blocks(lane.size);
+          panel_io<true, 1><<<lane.block_end, 128, 0, stream>>>(IoPanels<1>{{lane}}, status);
+          const auto error = cudaGetLastError();
+          if (error != cudaSuccess) return error;
         }
-    if (serial) {
-      for (auto panel : set.panels) {
-        if (!panel.size) continue;
-        panel.block_end = blocks(panel.size);
-        panel_io<true, 1><<<panel.block_end, 128, 0, stream>>>(IoPanels<1>{{panel}}, status);
-        const auto error = cudaGetLastError();
-        if (error != cudaSuccess) return error;
-      }
       return cudaSuccess;
     }
   }
