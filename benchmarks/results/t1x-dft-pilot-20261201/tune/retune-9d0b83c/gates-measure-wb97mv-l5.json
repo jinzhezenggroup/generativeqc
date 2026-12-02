@@ -1,0 +1,20 @@
+{
+  "net_force": 1e-08,
+  "net_torque": 0.0002,
+  "note": "measure gates frozen from the tune block",
+  "provenance": {
+    "tune_root": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/runs/retune-wb97mv-9d0b83c-l5job/tune-l5",
+    "method": "wb97mv",
+    "level": 5,
+    "maxima": {
+      "net_torque": 5.378250417605729e-05,
+      "net_torque_by_arm": {
+        "gqc-df": 5.377805007281827e-05,
+        "gqc-direct": 5.378250417605729e-05,
+        "gpu4pyscf-df": 5.358159269594487e-05,
+        "gpu4pyscf-direct": 5.358819031932478e-05
+      }
+    },
+    "rule": "G3 is fixed at 1e-8 Eh/Bohr. G4 is twice the largest net torque over all four tune arms, rounded up to one significant digit."
+  }
+}
