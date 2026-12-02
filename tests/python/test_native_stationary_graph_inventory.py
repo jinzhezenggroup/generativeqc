@@ -356,8 +356,10 @@ int main() {
   split.spin_channels = 1;
   provider.spec.spin = scf::FockSpin::Restricted;
   provider.spec.exchange.coefficient = -0.27;
+  // Ordinary precision="auto" finishes strict FP64 physical Fock refinement and
+  // is admitted to the native CUDA stationary binding without Python fallback.
   options.precision_mode = GENERATIVEQC_PRECISION_AUTO;
-  if (select(24, 3, 2)) return 21;
+  if (select(24, 3, 2) != expected) return 21;
   options.application_precision_budget = {1e-5, 1e-4, 3e-5};
   // Public defaults do not qualify strict mixed-gradient admission.
   options.energy_tolerance = 1e-9;
@@ -406,10 +408,10 @@ int main() {
     if (choose(wb97mv, strict_fp64, true, 4) || choose(wb97mv, strict_fp64, false) ||
         choose(wb97mv, strict_fp64, true, 3, core::kCartesianBasis) ||
         choose(wb97mv, strict_fp64, true, 3, std::nullopt)) return 31;
+    auto auto_fp64 = strict_fp64;
+    auto_fp64.precision_mode = GENERATIVEQC_PRECISION_AUTO;
+    if (choose(wb97mv, auto_fp64) != exact) return 32;
     auto unsupported = strict_fp64;
-    unsupported.precision_mode = GENERATIVEQC_PRECISION_AUTO;
-    if (choose(wb97mv, unsupported)) return 32;
-    unsupported = strict_fp64;
     unsupported.xc_execution_schedule = scf::ScfOptions::XcExecutionSchedule::HostUnfused;
     if (choose(wb97mv, unsupported)) return 33;
     auto different_model = wb97mv;

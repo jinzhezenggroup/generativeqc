@@ -1800,7 +1800,8 @@ static int ks_cpu_fleet(
     const std::uint64_t* shapes, std::size_t shape_count, std::uint64_t workspace_floor,
     std::uint64_t packed_cap, std::uint64_t* values, std::size_t value_count, bool forces = false,
     bool fitted = false,
-    std::uint64_t ao_cache_bytes = generativeqc::scf::defaults::legacy_cpu_rks_ao_cache_bytes) {
+    std::uint64_t ao_cache_bytes = generativeqc::scf::defaults::legacy_cpu_rks_ao_cache_bytes,
+    bool df_exchange = false) {
   const std::size_t item_width = fitted ? 22 : 17;
   if (!shapes || !shape_count || shape_count % item_width || !values) return -1;
   const auto item_count = shape_count / item_width;
@@ -1829,7 +1830,8 @@ static int ks_cpu_fleet(
               workspace != item.ecp_workspace)
             throw std::invalid_argument("CPU DF KS fleet requires the native ECP workspace");
         }
-        item.cpu_df = scf::CpuKsDfHostShape{shape[17], shape[18], shape[19], shape[20], shape[21]};
+        item.cpu_df = scf::CpuKsDfHostShape{shape[17], shape[18], shape[19],
+                                            shape[20], shape[21], df_exchange};
       }
       return item;
     };
@@ -1906,6 +1908,20 @@ int generativeqc_resource_ks_cpu_df_force_fleet_v1(const std::uint64_t* shapes,
                                                    std::uint64_t* values, std::size_t value_count) {
   if (generativeqc::scf::cpu_materialized_df_derivatives_requested()) return 2;
   return ks_cpu_fleet(shapes, shape_count, workspace_floor, 0, values, value_count, true, true);
+}
+
+/** Distinct CPU DF-JK hybrid fleet capacity (explicit PBE0 RKS/UKS).
+ * Charges CPU exchange application and reverse-weight derivative scratch
+ * without substituting DF-J or Direct ERIs. Return 2 when diagnostic
+ * materialized DF derivatives are requested. */
+GENERATIVEQC_API int generativeqc_resource_ks_cpu_df_jk_fleet_v1(
+    const std::uint64_t* shapes, std::size_t shape_count, std::uint64_t workspace_floor,
+    std::uint32_t native_forces, std::uint64_t ao_cache_bytes, std::uint64_t* values,
+    std::size_t value_count) {
+  if (native_forces > 1 || ao_cache_bytes > std::numeric_limits<std::size_t>::max()) return -1;
+  if (generativeqc::scf::cpu_materialized_df_derivatives_requested()) return 2;
+  return ks_cpu_fleet(shapes, shape_count, workspace_floor, 0, values, value_count,
+                      native_forces != 0, true, ao_cache_bytes, true);
 }
 
 /** Same host shape and transactional output layout, for caller-validated

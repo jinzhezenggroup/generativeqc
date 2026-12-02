@@ -1,4 +1,5 @@
 /build/
+/build-web/
 /.cache/
 /.pytest_cache/
 __pycache__/

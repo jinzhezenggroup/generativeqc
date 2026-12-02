@@ -220,9 +220,13 @@ class KsOptions:
     tile_points=None requests native automatic SCF tiling; a positive integer
     fixes the tile exactly. Ordinary CUDA semilocal-XC execution defaults to
     1024 points for both SCF and forces, with bounded allocation-failure retries.
-    CPU and resource-constrained execution retain 256 points; nonlocal CUDA
-    execution retains its separate native policy. An explicit force tile wins
-    independently of the automatic SCF choice.
+    CPU and resource-constrained execution default to 256 points. With at least
+    1 GiB of free device memory, CUDA nonlocal owners below 512 AOs use 1024 SCF
+    points for unconstrained, device-fused, strict-FP64 RKS with gradient-dependent
+    XC and FP64 matrix acceleration, with no application precision budget.
+    Their automatic force tile stays at 256. Large CUDA nonlocal owners have a
+    separate native policy. An explicit force tile wins independently of the
+    automatic SCF choice.
 
     force_tile_points optionally bounds CUDA stationary-force batches independently
     of the SCF tile (1..4096 points). None preserves the existing force policy.

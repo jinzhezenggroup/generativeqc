@@ -480,6 +480,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc::Calculation::ks_diagnostics": {
+      "kind": "cpp-operation",
+      "header": "include/generativeqc/generativeqc.hpp",
+      "signature_sha256": "81e068cae98db52c33e22fa59bfb06d77a018b5e5e67fe6d4d6a873f8863c0cf",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc::Calculation::operator=-copy": {
       "kind": "cpp-operation",
       "header": "include/generativeqc/generativeqc.hpp",
@@ -1051,6 +1067,25 @@
       ],
       "fields": [],
       "field_declarations": []
+    },
+    "generativeqc::KsDiagnostics": {
+      "kind": "cpp-type",
+      "header": "include/generativeqc/generativeqc.hpp",
+      "signature_sha256": "f9b8c6a3c59eace22699ec623024d87b1b4a1de3ca01ca7a8148532f34b7bca3",
+      "required_facets": [
+        "behavior",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [
+        "summary",
+        "iterations"
+      ],
+      "field_declarations": [
+        "generativeqc_ks_diagnostic summary { } ;",
+        "std :: vector < generativeqc_ks_iteration > iterations ;"
+      ]
     },
     "generativeqc::System": {
       "kind": "cpp-type",

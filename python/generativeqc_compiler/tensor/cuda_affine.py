@@ -182,6 +182,7 @@ def emit_affine_cuda(
     authenticated_inputs: Mapping[str, tuple[str, ...]] | None = None,
     fuse_io: bool = False,
     right_inputs: Mapping[str, tuple[str, ...]] | None = None,
+    tiled_ao_adjoints: tuple[str, ...] = (),
 ) -> str:
     """Emit checked borrowed-arena launchers, binding spaces by identity/name.
 
@@ -212,6 +213,8 @@ def emit_affine_cuda(
     together after the numerical gate. Overlapping outputs publish in order.
     Right-batched elementwise schedules share all nodes independent of the
     declared right inputs. Each lane has its own scratch and output stride.
+    Selected point/AO adjoints can tile ordered output reductions in shared
+    memory and submit their terminal outputs together.
     """
     identifiers = (namespace, *programs, *extents.values())
     if tiled_matrix_products and (fuse_elementwise or parallel_output_reduction):
@@ -236,6 +239,15 @@ def emit_affine_cuda(
         raise ValueError(
             "right lanes require disjoint noncooperative affine storage and fused I/O"
         )
+    if tiled_ao_adjoints:
+        from .cuda_ao_adjoint_tile import TILE_SUPPORT, AoAdjointTile
+
+        if set(tiled_ao_adjoints) - right_inputs.keys() or not (
+            fuse_elementwise and fuse_contraction_epilogues
+        ):
+            raise ValueError(
+                "AO adjoint tiles require right-batched contraction epilogues"
+            )
     if symmetric_outputs.keys() - programs.keys():
         raise ValueError("affine symmetric publication references an unknown program")
     if not programs or any(
@@ -289,6 +301,8 @@ __global__ void publish(const double* input, double* output, std::size_t size, i
 }
 """,
     ]
+    if tiled_ao_adjoints:
+        text.insert(1, "#include <algorithm>")
     if symmetric_outputs:
         text.append("""
 __global__ void publish_symmetric(const double* input, double* output, std::size_t size,
@@ -314,6 +328,42 @@ template <unsigned Count> struct IoPanels { IoPanel panels[Count]; };
 inline bool io_overlap(const double* a, std::size_t an, const double* b, std::size_t bn) {
   const auto x = reinterpret_cast<std::size_t>(a), y = reinterpret_cast<std::size_t>(b);
   return an && bn && (x <= y ? y - x < an * sizeof(double) : x - y < bn * sizeof(double));
+}
+
+// Lanes after the first exist only for panels with a right stride.
+inline unsigned io_lanes(const IoPanel& panel, unsigned rights) {
+  return panel.size && (panel.input_stride || panel.output_stride) ? rights : 1;
+}
+
+// One right lane of a panel as an unstrided panel.
+inline IoPanel io_lane(IoPanel panel, unsigned right) {
+  if (right) {
+    panel.input += right * panel.input_stride;
+    if (panel.output) panel.output += right * panel.output_stride;
+  }
+  panel.input_stride = panel.output_stride = 0;
+  return panel;
+}
+
+// True when a publication lane reads or writes memory written by an earlier
+// lane, in panel-major then lane order. Such programs publish serially.
+template <unsigned Count>
+inline bool io_requires_serial(const IoPanels<Count>& set, unsigned rights) {
+  for (unsigned i = 0; i < Count; ++i)
+    for (unsigned r = 0; r < io_lanes(set.panels[i], rights); ++r) {
+      const auto a = io_lane(set.panels[i], r);
+      for (unsigned j = 0; j <= i; ++j) {
+        const auto lanes = j == i ? r : io_lanes(set.panels[j], rights);
+        for (unsigned s = 0; s < lanes; ++s) {
+          const auto b = io_lane(set.panels[j], s);
+          if (io_overlap(a.output, a.size, b.output, b.size) ||
+              io_overlap(a.output, a.size, b.input, b.size) ||
+              io_overlap(a.input, a.size, b.output, b.size))
+            return true;
+        }
+      }
+    }
+  return false;
 }
 
 template <bool Publish, unsigned Count>
@@ -350,26 +400,19 @@ inline cudaError_t launch_panel_io(IoPanels<Count> set, int* status,
   }
   if (!width) return cudaSuccess;
   if constexpr (Publish) {
-    // Legacy callers can alias outputs or make one output the source of
-    // another copy. Preserve the program's publication order in that case.
-    bool serial = false;
-    if (rights == 1)
-      for (unsigned i = 0; i < Count; ++i)
-        for (unsigned j = 0; j < i; ++j) {
-          const auto& a = set.panels[i];
-          const auto& b = set.panels[j];
-          serial |= io_overlap(a.output, a.size, b.output, b.size) ||
-                    io_overlap(a.output, a.size, b.input, b.size) ||
-                    io_overlap(a.input, a.size, b.output, b.size);
+    // Callers can alias outputs or make one output the source of another
+    // copy, also across right lanes. Preserve the program's publication
+    // order, one lane at a time, in that case.
+    if (io_requires_serial(set, rights)) {
+      for (const auto& panel : set.panels)
+        for (unsigned right = 0; right < io_lanes(panel, rights); ++right) {
+          auto lane = io_lane(panel, right);
+          if (!lane.size) continue;
+          lane.block_end = blocks(lane.size);
+          panel_io<true, 1><<<lane.block_end, 128, 0, stream>>>(IoPanels<1>{{lane}}, status);
+          const auto error = cudaGetLastError();
+          if (error != cudaSuccess) return error;
         }
-    if (serial) {
-      for (auto panel : set.panels) {
-        if (!panel.size) continue;
-        panel.block_end = blocks(panel.size);
-        panel_io<true, 1><<<panel.block_end, 128, 0, stream>>>(IoPanels<1>{{panel}}, status);
-        const auto error = cudaGetLastError();
-        if (error != cudaSuccess) return error;
-      }
       return cudaSuccess;
     }
   }
@@ -385,8 +428,12 @@ template <unsigned Inputs, unsigned Outputs> struct RightBatch {
   bool shared_ready{};
   LaneStrides<Inputs> input{};
   LaneStrides<Outputs> output{};
-};
 """)
+        if tiled_ao_adjoints:
+            text.append("  bool tiled_ao{};")
+        text.append("};")
+    if tiled_ao_adjoints:
+        text.append(TILE_SUPPORT)
 
     def dims(node: Node) -> list[str]:
         result = []
@@ -637,6 +684,8 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
             for node in nodes
             if tiled_matrix_products and (axes := _matrix_axes(node)) is not None
         }
+        ao_tiles = {}
+        ao_groups: dict[int, list[Node]] = {}
 
         for index, node in enumerate(nodes):
             if node.op == "input" or node in absorbed:
@@ -736,6 +785,15 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                     f"(position / ({product(dimensions[axis + 1 :])})) % {extent};"
                 )
             if node.op in ("constant", "add", "multiply"):
+                tile = None
+                if name in tiled_ao_adjoints and node in outputs and node in varying:
+                    if uses[node] or dims(node) != ["shape.points", "shape.nao"]:
+                        raise ValueError(
+                            "tiled AO adjoints require terminal point/AO outputs"
+                        )
+                    tile = AoAdjointTile(
+                        f"{name}_tile_{index}", kernel_inputs[node], varying
+                    )
                 epilogue_begin = len(text)
                 ordered_sums: dict[str, list[tuple[str, str]]] | None = (
                     {} if batched else None
@@ -753,8 +811,13 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                     pointers: dict[Node, str],
                     coordinates: list[str],
                     sums: dict[str, list[tuple[str, str]]] | None,
+                    tile: AoAdjointTile | None,
                 ) -> str:
                     if source in values:
+                        if tile is not None and source in pointers:
+                            raise ValueError(
+                                "unsupported direct operand in tiled AO epilogue"
+                            )
                         return values[source]
                     identifier = f"fused_{positions[source]}"
                     if source.op in ("einsum", "reduce"):
@@ -818,6 +881,15 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                             )
                             terms.append(f"{pointers[operand]}[{offset}]")
                         term = " * ".join(terms)
+                        if tile is not None:
+                            if (
+                                not interleave
+                                or dimensions_by_label[reduced[0]] != "shape.nao"
+                            ):
+                                raise ValueError(
+                                    "tiled AO adjoints require one ordered AO sum"
+                                )
+                            tile.add(source, identifier, terms[0])
                         if interleave and sums is not None:
                             sums.setdefault(dimensions_by_label[reduced[0]], []).append(
                                 (identifier, term)
@@ -832,7 +904,14 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                         return identifier
                     arguments = [
                         elementwise(
-                            value, root, values, positions, pointers, coordinates, sums
+                            value,
+                            root,
+                            values,
+                            positions,
+                            pointers,
+                            coordinates,
+                            sums,
+                            tile,
                         )
                         for value in source.inputs
                     ]
@@ -872,6 +951,7 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                     },
                     coordinates,
                     ordered_sums,
+                    tile,
                 )
                 if ordered_sums:
                     epilogue = text[epilogue_begin:]
@@ -892,6 +972,21 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                             )
                             text.append("    }")
                     text.extend(epilogue)
+                if tile is not None:
+                    if not ordered_sums:
+                        raise ValueError("tiled AO adjoint output has no AO reduction")
+                    ao_tiles[node] = tile.emit(
+                        [
+                            *epilogue,
+                            f"  const double value = {expression};",
+                            "  task.output[(right + right_lane) * task.output_stride +",
+                            "              p * shape.nao + orbital + output_lane] = value;",
+                            "  if (!isfinite(value)) atomicExch(status, 1);",
+                        ]
+                    )
+                    # Split the largest epilogue from the lighter blocks so
+                    # register and shared-memory limits are set independently.
+                    ao_groups.setdefault((len(tile.sums) - 1) // 8, []).append(node)
             elif node.op == "transpose":
                 input_coordinates = [""] * len(coordinates)
                 for axis, source in enumerate(node.attrs["axes"]):
@@ -949,6 +1044,36 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                     "}",
                 ]
             )
+
+        if name in tiled_ao_adjoints:
+            if ao_tiles.keys() != outputs & varying:
+                raise ValueError("unsupported right-lane AO adjoint output")
+            text.extend(code for code, _ in ao_tiles.values())
+            for group, members in ao_groups.items():
+                tile_arity = max(len(kernel_inputs[node]) for node in members)
+                tile_sizes = ", ".join(
+                    f"ao_tile_storage({matrix_count}, {panel_count})"
+                    for _, (matrix_count, panel_count) in (
+                        ao_tiles[node] for node in members
+                    )
+                )
+                task_type = f"AoTileTasks_{name}_{group}"
+                text.append(
+                    f"struct {task_type} {{ AoTileTask<{tile_arity}> panels[{len(members)}]; }};\n"
+                    f"__global__ void {name}_tiles_{group}(Extents shape, unsigned rights,\n"
+                    f"    const __grid_constant__ {task_type} tasks, int* status) {{\n"
+                    "  if (__syncthreads_or(!threadIdx.x && atomicAdd(status, 0))) return;\n"
+                    f"  constexpr auto shared_words = std::max({{{tile_sizes}}});\n"
+                    "  static_assert(shared_words * sizeof(double) <= 48 * 1024);\n"
+                    "  __shared__ double tile_scratch[shared_words];\n"
+                    "  switch (blockIdx.z) {"
+                )
+                for task, node in enumerate(members):
+                    text.append(
+                        f"    case {task}: {name}_tile_{positions[node]}(shape, rights, "
+                        f"tasks.panels[{task}], tile_scratch, status); break;"
+                    )
+                text.append("  }\n}")
 
         text.append(
             f"inline bool layout_{name}(Extents shape, std::size_t* sizes, "
@@ -1021,6 +1146,12 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                 " return cudaErrorInvalidValue;\n"
                 "  const auto lane_words = bytes / sizeof(double);"
             )
+        if ao_tiles:
+            text.append(
+                "  const bool tiled = lanes.tiled_ao && lanes.count > 1 &&\n"
+                "      use_ao_adjoint_tiles(shape) && shape.points &&\n"
+                "      ((shape.points - 1) / ao_tile_points + 1) <= 2147483647 / (shape.nao / ao_tile_rows);"
+            )
         pointers = {}
         strides = {}
         for i, node in enumerate(inputs):
@@ -1088,6 +1219,8 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
             shared_guard = (
                 " && !lanes.shared_ready" if batched and node not in needed else ""
             )
+            if node in ao_tiles:
+                shared_guard += " && !tiled"
             if node in matrices:
                 batch, rows, columns, inner = _matrix_extents(
                     node, matrices[node], extents
@@ -1113,6 +1246,33 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                     f"  if (sizes[{index}]) {launch}\n"
                     "  if ((error = cudaGetLastError()) != cudaSuccess) return error;"
                 )
+        if ao_tiles:
+            text.append(
+                "  if (tiled) {\n"
+                "    const auto blocks_x = (shape.nao / ao_tile_rows) * ((shape.points - 1) / ao_tile_points + 1);\n"
+                "    const auto blocks_y = (lanes.count - 1) / ao_tile_rights + 1;"
+            )
+            for group, members in ao_groups.items():
+                tasks = []
+                for node in members:
+                    operands = ", ".join(
+                        pointers[source] for source in kernel_inputs[node]
+                    )
+                    offsets = ", ".join(
+                        strides[source] for source in kernel_inputs[node]
+                    )
+                    tasks.append(
+                        f"{{{{{operands}}}, {{{{{offsets}}}}}, {pointers[node]}, lane_words}}"
+                    )
+                text.append(
+                    f"    {name}_tiles_{group}<<<dim3(blocks_x, blocks_y, {len(members)}),\n"
+                    f"        ao_tile_threads, 0, stream>>>(shape, lanes.count,\n"
+                    f"        AoTileTasks_{name}_{group}{{{{"
+                    + ", ".join(tasks)
+                    + "}}, status);\n"
+                    "    if ((error = cudaGetLastError()) != cudaSuccess) return error;"
+                )
+            text.append("  }")
         publications = []
         for i, (output, node) in enumerate(program.outputs.items()):
             index = positions[node]

@@ -632,7 +632,7 @@ def test_cpu_mixed_host_budget_rejects_before_snapshot_export(
 )
 @pytest.mark.parametrize(
     "device,force_route",
-    (("cpu", "native"), ("cuda", "native"), ("cuda", "compatibility")),
+    (("cpu", "native"), ("cuda", "native")),
 )
 def test_complete_mixed_df_forces_against_independent_energies(
     spin: int,
@@ -676,33 +676,21 @@ def test_complete_mixed_df_forces_against_independent_energies(
     with calc.prepare_batch(
         [atoms], multiplicities=[spin + 1], warm_start=True
     ) as batch:
-        # CPU public forces have one prepared native owner. CUDA compatibility
-        # cases retain their separate lease-backed adapter coverage.
-        compatibility = device == "cuda" and force_route == "compatibility"
-        if compatibility:
-            monkeypatch.setattr(
-                batch, "_native_dft_force_eligible", lambda index=None: False
-            )
-        elif device == "cpu" or device == "cuda":
-            assert batch._native_dft_force_eligible(0)
-        if device == "cpu":
+        # Both CPU and CUDA public forces use one prepared native owner.
+        assert force_route == "native"
+        assert batch._native_dft_force_eligible(0)
 
-            def forbidden_cpu_controller(*args: Any, **kwargs: Any) -> Any:
-                pytest.fail("CPU mixed-RSH force entered the retired Python controller")
-
-            monkeypatch.setattr(
-                batch, "_public_dft_cpu_force", forbidden_cpu_controller
+        def forbidden_python_controller(*args: Any, **kwargs: Any) -> Any:
+            pytest.fail(
+                f"{device.upper()} mixed-RSH force entered the retired Python controller"
             )
-        cold = batch.execute(strict=True, properties=("energy", "forces")).items[0]
-        cold_reserve = (
-            batch._stationary_cuda_execution.last_work[
-                "native_integral_additional_device_reserve_bytes"
-            ]
-            if compatibility
-            else None
+
+        monkeypatch.setattr(batch, "_public_dft_cpu_force", forbidden_python_controller)
+        monkeypatch.setattr(
+            batch, "_public_dft_cuda_force", forbidden_python_controller
         )
+        cold = batch.execute(strict=True, properties=("energy", "forces")).items[0]
         warm = batch.execute(strict=True, properties=("energy", "forces")).items[0]
-        work = batch._stationary_cuda_execution.last_work if compatibility else {}
         assert cold.converged and warm.converged
         assert (
             cold.executed_backend
@@ -711,18 +699,6 @@ def test_complete_mixed_df_forces_against_independent_energies(
         )
         assert warm.energy == pytest.approx(cold.energy, abs=2e-10)
         np.testing.assert_allclose(warm.forces, cold.forces, atol=2e-8, rtol=0)
-        if compatibility:
-            assert work["prepared_execution_reused"]
-            assert cold_reserve > 0
-            assert (
-                work["native_integral_additional_device_reserve_bytes"] == cold_reserve
-            )
-            assert work["additional_bounds_exclude_df_response"]
-            assert work["native_integral_resources"][
-                "additional_device_peak_includes_lazy_lr"
-            ]
-            assert work["nonlocal_feature_d2h_bytes"] == 0
-            assert work["nonlocal_seed_h2d_bytes"] == 0
         assert cold.energy == pytest.approx(
             _mixed_pyscf_energy(calc, atoms, spin), abs=2e-8
         )

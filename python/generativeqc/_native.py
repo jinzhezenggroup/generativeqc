@@ -2187,6 +2187,27 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             ctypes.c_uint32,
         ]
         library.generativeqc_d3_batch_execute.restype = ctypes.c_int
+    d3_hvp = getattr(library, "generativeqc_d3_bj_hvp_v1", None)
+    if d3_hvp is not None:
+        library.generativeqc_d3_bj_hvp_workspace_bytes_v1.argtypes = [ctypes.c_uint32]
+        library.generativeqc_d3_bj_hvp_workspace_bytes_v1.restype = ctypes.c_uint64
+        d3_hvp.argtypes = [
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_uint32,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_uint64,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint64),
+        ]
+        d3_hvp.restype = ctypes.c_int
     gcp_evaluate = getattr(library, "generativeqc_r2scan3c_gcp_evaluate", None)
     if gcp_evaluate is not None:
         library.generativeqc_r2scan3c_gcp_provider_identity.argtypes = []

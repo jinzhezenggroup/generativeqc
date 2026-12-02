@@ -135,6 +135,7 @@ _CPU_PACKED_FORCE_FLEET_SYMBOL = "generativeqc_resource_ks_cpu_packed_force_flee
 _CPU_FORCE_FLEET_SYMBOL = "generativeqc_resource_ks_cpu_force_fleet_v1"
 _CPU_DF_FLEET_SYMBOL = "generativeqc_resource_ks_cpu_df_fleet_v1"
 _CPU_DF_FORCE_FLEET_SYMBOL = "generativeqc_resource_ks_cpu_df_force_fleet_v1"
+_CPU_DF_JK_FLEET_SYMBOL = "generativeqc_resource_ks_cpu_df_jk_fleet_v1"
 
 
 def native_cpu_df_program(request: ResourceRequest) -> bytes | None:
@@ -145,6 +146,8 @@ def native_cpu_df_program(request: ResourceRequest) -> bytes | None:
     if controls.get("fleet_inventory") not in (
         "native-cpu-df-v1",
         "native-cpu-df-force-v1",
+        "native-cpu-df-jk-v1",
+        "native-cpu-df-jk-force-v1",
         "native-cpu-df-r2scan3c-v1",
         "native-cpu-df-r2scan3c-force-v1",
     ):
@@ -335,6 +338,7 @@ def _native_host_fleet_inventory(
     dense_forces: bool = False,
     cpu_fitted: bool = False,
     cpu_fitted_forces: bool = False,
+    cpu_fitted_exchange: bool = False,
     ao_cache_bytes: int | None = None,
     **options: typing.Any,
 ) -> tuple[list[dict[str, int]], dict[str, int], int] | None:
@@ -349,7 +353,9 @@ def _native_host_fleet_inventory(
     if backend not in ("cpu", "cuda"):
         raise ValueError("KS host inventory requires cpu or cuda backend")
     cuda = backend == "cuda"
-    if ao_cache_bytes is not None:
+    if cpu_fitted_exchange:
+        symbol = _CPU_DF_JK_FLEET_SYMBOL
+    elif ao_cache_bytes is not None:
         symbol = "generativeqc_resource_ks_cpu_fleet_v2"
     elif cpu_fitted:
         symbol = (
@@ -429,7 +435,18 @@ def _native_host_fleet_inventory(
         () if dense_forces else (allowance, floor) if cuda else (packed_cap or floor,)
     )
     control_types = [ctypes.c_uint64] * len(controls)
-    if ao_cache_bytes is not None:
+    if cpu_fitted_exchange:
+        controls = (
+            floor,
+            int(cpu_fitted_forces),
+            _CPU_AO_GRID_CACHE_CAP if ao_cache_bytes is None else ao_cache_bytes,
+        )
+        control_types = [
+            ctypes.c_uint64,
+            ctypes.c_uint32,
+            ctypes.c_uint64,
+        ]
+    elif ao_cache_bytes is not None:
         controls = (
             floor,
             packed_cap,
@@ -1549,6 +1566,7 @@ def ks_resource_request(
     _allow_native_dense_forces: bool = True,
     _cpu_df_catalog_program: tuple[bytes, str] | None = None,
     _cpu_direct_3c_catalog_program: tuple[bytes, str] | None = None,
+    _cpu_df_explicit: bool = False,
 ) -> typing.Any:
     """Resolve one complete KS request for the shared global planner.
 
@@ -1752,16 +1770,20 @@ def ks_resource_request(
     fitted_exchange = None
     requires_native_fitted_force = False
     cpu_df_name = None
+    cpu_fitted_exchange = False
     if cpu_fitted:
-        from ._named_ks import select_cpu_df_energy_program
+        from ._named_ks import select_cpu_df_energy_program, select_cpu_df_jk_program
 
         if cpu_fitted_r2scan3c:
             cpu_df_name = _cpu_df_catalog_program[0]
         elif precision == "fp64":
             cpu_df_name = select_cpu_df_energy_program(library, model.method_ir)
+            if cpu_df_name is None and _cpu_df_explicit:
+                cpu_df_name = select_cpu_df_jk_program(library, model.method_ir)
+                cpu_fitted_exchange = cpu_df_name is not None
         if cpu_df_name is None:
             raise NotImplementedError(
-                "CPU DF KS host resource plans require linked FP64 LDA/PBE energy or forces"
+                "CPU DF KS host resource plans require linked FP64 LDA/PBE DF-J or explicit PBE0 DF-JK energy or forces"
             )
     elif _fitted is not None:
         requires_native_fitted_force = (
@@ -2183,6 +2205,12 @@ def ks_resource_request(
                     else "native-cpu-df-r2scan3c-v1"
                 )
                 if cpu_fitted_r2scan3c
+                else (
+                    "native-cpu-df-jk-force-v1"
+                    if cpu_fitted_forces
+                    else "native-cpu-df-jk-v1"
+                )
+                if cpu_fitted_exchange
                 else "native-cpu-df-force-v1"
                 if cpu_fitted_forces
                 else "native-cpu-df-v1"
@@ -2314,6 +2342,7 @@ def ks_resource_request(
                 "dense_forces": dense,
                 "cpu_fitted": cpu_fitted,
                 "cpu_fitted_forces": cpu_fitted_forces,
+                "cpu_fitted_exchange": cpu_fitted_exchange,
                 "diis_history": diis_history,
                 "max_iterations": history_iterations,
                 "requires_first_ao_derivatives": requires_first_ao_derivatives,
@@ -2533,7 +2562,17 @@ def ks_resource_request(
             direct_semilocal_host_fock = (
                 (include_forces or _cuda_energy_only)
                 and _fitted is None
-                and method in ("lda-rks", "lda-uks", "pbe-rks", "pbe-uks")
+                and method
+                in (
+                    "lda-rks",
+                    "lda-uks",
+                    "pbe-rks",
+                    "pbe-uks",
+                    "pbe0-rks",
+                    "pbe0-uks",
+                    "b3lyp-rks",
+                    "b3lyp-uks",
+                )
                 and precision == "fp64"
                 and model.xc_schedule == "device_fused"
                 and not has_ecp
