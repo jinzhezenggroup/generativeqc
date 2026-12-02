@@ -317,10 +317,12 @@ def test_cbs_policy_rejects_without_publication(library: Any, mode: str) -> None
     ),
 )
 def test_cbs_solver_policy_preserves_prior_controls(
-    library: Any, requested: dict[str, float], budget: TargetErrorBudget | None,
+    library: Any,
+    requested: dict[str, float],
+    budget: TargetErrorBudget | None,
     standard: bool,
 ) -> None:
-    """Compare both spin paths with the prior workflow's independent control recipe."""
+    """Compare both spin paths with the previous independent control recipe."""
     plan = native_cbs_plan(library, 2, 3, 3.0, 1.63, "exponential")
     actual = policy.cbs_solver_policy(
         library, plan, 0, budget, requested, default_standard=standard
@@ -394,8 +396,33 @@ def test_cbs_solver_policy_rejects_without_publication(library: Any, mode: str) 
         else _native.STATUS_INVALID_ARGUMENT
     )
     before = bytes(result)
-    assert query(ctypes.byref(descriptor), ctypes.byref(overrides), ctypes.byref(result)) == expected
+    assert (
+        query(ctypes.byref(descriptor), ctypes.byref(overrides), ctypes.byref(result))
+        == expected
+    )
     assert bytes(result) == before
+
+
+@pytest.mark.parametrize("failure", ("missing", "refused", "bad_receipt"))
+def test_cbs_solver_policy_does_not_fall_back(
+    library: Any, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    plan = native_cbs_plan(library, 2, 3, 3.0, 1.63, "exponential")
+
+    def selected(*_args: Any) -> int:
+        return (
+            _native.STATUS_INVALID_ARGUMENT
+            if failure == "refused"
+            else _native.STATUS_SUCCESS
+        )
+
+    monkeypatch.setattr(
+        library,
+        "generativeqc_cbs_solver_policy_query_v1",
+        None if failure == "missing" else selected,
+    )
+    with pytest.raises((NotImplementedError, ValueError, RuntimeError)):
+        policy.cbs_solver_policy(library, plan, 0, None, {}, default_standard=True)
 
 
 def test_cbs_solver_receipt_controls_both_facade_paths(
@@ -423,7 +450,10 @@ def test_cbs_solver_receipt_controls_both_facade_paths(
 
     monkeypatch.setattr(library, "generativeqc_cbs_solver_policy_query_v1", selected)
     monkeypatch.setattr(_native, "load_library", lambda **options: library)
-    bases = (CBSBasis(snapshot_basis("sto-3g"), 2), CBSBasis(snapshot_basis("def2-svp"), 3))
+    bases = (
+        CBSBasis(snapshot_basis("sto-3g"), 2),
+        CBSBasis(snapshot_basis("def2-svp"), 3),
+    )
     workflow = CCSDTCBSCalculator(bases, calculator_options={"ccsd_max_iterations": 151})
     assert workflow._options["energy_tolerance"] == 2e-14
     assert workflow._convergence["limits"]["energy_tolerance"] == 2e-14
