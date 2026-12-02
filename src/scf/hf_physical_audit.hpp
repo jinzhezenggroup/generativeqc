@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "api/host_resources.hpp"
 #include "molecule/basis.hpp"
 #include "scf/density_fitting.hpp"
 #include "scf/fock_prepared.hpp"
@@ -47,9 +48,12 @@ struct Result {
  * The additional workspace preserves the prior audit's allowance for density,
  * Fock, overlap, products and immutable/hash publication copies. It bounds
  * explicit numeric/value metadata, not allocator overhead or process RSS.
+ * \p min_provider_host_bytes lets callers retain preliminary-guess or CUDA host
+ * reservations without weakening the historical admission cap.
  */
 inline Capacity capacity(const core::System& orbital, const core::System* auxiliary,
-                         const Controls& controls) {
+                         const Controls& controls, FockBackend backend = FockBackend::Cpu,
+                         std::uint64_t min_provider_host_bytes = 0) {
   using hf_host_resource_detail::product;
   using hf_host_resource_detail::sum;
   if (!controls.maximum_host_bytes || !std::isfinite(controls.screening_tolerance) ||
@@ -57,8 +61,8 @@ inline Capacity capacity(const core::System& orbital, const core::System* auxili
       controls.metric_relative_threshold <= 0 || controls.metric_relative_threshold >= 1)
     throw std::invalid_argument("invalid physical HF audit controls");
   const auto* fitting = controls.fitted ? (auxiliary ? auxiliary : &orbital) : nullptr;
-  if (!orbital.ecp_terms.empty() || (fitting && !fitting->ecp_terms.empty()))
-    throw Unsupported("native physical HF audit requires all-electron CPU inputs");
+  if (fitting && !fitting->ecp_terms.empty())
+    throw Unsupported("native physical HF audit requires an ECP-free auxiliary basis");
   auto angular = [](const core::System& system) {
     unsigned result = 0;
     for (const auto& shell : system.shells) result = std::max(result, shell.angular_momentum);
@@ -72,20 +76,31 @@ inline Capacity capacity(const core::System& orbital, const core::System* auxili
   };
   const auto n = molecule::ao_count(orbital);
   const std::uint64_t spins = controls.unrestricted ? 2 : 1;
-  const auto l = angular(orbital), auxiliary_l = fitting ? angular(*fitting) : 0;
-  if (l > 4 || auxiliary_l > 4)
-    throw Unsupported("native physical HF audit requires through-g CPU topology");
-  CpuHfHostFleetResources fleet;
-  fleet.append({{orbital.atoms.size(), n, molecule::cartesian_ao_count(orbital), spins, l,
-                 controls.diis_history, fitting ? molecule::ao_count(*fitting) : 0,
-                 fitting ? molecule::cartesian_ao_count(*fitting) : 0, auxiliary_l, 0},
-                orbital.shells.size(),
-                primitives(orbital),
-                fitting ? fitting->shells.size() : 0,
-                fitting ? primitives(*fitting) : 0});
   const auto matrix = product({n, n});
   const auto workspace = product({8, matrix, sum({product({12, spins}), 8})});
-  const auto provider = fleet.inventory()[2];
+  std::uint64_t provider = min_provider_host_bytes;
+  if (backend == FockBackend::Cpu) {
+    const auto l = angular(orbital), auxiliary_l = fitting ? angular(*fitting) : 0;
+    if (l > 4 || auxiliary_l > 4)
+      throw Unsupported("native physical HF audit requires through-g CPU topology");
+    std::uint64_t ecp_workspace = 0;
+    if (!orbital.ecp_terms.empty()) {
+      if (generativeqc_resource_ecp_workspace_v1(n, molecule::cartesian_ao_count(orbital),
+                                                 orbital.atoms.size(), primitives(orbital),
+                                                 orbital.ecp_terms.size(), 0, &ecp_workspace) != 0)
+        throw std::overflow_error("physical HF audit ECP workspace overflows");
+    }
+    CpuHfHostFleetResources fleet;
+    fleet.append(
+        {{orbital.atoms.size(), n, molecule::cartesian_ao_count(orbital), spins, l,
+          controls.diis_history, fitting ? molecule::ao_count(*fitting) : 0,
+          fitting ? molecule::cartesian_ao_count(*fitting) : 0, auxiliary_l, ecp_workspace},
+         orbital.shells.size(),
+         primitives(orbital),
+         fitting ? fitting->shells.size() : 0,
+         fitting ? primitives(*fitting) : 0});
+    provider = std::max(provider, fleet.inventory()[2]);
+  }
   return {n,        spins,     product({matrix, spins}),  matrix,
           provider, workspace, sum({provider, workspace})};
 }
@@ -96,8 +111,10 @@ inline Capacity capacity(const core::System& orbital, const core::System* auxili
  */
 inline Result evaluate(const core::System& orbital, const core::System* auxiliary,
                        const Controls& controls, std::span<const double> density,
-                       double target_energy) {
-  const auto required = capacity(orbital, auxiliary, controls);
+                       double target_energy, FockBackend backend = FockBackend::Cpu,
+                       int device_id = -1, std::size_t device_budget_bytes = 0,
+                       std::uint64_t min_provider_host_bytes = 0) {
+  const auto required = capacity(orbital, auxiliary, controls, backend, min_provider_host_bytes);
   if (density.size() != required.density_count || !std::isfinite(target_energy) ||
       !std::all_of(density.begin(), density.end(),
                    [](double value) { return std::isfinite(value); }))
@@ -107,9 +124,9 @@ inline Result evaluate(const core::System& orbital, const core::System* auxiliar
       controls.unrestricted ? FockSpin::Unrestricted : FockSpin::Restricted,
       controls.fitted ? FockApproximation::DensityFitted : FockApproximation::Exact);
   spec.derivative_order = 0;
-  const auto strategy = resolve_fock_build(spec, FockBackend::Cpu, controls.screening_tolerance,
+  const auto strategy = resolve_fock_build(spec, backend, controls.screening_tolerance,
                                            controls.metric_relative_threshold);
-  PreparedFockPlan plan(orbital, auxiliary, strategy);
+  PreparedFockPlan plan(orbital, auxiliary, strategy, device_id, device_budget_bytes);
   const auto n = required.ao_count, matrix = required.overlap_count;
   const auto& ints = plan.one_electron();
   const std::vector<double> alpha(density.begin(), density.begin() + matrix);
@@ -139,10 +156,12 @@ inline Result evaluate(const core::System& orbital, const core::System* auxiliar
       !std::isfinite(result.maximum_commutator) || !std::isfinite(result.rms_commutator))
     throw std::runtime_error("nonfinite physical HF audit result");
   result.overlap = ints.overlap;
-  // The CPU fitted source owns the metric policy. Its diagnostics are reported
+  // The fitted source owns the metric policy. Its diagnostics are reported
   // separately from physical-model identity and never select a new approximation.
   if (const auto* fitted = plan.cpu_fitted_data())
     result.auxiliary_rank = fitted->three_center.effective_rank;
+  else if (!plan.diagnostic().fitted.empty())
+    result.auxiliary_rank = plan.diagnostic().fitted.front().effective_rank;
   return result;
 }
 
