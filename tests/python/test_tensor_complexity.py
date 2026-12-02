@@ -219,3 +219,44 @@ def test_degree_reduction_policy_requires_an_explicit_boolean(policy: object) ->
     matrix = _matrix("density", space, "i", "j")
     with pytest.raises(TypeError, match="require_degree_reduction"):
         reassociate_einsums(Program({"out": matrix}), require_degree_reduction=policy)
+
+
+def test_post_reassociation_cse_shares_common_binary_intermediates() -> None:
+    """Two distinct n-ary contractions with a shared binary prefix share it after optimize."""
+    occ = IndexSpace("o", "occupied", 2)
+    vir = IndexSpace("v", "virtual", 6)
+    a = input_tensor("a", TensorSpec((Index("i", occ), Index("k", vir)), role="input"))
+    b = input_tensor("b", TensorSpec((Index("k", vir), Index("l", vir)), role="input"))
+    c = input_tensor("c", TensorSpec((Index("l", vir), Index("j", vir)), role="input"))
+    d = input_tensor("d", TensorSpec((Index("l", vir), Index("m", vir)), role="input"))
+    program = Program(
+        {
+            "first": einsum("ik,kl,lj->ij", a, b, c),
+            "second": einsum("ik,kl,lm->im", a, b, d),
+        }
+    )
+    optimized = optimize(program, reassociate_contractions=True)
+    # Without post-reassociation CSE, each output would build its own (a @ b)
+    # binary contraction (4 einsums total). With CSE, (a @ b) is shared (3 total).
+    assert sum(node.op == "einsum" for node in optimized.live_nodes) == 3
+    assert (
+        optimized.provenance["complexity_diagnostics"]["reassociation"][
+            "post_cse_changed"
+        ]
+        is True
+    )
+    # Idempotence: running optimize(reassociate_contractions=True) a second time
+    # does not find additional duplicate nodes.
+    repeated = optimize(optimized, reassociate_contractions=True)
+    assert repeated.logical_hash == optimized.logical_hash
+    rng = np.random.default_rng(3472)
+    feeds = {
+        "a": rng.normal(size=(2, 6)),
+        "b": rng.normal(size=(6, 6)),
+        "c": rng.normal(size=(6, 6)),
+        "d": rng.normal(size=(6, 6)),
+    }
+    expected = execute(program, feeds).outputs
+    actual = execute(optimized, feeds).outputs
+    for name in ("first", "second"):
+        np.testing.assert_allclose(actual[name], expected[name], rtol=1e-13, atol=1e-13)
