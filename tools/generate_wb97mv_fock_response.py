@@ -33,6 +33,7 @@ def generate() -> str:
             extents={"orbital": "nao", "auxiliary": "naux", "spin": "spins"},
             tiled_matrix_products=True,
             reuse_intermediate_storage=True,
+            fuse_io=True,
         ),
         "namespace generativeqc_wb97mv_fock_maps {",
     ]

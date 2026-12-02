@@ -287,6 +287,7 @@ def generate() -> str:
             fuse_contraction_epilogues=True,
             parallel_scalar_reduction=True,
             parallel_output_reduction=True,
+            fuse_io=True,
             # Every AO feature is a symmetric bilinear in the density. Use
             # the same rounded adjoint for both entries of each AO pair.
             symmetric_outputs={"potential": ("potential",)},

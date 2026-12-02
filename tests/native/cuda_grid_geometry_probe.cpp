@@ -155,6 +155,131 @@ void host_admission() {
   std::cout << "{\"host_admission_without_cuda_initialization\":true}\n";
 }
 
+void probe_mixed_grid_batch(std::ifstream& input, const CudaGridGeometryShape& shape,
+                            const CudaGridGeometryReference& reference,
+                            const std::vector<double>& basis, Storage& storage) {
+  // Supply moving measure jets separately from Becke. The grid contraction
+  // can then also be tested at coincident AO centers, where the physical
+  // Becke geometry producer deliberately refuses a derivative.
+  const auto coordinates = 3 * shape.atoms;
+  const auto panel = shape.nao * shape.points;
+  const auto spatial_host = read(input, 20 * panel);
+  const auto* spatial = storage.upload(spatial_host);
+  require(input.peek() == std::char_traits<char>::eof(), "trailing mixed fixture bytes");
+  std::vector<double> density(shape.nao * shape.nao, 0);
+  for (std::size_t orbital = 0; orbital < shape.nao; ++orbital)
+    density[orbital * (1 + shape.nao)] = 0.65;
+  CudaWb97mvGridReference xc_reference{
+      reference.basis,     reference.points, reference.weights,      storage.upload(density),
+      reference.device_id, storage.stream,   reference.authenticate, reference.owner};
+  CudaWb97mvGridOptions options;
+  options.functional_code = semilocal_family_code(SemilocalFamily::B3lyp);
+  options.nuclear_response = true;
+  options.max_nuclear_adjoint_bytes = 64ULL << 20;
+  const CudaWb97mvGridShape grid_shape{shape.atoms, shape.primitives, shape.nao, shape.points};
+  std::size_t bytes{};
+  check(cuda_wb97mv_grid_workspace(grid_shape, options, bytes));
+  CudaWb97mvGridResponse grid;
+  check(grid.prepare(grid_shape, options, xc_reference, storage.allocate(bytes / sizeof(double)),
+                     bytes));
+  constexpr unsigned capacity = 3;
+  const auto batch_bytes = grid.cartesian_mixed_batch_workspace(capacity);
+  require(batch_bytes > 0, "mixed grid fixture cannot admit a right batch");
+  const auto minimum = grid.cartesian_mixed_batch_workspace(2);
+  require(minimum > 0, "mixed grid fixture cannot admit two right lanes");
+  const auto short_bytes = minimum - 1;
+  auto* workspace = storage.allocate(batch_bytes / sizeof(double));
+  auto* short_workspace = storage.allocate((short_bytes + 1) / sizeof(double));
+  auto* output = storage.allocate(capacity * coordinates);
+  auto* status = reinterpret_cast<int*>(storage.allocate(1));
+  const auto audit = [&] {
+    int flags{};
+    check(cudaMemcpyAsync(&flags, status, sizeof(flags), cudaMemcpyDeviceToHost, storage.stream));
+    check(cudaStreamSynchronize(storage.stream));
+    return flags;
+  };
+  const auto setup = [&](std::size_t right, bool poison = false) {
+    constexpr unsigned first[4][3] = {{1, 2, 3}, {4, 5, 6}, {5, 7, 8}, {6, 8, 9}};
+    std::vector<double> ao(4 * panel), dr(3 * shape.points), dw(shape.points),
+        weight_rows(2 * coordinates * shape.points), dp(density.size());
+    const auto* aos = basis.data() + 3 * shape.atoms + 2 * shape.primitives;
+    for (std::size_t point = 0; point < shape.points; ++point) {
+      const auto owner = point / shape.points_per_atom;
+      dr[3 * point + right % 3] = owner == right / 3;
+      dw[point] = 1e-6 * (int((point + right) % 13) - 6);
+      for (std::size_t row = 0; row < 2 * coordinates; ++row)
+        weight_rows[row * shape.points + point] = 1e-6 * (int((point + row + right) % 19) - 9);
+      for (std::size_t orbital = 0; orbital < shape.nao; ++orbital) {
+        const auto center = static_cast<std::size_t>(aos[16 * orbital]);
+        const auto sign = int(owner == right / 3) - int(center == right / 3);
+        for (unsigned jet = 0; jet < 4; ++jet)
+          ao[jet * panel + point * shape.nao + orbital] =
+              sign * spatial_host[first[jet][right % 3] * panel + point * shape.nao + orbital];
+      }
+    }
+    for (std::size_t orbital = 0; orbital < shape.nao; ++orbital)
+      dp[orbital * (1 + shape.nao)] = 0.001 * (int((right + orbital) % 7) - 3);
+    if (poison) dp.back() = std::numeric_limits<double>::quiet_NaN();
+    const auto* da = storage.upload(ao);
+    const auto* dweights = storage.upload(dw);
+    const auto* dpoints = storage.upload(dr);
+    const auto* ddensity = storage.upload(dp);
+    const auto* rows = storage.upload(weight_rows);
+    check(grid.enqueue_private_nuclear_covector(da, dweights, dpoints, ddensity, status,
+                                                storage.stream));
+    // Hold the host upload sources until all copies on this stream complete.
+    check(cudaStreamSynchronize(storage.stream));
+    return CudaGridGeometryCartesianView{
+        reference.basis,       spatial, rows,  nullptr,    shape.atoms,
+        shape.points_per_atom, 0,       right, coordinates};
+  };
+  constexpr std::array<std::size_t, 5> directions{0, 1, 4, 8, 5};
+  std::array<std::vector<double>, directions.size()> baseline;
+  for (unsigned i = 0; i < directions.size(); ++i) {
+    check(cudaMemsetAsync(status, 0, sizeof(int), storage.stream));
+    auto view = setup(directions[i]);
+    const auto* weights = view.weights;
+    require(grid.stage_private_cartesian_mixed(view, short_workspace, short_bytes, 0, 2, status,
+                                               storage.stream) == cudaErrorNotSupported &&
+                view.weights == weights,
+            "one-short arena consumed the fallback column");
+    check(grid.enqueue_private_cartesian_mixed(view, output, status, storage.stream));
+    require(audit() == 0, "ordinary mixed column failed");
+    baseline[i] = download(output, coordinates);
+  }
+  const auto compare = [&](unsigned start, unsigned lanes, bool shared_ready) {
+    check(cudaMemsetAsync(status, 0, sizeof(int), storage.stream));
+    CudaGridGeometryCartesianView views[capacity];
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      views[lane] = setup(directions[start + lane]);
+      check(grid.stage_private_cartesian_mixed(views[lane], workspace, batch_bytes, lane, capacity,
+                                               status, storage.stream));
+    }
+    check(grid.enqueue_private_cartesian_mixed_batch(views, lanes, capacity, workspace, batch_bytes,
+                                                     shared_ready, output, status, storage.stream));
+    require(audit() == 0, "batched mixed columns failed");
+    for (unsigned lane = 0; lane < lanes; ++lane)
+      require(download(output + lane * coordinates, coordinates) == baseline[start + lane],
+              "mixed Cartesian column changed when batched");
+  };
+  compare(0, capacity, false);
+  compare(capacity, directions.size() - capacity, true);
+  require(grid.work().nuclear_contractions == 2 * directions.size() * coordinates,
+          "batched contraction changed the semantic work count");
+  check(cudaMemsetAsync(status, 0, sizeof(int), storage.stream));
+  CudaGridGeometryCartesianView rejected[2];
+  for (unsigned lane = 0; lane < 2; ++lane) {
+    rejected[lane] = setup(directions[lane], lane == 1);
+    check(grid.stage_private_cartesian_mixed(rejected[lane], workspace, batch_bytes, lane, capacity,
+                                             status, storage.stream));
+  }
+  check(grid.enqueue_private_cartesian_mixed_batch(rejected, 2, capacity, workspace, batch_bytes,
+                                                   true, output, status, storage.stream));
+  require(audit() != 0, "batched XC lost a nonfinite direction's transaction status");
+  compare(0, capacity, false);
+  std::cout << "{\"mixed_right_batch\":true,\"one_short_fallback\":true}\n";
+}
+
 void run(const char* fixture, const char* output, bool reject, std::size_t point_tile,
          const std::string& topology, bool replay, bool partial) {
   std::ifstream input(fixture, std::ios::binary);
@@ -197,7 +322,8 @@ void run(const char* fixture, const char* output, bool reject, std::size_t point
   const auto radii = shape.points_per_atom ? std::vector<double>{} : read(input, shape.atoms);
   const auto left = read(input, 3 * shape.atoms);
   const auto right = read(input, 3 * shape.atoms);
-  require(input.peek() == std::char_traits<char>::eof(), "trailing probe fixture bytes");
+  if (topology != "mixed-right-batch")
+    require(input.peek() == std::char_traits<char>::eof(), "trailing probe fixture bytes");
   Owner owner{storage,
               {storage.upload(basis), storage.upload(points), storage.upload(weights),
                storage.upload(atomic)}};
@@ -205,6 +331,10 @@ void run(const char* fixture, const char* output, bool reject, std::size_t point
   CudaGridGeometryReference reference{
       owner.immutable[0], owner.immutable[1], owner.immutable[2],  owner.immutable[3],
       owner.device,       storage.stream,     Owner::authenticate, &owner};
+  if (topology == "mixed-right-batch") {
+    probe_mixed_grid_batch(input, shape, reference, basis, storage);
+    return;
+  }
   if (!shape.points_per_atom) {
     std::vector<std::uint64_t> prefix(offsets.begin(), offsets.end());
     auto* device_prefix = storage.allocate(prefix.size());
@@ -711,7 +841,7 @@ int main(int argc, char** argv) {
     const auto replay = partial || mode == "replay" || mode == "radial-replay";
     const std::string topology =
         argc == 4 && (std::string(argv[3]) == "topology" || std::string(argv[3]) == "understated" ||
-                      std::string(argv[3]) == "prepared-centers" ||
+                      std::string(argv[3]) == "prepared-centers" || mode == "mixed-right-batch" ||
                       std::string(argv[3]) == "cartesian" || mode.rfind("radial", 0) == 0 ||
                       mode.rfind("tiled-cartesian", 0) == 0)
             ? argv[3]

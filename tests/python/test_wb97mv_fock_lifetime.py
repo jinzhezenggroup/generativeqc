@@ -36,7 +36,9 @@ def _queued_cuda(source: str) -> str:
             raise ValueError(f"unsupported emulated launch configuration: {match[2]}")
         return f"queue_kernel({configuration[0]}, {configuration[1]}, {match[1]}, {match[3]});"
 
-    transformed = re.sub(r"(\w+)<<<(.*?)>>>\((.*?)\);", launch, source, flags=re.DOTALL)
+    transformed = re.sub(
+        r"(\w+(?:<[^<>]+>)?)<<<(.*?)>>>\((.*?)\);", launch, source, flags=re.DOTALL
+    )
     if "<<<" in transformed:
         raise ValueError("untranslated CUDA launch")
     return transformed

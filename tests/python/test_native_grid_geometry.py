@@ -375,6 +375,8 @@ def _native(
             "right",
         ):
             np.asarray(fixture[name], dtype=np.float64).tofile(stream)
+        if topology == "mixed-right-batch":
+            _gaussians(fixture, _indices(3)).tofile(stream)
     process = subprocess.run(
         [
             str(path),
@@ -405,6 +407,8 @@ def _native(
     )
     assert process.returncode == 0, process.stderr
     receipt = json.loads(process.stdout)
+    if topology == "mixed-right-batch":
+        return (), receipt
     if reject or topology in ("understated", "radial-reject"):
         assert receipt["prepare_rejected"]
         return (), receipt
@@ -577,6 +581,27 @@ def test_native_topology_work_bound_is_checked_on_device(tmp_path: Path) -> None
         bounded[0], _gaussians(fixture, _indices(3)), atol=2e-13, rtol=2e-12
     )
     _native(fixture, tmp_path, topology="understated")
+
+
+@pytest.mark.parametrize(
+    ("fused", "coincident"), ((False, False), (False, True), (True, True))
+)
+def test_native_grid_mixed_right_batch(
+    tmp_path: Path, fused: bool, coincident: bool
+) -> None:
+    fixture = _fixture(points_per_atom=1367 if fused else 41)
+    fixture["records"] = np.tile(fixture["records"][:3], (3 if fused else 1, 1))
+    fixture["primitives"] = fixture["primitives"][:6]
+    if coincident:
+        fixture["points"][fixture["owner"] == 1] += (
+            fixture["centers"][0] - fixture["centers"][1]
+        )
+        fixture["centers"][1] = fixture["centers"][0]
+    # The probe supplies finite measure jets separately. The Becke geometry
+    # owner has its own refusal test at exact nuclear coincidence.
+    fixture["weights"] = fixture["atomic"] / len(fixture["points"])
+    _, receipt = _native(fixture, tmp_path, topology="mixed-right-batch")
+    assert receipt["mixed_right_batch"] and receipt["one_short_fallback"]
 
 
 @pytest.mark.parametrize("mode", ("radial", "radial-replay", "radial-cartesian"))

@@ -34,12 +34,16 @@ using cudaGraph_t = void*;
 using cudaGraphExec_t = void*;
 using cudaError_t = int;
 constexpr int cudaSuccess=0, cudaErrorInvalidResourceHandle=1, cudaErrorUnknown=2, cudaErrorInvalidValue=3;
+constexpr int cudaErrorNotSupported=4;
 constexpr int cudaMemcpyDeviceToDevice=0, cudaMemcpyHostToDevice=1, cudaMemcpyDeviceToHost=2;
 // The queued CUDA double supplies the types for the real transaction flags.
 #include "dft/cuda_grid_geometry.hpp"
+#include "dft/cuda_wb97mv_grid.hpp"
 #include "response/cuda_cpks.hpp"
+using generativeqc::dft::CudaGridGeometryCartesianView;
 using generativeqc::dft::cuda_grid_cartesian_repair_exhausted;
 using generativeqc::dft::cuda_grid_geometry_invalid;
+using generativeqc::dft::cuda_grid_mixed_right_lanes;
 using generativeqc::dft::cuda_grid_use_repair_placeholder;
 namespace response = generativeqc::response;
 response::CudaGmresReplay::~CudaGmresReplay() = default;
@@ -101,7 +105,15 @@ template<class T>struct TrackedVector:std::vector<T>{
 using std::vector<T>::vector;
 ~TrackedVector(){for(auto& task:q::pending)if(task.source==this->data()){
 ++q::late_staging;task.run=[]{};}}};
-namespace maps {unsigned blocks(std::size_t n){return unsigned(n);}}
+namespace maps {
+unsigned blocks(std::size_t n){return unsigned(n);}
+int launch_hvp(std::size_t coordinates, const double*, const double*, const double*, const double*,
+               const double*, const double* xc, const double*, double* candidate, void*,
+               std::size_t, const int*, cudaStream_t stream) {
+  return cudaMemcpyAsync(candidate, xc, coordinates * sizeof(double), cudaMemcpyDeviceToDevice,
+                         stream);
+}
+}
 void unit(double* p,std::size_t n,std::size_t i){
 q::pending.push_back({nullptr,[=]{std::fill(p,p+n,0);p[i]=1;}});}
 struct DenseAssemblyAudit{
@@ -113,6 +125,28 @@ q::pending.push_back({p,[=]{if(*status){audit->failed|=*status;return;}
 namespace core {constexpr int kCartesianBasis=1;}
 void symmetric(const double*,std::size_t,double,double,int*){
 q::pending.push_back({nullptr,[]{}});}
+void join_grid_column_status_now(int*, unsigned);
+void join_grid_column_status(int* status, unsigned lanes) {
+  q::pending.push_back({status,[=]{join_grid_column_status_now(status, lanes);}});
+}
+struct GridProvider {
+  static constexpr std::size_t coordinates = 2;
+  int stage_private_cartesian_mixed(CudaGridGeometryCartesianView& motion, void* workspace,
+                                    std::size_t, unsigned lane, unsigned, int*,
+                                    cudaStream_t stream) {
+    static constexpr double columns[][coordinates]{{1, 2}, {2, 3}};
+    auto* staged = static_cast<double*>(workspace) + lane * coordinates;
+    motion.weights = staged;
+    return cudaMemcpyAsync(staged, columns[motion.right], sizeof(columns[0]),
+                           cudaMemcpyDeviceToDevice, stream);
+  }
+  int enqueue_private_cartesian_mixed_batch(const CudaGridGeometryCartesianView* motion,
+                                            unsigned lanes, unsigned, void*, std::size_t,
+                                            bool, double* output, int*, cudaStream_t stream) {
+    return cudaMemcpyAsync(output, motion[0].weights, lanes * coordinates * sizeof(double),
+                           cudaMemcpyDeviceToDevice, stream);
+  }
+};
 enum class CudaKsWb97mvHessianStatus{failed,response_not_converged,converged};
 enum class CudaKsWb97mvHessianMode{action_only,dense_and_action,dense_only};
 struct CudaKsWb97mvHessianResult{
@@ -173,6 +207,21 @@ struct{double symmetry_absolute_tolerance=1e-7,symmetry_relative_tolerance=1e-7;
 struct{response::CudaCpksResidentPrecision resident_precision{};
 struct{std::size_t max_iterations{20};}gmres;}cpks;}options;
 struct{unsigned published_hvps=0,published_hessians=0,completed_directions=0,cpks_strict_iterations=0;}receipt;
+/* grid wave members */
+GridProvider grid;
+std::vector<double> grid_batch_storage;
+double staged_vectors[7 * GridProvider::coordinates]{};
+double* vector(std::size_t slot) { return staged_vectors + slot * coordinates; }
+std::size_t extents() const { return coordinates; }
+std::size_t map_offset{}, map_bytes{};
+void enable_grid_batch() {
+  cpks_factor = true;  // Select the eager dense path.
+  grid_batch_capacity = 2;
+  grid_batch_bytes = grid_batch_capacity * coordinates * sizeof(double);
+  grid_batch_storage.resize(grid_batch_bytes / sizeof(double) +
+                            8 * grid_batch_capacity * coordinates + cuda_grid_mixed_right_lanes + 1);
+  grid_batch = grid_batch_storage.data();
+}
 Owner(){fock.primary=&primary;}
 template<class T=double>T* at(std::size_t p){return reinterpret_cast<T*>(storage+p);}
 int admit(const double*,double*,bool dense,cudaStream_t){
@@ -185,11 +234,12 @@ if(dense&&q::dense.output&&++q::dense.attempts>1){
 }
 return q::reject?23:0;}
 int prepare_frozen_sources(){return 0;}
-int compute(CudaKsWb97mvHessianResult& r,bool dense=false,std::size_t column=0,
+int compute(CudaKsWb97mvHessianResult& result,bool dense=false,std::size_t column=0,
 response::CudaCpksDenseReplay* replay=nullptr,bool allow_cartesian_column=true,
-bool* repair_exhausted=nullptr){
+bool* repair_exhausted=nullptr,GridWave* wave=nullptr){
 if(q::throw_compute)throw std::runtime_error("child exception");
-auto e=cudaMemsetAsync(at(candidate),0,2*sizeof(double),stream);if(e)return e;
+auto error=cudaMemsetAsync(at<int>(status_offset),0,sizeof(int),stream);if(error)return error;
+error=cudaMemsetAsync(at(candidate),0,2*sizeof(double),stream);if(error)return error;
 const bool probing=dense&&q::dense.output;
 const auto fault=q::dense.fault;
 // Most cases leave a completed private first column; the separate-column cases
@@ -240,18 +290,29 @@ if(replay){
   // A submission error takes precedence even if already queued work reports
   // exhaustion and both failures would otherwise return InvalidValue.
   if(inject&&fault==q::DenseFault::submission_with_repair)return cudaErrorInvalidValue;
-  r.status=CudaKsWb97mvHessianStatus::converged;return 0;
+  result.status=CudaKsWb97mvHessianStatus::converged;return 0;
 }
+if (wave && !q::converge) return cudaSuccess;
+CudaGridGeometryCartesianView cartesian_column{};
+if (wave) {
+  cartesian_column.right = column;
+  cartesian_column.weights = at(direction);
+  auto* status = at<int>(status_offset);
+  q::pending.push_back({nullptr,[=]{*status=flags;}});
+}
+auto nuclear = [] { return cudaSuccess; };
+/* stage grid wave */
 if(flags){
   if(repair_exhausted&&flags==cuda_grid_cartesian_repair_exhausted)*repair_exhausted=true;
   return cudaErrorInvalidValue;
 }
-if(!q::converge){r.status=CudaKsWb97mvHessianStatus::response_not_converged;return 0;}
-e=cudaStreamSynchronize(stream);if(!e)r.status=CudaKsWb97mvHessianStatus::converged;
-return e;}
+if(!q::converge){result.status=CudaKsWb97mvHessianStatus::response_not_converged;return 0;}
+error=cudaStreamSynchronize(stream);if(!error)result.status=CudaKsWb97mvHessianStatus::converged;
+return error;}
 int gate(){return cudaStreamSynchronize(stream);}int authenticate(){return 0;}
 };
 struct CudaKsWb97mvHessian{
+using Impl=Owner;
 std::unique_ptr<Owner> impl_=std::make_unique<Owner>();
 int apply(const double*,double*,cudaStream_t,CudaKsWb97mvHessianResult&)noexcept;
 int hessian(double*,cudaStream_t,CudaKsWb97mvHessianResult&)noexcept;
@@ -262,11 +323,16 @@ int hessian_attempt(double*,cudaStream_t,CudaKsWb97mvHessianResult&,bool,bool&)n
 
 _MAIN = r"""
 void check_dense_retry(cudaStream_t stream,bool deferred,q::DenseFault fault,
-                       unsigned expected_attempts,bool publishes,unsigned completed=1){
+                       unsigned expected_attempts,bool publishes,unsigned completed=1,
+                       bool batched=false){
   q::reset();
   CudaKsWb97mvHessian owner;
   owner.impl_->stream=stream;
   owner.impl_->has_df=!deferred;
+  if (batched) {
+    owner.impl_->has_df = false;
+    owner.impl_->enable_grid_batch();
+  }
   double output[4];
   std::fill_n(output,4,q::unpublished);
   q::dense.output=output;
@@ -290,13 +356,19 @@ void check_dense_retry(cudaStream_t stream,bool deferred,q::DenseFault fault,
 int main(){try{
 int controls=0;
 for(auto stream:{static_cast<void*>(nullptr),reinterpret_cast<void*>(8)}){
-for(int mode:{0,1,2}){
-const bool full=mode!=0,deferred=mode==2;
-q::reset();CudaKsWb97mvHessian owner;owner.impl_->stream=stream;owner.impl_->has_df=!deferred;
+for(int mode:{0,1,2,3}){
+const bool full=mode!=0,deferred=mode==2,batched=mode==3;
+q::reset();CudaKsWb97mvHessian owner;owner.impl_->stream=stream;
+owner.impl_->has_df=!deferred&&!batched;
+if (batched) owner.impl_->enable_grid_batch();
 double input[2]{1,2},output[4]{27,27,27,27};CudaKsWb97mvHessianResult result;
 auto run=[&]{return full?owner.hessian(output,stream,result):owner.apply(input,output,stream,result);};
 q::require(run()==0&&result.converged()&&q::pending.empty(),"valid action");
-q::require(q::fences==(full?(deferred?3:5):3),"extra successful-path fence");
+q::require(q::fences==(full&&!deferred&&!batched?5:3),"extra successful-path fence");
+if (batched) {
+  const double expected[]{1, 2, 2, 3};
+  q::require(std::equal(output, output + 4, expected), "batch did not assemble both columns");
+}
 const int calls=q::calls,launches=q::launches;
 const auto prior_hvps=owner.impl_->receipt.published_hvps,
 prior_hessians=owner.impl_->receipt.published_hessians;
@@ -304,6 +376,8 @@ for(int failure=1;failure<=calls;++failure){q::reset();q::fail=failure;
 std::fill(output,output+4,27);auto e=run();
 q::require(e!=0,"injected API failure was hidden");
 q::require(q::pending.empty(),"failure retained borrowed work");
+if (batched && failure < calls)
+  q::require(q::all_equal(output, q::unpublished), "batch failure exposed a private column");
 q::require(owner.impl_->receipt.published_hvps==prior_hvps&&
 owner.impl_->receipt.published_hessians==prior_hessians,"failed publication counted");++controls;}
 for(int failure=1;failure<=launches;++failure){q::reset();q::fail_launch=failure;
@@ -332,6 +406,9 @@ check_dense_retry(stream,true,q::DenseFault::upstream_with_bad_column,1,false,0)
 check_dense_retry(stream,true,q::DenseFault::upstream_with_nonfinite_input,1,false);
 check_dense_retry(stream,true,q::DenseFault::upstream_with_nonfinite_column,1,false,0);
 controls+=7;
+check_dense_retry(stream,false,q::DenseFault::repair,2,true,0,true);
+check_dense_retry(stream,false,q::DenseFault::separate_column_faults,1,false,0,true);
+controls+=2;
 {
 q::reset();CudaKsWb97mvHessian owner;owner.impl_->stream=stream;
 double input[2]{1,2},output[4]{27,27,27,27};CudaKsWb97mvHessianResult result;
@@ -368,6 +445,22 @@ def _translation_unit(source: str) -> str:
     methods = source[start : source.index("CudaKsWb97mvHessianWork ", start)]
     # Only CUDA launch syntax is removed; integer arguments and method bodies stay.
     methods = re.sub(r"<<<.*?>>>", "", methods, flags=re.DOTALL)
+    # Keep the production batch submission and assembly in the same queue as
+    # the outer Hessian transaction. Only the scientific providers are doubled.
+    start = source.index("  struct GridWave {")
+    wave = source[start : source.index("  std::size_t bytes{}, remaining{}", start)]
+    start = source.index("  double* grid_batch_vectors()")
+    finish = source[start : source.index("  cudaError_t compute(", start)]
+    finish = re.sub(r"<<<.*?>>>", "", finish, flags=re.DOTALL)
+    start = source.index("    if (wave && cartesian_column.weights)")
+    stage = source[start : source.index("    if (cartesian_column.weights &&", start)]
+    start = source.index("__global__ void join_grid_column_status(")
+    join = source[start : source.index("\n}", start) + 2].replace(
+        "__global__ void join_grid_column_status(", "void join_grid_column_status_now("
+    )
+    runtime = _RUNTIME.replace("/* grid wave members */", wave + finish).replace(
+        "/* stage grid wave */", stage
+    )
     start = source.index("    std::vector<double> charges;")
     uploads = source[start : source.index("    check(owner->geometry.prepare", start)]
     uploads = uploads.replace("std::vector<double>", "TrackedVector<double>")
@@ -383,7 +476,7 @@ def _translation_unit(source: str) -> str:
         + uploads
         + "return 0;}catch(...){return 17;}}\n"
     )
-    return _RUNTIME + guard + methods + prepare + _MAIN
+    return runtime + join + "\n" + guard + methods + prepare + _MAIN
 
 
 def test_stationary_failure_paths_drain_borrows(

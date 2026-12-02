@@ -193,6 +193,82 @@ def _fused_ao_adjoints(programs: dict[str, Program]) -> str:
         else:
             value = f"2.0 * base[{orbital[-1]} * size + index]"
         precontracted.append(f"    const double {symbol} = {value};")
+    fixed = {
+        orbital: symbol
+        for (matrix, orbital), symbol in contractions.items()
+        if matrix == "density" and not orbital.startswith("d_")
+    }
+    ordered_batch = [
+        "__global__ void prepare_ordered_ao_products(Extents shape, const double* ao,",
+        "    const double* density, const double* base_partial, double* products,",
+        "    double* second, int* status) {",
+        "  if (atomicAdd(status, 0)) return;",
+        "  const auto points = shape.points, size = points * shape.nao;",
+        "  for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < size;",
+        "       index += std::size_t(gridDim.x) * blockDim.x) {",
+        "    const auto point = index / shape.nao, orbital = index % shape.nao;",
+        *(f"    double {symbol} = 0;" for symbol in fixed.values()),
+        "    for (std::size_t inner = 0; inner < shape.nao; ++inner) {",
+        "      const auto position = point * shape.nao + inner;",
+        "      const auto row = orbital * shape.nao + inner, column = inner * shape.nao + orbital;",
+        "      const double base = density[row] + density[column];",
+        *(
+            f"      {symbol} += base * ao[{orbital[-1]} * size + position];"
+            for orbital, symbol in fixed.items()
+        ),
+        "    }",
+        *(
+            f"    products[{orbital[-1]} * size + index] = {symbol};"
+            for orbital, symbol in fixed.items()
+        ),
+        *(line for line in coefficients if "second_" in line),
+        *(f"    second[{axis} * size + index] = second_{axis};" for axis in range(4)),
+        "  }",
+        "}",
+        "__global__ void ordered_ao_right_lanes(Extents shape, const double* ao,",
+        "    const double* right, const double* density, const double* d_density,",
+        "    const double* first_partial, const double* base_partial, const double* products,",
+        "    double* first, std::size_t right_stride, std::size_t first_stride, int* status) {",
+        "  if (atomicAdd(status, 0)) return;",
+        "  const auto points = shape.points, size = points * shape.nao;",
+        "  right += blockIdx.y * right_stride;",
+        "  d_density += blockIdx.y * right_stride;",
+        "  first_partial += blockIdx.y * right_stride;",
+        "  first += blockIdx.y * first_stride;",
+        "  for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < size;",
+        "       index += std::size_t(gridDim.x) * blockDim.x) {",
+        "    const auto point = index / shape.nao, orbital = index % shape.nao;",
+        *(
+            f"    const double {symbol} = products[{orbital[-1]} * size + index];"
+            for orbital, symbol in fixed.items()
+        ),
+        *(
+            f"    double {symbol} = 0;"
+            for symbol in contractions.values()
+            if symbol not in fixed.values()
+        ),
+        "    for (std::size_t inner = 0; inner < shape.nao; ++inner) {",
+        "      const auto position = point * shape.nao + inner;",
+        "      const auto row = orbital * shape.nao + inner, column = inner * shape.nao + orbital;",
+        "      const double base = density[row] + density[column];",
+        "      const double delta = d_density[row] + d_density[column];",
+    ]
+    for (matrix, orbital), symbol in contractions.items():
+        if symbol not in fixed.values():
+            operand = "right" if orbital.startswith("d_") else "ao"
+            matrix_value = "delta" if matrix == "d_density" else "base"
+            ordered_batch.append(
+                f"      {symbol} += {matrix_value} * {operand}[{orbital[-1]} * size + position];"
+            )
+    ordered_batch.extend(
+        [
+            "    }",
+            *(line for line in coefficients if "second_" not in line),
+            *(line for line in outputs if "second_" not in line),
+            "  }",
+            "}",
+        ]
+    )
     return "\n".join(
         [
             *lines,
@@ -206,6 +282,7 @@ def _fused_ao_adjoints(programs: dict[str, Program]) -> str:
             *(line.replace("* tile_size + lane", "* size + index") for line in outputs),
             "  }",
             "}",
+            *ordered_batch,
             "}",
         ]
     )
@@ -243,6 +320,7 @@ def generate() -> str:
             fuse_contraction_epilogues=True,
             parallel_scalar_reduction=True,
             parallel_output_reduction=True,
+            fuse_io=True,
         ),
         emit_affine_work(
             programs, namespace="generativeqc_wb97mv_nuclear_maps", extents=extents
@@ -253,6 +331,17 @@ def generate() -> str:
             extents={"point": "points", "ao": "nao"},
             fuse_elementwise=True,
             fuse_contraction_epilogues=True,
+            fuse_io=True,
+            right_inputs={
+                "feature_direction": (
+                    "bar_g0",
+                    "bar_g1",
+                    "bar_g2",
+                    "bar_rho",
+                    "bar_tau",
+                ),
+                "feature_mixed": ("d_ao0", "d_ao1", "d_ao2", "d_ao3", "d_density"),
+            },
         ),
         emit_affine_work(
             adjoints,
