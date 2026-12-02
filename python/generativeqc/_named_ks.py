@@ -528,6 +528,18 @@ def select_cpu_df_energy_program(library: Any, graph: Any) -> bytes | None:
     return selected.value
 
 
+def select_cpu_df_jk_program(library: Any, graph: Any) -> bytes | None:
+    """Ask the shared native catalog which exact hybrid graph admits CPU DF-JK sizing."""
+    query = getattr(library, "generativeqc_ks_cpu_df_jk_program_v1", None)
+    if query is None or not hasattr(library, "generativeqc_batch_prepare_named_ks_v1"):
+        return None
+    query.argtypes = [ct.c_char_p, ct.POINTER(ct.c_char_p)]
+    query.restype = ct.c_int
+    selected = ct.c_char_p()
+    _native.check(library, query(graph.identity.encode("ascii"), ct.byref(selected)))
+    return selected.value
+
+
 def cuda_r2scan3c_resource_graph(graph: Any, backend: str) -> bool:
     """Match the native composite identity rather than a descriptive label."""
     from generativeqc_compiler.method import resolve_method
