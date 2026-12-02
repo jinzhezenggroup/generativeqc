@@ -19,6 +19,12 @@ Retain the candidate library for independent reference and property fallback
 construction. Callers marshal model/provider facts; native preparation still
 authenticates actual domain, resource and scientific capability.
 
+Extend the native fleet state machine to dispatch candidate resume/launch
+and one shared candidate suspension before any independent owner. A failed
+suspension is sticky; the native controller directs affected peers to the
+stored original failure, never another capture or an overlapping solve.
+Python retains the handle/metadata transport and original error object.
+
 ## Invariants
 
 The previous route matrix, caller ceilings, strict reference controls and
@@ -29,8 +35,9 @@ native failure isolation and resource/seed leases remain mandatory.
 ## Evidence
 
 Add compiled CPU policy matrix and control-recipe tests to the existing
-native precision-control suite. Retain existing scalar/fleet numerical and
-failure tests. No new CUDA execution or source-matched build is claimed.
+native precision-control suite. Test shared suspension failure and verify
+that qualified peers can still publish. Retain existing scalar/fleet numerical
+and failure tests. No new CUDA execution or source-matched build is claimed.
 
 ## References
 
