@@ -1,8 +1,10 @@
-"""Project the v2 measure block to the whole rMD17 dataset (standard library only).
+"""Project an rMD17 measure stream to the whole dataset (standard library only).
 
-Usage: python -I benchmarks/rmd17_dataset_projection.py <pilot_dir> <out.json>
+Usage: python -I benchmarks/rmd17_dataset_projection.py <pilot_dir> <out.json> [streams.json.xz]
 
-Read the pilot manifest and measure streams. For each molecule m, the manifest gives
+Read the pilot manifest and a measure stream bundle: the pilot's v2 streams by default,
+or another bundle that measured the same 50 ordered IDs per molecule with the pilot
+runner, such as an optimized source. For each molecule m, the manifest gives
 N_m unique configurations and 50 IDs sampled uniformly without replacement. Project
 one H100 process per molecule:
 
@@ -56,10 +58,16 @@ def zero_failure_upper(n: int) -> float:
     return 1.0 - 0.05 ** (1.0 / n)
 
 
-def main(root: str, output: str) -> None:
+def main(root: str, output: str, streams_arg: str | None = None) -> None:
     root_path = Path(root)
     manifest_path = root_path / "manifest-v1.json.xz"
-    stream_path = root_path / "v2/measure-v2/streams.json.xz"
+    if streams_arg is None:
+        stream_label = "v2/measure-v2"
+        stream_path = root_path / stream_label / "streams.json.xz"
+        scan_runs = [(run, root_path / run / "streams.json.xz") for run in MEASURE_RUNS]
+    else:
+        stream_label, stream_path = streams_arg, Path(streams_arg)
+        scan_runs = [(stream_label, stream_path)]
     manifest = load_xz(manifest_path)
     streams = load_xz(stream_path)
     sizes = {mol: entry["unique_count"] for mol, entry in manifest["molecules"].items()}
@@ -183,8 +191,8 @@ def main(root: str, output: str) -> None:
     }
 
     stalls, scanned, by_id = [], 0, {}
-    for run in MEASURE_RUNS:
-        for key, bundle in load_xz(root_path / run / "streams.json.xz").items():
+    for run, run_path in scan_runs:
+        for key, bundle in load_xz(run_path).items():
             records = [r for r in bundle["records"] if r["role"] == "production"][1:]
             median = statistics.median(r["seconds"] for r in records)
             scanned += len(records)
@@ -213,7 +221,7 @@ def main(root: str, output: str) -> None:
 
     sensitivity = {}
     for stall in stalls:
-        if stall["run"] == "v2/measure-v2" and stall["stream"] == "aspirin-gqc":
+        if stall["run"] == stream_label and stall["stream"] == "aspirin-gqc":
             sensitivity[stall["id"]] = {
                 "aspirin_gqc": stratum("aspirin", "gqc", stall["id"]),
                 "dataset": dataset(stall["id"]),
@@ -236,8 +244,10 @@ def main(root: str, output: str) -> None:
         "schema": "rmd17-pilot-dataset-projection/1",
         "rule": __doc__.strip(),
         "inputs": {
-            str(p.relative_to(root_path)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in (manifest_path, stream_path)
+            "manifest-v1.json.xz": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+            (
+                "v2/measure-v2/streams.json.xz" if streams_arg is None else streams_arg
+            ): hashlib.sha256(stream_path.read_bytes()).hexdigest(),
         },
         "seed": SEED,
         "bootstrap": BOOTSTRAP,
