@@ -35,7 +35,7 @@ def _shape(node: Any) -> Any:
 def test_import_migration_receipts_bind_exact_current_sources() -> None:
     payload = json.loads((ROOT / RECEIPT).read_text())
     assert "no new reference execution" in payload["scope"]
-    assert len(payload["sources"]) == 8
+    assert payload["sources"]
     pairs = [(row["path"], row["historical_sha256"]) for row in payload["sources"]]
     assert len(set(pairs)) == len(pairs)
     for record in payload["sources"]:
@@ -48,7 +48,11 @@ def test_import_migration_receipts_bind_exact_current_sources() -> None:
             hashlib.sha256(shape.encode()).hexdigest()
             == record["non_import_ast_sha256"]
         )
-        assert record["removed_imports"] and record["added_imports"]
+        if record.get("migration_kind") == "basis-pack-path-only":
+            assert not record["removed_imports"] and not record["added_imports"]
+            assert len(record["source_base_commit"]) == 40
+        else:
+            assert record["removed_imports"] and record["added_imports"]
         assert reference_source_matches(
             ROOT, record["path"], record["historical_sha256"]
         )
@@ -57,7 +61,9 @@ def test_import_migration_receipts_bind_exact_current_sources() -> None:
 
 
 @pytest.mark.parametrize("mutation", ["formula", "import", "receipt", "path", "absent"])
-@pytest.mark.parametrize("source_index", range(8))
+@pytest.mark.parametrize(
+    "source_index", range(len(json.loads((ROOT / RECEIPT).read_text())["sources"]))
+)
 def test_unreviewed_source_or_receipt_is_rejected(
     tmp_path: Path, mutation: str, source_index: int
 ) -> None:

@@ -22,6 +22,7 @@ native_symbols
 :caption: Method catalogs and conventions
 
 ../public_methods
+basis_catalog
 capabilities
 units
 ks_grid

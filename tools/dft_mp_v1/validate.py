@@ -15,6 +15,8 @@ import statistics
 import subprocess
 from pathlib import Path
 
+from tools.basis_pack_provenance import original_basis_pack_sha256
+
 from .freeze_contract import REPO, ROOT, build, canonical, digest, source_digest
 from .precision import require_public_precision
 
@@ -196,7 +198,7 @@ def manifest() -> dict:
         "basis/domain drift",
     )
     require(
-        source_digest((REPO / "python/generativeqc/data/basis_pack.json").read_bytes())
+        original_basis_pack_sha256(REPO / "data/basis_pack.json")
         == value["basis"]["basis_pack_sha256"],
         "basis pack drift requires a new contract",
     )

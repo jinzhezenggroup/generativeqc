@@ -3912,8 +3912,9 @@ def _build_report(
     if frozen_hash != _canonical_sha256(unhashed):
         raise ValueError("DFT-MP-v1 frozen contract hash mismatch")
 
-    basis_pack = repository / "python/generativeqc/data/basis_pack.json"
-    basis_pack_sha = _lf_sha256(basis_pack.read_bytes())
+    from tools.basis_pack_provenance import original_basis_pack_sha256
+
+    basis_pack_sha = original_basis_pack_sha256(repository / "data/basis_pack.json")
     basis_pack_matches = basis_pack_sha == manifest["basis"]["basis_pack_sha256"]
     if not basis_pack_matches:
         raise ValueError(
