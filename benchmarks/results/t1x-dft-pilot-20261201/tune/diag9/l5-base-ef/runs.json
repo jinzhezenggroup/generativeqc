@@ -1,0 +1,38 @@
+[
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 20.56153392791748,
+  "start_unix": 1796207872.6226203,
+  "cache": "empty",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 26.548925161361694,
+  "start_unix": 1796207893.1854484,
+  "cache": "empty",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 38.652923345565796,
+  "start_unix": 1796207919.7350802,
+  "cache": "empty",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gqc:direct",
+  "returncode": 0,
+  "wall_seconds": 41.171366930007935,
+  "start_unix": 1796207958.3887322,
+  "cache": "empty",
+  "arm_process_index": 3
+ }
+]
