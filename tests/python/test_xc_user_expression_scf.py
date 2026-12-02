@@ -355,6 +355,7 @@ def test_user_xc_cannot_use_compatibility_forces(
     calculator = Calculator(method=compile_method(), basis="sto-3g")
     atoms = [("H", (0, 0, 0)), ("H", (0, 0, 1.4))]
     with calculator.prepare_batch([atoms]) as batch:
+
         def forbidden(*_args: Any, **_kwargs: Any) -> None:
             pytest.fail("compiled user XC entered a compatibility force adapter")
 
@@ -372,7 +373,9 @@ def test_user_xc_cannot_use_compatibility_forces(
         # only the routing decision is simulated, not CUDA scientific results.
         with monkeypatch.context() as patch:
             patch.setattr(calculator, "_device_name", "cuda")
-            with pytest.raises(NotImplementedError, match="lacks native analytic forces"):
+            with pytest.raises(
+                NotImplementedError, match="lacks native analytic forces"
+            ):
                 batch.execute(properties=("energy", "forces"), strict=True)
         result = batch.execute(properties=("energy",), strict=True).items[0]
         assert result.converged
