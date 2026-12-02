@@ -22,6 +22,7 @@ Key algebraic structure encoded in IR:
 from __future__ import annotations
 
 import math
+from typing import TYPE_CHECKING
 
 from .recurrence_ir import (
     AccumScalar,
@@ -54,6 +55,9 @@ from .recurrence_ir import (
     ValIdx,
     ValVar,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _PI = math.pi
 
@@ -1633,7 +1637,7 @@ def _build_eval_projector(channel: int, layout: dict[str, int]) -> RecurrenceFun
 
 def build_ecp_gaussian_recurrence_module(
     specs: tuple[tuple[int, int, int, bool], ...],
-    name_fn: object,
+    name_fn: Callable[[tuple[int, int, int, bool]], str],
     *,
     max_degree: int = 5,
 ) -> RecurrenceModule:
@@ -1656,7 +1660,7 @@ def build_ecp_gaussian_recurrence_module(
     public_funcs: list[RecurrenceFunc] = []
     for spec in specs:
         first, second, channel, scaled = spec
-        symbol = name_fn(spec)  # type: ignore[operator]
+        symbol = name_fn(spec)
         if channel == -1:
             params = (
                 ParamSpec("alpha", "double"),
