@@ -278,6 +278,12 @@ bool cuda_ks_fitted_host_eligible(const generativeqc_method_descriptor& descript
                            plan.semilocal_family == dft::SemilocalFamily::Lda;
   const bool pbe_carrier = (descriptor.method == GENERATIVEQC_METHOD_PBE_RKS ||
                             descriptor.method == GENERATIVEQC_METHOD_PBE_UKS);
+  const bool restricted_carrier = descriptor.method == GENERATIVEQC_METHOD_LDA_RKS ||
+                                  descriptor.method == GENERATIVEQC_METHOD_PBE_RKS;
+  const bool unrestricted_carrier = descriptor.method == GENERATIVEQC_METHOD_LDA_UKS ||
+                                    descriptor.method == GENERATIVEQC_METHOD_PBE_UKS;
+  const bool spin_matches_carrier = (restricted_carrier && plan.spin_channels == 1) ||
+                                    (unrestricted_carrier && plan.spin_channels == 2);
   const bool canonical_semilocal =
       lda_carrier || (pbe_carrier && plan.semilocal_family == dft::SemilocalFamily::Pbe &&
                       plan.full_range_exchange == 0.0);
@@ -285,12 +291,11 @@ bool cuda_ks_fitted_host_eligible(const generativeqc_method_descriptor& descript
                                        (plan.semilocal_family == dft::SemilocalFamily::Pbe ||
                                         plan.semilocal_family == dft::SemilocalFamily::B3lyp) &&
                                        plan.full_range_exchange != 0.0;
-  if ((!canonical_semilocal && !canonical_global_hybrid) || descriptor.initial_guess ||
-      (plan.spin_channels != 1 && plan.spin_channels != 2) || plan.d4_correction ||
-      plan.dispersion.kind || plan.dispersion.composite_profile || plan.nonlocal_correlation ||
-      plan.range_exchange || plan.density_fitted_range_exchange ||
-      plan.automatic_density_fitted_range_exchange || plan.generated_split_hybrid ||
-      plan.automatic_program || plan.automatic_restricted_program ||
+  if ((!canonical_semilocal && !canonical_global_hybrid) || !spin_matches_carrier ||
+      descriptor.initial_guess || plan.d4_correction || plan.dispersion.kind ||
+      plan.dispersion.composite_profile || plan.nonlocal_correlation || plan.range_exchange ||
+      plan.density_fitted_range_exchange || plan.automatic_density_fitted_range_exchange ||
+      plan.generated_split_hybrid || plan.automatic_program || plan.automatic_restricted_program ||
       plan.short_range_exchange != 0.0 || plan.long_range_exchange != 0.0 ||
       plan.range_omega != 0.0 ||
       options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CUDA ||
