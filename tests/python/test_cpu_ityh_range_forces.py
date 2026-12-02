@@ -218,3 +218,36 @@ def test_cpu_b97mv_nonlocal_only_df_force(charge: int) -> None:
     assert result.forces[1, 2] == pytest.approx(
         -(energies[1] - energies[0]) / (2 * step), abs=3.0e-5, rel=0
     )
+
+
+@pytest.mark.parametrize(("functional", "libxc_id"), (("b97m-v", 254), ("gas22", 658)))
+def test_cpu_vv10_empty_minority_spin_force(functional: str, libxc_id: int) -> None:
+    """An empty spin must not create a divergent tau derivative in the UKS solve."""
+    pyscf = pytest.importorskip("pyscf")
+    dft = pytest.importorskip("pyscf.dft")
+    pyscf.lib.num_threads(1)
+    distance = 1.4
+    atoms = (("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, distance)))
+    molecule = pyscf.gto.M(
+        atom=atoms, basis="sto-3g", charge=1, spin=1, unit="bohr", verbose=0
+    )
+    reference = dft.UKS(molecule)
+    reference.xc = str(libxc_id)
+    reference.grids.level = 2
+    reference.nlcgrids.level = 0
+    reference.kernel()
+    assert reference.converged
+    reference_gradient = reference.nuc_grad_method()
+    reference_gradient.grid_response = True
+    result = Calculator(
+        method=f"{functional}-uks",
+        basis="sto-3g",
+        device="cpu",
+        ks_options=KsOptions(
+            grid=GridSpec.treutler(2), nonlocal_grid=GridSpec.treutler(0)
+        ),
+    ).singlepoint(atoms, charge=1, multiplicity=2, properties=("energy", "forces"))
+    assert result.energy == pytest.approx(reference.e_tot, abs=2e-6, rel=0)
+    np.testing.assert_allclose(
+        result.forces, -reference_gradient.kernel(), atol=4e-6, rtol=0
+    )
