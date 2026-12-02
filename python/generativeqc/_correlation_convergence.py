@@ -9,13 +9,14 @@ from __future__ import annotations
 import ctypes
 import math
 from dataclasses import dataclass
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from . import _native
 from ._cbs_plan import CBSPlan, _Plan
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from .force_aware_numerics import TargetErrorBudget
 
 
@@ -78,6 +79,8 @@ class _CBSResult(ctypes.Structure):
 
 
 class _CBSSolverOverrides(ctypes.Structure):
+    """Optional explicit caller tolerance overrides in native order."""
+
     _fields_ = [
         (name, ctypes.c_uint32)
         for name in ("struct_size", "abi_version", "tolerance_mask", "reserved")
@@ -85,6 +88,8 @@ class _CBSSolverOverrides(ctypes.Structure):
 
 
 class _CBSSolverPolicy(ctypes.Structure):
+    """Atomic solver controls and convergence receipt for both spin paths."""
+
     _fields_ = [
         (name, ctypes.c_uint32)
         for name in (
@@ -296,9 +301,7 @@ def cbs_solver_policy(
     )
     unrestricted_scale, unrestricted_limits = _decode_limits(result.unrestricted_limits)
     restricted = dict(zip(_LIMIT_NAMES[:4], result.restricted_tolerances, strict=True))
-    unrestricted = dict(
-        zip(_LIMIT_NAMES[:4], result.unrestricted_tolerances, strict=True)
-    )
+    unrestricted = dict(zip(_LIMIT_NAMES[:4], result.unrestricted_tolerances, strict=True))
     if (
         not _valid_header(result)
         or not result.max_iterations
