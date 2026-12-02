@@ -212,6 +212,7 @@ def test_finite_cutoff_domains_do_not_inherit_uncut_second_order(field: str) -> 
 
 def test_linked_d3_second_order_validates_elements_work_and_table_digests(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Reject int32-wrapping atomic numbers, work overruns and mismatched digests."""
     with pytest.raises(ValueError, match="atomic numbers 1 through 86"):
@@ -229,9 +230,23 @@ def test_linked_d3_second_order_validates_elements_work_and_table_digests(
             cache=tmp_path,
             max_work=10,
         )
+    from generativeqc import _native
+
+    real_library = _native.load_library(device="cpu")
+
+    class MismatchedDigestLibrary:
+        def generativeqc_d3_table_sha256(self) -> bytes:
+            return b"0" * 64
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(real_library, name)
+
+    monkeypatch.setattr(
+        _native, "load_library", lambda **_kwargs: MismatchedDigestLibrary()
+    )
     with pytest.raises(RuntimeError, match="pinned specification digests"):
         NativeD3SecondOrder(
-            replace(SPEC, table_sha256="0" * 64),
+            SPEC,
             NUMBERS,
             POSITIONS,
             cache=tmp_path,
