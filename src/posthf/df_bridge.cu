@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "posthf/raw_source.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/cuda_resources.cuh"
 #include "runtime/residency_cuda.cuh"
 #include "scf/cuda_density_fitting.hpp"
@@ -81,6 +82,9 @@ int guarded(char* error, size_t size, F f) noexcept {
   } catch (const std::exception& e) {
     if (error && size) std::snprintf(error, size, "%s", e.what());
     return 1;
+  } catch (...) {
+    if (error && size) std::snprintf(error, size, "%s", "unknown internal exception");
+    return 1;
   }
 }
 }  // namespace
@@ -94,10 +98,10 @@ int generativeqc_posthf_df_create_v1(void* raw, int device, size_t capacity, siz
       throw std::invalid_argument("invalid DF source");
     const auto& base = *static_cast<generativeqc::posthf::RawSource*>(raw);
     if (capacity * 8 > budget) throw std::invalid_argument("DF tile exceeds source budget");
+    const generativeqc::runtime::CudaDeviceScope device_scope(device);
     auto p = std::make_unique<DFSource>();
     p->device = device;
     p->capacity = capacity;
-    check(cudaSetDevice(device));
     std::string detail;
     if (create_cuda_density_fitting_integral_source(device, {base.orbital()}, {base.auxiliary()},
                                                     &p->source, p->metric, p->nbf, p->naux,
@@ -133,7 +137,7 @@ int generativeqc_posthf_df_read_v1(void* pointer, int kind, const size_t* b, con
     if (!pointer || !b || !n || !out) throw std::invalid_argument("null DF tile");
     auto& p = *static_cast<DFSource*>(pointer);
     std::lock_guard<std::mutex> lock(p.mutex);
-    check(cudaSetDevice(p.device));
+    const generativeqc::runtime::CudaDeviceScope device_scope(p.device);
     if (kind == 3) {
       if (b[0] > p.naux || n[0] > p.naux - b[0] || b[1] > p.naux || n[1] > p.naux - b[1] ||
           n[0] && n[1] > SIZE_MAX / n[0] || n[0] * n[1] != elements)
@@ -235,7 +239,7 @@ int generativeqc_posthf_df_rhf_jk_plan_create_v1(void* pointer, double threshold
     std::lock_guard<std::mutex> lock(p.mutex);
     if (!p.source || p.device_handoff)
       throw std::runtime_error("generated DF source is not available for device handoff");
-    check(cudaSetDevice(p.device));
+    const generativeqc::runtime::CudaDeviceScope device_scope(p.device);
     if (p.stream) {
       const ResidencyExecution execution(ResidencyOwner::posthf_df_source);
       check(generativeqc::runtime::residency_stream_synchronize(

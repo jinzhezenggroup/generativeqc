@@ -15,11 +15,13 @@ void require(bool condition, const char* message) {
 
 void check_failure_mapping() {
   FleetItemResult item;
+  static_assert(noexcept(execute_fleet_item_attempt(item, [] {})));
   const auto check = [&](auto failure, generativeqc_status expected) {
     require(!execute_fleet_item_attempt(item, [&] { throw failure; }),
             "a thrown attempt was reported as a complete backend result");
     require(item.status == expected, "fleet exception status changed");
   };
+  check(generativeqc::core::WorkLimitError("budget"), GENERATIVEQC_STATUS_RESOURCE_LIMIT);
   check(std::bad_alloc{}, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
   check(std::invalid_argument("shape"), GENERATIVEQC_STATUS_INVALID_ARGUMENT);
   check(generativeqc::Error(GENERATIVEQC_STATUS_CUDA_ERROR, "driver"),

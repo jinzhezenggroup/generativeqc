@@ -106,14 +106,14 @@ generativeqc_status generativeqc_d4_batch_prepare(generativeqc_context* context,
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   *batch = nullptr;
   if (!generativeqc::api::valid_descriptor(model)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
-  generativeqc::dft::dispersion::D4EEQProfile profile{};
-  if (!profile_from_public(model->profile, profile)) {
-    context->last_detail = "production D4 requires an explicit supported EEQ profile";
-    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
-  }
 
   std::lock_guard<std::recursive_mutex> lock(context->mutex);
   try {
+    generativeqc::dft::dispersion::D4EEQProfile profile{};
+    if (!profile_from_public(model->profile, profile)) {
+      context->last_detail = "production D4 requires an explicit supported EEQ profile";
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
     if (model->maximum_bytes == 0) {
       context->last_detail = "D4 maximum_bytes must be positive";
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;

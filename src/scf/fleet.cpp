@@ -307,72 +307,79 @@ std::vector<FleetItemResult> FleetPlan::execute(
       if (!projection_sources_.empty()) projection_sources_[system_index] = 1;
     }
   };
-  const auto execute_one = [&](std::size_t system_index) {
-    // CPU workers do not inherit the caller's thread-local observer. Open a
-    // worker root so actual solves remain visible, indexed in source order.
-    runtime::host_trace::Item traced_item(system_index);
-    runtime::host_trace::Region item_trace("fleet_item");
+  const auto execute_one = [&](std::size_t system_index) noexcept {
+    // Isolate the full per-item lifecycle (prepare_item, preliminary guess
+    // resolution, SCF attempts, and finish_item/retain_warm_state) so no
+    // exception can escape across a worker thread boundary and call
+    // std::terminate().
     FleetItemResult& item = results[system_index];
-    core::System execution_system;
-    if (!prepare_item(system_index, execution_system)) return;
+    execute_fleet_item_attempt(item, [&] {
+      // CPU workers do not inherit the caller's thread-local observer. Open a
+      // worker root so actual solves remain visible, indexed in source order.
+      runtime::host_trace::Item traced_item(system_index);
+      runtime::host_trace::Region item_trace("fleet_item");
+      core::System execution_system;
+      if (!prepare_item(system_index, execution_system)) return;
 
-    auto item_options = execution_options;
-    initial_guess::resolve_automatic_preliminary_guess(
-        execution_system, *item_options.resolved_fock_build, item_options);
-    const bool has_warm_density = item.warm_start_used;
-    unsigned ordinary_attempts = 0, discarded_iterations = 0;
-    std::size_t discarded_fock_builds = 0;
-    bool discarded_work_complete = true;
-    const auto evaluate = [&](const std::vector<double>* density) {
-      const core::System auxiliary = auxiliary_for_geometry(auxiliary_template_, execution_system);
-      auto attempt_options = item_options;
-      const bool warm_retry = has_warm_density && density == nullptr;
-      if (warm_retry) attempt_options.preliminary_guess.reset();
-      ++ordinary_attempts;
-      try {
-        auto native = run_fock_strategy_cached(
-            independent_fock_plans_[system_index], execution_system, &auxiliary, attempt_options,
-            device_id_, density,
-            cuda_df_orthogonalizers_.empty() ? nullptr : &cuda_df_orthogonalizers_[system_index]);
-        if (warm_retry && item_options.preliminary_guess) {
-          auto& diagnostic = native.preliminary_guess;
-          diagnostic.requested_kind =
-              static_cast<std::uint32_t>(item_options.preliminary_guess->kind);
-          diagnostic.outcome = initial_guess::PreliminaryOutcome::ExplicitDensity;
-          diagnostic.target_attempts = ordinary_attempts;
-          diagnostic.discarded_target_iterations = discarded_iterations;
-          diagnostic.discarded_target_fock_builds = discarded_fock_builds;
-          diagnostic.work_counters_complete = discarded_work_complete;
+      auto item_options = execution_options;
+      initial_guess::resolve_automatic_preliminary_guess(
+          execution_system, *item_options.resolved_fock_build, item_options);
+      const bool has_warm_density = item.warm_start_used;
+      unsigned ordinary_attempts = 0, discarded_iterations = 0;
+      std::size_t discarded_fock_builds = 0;
+      bool discarded_work_complete = true;
+      const auto evaluate = [&](const std::vector<double>* density) {
+        const core::System auxiliary =
+            auxiliary_for_geometry(auxiliary_template_, execution_system);
+        auto attempt_options = item_options;
+        const bool warm_retry = has_warm_density && density == nullptr;
+        if (warm_retry) attempt_options.preliminary_guess.reset();
+        ++ordinary_attempts;
+        try {
+          auto native = run_fock_strategy_cached(
+              independent_fock_plans_[system_index], execution_system, &auxiliary, attempt_options,
+              device_id_, density,
+              cuda_df_orthogonalizers_.empty() ? nullptr : &cuda_df_orthogonalizers_[system_index]);
+          if (warm_retry && item_options.preliminary_guess) {
+            auto& diagnostic = native.preliminary_guess;
+            diagnostic.requested_kind =
+                static_cast<std::uint32_t>(item_options.preliminary_guess->kind);
+            diagnostic.outcome = initial_guess::PreliminaryOutcome::ExplicitDensity;
+            diagnostic.target_attempts = ordinary_attempts;
+            diagnostic.discarded_target_iterations = discarded_iterations;
+            diagnostic.discarded_target_fock_builds = discarded_fock_builds;
+            diagnostic.work_counters_complete = discarded_work_complete;
+          }
+          discarded_iterations += native.iterations;
+          discarded_fock_builds += native.fock_builds;
+          return native;
+        } catch (...) {
+          discarded_work_complete = false;
+          // A thrown attempt has no final result. Keep known discarded work,
+          // but do not present the warm result again as the cold result.
+          item.scf = {};
+          if (has_warm_density && item_options.preliminary_guess) {
+            auto& diagnostic = item.scf.preliminary_guess;
+            diagnostic.requested_kind =
+                static_cast<std::uint32_t>(item_options.preliminary_guess->kind);
+            diagnostic.outcome = initial_guess::PreliminaryOutcome::ExplicitDensity;
+            diagnostic.target_attempts = ordinary_attempts;
+            diagnostic.discarded_target_iterations = discarded_iterations;
+            diagnostic.discarded_target_fock_builds = discarded_fock_builds;
+            diagnostic.work_counters_complete = false;
+          }
+          throw;
         }
-        discarded_iterations += native.iterations;
-        discarded_fock_builds += native.fock_builds;
-        return native;
-      } catch (...) {
-        discarded_work_complete = false;
-        // A thrown attempt has no final result. Keep known discarded work,
-        // but do not present the warm result again as the cold result.
-        item.scf = {};
-        if (has_warm_density && item_options.preliminary_guess) {
-          auto& diagnostic = item.scf.preliminary_guess;
-          diagnostic.requested_kind =
-              static_cast<std::uint32_t>(item_options.preliminary_guess->kind);
-          diagnostic.outcome = initial_guess::PreliminaryOutcome::ExplicitDensity;
-          diagnostic.target_attempts = ordinary_attempts;
-          diagnostic.discarded_target_iterations = discarded_iterations;
-          diagnostic.discarded_target_fock_builds = discarded_fock_builds;
-          diagnostic.work_counters_complete = false;
-        }
-        throw;
-      }
-    };
-    const auto attempt = [&](const std::vector<double>* density) {
-      item.scf = evaluate(density);
-      item.status =
-          item.scf.converged ? GENERATIVEQC_STATUS_SUCCESS : GENERATIVEQC_STATUS_SCF_NOT_CONVERGED;
-    };
-    execute_fleet_item_attempt(item, [&] { attempt(initial_density(system_index)); });
-    retry_fleet_item_cold(item, false, [&] { attempt(nullptr); });
-    finish_item(system_index, execution_system);
+      };
+      const auto attempt = [&](const std::vector<double>* density) {
+        item.scf = evaluate(density);
+        item.status = item.scf.converged ? GENERATIVEQC_STATUS_SUCCESS
+                                         : GENERATIVEQC_STATUS_SCF_NOT_CONVERGED;
+      };
+      execute_fleet_item_attempt(item, [&] { attempt(initial_density(system_index)); });
+      retry_fleet_item_cold(item, false, [&] { attempt(nullptr); });
+      finish_item(system_index, execution_system);
+    });
   };
 
   // Systems within a bucket have compatible matrix and primitive dimensions.
@@ -657,10 +664,24 @@ std::vector<FleetItemResult> FleetPlan::execute(
       }
     } else {
       std::atomic<std::size_t> next{bucket_begin};
-      std::vector<std::thread> workers;
-      workers.reserve(worker_count);
+      // RAII join guard declared after `next` so that if spawning worker
+      // k >= 1 throws std::system_error, already-launched workers 0..k-1 are
+      // stopped and joined before `next` or any outer stack local expires
+      // (preventing std::terminate() on unwind).
+      struct WorkerPool {
+        std::atomic<std::size_t>& next_index;
+        std::size_t stop_index;
+        std::vector<std::thread> workers;
+        ~WorkerPool() {
+          next_index.store(stop_index, std::memory_order_relaxed);
+          for (auto& worker : workers) {
+            if (worker.joinable()) worker.join();
+          }
+        }
+      } pool{next, bucket_end, {}};
+      pool.workers.reserve(worker_count);
       for (std::size_t worker = 0; worker < worker_count; ++worker) {
-        workers.emplace_back([&] {
+        pool.workers.emplace_back([&] {
           while (true) {
             const std::size_t position = next.fetch_add(1);
             if (position >= bucket_end) break;
@@ -668,7 +689,7 @@ std::vector<FleetItemResult> FleetPlan::execute(
           }
         });
       }
-      for (auto& worker : workers) worker.join();
+      for (auto& worker : pool.workers) worker.join();
     }
     if (runtime::cpu_resource_observation.active && cuda_fock_enabled_) {
       // Every bucket cache remains live. Sampling only the most recent

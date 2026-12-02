@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -337,11 +338,19 @@ std::string version_output(const std::filesystem::path& tool) {
   for (;;) {
     const auto count = ::read(descriptors[0], buffer.data(), buffer.size());
     if (count > 0) output.append(buffer.data(), static_cast<std::size_t>(count));
-    const auto waited = ::waitpid(child, &status, WNOHANG);
+    pid_t waited = -1;
+    do {
+      waited = ::waitpid(child, &status, WNOHANG);
+    } while (waited < 0 && errno == EINTR);
     if (waited == child) {
-      while (const auto remaining = ::read(descriptors[0], buffer.data(), buffer.size())) {
-        if (remaining < 0) break;
-        output.append(buffer.data(), static_cast<std::size_t>(remaining));
+      for (;;) {
+        const auto remaining = ::read(descriptors[0], buffer.data(), buffer.size());
+        if (remaining > 0) {
+          output.append(buffer.data(), static_cast<std::size_t>(remaining));
+          continue;
+        }
+        if (remaining < 0 && errno == EINTR) continue;
+        break;
       }
       ::close(descriptors[0]);
       require(WIFEXITED(status) && WEXITSTATUS(status) == 0, "compiler identity probe failed");
@@ -349,7 +358,8 @@ std::string version_output(const std::filesystem::path& tool) {
     }
     if (output.size() > 1024 * 1024 || std::chrono::steady_clock::now() >= deadline || waited < 0) {
       ::kill(child, SIGKILL);
-      ::waitpid(child, &status, 0);
+      while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {
+      }
       ::close(descriptors[0]);
       throw std::runtime_error("compiler identity probe timed out or exceeded output limit");
     }

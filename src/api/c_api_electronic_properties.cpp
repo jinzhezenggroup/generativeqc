@@ -17,10 +17,10 @@ generativeqc_status property_exception(std::string* detail) noexcept {
     throw;
 #if GENERATIVEQC_HAS_CUDA
   } catch (const generativeqc_tensor::DeviceAllocationError& error) {
-    *detail = error.what();
+    generativeqc::api::set_detail_nothrow(detail, error.what());
     return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
   } catch (const generativeqc_tensor::DeviceRuntimeError& error) {
-    *detail = error.what();
+    generativeqc::api::set_detail_nothrow(detail, error.what());
     return GENERATIVEQC_STATUS_CUDA_ERROR;
 #endif
   } catch (...) {
@@ -63,12 +63,14 @@ extern "C" generativeqc_status generativeqc_electronic_properties_cuda_create_v1
 extern "C" generativeqc_status generativeqc_electronic_properties_cuda_analyze_v1(
     generativeqc_context* context, generativeqc_electronic_properties* properties, double* dipole,
     double* mulliken, double* lowdin, size_t atom_count) {
-  if (!context || !properties || (!dipole && !mulliken) || bool(mulliken) != bool(lowdin) ||
-      atom_count != (mulliken ? properties->cuda->atoms() : 0) ||
+  if (!context || !properties || !properties->cuda || (!dipole && !mulliken) ||
+      bool(mulliken) != bool(lowdin))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(context->mutex);
+  if (atom_count != (mulliken ? properties->cuda->atoms() : 0) ||
       context->state.requested_backend == generativeqc::core::kCpuReferenceBackend ||
       context->state.device_id != properties->cuda->device())
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-  std::lock_guard<std::recursive_mutex> lock(context->mutex);
   try {
     properties->cuda->analyze(dipole, mulliken, lowdin);
     return GENERATIVEQC_STATUS_SUCCESS;
@@ -80,12 +82,13 @@ extern "C" generativeqc_status generativeqc_electronic_properties_cuda_analyze_v
 extern "C" generativeqc_status generativeqc_electronic_properties_cuda_evaluate_v1(
     generativeqc_context* context, generativeqc_electronic_properties* properties,
     const double* points, size_t point_count, int spin, double* output, size_t output_count) {
-  if (!context || !properties || (point_count && (!points || !output)) ||
-      point_count != output_count || (spin != 0 && spin != 1) ||
-      context->state.requested_backend == generativeqc::core::kCpuReferenceBackend ||
-      context->state.device_id != properties->cuda->device())
+  if (!context || !properties || !properties->cuda || (point_count && (!points || !output)) ||
+      point_count != output_count || (spin != 0 && spin != 1))
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   std::lock_guard<std::recursive_mutex> lock(context->mutex);
+  if (context->state.requested_backend == generativeqc::core::kCpuReferenceBackend ||
+      context->state.device_id != properties->cuda->device())
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   try {
     properties->cuda->evaluate(points, point_count, spin != 0, output);
     return GENERATIVEQC_STATUS_SUCCESS;

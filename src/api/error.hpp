@@ -14,6 +14,16 @@ bool valid_descriptor(const T* descriptor) {
          descriptor->abi_version == GENERATIVEQC_ABI_VERSION;
 }
 
+/** Store an error detail without allowing allocation failure to escape a noexcept mapper. */
+inline void set_detail_nothrow(std::string* detail, const char* message) noexcept {
+  if (detail == nullptr) return;
+  try {
+    *detail = message != nullptr ? message : "";
+  } catch (...) {
+    detail->clear();
+  }
+}
+
 /** Map the active C++ exception to the stable public status vocabulary. */
 generativeqc_status map_exception(std::string* detail = nullptr) noexcept;
 

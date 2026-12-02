@@ -7,11 +7,17 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <memory>
+#include <new>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 
+#include "api/error.hpp"
 #include "api/native_method_inputs.hpp"
+#include "core/work_budget.hpp"
+#include "generativeqc/electronic_properties.h"
 #include "generativeqc/ks_hessian.h"
 
 namespace {
@@ -338,6 +344,122 @@ void ks_auxiliary_roles(generativeqc_context* context) {
   for (double component : matrix)
     require(component == 7, "CPU KS refusal modified caller publication");
 }
+
+void error_and_api_safety_checks(generativeqc_context* context) {
+  static_assert(noexcept(api::set_detail_nothrow(nullptr, nullptr)));
+  static_assert(noexcept(api::map_exception(nullptr)));
+
+  std::string detail;
+  api::set_detail_nothrow(nullptr, "ignored");
+  api::set_detail_nothrow(&detail, nullptr);
+  require(detail.empty(), "null detail message was not cleared");
+  api::set_detail_nothrow(&detail, "recorded");
+  require(detail == "recorded", "detail message was not stored");
+
+  const auto check_mapped = [&](auto thrower, generativeqc_status expected) {
+    detail.clear();
+    generativeqc_status mapped = GENERATIVEQC_STATUS_SUCCESS;
+    try {
+      thrower();
+    } catch (...) {
+      mapped = api::map_exception(&detail);
+    }
+    require(mapped == expected, "map_exception returned unexpected status");
+    require(!detail.empty(), "map_exception omitted error detail");
+  };
+  check_mapped([] { throw std::bad_alloc{}; }, GENERATIVEQC_STATUS_OUT_OF_MEMORY);
+  check_mapped([] { throw core::WorkLimitError("limit"); }, GENERATIVEQC_STATUS_RESOURCE_LIMIT);
+  check_mapped([] { throw std::invalid_argument("bad arg"); },
+               GENERATIVEQC_STATUS_INVALID_ARGUMENT);
+  check_mapped([] { throw std::runtime_error("runtime"); }, GENERATIVEQC_STATUS_NUMERICAL_FAILURE);
+  check_mapped([] { throw 42; }, GENERATIVEQC_STATUS_INTERNAL_ERROR);
+
+  // D4 batch prepare must lock and safely report invalid profile values.
+  const std::array<int32_t, 2> atomic_numbers{1, 1};
+  const std::array<double, 6> d4_coords{0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
+  generativeqc_d4_system_descriptor d4_system{};
+  d4_system.struct_size = sizeof(d4_system);
+  d4_system.abi_version = GENERATIVEQC_ABI_VERSION;
+  d4_system.atomic_numbers = atomic_numbers.data();
+  d4_system.coordinates = d4_coords.data();
+  d4_system.atom_count = 2;
+  generativeqc_d4_bj_eeq_descriptor d4_model{};
+  d4_model.struct_size = sizeof(d4_model);
+  d4_model.abi_version = GENERATIVEQC_ABI_VERSION;
+  d4_model.profile = static_cast<generativeqc_d4_profile>(999);
+  d4_model.maximum_bytes = 1u << 20;
+  generativeqc_d4_batch* d4_batch = nullptr;
+  require(generativeqc_d4_batch_prepare(context, &d4_system, 1, &d4_model, &d4_batch) ==
+                  GENERATIVEQC_STATUS_NOT_IMPLEMENTED &&
+              !d4_batch,
+          "unsupported D4 profile was accepted");
+  require(std::string(generativeqc_context_get_last_detail(context)).find("EEQ profile") !=
+              std::string::npos,
+          "unsupported D4 profile did not record context detail");
+
+  // Electronic properties C API must reject null handles cleanly on CPU.
+  double dipole[3]{};
+  double sample_point[3]{0.0, 0.0, 0.0};
+  double sample_out = 0.0;
+  require(
+      generativeqc_electronic_properties_cuda_analyze_v1(context, nullptr, dipole, nullptr, nullptr,
+                                                         0) == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+      "null properties accepted by analyze");
+  require(generativeqc_electronic_properties_cuda_evaluate_v1(context, nullptr, sample_point, 1, 0,
+                                                              &sample_out, 1) ==
+              GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "null properties accepted by evaluate");
+  auto orbital = system(context, 0.8);
+  const std::array<double, 4> density{1.0, 0.0, 0.0, 1.0};
+  generativeqc_electronic_properties* props = nullptr;
+  require(generativeqc_electronic_properties_cuda_create_v1(context, orbital.get(), density.data(),
+                                                            density.size(), 16, &props) ==
+                  GENERATIVEQC_STATUS_NOT_IMPLEMENTED &&
+              !props,
+          "CPU context created CUDA electronic properties");
+
+  // Multi-worker CPU FleetPlan execution isolates per-item failures cleanly.
+  auto s0 = system(context, 0.8, 0.7);
+  auto s1 = system(context, 0.8, 0.75);
+  auto s2 = system(context, 0.8, 0.8);
+  auto s3 = system(context, 0.8, 0.85);
+  const std::array<const generativeqc_system*, 4> items{s0.get(), s1.get(), s2.get(), s3.get()};
+  auto req = descriptor(GENERATIVEQC_METHOD_RHF, nullptr);
+  req.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
+  generativeqc_batch* raw_batch = nullptr;
+  require(generativeqc_batch_prepare(context, items.data(), items.size(), &req, 0, &raw_batch) ==
+              GENERATIVEQC_STATUS_SUCCESS,
+          "multi-item CPU RHF batch prepare failed");
+  Batch batch(raw_batch, generativeqc_batch_destroy);
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const std::array<double, 6> bad_nan{0.0, 0.0, nan, 0.0, 0.0, 0.75};
+  const std::array<double, 3> bad_short{0.0, 0.0, 0.8};
+  std::array<generativeqc_batch_input_descriptor, 4> inputs{};
+  std::array<generativeqc_batch_item_result_descriptor, 4> results{};
+  for (std::size_t i = 0; i < 4; ++i) {
+    inputs[i].struct_size = sizeof(inputs[i]);
+    inputs[i].abi_version = GENERATIVEQC_ABI_VERSION;
+    results[i].struct_size = sizeof(results[i]);
+    results[i].abi_version = GENERATIVEQC_ABI_VERSION;
+  }
+  inputs[1].coordinates = bad_nan.data();
+  inputs[1].coordinate_count = bad_nan.size();
+  inputs[2].coordinates = bad_short.data();
+  inputs[2].coordinate_count = bad_short.size();
+  require(generativeqc_batch_execute(batch.get(), inputs.data(), inputs.size(), results.data(),
+                                     results.size()) == GENERATIVEQC_STATUS_SUCCESS,
+          "multi-worker CPU batch execute failed");
+  require(results[0].status == GENERATIVEQC_STATUS_SUCCESS && results[0].converged &&
+              std::isfinite(results[0].energy),
+          "valid fleet item 0 failed");
+  require(results[1].status == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "NaN coordinate item 1 was not isolated");
+  require(results[2].status == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "short coordinate item 2 was not isolated");
+  require(results[3].status == GENERATIVEQC_STATUS_SUCCESS && results[3].converged &&
+              std::isfinite(results[3].energy),
+          "valid fleet item 3 failed");
+}
 }  // namespace
 
 int main() {
@@ -358,6 +480,7 @@ int main() {
     correlation_auxiliary_forwarding(context.get());
     ks_auxiliary_roles(context.get());
     scf_auxiliary_roles(context.get());
+    error_and_api_safety_checks(context.get());
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
