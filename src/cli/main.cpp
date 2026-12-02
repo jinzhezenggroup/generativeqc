@@ -446,12 +446,14 @@ generativeqc_initial_guess_kind automatic_initial_guess(const RunOptions& option
   const bool restricted = options.composition ? options.composition->spin == 1
                           : is_dft(options)   ? entry->name.ends_with("-rks")
                                               : options.method == GENERATIVEQC_METHOD_RHF;
+  const bool fitted_cpu_rhf = options.method == GENERATIVEQC_METHOD_RHF &&
+                              options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
   if (!restricted || options.backend != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
       options.precision != GENERATIVEQC_PRECISION_FP64 || options.basis_program ||
-      options.density_fitting != GENERATIVEQC_DENSITY_FITTING_NONE)
+      (options.density_fitting != GENERATIVEQC_DENSITY_FITTING_NONE && !fitted_cpu_rhf))
     throw UsageError(
-        "--initial-guess auto requires a Direct FP64 CPU RHF/RKS target with an expandable "
-        "Gaussian basis");
+        "--initial-guess auto requires a Direct FP64 CPU RHF/RKS or fitted CPU RHF target with "
+        "an expandable Gaussian basis");
 
   const generativeqc_initial_guess_auto_policy request{sizeof(request),
                                                        GENERATIVEQC_ABI_VERSION,
@@ -1155,10 +1157,25 @@ int run(RunOptions options) {
   const generativeqc_property_flags requested =
       GENERATIVEQC_PROPERTY_ENERGY | (options.forces ? GENERATIVEQC_PROPERTY_FORCES : 0u);
   std::optional<generativeqc_initial_guess_diagnostic> guess;
+  const bool leased_cpu_hf = host_admission && (options.method == GENERATIVEQC_METHOD_RHF ||
+                                                options.method == GENERATIVEQC_METHOD_UHF);
   const auto result = [&]() -> generativeqc::CalculationResult {
     if (host_admission && host_admission->direct_ks_program)
       return execute_leased_direct_ks(context, system, method, options, *host_admission, requested,
                                       guess);
+    if (leased_cpu_hf) {
+      const generativeqc::HostResources pool(host_admission->effective_limit_bytes);
+      generativeqc::Calculation calculation(context, system, method, pool);
+      const auto lease = pool.snapshot();
+      if (lease.owner_count != 1 ||
+          lease.retained_bytes + lease.workspace_bytes != host_admission->peak_bytes)
+        throw std::logic_error("CPU HF host lease disagrees with the quoted host inventory");
+      if (options.forces && !(calculation.supported_properties() & GENERATIVEQC_PROPERTY_FORCES))
+        throw UsageError("analytic forces are unavailable for this prepared context");
+      auto output = calculation.execute(requested);
+      if (options.initial_guess.kind) guess = calculation.initial_guess_diagnostic();
+      return output;
+    }
     auto calculation = [&]() -> generativeqc::Calculation {
       const auto* row = options.composition;
       if (!row) return {context, system, method, resources.get()};
@@ -1235,6 +1252,8 @@ int run(RunOptions options) {
                 << ",\"effective_host_limit_bytes\":" << host_admission->effective_limit_bytes;
       if (host_admission->direct_ks_program)
         std::cout << ",\"owner\":\"native-direct-cpu-ks-host-lease-v1\"";
+      else if (leased_cpu_hf)
+        std::cout << ",\"owner\":\"native-cpu-hf-host-lease-v1\"";
       std::cout << "}";
     }
     if (guess) {

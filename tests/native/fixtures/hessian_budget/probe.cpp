@@ -297,6 +297,47 @@ int main() {
     assert(stub::live_bytes == 0);
     stub::fail_allocation = 0;
     stub::retain_df_tape = false;
+    stub::df = stub::range_df = false;
+  }
+  {
+    // Quote batch scratch for an eligible E4 shape, leaving allocation,
+    // charging and physical-memory fallback to the real Hessian owner.
+    stub::nao = 65;
+    dft::CudaKsWb97mvHessianOptions options;
+    options.max_resident_cpks_bytes = dft::cuda_hessian_wide_resident_cpks_bytes;
+    options.max_frozen_exact_bytes = 0;
+    options.max_frozen_core_bytes = 0;
+    options.one_electron.parallel_streams = 0;
+    options.grid.functional_code = dft::semilocal_family_code(dft::SemilocalFamily::B3lyp);
+    std::string detail;
+    const auto prepare_and_measure = [&] {
+      dft::CudaKsWb97mvHessian owner;
+      const auto status = owner.prepare(batch, 0, token, Mode::dense_only, options, detail);
+      if (status != GENERATIVEQC_STATUS_SUCCESS)
+        std::cerr << "mixed-grid batch preparation failed: " << detail << '\n';
+      assert(status == GENERATIVEQC_STATUS_SUCCESS);
+      const auto bytes = owner.work().device_bytes;
+      assert(bytes == stub::live_bytes);
+      return bytes;
+    };
+    stub::allocation_attempts = 0;
+    const auto baseline = prepare_and_measure();
+    assert(stub::live_bytes == 0 && stub::allocations.empty());
+    const auto baseline_attempts = stub::allocation_attempts;
+    stub::mixed_grid_batch_lane_bytes = 1024;
+    assert(prepare_and_measure() > baseline);
+    assert(stub::live_bytes == 0 && stub::allocations.empty());
+
+    // Leave the configured budget high enough to attempt batching when
+    // physical memory fits only the baseline.
+    stub::allocation_attempts = 0;
+    stub::physical_device_bytes = baseline;
+    assert(prepare_and_measure() == baseline);
+    assert(stub::allocation_attempts > baseline_attempts);
+    assert(stub::live_bytes == 0 && stub::allocations.empty());
+    stub::physical_device_bytes = static_cast<std::size_t>(-1);
+    stub::mixed_grid_batch_lane_bytes = 0;
+    stub::nao = 2;
   }
   std::size_t controls{};
   for (const auto points : {8U, 32U, 256U})

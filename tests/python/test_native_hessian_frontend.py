@@ -121,6 +121,7 @@ def frontend() -> tuple[Calculator, list[str]]:
     calculator._composite_rks_second_order = True
     calculator._cuda_rks_second_order = True
     calculator._native_cpu_second_order = False
+    calculator._compiled_user_xc = None
     calculator._d3_second_order_spec = None
     calculator._dispersion_method_ir = None
     calculator._device_name = "cuda"
@@ -272,7 +273,7 @@ def test_split_hybrid_catalog_identity_mismatch_is_not_authorized(
         binding.identifier = graph.identifier.encode("utf-8")
         binding.identity = b"different-native-identity"
         binding.spin = 1
-        binding.correction_role = 0
+        binding.correction_role = 1  # CorrectionRole.NONE
         binding.facade_carrier = 0
         return _native.STATUS_SUCCESS
 
@@ -290,7 +291,7 @@ def test_split_hybrid_catalog_identity_mismatch_is_not_authorized(
     assert canonical_cuda_split_hybrid_domain(library, graph) is None
 
 
-def test_split_hybrid_domain_without_catalog_keeps_legacy_resolver(
+def test_split_hybrid_domain_without_catalog_rejects_legacy_resolver(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from generativeqc_compiler.method import resolve_method
@@ -302,17 +303,12 @@ def test_split_hybrid_domain_without_catalog_keeps_legacy_resolver(
         )
     )
 
-    def expected_identity(identifier: str, *, spin: str) -> Any:
-        assert identifier == graph.identifier and spin == graph.spin
-        return graph
+    def forbidden(*args: Any, **kwargs: Any) -> NoReturn:
+        pytest.fail("linked split-hybrid domain retried Python method resolution")
 
-    monkeypatch.setattr(
-        "generativeqc_compiler.method.resolve_method", expected_identity
-    )
-    assert (
+    monkeypatch.setattr("generativeqc_compiler.method.resolve_method", forbidden)
+    with pytest.raises(RuntimeError, match="lacks the KS catalog lookup"):
         canonical_cuda_split_hybrid_domain(library, graph)
-        == (CUDA_SPLIT_HYBRID_STATIONARY_DOMAINS[CUDA_M062X_STATIONARY_DOMAIN_VERSION])
-    )
 
 
 def test_unlinked_split_hybrid_domain_skips_python_method_resolution(
@@ -404,6 +400,14 @@ def test_variational_split_hybrid_public_admission(
     install_registry_stub(library, frozenset({"energy"}))
     install_initial_guess_default_stub(library)
     install_scf_defaults_stub(library)
+    # CPU-linked metadata authenticates the CUDA graph without GPU execution.
+    metadata_library = _native.load_library(device="cpu")
+    for symbol in (
+        "generativeqc_ks_catalog_lookup_v3",
+        "generativeqc_ks_catalog_lookup_v2",
+        "generativeqc_ks_catalog_execution_policy_v2",
+    ):
+        setattr(library, symbol, getattr(metadata_library, symbol))
     monkeypatch.setattr(_native, "load_library", lambda **_: library)
     angular = {"cartesian-d": 2, "spherical-f": 3, "spherical-g": 4}.get(case)
     basis = "sto-3g"

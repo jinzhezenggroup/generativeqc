@@ -15,6 +15,8 @@ import pytest
 from generativeqc import Calculator, _basis_builtin, _model_resolution, _native
 from generativeqc.profiles import canonical_hash
 
+from tools.generativeqc_validation.native_registry_stub import raw_basis_template_oracle
+
 if TYPE_CHECKING:
     from conftest import NativeCxx
 
@@ -63,7 +65,7 @@ def test_catalog_matches_independent_complete_source_pack(catalog_probe: Path) -
                 ),
             )
         )
-    pack = json.loads((ROOT / "python/generativeqc/data/basis_pack.json").read_text())
+    pack = json.loads((ROOT / "data/basis_pack.json").read_text())
     expected = {
         (name, atomic_number): [
             (
@@ -99,9 +101,13 @@ def test_only_exact_snapshots_are_recognized_without_loading_native(
         raise AssertionError("basis preflight must not load the native library")
 
     monkeypatch.setattr(_native, "load_library", forbidden_native)
-    for name in ("STO_3G", "def2-svp", "def2-tzvp"):
+    for name in ("STO_3G", "def2-svp", "def2-tzvp", "6-31G(d,p)", "AUG_CC_PVTZ"):
         for representation in ("cartesian", "spherical"):
             basis = _model_resolution.snapshot_basis(name, representation)
+            assert (
+                basis.provenance.source
+                == "generativeqc/data/basis_pack.json; Basis Set Exchange"
+            )
             assert _model_resolution._bundled_basis_name(basis) == basis.name
             assert (
                 _model_resolution._bundled_basis_name(
@@ -132,9 +138,9 @@ def test_only_exact_snapshots_are_recognized_without_loading_native(
 class ExplicitBasisLibrary:
     """Keep supplied records on their own route, never the bundled catalog."""
 
-    def __init__(self, library: Any, *, raw_descriptor: bool = False) -> None:
+    def __init__(self, library: Any, *, raw_oracle: Any = None) -> None:
         self.library = library
-        self.raw_descriptor = raw_descriptor
+        self.raw_oracle = raw_oracle
 
     def __getattr__(self, name: str) -> Any:
         if name in {
@@ -144,10 +150,10 @@ class ExplicitBasisLibrary:
         }:
             raise AssertionError("caller-owned basis selected the bundled catalog")
         if (
-            self.raw_descriptor
+            self.raw_oracle is not None
             and name == "generativeqc_system_create_basis_template_v1"
         ):
-            raise AttributeError(name)
+            return raw_basis_template_oracle(self.library, self.raw_oracle)
         return getattr(self.library, name)
 
 
@@ -170,7 +176,9 @@ def test_native_and_explicit_data_agree_across_complete_ragged_lifecycles(
         ),
         device="cpu",
     )
-    explicit._library = ExplicitBasisLibrary(explicit._library, raw_descriptor=True)
+    explicit._library = ExplicitBasisLibrary(
+        explicit._library, raw_oracle=explicit._basis
+    )
     with (
         native.prepare_batch(systems, warm_start=True) as planned_native,
         explicit.prepare_batch(systems, warm_start=True) as planned_explicit,
@@ -274,8 +282,11 @@ def test_advertised_record_query_failure_does_not_retry_portable_metadata(
         _basis_builtin.is_catalog_record(expected, library=RecordFailureLibrary())
 
 
-def test_catalog_without_record_query_retains_checked_portable_metadata() -> None:
+def test_catalog_without_record_query_refuses_portable_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     library = _native.load_library(device="cpu")
+    expected = _model_resolution.snapshot_basis("sto-3g", "spherical")
 
     class CatalogWithoutRecordQuery:
         def __getattr__(self, name: str) -> Any:
@@ -283,13 +294,20 @@ def test_catalog_without_record_query_retains_checked_portable_metadata() -> Non
                 raise AttributeError(name)
             return getattr(library, name)
 
-    record = _basis_builtin.resolve_record(
-        CatalogWithoutRecordQuery(), "STO_3G", "spherical"
-    )
-    assert (
-        record.identity
-        == _model_resolution.snapshot_basis("sto-3g", "spherical").identity
-    )
+    def forbidden_pack(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("missing record query retried portable metadata")
+
+    monkeypatch.setattr(_model_resolution, "_named_basis_record", forbidden_pack)
+    monkeypatch.setattr(_model_resolution, "_basis_pack", forbidden_pack)
+    selected = CatalogWithoutRecordQuery()
+    with pytest.raises(
+        RuntimeError, match="generativeqc_builtin_basis_record_query_v1"
+    ):
+        _basis_builtin.resolve_record(selected, "STO_3G", "spherical")
+    with pytest.raises(
+        RuntimeError, match="generativeqc_builtin_basis_record_query_v1"
+    ):
+        _basis_builtin.is_catalog_record(expected, library=selected)
 
 
 def test_native_catalog_rejection_never_retries_portable_expansion() -> None:
@@ -387,13 +405,49 @@ def test_public_sdk_runtime_without_interpreter_compiler_or_data(
     )
 
 
-@pytest.mark.parametrize("basis_name", ["sto-3g", "def2-svp", "def2-tzvp"])
-def test_native_h2_energy_and_force_against_independent_pyscf(basis_name: str) -> None:
+@pytest.mark.parametrize(
+    ("basis_name", "representation"),
+    [
+        ("sto-3g", "cartesian"),
+        ("def2-svp", "cartesian"),
+        ("def2-tzvp", "cartesian"),
+        ("6-31g**", "cartesian"),
+        ("aug-cc-pvdz", "spherical"),
+    ],
+)
+def test_native_h2_energy_and_force_against_independent_pyscf(
+    basis_name: str, representation: str
+) -> None:
     pyscf = pytest.importorskip("pyscf")
     atoms = [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]
-    result = Calculator(basis=basis_name, device="cpu").singlepoint(atoms)
+    result = Calculator(
+        basis=basis_name, basis_representation=representation, device="cpu"
+    ).singlepoint(atoms)
+    oracle_basis = basis_name
+    if basis_name == "6-31g**":
+        # PySCF's named Pople table rounds differently. Hold the BSE input
+        # fixed while using independent PySCF integrals, SCF and gradients.
+        pack = json.loads((ROOT / "data/basis_pack.json").read_text(encoding="utf-8"))
+        oracle_basis = {
+            "H": [
+                [
+                    shell["angular_momentum"],
+                    *[
+                        [float(exponent), float(coefficient)]
+                        for exponent, coefficient in zip(
+                            shell["exponents"], shell["coefficients"], strict=True
+                        )
+                    ],
+                ]
+                for shell in pack["bases"][basis_name]["elements"]["1"]
+            ]
+        }
     molecule = pyscf.gto.M(
-        atom=atoms, basis=basis_name, unit="Bohr", cart=True, verbose=0
+        atom=atoms,
+        basis=oracle_basis,
+        unit="Bohr",
+        cart=representation == "cartesian",
+        verbose=0,
     )
     oracle = pyscf.scf.RHF(molecule)
     oracle.conv_tol = 1e-12

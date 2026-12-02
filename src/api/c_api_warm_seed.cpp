@@ -11,6 +11,7 @@
 #include "api/precision_paired_seed_lease.hpp"
 #include "generativeqc/warm_seed.h"
 #include "methods/dft_method_preparation.hpp"
+#include "methods/hf_method.hpp"
 #include "methods/warm_seed_capacity.hpp"
 #include "methods/warm_seed_snapshot.hpp"
 #include "runtime/host_resource_ledger.hpp"
@@ -140,7 +141,8 @@ std::size_t candidate_replay_bytes(const generativeqc_batch* batch) noexcept {
       batch->cpu_df_host_properties || batch->cpu_hessian_host_properties ||
       batch->cpu_hessian_workspace_bytes || !(batch->flags & GENERATIVEQC_BATCH_ENABLE_WARM_STARTS))
     return 0;
-  const auto method = generativeqc::methods::detail::ks_batch_replay_bytes(*batch->plan);
+  auto method = generativeqc::methods::detail::ks_batch_replay_bytes(*batch->plan);
+  if (!method) method = generativeqc::methods::detail::hf_batch_replay_bytes(*batch->plan);
   if (!method) return 0;
   constexpr auto fixed = sizeof(PrecisionCandidateReplay) + 65;
   constexpr auto per_item = sizeof(uint32_t) + sizeof(std::optional<generativeqc_property_flags>);
@@ -268,6 +270,7 @@ generativeqc_status suspend_precision_seed_batch(generativeqc_precision_seed_his
       for (uint32_t index = 0; index < count; ++index)
         replay->properties.push_back(owner->plan->supported_properties(index));
       auto recipe = generativeqc::methods::detail::stage_ks_batch_replay(*owner->plan);
+      if (!recipe) recipe = generativeqc::methods::detail::stage_hf_batch_replay(*owner->plan);
       replay->prepare = std::move(recipe.prepare);
       replay->prepare_auditor = std::move(recipe.prepare_auditor);
     }
@@ -359,6 +362,7 @@ extern "C" generativeqc_status generativeqc_internal_precision_seed_history_resu
     owner->atom_counts = replay.atom_counts;
     const auto count = owner->atom_counts.size();
     owner->last_fock_builds.resize(count);
+    owner->item_failure_details.resize(count);
     owner->precision.resize(count);
     owner->incremental_direct_jk.resize(count);
     owner->precision_work.resize(count);
@@ -404,7 +408,8 @@ extern "C" generativeqc_status generativeqc_internal_precision_seed_history_prep
         static_cast<uint64_t>(replay->atom_counts[index]) * uint64_t{3};
     if (coordinate_count != expected_coordinates || coordinate_count > SIZE_MAX / sizeof(double))
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-    if (!replay->properties[index] || !(*replay->properties[index] & GENERATIVEQC_PROPERTY_FORCES))
+    const auto expected_properties = replay->properties[index];
+    if (expected_properties && !(*expected_properties & GENERATIVEQC_PROPERTY_ENERGY))
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     generativeqc::runtime::DeviceResourceScope resources(replay->ledger);
     generativeqc::methods::detail::KsAuditControls staged_controls{};
@@ -414,8 +419,12 @@ extern "C" generativeqc_status generativeqc_internal_precision_seed_history_prep
         staged_controls);
     if (!staged_plan || staged_plan->size() != 1) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     const auto staged_properties = staged_plan->supported_properties(0);
-    if (!staged_properties || !(*staged_properties & GENERATIVEQC_PROPERTY_FORCES))
+    if (expected_properties) {
+      if (!staged_properties || (*staged_properties & *expected_properties) != *expected_properties)
+        return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    } else if (staged_properties.has_value()) {
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
     if (staged_controls.role != role || !std::isfinite(staged_controls.energy_tolerance) ||
         !std::isfinite(staged_controls.density_tolerance) ||
         !std::isfinite(staged_controls.screening_tolerance) ||
@@ -429,6 +438,7 @@ extern "C" generativeqc_status generativeqc_internal_precision_seed_history_prep
     owner->flags = replay->flags;
     owner->atom_counts = {replay->atom_counts[index]};
     owner->last_fock_builds.resize(1);
+    owner->item_failure_details.resize(1);
     owner->precision.resize(1);
     owner->incremental_direct_jk.resize(1);
     owner->precision_work.resize(1);

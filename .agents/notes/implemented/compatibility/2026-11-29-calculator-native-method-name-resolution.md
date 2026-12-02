@@ -48,3 +48,8 @@ Python manifest ceases to be the compatible ABI identity projection.
 
 `tests/python/test_selected_native_method_capabilities.py`;
 `python/generativeqc/_method_native.py`.
+
+## Superseding decision
+
+The selected-runtime absence fallback is retired by
+[the R6.6 current-protocol decision](../compatibility/2026-12-02-retire-selected-basis-and-method-abi-fallbacks.md).

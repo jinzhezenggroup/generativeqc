@@ -151,7 +151,9 @@ FleetPlan::FleetPlan(std::vector<core::System> systems, generativeqc_method meth
   if (!options_.resolved_fock_build) options_.resolved_fock_build = expected;
   const auto& strategy = *options_.resolved_fock_build;
   validate_resolved_fock_build(strategy);
-  if (strategy.backend == FockBackend::Cpu) projection_sources_.resize(systems_.size());
+  // Track per-item current-SCF projection eligibility across both CPU and CUDA
+  // fleets so native progressive projection does not require CPU-only owners.
+  projection_sources_.resize(systems_.size());
   if (strategy.spec.spin != expected.spec.spin || strategy.backend != backend ||
       strategy.screening_tolerance != options_.screening_tolerance ||
       (options_.compute_forces && strategy.spec.derivative_order != 1) ||

@@ -143,7 +143,7 @@ def test_native_nonlocal_bound_still_enforces_explicit_provider_budget(
         grid=SimpleNamespace(radial_points=1, angular_polar=1),
         tile_points=1,
         has_nonlocal_correlation=True,
-        nonlocal_memory_budget_bytes=479,
+        nonlocal_memory_budget_bytes=959,
     )
     options = {
         "diis_history": 8,
@@ -155,8 +155,9 @@ def test_native_nonlocal_bound_still_enforces_explicit_provider_budget(
         resources_ks._native_cpu_fleet_inventory(
             library, [item], workspace_floor=0, **options
         )
-    model.nonlocal_memory_budget_bytes = 480
+    model.nonlocal_memory_budget_bytes = 960
     inventories, _, _ = resources_ks._native_cpu_fleet_inventory(
         library, [item], workspace_floor=0, **options
     )
+    # 6 retained Vv10Plan arrays (480 B) are distinct from the 12-array admission limit (960 B).
     assert inventories[0]["nonlocal_provider"] == 480

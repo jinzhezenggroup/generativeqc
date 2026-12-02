@@ -142,15 +142,15 @@ class NamedExecutionPolicy:
 
 def select_execution_policy(
     library: Any, selector: str, identity: str, options: Any
-) -> NamedExecutionPolicy | None:
+) -> NamedExecutionPolicy:
     """Read the native defaults for an authenticated named CPU model.
 
-    An older library with no query retains the existing resolver. A present
-    query cannot silently refuse a confirmed binding or change explicit grids.
+    The selected catalog must supply the current CPU policy query.
+    Missing or rejecting queries cannot change the owner of the defaults.
     """
     query = getattr(library, "generativeqc_ks_catalog_execution_policy_v1", None)
     if query is None:
-        return None
+        raise RuntimeError("selected native library lacks the CPU KS execution policy")
     name, digest = selector.encode("utf-8"), identity.encode("ascii")
     grid = None if options is None else options.grid
     output = _ExecutionPolicyResult(
@@ -204,15 +204,15 @@ def select_execution_policy(
 
 def select_cuda_execution_policy(
     library: Any, selector: str, identity: str, options: Any
-) -> NamedExecutionPolicy | None:
+) -> NamedExecutionPolicy:
     """Read authenticated CUDA catalog defaults without changing v1's CPU scope.
 
-    Older libraries retain the prior Python resolver. Once v2 is present, a
-    refusal is an error rather than a reason to retry another policy source.
+    The selected CUDA v2 query is required for a confirmed catalog binding.
+    Missing or rejecting queries cannot retry another policy source.
     """
     query = getattr(library, "generativeqc_ks_catalog_execution_policy_v2", None)
     if query is None:
-        return None
+        raise RuntimeError("selected native library lacks the CUDA KS execution policy")
     name, digest = selector.encode("utf-8"), identity.encode("ascii")
     grid = None if options is None else options.grid
     output = _ExecutionPolicyResultV2(
@@ -292,23 +292,25 @@ def registry_carrier(library: Any, selector: str) -> int | None:
 def _lookup_named_catalog_binding(
     library: Any, selector: str, backend: int, *, with_graph: bool = False
 ) -> _NamedCatalogBinding | None:
-    query = (
-        getattr(library, "generativeqc_ks_catalog_lookup_v3", None)
-        if with_graph
-        else None
-    )
-    binding_type = _CatalogBindingV3
-    if query is None:
-        query = getattr(library, "generativeqc_ks_catalog_lookup_v2", None)
-        binding_type = _CatalogBindingV2
-    if query is None:
-        query = getattr(library, "generativeqc_ks_catalog_lookup_v1", None)
-        binding_type = _CatalogBinding
-    if query is None and not with_graph:
+    if with_graph:
         query = getattr(library, "generativeqc_ks_catalog_lookup_v3", None)
         binding_type = _CatalogBindingV3
-    if query is None:
-        return None
+        if query is None:
+            raise RuntimeError(
+                "selected native library lacks generativeqc_ks_catalog_lookup_v3"
+            )
+    else:
+        # Identity-only APIs remain valid without decoding a compiler graph.
+        query = getattr(library, "generativeqc_ks_catalog_lookup_v2", None)
+        binding_type = _CatalogBindingV2
+        if query is None:
+            query = getattr(library, "generativeqc_ks_catalog_lookup_v1", None)
+            binding_type = _CatalogBinding
+        if query is None:
+            query = getattr(library, "generativeqc_ks_catalog_lookup_v3", None)
+            binding_type = _CatalogBindingV3
+        if query is None:
+            raise RuntimeError("selected native library lacks the KS catalog lookup")
     name = selector.encode("utf-8")
     if not name or len(name) > 256 or b"\0" in name:
         return None
@@ -389,17 +391,7 @@ def _lookup_named_catalog_binding(
 def native_named_model_identity(
     library: Any, selector: str, backend: int
 ) -> str | None:
-    """Return one selected catalog identity without constructing compiler IR.
-
-    A missing lookup ABI retains compatibility for older libraries. Once the
-    selected library advertises a lookup ABI, a catalog miss or malformed result
-    is authoritative and cannot fall back to Python method discovery. Identity-
-    only v1/v2 queries stay preferred; a v3-only library remains authoritative
-    through its checked construction receipt, without decoding it to compiler IR.
-    """
-    has_lookup = _has_named_catalog_lookup(library)
-    if not has_lookup:
-        return None
+    """Read the selected native identity, with no Python reconstruction."""
     binding = _lookup_named_catalog_binding(library, selector, backend)
     if binding is None:
         raise NotImplementedError(
@@ -412,41 +404,38 @@ def matches_catalog_method(
     library: Any, graph: Any, selector: str, backend: int, *, legacy_identifier: str
 ) -> bool:
     """Match a prepared capability by exact graph, not by its facade label."""
+    if library is None:
+        from generativeqc_compiler.method import resolve_method
+
+        return (
+            graph.identity
+            == resolve_method(legacy_identifier, spin=graph.spin).identity
+        )
     binding = _lookup_named_catalog_binding(library, selector, backend)
-    if binding is not None:
-        return binding.spin == graph.spin and binding.identity == graph.identity
-    if _has_named_catalog_lookup(library):
-        return False
-
-    from generativeqc_compiler.method import resolve_method
-
-    return graph.identity == resolve_method(legacy_identifier, spin=graph.spin).identity
+    return binding is not None and (
+        binding.spin == graph.spin and binding.identity == graph.identity
+    )
 
 
 def matches_bound_catalog_manifest(
     library: Any, graph: Any, selector: str, backend: int, *, legacy_identifier: str
 ) -> bool:
     """Match a basis-bound correction by its full catalog provenance, not only science."""
-    if getattr(library, "generativeqc_ks_catalog_lookup_v3", None) is not None:
-        binding = _lookup_named_catalog_binding(
-            library, selector, backend, with_graph=True
-        )
+    if library is None:
+        from generativeqc_compiler.method import resolve_method
+
         return (
-            binding is not None
-            and binding.correction_role is CorrectionRole.BOUND
-            and binding.identifier == graph.identifier
-            and binding.spin == graph.spin
-            and binding.identity == graph.identity
-            and binding.manifest_identity == graph.manifest_identity
+            graph.manifest_identity
+            == resolve_method(legacy_identifier, spin=graph.spin).manifest_identity
         )
-
-    # An identity-only catalog cannot attest full provenance. Keep the previous
-    # comparison for libraries that do not implement the manifest protocol.
-    from generativeqc_compiler.method import resolve_method
-
+    binding = _lookup_named_catalog_binding(library, selector, backend, with_graph=True)
     return (
-        graph.manifest_identity
-        == resolve_method(legacy_identifier, spin=graph.spin).manifest_identity
+        binding is not None
+        and binding.correction_role is CorrectionRole.BOUND
+        and binding.identifier == graph.identifier
+        and binding.spin == graph.spin
+        and binding.identity == graph.identity
+        and binding.manifest_identity == graph.manifest_identity
     )
 
 
@@ -458,22 +447,17 @@ def _resolve_authenticated_catalog_graph(
     graph_data: bytes | None,
     manifest_identity: str | None,
 ) -> Any:
-    """Cache only verified graphs, keyed by the full current or legacy receipt."""
-    if graph_data is None:
-        from generativeqc_compiler.method import resolve_method
+    """Cache only verified complete native graph receipts."""
+    if graph_data is None or manifest_identity is None:
+        raise RuntimeError("native KS catalog lacks its complete graph receipt")
+    from generativeqc_compiler.method.named_ks_graph import decode_named_ks_graph
 
-        graph = resolve_method(identifier, spin=spin)
-    else:
-        from generativeqc_compiler.method.named_ks_graph import decode_named_ks_graph
-
-        try:
-            graph = decode_named_ks_graph(graph_data, identifier=identifier, spin=spin)
-        except (TypeError, ValueError, ArithmeticError, RecursionError) as error:
-            raise RuntimeError("invalid native KS catalog graph receipt") from error
-        if graph.manifest_identity != manifest_identity:
-            raise RuntimeError(
-                "native KS catalog manifest identity disagrees with graph"
-            )
+    try:
+        graph = decode_named_ks_graph(graph_data, identifier=identifier, spin=spin)
+    except (TypeError, ValueError, ArithmeticError, RecursionError) as error:
+        raise RuntimeError("invalid native KS catalog graph receipt") from error
+    if graph.manifest_identity != manifest_identity:
+        raise RuntimeError("native KS catalog manifest identity disagrees with graph")
     if graph.identity != identity:
         raise RuntimeError("native KS catalog identity disagrees with Python metadata")
     return graph
@@ -482,8 +466,8 @@ def _resolve_authenticated_catalog_graph(
 def resolve_named_model(library: Any, selector: str, backend: int) -> NamedModel | None:
     """Use native name/role selection and authenticate the public graph view.
 
-    Compatibility libraries report no role. A current library's miss is
-    explicit; its failures or malformed receipts never retry the old protocol.
+    A successful catalog miss leaves explicit compiler models available.
+    Missing v3, native errors and malformed receipts never retry an older ABI.
     """
     binding = _lookup_named_catalog_binding(library, selector, backend, with_graph=True)
     if binding is None:

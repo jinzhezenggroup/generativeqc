@@ -287,18 +287,19 @@ void segmented_table(const char* result, const CudaWb97mvJkShape& shape,
   auto* table = storage.allocate(count);
   auto* transaction = reinterpret_cast<int*>(storage.allocate(1));
   CudaWb97mvNuclearJk segmented, generic;
-  const auto prepare = [&](auto& response) {
+  const auto prepare = [&](auto& response, const auto& limits) {
     CudaWb97mvNuclearJk::Plan plan;
-    check(plan.build(shape, shells, options));
+    check(plan.build(shape, shells, limits));
     const auto bytes = plan.bytes();
     check(response.prepare(plan, reference, storage.allocate(bytes / sizeof(double)), bytes));
   };
-  prepare(segmented);
+  prepare(segmented, options);
+  const auto eager_options = options;
   if (multi_right)
     options.max_frozen_multi_right_bytes = 1;
   else
     options.max_frozen_owner_bytes = 1;
-  prepare(generic);
+  prepare(generic, options);
   const auto begin = [&] { check(cudaMemsetAsync(transaction, 0, sizeof(int), storage.stream)); };
   const auto audit = [&] {
     int status{};
@@ -320,6 +321,22 @@ void segmented_table(const char* result, const CudaWb97mvJkShape& shape,
   const auto fallback = download(table, count);
   const auto segmented_work = segmented.work();
   const auto generic_work = generic.work();
+  if (multi_right && shape.atoms > 1 && shape.spins == 1) {
+    CudaWb97mvNuclearJk streamed;
+    auto limits = eager_options;
+    limits.stream_frozen_windows = true;
+    prepare(streamed, limits);
+    check(sweep(streamed), "deferred dense sweep");
+    require(audit() == 0 && std::memcmp(download(table, count).data(), values.data(),
+                                        count * sizeof(double)) == 0,
+            "deferred dense sweep changed the frozen table");
+    require(streamed.work() == segmented_work, "deferred dense sweep changed the work receipt");
+    check(streamed.complete_directional_prepare(), "eager directional fallback");
+    check(sweep(streamed), "rebound dense sweep");
+    require(audit() == 0 && std::memcmp(download(table, count).data(), values.data(),
+                                        count * sizeof(double)) == 0,
+            "eager directional fallback changed the frozen table");
+  }
   require(segmented_work.projection_terms_bound == generic_work.projection_terms_bound,
           "dense schedule changed projection work");
   if (multi_right) {

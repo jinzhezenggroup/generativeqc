@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include "dft/host_hessian_aot.hpp"
 
@@ -87,6 +88,7 @@ inline point::Value response(PointDomain domain, const std::array<double, 4>& fi
     case PointDomain::scaled_pbe0_rks:
       return response<PointDomain::scaled_pbe0_rks>(field, direction);
     case PointDomain::linked_ad:
+    case PointDomain::user_lda_rks:
     case PointDomain::scaled_pbe0_uks:
     case PointDomain::pbe_uks:
     case PointDomain::lda_uks:
@@ -95,6 +97,24 @@ inline point::Value response(PointDomain domain, const std::array<double, 4>& fi
   point::Value invalid{};
   invalid.valid = false;
   return invalid;
+}
+
+/** The RKS total-density variable maps to (rho/2, rho/2). Apply its
+ * Jacobian on both sides of the compiled polarized Hessian. */
+inline std::pair<point::Value, point::Value> user_lda_point(
+    UserLdaResponse leaf, const std::array<double, 4>& field,
+    const std::array<double, 4>& direction) noexcept {
+  const double rho[]{0.5 * field[0], 0.5 * field[0]};
+  double derivatives[6]{};
+  point::Value base{}, tangent{};
+  base.valid = tangent.valid = leaf && leaf(rho, derivatives) && std::isfinite(direction[0]);
+  if (!base.valid) return {base, tangent};
+  base.energy = derivatives[0];
+  base.rho[0] = 0.5 * derivatives[1] + 0.5 * derivatives[2];
+  tangent.rho[0] =
+      (0.25 * derivatives[3] + 0.5 * derivatives[4] + 0.25 * derivatives[5]) * direction[0];
+  tangent.valid = std::isfinite(tangent.rho[0]);
+  return {base, tangent};
 }
 
 template <std::size_t Width = 4>
@@ -136,17 +156,15 @@ int evaluate(const double* input, std::size_t input_count, double* output, std::
   return 0;
 }
 
-template <PointDomain Domain>
-inline int field_response(const double* input, std::size_t input_count, double* output,
-                          std::size_t output_count, std::size_t count) noexcept {
-  constexpr auto fields = width<Domain>;
+template <std::size_t fields, typename Point>
+inline int field_response_panel(const double* input, std::size_t input_count, double* output,
+                                std::size_t output_count, std::size_t count, Point point) noexcept {
   return evaluate<2 * fields + 2, 2 * fields>(
       input, input_count, output, output_count, count,
-      [](const double* panel, auto lanes, auto index, auto& values) {
+      [&](const double* panel, auto lanes, auto index, auto& values) {
         const auto field = lane<fields>(panel, lanes, index);
-        const auto base = value<Domain>(field);
-        const auto tangent =
-            response<Domain>(field, lane<fields>(panel + fields * lanes, lanes, index));
+        const auto [base, tangent] =
+            point(field, lane<fields>(panel + fields * lanes, lanes, index));
         if (!base.valid || !tangent.valid) return false;
         const auto first = potential<fields>(base), delta = potential<fields>(tangent);
         const auto weight = panel[2 * fields * lanes + index];
@@ -159,21 +177,33 @@ inline int field_response(const double* input, std::size_t input_count, double* 
       });
 }
 
+template <PointDomain Domain>
+inline auto builtin_point(const std::array<double, width<Domain>>& field,
+                          const std::array<double, width<Domain>>& direction) {
+  return std::pair{value<Domain>(field), response<Domain>(field, direction)};
+}
+
+template <PointDomain Domain>
+inline int field_response(const double* input, std::size_t input_count, double* output,
+                          std::size_t output_count, std::size_t count) noexcept {
+  return field_response_panel<width<Domain>>(input, input_count, output, output_count, count,
+                                             builtin_point<Domain>);
+}
+
 /** Apply the quadrature product rule to the shared physical partials. The
  * right field direction is physical even when the column pullback uses a
  * unit seed on the left to recover an adjoint. */
-template <PointDomain Domain>
-inline int energy_mixed(const double* input, std::size_t input_count, double* output,
-                        std::size_t output_count, std::size_t count) noexcept {
-  constexpr auto fields = width<Domain>;
+template <std::size_t fields, typename Point>
+inline int energy_mixed_panel(const double* input, std::size_t input_count, double* output,
+                              std::size_t output_count, std::size_t count, Point point) noexcept {
   return evaluate<4 * fields + 4, 4>(
       input, input_count, output, output_count, count,
-      [](const double* panel, auto lanes, auto index, auto& values) {
+      [&](const double* panel, auto lanes, auto index, auto& values) {
         const auto field = lane<fields>(panel, lanes, index);
         const auto left = lane<fields>(panel + fields * lanes, lanes, index);
         const auto right = lane<fields>(panel + 2 * fields * lanes, lanes, index);
         const auto mixed = lane<fields>(panel + 3 * fields * lanes, lanes, index);
-        const auto base = value<Domain>(field), tangent = response<Domain>(field, right);
+        const auto [base, tangent] = point(field, right);
         if (!base.valid || !tangent.valid) return false;
         const auto first = potential<fields>(base);
         const auto weight = lane(panel + 4 * fields * lanes, lanes, index);
@@ -188,6 +218,13 @@ inline int energy_mixed(const double* input, std::size_t input_count, double* ou
 }
 
 template <PointDomain Domain>
+inline int energy_mixed(const double* input, std::size_t input_count, double* output,
+                        std::size_t output_count, std::size_t count) noexcept {
+  return energy_mixed_panel<width<Domain>>(input, input_count, output, output_count, count,
+                                           builtin_point<Domain>);
+}
+
+template <PointDomain Domain>
 inline const host_hessian_aot::Program* physical_field_program() {
   static constexpr std::array<std::string_view, 10> restricted{
       "f0", "f1", "f2", "f3", "d0", "d1", "d2", "d3", "weight", "dweight"};
@@ -195,11 +232,17 @@ inline const host_hessian_aot::Program* physical_field_program() {
       "f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7",     "d0",
       "d1", "d2", "d3", "d4", "d5", "d6", "d7", "weight", "dweight"};
   static constexpr bool polarized = width<Domain> == 8;
+  static constexpr auto evaluator = []() -> host_hessian_aot::Evaluate {
+    if constexpr (Domain == PointDomain::user_lda_rks)
+      return nullptr;
+    else
+      return field_response<Domain>;
+  }();
   static const host_hessian_aot::Program program{
       polarized ? "gga_field_response_polarized" : "gga_field_response_unpolarized", point::kDomain,
       polarized ? std::span<const std::string_view>(unrestricted)
                 : std::span<const std::string_view>(restricted),
-      2 * width<Domain>, field_response<Domain>};
+      2 * width<Domain>, evaluator};
   return &program;
 }
 
@@ -222,6 +265,8 @@ inline const host_hessian_aot::Program* field_program(
         return physical_field_program<PointDomain::lda_uks>();
       case PointDomain::linked_ad:
         break;
+      case PointDomain::user_lda_rks:
+        return physical_field_program<PointDomain::user_lda_rks>();
     }
   }
   return host_hessian_aot::find(
@@ -240,11 +285,17 @@ inline const host_hessian_aot::Program* physical_mixed_program() {
       "rf2",  "rf3",  "rf4",  "rf5",  "rf6",  "rf7",    "lrf0",    "lrf1",    "lrf2",
       "lrf3", "lrf4", "lrf5", "lrf6", "lrf7", "weight", "lweight", "rweight", "lrweight"};
   static constexpr bool polarized = width<Domain> == 8;
+  static constexpr auto evaluator = []() -> host_hessian_aot::Evaluate {
+    if constexpr (Domain == PointDomain::user_lda_rks)
+      return nullptr;
+    else
+      return energy_mixed<Domain>;
+  }();
   static const host_hessian_aot::Program program{
       polarized ? "gga_energy_mixed_polarized" : "gga_energy_mixed_unpolarized", point::kDomain,
       polarized ? std::span<const std::string_view>(unrestricted)
                 : std::span<const std::string_view>(restricted),
-      4, energy_mixed<Domain>};
+      4, evaluator};
   return &program;
 }
 
@@ -267,11 +318,45 @@ inline const host_hessian_aot::Program* mixed_program(
         return physical_mixed_program<PointDomain::lda_uks>();
       case PointDomain::linked_ad:
         break;
+      case PointDomain::user_lda_rks:
+        return physical_mixed_program<PointDomain::user_lda_rks>();
     }
   }
   return host_hessian_aot::find(
       method.spins == 1 ? "gga_energy_mixed_unpolarized" : "gga_energy_mixed_polarized",
       method.energy_mixed_identity);
 }
+
+/** Bind panel layout and math separately. The user leaf stays with the prepared
+ * expression owner; it is never published among the process-wide linked leaves. */
+struct GeometryProgram {
+  enum class Kind { FieldResponse, MixedEnergy };
+
+  GeometryProgram() = default;
+  GeometryProgram(const host_hessian_aot::MethodBinding& method, Kind kind)
+      : layout(kind == Kind::FieldResponse ? field_program(method) : mixed_program(method)),
+        user_lda(method.point_domain == PointDomain::user_lda_rks ? method.user_lda : nullptr),
+        kind(kind) {}
+
+  explicit operator bool() const noexcept { return layout && (layout->evaluate || user_lda); }
+  const host_hessian_aot::Program* operator->() const noexcept { return layout; }
+
+  int apply(const double* input, std::size_t input_count, double* output, std::size_t output_count,
+            std::size_t count) const noexcept {
+    if (!*this) return -1;
+    if (!user_lda) return layout->evaluate(input, input_count, output, output_count, count);
+    const auto point = [this](const auto& field, const auto& direction) {
+      return user_lda_point(user_lda, field, direction);
+    };
+    if (kind == Kind::FieldResponse)
+      return field_response_panel<4>(input, input_count, output, output_count, count, point);
+    return energy_mixed_panel<4>(input, input_count, output, output_count, count, point);
+  }
+
+ private:
+  const host_hessian_aot::Program* layout{};
+  UserLdaResponse user_lda{};
+  Kind kind{};
+};
 
 }  // namespace generativeqc::dft::host_hessian_point

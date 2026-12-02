@@ -32,7 +32,8 @@ def test_equal_grid_preserves_the_legacy_descriptor(secondary: GridSpec | None) 
     options = resolve_ks_options(
         "wb97m-v", KsOptions(grid=PRIMARY, nonlocal_grid=secondary)
     )
-    descriptor = native_ks_options(options, library=SimpleNamespace())
+    # Library-free lowering is the independent descriptor layout oracle.
+    descriptor = native_ks_options(options)
     assert descriptor.struct_size == ctypes.sizeof(_native.KsOptionsDescriptor) == 168
 
 

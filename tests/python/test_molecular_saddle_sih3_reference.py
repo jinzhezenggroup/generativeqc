@@ -82,9 +82,7 @@ def test_sih3_doublet_saddle_and_unscaled_frequencies(
     pytest.importorskip("pyscf")
     dispersion = pytest.importorskip("dftd3.interface")
     started = perf_counter()
-    basis_path = (
-        Path(__file__).resolve().parents[2] / "python/generativeqc/data/basis_pack.json"
-    )
+    basis_path = Path(__file__).resolve().parents[2] / "data/basis_pack.json"
     basis_manifest = {
         "source": str(basis_path),
         "sha256": hashlib.sha256(basis_path.read_bytes()).hexdigest(),

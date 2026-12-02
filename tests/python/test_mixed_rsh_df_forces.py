@@ -629,7 +629,7 @@ def test_cpu_mixed_host_budget_rejects_before_snapshot_export(
 )
 @pytest.mark.parametrize(
     "device,force_route",
-    (("cpu", "compatibility"), ("cuda", "native"), ("cuda", "compatibility")),
+    (("cpu", "native"), ("cuda", "native"), ("cuda", "compatibility")),
 )
 def test_complete_mixed_df_forces_against_independent_energies(
     spin: int,
@@ -673,25 +673,23 @@ def test_complete_mixed_df_forces_against_independent_energies(
     with calc.prepare_batch(
         [atoms], multiplicities=[spin + 1], warm_start=True
     ) as batch:
-        # Keep the native endpoint and retained Python consumer in separate
-        # owners: an explicit compatibility call may consume a final-state lease.
+        # CPU public forces have one prepared native owner. CUDA compatibility
+        # cases retain their separate lease-backed adapter coverage.
         compatibility = device == "cuda" and force_route == "compatibility"
-        if force_route == "compatibility":
+        if compatibility:
             monkeypatch.setattr(
                 batch, "_native_dft_force_eligible", lambda index=None: False
             )
-        elif device == "cuda":
+        elif device == "cpu" or device == "cuda":
             assert batch._native_dft_force_eligible(0)
-        cpu_work = []
         if device == "cpu":
-            original_consumer = batch._public_dft_cpu_force
 
-            def consume_cpu(index: int, current_atoms: Any) -> Any:
-                result = original_consumer(index, current_atoms)
-                cpu_work.append(result[1])
-                return result
+            def forbidden_cpu_controller(*args: Any, **kwargs: Any) -> Any:
+                pytest.fail("CPU mixed-RSH force entered the retired Python controller")
 
-            batch._public_dft_cpu_force = consume_cpu
+            monkeypatch.setattr(
+                batch, "_public_dft_cpu_force", forbidden_cpu_controller
+            )
         cold = batch.execute(strict=True, properties=("energy", "forces")).items[0]
         cold_reserve = (
             batch._stationary_cuda_execution.last_work[
@@ -701,13 +699,7 @@ def test_complete_mixed_df_forces_against_independent_energies(
             else None
         )
         warm = batch.execute(strict=True, properties=("energy", "forces")).items[0]
-        work = (
-            batch._stationary_cuda_execution.last_work
-            if compatibility
-            else cpu_work[-1]
-            if device == "cpu"
-            else {}
-        )
+        work = batch._stationary_cuda_execution.last_work if compatibility else {}
         assert cold.converged and warm.converged
         assert (
             cold.executed_backend
@@ -728,21 +720,6 @@ def test_complete_mixed_df_forces_against_independent_energies(
             ]
             assert work["nonlocal_feature_d2h_bytes"] == 0
             assert work["nonlocal_seed_h2d_bytes"] == 0
-        elif device == "cpu":
-            assert (
-                work["stationary_integral_derivative_route"]
-                == "prepared-mixed-density-fitted"
-            )
-            assert work["integral_quartet_passes"] == 1
-            assert work["range_exchange_primitive_records"] > 0
-            assert work["primitive_records"] == work["primitive_record_bound"]
-            assert not work["density_fitted_response_resources_included"]
-            if (
-                basis_name == "sto-3g"
-                and os.environ.get("GENERATIVEQC_TEST_CPU_FORCE_AOT") == "1"
-            ):
-                assert work["range_exchange_native_route"] == "prepared-cpu-mixed-df"
-                assert work["range_exchange_runtime_compilations"] == 0
         assert cold.energy == pytest.approx(
             _mixed_pyscf_energy(calc, atoms, spin), abs=2e-8
         )

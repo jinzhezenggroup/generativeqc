@@ -523,6 +523,134 @@ void recycled_sequence_contract() {
           "recycled sequence accepted unsupported initial guesses or changed output");
 }
 
+void recycled_sequence_v2_contract() {
+  generativeqc_response_recycle_descriptor_v1 recycle_desc{};
+  recycle_desc.struct_size = sizeof(recycle_desc);
+  recycle_desc.abi_version = GENERATIVEQC_ABI_VERSION;
+  recycle_desc.dimension = 3;
+  recycle_desc.max_vectors = 3;
+  recycle_desc.max_retained_bytes = 1 << 16;
+  generativeqc_response_recycle* recycle = nullptr;
+  generativeqc::check(generativeqc_response_recycle_create_v1(&recycle_desc, &recycle));
+  struct RecycleGuard {
+    generativeqc_response_recycle* handle;
+    ~RecycleGuard() { generativeqc_response_recycle_destroy(handle); }
+  } guard{recycle};
+
+  RecycledSequenceState state;
+  const std::array<double, 6> rhs{{1.5, 3.0, -5.0, -10.0, 2.0, 4.0}};
+  std::array<std::uint64_t, 2> recycled_counts{};
+  std::array<std::uint64_t, 2> workspace{};
+  std::array<double, 2> recycling_seconds{};
+
+  generativeqc_response_recycled_sequence_descriptor_v2 descriptor{};
+  descriptor.struct_size = sizeof(descriptor);
+  descriptor.abi_version = GENERATIVEQC_ABI_VERSION;
+  descriptor.gmres = request();
+  descriptor.gmres.apply = apply;
+  descriptor.gmres.apply_data = &state.action;
+  descriptor.rhs = {
+      sizeof(descriptor.rhs), GENERATIVEQC_ABI_VERSION, rhs.data(), rhs.size(), 3, 2, 0, 2, 1};
+  descriptor.max_numeric_bytes = 1 << 20;
+  descriptor.recycle = recycle;
+  descriptor.expected_generation = 0;
+  descriptor.max_vectors = 3;
+  descriptor.max_retained_bytes = 1 << 16;
+  descriptor.recycled_vector_counts = recycled_counts.data();
+  descriptor.workspace_bytes = workspace.data();
+  descriptor.recycling_seconds = recycling_seconds.data();
+  descriptor.validate = validate_recycled_sequence;
+  descriptor.validate_data = &state;
+  descriptor.publish = publish_recycled_sequence;
+  descriptor.publish_data = &state;
+
+  generativeqc_response_recycled_sequence_summary_v2 summary{};
+  summary.struct_size = sizeof(summary);
+  summary.abi_version = GENERATIVEQC_ABI_VERSION;
+  generativeqc::check(generativeqc_response_recycled_sequence_solve_v2(&descriptor, &summary));
+  require(!summary.workspace_limited && summary.published_count == 2 &&
+              summary.converged_count == 2 && summary.final_recycle_generation == 2 &&
+              recycled_counts[0] == 0 && recycled_counts[1] > 0,
+          "v2 external recycle solve did not populate and advance the caller handle");
+
+  // Reusing the updated handle with stale generation must fail closed before physics.
+  state.action.actions = 0;
+  state.reasons.clear();
+  state.solutions.clear();
+  descriptor.expected_generation = 0;
+  require(generativeqc_response_recycled_sequence_solve_v2(&descriptor, &summary) ==
+                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+              state.action.actions == 0 && state.reasons.empty(),
+          "v2 external recycle solve accepted a stale generation");
+
+  // Reusing with current generation reuses vectors immediately on column 0.
+  descriptor.expected_generation = summary.final_recycle_generation;
+  generativeqc::check(generativeqc_response_recycled_sequence_solve_v2(&descriptor, &summary));
+  require(summary.converged_count == 2 && recycled_counts[0] > 0 &&
+              summary.final_recycle_generation == 4,
+          "v2 second call did not reuse retained vectors from the caller handle");
+}
+
+void block_solve_contract() {
+  RecycledSequenceState state;
+  // Two independent columns: b0 = A*[1, -2, 0.5], b1 = A*[-0.5, 1, 2].
+  const std::array<double, 6> rhs{{1.5, -3.0, -5.0, 7.0, 2.0, 3.5}};
+  generativeqc_response_block_descriptor_v1 descriptor{};
+  descriptor.struct_size = sizeof(descriptor);
+  descriptor.abi_version = GENERATIVEQC_ABI_VERSION;
+  descriptor.gmres = request();
+  descriptor.gmres.apply = apply;
+  descriptor.gmres.apply_data = &state.action;
+  descriptor.rhs = {
+      sizeof(descriptor.rhs), GENERATIVEQC_ABI_VERSION, rhs.data(), rhs.size(), 3, 2, 0, 2, 1};
+  descriptor.max_numeric_bytes = 1 << 20;
+  descriptor.validate = validate_recycled_sequence;
+  descriptor.validate_data = &state;
+  descriptor.publish = publish_recycled_sequence;
+  descriptor.publish_data = &state;
+
+  std::uint64_t required = 0;
+  generativeqc::check(generativeqc_response_block_workspace_v1(&descriptor, &required));
+  require(required > 0, "block workspace query returned zero for nonempty RHS");
+
+  descriptor.max_numeric_bytes = required;
+  generativeqc_response_block_summary_v1 summary{};
+  summary.struct_size = sizeof(summary);
+  summary.abi_version = GENERATIVEQC_ABI_VERSION;
+  generativeqc::check(generativeqc_response_block_solve_v1(&descriptor, &summary));
+  require(!summary.workspace_limited && !summary.rank_deficient_rhs && summary.rhs_rank == 2 &&
+              summary.published_count == 2 && summary.converged_count == 2 &&
+              summary.operator_actions == state.action.actions &&
+              summary.peak_workspace_bytes == required,
+          "native block GMRES summary or work accounting failed");
+  const std::array<std::array<double, 3>, 2> expected{{{1.0, -2.0, 0.5}, {-0.5, 1.0, 2.0}}};
+  for (std::size_t col = 0; col < 2; ++col) {
+    for (std::size_t row = 0; row < 3; ++row) {
+      require(std::abs(state.solutions[col][row] - expected[col][row]) < 2e-11,
+              "native block GMRES solution differs from exact nonsymmetric inverse");
+    }
+  }
+
+  // Exact 1-byte-below refusal performs zero operator actions.
+  state.solutions.clear();
+  state.reasons.clear();
+  state.action.actions = 0;
+  descriptor.max_numeric_bytes = required - 1;
+  generativeqc::check(generativeqc_response_block_solve_v1(&descriptor, &summary));
+  require(summary.workspace_limited && summary.converged_count == 0 &&
+              summary.published_count == 2 && state.action.actions == 0 &&
+              state.reasons[0] == GENERATIVEQC_RESPONSE_WORKSPACE_LIMIT &&
+              state.reasons[1] == GENERATIVEQC_RESPONSE_WORKSPACE_LIMIT,
+          "block workspace refusal executed operator or lost diagnostics");
+
+  // Preconditioned block requests are explicitly rejected.
+  descriptor.max_numeric_bytes = required;
+  descriptor.gmres.precondition = apply;
+  require(generativeqc_response_block_solve_v1(&descriptor, &summary) ==
+              GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "block GMRES accepted unsupported preconditioner");
+}
+
 }  // namespace
 
 int main() {
@@ -530,6 +658,8 @@ int main() {
     run();
     sequence_contract();
     recycled_sequence_contract();
+    recycled_sequence_v2_contract();
+    block_solve_contract();
     small_pivot_contracts();
     return 0;
   } catch (const std::exception& error) {

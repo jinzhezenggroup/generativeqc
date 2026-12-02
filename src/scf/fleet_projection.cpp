@@ -47,13 +47,13 @@ void admit(std::size_t bytes, const fleet_projection::Controls& controls) {
 
 FleetPlan::ProjectionTransaction FleetPlan::project_fleet(
     const FleetPlan& source, const fleet_projection::Coordinates& coordinates,
-    const fleet_projection::Controls& controls, bool execute) const {
+    const fleet_projection::Controls& controls, bool execute, bool allow_cuda) const {
   check_controls(controls);
   if (this == &source || size() != source.size() ||
       (!coordinates.empty() && coordinates.size() != size()))
     throw projection::Rejected("distinct source/target fleets with matching item count required");
-  if (options_.resolved_fock_build->backend != FockBackend::Cpu ||
-      source.options_.resolved_fock_build->backend != FockBackend::Cpu)
+  if (!allow_cuda && (options_.resolved_fock_build->backend != FockBackend::Cpu ||
+                      source.options_.resolved_fock_build->backend != FockBackend::Cpu))
     throw system_projection::Unsupported("fleet projection requires two CPU HF owners");
   if (method_ != source.method_)
     throw projection::Rejected("source/target HF spin methods must match");
@@ -136,18 +136,18 @@ FleetPlan::ProjectionTransaction FleetPlan::project_fleet(
 
 fleet_projection::Capacity FleetPlan::projection_capacity(
     const FleetPlan& source, const fleet_projection::Coordinates& coordinates,
-    const fleet_projection::Controls& controls) const {
-  return project_fleet(source, coordinates, controls, false).report.capacity;
+    const fleet_projection::Controls& controls, bool allow_cuda) const {
+  return project_fleet(source, coordinates, controls, false, allow_cuda).report.capacity;
 }
 
 fleet_projection::Result FleetPlan::initialize_from(
     const FleetPlan& source, const fleet_projection::Coordinates& coordinates,
-    const fleet_projection::Controls& controls) {
+    const fleet_projection::Controls& controls, bool allow_cuda) {
   // Reject any unsupported fleet member before the first scientific projection.
   // Query bounds are conservative; actual admission below charges only accepted
   // candidates, so a rejected neighbor does not consume retained seed storage.
-  (void)projection_capacity(source, coordinates, controls);
-  auto transaction = project_fleet(source, coordinates, controls, true);
+  (void)projection_capacity(source, coordinates, controls, allow_cuda);
+  auto transaction = project_fleet(source, coordinates, controls, true, allow_cuda);
   if (transaction.report.capacity.retained_bytes)
     restore_warm_states(std::move(transaction.candidates));
   return std::move(transaction.report);

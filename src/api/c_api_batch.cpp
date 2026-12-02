@@ -13,6 +13,7 @@
 #include "api/device_resources.hpp"
 #include "api/error.hpp"
 #include "api/handles.hpp"
+#include "api/hf_cpu_host_budget.hpp"
 #include "api/host_resources.hpp"
 #include "api/initial_guess_diagnostic.hpp"
 #include "api/ks_batch_capabilities.hpp"
@@ -83,6 +84,9 @@ std::shared_ptr<const generativeqc::dft::SemilocalPointProgram> load_user_point(
                                "compiled user XC point ABI or expression identity mismatch");
   owner->program = {"user-expression semilocal polynomial", actual, artifact.ingredient_mask,
                     dft::user_expression::kDomainVersion, evaluate};
+  if (device < 0 && artifact.ingredient_mask == 1)
+    owner->program.lda_response = reinterpret_cast<dft::UserLdaResponse>(
+        dlsym(owner->library.get(), "xc_user_expression_lda_response_v1"));
   if (device >= 0) {
 #if GENERATIVEQC_HAS_CUDA
     if (!artifact.cuda_path || artifact.cuda_path[0] != '/')
@@ -278,6 +282,11 @@ struct DirectCpuKsHostAdmission {
   generativeqc_property_flags properties;
 };
 
+struct CpuHfHostAdmissionRequest {
+  const generativeqc_host_resources& resources;
+  std::uint64_t limit;
+};
+
 static generativeqc_status prepare_batch(
     generativeqc_context* context, const generativeqc_system* const* systems, uint32_t system_count,
     const generativeqc_method_descriptor* descriptor, generativeqc_batch_flags flags,
@@ -287,7 +296,8 @@ static generativeqc_status prepare_batch(
     const HostHessianAdmission* hessian_admission = nullptr,
     const CudaKsHostAdmission* cuda_host = nullptr,
     const DirectCpuKsHostAdmission* direct_cpu_host = nullptr,
-    const UserPointArtifact* user_point = nullptr) {
+    const UserPointArtifact* user_point = nullptr,
+    const CpuHfHostAdmissionRequest* hf_host = nullptr) {
   generativeqc::runtime::host_trace::Region trace("batch_prepare");
   if (context == nullptr || systems == nullptr || system_count == 0 || descriptor == nullptr ||
       batch == nullptr) {
@@ -317,6 +327,15 @@ static generativeqc_status prepare_batch(
     std::optional<generativeqc::api::CpuKsHostAdmission> cpu_host_admission;
     std::optional<generativeqc::api::CpuKsDirectHostAdmission> direct_cpu_host_admission;
     std::optional<generativeqc::api::CudaKsHostInventory> cuda_host_inventory;
+    std::optional<generativeqc::api::CpuHfHostAdmission> cpu_hf_host_admission;
+    if (hf_host) {
+      if (named || resource_owner)
+        throw generativeqc::methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                                                 "CPU HF host lease excludes named KS and device "
+                                                 "resource ledgers");
+      cpu_hf_host_admission.emplace(context->state.executed_backend, *descriptor,
+                                    hf_host->resources, hf_host->limit);
+    }
     if (cuda_host) {
       const auto* capabilities = generativeqc::methods::find_capabilities(descriptor->method);
       if (!resource_owner ||
@@ -374,6 +393,9 @@ static generativeqc_status prepare_batch(
       else if (cuda_host_inventory)
         cuda_host_inventory->append(systems[i]->data,
                                     generativeqc::api::native_auxiliary_basis(*descriptor));
+      else if (cpu_hf_host_admission)
+        cpu_hf_host_admission->append(systems[i]->data,
+                                      generativeqc::api::native_auxiliary_basis(*descriptor));
       else
         native_systems.push_back(systems[i]->data);
       atom_counts.push_back(static_cast<std::uint32_t>(systems[i]->data.atoms.size()));
@@ -386,6 +408,9 @@ static generativeqc_status prepare_batch(
     } else if (direct_cpu_host_admission) {
       host_workspace = direct_cpu_host_admission->use_workspace();
       host_lease = direct_cpu_host_admission->reserve();
+    } else if (cpu_hf_host_admission) {
+      host_workspace = cpu_hf_host_admission->use_workspace();
+      host_lease = cpu_hf_host_admission->reserve();
     } else if (cuda_host_inventory) {
       const auto [retained, workspace] = cuda_host_inventory->capacity();
       if (retained > cuda_host->limit || workspace > cuda_host->limit - retained)
@@ -401,7 +426,8 @@ static generativeqc_status prepare_batch(
                                                  "CUDA KS shared host capacity exceeded");
       }
     }
-    if (cpu_host_admission || direct_cpu_host_admission || cuda_host_inventory) {
+    if (cpu_host_admission || direct_cpu_host_admission || cuda_host_inventory ||
+        cpu_hf_host_admission) {
       for (std::uint32_t i = 0; i < system_count; ++i) native_systems.push_back(systems[i]->data);
     }
     auto candidate = std::make_unique<generativeqc_batch>();
@@ -538,6 +564,18 @@ generativeqc_status generativeqc_batch_prepare_named_ks_with_direct_host_resourc
   const DirectCpuKsHostAdmission admission{*resources, maximum_bytes, properties};
   return prepare_batch(context, systems, system_count, descriptor, flags, {}, batch, name, nullptr,
                        nullptr, nullptr, &admission);
+}
+
+generativeqc_status generativeqc_batch_prepare_with_host_resources_v1(
+    generativeqc_context* context, const generativeqc_system* const* systems,
+    std::uint32_t system_count, const generativeqc_method_descriptor* descriptor,
+    generativeqc_batch_flags flags, const generativeqc_host_resources* resources,
+    std::uint64_t maximum_bytes, generativeqc_batch** batch) {
+  if (batch) *batch = nullptr;
+  if (!resources || !resources->ledger || !batch) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const CpuHfHostAdmissionRequest admission{*resources, maximum_bytes};
+  return prepare_batch(context, systems, system_count, descriptor, flags, {}, batch, nullptr,
+                       nullptr, nullptr, nullptr, nullptr, nullptr, &admission);
 }
 
 static generativeqc_status decode_cold_damping(

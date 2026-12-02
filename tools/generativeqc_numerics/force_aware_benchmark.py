@@ -252,9 +252,9 @@ def _diffuse_oh_basis() -> tuple[Shell, ...]:
 
 def _hf_diffuse_basis() -> tuple[Shell, ...]:
     """Checked-in def2-SVP for H/F plus explicit stable diffuse s/p primitives."""
-    pack = json.loads((ROOT / "python/generativeqc/data/basis_pack.json").read_text())[
-        "bases"
-    ]["def2-svp"]["elements"]
+    pack = json.loads((ROOT / "data/basis_pack.json").read_text())["bases"]["def2-svp"][
+        "elements"
+    ]
     shells: list[Shell] = []
     for atom_index, atomic_number in enumerate((1, 9)):
         for source in pack[str(atomic_number)]:

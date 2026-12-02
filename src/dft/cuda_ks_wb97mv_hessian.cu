@@ -298,6 +298,12 @@ __global__ void store_column(const double* vector, std::size_t count, std::size_
        index += static_cast<std::size_t>(blockDim.x) * gridDim.x)
     matrix[index * count + column] = vector[index];
 }
+
+__global__ void join_grid_column_status(int* status, unsigned lanes) {
+  int flags = 0;
+  for (unsigned lane = 0; lane < lanes; ++lane) flags |= status[lane];
+  status[cuda_grid_mixed_right_lanes] = flags;
+}
 }  // namespace
 
 struct CudaKsWb97mvHessian::Impl {
@@ -352,6 +358,14 @@ struct CudaKsWb97mvHessian::Impl {
   bool cpks_factor_ready{};
   bool frozen_exact_ready{};
   bool frozen_core_ready{};
+  struct GridWave {
+    CudaGridGeometryCartesianView motion[cuda_grid_mixed_right_lanes];
+    unsigned count{};
+    bool shared_ready{};
+  };
+  double* grid_batch{};
+  unsigned grid_batch_capacity{};
+  std::size_t grid_batch_bytes{}, grid_batch_total{};
   std::size_t bytes{}, remaining{}, matrix{}, panels{}, coordinates{}, pairs{}, range_vector{};
   std::size_t map_offset{}, map_bytes{}, cpks_offset{}, cpks_bytes{}, geometry_offset{},
       geometry_bytes{}, grid_offset{}, grid_bytes{}, status_offset{}, dense_audit_offset{},
@@ -378,6 +392,7 @@ struct CudaKsWb97mvHessian::Impl {
     if (stream) (void)cudaStreamSynchronize(stream);
     if (operator_matrix) (void)runtime::resource_cuda_free(operator_matrix);
     if (folded_weights) (void)runtime::resource_cuda_free(folded_weights);
+    if (grid_batch) (void)runtime::resource_cuda_free(grid_batch);
     if (frozen_exact) (void)runtime::resource_cuda_free(frozen_exact);
     if (frozen_core) (void)runtime::resource_cuda_free(frozen_core);
     if (xc_relaxation) (void)runtime::resource_cuda_free(xc_relaxation);
@@ -392,6 +407,27 @@ struct CudaKsWb97mvHessian::Impl {
     return reinterpret_cast<Value*>(static_cast<char*>(arena) + offset);
   }
   double* vector(std::size_t source) { return at(vectors) + source * coordinates; }
+  cudaError_t retain_grid_batch(std::size_t limit) {
+    constexpr auto status_words =
+        ((cuda_grid_mixed_right_lanes + 1) * sizeof(int) + sizeof(double) - 1) / sizeof(double);
+    for (unsigned lanes = cuda_grid_mixed_right_lanes; lanes >= 2; --lanes) {
+      const auto bytes = grid.cartesian_mixed_batch_workspace(lanes);
+      const auto tail = (8 * coordinates * lanes + status_words) * sizeof(double);
+      if (!bytes || tail > limit || bytes > limit - tail) continue;
+      const auto error = runtime::resource_cuda_malloc(&grid_batch, bytes + tail);
+      if (error == cudaErrorMemoryAllocation) {
+        (void)cudaGetLastError();
+        continue;
+      }
+      if (error != cudaSuccess) return error;
+      grid_batch_capacity = lanes;
+      grid_batch_bytes = bytes;
+      grid_batch_total = bytes + tail;
+      charge(grid_batch_total);
+      break;
+    }
+    return cudaSuccess;
+  }
   void retain_cpks_factor(bool projected_direct = false) {
     if (!operator_matrix ||
         options.cpks.resident_precision != response::CudaCpksResidentPrecision::fp64 ||
@@ -636,6 +672,7 @@ struct CudaKsWb97mvHessian::Impl {
         (frozen_df && !disjoint(destination, {frozen_df, frozen_df_bytes})) ||
         (cpks_factor && !disjoint(destination, {cpks_factor, cpks_factor_bytes})) ||
         (frozen_core && !disjoint(destination, {frozen_core, receipt.frozen_core_bytes})) ||
+        (grid_batch && !disjoint(destination, {grid_batch, grid_batch_total})) ||
         (frozen_exact && !disjoint(destination, {frozen_exact, receipt.frozen_exact_bytes})) ||
         (!full &&
          (!disjoint(source, {arena, bytes}) || !disjoint(source, destination) ||
@@ -644,6 +681,7 @@ struct CudaKsWb97mvHessian::Impl {
           (frozen_df && !disjoint(source, {frozen_df, frozen_df_bytes})) ||
           (cpks_factor && !disjoint(source, {cpks_factor, cpks_factor_bytes})) ||
           (frozen_core && !disjoint(source, {frozen_core, receipt.frozen_core_bytes})) ||
+          (grid_batch && !disjoint(source, {grid_batch, grid_batch_total})) ||
           (frozen_exact && !disjoint(source, {frozen_exact, receipt.frozen_exact_bytes})))))
       return cudaErrorInvalidValue;
     const auto shape = grid_reference.shape();
@@ -846,10 +884,47 @@ struct CudaKsWb97mvHessian::Impl {
     frozen_core_ready = frozen_core && error == cudaSuccess;
     return error;
   }
+  double* grid_batch_vectors() { return grid_batch + grid_batch_bytes / sizeof(double); }
+  double* grid_batch_xc() { return grid_batch_vectors() + grid_batch_capacity * 7 * coordinates; }
+  int* grid_batch_status() {
+    return reinterpret_cast<int*>(grid_batch_xc() + grid_batch_capacity * coordinates);
+  }
+  cudaError_t finish_grid_wave(GridWave& wave, DenseAssemblyAudit* audit) {
+    if (!wave.count) return cudaSuccess;
+    runtime::cuda_trace::TraceRegion trace("hessian_grid_mixed_batch", stream);
+    auto* status = grid_batch_status() + cuda_grid_mixed_right_lanes;
+    join_grid_column_status<<<1, 1, 0, stream>>>(grid_batch_status(), wave.count);
+    auto error = cudaGetLastError();
+    if (error != cudaSuccess ||
+        (error = cudaMemsetAsync(grid_batch_xc(), 0, wave.count * coordinates * sizeof(double),
+                                 stream)) != cudaSuccess)
+      return error;
+    error = grid.enqueue_private_cartesian_mixed_batch(
+        wave.motion, wave.count, grid_batch_capacity, grid_batch, grid_batch_bytes,
+        wave.shared_ready, grid_batch_xc(), status, stream);
+    if (error != cudaSuccess) return error;
+    for (unsigned lane = 0; lane < wave.count; ++lane) {
+      auto* values = grid_batch_vectors() + lane * (7 * coordinates);
+      error = maps::launch_hvp(extents(), values, values + coordinates, values + 2 * coordinates,
+                               values + 3 * coordinates, values + 4 * coordinates,
+                               grid_batch_xc() + lane * coordinates, values + 6 * coordinates,
+                               at(candidate), at(map_offset), map_bytes, status, stream);
+      if (error != cudaSuccess) return error;
+      store_column<<<maps::blocks(coordinates), 128, 0, stream>>>(
+          at(candidate), coordinates, wave.motion[lane].right, status, at(complete), audit);
+      if ((error = cudaGetLastError()) != cudaSuccess) return error;
+    }
+    runtime::cuda_trace::trace_counter("grid_mixed_right_batches", 1);
+    runtime::cuda_trace::trace_counter("grid_mixed_right_lanes", wave.count);
+    wave.shared_ready = true;
+    wave.count = 0;
+    return cudaSuccess;
+  }
   cudaError_t compute(CudaKsWb97mvHessianResult& result, bool repeated_rhs = false,
                       std::size_t column = SIZE_MAX,
                       response::CudaCpksDenseReplay* cpks_replay = nullptr,
-                      bool allow_cartesian_column = true, bool* repair_exhausted = nullptr) {
+                      bool allow_cartesian_column = true, bool* repair_exhausted = nullptr,
+                      GridWave* wave = nullptr) {
     // The first column includes one-time CPKS setup; the middle column samples
     // steady work. Disabled traces do not enqueue events or alter capture.
     namespace trace = runtime::cuda_trace;
@@ -1156,6 +1231,29 @@ struct CudaKsWb97mvHessian::Impl {
                          vv10_motion.point_directions + 3 * vv10_shape.points, at(delta_density),
                          at<int>(status_offset), stream)) != cudaSuccess)
       return error;
+    if (wave && cartesian_column.weights) {
+      const auto lane = wave->count;
+      error =
+          grid.stage_private_cartesian_mixed(cartesian_column, grid_batch, grid_batch_bytes, lane,
+                                             grid_batch_capacity, at<int>(status_offset), stream);
+      if (error == cudaSuccess) {
+        if ((error = nuclear()) != cudaSuccess ||
+            (error = cudaMemcpyAsync(grid_batch_vectors() + lane * (7 * coordinates), vector(0),
+                                     7 * coordinates * sizeof(double), cudaMemcpyDeviceToDevice,
+                                     stream)) != cudaSuccess ||
+            (error = cudaMemcpyAsync(grid_batch_status() + lane, at<int>(status_offset),
+                                     sizeof(int), cudaMemcpyDeviceToDevice, stream)) !=
+                cudaSuccess ||
+            (error = authenticate()) != cudaSuccess)
+          return error;
+        wave->motion[lane] = cartesian_column;
+        ++wave->count;
+        result.failure_check = nullptr;
+        result.status = CudaKsWb97mvHessianStatus::converged;
+        return cudaSuccess;
+      }
+      if (error != cudaErrorNotSupported) return error;
+    }
     if (cartesian_column.weights &&
         (error = grid.enqueue_private_cartesian_mixed(
              cartesian_column, vector(5), at<int>(status_offset), stream)) != cudaSuccess)
@@ -1675,6 +1773,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     const bool defer_frozen_exact = wide_exact && frozen_bytes > early_wide_exact_bytes;
     const bool allow_frozen_exact = frozen_bytes != 0 && frozen_bytes <= exact_cache_limit;
     exact_options.prefer_fresh_direction_batches = allow_frozen_exact && !defer_frozen_exact;
+    exact_options.stream_frozen_windows =
+        mode == CudaKsWb97mvHessianMode::dense_only && exact_options.prefer_fresh_direction_batches;
     const auto retain_frozen_exact = [&] {
       if (!allow_frozen_exact || owner->frozen_exact || frozen_bytes > owner->remaining) return;
       const auto allocation = runtime::resource_cuda_malloc(&owner->frozen_exact, frozen_bytes);
@@ -2204,6 +2304,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       owner->charge(owner->induced.work().device_bytes - prior);
     }
     if (defer_frozen_exact) retain_frozen_exact();
+    if (owner->has_exact && !owner->frozen_exact)
+      check(owner->exact.complete_directional_prepare(), "stationary Hessian exact window binding");
     if (dense && owner->options.grid.wide_cartesian_grid) {
       // The grid checks the actual panel against its own lease as well. Leave
       // this growing cache last so it cannot displace the other retained maps.
@@ -2211,6 +2313,18 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       check(owner->grid.retain_wide_nuclear_products(owner->remaining),
             "stationary Hessian optional wide nuclear AO products");
       owner->charge(owner->grid.work().workspace_bytes - prior);
+    }
+    if (dense && !separate && !owner->has_df && !owner->has_ecp && !owner->corrections.d3 &&
+        !owner->corrections.d4 && !owner->xc_relaxation && shape.spins == 1 && shape.nao > 64 &&
+        shape.nao <= 96 &&
+        owner->options.grid.functional_code == semilocal_family_code(SemilocalFamily::B3lyp) &&
+        has_wide_dense_cuda_hessian_lease(owner->options) &&
+        owner->geometry.work().prepared_ao_jet_values ==
+            product(product(geometry_shape.points, geometry_shape.nao),
+                    geometry_shape.radial_s ? 4 : 20)) {
+      const auto limit =
+          std::min(owner->remaining, options.grid.max_workspace_bytes - owner->grid_bytes);
+      check(owner->retain_grid_batch(limit), "stationary Hessian optional mixed grid batch");
     }
     owner->receipt.nuclear_pairs = owner->pairs;
     impl_ = std::move(owner);
@@ -2395,20 +2509,32 @@ cudaError_t CudaKsWb97mvHessian::hessian_attempt(double* output, cudaStream_t st
       return pending == cudaSuccess ? cudaErrorInvalidValue : pending;
     };
     runtime::cuda_trace::TraceRegion columns_trace("hessian_response_columns", stream);
+    Impl::GridWave grid_wave{};
+    auto* wave =
+        allow_cartesian_column && !deferred_cpks && owner.grid_batch ? &grid_wave : nullptr;
     for (std::size_t coordinate = 0; coordinate < owner.coordinates; ++coordinate) {
+      const auto prior = grid_wave.count;
       result.status = CudaKsWb97mvHessianStatus::failed;
       unit<<<maps::blocks(owner.coordinates), 128, 0, stream>>>(owner.at(owner.direction),
                                                                 owner.coordinates, coordinate);
       if ((error = cudaGetLastError()) != cudaSuccess ||
           (error = owner.compute(result, true, coordinate, deferred_cpks ? &cpks_replay : nullptr,
-                                 allow_cartesian_column, &repair_exhausted)) != cudaSuccess ||
+                                 allow_cartesian_column, &repair_exhausted, wave)) != cudaSuccess ||
           !result.converged())
         return collect_columns(error);
       result.status = CudaKsWb97mvHessianStatus::failed;
-      store_column<<<maps::blocks(owner.coordinates), 128, 0, stream>>>(
-          owner.at(owner.candidate), owner.coordinates, coordinate,
-          owner.at<int>(owner.status_offset), owner.at(owner.complete), audit);
-      if ((error = cudaGetLastError()) != cudaSuccess) return collect_columns(error);
+      if (grid_wave.count == prior) {
+        store_column<<<maps::blocks(owner.coordinates), 128, 0, stream>>>(
+            owner.at(owner.candidate), owner.coordinates, coordinate,
+            owner.at<int>(owner.status_offset), owner.at(owner.complete), audit);
+        if ((error = cudaGetLastError()) != cudaSuccess) return collect_columns(error);
+      }
+      if (grid_wave.count && (grid_wave.count == owner.grid_batch_capacity ||
+                              grid_wave.count == prior || coordinate + 1 == owner.coordinates)) {
+        result.failure_check = "batched moving-grid Hessian contraction and assembly";
+        if ((error = owner.finish_grid_wave(grid_wave, audit)) != cudaSuccess)
+          return collect_columns(error);
+      }
     }
     result.status = CudaKsWb97mvHessianStatus::failed;
     columns_trace.finish();

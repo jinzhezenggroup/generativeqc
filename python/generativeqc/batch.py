@@ -713,14 +713,30 @@ class PreparedBatch:
                 raise NotImplementedError(
                     "bound CPU Direct 3c plans require the native host lease"
                 )
+        self._cpu_hf_host_plan = (
+            self.resource_plan is not None
+            and request is not None
+            and request.name == "hf"
+            and request.identity.backend == "cpu"
+            and calculator._device_name == "cpu"
+            and calculator._method in (_native.METHOD_RHF, _native.METHOD_UHF)
+            and calculator._density_fitting_mode
+            in (_native.DENSITY_FITTING_NONE, _native.DENSITY_FITTING_CPU_REFERENCE)
+            and calculator._precision_mode == _native.PRECISION_FP64
+            and (
+                host_resources is not None
+                or self.resource_plan.budget.host_bytes is not None
+            )
+        )
         if host_resources is not None and not (
             self._cpu_df_plan
             or host_hessian_budget
             or self._cpu_direct_host_plan
             or self._cuda_ks_host_plan
+            or self._cpu_hf_host_plan
         ):
             raise NotImplementedError(
-                "shared host resources require a supported CPU KS, CPU Hessian, or CUDA KS energy/force plan"
+                "shared host resources require a supported CPU HF, CPU KS, CPU Hessian, or CUDA KS energy/force plan"
             )
         self._model_signature = calculator._model_signature()
         fixed_cuda_d4 = (
@@ -1020,6 +1036,49 @@ class PreparedBatch:
                     raise NotImplementedError(
                         "cold RKS Fock damping requires named native KS"
                     )
+                if self._cpu_hf_host_plan:
+                    from generativeqc_compiler.common.resources import MAX_BYTES
+
+                    prepare_hf_host = getattr(
+                        self._library,
+                        "generativeqc_batch_prepare_with_host_resources_v1",
+                        None,
+                    )
+                    if prepare_hf_host is None:
+                        raise NotImplementedError(
+                            "native CPU HF shared host preparation is unavailable"
+                        )
+                    prepare_hf_host.argtypes = [
+                        ctypes.c_void_p,
+                        ctypes.POINTER(ctypes.c_void_p),
+                        ctypes.c_uint32,
+                        ctypes.POINTER(_native.MethodDescriptor),
+                        ctypes.c_uint32,
+                        ctypes.c_void_p,
+                        ctypes.c_uint64,
+                        ctypes.POINTER(ctypes.c_void_p),
+                    ]
+                    prepare_hf_host.restype = ctypes.c_int
+                    limit = self.resource_plan.budget.limits().get("host", MAX_BYTES)
+                    pool_scope = (
+                        HostResources(self.resource_plan.peak_bytes["host"])
+                        if host_resources is None
+                        else nullcontext(host_resources)
+                    )
+                    with (
+                        pool_scope as active_pool,
+                        active_pool._borrow(self._library) as shared,
+                    ):
+                        return prepare_hf_host(
+                            self._context,
+                            handle_array,
+                            count,
+                            ctypes.byref(method),
+                            flags,
+                            shared,
+                            limit,
+                            ctypes.byref(self._batch),
+                        )
                 if self._resource_prepare is not None:
                     return self._resource_prepare(
                         self._context,
@@ -1081,6 +1140,7 @@ class PreparedBatch:
                         if host_hessian_budget is not None
                         or self._cuda_ks_host_plan
                         or self._cpu_direct_host_plan
+                        or self._cpu_hf_host_plan
                         else None
                     ),
                 )
@@ -1302,6 +1362,7 @@ class PreparedBatch:
         owner._cpu_df_force_plan = False
         owner._cpu_direct_host_plan = False
         owner._cpu_direct_host_force_plan = False
+        owner._cpu_hf_host_plan = False
         owner._cuda_ks_host_plan = False
         owner._cuda_ks_host_force_plan = False
         owner._cpu_native_energy_plan = False
@@ -1654,7 +1715,7 @@ class PreparedBatch:
                 state._source.close()
 
     def _public_dft_cpu_force(self, index: typing.Any, atoms: typing.Any) -> typing.Any:
-        """Bounded CPU stationary force for qualified ECP or all-electron owners."""
+        """Evaluate the bounded CPU compatibility force for explicit diagnostics."""
         from generativeqc_compiler.dft import NativeAO
 
         from ._cpu_force_resources import (
@@ -2026,9 +2087,10 @@ class PreparedBatch:
         Generated force failures retain the original exception type and detail
         in the failed item's ``status_message``, including in strict mode.
         DFT force routing uses each native prepared item's capability.
-        Qualified items keep native force execution even when a neighbor
-        needs the compatibility consumer. An incomplete native routing ABI
-        fails before replay rather than downgrading the fleet.
+        On CPU, one item's force refusal does not revoke a prepared neighbor's
+        native admission. On CUDA, qualified items keep native force execution
+        even when a neighbor needs the compatibility consumer. An incomplete
+        native routing ABI fails before replay rather than downgrading the fleet.
 
         Coordinates use Bohr. This call is synchronous and must not race another
         operation on this plan. ``strict=False`` preserves input-ordered item
@@ -2166,9 +2228,36 @@ class PreparedBatch:
                 "automatic CUDA forces require a packaged native stationary "
                 "profile and an admitted all-electron s/p FP64 context for every item"
             )
-        mixed_native_forces = any(native_dft_forces) and not all(native_dft_forces)
+        # A force-only metadata mismatch may be resolved by the prepared owner.
+        # CPU reports refusals per item; CUDA still requires fleet-wide admission
+        # to override conservative metadata without a compatibility fallback.
+        prepared_force_support = (
+            any(native_dft_forces)
+            if self._calculator._device_name == "cpu"
+            else all(native_dft_forces)
+        )
+        if unsupported and not (
+            unsupported == {"forces"} and public_dft_forces and prepared_force_support
+        ):
+            raise ValueError(
+                self._calculator._unsupported_properties_message(unsupported)
+            )
+        # CPU force requests go to the prepared runtime, including refused
+        # items. Its per-slot status and source-complete publication must not
+        # be replaced by derivatives over a Python-exported final state.
+        cuda_compatibility = (
+            public_dft_forces and self._calculator._device_name == "cuda"
+        )
+        compatibility_forces = tuple(
+            cuda_compatibility and not native for native in native_dft_forces
+        )
+        if self._calculator._compiled_user_xc is not None and any(compatibility_forces):
+            message = "prepared user XC item lacks native analytic forces"
+            if self._calculator._device_name == "cuda":
+                message += "; CUDA requires a matching packaged stationary consumer and an admitted grid/basis"
+            raise NotImplementedError(message)
         execute_native = self._library.generativeqc_batch_execute
-        if mixed_native_forces:
+        if any(compatibility_forces) and any(native_dft_forces):
             execute_native = getattr(
                 self._library, "generativeqc_ks_batch_execute_selected_forces_v1", None
             )
@@ -2176,23 +2265,6 @@ class PreparedBatch:
                 raise NotImplementedError(
                     "native library lacks selective KS batch force execution"
                 )
-        # Method-level metadata can be conservative (for example, an ECP
-        # combination). Only the immutable prepared owner may add force support;
-        # a method-level property alone cannot extend the native force domain.
-        if unsupported and not (
-            unsupported == {"forces"} and public_dft_forces and all(native_dft_forces)
-        ):
-            raise ValueError(
-                self._calculator._unsupported_properties_message(unsupported)
-            )
-        compatibility_forces = tuple(
-            public_dft_forces and not native for native in native_dft_forces
-        )
-        if self._calculator._compiled_user_xc is not None and any(compatibility_forces):
-            message = "prepared user XC item lacks native analytic forces"
-            if self._calculator._device_name == "cuda":
-                message += "; CUDA requires a matching packaged stationary consumer and an admitted grid/basis"
-            raise NotImplementedError(message)
         native_compute_forces = tuple(
             compute_forces and not compatibility
             for compatibility in compatibility_forces
@@ -2458,12 +2530,7 @@ class PreparedBatch:
                         for atom, position in zip(atoms, xyz, strict=True)
                     )
                 try:
-                    consumer = (
-                        self._public_dft_cuda_force
-                        if self._calculator._device_name == "cuda"
-                        else self._public_dft_cpu_force
-                    )
-                    public_force, force_work = consumer(index, atoms)
+                    public_force, force_work = self._public_dft_cuda_force(index, atoms)
                     if self.resource_diagnostics is not None:
                         self.resource_diagnostics["generated_force"].append(
                             {"index": index, "work": force_work}

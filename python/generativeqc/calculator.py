@@ -84,7 +84,7 @@ def _cuda_r2scan_stationary_catalog_matches(
 
     MethodIR identity hashes the full semantic payload, including spin and any
     composite corrections. The RKS composite keeps its established unsuffixed
-    selector; libraries without a catalog retain the legacy resolver fallback.
+    selector; selected libraries must authenticate the catalog identity.
     """
     from ._named_ks import matches_catalog_method
 
@@ -1293,28 +1293,21 @@ class Calculator:
             if query is not None:
                 query.argtypes, query.restype = [], ctypes.c_uint32
             if query is None or query() != 1:
-                if _correlation_preconvergence != "auto":
-                    raise NotImplementedError(
-                        "native library lacks correlated preconvergence transport"
-                    )
-                # Preserve older libraries' strict or legacy Fast execution;
-                # missing transport is not evidence of mixed work or a failure.
-                self._correlation_preconvergence_fallback = (
-                    "native_execution_transport_unavailable"
+                raise NotImplementedError(
+                    "native library lacks correlated preconvergence transport"
                 )
-            else:
-                self._correlation_preconvergence = _correlation_preconvergence
-                if (
-                    getattr(
-                        self._library,
-                        "generativeqc_calculation_get_cc_precision_v1",
-                        None,
-                    )
-                    is None
-                ):
-                    raise NotImplementedError(
-                        "native library lacks correlated FP32 telemetry"
-                    )
+            self._correlation_preconvergence = _correlation_preconvergence
+            if (
+                getattr(
+                    self._library,
+                    "generativeqc_calculation_get_cc_precision_v1",
+                    None,
+                )
+                is None
+            ):
+                raise NotImplementedError(
+                    "native library lacks correlated FP32 telemetry"
+                )
         from ._context_owner import ContextOwner
 
         self._singlepoint_context = (
@@ -1364,8 +1357,6 @@ class Calculator:
                 precision: str,
                 controls: dict[str, float],
                 budget: typing.Any = None,
-                *,
-                legacy_ks_transport: bool = False,
             ) -> None:
                 """Validate an unpublished execution against the same resolved model.
 
@@ -1403,21 +1394,6 @@ class Calculator:
                     self.__dict__.update(model_attributes)
                     self._precision_mode = mode
                     self._application_precision_budget = budget
-                    if legacy_ks_transport:
-                        options = self._ks_options
-                        self._ks_options = replace(
-                            options,
-                            _precision_budget=(
-                                budget.energy_abs,
-                                budget.force_max_abs,
-                                budget.force_rms or 0.0,
-                            ),
-                        )
-                        # replace() clears init=False scientific resolution.
-                        object.__setattr__(
-                            self._ks_options, "_method_ir", options._method_ir
-                        )
-                        self._application_precision_budget = None
                     for name, value in selected_controls.items():
                         setattr(self, "_" + name, value)
                     self._initialize_execution(
@@ -2039,8 +2015,22 @@ class Calculator:
             self._native_cpu_second_order = linked_method(
                 self._library, self.method_ir.identity
             )
+        if (
+            self._compiled_user_xc is not None
+            and self._compiled_user_xc.response_order == 2
+            and self._device_name == "cpu"
+            and self._precision_mode == _native.PRECISION_FP64
+            and density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and not basis_has_ecp
+            and self._dispersion_method_ir is None
+        ):
+            from ._native_cpu_hessian import compiled_expression_available
+
+            self._native_cpu_second_order = compiled_expression_available(self._library)
         self._native_cpu_scalar_only_second_order = self._native_cpu_second_order and (
-            self._composite_rks_second_order or native_cpu_exact_uks
+            self._composite_rks_second_order
+            or native_cpu_exact_uks
+            or self._compiled_user_xc is not None
         )
         self._d3_second_order_spec = None
         if (
@@ -2058,6 +2048,8 @@ class Calculator:
         # Spherical and corrected CPU semilocal contexts require the exact
         # native total method, not the older Cartesian electronic fallback.
         public_rks_second_order = (
+            self._compiled_user_xc is not None and self._native_cpu_second_order
+        ) or (
             second_order_context
             and (not native_cpu_exact_uks or self._native_cpu_second_order)
             and (
@@ -3241,11 +3233,13 @@ class Calculator:
             self._library, "generativeqc_system_create_basis_template_v1", None
         )
         use_template = (
-            template_create is not None
-            and isinstance(selected_basis, BasisSet)
-            and not correlation_auxiliary
+            isinstance(selected_basis, BasisSet) and not correlation_auxiliary
         )
         if use_template:
+            if template_create is None:
+                raise RuntimeError(
+                    "selected native library lacks generativeqc_system_create_basis_template_v1"
+                )
             descriptor = _native.SystemDescriptor(
                 struct_size=ctypes.sizeof(_native.SystemDescriptor),
                 abi_version=_native.ABI_VERSION,
@@ -3667,12 +3661,20 @@ class Calculator:
                     "unqualified KS density-fitting resource plans"
                 )
             correction_graph = self._resource_dispersion_graph()
+            fitted_ks_huckel = (
+                cpu_fitted
+                and cpu_composite_binding is None
+                and self._initial_guess is not None
+                and self._initial_guess.kind == "huckel"
+                and self._ks_options is not None
+                and self._ks_options.method_ir.spin == "unpolarized"
+            )
             if cpu_fitted and (
-                self._initial_guess is not None
+                (self._initial_guess is not None and not fitted_ks_huckel)
                 or (correction_graph is not None and cpu_composite_binding is None)
             ):
                 raise NotImplementedError(
-                    "CPU DF KS host resource plans require Hcore and exclude unsupported corrections"
+                    "CPU DF KS host resource plans require Hcore or restricted Huckel and exclude unsupported corrections"
                 )
             from ._cpu_force_resources import qualified_direct_semilocal_context
             from ._named_ks import has_d4_correction, select_named_program
@@ -4718,6 +4720,10 @@ class Calculator:
         native_atoms = self._checked_rks_second_order_atoms(
             atoms, multiplicity=multiplicity, endpoint="hessian"
         )
+        if self._compiled_user_xc is not None and (
+            strategy not in (None, "scalar") or block_size not in (None, 1)
+        ):
+            raise NotImplementedError("user XC Hessian uses native scalar columns")
         coordinates = 3 * len(native_atoms)
         sequential_width = None
         if (

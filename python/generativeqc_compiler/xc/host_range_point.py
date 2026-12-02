@@ -60,14 +60,17 @@ def emit_point(spec: FunctionalSpec, code: int, *, direct_libxc: bool) -> str:
     # B88's sqrt(sigma)*asinh(sqrt(sigma)) is analytic at zero. This small
     # smooth inner coordinate avoids singular intermediate derivative factors.
     grad_limit = graph.approximate_constant(1.0e-35)
+    # Match Libxc's 1e-20 positive tau work domain. Continue the energy before
+    # AD so a vacant spin (tau=0) does not create a spurious kinetic potential.
+    tau_limit = graph.approximate_constant(1.0e-20)
     transport = (
         wa,
         wb,
         smooth_floor(sa, grad_limit),
         cross,
         smooth_floor(sb, grad_limit),
-        tau_a,
-        tau_b,
+        smooth_floor(tau_a, tau_limit),
+        smooth_floor(tau_b, tau_limit),
     )
     (energy,) = graph.replace_subexpressions(
         (raw_energy,), dict(zip(variables, transport, strict=True))

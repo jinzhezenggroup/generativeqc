@@ -226,25 +226,86 @@ def _cpu_host_shape(
     return tuple(checked_bytes(value, "KS host shape") for value in dimensions)
 
 
+def _cpu_nonlocal_admission(
+    library: typing.Any,
+    *,
+    points: int,
+    tile_points: int,
+    limit: int,
+    retained: int,
+) -> int:
+    """Enforce Vv10Plan::prepare's authoritative 12-array CPU admission limit."""
+    query = getattr(library, "generativeqc_resource_ks_cpu_nonlocal_v1", None)
+    if query is None:
+        if library is not None:
+            raise _MissingCpuKsInventory(
+                "selected library lacks the CPU KS nonlocal admission query "
+                "generativeqc_resource_ks_cpu_nonlocal_v1"
+            )
+        required = byte_product(8, points, 12)
+        if required > limit:
+            raise ValueError(
+                "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
+            )
+        return required
+    query.argtypes = [
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.c_size_t,
+    ]
+    query.restype = ctypes.c_int
+    from . import _native
+
+    output = (ctypes.c_uint64 * 2)()
+    status = query(points, tile_points, limit, output, len(output))
+    if status == _native.STATUS_OUT_OF_MEMORY:
+        raise ValueError(
+            "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
+        )
+    if status != _native.STATUS_SUCCESS:
+        raise ValueError("native CPU KS nonlocal admission rejected shape or capacity")
+    admission = checked_bytes(int(output[0]), "KS nonlocal admission")
+    native_retained = checked_bytes(int(output[1]), "KS nonlocal retained")
+    if admission > limit or native_retained != retained:
+        raise ValueError(
+            "native CPU KS nonlocal admission returned inconsistent capacity"
+        )
+    return admission
+
+
 def _cpu_host_result(
     values: typing.Sequence[int],
     model: typing.Any,
     *,
     check_nonlocal_budget: bool = True,
+    item: typing.Any = None,
+    library: typing.Any = None,
 ) -> dict[str, int]:
     """Decode capacities without waiving the explicit nonlocal sub-budget."""
     inventory = {
         key: checked_bytes(value, f"KS {key}")
         for key, value in zip(_CPU_HOST_INVENTORY_KEYS, values, strict=True)
     }
-    if (
-        check_nonlocal_budget
-        and model.has_nonlocal_correlation
-        and inventory["nonlocal_provider"] > model.nonlocal_memory_budget_bytes
-    ):
-        raise ValueError(
-            "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
-        )
+    if check_nonlocal_budget and model.has_nonlocal_correlation:
+        if item is not None:
+            _cpu_nonlocal_admission(
+                library,
+                points=checked_bytes(item["grid_points"], "KS grid points"),
+                tile_points=checked_bytes(model.tile_points or 256, "KS tile points"),
+                limit=checked_bytes(
+                    model.nonlocal_memory_budget_bytes, "KS nonlocal budget"
+                ),
+                retained=inventory["nonlocal_provider"],
+            )
+        elif (
+            byte_product(2, inventory["nonlocal_provider"])
+            > model.nonlocal_memory_budget_bytes
+        ):
+            raise ValueError(
+                "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
+            )
     return inventory
 
 
@@ -428,6 +489,8 @@ def _native_host_fleet_inventory(
             values[15 + 16 * index : 31 + 16 * index],
             options["model"],
             check_nonlocal_budget=not cuda,
+            item=items[index],
+            library=library,
         )
         for index in range(len(items))
     ]
@@ -589,16 +652,21 @@ def _item_host_inventory(
     nonlocal_work = 0
     if model.has_nonlocal_correlation:
         # Vv10Plan retains omega/kappa/weighted-density and three local
-        # derivatives: six FP64 arrays. The AO bridge separately owns rho,
-        # grad-rho, vrho/vsigma, one first-derivative AO tile and V_nlc.
+        # derivatives (six FP64 arrays), distinct from Vv10Plan::resource_usage's
+        # 12-array CPU pair admission limit. The AO bridge separately holds rho,
+        # grad-rho(3), vrho/vsigma, screened_weights (seven FP64 arrays), one
+        # first-derivative AO tile and V_nlc in SCF scratch.
         nonlocal_provider = byte_product(8, points, 6)
-        if backend == "cpu" and nonlocal_provider > model.nonlocal_memory_budget_bytes:
+        if (
+            backend == "cpu"
+            and byte_product(8, points, 12) > model.nonlocal_memory_budget_bytes
+        ):
             raise ValueError(
                 "KS nonlocal provider workspace exceeds nonlocal_memory_budget_bytes"
             )
         matrix_factor = 3 if spins == 2 else 1
         nonlocal_work = (
-            byte_product(8, points, 6)
+            byte_product(8, points, 7)
             + byte_product(8, min(points, model.tile_points or 256), n, 4)
             + byte_product(8, n2, matrix_factor)
         )
@@ -656,8 +724,9 @@ def _cuda_leaf_inventory(
     rebuild_range: bool = False,
     nonlocal_limit: int | None = None,
     wb97mv: bool = False,
+    _reference_v1: bool = False,
 ) -> typing.Any:
-    """Query the existing allocator-owned leaves without composing lifetimes."""
+    """Query allocator-owned leaves; old metadata is an explicit reference only."""
     orbital = item["orbital"]
     nonlocal_host = extra_quadrature = 0
     if nonlocal_limit is not None:
@@ -720,16 +789,17 @@ def _cuda_leaf_inventory(
     else:
         query = getattr(library, "generativeqc_resource_ks_cuda_v2", None)
         selector = functional_code
-        if query is None:
-            if functional_code >= 0x30000 or requires_tau:
-                raise NotImplementedError(
-                    "tau-dependent CUDA KS planning requires point-program allocation inventory v2"
-                )
+        if (
+            query is None
+            and _reference_v1
+            and functional_code < 0x30000
+            and not requires_tau
+        ):
             query = getattr(library, "generativeqc_resource_ks_cuda_v1", None)
             selector = int(requires_first_ao_derivatives)
         if query is None:
             raise NotImplementedError(
-                "native library has no KS CUDA allocation inventory v1/v2"
+                "selected CUDA KS planning requires point-program allocation inventory v2"
             )
         args = (
             orbital["nbf"],
@@ -814,8 +884,8 @@ def _cuda_leaf_inventory(
 def _cuda_item_inventory(
     library: typing.Any, item: typing.Any, **options: typing.Any
 ) -> typing.Any:
-    """Retain explicit per-item compatibility for libraries without composition."""
-    leaf = _cuda_leaf_inventory(library, item, **options)
+    """Independent per-item metadata reference, not a prepared-fleet route."""
+    leaf = _cuda_leaf_inventory(library, item, _reference_v1=True, **options)
     orbital = item["orbital"]
     cartesian_aos, shells = orbital["cartesian_nbf"], orbital["shells"]
     one_electron = byte_product(
@@ -1177,32 +1247,36 @@ def _cuda_stationary_descriptor(
 def _stationary_method_id(method_name: str, library: typing.Any) -> int:
     """Resolve descriptor identity from the selected native method registry.
 
-    Library-free descriptor construction and older libraries without the
-    registry symbol retain the packaged ABI mapping. Once a selected library
-    advertises the registry, rejection or identity disagreement is final.
+    Library-free descriptor construction retains the packaged ABI mapping.
+    A selected library must supply the current registry; missing symbols,
+    rejection and identity disagreement are final.
     """
     from . import _generated_methods, _native
 
-    if library is not None:
-        query = getattr(library, "generativeqc_method_from_name", None)
-        if query is not None:
-            query.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int32)]
-            query.restype = ctypes.c_int
-            resolved = ctypes.c_int32()
-            status = query(method_name.encode("ascii"), ctypes.byref(resolved))
-            if status == _native.STATUS_INVALID_ARGUMENT:
-                raise RuntimeError(
-                    "selected native method registry rejected a canonical KS carrier"
-                )
-            _native.check(library, status)
-            expected = _generated_methods.METHOD_NAME_TO_ID.get(method_name)
-            if expected is None or resolved.value != expected:
-                raise RuntimeError(
-                    "selected native method registry disagrees with packaged method identity"
-                )
-            return resolved.value
+    if library is None:
+        return _generated_methods.METHOD_NAME_TO_ID[method_name]
 
-    return _generated_methods.METHOD_NAME_TO_ID[method_name]
+    query = getattr(library, "generativeqc_method_from_name", None)
+    if query is None:
+        raise RuntimeError(
+            "selected native library lacks the named method registry "
+            "(generativeqc_method_from_name); install a matching native library"
+        )
+    query.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int32)]
+    query.restype = ctypes.c_int
+    resolved = ctypes.c_int32()
+    status = query(method_name.encode("ascii"), ctypes.byref(resolved))
+    if status == _native.STATUS_INVALID_ARGUMENT:
+        raise RuntimeError(
+            "selected native method registry rejected a canonical KS carrier"
+        )
+    _native.check(library, status)
+    expected = _generated_methods.METHOD_NAME_TO_ID.get(method_name)
+    if expected is None or resolved.value != expected:
+        raise RuntimeError(
+            "selected native method registry disagrees with packaged method identity"
+        )
+    return resolved.value
 
 
 def native_cuda_stationary_model_available(
@@ -2584,19 +2658,10 @@ def ks_resource_request(
                 **device_options,
             )
             if native_device is None:
-                if library is not None:
-                    raise _MissingCudaKsInventory(
-                        "selected CUDA KS plans require native device fleet composition"
-                    )
-                device = [
-                    _cuda_item_inventory(library, item, **device_options)
-                    for item in items
-                ]
-                if model.xc_schedule == "host_unfused":
-                    for item in device:
-                        item["xc"] = 0
-            else:
-                device, device_totals = native_device
+                raise _MissingCudaKsInventory(
+                    "selected CUDA KS plans require native device fleet composition"
+                )
+            device, device_totals = native_device
             if cuda_nonlocal:
                 estimates.append(
                     ResourceEstimate(

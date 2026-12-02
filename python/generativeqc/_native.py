@@ -1501,6 +1501,82 @@ class ResponseRecycledSequenceSummary(ctypes.Structure):
     ]
 
 
+class ResponseRecycledSequenceDescriptorV2(ctypes.Structure):
+    """Borrowed response matrix plus automatic or caller-owned host recycle schedule."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("gmres", ResponseGmresDescriptor),
+        ("rhs", ResponseColumns),
+        ("max_numeric_bytes", ctypes.c_uint64),
+        ("recycle", ctypes.c_void_p),
+        ("expected_generation", ctypes.c_uint64),
+        ("max_vectors", ctypes.c_uint64),
+        ("max_retained_bytes", ctypes.c_uint64),
+        ("recycled_vector_counts", ctypes.POINTER(ctypes.c_uint64)),
+        ("workspace_bytes", ctypes.POINTER(ctypes.c_uint64)),
+        ("recycling_seconds", ctypes.POINTER(ctypes.c_double)),
+        ("validate", ResponseValidate),
+        ("validate_data", ctypes.c_void_p),
+        ("publish", ResponsePublish),
+        ("publish_data", ctypes.c_void_p),
+    ]
+
+
+class ResponseRecycledSequenceSummaryV2(ctypes.Structure):
+    """Native v2 recycled sequence summary including final recycle generation."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("workspace_limited", ctypes.c_int32),
+        ("rank_deficient_rhs", ctypes.c_int32),
+        ("published_count", ctypes.c_uint64),
+        ("converged_count", ctypes.c_uint64),
+        ("operator_actions", ctypes.c_uint64),
+        ("preconditioner_actions", ctypes.c_uint64),
+        ("rhs_rank", ctypes.c_uint64),
+        ("peak_workspace_bytes", ctypes.c_uint64),
+        ("retained_solution_basis_bytes", ctypes.c_uint64),
+        ("rank_workspace_bytes", ctypes.c_uint64),
+        ("staging_peak_bytes", ctypes.c_uint64),
+        ("final_recycle_generation", ctypes.c_uint64),
+    ]
+
+
+class ResponseBlockDescriptor(ctypes.Structure):
+    """Borrowed response matrix plus native block-Arnoldi controls and callbacks."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("gmres", ResponseGmresDescriptor),
+        ("rhs", ResponseColumns),
+        ("max_numeric_bytes", ctypes.c_uint64),
+        ("validate", ResponseValidate),
+        ("validate_data", ctypes.c_void_p),
+        ("publish", ResponsePublish),
+        ("publish_data", ctypes.c_void_p),
+    ]
+
+
+class ResponseBlockSummary(ctypes.Structure):
+    """Native block-Arnoldi multi-RHS summary diagnostics."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("workspace_limited", ctypes.c_int32),
+        ("rank_deficient_rhs", ctypes.c_int32),
+        ("published_count", ctypes.c_uint64),
+        ("converged_count", ctypes.c_uint64),
+        ("operator_actions", ctypes.c_uint64),
+        ("rhs_rank", ctypes.c_uint64),
+        ("peak_workspace_bytes", ctypes.c_uint64),
+    ]
+
+
 @lru_cache(maxsize=8)
 def _load_response_library(path: str) -> ctypes.CDLL | None:
     """Bind only the additive CPU response protocol; an older library is explicit compatibility."""
@@ -1582,6 +1658,43 @@ def optional_response_recycled_sequence_library() -> ctypes.CDLL | None:
         ctypes.POINTER(ResponseRecycledSequenceSummary),
     ]
     function.restype = ctypes.c_int32
+    return library
+
+
+def optional_response_recycled_sequence_v2_library() -> ctypes.CDLL | None:
+    """Bind native v2 recycled controller supporting caller-owned host recycle handles."""
+    library = optional_response_library()
+    name = "generativeqc_response_recycled_sequence_solve_v2"
+    if library is None or not hasattr(library, name):
+        return None
+    function = getattr(library, name)
+    function.argtypes = [
+        ctypes.POINTER(ResponseRecycledSequenceDescriptorV2),
+        ctypes.POINTER(ResponseRecycledSequenceSummaryV2),
+    ]
+    function.restype = ctypes.c_int32
+    return library
+
+
+def optional_response_block_library() -> ctypes.CDLL | None:
+    """Bind native block-Arnoldi multi-RHS controller when its ABI is present."""
+    library = optional_response_library()
+    names = (
+        "generativeqc_response_block_workspace_v1",
+        "generativeqc_response_block_solve_v1",
+    )
+    if library is None or any(not hasattr(library, name) for name in names):
+        return None
+    library.generativeqc_response_block_workspace_v1.argtypes = [
+        ctypes.POINTER(ResponseBlockDescriptor),
+        ctypes.POINTER(ctypes.c_uint64),
+    ]
+    library.generativeqc_response_block_workspace_v1.restype = ctypes.c_int32
+    library.generativeqc_response_block_solve_v1.argtypes = [
+        ctypes.POINTER(ResponseBlockDescriptor),
+        ctypes.POINTER(ResponseBlockSummary),
+    ]
+    library.generativeqc_response_block_solve_v1.restype = ctypes.c_int32
     return library
 
 

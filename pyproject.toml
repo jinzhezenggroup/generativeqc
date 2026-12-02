@@ -65,6 +65,7 @@ wheel.install-dir = "generativeqc"
 wheel.py-api = "py3"
 
 [tool.scikit-build.wheel.force-include]
+"data/basis_pack.json" = "generativeqc/data/basis_pack.json"
 "manifests/public_methods.json" = "generativeqc/data/public_methods.json"
 "src/runtime/compiled_execution_region.hpp" = "generativeqc_compiler/assets/src/runtime/compiled_execution_region.hpp"
 "src/runtime/compensated_atomic.cuh" = "generativeqc_compiler/assets/src/runtime/compensated_atomic.cuh"

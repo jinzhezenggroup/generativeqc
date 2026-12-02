@@ -118,6 +118,15 @@ resource preflight. The full HF inventory is a conservative bound, not a
 measured process or driver-memory peak. An unavailable inventory fails closed.
 Exhausting the budget returns `budget_exhausted` without the verification Fock
 rebuild.
+
+For built-in `Calculator` pairs on CPU or CUDA without external
+`ResourceBudget` leases, `run_progressive_hf` and `projected_singlepoint`
+execute source preparation, source SCF, target preparation, density projection,
+target SCF, target density retention, reverse-order batch/context cleanup, and
+(for `run_progressive_hf`) the independent fixed-density physical residual
+audit (including CPU scalar ECP and CUDA Fock providers) inside one native
+transaction (`native-v3-cpu` or `native-v3-cuda`). Custom calculator extensions
+and external-lease workflows retain the synchronous callback protocol.
 Failed source work remains in the execution record and total work count.
 The shared native `generativeqc_hf_plan_query_v1` policy checks source/target
 convergence ordering, configured iteration limits and optional estimated cost

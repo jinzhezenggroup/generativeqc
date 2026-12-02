@@ -11,7 +11,7 @@ from generativeqc._model_resolution import _named_basis_record
 
 ROOT = Path(__file__).resolve().parents[2]
 GENERATOR_PATH = ROOT / "tools/generate_cli_basis_pack.py"
-PACK_PATH = ROOT / "python/generativeqc/data/basis_pack.json"
+PACK_PATH = ROOT / "data/basis_pack.json"
 
 
 def _generator() -> Any:
