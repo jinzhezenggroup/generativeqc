@@ -141,7 +141,7 @@ def update_readme(readme: Path, section: str, *, check: bool = False) -> bool:
     if updated == original:
         return False
     if check:
-        raise ValueError(f"{readme} is stale; run generate_results_summary.py")
+        raise ValueError(f"{readme} is stale; rerun without --check")
     readme.write_text(updated, encoding="utf-8")
     return True
 
@@ -156,12 +156,17 @@ def main() -> None:
     parser.add_argument(
         "--readme",
         type=Path,
-        default=Path(__file__).with_name("results") / "README.md",
+        help="update an explicitly marked README instead of printing to stdout",
     )
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    if args.check and args.readme is None:
+        parser.error("--check requires --readme")
     selected = accepted_parity_artifacts(args.results_directory.glob("*.json"))
     section = render_parity_section(selected)
+    if args.readme is None:
+        print(section)
+        return
     changed = update_readme(args.readme, section, check=args.check)
     print("benchmark summary is current" if not changed else f"updated {args.readme}")
 

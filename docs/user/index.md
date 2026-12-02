@@ -1,9 +1,9 @@
 # User Guide
 
-Install the package, choose a method and run a calculation. Start with
-[installation](installation.md) and the [quick start](quickstart.md).
-For method names and exact API options, see the [Reference](../reference/index.md).
-For background, see [Learn quantum chemistry](../learn/index.md).
+Start with [installation](installation.md) and the
+[first energy-and-force calculation](quickstart.md). Use the
+[Reference](../reference/index.md) for signatures and units, and
+[Learn quantum chemistry](../learn/index.md) for background.
 
 ## Start here
 
@@ -13,36 +13,29 @@ For background, see [Learn quantum chemistry](../learn/index.md).
 
 installation
 quickstart
-spin_roots
+methods
 native_cli
 native_cpp
-methods
 ```
 
-## Run and reuse calculations
+## Set up the electronic state
 
 ```{toctree}
 :maxdepth: 1
-:caption: Run and reuse calculations
+:caption: Set up the electronic state
 
-geometry_optimization
-vibrations
-electronic_properties
-correlated_methods
-unrestricted_cc
-batched_hf
-checkpoint
-basis_projection
-progressive_hf
-ccsdt_cbs
+external_basis
+ecp
+high_angular_momentum
 initial_guesses
+spin_roots
 ```
 
-## DFT workflows
+## Configure DFT
 
 ```{toctree}
 :maxdepth: 1
-:caption: DFT workflows
+:caption: Configure DFT
 
 ks_options
 libxc
@@ -50,18 +43,41 @@ dispersion
 dft_density_fitting
 wb97mv_cuda
 r2scan3c
-hessians
 ```
 
-## Basis and Hamiltonian
+## Calculate properties and structures
 
 ```{toctree}
 :maxdepth: 1
-:caption: Basis and Hamiltonian
+:caption: Calculate properties and structures
 
-external_basis
-high_angular_momentum
-ecp
+electronic_properties
+geometry_optimization
+hessians
+vibrations
+```
+
+## Run correlated methods
+
+```{toctree}
+:maxdepth: 1
+:caption: Run correlated methods
+
+correlated_methods
+unrestricted_cc
+ccsdt_cbs
+```
+
+## Reuse calculations
+
+```{toctree}
+:maxdepth: 1
+:caption: Reuse calculations
+
+batched_hf
+checkpoint
+basis_projection
+progressive_hf
 ```
 
 ## Validation and advanced options

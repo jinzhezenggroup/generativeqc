@@ -240,16 +240,42 @@ srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 \
 
 This storage test does not replace the complete-endpoint qualification above.
 
+## Legacy angular-pruning qualification
+
+Check the [legacy angular-pruning policy](../reference/ks_grid.md#angular-pruning)
+against a dense reference before comparing endpoints. With the PySCF
+dependencies installed, run:
+
+```console
+python -m benchmarks.grid_policy_convergence --include-pruning --output .artifacts/grid-pruning-convergence.json
+```
+
+The CPU oracle checks LDA/PBE energies and grid-responsive gradients against
+a dense grid, with a second, denser grid to check reference stability. The
+pruned profiles must meet the same accuracy gates as the unpruned profiles and
+reduce the point count.
+
+For a CUDA comparison, run
+`python -m benchmarks.grid_pruning_gpu --atoms 96 --output .artifacts/pruning96.json`
+inside a finite Slurm allocation with a source-matched Release library and
+GPU4PySCF. GPU4PySCF uses its own NWChem pruning. The comparison retains complete
+energy and force samples, failed candidates, work counts and reference results.
+The energy tolerance scales per water unit; the maximum force tolerance is fixed.
+
+For matched-grid diagnostics, `--grid-pruning auto` supplies the same legacy
+`radial-v1` grids to both engines for LDA/PBE; other methods use unpruned grids.
+Use `--grid-pruning none` to disable legacy pruning. Explicit `--grid NR NP NA`
+counts use one-Bohr radial scales. `README_BENCHMARK_GRID_PRUNING` forwards the
+choice through `benchmarks/run_readme_dft_benchmarks.sh`.
+
 ## README production comparisons
 
-The README can report **default-grid endpoint latency** when that is the
-requested experiment. Keep stock XC/VV10 quadratures and disclose force-response
-or solver overrides. Engines may retain their native convergence criteria while
-being checked against common observable error gates; unlike residual definitions
-must not be equated numerically. Retain complete endpoints, warm populations,
-executed controls, work and provenance. Qualification limited to sampled static
-geometries must say so. Default timings alone do not establish the broader
-accuracy-qualified production ranking or fastest-configuration claim below.
+For a default-grid latency comparison, keep each engine's stock XC/VV10
+quadratures and disclose any force-response or solver overrides. Record complete
+endpoints, warm populations, controls, work counts and provenance. Engines may
+keep their own convergence criteria; compare observable errors on common energy
+and force gates. Report the geometries covered and label latency-only results
+separately from accuracy-qualified rankings.
 
 For a performance-only figure, `benchmarks.readme_defaults_report
 --include-unqualified` displays every complete measured population, including

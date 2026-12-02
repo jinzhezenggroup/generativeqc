@@ -1507,6 +1507,25 @@ def test_results_summary_selects_latest_clean_five_repeat_artifacts(
     with pytest.raises(ValueError, match="stale"):
         summary.update_readme(readme, section + "\nchanged", check=True)
 
+    # Exercise the CLI next to a copy of the published benchmark index, which
+    # must remain untouched even when all inputs for a fresh table are present.
+    results = tmp_path / "results"
+    results.mkdir()
+    index = results / "README.md"
+    published_index = REPOSITORY_ROOT / "benchmarks" / "results" / "README.md"
+    original = published_index.read_bytes()
+    index.write_bytes(original)
+    script = tmp_path / Path(summary.__file__).name
+    script.write_bytes(Path(summary.__file__).read_bytes())
+    completed = subprocess.run(
+        [sys.executable, str(script), "--results-directory", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert index.read_bytes() == original
+    assert section in completed.stdout
+
 
 def test_results_summary_excludes_newer_density_fitting_artifacts(
     tmp_path: typing.Any,

@@ -8,12 +8,13 @@ generativeqc methods --libxc --json
 generativeqc methods --compositions --json
 ```
 
-The first command lists native methods; `--libxc` includes imported semilocal
-functionals, and `--compositions` lists compiler-generated compositions.
-The [method table](../public_methods.md) is generated from the method registry.
+The first command lists native methods. `--libxc` shows imported semilocal
+functionals, and `--compositions` shows compiler-generated compositions.
+The generated [method catalog](../public_methods.md) also includes Python
+composite selectors.
 
-A method name is not a guarantee that every basis, backend, spin state or
-property is supported. Check the settings you intend to use:
+To check which properties are available, construct a calculator with your
+intended method, basis, backend, and options:
 
 ```python
 from generativeqc import Calculator
@@ -23,20 +24,20 @@ print(calc.capabilities.supported_properties)
 print(calc.capabilities.supported_second_order)
 ```
 
-`Calculator.capabilities` describes the chosen calculation context.
-Unsupported combinations raise an error instead of silently selecting
-a different method or backend. See [capability reference](../reference/capabilities.md)
-for details.
+See [capability sources](../reference/capabilities.md) for the difference
+between a registry entry and a resolved calculator. For RHF and UHF setup,
+start with the [quick start](quickstart.md) and [spin-state guide](spin_roots.md).
 
 (conventional-cpu-ump2-energy-and-analytic-forces)=
 ## Unrestricted MP2 on CPU
 
-`ump2` computes unrestricted MP2 energy from a converged UHF reference.
-Its current implementation uses all-electron, unscreened conventional
-Gaussian integrals and FP64 on CPU. It does not support CUDA, RI/DF,
-frozen core, ECP or mixed precision.
+`ump2` uses a converged UHF reference and all-electron, unscreened conventional
+Gaussian integrals in CPU FP64. The supported calculation uses neither frozen
+core nor ECPs.
 
 ```python
+from generativeqc import Calculator
+
 calc = Calculator(method="ump2", basis="sto-3g", device="cpu")
 result = calc.singlepoint([("Li", (0, 0, 0))], multiplicity=2)
 print(result.energy)
@@ -56,11 +57,10 @@ print(result.forces)
 
 The force includes orbital response, Pulay terms and same-/opposite-spin
 correlation. Spin orbitals remain separate even with equal occupations.
-The physical UHF state matters: an SCF-converged broken-symmetry solution
-is not necessarily the state you intended. A failed response or insufficient
-numeric budget raises rather than returning incomplete forces.
-`result.correlation` includes spin-resolved contributions, residuals and
-workspace diagnostics. The workspace estimate is not measured process RSS.
+Check that the reference converged to the intended UHF state, especially for
+broken-symmetry solutions. A failed response or insufficient numeric budget
+raises an error. `result.correlation` includes spin-resolved contributions,
+residuals and an estimate of the method's numeric workspace.
 
 Prepared UMP2 calculations can restore compatible two-spin HF density
 checkpoints as starting guesses; the target UHF calculation must still
@@ -77,12 +77,9 @@ See [restricted correlated methods](correlated_methods.md) and the
 
 ## Second-order derivatives
 
-Hessians and Hessian-vector products are available only for supported
-calculation contexts. Check `calc.capabilities.supported_second_order`
-before calling `calc.hessian(...)` or
-`calc.hessian_vector_product(...)`. Results are analytic Cartesian
-derivatives, not finite differences. The supported methods, resource
-arguments and result shapes are in [Hessians and HVPs](hessians.md).
+Check `calc.capabilities.supported_second_order` before requesting an analytic
+Cartesian Hessian or Hessian-vector product. See [Hessians and HVPs](hessians.md)
+for the calls, resource arguments, and result shapes.
 
 ## Repeated GFN2-xTB calculations
 
@@ -93,40 +90,14 @@ coordinates change. Calls on the same calculator are serialized.
 
 ## DFT forces
 
-Request analytic forces using the ordinary property interface:
-
-```python
-from generativeqc import Calculator, GridSpec, KsOptions
-
-calc = Calculator(
-    method="b3lyp-rks",
-    device="cuda",
-    precision="fp64",
-    basis="sto-3g",
-    ks_options=KsOptions(
-        grid=GridSpec(radial_points=32, angular_polar=10, angular_azimuth=20),
-        xc_schedule="device_fused",
-    ),
-)
-result = calc.singlepoint(
-    [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))],
-    properties=("energy", "forces"),
-)
-```
-
-Available DFT forces depend on the functional, basis and backend.
-Some direct CUDA calculations support `precision="auto"` for selected
-SCF operations; exact exchange and final-state checks may remain FP64.
-PBE0/B3LYP-style global hybrids and generated split hybrids have different
-precision restrictions. See [KS options](ks_options.md),
-[dispersion](dispersion.md) and
-[CUDA hybrid validation](../maintainer/hybrid_cuda_acceptance.md).
+Request analytic forces with `properties=("energy", "forces")`. The method,
+basis, and backend determine which force paths are available. Start with
+[KS options](ks_options.md) for grids, exchange, precision and an energy-and-force
+example. See [r²SCAN-3c](r2scan3c.md) or [ωB97M-V on CUDA](wb97mv_cuda.md) for
+method-specific settings.
 
 ## HF force convergence
 
 Direct CUDA HF forces require a final physical-state check beyond the usual
 energy and density stopping tests. It may add work at the end of SCF.
 See [HF force finalization](../developer/hf_force_finalization.md).
-
-The [roadmap](../maintainer/roadmap.md) lists work in progress; check
-`Calculator.capabilities` for current support.

@@ -212,7 +212,7 @@ once under their owner; overlap of phases models concurrent residency.
 
 `HostResources` takes an effective unsigned 64-bit cap for the modeled shared
 host capacity of admitted CPU DF-KS, Direct CPU KS Hessian, and
-[Direct CUDA KS energy/force batches](../user/ks_options.md).
+[Direct CUDA KS energy/force batches](../maintainer/ks_resource_plans.md#direct-cuda-ks).
 `HostResourceSnapshot` reports the
 cap, total retained bytes, largest serialized workspace and live owner count.
 These counts are not allocator measurements or process RSS.
