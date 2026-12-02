@@ -264,8 +264,12 @@ def test_block_gmres_reuses_one_bounded_projection_panel(
         def apply(self, values: np.ndarray) -> np.ndarray:
             return matrix @ values
 
+    from generativeqc import _native
+
     options = GMRESOptions(rtol=1e-12, restart=6, max_iterations=10)
     with monkeypatch.context() as patch:
+        # Exercise the retained Python compatibility _block_solve path directly.
+        patch.setattr(_native, "optional_response_block_library", lambda: None)
         allocations = _count_numpy_calls(patch, "empty", "_block_solve")
         result = solve_many(Operator(), rhs, strategy="blocked", options=options)
     assert allocations.count((6, 6)) == 1
