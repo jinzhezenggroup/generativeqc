@@ -179,14 +179,15 @@ PYTHONPATH=python:. GENERATIVEQC_LIBRARY=$PWD/build/libgenerativeqc.so \
   tests/python/test_cross_overlap.py tests/python/test_progressive_hf.py -q
 ```
 
-GPU endpoint tests require an explicit finite Slurm allocation:
+Run GPU endpoint tests inside an allocated GPU environment (for example, via
+your cluster scheduler while preserving `CUDA_VISIBLE_DEVICES`):
 
 ```bash
-srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 \
-  --time=00:10:00 bash -lc 'PYTHONPATH=python:. \
-  GENERATIVEQC_LIBRARY=$PWD/build-cuda/libgenerativeqc.so GENERATIVEQC_PROJECTION_CUDA_TEST=1 \
+PYTHONPATH=python:. \
+  GENERATIVEQC_LIBRARY=$PWD/build-cuda/libgenerativeqc.so \
+  GENERATIVEQC_PROJECTION_CUDA_TEST=1 \
   OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python -m pytest tests/python/test_basis_projection_cuda.py -q'
+  python -m pytest tests/python/test_basis_projection_cuda.py -q
 ```
 
 `benchmarks/basis_projection_gate.py` compares the full source+projection+target
@@ -214,39 +215,21 @@ in ignored artifact storage, not the reviewed result tree.
 
 ## Measured total cost
 
-The [archived reports](../../benchmarks/results/basis-projection-rtx5090/validation-summary.json)
-record Release builds on an AMD EPYC 7K62 and NVIDIA RTX 5090 with CUDA 12.9.86.
-Slurm job 9077 passed 13 native checks, five enabled CUDA projection cases and
-41 CUDA checkpoint regressions. The CUDA projection cases cover Direct/DF
-RHF/UHF and a three-item prepared batch with a changed geometry. CPU reference
-tests additionally cover diffuse near-duplicate Gaussian conditioning and
-independent target densities, energies and forces.
+Basis projection trades a source-basis SCF solve and projection step for fewer
+target-basis SCF iterations. Because the complete workflow includes the source
+solve, small-molecule transfers can reduce target Fock builds while still
+costing more wall time overall than a cold target-only solve. Projection
+therefore remains an explicit initialization option rather than an automatic
+default.
 
-Median milliseconds from five interleaved pairs follow. Each pair is
-`target-only baseline / full source+projection+target`. The warm baseline keeps
-its converged target plan; the candidate always pays for a fresh source solve.
+The [archived validation summary](../../benchmarks/results/basis-projection-rtx5090/validation-summary.json)
+records complete paired CPU and CUDA transfer measurements (STO-3G and def2-SVP
+RHF/UHF) alongside energy, force, and density parity checks against cold
+baselines.
 
-| Device | Transfer | Cold baseline / full | Warm baseline / full |
-| --- | --- | ---: | ---: |
-| CPU | RHF STO-3G → def2-SVP | 732.856 / 745.885 | 724.022 / 736.281 |
-| CPU | UHF STO-3G → def2-SVP | 716.419 / 727.265 | 715.767 / 726.692 |
-| CPU | RHF STO-3G → STO-3G | 10.193 / 21.757 | 9.945 / 21.636 |
-| CPU | RHF def2-SVP → STO-3G | 10.173 / 722.383 | 9.835 / 722.883 |
-| CUDA | RHF STO-3G → def2-SVP | 41.061 / 43.646 | 26.081 / 42.877 |
-| CUDA | UHF STO-3G → def2-SVP | 34.634 / 45.775 | 26.552 / 44.970 |
-| CUDA | RHF STO-3G → STO-3G | 4.477 / 10.092 | 1.754 / 9.982 |
-| CUDA | RHF def2-SVP → STO-3G | 4.687 / 47.230 | 1.757 / 47.169 |
-
-All final target states agree with their cold baselines within the recorded
-energy/force/density gates. This comparison does not establish global HF
-stability. CPU small-to-large RHF reduces target Fock builds from 11 to 8, but
-the complete workflow costs more. None of these cases demonstrates an overall
-speedup; projection remains an explicit initialization option. The shared
-performance assessor's `not-run` status means its promotion gate was not met;
-the raw timings and executed validation are retained in every report.
-
-Reproduce a report by selecting `--device cpu` or running the CUDA command
-inside the same finite Slurm allocation used for the tests:
+To measure total workflow cost on your own hardware, run
+`benchmarks/basis_projection_gate.py` on CPU (`--device cpu`) or inside a GPU
+allocation (`--device cuda`):
 
 ```bash
 PYTHONPATH=python:. GENERATIVEQC_LIBRARY=$PWD/build/libgenerativeqc.so \
@@ -254,7 +237,3 @@ PYTHONPATH=python:. GENERATIVEQC_LIBRARY=$PWD/build/libgenerativeqc.so \
   python benchmarks/basis_projection_gate.py --device cpu \
   --case h2-rhf-small-large --repeats 5 --output projection-cpu.json
 ```
-
-The archive includes the exact GPU execution script, source and binary hashes,
-fixture provenance and all eight reports. CPU and CUDA benchmark libraries
-share source identity `460a6b09c3d470f7638fe6a3a8e92498d6ccaf29c3aac28d3f4fa03dbd0f5baa`.

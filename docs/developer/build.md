@@ -103,10 +103,17 @@ cmake --build --preset cuda-dev-fast
 ```
 
 Use `cuda-release` with the same target option for performance measurements.
-`cuda-release-cli` inherits this generic release preset and enables the full
-native CLI distribution. For reproducibility, a compatible device may opt into
-its measured profile with `-DGENERATIVEQC_AOT_PROFILE=sm_120`; this is an
-architecture-specific optimization argument, not a separate build preset.
+`cuda-release-cli` inherits `cuda-release`, enables the monolithic standalone
+CLI (`GENERATIVEQC_MONOLITHIC_CLI=ON`, `GENERATIVEQC_BUILD_CLI=ON`,
+`GENERATIVEQC_BUILD_TESTS=OFF`), enables host precompiled headers
+(`GENERATIVEQC_ENABLE_CXX_PCH=ON`), pins `GENERATIVEQC_COMPILER_CACHE=ccache`,
+and sets bounded compile job pools (`GENERATIVEQC_CUDA_COMPILE_JOBS=3`,
+`GENERATIVEQC_AOT_COMPILE_JOBS=2`). CI passes
+`-DGENERATIVEQC_ENABLE_CXX_PCH=OFF` on top of `cuda-release-cli` so repeated
+builds achieve strict `ccache` hits without PCH invalidation. For
+reproducibility, a compatible device may opt into its measured profile with
+`-DGENERATIVEQC_AOT_PROFILE=sm_120`; this is an architecture-specific
+optimization argument, not a separate build preset.
 
 CUDA CLI installation writes `share/generativeqc/native-cli-build.json` from
 the resolved CMake compiler version and architecture list. `tools/package_native_cli.py`
@@ -444,6 +451,6 @@ cmake --install build --prefix /opt/generativeqc
 ```
 
 The native executable links the installed `libgenerativeqc` through a
-relocatable install RPATH. The first native `run` endpoint is GFN2-xTB, whose
-intrinsic basis lets the command consume XYZ directly; Gaussian-basis native CLI
-resolution remains a separate capability.
+relocatable install RPATH and supports both basis-free methods (such as
+GFN2-xTB) and Gaussian-basis HF/DFT calculations, including `run`, `hessian`,
+and `hvp`; see the [native CLI guide](../user/native_cli.md).

@@ -8,7 +8,8 @@ density and performs no magnitude screening; it skips exact zeros only.
 
 ## Execution-path inventory
 
-This inventory follows the actual dispatch in `src/scf/cuda_rhf.cu`, the
+This inventory follows the actual dispatch in `src/scf/cuda_rhf.cpp`, the
+direct CUDA kernel modules under `src/scf/cuda/direct_*.cu`, the
 architecture registry, and the force queue implementations. Mathematical
 source emission alone does not select a production route.
 

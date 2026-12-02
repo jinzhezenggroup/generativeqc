@@ -4,8 +4,11 @@ This is the conventional RHF second-derivative term map, provider boundary and
 bounded reference/HVP integration contract. Public Hessian support is specific
 to an admitted method, basis, backend and property; it is never implied by
 energy or first-force support.
-The [DFT Hessian/HVP guide](dft_hessian.md) separately owns the
-MethodIR source planning and qualified CPU LDA/PBE RKS execution.
+The [DFT Hessian/HVP guide](dft_hessian.md) owns MethodIR source planning and
+native DFT second-order execution, while the
+[Hessians user guide](../user/hessians.md) and
+[Python execution contracts](../reference/python_execution_contracts.md) are the
+authoritative references for public `Calculator` Hessian/HVP support.
 
 ## Current implementation status
 
@@ -33,37 +36,45 @@ claim for this bounded tools path. See
 
 ## Generic DFT HVP planning
 
-The current primitive-typed DFT source inventory, installed
-second-order executor, shared response contracts and public
-CPU LDA/PBE RKS Hessian/HVP domain are documented in
-[DFT Hessian and HVP execution](dft_hessian.md).
+The current primitive-typed DFT source inventory, installed second-order
+executors, shared response contracts, and qualified public CPU/CUDA DFT
+Hessian/HVP domains are documented in
+[DFT Hessian and HVP execution](dft_hessian.md) and the authoritative
+[Hessians user guide](../user/hessians.md).
 Neither a DFT force nor a compiled Hessian constituent alone
 establishes complete molecular or public API support.
 
 ## Qualified scope and exclusions
 
-The tiny analytic RHF reference and the bounded `NativeRHFState`
-HVP/Hessian tools retain their all-electron conventional RHF scope
-(at most 12 Cartesian AOs/four atoms). Separately, a qualified
-public Calculator Hessian/HVP endpoint exists for CPU direct
-all-electron strict-FP64 closed-shell LDA/PBE RKS, including real-spherical
-AOs with the linked native package;
-see [DFT Hessians](dft_hessian.md).
+This document's scope is the conventional RHF tools path: the tiny analytic RHF
+reference and the bounded `NativeRHFState` HVP/Hessian tools remain limited to
+all-electron conventional RHF (at most 12 Cartesian AOs / four atoms), and there
+is no public `Calculator` RHF Hessian/HVP API.
 
-Explicitly outside this contract, and left fail-closed rather than approximated:
+Separately, public `Calculator` Hessian/HVP endpoints exist for qualified CPU
+and CUDA DFT methods—including RKS/UKS, hybrids, dispersion corrections,
+density fitting, scalar ECPs, range-separated, meta-GGA, and nonlocal models
+where explicitly admitted; see the authoritative
+[Hessians user guide](../user/hessians.md#supported-methods),
+[Python execution contracts](../reference/python_execution_contracts.md), and
+[DFT Hessian and HVP execution](dft_hessian.md).
 
-- **DFT public execution beyond the qualified domain** — the Calculator endpoint
-  does not extend derivative support to unqualified contexts; its raw matrix
-  is never post-hoc symmetrized;
-- **one global end-to-end Hessian memory cap** is not claimed: dense output and
-  generated integral work are explicitly bounded, while response/provider
+Explicitly outside this **conventional RHF tools** contract, and left
+fail-closed rather than approximated:
+
+- **Unqualified methods or backends** — public `Calculator` second-order
+  endpoints never extend beyond their explicitly admitted domains, and raw
+  Hessian matrices are never post-hoc symmetrized;
+- **One global end-to-end RHF tools memory cap** is not claimed: dense output
+  and generated integral work are explicitly bounded, while response/provider
   contracts remain independently bounded and reported;
-- **DF, ECP, range-separated and meta-GGA Hessians** — each needs its own
-  complete second-derivative/response chain and is *not* inherited from energy
-  or first-force support;
-- **Public CUDA molecular Hessian/HVP execution** — existing
-CUDA integral/response components do not establish a public
-CUDA Calculator Hessian endpoint or a complete-endpoint speedup.
+- **RHF DF, ECP, UHF, or public `Calculator` RHF Hessians** — each requires its
+  own complete second-derivative/response chain and is *not* inherited from RHF
+  energy or first-force support;
+- **All-device RHF tools Hessian/HVP execution** — the selectable CUDA
+  integral, response, and final-assembly stages in this RHF tools path remain a
+  mixed host/device tools integration, separate from the linked native CUDA DFT
+  `Calculator` Hessian endpoints documented in [Hessians](../user/hessians.md).
 
 ## What the providers do and do not supply
 
@@ -283,8 +294,8 @@ and relaxation assembly cannot hide from it.
 
 Unsupported requests fail explicitly rather than substituting a lower-level
 result. A full-Hessian request that cannot be expressed within the provider's
-tile bounds is rejected; an unimplemented DF/ECP/range-separated/meta-GGA
-Hessian is reported as unsupported rather than silently answered with an
+tile bounds is rejected; an unsupported method, basis, or backend combination
+is reported as unsupported rather than silently answered with an
 HF or energy-only quantity.
 
 ## Independent semi-numerical reference
@@ -597,8 +608,10 @@ one-electron, Coulomb and overlap/Pulay fixed-weight second-integral HVP tiles
 execute on CUDA and only compact coordinate HVP tiles return to the host.
 The response-weight first-integral contractions, CPKS/XC mixed geometry,
 nuclear term and molecular assembly remain host-owned here. Therefore
-this is **not** a complete CUDA DFT Hessian claim and `Calculator` CUDA Hessian
-capability remains off. CPU remains the default and CUDA selection never falls
+this mixed-backend stage is **not** a complete device-resident CUDA DFT Hessian
+(public CUDA `Calculator` DFT Hessians use the linked native AOT endpoints
+documented in [Hessians](../user/hessians.md#supported-methods)). CPU remains
+the default and CUDA selection never falls
 back to the CPU second-integral compiler.
 This is a **device-final-assembly** path, not a claim that every Hessian stage is
 device-resident. Directional H1/S1 are still published to host, nuclear-RHS and
