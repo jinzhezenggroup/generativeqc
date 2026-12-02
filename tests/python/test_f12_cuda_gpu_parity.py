@@ -18,15 +18,27 @@ from generativeqc_compiler.cc.f12_residual import (
     standard_v_tile,
 )
 from generativeqc_compiler.cc.tplus import emit_tplus_aot_cuda, evaluate_tplus
+from generativeqc_compiler.cc.uccsd_df_virtual_ladder import (
+    emit_uccsd_df_virtual_ladder_aot_cuda,
+)
 from generativeqc_compiler.common.compiler_cache import (
     resolve_compiler_cache,
     run_cached_compiler,
+)
+from generativeqc_compiler.method.f12_focal_extrapolation import (
+    emit_focal_linear_combine_aot_cuda,
 )
 from generativeqc_compiler.mp2.f12_cabs_singles import (
     build_cabs_singles_fock_vjp_program,
     emit_cabs_singles_aot_cuda,
 )
 from generativeqc_compiler.mp2.f12_molecular_pair import emit_molecular_pair_aot_cuda
+from generativeqc_compiler.mp2.f12_unrestricted_reference import (
+    emit_unrestricted_df_reference_aot_cuda,
+)
+from generativeqc_compiler.mp2.unrestricted_df_response import (
+    emit_df_ump2_same_spin_aot_cuda,
+)
 from generativeqc_compiler.tensor import (
     Index,
     IndexSpace,
@@ -727,3 +739,427 @@ extern "C" int gpu_tplus(
         assert np.allclose(cm, ref_t.mp2_cotangent, rtol=1e-14, atol=1e-14)
         assert np.allclose(cf, ref_t.f12_cotangent, rtol=1e-14, atol=1e-14)
         assert np.allclose(ct, ref_t.triples_cotangent, rtol=1e-14, atol=1e-14)
+
+
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_TEST_CUDA") != "1",
+    reason="Real-GPU execution requires GENERATIVEQC_TEST_CUDA=1 inside Slurm allocation",
+)
+def test_f12_extended_frame_cv_uccsd_focal_gpu_parity(tmp_path: Path) -> None:
+    """Execute DF-UHF nuclear adjoint, #3205 DF-UMP2, #3201 DF ladder, and #3206 focal on RTX 5090."""
+    (tmp_path / "uhf_ref.cuh").write_text(emit_unrestricted_df_reference_aot_cuda())
+    (tmp_path / "ump2_same.cuh").write_text(emit_df_ump2_same_spin_aot_cuda())
+    (tmp_path / "df_lad.cuh").write_text(emit_uccsd_df_virtual_ladder_aot_cuda())
+    (tmp_path / "focal.cuh").write_text(emit_focal_linear_combine_aot_cuda())
+
+    cu_src = tmp_path / "gpu_ext_parity.cu"
+    cu_src.write_text(
+        r"""
+#include "uhf_ref.cuh"
+#include "ump2_same.cuh"
+#include "df_lad.cuh"
+#include "focal.cuh"
+#include <cstdio>
+#include <stdexcept>
+
+namespace {
+struct DeviceBuf {
+  double* ptr{nullptr};
+  explicit DeviceBuf(std::size_t n) {
+    if (n > 0) {
+      cudaError_t err = cudaMalloc(&ptr, n * sizeof(double));
+      if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+    }
+  }
+  DeviceBuf(const double* host, std::size_t n) : DeviceBuf(n) {
+    if (n > 0) {
+      cudaError_t err = cudaMemcpy(ptr, host, n * sizeof(double), cudaMemcpyHostToDevice);
+      if (err != cudaSuccess) { cudaFree(ptr); throw std::runtime_error(cudaGetErrorString(err)); }
+    }
+  }
+  ~DeviceBuf() { if (ptr) cudaFree(ptr); }
+};
+struct NonFiniteFlag {
+  int* ptr{nullptr};
+  NonFiniteFlag() {
+    if (cudaMalloc(&ptr, sizeof(int)) != cudaSuccess) throw std::runtime_error("cudaMalloc flag");
+    int z = 0;
+    if (cudaMemcpy(ptr, &z, sizeof(int), cudaMemcpyHostToDevice) != cudaSuccess) {
+      cudaFree(ptr); throw std::runtime_error("cudaMemcpy flag");
+    }
+  }
+  ~NonFiniteFlag() { if (ptr) cudaFree(ptr); }
+  int read() const {
+    int v = -1;
+    if (cudaMemcpy(&v, ptr, sizeof(int), cudaMemcpyDeviceToHost) != cudaSuccess)
+      throw std::runtime_error("cudaMemcpy read flag");
+    return v;
+  }
+};
+struct CublasGuard {
+  cublasHandle_t h{nullptr};
+  CublasGuard() { if (cublasCreate(&h) != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("cublasCreate"); }
+  ~CublasGuard() { if (h) cublasDestroy(h); }
+};
+static void d2h(const double* src, double* dst, std::size_t n) {
+  if (n > 0 && cudaMemcpy(dst, src, n * sizeof(double), cudaMemcpyDeviceToHost) != cudaSuccess)
+    throw std::runtime_error("cudaMemcpy d2h");
+}
+}  // namespace
+
+extern "C" int gpu_uhf_nuclear_adjoint(
+    std::size_t na, std::size_t nb, std::size_t orb, std::size_t aux, std::size_t ao,
+    const double* W, const double* dJ, const double* dR, const double* dS, const double* dH,
+    const double* ca, const double* ba, const double* fsa, const double* ssa, const double* ea,
+    const double* cb, const double* bb, const double* fsb, const double* ssb, const double* eb,
+    const double* za, const double* zb,
+    double* scalars_out, double* rhs_a_out, double* rhs_b_out,
+    double* w_ovlp, double* w_hcore, double* w_met, double* w_3c, int* nf_out) {
+  try {
+    CublasGuard blas;
+    NonFiniteFlag flag;
+    const std::size_t va = orb - na, vb = orb - nb;
+    DeviceBuf dW(W, aux * aux), ddJ(dJ, aux * aux), ddR(dR, aux * ao * ao);
+    DeviceBuf ddS(dS, ao * ao), ddH(dH, ao * ao);
+    DeviceBuf dca(ca, ao * orb), dba(ba, aux * orb * orb), dfsa(fsa, orb * orb), dssa(ssa, orb * orb), dea(ea, na);
+    DeviceBuf dcb(cb, ao * orb), dbb(bb, aux * orb * orb), dfsb(fsb, orb * orb), dssb(ssb, orb * orb), deb(eb, nb);
+    DeviceBuf dza(za, va * na), dzb(zb, vb * nb);
+
+    namespace ur = generativeqc::f12::uhf_ref_cuda_aot;
+    const std::size_t dn = ur::uhf_df_nuclear_direction_arena_elements(na, nb, orb, aux, ao);
+    DeviceBuf da(dn);
+    ur::uhf_df_nuclear_direction_Inputs din{};
+    din.whitener = dW.ptr; din.dmetric = ddJ.ptr; din.dthree_center = ddR.ptr; din.doverlap = ddS.ptr; din.dhcore = ddH.ptr;
+    din.coefficients_alpha = dca.ptr; din.df_alpha = dba.ptr; din.fock_seed_alpha = dfsa.ptr; din.overlap_seed_alpha = dssa.ptr; din.occupied_energies_alpha = dea.ptr;
+    din.coefficients_beta = dcb.ptr; din.df_beta = dbb.ptr; din.fock_seed_beta = dfsb.ptr; din.overlap_seed_beta = dssb.ptr; din.occupied_energies_beta = deb.ptr;
+    auto dout = ur::run_uhf_df_nuclear_direction_cuda(na, nb, orb, aux, ao, din, da.ptr, dn, blas.h, nullptr, flag.ptr);
+    if (cudaDeviceSynchronize() != cudaSuccess) return 2;
+    d2h(dout.fixed_fock_alpha, scalars_out + 0, 1);
+    d2h(dout.metric_density_alpha, scalars_out + 1, 1);
+    d2h(dout.fixed_overlap_alpha, scalars_out + 2, 1);
+    d2h(dout.fixed_fock_beta, scalars_out + 3, 1);
+    d2h(dout.metric_density_beta, scalars_out + 4, 1);
+    d2h(dout.fixed_overlap_beta, scalars_out + 5, 1);
+    d2h(dout.rhs_alpha, rhs_a_out, va * na);
+    d2h(dout.rhs_beta, rhs_b_out, vb * nb);
+
+    const double one = 1.0;
+    DeviceBuf d1(&one, 1);
+    const std::size_t wn = ur::uhf_df_nuclear_weights_arena_elements(na, nb, orb, aux, ao);
+    DeviceBuf wa(wn);
+    ur::uhf_df_nuclear_weights_Inputs win{};
+    win.whitener = dW.ptr;
+    win.coefficients_alpha = dca.ptr; win.df_alpha = dba.ptr; win.fock_seed_alpha = dfsa.ptr; win.overlap_seed_alpha = dssa.ptr; win.occupied_energies_alpha = dea.ptr;
+    win.coefficients_beta = dcb.ptr; win.df_beta = dbb.ptr; win.fock_seed_beta = dfsb.ptr; win.overlap_seed_beta = dssb.ptr; win.occupied_energies_beta = deb.ptr;
+    win.bar_fixed_fock_alpha = d1.ptr; win.bar_metric_density_alpha = d1.ptr; win.bar_fixed_overlap_alpha = d1.ptr;
+    win.bar_fixed_fock_beta = d1.ptr; win.bar_metric_density_beta = d1.ptr; win.bar_fixed_overlap_beta = d1.ptr;
+    win.bar_rhs_alpha = dza.ptr; win.bar_rhs_beta = dzb.ptr;
+    auto wout = ur::run_uhf_df_nuclear_weights_cuda(na, nb, orb, aux, ao, win, wa.ptr, wn, blas.h, nullptr, flag.ptr);
+    if (cudaDeviceSynchronize() != cudaSuccess) return 3;
+    d2h(wout.overlap_ao, w_ovlp, ao * ao);
+    d2h(wout.hcore_ao, w_hcore, ao * ao);
+    d2h(wout.coulomb_metric, w_met, aux * aux);
+    d2h(wout.ao_coulomb, w_3c, aux * ao * ao);
+    *nf_out = flag.read();
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "gpu_uhf_nuclear_adjoint: %s\n", e.what());
+    return 1;
+  }
+}
+
+extern "C" int gpu_ump2_same(
+    std::size_t aux, std::size_t nocc, std::size_t nvir,
+    const double* B, const double* eo, const double* ev,
+    double* e_out, double* pe_out, double* bB_out, int* nf_out) {
+  try {
+    CublasGuard blas;
+    NonFiniteFlag flag;
+    const double neg1 = -1.0;
+    DeviceBuf dB(B, aux * nocc * nvir), deo(eo, nocc), dev(ev, nvir), dneg(&neg1, 1);
+    namespace us = generativeqc::mp2::df_ump2_same_cuda_aot;
+    const std::size_t n1 = us::df_ump2_same_spin_weights_arena_elements(aux, nocc, nvir);
+    DeviceBuf a1(n1);
+    us::df_ump2_same_spin_weights_Inputs in{};
+    in.B_alpha = dB.ptr; in.eo_alpha = deo.ptr; in.ev_alpha = dev.ptr; in.bar_force = dneg.ptr;
+    auto out = us::run_df_ump2_same_spin_weights_cuda(aux, nocc, nvir, in, a1.ptr, n1, blas.h, nullptr, flag.ptr);
+    if (cudaDeviceSynchronize() != cudaSuccess) return 2;
+    d2h(out.energy, e_out, 1);
+    d2h(out.bar_B_alpha, bB_out, aux * nocc * nvir);
+
+    const std::size_t n2 = us::df_ump2_same_spin_partition_arena_elements(aux, nocc, nvir);
+    DeviceBuf a2(n2);
+    us::df_ump2_same_spin_partition_Inputs pin{};
+    pin.B_alpha = dB.ptr; pin.eo_alpha = deo.ptr; pin.ev_alpha = dev.ptr;
+    auto pout = us::run_df_ump2_same_spin_partition_cuda(aux, nocc, nvir, pin, a2.ptr, n2, blas.h, nullptr, flag.ptr);
+    if (cudaDeviceSynchronize() != cudaSuccess) return 3;
+    d2h(pout.pair_energies, pe_out, nocc * nocc);
+    *nf_out = flag.read();
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "gpu_ump2_same: %s\n", e.what());
+    return 1;
+  }
+}
+
+extern "C" int gpu_df_ladder(
+    std::size_t oa, std::size_t ob, std::size_t va, std::size_t vb, std::size_t aux,
+    const double* taa, const double* tab, const double* tbb,
+    const double* fa, const double* fb, const double* ra, const double* rb,
+    const double* braa, const double* brab, const double* brbb,
+    double* r2aa_o, double* r2ab_o, double* r2bb_o,
+    double* btaa_o, double* btab_o, double* btbb_o, int* nf_out) {
+  try {
+    CublasGuard blas;
+    NonFiniteFlag flag;
+    DeviceBuf dtaa(taa, oa * oa * va * va), dtab(tab, oa * ob * va * vb), dtbb(tbb, ob * ob * vb * vb);
+    DeviceBuf dfa(fa, aux * va * va), dfb(fb, aux * vb * vb), dra(ra, aux * va * va), drb(rb, aux * vb * vb);
+    DeviceBuf dbraa(braa, oa * oa * va * va), dbrab(brab, oa * ob * va * vb), dbrbb(brbb, ob * ob * vb * vb);
+    namespace dl = generativeqc::cc::ucc_df_ladder_cuda_aot;
+    const std::size_t n1 = dl::ucc_df_ladder_primal_arena_elements(oa, ob, va, vb, aux);
+    DeviceBuf a1(n1);
+    dl::ucc_df_ladder_primal_Inputs in{};
+    in.tau_aa = dtaa.ptr; in.tau_ab = dtab.ptr; in.tau_bb = dtbb.ptr;
+    in.fit_left_alpha = dfa.ptr; in.fit_left_beta = dfb.ptr;
+    in.raw_right_alpha = dra.ptr; in.raw_right_beta = drb.ptr;
+    auto out = dl::run_ucc_df_ladder_primal_cuda(oa, ob, va, vb, aux, in, a1.ptr, n1, blas.h, nullptr, flag.ptr);
+    if (cudaDeviceSynchronize() != cudaSuccess) return 2;
+    d2h(out.r2aa, r2aa_o, oa * oa * va * va);
+    d2h(out.r2ab, r2ab_o, oa * ob * va * vb);
+    d2h(out.r2bb, r2bb_o, ob * ob * vb * vb);
+
+    const std::size_t n2 = dl::ucc_df_ladder_tau_vjp_arena_elements(oa, ob, va, vb, aux);
+    DeviceBuf a2(n2);
+    dl::ucc_df_ladder_tau_vjp_Inputs vin{};
+    vin.bar_r2aa = dbraa.ptr; vin.bar_r2ab = dbrab.ptr; vin.bar_r2bb = dbrbb.ptr;
+    vin.fit_left_alpha = dfa.ptr; vin.fit_left_beta = dfb.ptr;
+    vin.raw_right_alpha = dra.ptr; vin.raw_right_beta = drb.ptr;
+    auto vout = dl::run_ucc_df_ladder_tau_vjp_cuda(oa, ob, va, vb, aux, vin, a2.ptr, n2, blas.h, nullptr, flag.ptr);
+    if (cudaDeviceSynchronize() != cudaSuccess) return 3;
+    d2h(vout.bar_tau_aa, btaa_o, oa * oa * va * va);
+    d2h(vout.bar_tau_ab, btab_o, oa * ob * va * vb);
+    d2h(vout.bar_tau_bb, btbb_o, ob * ob * vb * vb);
+    *nf_out = flag.read();
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "gpu_df_ladder: %s\n", e.what());
+    return 1;
+  }
+}
+
+extern "C" int gpu_focal_combine(
+    std::size_t nc, std::size_t nx,
+    const double* w, const double* e, const double* f,
+    double* te_o, double* tf_o, int* nf_out) {
+  try {
+    CublasGuard blas;
+    NonFiniteFlag flag;
+    DeviceBuf dw(w, nc), de(e, nc), df(f, nc * nx);
+    namespace fl = generativeqc::method::f12_focal_cuda_aot;
+    const std::size_t n = fl::f12_focal_combine_arena_elements(nc, nx);
+    DeviceBuf a(n);
+    fl::f12_focal_combine_Inputs in{};
+    in.weights = dw.ptr; in.component_energies = de.ptr; in.component_forces = df.ptr;
+    auto out = fl::run_f12_focal_combine_cuda(nc, nx, in, a.ptr, n, blas.h, nullptr, flag.ptr);
+    if (cudaDeviceSynchronize() != cudaSuccess) return 2;
+    d2h(out.total_energy, te_o, 1);
+    d2h(out.total_force, tf_o, nx);
+    *nf_out = flag.read();
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "gpu_focal_combine: %s\n", e.what());
+    return 1;
+  }
+}
+"""
+    )
+
+    lib = _compile_cuda_so(tmp_path, cu_src, tmp_path / "libf12_ext_gpu_parity.so")
+    dp = ctypes.POINTER(ctypes.c_double)
+    ip = ctypes.POINTER(ctypes.c_int)
+    rng = np.random.default_rng(50902)
+
+    # 1. DF-UHF nuclear direction vs weights exact adjoint on real GPU!
+    lib.gpu_uhf_nuclear_adjoint.argtypes = [ctypes.c_size_t] * 5 + [dp] * 24 + [ip]
+    na, nb, orb, aux, ao = 4, 2, 8, 6, 10
+    va, vb = orb - na, orb - nb
+    W = rng.standard_normal((aux, aux))
+    dJ = rng.standard_normal((aux, aux))
+    dJ = 0.5 * (dJ + dJ.T)
+    dR = rng.standard_normal((aux, ao, ao))
+    dR = 0.5 * (dR + np.swapaxes(dR, 1, 2))
+    dS = rng.standard_normal((ao, ao))
+    dS = 0.5 * (dS + dS.T)
+    dH = rng.standard_normal((ao, ao))
+    dH = 0.5 * (dH + dH.T)
+    ca, cb = rng.standard_normal((ao, orb)), rng.standard_normal((ao, orb))
+    ba = rng.standard_normal((aux, orb, orb))
+    bb = rng.standard_normal((aux, orb, orb))
+    fsa, ssa = rng.standard_normal((orb, orb)), rng.standard_normal((orb, orb))
+    fsb, ssb = rng.standard_normal((orb, orb)), rng.standard_normal((orb, orb))
+    ea, eb = rng.standard_normal(na), rng.standard_normal(nb)
+    za, zb = rng.standard_normal((va, na)), rng.standard_normal((vb, nb))
+    sc, ra_o, rb_o = np.zeros(6), np.zeros((va, na)), np.zeros((vb, nb))
+    wo, wh, wm, w3 = (
+        np.zeros((ao, ao)),
+        np.zeros((ao, ao)),
+        np.zeros((aux, aux)),
+        np.zeros((aux, ao, ao)),
+    )
+    nf = ctypes.c_int(-1)
+    rc = lib.gpu_uhf_nuclear_adjoint(
+        na,
+        nb,
+        orb,
+        aux,
+        ao,
+        _dptr(W),
+        _dptr(dJ),
+        _dptr(dR),
+        _dptr(dS),
+        _dptr(dH),
+        _dptr(ca),
+        _dptr(ba),
+        _dptr(fsa),
+        _dptr(ssa),
+        _dptr(ea),
+        _dptr(cb),
+        _dptr(bb),
+        _dptr(fsb),
+        _dptr(ssb),
+        _dptr(eb),
+        _dptr(za),
+        _dptr(zb),
+        _dptr(sc),
+        _dptr(ra_o),
+        _dptr(rb_o),
+        _dptr(wo),
+        _dptr(wh),
+        _dptr(wm),
+        _dptr(w3),
+        ctypes.byref(nf),
+    )
+    assert rc == 0 and nf.value == 0
+    fwd = float(np.sum(sc) + np.sum(za * ra_o) + np.sum(zb * rb_o))
+    rev = float(np.sum(wo * dS) + np.sum(wh * dH) + np.sum(wm * dJ) + np.sum(w3 * dR))
+    assert np.isclose(fwd, rev, rtol=1e-12, atol=1e-12)
+
+    # 2. #3205 DF-UMP2 same-spin energy, partition sum & B-gradient FD on real GPU!
+    lib.gpu_ump2_same.argtypes = [ctypes.c_size_t] * 3 + [dp] * 6 + [ip]
+    au, no, nv = 9, 4, 6
+    B = rng.standard_normal((au, no, nv))
+    eo, ev = -2.0 - rng.random(no), 0.5 + rng.random(nv)
+
+    def run_gpu_u(b_arr: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        e = ctypes.c_double(0.0)
+        pe, bB = np.zeros((no, no)), np.zeros_like(b_arr)
+        nf_u = ctypes.c_int(-1)
+        assert (
+            lib.gpu_ump2_same(
+                au,
+                no,
+                nv,
+                _dptr(b_arr),
+                _dptr(eo),
+                _dptr(ev),
+                ctypes.byref(e),
+                _dptr(pe),
+                _dptr(bB),
+                ctypes.byref(nf_u),
+            )
+            == 0
+            and nf_u.value == 0
+        )
+        return float(e.value), pe, bB
+
+    eu, peu, bBu = run_gpu_u(B)
+    assert np.isclose(np.sum(peu), eu, rtol=1e-13, atol=1e-13)
+    dB = rng.standard_normal(B.shape)
+    dB /= np.linalg.norm(dB)
+    ep, _, _ = run_gpu_u(B + 1e-4 * dB)
+    em, _, _ = run_gpu_u(B - 1e-4 * dB)
+    assert abs((ep - em) / 2e-4 - float(np.sum(bBu * dB))) < 1e-8 * max(
+        1.0, abs(float(np.sum(bBu * dB)))
+    )
+
+    # 3. #3201 Virtual-bounded DF ladder primal + adjoint on real GPU!
+    lib.gpu_df_ladder.argtypes = [ctypes.c_size_t] * 5 + [dp] * 16 + [ip]
+    oa, ob, va_l, vb_l, ax_l = 3, 2, 5, 4, 7
+    taa = rng.standard_normal((oa, oa, va_l, va_l))
+    taa = 0.5 * (taa - np.swapaxes(taa, 2, 3))
+    tab = rng.standard_normal((oa, ob, va_l, vb_l))
+    tbb = rng.standard_normal((ob, ob, vb_l, vb_l))
+    tbb = 0.5 * (tbb - np.swapaxes(tbb, 2, 3))
+    fa, fb = (
+        rng.standard_normal((ax_l, va_l, va_l)),
+        rng.standard_normal((ax_l, vb_l, vb_l)),
+    )
+    ra, rb = (
+        rng.standard_normal((ax_l, va_l, va_l)),
+        rng.standard_normal((ax_l, vb_l, vb_l)),
+    )
+    braa, brab, brbb = (rng.standard_normal(x.shape) for x in (taa, tab, tbb))
+    r2aa, r2ab, r2bb = (np.zeros_like(x) for x in (taa, tab, tbb))
+    btaa, btab, btbb = (np.zeros_like(x) for x in (taa, tab, tbb))
+    nf_l = ctypes.c_int(-1)
+    assert (
+        lib.gpu_df_ladder(
+            oa,
+            ob,
+            va_l,
+            vb_l,
+            ax_l,
+            _dptr(taa),
+            _dptr(tab),
+            _dptr(tbb),
+            _dptr(fa),
+            _dptr(fb),
+            _dptr(ra),
+            _dptr(rb),
+            _dptr(braa),
+            _dptr(brab),
+            _dptr(brbb),
+            _dptr(r2aa),
+            _dptr(r2ab),
+            _dptr(r2bb),
+            _dptr(btaa),
+            _dptr(btab),
+            _dptr(btbb),
+            ctypes.byref(nf_l),
+        )
+        == 0
+        and nf_l.value == 0
+    )
+    eri_ab = np.einsum("Pae,Pbf->abef", fa, rb)
+    assert np.allclose(
+        r2ab, np.einsum("ijef,abef->ijab", tab, eri_ab), rtol=1e-12, atol=1e-12
+    )
+    lhs = float(np.sum(braa * r2aa) + np.sum(brab * r2ab) + np.sum(brbb * r2bb))
+    rhs = float(np.sum(btaa * taa) + np.sum(btab * tab) + np.sum(btbb * tbb))
+    assert np.isclose(lhs, rhs, rtol=1e-12, atol=1e-12)
+
+    # 4. #3206 Focal linear energy & nuclear force combiner on real GPU!
+    lib.gpu_focal_combine.argtypes = [ctypes.c_size_t] * 2 + [dp] * 5 + [ip]
+    nc, nx = 8, 27
+    w_f, e_f, f_f = (
+        rng.standard_normal(nc),
+        rng.standard_normal(nc),
+        rng.standard_normal((nc, nx)),
+    )
+    te_o, tf_o, nf_f = ctypes.c_double(0.0), np.zeros(nx), ctypes.c_int(-1)
+    assert (
+        lib.gpu_focal_combine(
+            nc,
+            nx,
+            _dptr(w_f),
+            _dptr(e_f),
+            _dptr(f_f),
+            ctypes.byref(te_o),
+            _dptr(tf_o),
+            ctypes.byref(nf_f),
+        )
+        == 0
+        and nf_f.value == 0
+    )
+    assert np.isclose(te_o.value, float(np.dot(w_f, e_f)), rtol=1e-14)
+    assert np.allclose(tf_o, w_f @ f_f, rtol=1e-14, atol=1e-14)

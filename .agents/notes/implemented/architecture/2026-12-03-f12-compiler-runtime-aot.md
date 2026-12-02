@@ -39,22 +39,40 @@ with the concurrent `#2227` runtime/SCF/response/CLI migration.
      diagonal trace VJPs), `power`, and `scaled_bilinear` with checked runtime
      arena queries (`*_arena_elements`) and exact work counts
      (`*_contraction_work`).
-2. **Compiler-owned F12 algebra + automatic differentiation across `#3199`–`#3202`**:
-   - `#3199`: `mp2/f12_cabs_singles.py` & `tensor/robust_density_fit.py`
-     (variational CABS singles Lagrangian, canonical solve, automatic stationary
-     `dE/dF` VJP, extended DF-Fock primal + VJP).
+2. **Compiler-owned F12 algebra + automatic differentiation across `#3199`–`#3206`**:
+   - `#3199`: `mp2/f12_cabs_singles.py`, `tensor/robust_density_fit.py`,
+     `method/canonical_frame_response.py`, `mp2/f12_frame_response.py`, and
+     `mp2/f12_density_fitting.py` (variational CABS singles Lagrangian,
+     canonical solve, automatic stationary `dE/dF` VJP, extended DF-Fock
+     primal + VJP, full-rank/kernel CABS projector metric pullbacks, AO→MO
+     F12 transforms + VJP, and Coulomb-metric implicit fit response).
    - `#3200`: `common/f12_spin.py`, `mp2/f12_pairs.py`, `mp2/f12_molecular_pair.py`,
-     `mp2/f12_unrestricted.py`, `mp2/f12_opposite_spin.py` (symbolic `slice` +
-     `scatter_add` replacing static compile-time masks so opposite-spin RHF/UHF
-     kernels compile for arbitrary runtime orbital shapes).
-   - `#3201`: `cc/f12_residual.py` (pair-tiled CCSD-F12b `V` tile, geminal
-     back-coupling, fixed-pair CC residual/energy, automatic Lambda-transpose
-     and source-pullback VJPs, with `assert_virtual_bounded` enforcing `<= 2`
-     virtual indices on every prepared primal and VJP intermediate).
-   - `#3202`: `cc/tplus.py` (Kállay `(T+)` Eq. 12–13 using `scaled_bilinear` so
-     extreme `M_i**2` scales never underflow/overflow) and
-     `cc/explicit_triples_stationary.py` (full 5-action stationary bundle:
-     primal, `residual_jvp`, `residual_vjp`, `lambda_rhs`, `parameter_vjp`).
+     `mp2/f12_unrestricted.py`, `mp2/f12_opposite_spin.py`,
+     `mp2/f12_occupied_pair_overlap.py`, `mp2/f12_unrestricted_reference.py`,
+     and `mp2/f12_unrestricted_force.py` (symbolic `slice` + `scatter_add`
+     replacing static compile-time masks; multi-occupied V/X + VJP; coupled
+     DF-UHF orbital Hessian action and transposed symmetric nuclear AO weights).
+   - `#3201`: `cc/f12_residual.py`, `cc/f12_geminal_energy.py`,
+     `cc/f12_factor_response.py`, `cc/uccsd_f12_sources.py`,
+     `cc/uccsd_f12_quadratic.py`, `cc/uccsd_coulomb_blocks.py`,
+     `cc/uccsd_df_virtual_ladder.py`, `cc/uccsd_rhf_virtual_pairs.py`, and
+     `cc/uccsd_uhf_virtual_panels.py` (RHF/UHF pair-tiled CCSD-F12b sources,
+     batched OBS W projection, symbolic-slice strong-orthogonality quadratic
+     B/X + VJP, and virtual-bounded DF virtual ladders/panels with
+     `assert_virtual_bounded` enforcing `<= 2` virtual indices on every
+     prepared primal and VJP intermediate).
+   - `#3202`: `cc/tplus.py` (Kállay `(T+)` Eq. 12–13 using `scaled_bilinear`),
+     `cc/explicit_triples_stationary.py` (full 5-action stationary bundle),
+     and `cc/explicit_triples_spin.py` (spin-conserving exterior-product
+     coordinates for 0..3 complementary CABS legs).
+   - `#3205`: `mp2/ordinary_df_factors.py` (dynamic `frozen` / CV-active
+     ordinary DF factors + VJP) and `mp2/unrestricted_df_response.py`
+     (zero-JIT AOT spin-resolved DF-UMP2/RMP2 ΔCV energy, pair partition, and
+     moving-frame force cotangents).
+   - `#3206`: `method/f12_focal_extrapolation.py` (componentwise exponential
+     HF+CABS & power-law correlation weights, 4th-order Richardson force check,
+     same-root CABS-rank/subspace admission guard, and AOT linear energy/force
+     combiner).
 3. **Strict `#2227` non-conflict boundary**:
    - All work lives exclusively in additive compiler modules, tests, fixtures,
      and notes. Shared runtime, SCF, response solver, calculator, CLI, and
@@ -113,13 +131,17 @@ with the concurrent `#2227` runtime/SCF/response/CLI migration.
     `test_f12_df_integrals.py`, `test_f12_contracted_integrals.py`, including
     all 108 primitive rows through `ggh` and all 72 contracted shell rows
     through pure `g`): `23 passed` (`cuda-fp64`).
-  - `#3199`–`#3202` real-GPU cuBLAS execution parity
-    (`test_f12_cuda_gpu_parity.py`, `device_nonfinite_flag == 0`): CABS
-    singles + stationary `dE/dF` VJP on Psi4 1.11 `water_df` (`< 1e-12 Eh`),
-    MP2-F12/3C(FIX) H₂ molecular DF primal + 4-source GPU FD (`< 1e-12 Eh`),
-    Dunlap robust DF on Psi4 1.11 Water (`aux=198, ri=158`, `< 1e-13`),
-    CCSD-F12b V tile primal + VJP (`< 1e-12`), and `(T+)` including extreme
-    `1e-180`/`1e180` `scaled_bilinear` device arithmetic (`< 1e-14`).
+  - `#3199`–`#3206` real-GPU cuBLAS execution parity
+    (`test_f12_cuda_gpu_parity.py`, `2 passed`, `device_nonfinite_flag == 0`):
+    CABS singles + stationary `dE/dF` VJP on Psi4 1.11 `water_df`
+    (`< 1e-12 Eh`), MP2-F12/3C(FIX) H₂ molecular DF primal + 4-source GPU FD
+    (`< 1e-12 Eh`), Dunlap robust DF on Psi4 1.11 Water (`aux=198, ri=158`,
+    `< 1e-13`), DF-UHF nuclear direction/weights transpose identity (`< 1e-12`),
+    CCSD-F12b V tile primal + VJP (`< 1e-12`), virtual-bounded DF virtual
+    ladder primal + tau VJP vs explicit 4-virtual ERI (`< 1e-12`), `(T+)`
+    including extreme `1e-180`/`1e180` `scaled_bilinear` device arithmetic
+    (`< 1e-14`), `#3205` ordinary DF-UMP2 ΔCV response + GPU FD (`< 1e-13` /
+    `< 1e-8`), and `#3206` focal linear energy & force combiner (`< 1e-14`).
 
 ## Consequences
 
