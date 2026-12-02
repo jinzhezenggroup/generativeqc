@@ -14,7 +14,6 @@
 #include "dft/cuda_stationary_capacity.hpp"
 #include "dft/global_hybrid_fock.hpp"
 #include "dft/nonlocal_correlation/vv10_runtime.hpp"
-#include "dft/r2scan_rvv10_model.hpp"
 #include "methods/dft_method.hpp"
 #include "methods/dft_method_preparation.hpp"
 #include "methods/method.hpp"
@@ -46,10 +45,7 @@ class CudaKsHostInventory {
     const auto& fock = options.resolved_fock_build->spec;
     const auto exact = scf::FockApproximation::Exact;
     r2scan_rvv10_ = plan.nonlocal_correlation && !plan.range_exchange &&
-                    dft::r2scan_rvv10_model_matches(plan.semilocal_family, plan.nonlocal_parameters,
-                                                    options.semilocal_exchange_scale,
-                                                    options.semilocal_correlation_scale,
-                                                    plan.full_range_exchange != 0.0);
+                    methods::detail::cuda_ks_r2scan_rvv10_model_matches(plan, options);
     wb97mv_ = plan.semilocal_family == dft::SemilocalFamily::Wb97mv && plan.range_exchange &&
               plan.nonlocal_correlation && plan.full_range_exchange == 0.0 &&
               plan.range_omega > 0.0 && options.semilocal_exchange_scale == 1.0 &&

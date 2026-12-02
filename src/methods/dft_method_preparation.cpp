@@ -270,6 +270,13 @@ bool ks_is_unrestricted(const NativeKsExecutionPlan& plan) noexcept {
   return plan.spin_channels == 2;
 }
 
+bool cuda_ks_r2scan_rvv10_model_matches(const NativeKsExecutionPlan& plan,
+                                        const scf::ScfOptions& options) noexcept {
+  return dft::r2scan_rvv10_model_matches(
+      plan.semilocal_family, plan.nonlocal_parameters, options.semilocal_exchange_scale,
+      options.semilocal_correlation_scale, plan.full_range_exchange != 0.0);
+}
+
 bool cuda_ks_fitted_host_eligible(const generativeqc_method_descriptor& descriptor,
                                   const NativeKsExecutionPlan& plan,
                                   const scf::ScfOptions& options) noexcept {
