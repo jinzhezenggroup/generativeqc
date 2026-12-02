@@ -1,0 +1,37 @@
+{
+ "schema": "t1x-dft-pilot-reference-sites/1",
+ "note": "Packages on the GPU4PySCF arm PYTHONPATH ahead of the base environment. The run summaries record the versions imported at run time.",
+ "gpu4pyscf_1.9.0_reference_site": {
+  "path": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/h100-portability/20261030-h100-production-15ab-2241/reference-site",
+  "packages": {
+   "cffi": "2.0.0",
+   "cupy_cuda12x": "13.4.1",
+   "cutensor_cu12": "2.2.0",
+   "dftd4": "4.2.0",
+   "gpu4pyscf_cuda12x": "1.9.0",
+   "gpu4pyscf_libxc_cuda12x": "0.8.1",
+   "pycparser": "2.23"
+  }
+ },
+ "gpu4pyscf_1.9.3_override_site": {
+  "path": "/inspire/hdd/global_user/czxs25220150/projects/GenerativeQC/dft-t1x-20261201/g4p-193/site",
+  "packages": {
+   "gpu4pyscf_cuda12x": "1.9.3",
+   "gpu4pyscf_libxc_cuda12x": "0.8.1"
+  },
+  "wheel_sha256": "b794295cd645126e602642334b7d26e5d11b4d94bd5d9eedd1ac918ff87c6784",
+  "pypi_latest_gpu4pyscf_libxc_cuda12x_on_2026-12-01": "0.9.0"
+ },
+ "base_environment": {
+  "pyscf": "2.14.0",
+  "numpy": "2.2.6",
+  "cupy-cuda12x": "13.6.0 (shadowed by the reference site for the GPU4PySCF arm)",
+  "gpu4pyscf-cuda12x": "1.8.1 (shadowed by the reference site)"
+ },
+ "run_time_versions_gpu4pyscf_arm": {
+  "gpu4pyscf": "1.9.0 or 1.9.3 as configured",
+  "pyscf": "2.14.0",
+  "cupy": "13.4.1",
+  "cuda_runtime": 12080
+ }
+}

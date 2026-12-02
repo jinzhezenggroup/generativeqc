@@ -1,0 +1,74 @@
+[
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 40.14753866195679,
+  "start_unix": 1796174064.9107392,
+  "cache": "empty",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C2H2N4/rxn0834",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 210.32682466506958,
+  "start_unix": 1796174105.0595627,
+  "cache": "empty",
+  "arm_process_index": 0
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 221.1113030910492,
+  "start_unix": 1796174315.3871336,
+  "cache": "empty",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C4H6O2/rxn4050",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 42.774937868118286,
+  "start_unix": 1796174536.4991322,
+  "cache": "empty",
+  "arm_process_index": 1
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 45.38059449195862,
+  "start_unix": 1796174579.2748413,
+  "cache": "empty",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C5H10O2/rxn5719",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 202.50614213943481,
+  "start_unix": 1796174624.6562495,
+  "cache": "empty",
+  "arm_process_index": 2
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gpu4pyscf:direct",
+  "returncode": 0,
+  "wall_seconds": 194.26904225349426,
+  "start_unix": 1796174827.163369,
+  "cache": "empty",
+  "arm_process_index": 3
+ },
+ {
+  "stream": "C6H12O/rxn5941",
+  "arm": "gpu4pyscf:df",
+  "returncode": 0,
+  "wall_seconds": 46.78411054611206,
+  "start_unix": 1796175021.4332054,
+  "cache": "empty",
+  "arm_process_index": 3
+ }
+]

@@ -106,6 +106,17 @@ XC integration (`protocol/g4p_direct_profile.py`,
 `tune/quick6/g4p-direct-profile-*.json`). Eight math threads do not change
 it. A Direct ratio is quoted with this sentence.
 
+Reference program release. The tune work used GPU4PySCF 1.9.0 (PySCF 2.14.0,
+CuPy 13.4.1; `build-1cb7b7b16/reference-sites.json`). PyPI carried 1.9.3 on
+2026-12-01. On four tune streams (88 structures, default thresholds, level
+3) 1.9.3 against 1.9.0 changed the mean seconds per structure by +0.6% (DF)
+and +1.1% (Direct) for ωB97X and by −3.6% and +1.0% for B3LYP, with the same
+cycle counts, energies equal to 2e-12 Eh and forces to 5e-8 Eh/Bohr
+(`tune/quick7/`). Its release notes list no change to the exact-exchange
+build. **Open**: the measure block uses the latest GPU4PySCF release on PyPI
+on the day it starts, installed fresh with its resolved dependencies, and
+this file records the versions.
+
 Grid level: level 3 is the primary condition and level 5 a second condition
 fixed in advance. Both are run in full on the measure block with the same
 arms, and the throughput ratios and the differences between the engines are
@@ -216,7 +227,12 @@ time and is not recomputed with other settings.
 
 **Open**: G3 and G4 thresholds, set from the tune block (which includes
 separated-fragment products) separately for grid levels 3 and 5 and frozen in
-`stream/gates-measure-l3.json` and `stream/gates-measure-l5.json`.
+`stream/gates-measure-l3.json` and `stream/gates-measure-l5.json`. The net
+torque is a property of the grid, not of the engine: on the same structures
+the two engines agree in it to 1e-6 Eh. Tune maxima so far: net force
+5e-12 Eh/Bohr in every run; net torque at level 3, 9.5e-4 Eh (ωB97X,
+GPU4PySCF, 95 structures) and 5.7e-4 (B3LYP, both engines, 275); at level 5,
+1.7e-4 (ωB97X, GPU4PySCF, 95) and 3.0e-5 (B3LYP, both engines, 95).
 
 ## Estimates (`stream/stream_analyze.py`)
 
@@ -238,6 +254,13 @@ streams within bins, with the same resampled streams for both engines.
 The chain sampled → returned → converged → QC-passed, P50 and P90 steady
 seconds, peak device memory and failures are reported per arm and bin. Peak
 device memory is reported for both arms of both engines.
+
+Peak memory is read from device-wide `nvidia-smi` samples, so each stream
+needs the GPU to itself. On the tune block GenerativeQC Direct sat near 20 GB
+in every stream and GenerativeQC DF near 2 GB, with one exception: the
+ωB97M-V DF stream `C6H12O/rxn5941` rose from 2.3 to 13.4 GB at one structure
+and stayed there, in each of three runs, with unchanged results
+(`tune/quick6/memory-by-structure-*.txt`). The cause was not traced.
 
 ## Accuracy
 
