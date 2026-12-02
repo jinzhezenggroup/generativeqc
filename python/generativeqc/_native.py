@@ -103,6 +103,10 @@ XC_EXECUTION_DEVICE_FUSED = 0
 XC_EXECUTION_HOST_UNFUSED = 1
 BASIS_CARTESIAN = 0
 BASIS_SPHERICAL = 1
+
+AUXILIARY_ROLE_CORRELATION = 1
+AUXILIARY_ROLE_KS = 2
+AUXILIARY_ROLE_SCF = 3
 D3_DAMPING_BJ = 1
 D3_DAMPING_ZERO = 2
 D4_PROFILE_STANDARD_EEQ = 1
@@ -1674,6 +1678,17 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             void_pp,
         ]
         library.generativeqc_system_create_basis_template_v1.restype = ctypes.c_int
+    if hasattr(library, "generativeqc_system_create_basis_template_auxiliary_v1"):
+        library.generativeqc_system_create_basis_template_auxiliary_v1.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(SystemDescriptor),
+            ctypes.POINTER(BasisTemplateDescriptor),
+            ctypes.c_uint32,
+            void_pp,
+        ]
+        library.generativeqc_system_create_basis_template_auxiliary_v1.restype = (
+            ctypes.c_int
+        )
     for name in (
         "generativeqc_correlation_auxiliary_system_create_v1",
         "generativeqc_ks_auxiliary_system_create_v1",

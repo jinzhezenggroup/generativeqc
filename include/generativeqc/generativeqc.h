@@ -3067,6 +3067,36 @@ GENERATIVEQC_API generativeqc_status generativeqc_system_create_bundled(
 GENERATIVEQC_API generativeqc_status generativeqc_system_create_basis_template_v1(
     generativeqc_context* context, const generativeqc_system_descriptor* descriptor,
     const generativeqc_basis_template_descriptor_v1* basis, generativeqc_system** system);
+
+/** Distinct source-only DF auxiliary handle roles; handles cannot be substituted as orbital
+ * bases or across incompatible consumer roles. */
+enum {
+  GENERATIVEQC_AUXILIARY_ROLE_CORRELATION = 1,
+  GENERATIVEQC_AUXILIARY_ROLE_KS = 2,
+  GENERATIVEQC_AUXILIARY_ROLE_SCF = 3
+};
+
+/** @native-contract generativeqc_system_create_basis_template_auxiliary_v1
+ * @behavior Expand element-local general contractions into a role-tagged source-only DF
+ * auxiliary system without Python shell/primitive expansion. Preserves distinct correlation,
+ * KS, and SCF auxiliary handle roles and angular limits.
+ * @inputs Live context, full-size current-ABI system and ECP-free basis-template descriptors
+ * (with zero shell/primitive pointers/counts), a valid GENERATIVEQC_AUXILIARY_ROLE_* value,
+ * and a nonnull system output pointer.
+ * @outputs Publishes a newly owned source-only auxiliary system on success; release with
+ * generativeqc_system_destroy. Failures leave *system unchanged (NULL after initialization).
+ * @lifetime Borrows all descriptor arrays synchronously; the returned handle owns detached
+ * normalized basis data.
+ * @errors ABI_MISMATCH for header versions; INVALID_ARGUMENT for unknown auxiliary_role,
+ * ECP terms on an auxiliary basis, malformed inputs, or physical validation failure;
+ * NOT_IMPLEMENTED for unsupported angular limits; OUT_OF_MEMORY on allocation failure.
+ * @execution Synchronous serialized context use; no files, network, Python, or compiler work.
+ * @units Coordinates and Gaussian exponents use the existing system_create atomic units.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_system_create_basis_template_auxiliary_v1(
+    generativeqc_context* context, const generativeqc_system_descriptor* descriptor,
+    const generativeqc_basis_template_descriptor_v1* basis, uint32_t auxiliary_role,
+    generativeqc_system** system);
 /** @native-contract generativeqc_builtin_basis_count_v1
  * @behavior Count immutable AOT basis names shared with the native CLI.
  * @inputs No arguments or context are required.
@@ -3145,6 +3175,26 @@ generativeqc_builtin_basis_query_v1(const generativeqc_builtin_basis_descriptor_
 GENERATIVEQC_API generativeqc_status generativeqc_system_create_builtin_basis_v1(
     generativeqc_context* context, const generativeqc_builtin_basis_descriptor_v1* descriptor,
     generativeqc_system** system);
+
+/** @native-contract generativeqc_system_create_builtin_auxiliary_v1
+ * @behavior Materialize a named shared AOT basis into a role-tagged source-only DF auxiliary
+ * system through the existing role-specific normalization owners without Python expansion.
+ * @inputs Live context, versioned builtin basis descriptor, a valid
+ * GENERATIVEQC_AUXILIARY_ROLE_* value, and a disjoint nonnull system output slot. Optional
+ * checksum binds exact pack contents; maximum_expansion_bytes bounds raw expansion buffers.
+ * @outputs Publishes a newly owned source-only auxiliary handle on complete success only;
+ * refusal preserves the caller output slot. Release with generativeqc_system_destroy.
+ * @lifetime Descriptor/atom/name/checksum buffers are borrowed synchronously; the returned
+ * handle owns detached normalized data.
+ * @errors ABI_MISMATCH for record versions; INVALID_ARGUMENT for unknown auxiliary_role,
+ * malformed/aliased inputs, checksum mismatch, or validation failure; NOT_IMPLEMENTED for
+ * unsupported angular limits; OUT_OF_MEMORY below raw expansion capacity or allocation failure.
+ * @execution Synchronous serialized context use; constructs metadata only, never integrals.
+ * @units Coordinates are Bohr, Gaussian exponents inverse Bohr squared.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_system_create_builtin_auxiliary_v1(
+    generativeqc_context* context, const generativeqc_builtin_basis_descriptor_v1* descriptor,
+    uint32_t auxiliary_role, generativeqc_system** system);
 
 /** Release a system; prepared consumers retain their own copied system data. */
 /** @native-contract generativeqc_system_destroy
