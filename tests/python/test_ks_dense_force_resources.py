@@ -157,9 +157,7 @@ def test_energy_only_replay_cannot_claim_dense_force_admission() -> None:
     calculator = Calculator(**options, resource_budget=cap)
     with calculator.prepare_batch([HE]) as batch:
         assert batch.execute(strict=True).items[0].forces is None
-        with pytest.raises(
-            MemoryError, match="forces exceed the prepared resource budget"
-        ):
+        with pytest.raises(NotImplementedError, match="energy-only resource plans"):
             batch.execute(strict=True, properties=FORCES)
         assert batch.execute(strict=True).items[0].forces is None
     with calculator.prepare_batch([HE], ks_export=False) as batch:

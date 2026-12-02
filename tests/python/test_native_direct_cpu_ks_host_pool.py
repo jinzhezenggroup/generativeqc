@@ -1,5 +1,9 @@
 """The Direct CPU KS owner leases its admitted native host inventory."""
 
+import json
+import os
+import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -9,6 +13,7 @@ from generativeqc import (
     Calculator,
     GridSpec,
     HostResources,
+    InitialGuessSpec,
     KsOptions,
     _named_ks,
     _native,
@@ -233,11 +238,20 @@ def test_direct_cpu_hybrid_explicit_unshared_energy_keeps_default_replay(
         with pytest.raises(NotImplementedError, match="energy-only resource plans"):
             batch.execute(properties=("energy", "forces"))
     if automatic_seed:
-        with HostResources(exact) as pool:
-            with pytest.raises(NotImplementedError, match="shared host lease requires"):
+        with HostResources(exact - 1) as short:
+            with pytest.raises(MemoryError, match="host capacity"):
                 calculator.prepare_batch(
-                    [H2], resource_plan=energy, host_resources=pool
+                    [H2], resource_plan=energy, host_resources=short
                 )
+            assert short.snapshot().owner_count == 0
+        with HostResources(exact) as pool:
+            with calculator.prepare_batch(
+                [H2], resource_plan=energy, host_resources=pool
+            ) as seeded_batch:
+                live = pool.snapshot()
+                assert live.owner_count == 1
+                assert live.retained_bytes + live.workspace_bytes == exact
+                assert seeded_batch.execute(strict=True).items[0].forces is None
             assert pool.snapshot().owner_count == 0
 
 
@@ -255,9 +269,7 @@ def test_direct_cpu_ks_host_admission_rejects_unlisted_method() -> None:
         [H2], properties=("energy",)
     ).require_feasible()
     with HostResources(plan.peak_bytes["host"]) as pool:
-        with pytest.raises(
-            NotImplementedError, match="named all-electron Direct CPU KS"
-        ):
+        with pytest.raises(NotImplementedError, match="qualified named Direct CPU KS"):
             calculator.prepare_batch([H2], resource_plan=plan, host_resources=pool)
         assert pool.snapshot().owner_count == 0
 
@@ -281,3 +293,514 @@ def test_missing_direct_cpu_host_symbol_does_not_fall_back() -> None:
             host_resources=object(),
             cpu_direct_host_budget=(1, _native.PROPERTY_ENERGY),
         )
+
+
+def _resolve_cli(calculator: Calculator) -> Path | None:
+    library_path = Path(str(calculator._library._name)).resolve()
+    candidates = [library_path.parent / "generativeqc"]
+    prefix = os.environ.get("GENERATIVEQC_INSTALLED_PREFIX")
+    if prefix:
+        candidates.append(Path(prefix) / "bin" / "generativeqc")
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _python_free_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env["PATH"] = "/nonexistent"
+    env["PYTHONPATH"] = "/nonexistent"
+    env["PYTHONHOME"] = "/nonexistent"
+    return env
+
+
+@pytest.mark.parametrize(
+    ("method", "charge", "multiplicity"),
+    (
+        ("pbe-d3(bj)-rks", 0, 1),
+        ("pbe-d3(0)-rks", 0, 1),
+        ("pbe0-d3(bj)-rks", 0, 1),
+        ("b3lyp-d3(bj)-uks", 1, 2),
+        ("pbe-d4(bj-eeq-atm)-rks", 0, 1),
+        ("pbe0-d4(bj-eeq-atm)-rks", 0, 1),
+        ("b3lyp-d4(bj-eeq-atm)-uks", 1, 2),
+    ),
+)
+def test_direct_cpu_ks_d3_and_d4_host_lease_and_cli_parity(
+    method: str,
+    charge: int,
+    multiplicity: int,
+    tmp_path: Path,
+) -> None:
+    """Named Direct CPU D3 and D4 bind electronic and correction owners in one lease."""
+    calc = Calculator(
+        method=method,
+        basis="sto-3g",
+        device="cpu",
+        density_fitting="none",
+        initial_guess=None,
+        ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+        screening_tolerance=1e-14,
+    )
+    inputs = {"charges": [charge], "multiplicities": [multiplicity]}
+    energy_plan = calc.estimate_resources(
+        [H2], properties=("energy",), **inputs
+    ).require_feasible()
+    force_plan = calc.estimate_resources(
+        [H2], properties=("energy", "forces"), **inputs
+    ).require_feasible()
+    exact_e = energy_plan.peak_bytes["host"]
+    exact_f = force_plan.peak_bytes["host"]
+
+    with HostResources(exact_e) as pool:
+        with calc.prepare_batch(
+            [H2], resource_plan=energy_plan, host_resources=pool, **inputs
+        ) as batch:
+            assert (
+                pool.snapshot().retained_bytes + pool.snapshot().workspace_bytes
+                == exact_e
+            )
+            item_e = batch.execute(strict=True, properties=("energy",)).items[0]
+            with pytest.raises(NotImplementedError, match="energy-only resource plans"):
+                batch.execute(strict=True, properties=("energy", "forces"))
+        assert pool.snapshot().owner_count == 0
+
+    with HostResources(exact_f - 1) as short:
+        with pytest.raises(MemoryError, match="host capacity"):
+            calc.prepare_batch(
+                [H2], resource_plan=force_plan, host_resources=short, **inputs
+            )
+        assert short.snapshot().owner_count == 0
+
+    with HostResources(exact_f) as pool:
+        with calc.prepare_batch(
+            [H2], resource_plan=force_plan, host_resources=pool, **inputs
+        ) as batch:
+            assert (
+                pool.snapshot().retained_bytes + pool.snapshot().workspace_bytes
+                == exact_f
+            )
+            item_f = batch.execute(strict=True, properties=("energy", "forces")).items[
+                0
+            ]
+            assert item_f.energy == pytest.approx(item_e.energy, abs=1e-11)
+        assert pool.snapshot().owner_count == 0
+
+    # Independent finite-difference force verification (ensures correction is added once).
+    step = 2e-4
+    coords = np.asarray([pos for _, pos in H2], dtype=np.float64)
+    energies = []
+    for delta in (step, -step):
+        displaced = coords.copy()
+        displaced[1, 2] += delta
+        atoms = tuple((1, tuple(row)) for row in displaced)
+        energies.append(
+            calc.singlepoint(
+                atoms, charge=charge, multiplicity=multiplicity, properties=("energy",)
+            ).energy
+        )
+    fd_force = -(energies[0] - energies[1]) / (2.0 * step)
+    assert item_f.forces[1, 2] == pytest.approx(fd_force, abs=2e-6)
+
+    cli = _resolve_cli(calc)
+    if cli is None:
+        pytest.skip("native CLI executable not present beside loaded library")
+    xyz = tmp_path / "h2.xyz"
+    xyz.write_text("2\nBohr\nH 0 0 -0.7\nH 0 0 0.7\n", encoding="utf-8")
+    args = [
+        str(xyz),
+        "--units",
+        "bohr",
+        "--method",
+        method,
+        "--basis",
+        "sto-3g",
+        "--charge",
+        str(charge),
+        "--multiplicity",
+        str(multiplicity),
+        "--grid-radial-points",
+        "12",
+        "--grid-polar-points",
+        "6",
+        "--grid-azimuth-points",
+        "12",
+        "--energy-tolerance",
+        "1e-12",
+        "--density-tolerance",
+        "1e-10",
+        "--screening-tolerance",
+        "1e-14",
+        "--forces",
+        "--json",
+    ]
+    env = _python_free_env()
+    cli_plan = json.loads(
+        subprocess.check_output([cli, "resources", *args], env=env, timeout=30)
+    )
+    assert cli_plan["status"] == "feasible"
+    assert cli_plan["peak_bytes"]["host"] == exact_f
+
+    cli_short = subprocess.run(
+        [cli, "run", *args, "--host-bytes", str(exact_f - 1)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert cli_short.returncode != 0
+    assert cli_short.stdout == ""
+
+    cli_exact = json.loads(
+        subprocess.check_output(
+            [cli, "run", *args, "--host-bytes", str(exact_f)], env=env, timeout=30
+        )
+    )
+    assert cli_exact["resource_admission"] == {
+        "modeled_host_peak_bytes": exact_f,
+        "effective_host_limit_bytes": exact_f,
+        "owner": "native-direct-cpu-ks-host-lease-v1",
+    }
+    assert cli_exact["energy_hartree"] == pytest.approx(item_f.energy, abs=1e-11)
+    np.testing.assert_allclose(
+        cli_exact["forces_hartree_per_bohr"], item_f.forces, atol=1e-9, rtol=0
+    )
+
+
+@pytest.mark.parametrize("method", ("pbe-rks", "pbe0-rks", "pbe-d4(bj-eeq-atm)-rks"))
+def test_direct_cpu_ks_packed_eri_host_lease_and_cli_parity(
+    method: str,
+    tmp_path: Path,
+) -> None:
+    """Packed spherical ERIs charge packed bytes into the shared host lease and keep ERI caps."""
+    unpacked = Calculator(
+        method=method,
+        basis="sto-3g",
+        basis_representation="spherical",
+        device="cpu",
+        density_fitting="none",
+        initial_guess=None,
+        ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+        screening_tolerance=1e-14,
+    )
+    ref = unpacked.singlepoint(H2, properties=("energy", "forces"))
+
+    packed_cap = 1 << 20
+    calc = Calculator(
+        method=method,
+        basis="sto-3g",
+        basis_representation="spherical",
+        device="cpu",
+        density_fitting="none",
+        initial_guess=None,
+        cpu_packed_eri_maximum_bytes=packed_cap,
+        ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+        screening_tolerance=1e-14,
+    )
+    plan = calc.estimate_resources(
+        [H2], properties=("energy", "forces")
+    ).require_feasible()
+    exact = plan.peak_bytes["host"]
+
+    with HostResources(exact - 1) as short:
+        with pytest.raises(MemoryError, match="host capacity"):
+            calc.prepare_batch([H2], resource_plan=plan, host_resources=short)
+        assert short.snapshot().owner_count == 0
+
+    with HostResources(exact) as pool:
+        with calc.prepare_batch([H2], resource_plan=plan, host_resources=pool) as batch:
+            live = pool.snapshot()
+            assert live.owner_count == 1
+            assert live.retained_bytes + live.workspace_bytes == exact
+            item = batch.execute(strict=True, properties=("energy", "forces")).items[0]
+        assert pool.snapshot().owner_count == 0
+
+    assert item.energy == pytest.approx(ref.energy, abs=1e-11)
+    np.testing.assert_allclose(item.forces, ref.forces, atol=1e-9, rtol=0)
+
+    cli = _resolve_cli(calc)
+    if cli is None:
+        pytest.skip("native CLI executable not present beside loaded library")
+    xyz = tmp_path / "h2.xyz"
+    xyz.write_text("2\nBohr\nH 0 0 -0.7\nH 0 0 0.7\n", encoding="utf-8")
+    args = [
+        str(xyz),
+        "--units",
+        "bohr",
+        "--method",
+        method,
+        "--basis",
+        "sto-3g",
+        "--representation",
+        "spherical",
+        "--cpu-packed-eri-budget-bytes",
+        str(packed_cap),
+        "--grid-radial-points",
+        "12",
+        "--grid-polar-points",
+        "6",
+        "--grid-azimuth-points",
+        "12",
+        "--energy-tolerance",
+        "1e-12",
+        "--density-tolerance",
+        "1e-10",
+        "--screening-tolerance",
+        "1e-14",
+        "--forces",
+        "--json",
+    ]
+    env = _python_free_env()
+    cli_plan = json.loads(
+        subprocess.check_output([cli, "resources", *args], env=env, timeout=30)
+    )
+    assert cli_plan["status"] == "feasible"
+    assert cli_plan["peak_bytes"]["host"] == exact
+    cli_exact = json.loads(
+        subprocess.check_output(
+            [cli, "run", *args, "--host-bytes", str(exact)], env=env, timeout=30
+        )
+    )
+    assert cli_exact["resource_admission"] == {
+        "modeled_host_peak_bytes": exact,
+        "effective_host_limit_bytes": exact,
+        "owner": "native-direct-cpu-ks-host-lease-v1",
+    }
+    assert cli_exact["energy_hartree"] == pytest.approx(ref.energy, abs=1e-11)
+    np.testing.assert_allclose(
+        cli_exact["forces_hartree_per_bohr"], ref.forces, atol=1e-9, rtol=0
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "representation", "spin", "charge", "multiplicity"),
+    (
+        ("lda-rks", "cartesian", 0, 0, 1),
+        ("pbe-uks", "spherical", 1, 1, 2),
+    ),
+)
+def test_direct_cpu_ks_ecp_host_lease_python_and_cli(
+    method: str,
+    representation: str,
+    spin: int,
+    charge: int,
+    multiplicity: int,
+    tmp_path: Path,
+) -> None:
+    """Uncorrected Direct CPU KS ECP binds exact host leases in Python and CLI."""
+    from test_ecp import fixture
+
+    atoms, basis_record, _mol = fixture(spin=spin, representation=representation)
+    calc = Calculator(
+        method=method,
+        basis=basis_record,
+        basis_representation=representation,
+        device="cpu",
+        density_fitting="none",
+        initial_guess=None,
+        ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+        screening_tolerance=1e-14,
+    )
+    inputs = {"charges": [charge], "multiplicities": [multiplicity]}
+    plan = calc.estimate_resources(
+        [atoms], properties=("energy", "forces"), **inputs
+    ).require_feasible()
+    exact = plan.peak_bytes["host"]
+
+    with HostResources(exact - 1) as short:
+        with pytest.raises(MemoryError, match="host capacity"):
+            calc.prepare_batch(
+                [atoms], resource_plan=plan, host_resources=short, **inputs
+            )
+        assert short.snapshot().owner_count == 0
+
+    with HostResources(exact) as pool:
+        with calc.prepare_batch(
+            [atoms], resource_plan=plan, host_resources=pool, **inputs
+        ) as batch:
+            live = pool.snapshot()
+            assert live.owner_count == 1
+            assert live.retained_bytes + live.workspace_bytes == exact
+            item = batch.execute(strict=True, properties=("energy", "forces")).items[0]
+        assert pool.snapshot().owner_count == 0
+
+    # Independent finite-difference force verification on leased scalar ECP KS.
+    step = 2e-4
+    coords = np.asarray([pos for _, pos in atoms], dtype=np.float64)
+    energies = []
+    for delta in (step, -step):
+        displaced = coords.copy()
+        displaced[1, 2] += delta
+        moved = tuple(
+            (sym, tuple(row)) for (sym, _), row in zip(atoms, displaced, strict=True)
+        )
+        energies.append(
+            calc.singlepoint(
+                moved, charge=charge, multiplicity=multiplicity, properties=("energy",)
+            ).energy
+        )
+    fd_force = -(energies[0] - energies[1]) / (2.0 * step)
+    assert item.forces[1, 2] == pytest.approx(fd_force, abs=5e-6)
+
+    cli = _resolve_cli(calc)
+    if cli is None:
+        pytest.skip("native CLI executable not present beside loaded library")
+    basis_file = tmp_path / "nah_ecp.json"
+    basis_file.write_text(json.dumps(basis_record.to_payload()), encoding="utf-8")
+    xyz = tmp_path / "nah.xyz"
+    lines = [str(len(atoms)), "Bohr"]
+    for sym, (x, y, z) in atoms:
+        label = ("Na" if sym == 11 else "H") if isinstance(sym, int) else sym
+        lines.append(f"{label} {x:.12f} {y:.12f} {z:.12f}")
+    xyz.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    args = [
+        str(xyz),
+        "--units",
+        "bohr",
+        "--method",
+        method,
+        "--basis",
+        str(basis_file),
+        "--representation",
+        representation,
+        "--charge",
+        str(charge),
+        "--multiplicity",
+        str(multiplicity),
+        "--grid-radial-points",
+        "12",
+        "--grid-polar-points",
+        "6",
+        "--grid-azimuth-points",
+        "12",
+        "--energy-tolerance",
+        "1e-12",
+        "--density-tolerance",
+        "1e-10",
+        "--screening-tolerance",
+        "1e-14",
+        "--forces",
+        "--json",
+    ]
+    env = _python_free_env()
+    cli_plan = json.loads(
+        subprocess.check_output([cli, "resources", *args], env=env, timeout=30)
+    )
+    assert cli_plan["status"] == "feasible"
+    assert cli_plan["peak_bytes"]["host"] == exact
+    cli_short = subprocess.run(
+        [cli, "run", *args, "--host-bytes", str(exact - 1)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert cli_short.returncode != 0
+    assert cli_short.stdout == ""
+    cli_exact = json.loads(
+        subprocess.check_output(
+            [cli, "run", *args, "--host-bytes", str(exact)], env=env, timeout=30
+        )
+    )
+    assert cli_exact["resource_admission"] == {
+        "modeled_host_peak_bytes": exact,
+        "effective_host_limit_bytes": exact,
+        "owner": "native-direct-cpu-ks-host-lease-v1",
+    }
+    assert cli_exact["energy_hartree"] == pytest.approx(item.energy, abs=1e-10)
+    np.testing.assert_allclose(
+        cli_exact["forces_hartree_per_bohr"], item.forces, atol=1e-8, rtol=0
+    )
+
+
+@pytest.mark.parametrize("guess", ("minao", "huckel", "auto", "hf"))
+def test_direct_cpu_ks_preliminary_host_lease_and_cli_parity(
+    guess: str,
+    tmp_path: Path,
+) -> None:
+    """Ordinary Direct CPU KS preliminary guesses compose into the native host lease."""
+    calc = Calculator(
+        method="pbe-rks",
+        basis="sto-3g",
+        device="cpu",
+        density_fitting="none",
+        initial_guess="auto" if guess == "auto" else InitialGuessSpec(guess),
+        ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+        screening_tolerance=1e-14,
+    )
+    plan = calc.estimate_resources(
+        [H2], properties=("energy", "forces")
+    ).require_feasible()
+    exact = plan.peak_bytes["host"]
+
+    with HostResources(exact - 1) as short:
+        with pytest.raises(MemoryError, match="host capacity"):
+            calc.prepare_batch([H2], resource_plan=plan, host_resources=short)
+        assert short.snapshot().owner_count == 0
+
+    with HostResources(exact) as pool:
+        with calc.prepare_batch([H2], resource_plan=plan, host_resources=pool) as batch:
+            live = pool.snapshot()
+            assert live.owner_count == 1
+            assert live.retained_bytes + live.workspace_bytes == exact
+            item = batch.execute(strict=True, properties=("energy", "forces")).items[0]
+        assert pool.snapshot().owner_count == 0
+
+    cli = _resolve_cli(calc)
+    if cli is None:
+        pytest.skip("native CLI executable not present beside loaded library")
+    xyz = tmp_path / "h2.xyz"
+    xyz.write_text("2\nBohr\nH 0 0 -0.7\nH 0 0 0.7\n", encoding="utf-8")
+    args = [
+        str(xyz),
+        "--units",
+        "bohr",
+        "--method",
+        "pbe-rks",
+        "--basis",
+        "sto-3g",
+        "--initial-guess",
+        guess,
+        "--grid-radial-points",
+        "12",
+        "--grid-polar-points",
+        "6",
+        "--grid-azimuth-points",
+        "12",
+        "--energy-tolerance",
+        "1e-12",
+        "--density-tolerance",
+        "1e-10",
+        "--screening-tolerance",
+        "1e-14",
+        "--forces",
+        "--json",
+    ]
+    env = _python_free_env()
+    cli_exact = json.loads(
+        subprocess.check_output(
+            [cli, "run", *args, "--host-bytes", str(exact)], env=env, timeout=30
+        )
+    )
+    assert cli_exact["resource_admission"] == {
+        "modeled_host_peak_bytes": exact,
+        "effective_host_limit_bytes": exact,
+        "owner": "native-direct-cpu-ks-host-lease-v1",
+    }
+    assert cli_exact["energy_hartree"] == pytest.approx(item.energy, abs=1e-11)
+    np.testing.assert_allclose(
+        cli_exact["forces_hartree_per_bohr"], item.forces, atol=1e-9, rtol=0
+    )

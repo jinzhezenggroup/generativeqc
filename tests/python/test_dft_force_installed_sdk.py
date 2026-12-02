@@ -246,6 +246,7 @@ def test_installed_products_complete_forces_match_independent_oracle(
         assert cli_result["resource_admission"] == {
             "modeled_host_peak_bytes": host_limit,
             "effective_host_limit_bytes": host_limit,
+            "owner": "native-direct-cpu-ks-host-lease-v1",
         }
     calculator = Calculator(
         method=f"{method}-{'uks' if spin else 'rks'}",

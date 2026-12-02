@@ -1165,14 +1165,22 @@ CpuHostAdmission admit_cpu_host_budget(const RunOptions& options,
   const bool has_ecp =
       !expanded_basis.ecp_terms.empty() ||
       std::ranges::any_of(expanded_basis.core_electrons, [](auto core) { return core != 0; });
-  // The bound 3c graph or the exact ordinary LDA/PBE graph proves the lease's
-  // owner. A public name or the shared PBE spin carrier cannot do so.
+  // The bound 3c graph or an admitted Direct CPU KS catalog identity proves
+  // the lease's owner. A public name or the shared PBE spin carrier cannot.
   const bool direct_graph =
-      program && program->cpu && method_generated::cpu_df_energy_program(program->identity);
+      program && program->cpu &&
+      (method_generated::cpu_df_energy_program(program->identity) ||
+       matches_ks_inventory(
+           program,
+           {"pbe0-rks", "pbe0-uks", "b3lyp-rks", "b3lyp-uks", "pbe-d3(bj)-rks", "pbe-d3(bj)-uks",
+            "pbe-d3(0)-rks", "pbe-d3(0)-uks", "pbe0-d3(bj)-rks", "pbe0-d3(bj)-uks",
+            "b3lyp-d3(bj)-rks", "b3lyp-d3(bj)-uks", "pbe-d4(bj-eeq-atm)-rks",
+            "pbe-d4(bj-eeq-atm)-uks", "pbe0-d4(bj-eeq-atm)-rks", "pbe0-d4(bj-eeq-atm)-uks",
+            "b3lyp-d4(bj-eeq-atm)-rks", "b3lyp-d4(bj-eeq-atm)-uks"}));
+  const bool corrected = bound_3c || (program && program->dispersion.kind != 0);
   const bool direct_ks = (direct_graph || bound_3c) &&
                          options.density_fitting == GENERATIVEQC_DENSITY_FITTING_NONE &&
-                         !options.initial_guess.kind && !options.cpu_packed_eri_bytes &&
-                         !options.nonlocal_grid && !has_ecp;
+                         !options.nonlocal_grid && (!has_ecp || !corrected);
   return {plan.at("peak_bytes").at("host").get<Bytes>(), plan.at("limits").at("host").get<Bytes>(),
           direct_ks ? program : nullptr};
 }

@@ -445,13 +445,31 @@ class PreparedBatch:
             # Implicit calculator budgets also create a plan here; its force
             # authority has the same preparation and replay requirements.
             self._dense_force_plan = native_dense_force_request(request)
-            if (
+            host_budget_requested = (
                 host_resources is not None
+                or (
+                    resource_plan is not None
+                    and resource_plan.budget.host_bytes is not None
+                )
+                or (
+                    calculator._resource_budget is not None
+                    and calculator._resource_budget.host_bytes is not None
+                )
+            )
+            if (
+                host_budget_requested
                 and host_hessian_workspace_bytes is None
                 and not self._cpu_df_plan
                 and calculator._device_name == "cpu"
                 and request.name == "ks"
                 and request.identity.backend == "cpu"
+                and calculator._density_fitting_mode == _native.DENSITY_FITTING_NONE
+                and calculator._precision_mode == _native.PRECISION_FP64
+                and calculator._compiled_user_xc is None
+                and (
+                    calculator._ks_options is None
+                    or not calculator._ks_options.has_nonlocal_correlation
+                )
             ):
                 from ._named_ks import select_named_program
 
@@ -604,15 +622,28 @@ class PreparedBatch:
 
         self._cpu_direct_host_force_plan = "forces" in direct_host_observables
         self._cpu_direct_host_plan = (
-            (host_resources is not None or bound_direct_3c)
+            (
+                host_resources is not None
+                or bound_direct_3c
+                or (
+                    self.resource_plan is not None
+                    and self.resource_plan.budget.host_bytes is not None
+                )
+            )
             and self.resource_plan is not None
             and calculator._device_name == "cpu"
             and request.name == "ks"
             and request.identity.backend == "cpu"
+            and calculator._density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and calculator._precision_mode == _native.PRECISION_FP64
+            and calculator._compiled_user_xc is None
+            and (
+                calculator._ks_options is None
+                or not calculator._ks_options.has_nonlocal_correlation
+            )
             and direct_host_observables
             in (frozenset({"energy"}), frozenset({"energy", "forces"}))
             and not self._cpu_df_plan
-            and not calculator._cpu_packed_eri_maximum_bytes
             and host_hessian_budget is None
             and _hessian_request is None
             and _cold_rks_fock is None
@@ -620,7 +651,7 @@ class PreparedBatch:
             and resource_native_name is not None
             and (
                 not self._cpu_direct_host_force_plan
-                or (self._dense_force_plan and ks_export)
+                or ((self._dense_force_plan or self._packed_force_plan) and ks_export)
             )
         )
         if not self._cpu_direct_host_plan:
@@ -874,9 +905,7 @@ class PreparedBatch:
                     # closes. A caller-supplied shared pool is only borrowed.
                     pool_scope = (
                         HostResources(self.resource_plan.peak_bytes["host"])
-                        if bound_direct_3c
-                        and cpu_direct_host_budget
-                        and host_resources is None
+                        if cpu_direct_host_budget and host_resources is None
                         else nullcontext(host_resources)
                     )
                     with (
@@ -1031,6 +1060,20 @@ class PreparedBatch:
 
                 self._native_dispersion = NativeKsDispersion(self, native_graph)
                 self._intrinsic_dispersion_energy = True
+            elif (
+                self._intrinsic_dispersion_energy
+                and calculator._ks_options is not None
+                and hasattr(self._library, "generativeqc_ks_batch_dispersion_result_v1")
+            ):
+                # Intrinsic native PBE-D4 owns its D4 evaluation inside the C++
+                # batch and subtracts the D4 gradient from native analytic forces;
+                # borrow its native receipt instead of spawning a duplicate
+                # Python D4CorrectionBatch and double-subtracting the gradient.
+                from ._named_ks import NativeKsDispersion
+
+                self._native_dispersion = NativeKsDispersion(
+                    self, calculator._ks_options.method_ir
+                )
             if (
                 calculator._dispersion_method_ir is not None
                 and self._native_dispersion is None
@@ -1999,7 +2042,7 @@ class PreparedBatch:
             and not self._cpu_direct_host_force_plan
         ):
             raise NotImplementedError(
-                "force replay is outside the admitted Direct CPU KS host budget"
+                "energy-only resource plans cannot replay forces outside the admitted Direct CPU KS host budget"
             )
         if compute_forces and self._cpu_hybrid_energy_plan:
             raise NotImplementedError(
