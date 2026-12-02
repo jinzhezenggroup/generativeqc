@@ -121,13 +121,22 @@ def test_d3_second_order_budgets_and_invalid_directions_recover(
         NativeD3SecondOrder(SPEC, NUMBERS, POSITIONS, cache=tmp_path, max_work=1)
     with pytest.raises(MemoryError, match="max_generation_bytes"):
         NativeD3SecondOrder(
+            SPEC,
+            NUMBERS,
+            POSITIONS,
+            cache=tmp_path,
+            compiler=CppCompilerAdapter(Path("c++")),
+            max_generation_bytes=1,
+        )
+    linked_diag = (
+        NativeD3SecondOrder(
             SPEC, NUMBERS, POSITIONS, cache=tmp_path, max_generation_bytes=1
         )
-    linked_workspace = (
-        NativeD3SecondOrder(SPEC, NUMBERS, POSITIONS, cache=tmp_path)
         .hvp(np.zeros_like(POSITIONS))
-        .diagnostics["workspace_bytes"]
+        .diagnostics
     )
+    assert linked_diag["table_generation_reserve_bytes"] == 0
+    linked_workspace = linked_diag["workspace_bytes"]
     bounded = NativeD3SecondOrder(
         SPEC,
         NUMBERS,
