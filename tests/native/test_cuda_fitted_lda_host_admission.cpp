@@ -151,7 +151,7 @@ void test_direct_host_admission_keeps_automatic_incremental_owners() {
   require_direct_host_admission(direct_pbe, true);
 }
 
-void test_direct_host_admission_does_not_expand_to_pbe0() {
+void test_direct_host_admission_includes_exact_pbe0_rks() {
   using namespace generativeqc;
   const std::array<generativeqc_ks_semilocal_component, 2> components{
       {{"GGA_X_PBE", 0.75}, {"GGA_C_PBE", 1.0}}};
@@ -179,14 +179,8 @@ void test_direct_host_admission_does_not_expand_to_pbe0() {
   direct_pbe0.abi_version = GENERATIVEQC_ABI_VERSION;
   direct_pbe0.method = GENERATIVEQC_METHOD_PBE_RKS;
   direct_pbe0.ks_options = &pbe0;
-  try {
-    api::CudaKsHostInventory inventory(direct_pbe0, false);
-  } catch (const methods::MethodError& error) {
-    require(error.status() == GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-            "unexpected host-lease refusal for Direct PBE0");
-    return;
-  }
-  throw std::runtime_error("Direct PBE0 entered the semilocal host-lease domain");
+  // The admitted exact PBE0 RKS composition now shares the Direct lease.
+  api::CudaKsHostInventory inventory(direct_pbe0, false);
 }
 
 }  // namespace
@@ -195,5 +189,5 @@ int main() {
   test_exact_tuple();
   test_fail_closed_variants();
   test_direct_host_admission_keeps_automatic_incremental_owners();
-  test_direct_host_admission_does_not_expand_to_pbe0();
+  test_direct_host_admission_includes_exact_pbe0_rks();
 }

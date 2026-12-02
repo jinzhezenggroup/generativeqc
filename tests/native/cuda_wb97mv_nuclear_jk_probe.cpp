@@ -8,6 +8,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/types.hpp"
@@ -279,7 +280,7 @@ void segmented_table(const char* result, const CudaWb97mvJkShape& shape,
                      std::span<const integrals::CudaOneElectronShell> shells,
                      CudaWb97mvJkOptions options, const CudaWb97mvJkReference& reference,
                      Owner& owner, Storage& storage, double* motion, double* density, double* delta,
-                     const CudaWb97mvJkOutput& output, bool multi_right) {
+                     const CudaWb97mvJkOutput& output, bool multi_right, bool report_launches) {
   const auto coordinates = 3 * shape.atoms;
   const auto panels = shape.spins * shape.nao * shape.nao;
   const auto count = coordinates * (panels + coordinates);
@@ -343,10 +344,9 @@ void segmented_table(const char* result, const CudaWb97mvJkShape& shape,
             "segmentation changed integral or reduction work");
   }
   if (shape.atoms > 1) {
-    require(segmented_work.frozen_owner_segments && segmented_work.frozen_local_fold_launches &&
-                segmented_work.frozen_field_values &&
+    require(segmented_work.frozen_owner_segments && segmented_work.frozen_field_values &&
                 segmented_work.frozen_local_values >= segmented_work.frozen_owner_segments,
-            "spherical d fixture did not use the separate local fold and active-owner segments");
+            "spherical d fixture did not use the local fold and active-owner segments");
   } else {
     require(!segmented_work.component_evaluations && !segmented_work.frozen_owner_segments &&
                 !segmented_work.frozen_mixed_right_lanes &&
@@ -436,13 +436,22 @@ void segmented_table(const char* result, const CudaWb97mvJkShape& shape,
     std::cout << "{\"multi_right_table\":true,\"mixed_lanes\":"
               << segmented_work.frozen_mixed_right_lanes
               << ",\"geometry\":" << segmented_work.primitive_geometry_evaluations
-              << ",\"baseline_geometry\":" << generic_work.primitive_geometry_evaluations << "}\n";
+              << ",\"baseline_geometry\":" << generic_work.primitive_geometry_evaluations;
   } else {
-    std::cout << "{\"segmented_table\":true}\n";
+    std::cout << "{\"segmented_table\":true";
   }
+  if (report_launches) {
+    std::cout << ",\"sweep_launches\":{\"integral\":" << segmented_work.integral_launches
+              << ",\"multi_right\":" << segmented_work.frozen_multi_right_windows
+              << ",\"projection\":" << segmented_work.projection_launches
+              << ",\"separate_fold\":" << segmented_work.frozen_local_fold_launches
+              << ",\"reduction\":" << segmented_work.reduction_launches << '}';
+  }
+  std::cout << "}\n";
 }
 
-void run(const char* source, const char* result, const std::string& cache_mode) {
+void run(const char* source, const char* result, const std::string& cache_mode,
+         bool report_launches) {
   std::ifstream input(source, std::ios::binary);
   const auto header = read<std::uint64_t>(input, 7);
   const bool wide_indexed = cache_mode == "wide-indexed-table";
@@ -602,7 +611,7 @@ void run(const char* source, const char* result, const std::string& cache_mode) 
   }
   if (cache_mode == "segmented-table" || multi_right) {
     segmented_table(result, shape, shells, options, reference, owner, storage, motion, density,
-                    delta, output, multi_right);
+                    delta, output, multi_right, report_launches);
     return;
   }
   CudaWb97mvNuclearJk response;
@@ -902,8 +911,9 @@ void run(const char* source, const char* result, const std::string& cache_mode) 
 }  // namespace
 int main(int argc, char** argv) {
   try {
-    require(argc == 3 || argc == 4, "usage: jk-probe source.bin output.bin [cache-mode]");
-    const std::string mode = argc == 4 ? argv[3] : "resident";
+    require(argc >= 3 && argc <= 5,
+            "usage: jk-probe source.bin output.bin [cache-mode [--sweep-launches]]");
+    const std::string mode = argc >= 4 ? argv[3] : "resident";
     require(mode == "resident" || mode == "streamed" || mode == "budgeted" || mode == "unbatched" ||
                 mode == "batch-budgeted" || mode == "batch-chunked" ||
                 mode == "projection-budgeted" || mode == "tiled" || mode == "resident-cap-tiled" ||
@@ -913,7 +923,11 @@ int main(int argc, char** argv) {
                 mode == "canonical-replay" || mode == "segmented-table" ||
                 mode == "multi-right-table",
             "invalid cache mode");
-    run(argv[1], argv[2], mode);
+    const bool report_launches = argc == 5;
+    require(!report_launches || (std::string_view(argv[4]) == "--sweep-launches" &&
+                                 (mode == "segmented-table" || mode == "multi-right-table")),
+            "--sweep-launches requires segmented-table or multi-right-table");
+    run(argv[1], argv[2], mode, report_launches);
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

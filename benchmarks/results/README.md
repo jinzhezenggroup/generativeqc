@@ -1,5 +1,10 @@
 # Published GPU benchmark artifacts
 
+See the [HF/DFT paper datasets](paper-hfdft-cold3-20261115/README.md)
+and [DF-CCSD(T)/CBS alkane series](cbs-routine-standard-20261025/README.md).
+
+## Other campaigns
+
 The [combined #3064/#3065 RTX 5090 refresh](readme-rtx5090-composed-20261111/README.md)
 retains all 512 fresh HF/DFT E+force calls and both engines' per-pair errors.
 The [H100 counterpart on `46942b9f0`](readme-h100-20261117/README.md) retains the
@@ -85,20 +90,16 @@ paths have no inferred native timings or later scientific qualification.
 
 ## Adding and maintaining evidence
 
-Keep a short, reviewable summary of scope, acceptance thresholds, observed
-results, source/environment identity and reproduction commands beside each
-archive. Full traces, repeated per-node checks, state dumps and historical
-machine scripts belong in checksum-verified external storage, not expanded JSON
-diffs or new source-controlled run bundles. The
-[historical checkout archive](retention-checkout/README.md) documents the retained
-release snapshot and offline Git recovery route.
-Preserve distinct cases, budgets, runs and failures; compression must not
-change original bytes or weaken scientific gates. Keep small test-required
-reference fixtures directly usable, with their provenance and licenses.
+Each archive needs scope, thresholds, results, source/environment identity and
+reproduction commands. Keep bulk traces, node checks, dumps and machine scripts
+in checksum-verified storage, not Git diffs. See the
+[checkout archive](retention-checkout/README.md) for offline Git recovery.
+Preserve cases, budgets, runs and failures; compression must retain original
+bytes and scientific gates. Keep test fixtures usable with provenance and licenses.
 
-For each PR, report implementation, test, and evidence/data line deltas
-separately, plus archive sizes. Record the archive SHA-256, member hashes and
-source commit in a manifest; verify restoration before removing originals.
+In PRs, separate code, test and evidence deltas and report archive sizes. Record
+SHA-256 archive and member hashes and the source commit in a manifest; verify
+recovery before deletion.
 Source identity can use immutable Git commits/blobs instead of duplicate
 source trees, provided all referenced bytes remain recoverable. Run new
 experiments into fresh `build/` directories, never into historical archives.
@@ -149,20 +150,19 @@ homogeneous fixed-topology batch; GPU4PySCF 1.8.1 retains one warm object per
 system and invokes its single-system interface sequentially inside the same
 batch timing boundary.
 
-<!-- BEGIN GENERATED PARITY TABLE -->
-## Current 96/192-AO parity matrix
+## Historical 96/192-AO parity snapshot
 
-This table is generated from the newest clean accepted artifacts with at least five interleaved warm samples per engine. Ordinary and iteration-matched medians are deliberately reported separately.
+This snapshot records VibeQC source `a5473bf`, with five interleaved warm
+samples per engine. The 192-AO batch-4 artifact is retained in Git history.
 
 | AO | Batch | Artifact | Source | Samples | Ordinary VibeQC / GPU4PySCF | Iteration-matched branch | Matched speedup | Max dE | Max dF |
 | ---: | ---: | --- | --- | ---: | ---: | --- | ---: | ---: | ---: |
 | 96 | 1 | [`rtx5090-a5473bf-water-tetramer-def2-svp-spherical-b1`](rtx5090-a5473bf-water-tetramer-def2-svp-spherical-b1.json) | `a5473bf` | 5 | 416.829 ms / 1948.937 ms | 3 | 3.579x | 1.71e-12 Eh | 1.76e-11 Eh/bohr |
 | 96 | 4 | [`rtx5090-a5473bf-water-tetramer-def2-svp-spherical-b4`](rtx5090-a5473bf-water-tetramer-def2-svp-spherical-b4.json.gz) | `a5473bf` | 5 | 1194.954 ms / 7260.944 ms | unavailable (unmatched) | n/a | 3.24e-12 Eh | 1.66e-11 Eh/bohr |
 | 192 | 1 | [`rtx5090-a5473bf-water-octamer-s4-def2-svp-spherical-b1`](rtx5090-a5473bf-water-octamer-s4-def2-svp-spherical-b1.json.gz) | `a5473bf` | 5 | 2495.702 ms / 2219.326 ms | unavailable (unmatched) | n/a | 8.75e-12 Eh | 5.49e-11 Eh/bohr |
-| 192 | 4 | [`rtx5090-a5473bf-water-octamer-s4-def2-svp-spherical-b4`](rtx5090-a5473bf-water-octamer-s4-def2-svp-spherical-b4.json) | `a5473bf` | 5 | 10558.560 ms / 7401.350 ms | unavailable (unmatched) | n/a | 1.27e-11 Eh | 2.44e-10 Eh/bohr |
+| 192 | 4 | [`rtx5090-a5473bf-water-octamer-s4-def2-svp-spherical-b4`](https://github.com/jinzhezenggroup/generativeqc/blob/ba2307029540fd8eb24c56b8c53bbd882a1d601a/benchmarks/results/rtx5090-a5473bf-water-octamer-s4-def2-svp-spherical-b4.json) | `a5473bf` | 5 | 10558.560 ms / 7401.350 ms | unavailable (unmatched) | n/a | 1.27e-11 Eh | 2.44e-10 Eh/bohr |
 
 When a shared branch exists, the speed gate uses its iteration-matched median. Otherwise the ordinary median is explicitly labeled unmatched and remains a timing observation rather than a parity claim.
-<!-- END GENERATED PARITY TABLE -->
 
 ## Issue #41 384-AO direct parity
 

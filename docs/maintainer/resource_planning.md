@@ -108,7 +108,12 @@ a whole-endpoint budget still needs to cover every admitted seed.
 
 With an already-loaded library exposing `generativeqc_resource_compose_v1`,
 runtime `plan_resources(..., library=library)`, calculator estimation and
-budgeted preparation use the shared C++ resource composition engine. The native
+budgeted preparation use the shared C++ resource composition engine. Overlapped
+derivative headroom uses the companion native transactions
+`generativeqc_resource_compose_host_workspace_v1` (CPU Hessian/HVP) and
+`generativeqc_resource_compose_device_workspace_v1` (CUDA Hessian/HVP, including
+wide opt-in ceiling lifting across aggregate and per-device effective limits),
+failing closed if the selected library lacks the required query. The native
 CLI uses that same owner for effective caps, peak accounting and supported
 alternative selection; its `composition_inventory` metadata identifies the
 engine separately from the CLI's endpoint-inventory scope.
@@ -605,12 +610,13 @@ these four method names. CPU estimation requires no native library; CUDA
 estimation uses allocation-owned shape queries without constructing a context,
 quadrature, AO matrix, integral or eigensolver. Native KS inventory v1 supports
 the ordinary-stream solver above 16 AOs and up to 64 DIIS entries, subject to
-checked native launch dimensions. It declares the current immutable GridSpec-v1
-(48 radial, 16 polar, 32 azimuth by default), XC tile, functional/domain policy,
-basis/charge/spin, numerical controls, backend and CUDA binary identity.
-`ks_options=KsOptions(...)` uses the selected grid/radii/tile in both the
-estimator and native preparation; see [KS options](../user/ks_options.md).
-Geometry changes preserve the resource shape; model changes require a new plan.
+checked native launch dimensions. It records the resolved grid, XC tile,
+functional/domain policy, basis/charge/spin, numerical controls, backend and
+CUDA binary identity. Both the estimator and native preparation use the
+[selected molecular grid](../user/ks_options.md#choose-a-grid); the standard grid
+is Treutler level 3. Geometry changes preserve the resource shape; model changes
+require a new plan. See [prepared KS resource plans](ks_resource_plans.md) for
+the named force paths and shared-host reservations.
 
 Property coverage differs by entry point, and the difference is deliberate:
 
@@ -634,8 +640,9 @@ Property coverage differs by entry point, and the difference is deliberate:
   dense or explicitly packed values. `run --host-bytes` uses that same layout
   before preparation. The CLI still refuses unqualified force and fitted KS
   inventory rather than presenting an energy envelope as a complete plan.
-- Automatic (Libxc-inventoried) CUDA KS is energy-only in both entry points;
-  `include_forces` is rejected before planning.
+- Automatic CUDA Libxc force quotes require a linked stationary profile and
+  native admission for each item. See the
+  [Libxc execution scope](../user/libxc.md#current-execution-scope) for its force domain.
 
 Incremental Direct-J/K is outside this inventory: its anchor/delta buffers and
 closure history have no qualified scalar v1 layout. The native `resources`

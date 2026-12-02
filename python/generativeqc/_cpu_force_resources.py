@@ -104,21 +104,15 @@ def cpu_direct_integral_reservation(
     source: typing.Any, atom_count: int
 ) -> tuple[int | None, int]:
     """Quote the live Direct owner and its publication for native force execution."""
-    from generativeqc_compiler.method import (
-        NonlocalCorrelationPrimitive,
-        RangeSeparatedExchangePrimitive,
-    )
+    from generativeqc_compiler.method import RangeSeparatedExchangePrimitive
 
-    if (
-        source.backend != "cpu"
-        or getattr(source, "density_fitted", False)
-        or any(
-            isinstance(
-                primitive,
-                (RangeSeparatedExchangePrimitive, NonlocalCorrelationPrimitive),
-            )
-            for primitive in source.method_ir.primitives
-        )
+    if source.backend != "cpu" or getattr(source, "density_fitted", False):
+        return None, 0
+    method = source.method_ir
+    # The prepared SR/LR decomposition does not own an independent full-range K.
+    if method.full_range_exact_exchange and any(
+        type(primitive) is RangeSeparatedExchangePrimitive
+        for primitive in method.primitives
     ):
         return None, 0
     quote = getattr(source, "cpu_direct_integral_source_capacity", None)

@@ -71,6 +71,43 @@ struct Layout {
   nuclear_maps::Extents nuclear_extents{};
 };
 
+struct MixedBatchLayout {
+  std::size_t bytes{}, right_stride{}, density{}, partial{}, weights{};
+  std::size_t first{}, second{}, scratch{}, products{}, status{};
+};
+
+bool mixed_batch_layout(const CudaWb97mvGridShape& shape, const Layout& plan, unsigned lanes,
+                        MixedBatchLayout& batch) {
+  if (lanes < 2 || lanes > cuda_grid_mixed_right_lanes || plan.reuse_right_adjoint ||
+      plan.wide_cartesian_grid || !plan.adjoint_bytes)
+    return false;
+  std::size_t words = plan.ao_elements;
+  const auto reserve = [&](std::size_t count, std::size_t& offset) {
+    if (count > SIZE_MAX / sizeof(double) - words) return false;
+    offset = words;
+    words += count;
+    return true;
+  };
+  std::size_t weight_words{}, right_words{}, first_words{}, scratch_words{}, row_words{};
+  if (!product(3 * shape.atoms, shape.points, weight_words) ||
+      !product(2, weight_words, weight_words) || !reserve(plan.matrices, batch.density) ||
+      !reserve(plan.full_fields, batch.partial) || !reserve(weight_words, batch.weights))
+    return false;
+  batch.right_stride = words;
+  if (!product(lanes, words, right_words) || !product(lanes, plan.ao_elements, first_words) ||
+      !product(3 * shape.atoms, adjoint_blocks, row_words) ||
+      !product(lanes, std::max(plan.adjoint_bytes / sizeof(double), row_words), scratch_words))
+    return false;
+  words = right_words;
+  if (!reserve(first_words, batch.first) || !reserve(plan.ao_elements, batch.second) ||
+      !reserve(scratch_words, batch.scratch) ||
+      (plan.fused_adjoint && !reserve(plan.ao_elements, batch.products)) ||
+      !reserve(1, batch.status))
+    return false;
+  batch.bytes = words * sizeof(double);
+  return true;
+}
+
 constexpr std::size_t potential_tile_limit = 1024;
 
 template <class Product>
@@ -1257,36 +1294,46 @@ __global__ void pack_cartesian_ao_owners(CudaWb97mvGridShape shape, const double
   }
 }
 
-template <bool sparse_rows, bool radial>
-__global__ void contract_cartesian_ao_adjoint(CudaWb97mvGridShape shape,
-                                              CudaGridGeometryCartesianView motion,
-                                              const double* first, const double* second,
-                                              const double* left_coeff, const double* base_partial,
-                                              const double* right_partial, double* partials,
-                                              const unsigned* owners, const int* status,
-                                              const int* transaction) {
+template <bool sparse_rows, bool radial, unsigned capacity>
+__device__ __forceinline__ void contract_cartesian_ao_adjoint_rows(
+    CudaWb97mvGridShape shape, const CudaGridGeometryCartesianView* motions, unsigned lanes,
+    std::size_t right_stride, const double* first, const double* second, const double* left_coeff,
+    const double* base_partial, const double* right_partial, double* partials,
+    const unsigned* owners, const int* status, const int* transaction) {
   if (*status || (transaction && *transaction)) return;
+  auto motion = motions[0];
   const auto weight_planes = motion.folded_weight_column ? 1 : motion.rows > 1 ? 2 : 3;
   motion.left += blockIdx.y;
-  motion.weights += blockIdx.y * (weight_planes * shape.points);
   partials += blockIdx.y * adjoint_blocks;
-  const auto left = motion.left / 3, right = motion.right / 3;
-  const auto left_axis = motion.left % 3, right_axis = motion.right % 3;
+  const auto left = motion.left / 3, left_axis = motion.left % 3;
   const auto* offsets = motion.atom_offsets;
   const auto left_begin = offsets ? offsets[left] : left * motion.points_per_atom;
   const auto left_end = offsets ? offsets[left + 1] : left_begin + motion.points_per_atom;
-  const auto right_begin = offsets ? offsets[right] : right * motion.points_per_atom;
-  const auto right_end = offsets ? offsets[right + 1] : right_begin + motion.points_per_atom;
+  struct Right {
+    std::size_t atom, axis, begin, end;
+    const double* weights;
+    double sum;
+  };
+  Right rights[capacity]{};
+#pragma unroll
+  for (unsigned lane = 0; lane < capacity; ++lane) {
+    if (lane >= lanes) continue;
+    const auto right = motions[lane].right / 3;
+    const auto begin = offsets ? offsets[right] : right * motion.points_per_atom;
+    rights[lane] = {right,
+                    motions[lane].right % 3,
+                    begin,
+                    offsets ? offsets[right + 1] : begin + motion.points_per_atom,
+                    motions[lane].weights + blockIdx.y * (weight_planes * shape.points),
+                    0.0};
+  }
   const auto panel = shape.points * shape.nao;
   const auto* aos = motion.basis + 3 * shape.atoms + 2 * shape.primitives;
   const std::size_t start = blockIdx.x * blockDim.x + threadIdx.x;
   const auto stride = std::size_t(gridDim.x) * blockDim.x;
-  double value{};
   // A unit column changes the point or the AO center by one, with opposite
   // signs. Derivative indices come from the compiler's spatial jet ordering.
   const auto accumulate = [&](std::size_t index, std::size_t point, std::size_t center, int sign) {
-    const int mixed_sign =
-        sign * (int(point >= right_begin && point < right_end) - int(center == right));
     double distance[3];
     if constexpr (radial)
       for (unsigned axis = 0; axis < 3; ++axis)
@@ -1299,11 +1346,19 @@ __global__ void contract_cartesian_ao_adjoint(CudaWb97mvGridShape shape,
       const auto entry = jet * panel + index;
       const auto first_jet = geometry_ad::cartesian_first_index(jet, left_axis);
       const auto left_value = sign * spatial(first_jet);
-      const double left_terms = first[entry] * left_value;
-      value += left_coeff ? left_terms + left_coeff[entry] * left_value : left_terms;
-      if (mixed_sign) {
-        const auto mixed_jet = geometry_ad::cartesian_mixed_index(jet, left_axis, right_axis);
-        value += second[entry] * (mixed_sign * spatial(mixed_jet));
+#pragma unroll
+      for (unsigned lane = 0; lane < capacity; ++lane) {
+        if (lane >= lanes) continue;
+        auto& right = rights[lane];
+        const double left_terms = first[lane * (4 * panel) + entry] * left_value;
+        right.sum += left_coeff ? left_terms + left_coeff[lane * right_stride + entry] * left_value
+                                : left_terms;
+        const int mixed_sign =
+            sign * (int(point >= right.begin && point < right.end) - int(center == right.atom));
+        if (mixed_sign) {
+          const auto mixed_jet = geometry_ad::cartesian_mixed_index(jet, left_axis, right.axis);
+          right.sum += second[entry] * (mixed_sign * spatial(mixed_jet));
+        }
       }
     }
   };
@@ -1333,19 +1388,59 @@ __global__ void contract_cartesian_ao_adjoint(CudaWb97mvGridShape shape,
     }
   }
   for (std::size_t point = start; point < shape.points; point += stride) {
-    value += right_partial[5 * shape.points + point] * motion.weights[point];
-    if (!motion.folded_weight_column)
-      value += base_partial[5 * shape.points + point] *
-               motion.weights[(weight_planes - 1) * shape.points + point];
-    if (point >= left_begin && point < left_end)
-      value += right_partial[(6 + left_axis) * shape.points + point];
+#pragma unroll
+    for (unsigned lane = 0; lane < capacity; ++lane) {
+      if (lane >= lanes) continue;
+      auto& right = rights[lane];
+      const auto* tangent = right_partial + lane * right_stride;
+      right.sum += tangent[5 * shape.points + point] * right.weights[point];
+      if (!motion.folded_weight_column)
+        right.sum += base_partial[5 * shape.points + point] *
+                     right.weights[(weight_planes - 1) * shape.points + point];
+      if (point >= left_begin && point < left_end)
+        right.sum += tangent[(6 + left_axis) * shape.points + point];
+    }
   }
-  const auto sum = adjoint_sum(value);
-  if (!threadIdx.x) partials[blockIdx.x] = sum;
+#pragma unroll
+  for (unsigned lane = 0; lane < capacity; ++lane) {
+    if (lane >= lanes) continue;
+    const auto sum = adjoint_sum(rights[lane].sum);
+    if (!threadIdx.x) partials[lane * (3 * shape.atoms * adjoint_blocks) + blockIdx.x] = sum;
+    if constexpr (capacity > 1) __syncthreads();
+  }
 }
 
-__global__ void finish_cartesian_column(const double* partials, double* output, const int* status,
-                                        int* transaction, const double* folded_weights) {
+template <bool sparse_rows, bool radial>
+__global__ void contract_cartesian_ao_adjoint(CudaWb97mvGridShape shape,
+                                              CudaGridGeometryCartesianView motion,
+                                              const double* first, const double* second,
+                                              const double* left_coeff, const double* base_partial,
+                                              const double* right_partial, double* partials,
+                                              const unsigned* owners, const int* status,
+                                              const int* transaction) {
+  contract_cartesian_ao_adjoint_rows<sparse_rows, radial, 1>(
+      shape, &motion, 1, 0, first, second, left_coeff, base_partial, right_partial, partials,
+      owners, status, transaction);
+}
+
+struct MixedBatchViews {
+  CudaGridGeometryCartesianView motion[cuda_grid_mixed_right_lanes];
+};
+
+template <bool sparse_rows, bool radial>
+__global__ void contract_cartesian_ao_adjoint_batch(
+    CudaWb97mvGridShape shape, MixedBatchViews views, const double* first, const double* second,
+    const double* left_coeff, const double* base_partial, const double* right_partial,
+    double* partials, unsigned lanes, std::size_t right_stride, const unsigned* owners,
+    const int* status, const int* transaction) {
+  contract_cartesian_ao_adjoint_rows<sparse_rows, radial, cuda_grid_mixed_right_lanes>(
+      shape, views.motion, lanes, right_stride, first, second, left_coeff, base_partial,
+      right_partial, partials, owners, status, transaction);
+}
+
+__device__ __forceinline__ void finish_cartesian_row(const double* partials, double* output,
+                                                     const int* status, int* transaction,
+                                                     const double* folded_weights) {
   // Each row is private until the enclosing Hessian transaction commits.
   if (*status) {
     if (!threadIdx.x && !blockIdx.x) atomicOr(transaction, 1);
@@ -1372,6 +1467,18 @@ __global__ void finish_cartesian_column(const double* partials, double* output, 
     else
       output[blockIdx.x] = result;
   }
+}
+
+__global__ void finish_cartesian_column(const double* partials, double* output, const int* status,
+                                        int* transaction, const double* folded_weights) {
+  finish_cartesian_row(partials, output, status, transaction, folded_weights);
+}
+
+__global__ void finish_cartesian_batch(const double* partials, double* output,
+                                       std::size_t coordinates, const int* status,
+                                       int* transaction) {
+  finish_cartesian_row(partials + blockIdx.y * coordinates * adjoint_blocks,
+                       output + blockIdx.y * coordinates, status, transaction, nullptr);
 }
 
 cudaError_t build_ao_adjoint(CudaWb97mvGridShape shape, const Layout& plan, double* arena,
@@ -2758,9 +2865,14 @@ cudaError_t CudaWb97mvGridResponse::prepare_nuclear_direction_impl(
     error = cudaMemcpyAsync(arena + offset, input, count * sizeof(double), cudaMemcpyDeviceToDevice,
                             stream);
     if (error != cudaSuccess) return drain(error, stream);
-    maps::finite_input<<<maps::blocks(count), 128, 0, stream>>>(arena + offset, count, status);
-    if ((error = cudaGetLastError()) != cudaSuccess) return drain(error, stream);
   }
+  const maps::IoPanels<4> inputs{
+      {{arena + plan.right_ao, nullptr, plan.ao_elements},
+       {arena + plan.right_weights, nullptr, shape_.points},
+       {arena + plan.right_points, nullptr, 3 * shape_.points},
+       {arena + plan.right_density, nullptr, frozen_density ? 0 : plan.matrices}}};
+  if ((error = maps::launch_panel_io<false>(inputs, status, stream)) != cudaSuccess)
+    return drain(error, stream);
   check_matrix<<<maps::blocks(plan.matrices), 128, 0, stream>>>(
       arena + plan.right_density, shape_.nao, shape_.spins, options_.symmetry_absolute_tolerance,
       options_.symmetry_relative_tolerance, status);
@@ -2913,6 +3025,214 @@ cudaError_t CudaWb97mvGridResponse::enqueue_private_cartesian_mixed(
                             stream, &motion);
 }
 
+std::size_t CudaWb97mvGridResponse::cartesian_mixed_batch_workspace(unsigned lanes) const noexcept {
+  Layout plan;
+  MixedBatchLayout batch;
+  return ready_ && layout(shape_, options_, plan) &&
+                 mixed_batch_layout(shape_, plan, lanes, batch) &&
+                 cartesian_first_batch(plan, options_, 3 * shape_.atoms)
+             ? batch.bytes
+             : 0;
+}
+
+cudaError_t CudaWb97mvGridResponse::stage_private_cartesian_mixed(
+    CudaGridGeometryCartesianView& motion, void* workspace, std::size_t bytes, unsigned lane,
+    unsigned capacity, int* transaction_status, cudaStream_t stream) noexcept {
+  auto error = authenticate(stream);
+  if (error != cudaSuccess) return error;
+  Layout plan;
+  MixedBatchLayout batch;
+  const auto coordinates = 3 * shape_.atoms;
+  if (!layout(shape_, options_, plan) || !mixed_batch_layout(shape_, plan, capacity, batch) ||
+      bytes < batch.bytes || motion.folded_weight_column)
+    return cudaErrorNotSupported;
+  if (!nuclear_ready_ || nuclear_adjoint_ready_ || !transaction_status ||
+      private_nuclear_status_ != transaction_status)
+    return cudaErrorInvalidResourceHandle;
+  if (lane >= capacity || motion.basis != reference_.basis || motion.atoms != shape_.atoms ||
+      motion.left || motion.right >= coordinates || motion.rows != coordinates ||
+      (motion.radial_points && motion.radial_points != reference_.points) ||
+      !cartesian_first_batch(plan, options_, coordinates))
+    return cudaErrorInvalidValue;
+  auto* base = static_cast<double*>(workspace);
+  const auto weight_words = 2 * coordinates * shape_.points;
+  error = nuclear_buffers(shape_, plan, reference_, workspace_,
+                          {{motion.spatial, (motion.radial_points ? 1 : 5) * plan.ao_elements},
+                           {motion.weights, weight_words}},
+                          base, batch.bytes / sizeof(double));
+  if (error != cudaSuccess) return error;
+  auto* right = base + lane * batch.right_stride;
+  auto* arena = static_cast<double*>(workspace_);
+  for (const auto& [target, source, count] :
+       {std::tuple{right, static_cast<const double*>(arena + plan.right_ao), plan.ao_elements},
+        std::tuple{right + batch.density, static_cast<const double*>(arena + plan.right_density),
+                   plan.matrices},
+        std::tuple{right + batch.partial, static_cast<const double*>(arena + plan.right_partial),
+                   plan.full_fields},
+        std::tuple{right + batch.weights, motion.weights, weight_words}}) {
+    error =
+        cudaMemcpyAsync(target, source, count * sizeof(double), cudaMemcpyDeviceToDevice, stream);
+    if (error != cudaSuccess) return drain(error, stream);
+  }
+  motion.weights = right + batch.weights;
+  nuclear_ready_ = false;  // The batch owns the copy, not the live direction.
+  private_nuclear_status_ = nullptr;
+  return cudaSuccess;
+}
+
+cudaError_t CudaWb97mvGridResponse::enqueue_private_cartesian_mixed_batch(
+    const CudaGridGeometryCartesianView* motion, unsigned lanes, unsigned capacity, void* workspace,
+    std::size_t bytes, bool shared_ready, double* output, int* transaction_status,
+    cudaStream_t stream) noexcept {
+  auto error = authenticate(stream);
+  if (error != cudaSuccess) return error;
+  const auto coordinates = 3 * shape_.atoms;
+  Layout plan;
+  MixedBatchLayout batch;
+  if (!layout(shape_, options_, plan) || !mixed_batch_layout(shape_, plan, capacity, batch) ||
+      bytes < batch.bytes)
+    return cudaErrorNotSupported;
+  const auto first_batch = cartesian_first_batch(plan, options_, coordinates);
+  if (!motion || !transaction_status || !lanes || lanes > capacity || !first_batch)
+    return cudaErrorInvalidValue;
+  auto* base = static_cast<double*>(workspace);
+  const auto count = lanes * coordinates;
+  if (!disjoint(output, count, base, batch.bytes / sizeof(double)) ||
+      (error = nuclear_buffers(shape_, plan, reference_, workspace_, {}, output, count)) !=
+          cudaSuccess)
+    return error == cudaSuccess ? cudaErrorInvalidValue : error;
+  error =
+      nuclear_buffers(shape_, plan, reference_, workspace_, {}, base, batch.bytes / sizeof(double));
+  if (error != cudaSuccess) return error;
+  MixedBatchViews views{};
+  for (unsigned lane = 0; lane < lanes; ++lane) {
+    const auto& view = motion[lane];
+    if (view.weights != base + lane * batch.right_stride + batch.weights ||
+        view.basis != reference_.basis || view.atoms != shape_.atoms || view.left ||
+        view.rows != coordinates || view.right >= coordinates || view.folded_weight_column ||
+        view.spatial != motion[0].spatial || view.atom_offsets != motion[0].atom_offsets ||
+        view.points_per_atom != motion[0].points_per_atom ||
+        view.radial_points != motion[0].radial_points ||
+        (view.radial_points && view.radial_points != reference_.points))
+      return cudaErrorInvalidValue;
+    error = nuclear_buffers(shape_, plan, reference_, workspace_,
+                            {{view.spatial, (view.radial_points ? 1 : 5) * plan.ao_elements}},
+                            output, count);
+    if (error != cudaSuccess) return error;
+    views.motion[lane] = view;
+  }
+  std::size_t terms{};
+  if (!adjoints::add_work(terms, {lanes, plan.adjoint_build_work}) ||
+      !adjoints::add_work(terms, {count, plan.adjoint_dot_work}) ||
+      terms > UINT64_MAX - work_.nuclear_affine_terms ||
+      count > UINT64_MAX - work_.nuclear_contractions ||
+      count > UINT64_MAX - work_.nuclear_adjoint_contractions ||
+      lanes > UINT64_MAX - work_.nuclear_adjoint_builds)
+    return cudaErrorInvalidValue;
+  auto* arena = static_cast<double*>(workspace_);
+  auto* status = reinterpret_cast<int*>(base + batch.status);
+  // A shared cache retains its producer status. Later waves cannot read
+  // invariant panels whose first wave failed before publication.
+  if (!shared_ready && (error = cudaMemsetAsync(status, 0, sizeof(int), stream)) != cudaSuccess)
+    return drain(error, stream);
+  auto* first = base + batch.first;
+  auto* second = base + batch.second;
+  auto* scratch = base + batch.scratch;
+  const auto points = shape_.points, panel = points * shape_.nao;
+  const auto* ao = arena + plan.ao;
+  const auto* density = reference_.density;
+  const auto* partial = arena + plan.base_partial;
+  auto* tangent = base + batch.partial;
+  if (plan.fused_adjoint) {
+    if (!shared_ready) {
+      adjoints::prepare_ordered_ao_products<<<maps::blocks(panel), 128, 0, stream>>>(
+          {shape_.nao, points}, ao, density, partial, base + batch.products, second, status);
+      if ((error = cudaGetLastError()) != cudaSuccess) return drain(error, stream);
+    }
+    adjoints::ordered_ao_right_lanes<<<dim3(maps::blocks(panel), lanes), 128, 0, stream>>>(
+        {shape_.nao, points}, ao, base, density, base + batch.density, tangent, partial,
+        base + batch.products, first, batch.right_stride, plan.ao_elements, status);
+    if ((error = cudaGetLastError()) != cudaSuccess) return drain(error, stream);
+  } else {
+    const auto stride = batch.right_stride;
+    const adjoints::RightBatch<10, 4> directions{
+        lanes,
+        shared_ready,
+        {{0, 0, 0, 0, stride, stride, stride, stride, stride, 0}},
+        {{plan.ao_elements, plan.ao_elements, plan.ao_elements, plan.ao_elements}}};
+    const adjoints::RightBatch<15, 8> mixed{
+        lanes,
+        shared_ready,
+        {{0, 0, 0, 0, 0, 0, 0, 0, 0, stride, stride, stride, stride, stride, 0}},
+        {{0, 0, 0, 0, stride, stride, stride, stride}}};
+    for (std::size_t begin = 0; begin < points; begin += plan.adjoint_tile) {
+      const adjoints::Extents extents{shape_.nao, std::min(plan.adjoint_tile, points - begin)};
+      const auto offset = begin * shape_.nao;
+      const auto* a = ao + offset;
+      const auto* d = tangent + begin;
+      const auto* p = partial + begin;
+      auto* f = first + offset;
+      auto* s = second + offset;
+      auto* r = base + offset;
+      error = adjoints::launch_feature_direction(
+          extents, a, a + panel, a + 2 * panel, a + 3 * panel, d + points, d + 2 * points,
+          d + 3 * points, d, d + 4 * points, density, f, f + panel, f + 2 * panel, f + 3 * panel,
+          scratch, lanes * plan.adjoint_bytes, status, stream, directions);
+      if (error != cudaSuccess) return drain(error, stream);
+      // Each tile has consumed every original right tangent before publication
+      // reuses that tile's slots for its left cotangent.
+      error = adjoints::launch_feature_mixed(
+          extents, a, a + panel, a + 2 * panel, a + 3 * panel, p + points, p + 2 * points,
+          p + 3 * points, p, p + 4 * points, r, r + panel, r + 2 * panel, r + 3 * panel,
+          base + batch.density, density, s, s + panel, s + 2 * panel, s + 3 * panel, r, r + panel,
+          r + 2 * panel, r + 3 * panel, scratch, lanes * plan.adjoint_bytes, status, stream, mixed);
+      if (error != cudaSuccess) return drain(error, stream);
+    }
+  }
+  const auto* owners = plan.cartesian_ao_owners
+                           ? reinterpret_cast<const unsigned*>(arena + plan.cartesian_ao_owners)
+                           : nullptr;
+  for (std::size_t begin = 0; begin < coordinates;) {
+    const auto rows = begin ? coordinates - begin : first_batch;
+    const auto launch = [&]<bool sparse, bool radial>() {
+      contract_cartesian_ao_adjoint_batch<sparse, radial>
+          <<<dim3(adjoint_blocks, rows), 128, 0, stream>>>(
+              shape_, views, first, second, plan.fused_adjoint ? nullptr : base, partial, tangent,
+              scratch, lanes, batch.right_stride, owners, status, transaction_status);
+    };
+    if (motion[0].radial_points) {
+      if (owners)
+        launch.template operator()<true, true>();
+      else
+        launch.template operator()<false, true>();
+    } else {
+      if (owners)
+        launch.template operator()<true, false>();
+      else
+        launch.template operator()<false, false>();
+    }
+    if ((error = cudaGetLastError()) != cudaSuccess ||
+        (error = authenticate(stream)) != cudaSuccess)
+      return drain(error, stream);
+    finish_cartesian_batch<<<dim3(rows, lanes), 128, 0, stream>>>(
+        scratch, output + begin, coordinates, status, transaction_status);
+    if ((error = cudaGetLastError()) != cudaSuccess) return drain(error, stream);
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      views.motion[lane].left += rows;
+      views.motion[lane].rows = coordinates - begin - rows;
+      views.motion[lane].weights += 2 * rows * points;
+    }
+    begin += rows;
+  }
+  // Keep the conservative, per-direction accounting used by the scalar
+  // route even when several directions share the physical adjoint build.
+  work_.nuclear_affine_terms += terms;
+  work_.nuclear_adjoint_builds += lanes;
+  work_.nuclear_adjoint_contractions += count;
+  work_.nuclear_contractions += count;
+  return cudaSuccess;
+}
+
 cudaError_t CudaWb97mvGridResponse::nuclear_mixed_impl(
     const double* left_ao, const double* mixed_ao, const double* left_weights,
     const double* mixed_weights, const double* left_points, double* output, int* transaction_status,
@@ -2972,15 +3292,15 @@ cudaError_t CudaWb97mvGridResponse::nuclear_mixed_impl(
   auto* status = reinterpret_cast<int*>(arena + plan.status);
   if ((error = cudaMemsetAsync(status, 0, sizeof(int), stream)) != cudaSuccess)
     return drain(error, stream);
-  if (!cartesian)
-    for (const auto& [input, count] : {std::pair{left_ao, plan.ao_elements},
-                                       {mixed_ao, plan.ao_elements},
-                                       {left_weights, shape_.points},
-                                       {mixed_weights, shape_.points},
-                                       {left_points, 3 * shape_.points}}) {
-      maps::finite_input<<<maps::blocks(count), 128, 0, stream>>>(input, count, status);
-      if ((error = cudaGetLastError()) != cudaSuccess) return drain(error, stream);
-    }
+  if (!cartesian) {
+    const maps::IoPanels<5> inputs{{{left_ao, nullptr, plan.ao_elements},
+                                    {mixed_ao, nullptr, plan.ao_elements},
+                                    {left_weights, nullptr, shape_.points},
+                                    {mixed_weights, nullptr, shape_.points},
+                                    {left_points, nullptr, 3 * shape_.points}}};
+    if ((error = maps::launch_panel_io<false>(inputs, status, stream)) != cudaSuccess)
+      return drain(error, stream);
+  }
   if (!transaction_status && (error = numerical_status(status, stream)) != cudaSuccess)
     return error;
   work_.nuclear_affine_terms += build_work + contract_work;
