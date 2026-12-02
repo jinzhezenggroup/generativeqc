@@ -1,21 +1,42 @@
-"""Closed Gaussian ECP projectors lowered through the canonical scalar Graph.
+"""Closed Gaussian ECP projectors via exact factorized generating-function recurrences.
 
 This is the power-two residual-radial specialization of ``ecp_projector``.
-Cartesian raising differentiates the same seed as the primal operator. Native
-execution supplies bounded radial leaves and contracts nuclear derivatives;
-neither a second AD engine nor an independent runtime algebra is introduced.
+Cartesian raising differentiates the same seed as the primal operator:
+    R(a + e_i, b) = (d/dA_i R(a, b) + a_i R(a - e_i, b)) / (2 alpha),
+    R(a, b + e_i) = (d/dB_i R(a, b) + b_i R(a, b - e_i)) / (2 beta).
+
+Its exact exponential generating function is
+    G(u, v) = exp(|u|^2 / (4 alpha) + |v|^2 / (4 beta)) * S(A + u/(2 alpha), B + v/(2 beta))
+            = sum_{a, b} R(a, b) u^a v^b / (a! b!).
+
+Two algebraic identities make evaluation compact and singularity-free:
+1. For the local channel (channel == -1), S is a 3D Gaussian that factors
+   completely into three independent 1D Obara-Saika recurrences.
+2. For nonlocal projectors (channel in {0, 1, 2}), the scaled branch
+   exp(E_scaled) * (exp(-u_arg) F_m(y)) is identically equal to the unscaled
+   branch exp(E_unscaled) * F_m(y), so all +/- grad(s |A| |B|) terms cancel
+   algebraically to zero.  With tilde_A = A + u/(2 alpha), tilde_B = B + v/(2 beta),
+   p(u) = |tilde_A|^2 - |A|^2, and q(v) = |tilde_B|^2 - |B|^2:
+     - the combined Gaussian exponent separates into 1D quadratics in u_i and v_i;
+     - the Bessel argument shift Delta_y = s^2 (B^2 p + A^2 q + p q) couples u
+       and v only through a small (first+1) x (second+1) scalar matrix W(r, c);
+     - the angular polynomial P_l(tilde_A, tilde_B) acts via 2-term/4-term shifts
+       on the 56-term tetrahedral Taylor polynomials U[r](u) and V[c](v).
+
+Native execution supplies bounded radial leaves and contracts nuclear
+derivatives; neither a second AD engine nor an independent runtime algebra is
+introduced.
 """
 
-import functools
-import math
-import re
-from fractions import Fraction
 from pathlib import Path
 
 from .ecp_policy import GAUSSIAN_MAX_SCRATCH_DOUBLES
-from .expr import Expr, Graph
-from .scalar_c import ScalarCEmitter
-from .shell_spec import cartesian_components
+
+# Fixed scratch layout inside each projector evaluation (all degrees <= 5):
+#   U[6][56] (336) + V[6][56] (336) + W[6][6] (36) + Q[6][6] (36) +
+#   Qnext[6][6] (36) + M[6][21] (126) + U_sel[6][21] (126) + V_sel[6][21] (126)
+# = 1158 doubles (~9.3 KiB), bounded below GAUSSIAN_MAX_SCRATCH_DOUBLES (2048).
+_ECP_GAUSSIAN_SCRATCH_DOUBLES = 1158
 
 
 def gaussian_ecp_specs() -> tuple[tuple[int, int, int, bool], ...]:
@@ -144,205 +165,454 @@ inline std::array<double, 43> ecp_gaussian_component_jet(
 """
 
 
-def gaussian_ecp_block(
-    first: int, second: int, channel: int, scaled: bool
-) -> tuple[ScalarCEmitter, tuple[Expr, ...]]:
-    """Build unnormalized Cartesian pairs from the analytic angular projector.
-
-    The regular external leaf is F_l(y), y = |2ab A B / (a+b+z)|**2,
-    with dF_l/dy = F_(l+1)/2. Above the scaled-Bessel boundary the leaf
-    is exp(-sqrt(y)) F_l(y); its exponential is absorbed into a stable
-    relative-radius Gaussian. Only that branch differentiates the radii,
-    so coincident centers never evaluate singular radius derivatives.
-    """
-    if (first, second, channel, scaled) not in gaussian_ecp_specs():
-        raise ValueError("unsupported Gaussian ECP Cartesian block")
-    graph = Graph()
-    alpha, beta, zeta = (graph.variable(name) for name in ("alpha", "beta", "zeta"))
-    centers = tuple(graph.variable(f"center{index}") for index in range(6))
-    first_square = graph.sum(value * value for value in centers[:3])
-    second_square = graph.sum(value * value for value in centers[3:])
-    dot = graph.sum(
-        left * right for left, right in zip(centers[:3], centers[3:], strict=True)
-    )
-    total = alpha + beta + zeta
-    scale = 2 * alpha * beta / total
-    radial = tuple(graph.variable(f"radial{index}") for index in range(11))
-    square = scale * scale * first_square * second_square
-    argument = None
-    if channel == -1:
-        difference = graph.sum(
-            (left - right).pow(2)
-            for left, right in zip(centers[:3], centers[3:], strict=True)
-        )
-        exponent = (
-            -(
-                alpha * beta * difference
-                + alpha * zeta * first_square
-                + beta * zeta * second_square
-            )
-            / total
-        )
-        angular_factor = graph.constant(1)
-    else:
-        angular_factor = (
-            (
-                graph.constant(1),
-                scale * dot,
-                scale * scale * (3 * dot * dot - first_square * second_square) / 2,
-            )[channel]
-            * (2 * channel + 1)
-            * radial[channel]
-        )
-        if scaled:
-            first_radius = first_square.pow(Fraction(1, 2))
-            second_radius = second_square.pow(Fraction(1, 2))
-            argument = scale * first_radius * second_radius
-            exponent = (
-                -(
-                    alpha * zeta * first_square
-                    + beta * zeta * second_square
-                    + alpha * beta * (first_radius - second_radius).pow(2)
-                )
-                / total
+def _gaussian_ecp_kernels_cpp() -> str:
+    """Emit the single compact C++ implementation for all Gaussian ECP blocks."""
+    specs = gaussian_ecp_specs()
+    definitions = []
+    for spec in specs:
+        first, second, channel, scaled = spec
+        name = gaussian_ecp_name(spec)
+        if channel == -1:
+            definitions.append(
+                f"void {name}(double alpha, double beta, double zeta, "
+                f"const double* centers, const double* /*radial*/, "
+                f"double* /*scratch*/, double* out) {{\n"
+                f"  eval_local({first}U, {second}U, alpha, beta, zeta, centers, out);\n"
+                f"}}"
             )
         else:
-            exponent = (
-                -(
-                    alpha * (beta + zeta) * first_square
-                    + beta * (alpha + zeta) * second_square
-                )
-                / total
+            scaled_lit = "true" if scaled else "false"
+            definitions.append(
+                f"void {name}(double alpha, double beta, double zeta, "
+                f"const double* centers, const double* radial, "
+                f"double* scratch, double* out) {{\n"
+                f"  eval_projector<{channel}>({first}U, {second}U, {scaled_lit}, "
+                f"alpha, beta, zeta, centers, radial, scratch, out);\n"
+                f"}}"
             )
-    seed = (
-        (graph.approximate_constant(math.pi) / total).pow(Fraction(3, 2))
-        * graph.exponential(exponent)
-        * angular_factor
+    body = r"""#include "generated_ecp_gaussian.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+
+namespace generativeqc::generated {
+namespace {
+
+constexpr double kPi = 3.141592653589793238462643383279502884;
+constexpr unsigned kMaxDeg = 5U;
+constexpr unsigned kPolySize = 56U;   // C(5 + 3, 3)
+constexpr unsigned kMaxComp = 21U;    // C(5 + 2, 2)
+constexpr double kFactorial[6] = {1.0, 1.0, 2.0, 6.0, 24.0, 120.0};
+
+constexpr unsigned deg_offset(unsigned deg) noexcept {
+  return deg * (deg + 1U) * (deg + 2U) / 6U;
+}
+
+constexpr unsigned comp_count(unsigned deg) noexcept {
+  return (deg + 1U) * (deg + 2U) / 2U;
+}
+
+// Canonical tetrahedral index: degree-major, matching cartesian_components(deg)
+// (ax descending from deg to 0, ay descending from deg - ax to 0, az ascending).
+constexpr unsigned mono_index(unsigned ax, unsigned ay, unsigned az) noexcept {
+  const unsigned deg = ax + ay + az;
+  const unsigned rem = ay + az;
+  return deg_offset(deg) + rem * (rem + 1U) / 2U + az;
+}
+
+void eval_local(unsigned first, unsigned second, double alpha, double beta,
+                double zeta, const double* centers, double* out) noexcept {
+  const double* A = centers;
+  const double* B = centers + 3;
+  const double a2 = A[0] * A[0] + A[1] * A[1] + A[2] * A[2];
+  const double b2 = B[0] * B[0] + B[1] * B[1] + B[2] * B[2];
+  const double dx = A[0] - B[0];
+  const double dy = A[1] - B[1];
+  const double dz = A[2] - B[2];
+  const double diff2 = dx * dx + dy * dy + dz * dz;
+  const double total = alpha + beta + zeta;
+  const double inv_total = 1.0 / total;
+  const double ratio = kPi * inv_total;
+  const double pref = ratio * std::sqrt(ratio);
+  const double base =
+      pref * std::exp(-(alpha * beta * diff2 + alpha * zeta * a2 + beta * zeta * b2) * inv_total);
+  const double inv_2t = 0.5 * inv_total;
+
+  // Separable 1D Obara-Saika tables along each Cartesian axis.
+  double T[3][kMaxDeg + 1U][kMaxDeg + 1U];
+  for (unsigned axis = 0U; axis < 3U; ++axis) {
+    const double P = (alpha * A[axis] + beta * B[axis]) * inv_total;
+    const double PA = P - A[axis];
+    const double PB = P - B[axis];
+    T[axis][0][0] = 1.0;
+    for (unsigned a = 0U; a < first; ++a) {
+      double val = PA * T[axis][a][0];
+      if (a > 0U) val += static_cast<double>(a) * inv_2t * T[axis][a - 1U][0];
+      T[axis][a + 1U][0] = val;
+    }
+    for (unsigned b = 0U; b < second; ++b) {
+      for (unsigned a = 0U; a <= first; ++a) {
+        double val = PB * T[axis][a][b];
+        if (a > 0U) val += static_cast<double>(a) * inv_2t * T[axis][a - 1U][b];
+        if (b > 0U) val += static_cast<double>(b) * inv_2t * T[axis][a][b - 1U];
+        T[axis][a][b + 1U] = val;
+      }
+    }
+  }
+
+  std::size_t idx = 0U;
+  for (int ax = static_cast<int>(first); ax >= 0; --ax) {
+    for (int ay = static_cast<int>(first) - ax; ay >= 0; --ay) {
+      const unsigned az = first - static_cast<unsigned>(ax) - static_cast<unsigned>(ay);
+      for (int bx = static_cast<int>(second); bx >= 0; --bx) {
+        for (int by = static_cast<int>(second) - bx; by >= 0; --by) {
+          const unsigned bz = second - static_cast<unsigned>(bx) - static_cast<unsigned>(by);
+          out[idx++] = base * T[0][ax][bx] * T[1][ay][by] * T[2][az][bz];
+        }
+      }
+    }
+  }
+}
+
+void build_exp_poly3d(double c_over_exp, const double* C, double inv_4t,
+                      unsigned max_deg, double* poly) noexcept {
+  double g[3][kMaxDeg + 1U];
+  for (unsigned axis = 0U; axis < 3U; ++axis) {
+    const double c1 = -c_over_exp * C[axis];
+    g[axis][0] = 1.0;
+    for (unsigned n = 0U; n < max_deg; ++n) {
+      double val = c1 * g[axis][n];
+      if (n >= 1U) val += 2.0 * inv_4t * g[axis][n - 1U];
+      g[axis][n + 1U] = val / static_cast<double>(n + 1U);
+    }
+  }
+  const unsigned total_terms = deg_offset(max_deg + 1U);
+  std::fill_n(poly, total_terms, 0.0);
+  for (unsigned deg = 0U; deg <= max_deg; ++deg) {
+    for (int ax = static_cast<int>(deg); ax >= 0; --ax) {
+      for (int ay = static_cast<int>(deg) - ax; ay >= 0; --ay) {
+        const unsigned az = deg - static_cast<unsigned>(ax) - static_cast<unsigned>(ay);
+        poly[mono_index(static_cast<unsigned>(ax), static_cast<unsigned>(ay), az)] =
+            g[0][ax] * g[1][ay] * g[2][az];
+      }
+    }
+  }
+}
+
+void mul_poly3d_by_p(const double* src, unsigned max_deg, const double* C,
+                     double exp_val, double* dst) noexcept {
+  const unsigned total_terms = deg_offset(max_deg + 1U);
+  std::fill_n(dst, total_terms, 0.0);
+  const double inv_e = 1.0 / exp_val;
+  const double inv_4e2 = 0.25 * inv_e * inv_e;
+  const double lin0 = C[0] * inv_e;
+  const double lin1 = C[1] * inv_e;
+  const double lin2 = C[2] * inv_e;
+
+  for (unsigned deg = 0U; deg < max_deg; ++deg) {
+    for (int ax = static_cast<int>(deg); ax >= 0; --ax) {
+      for (int ay = static_cast<int>(deg) - ax; ay >= 0; --ay) {
+        const unsigned ux = static_cast<unsigned>(ax);
+        const unsigned uy = static_cast<unsigned>(ay);
+        const unsigned uz = deg - ux - uy;
+        const double v = src[mono_index(ux, uy, uz)];
+        if (v == 0.0) continue;
+        dst[mono_index(ux + 1U, uy, uz)] += v * lin0;
+        dst[mono_index(ux, uy + 1U, uz)] += v * lin1;
+        dst[mono_index(ux, uy, uz + 1U)] += v * lin2;
+        if (deg + 2U <= max_deg) {
+          const double qv = v * inv_4e2;
+          dst[mono_index(ux + 2U, uy, uz)] += qv;
+          dst[mono_index(ux, uy + 2U, uz)] += qv;
+          dst[mono_index(ux, uy, uz + 2U)] += qv;
+        }
+      }
+    }
+  }
+}
+
+// Extract exact-degree slice of P * (C[axis] + u[axis] / (2 * exp_val)).
+void extract_mul_coord(const double* poly, unsigned deg, const double* C,
+                       double inv_2e, unsigned axis, double* slice) noexcept {
+  const double c_ax = C[axis];
+  unsigned idx = 0U;
+  for (int ax = static_cast<int>(deg); ax >= 0; --ax) {
+    for (int ay = static_cast<int>(deg) - ax; ay >= 0; --ay) {
+      const unsigned ux = static_cast<unsigned>(ax);
+      const unsigned uy = static_cast<unsigned>(ay);
+      const unsigned uz = deg - ux - uy;
+      double val = c_ax * poly[mono_index(ux, uy, uz)];
+      if (axis == 0U && ux > 0U) {
+        val += inv_2e * poly[mono_index(ux - 1U, uy, uz)];
+      } else if (axis == 1U && uy > 0U) {
+        val += inv_2e * poly[mono_index(ux, uy - 1U, uz)];
+      } else if (axis == 2U && uz > 0U) {
+        val += inv_2e * poly[mono_index(ux, uy, uz - 1U)];
+      }
+      slice[idx++] = val;
+    }
+  }
+}
+
+// Extract exact-degree slice of
+//   P * (C[j] + u[j]/(2e)) * (C[k] + u[k]/(2e)).
+void extract_mul_coord2(const double* poly, unsigned deg, const double* C,
+                        double inv_2e, unsigned j, unsigned k,
+                        double* slice) noexcept {
+  const double cj = C[j];
+  const double ck = C[k];
+  const double cjk = cj * ck;
+  const double cj_inv = cj * inv_2e;
+  const double ck_inv = ck * inv_2e;
+  const double inv2 = inv_2e * inv_2e;
+  unsigned idx = 0U;
+  for (int ax = static_cast<int>(deg); ax >= 0; --ax) {
+    for (int ay = static_cast<int>(deg) - ax; ay >= 0; --ay) {
+      const unsigned p[3] = {
+          static_cast<unsigned>(ax), static_cast<unsigned>(ay),
+          deg - static_cast<unsigned>(ax) - static_cast<unsigned>(ay)};
+      double val = cjk * poly[mono_index(p[0], p[1], p[2])];
+      if (p[k] > 0U) {
+        unsigned q[3] = {p[0], p[1], p[2]};
+        --q[k];
+        val += cj_inv * poly[mono_index(q[0], q[1], q[2])];
+      }
+      if (p[j] > 0U) {
+        unsigned q[3] = {p[0], p[1], p[2]};
+        --q[j];
+        val += ck_inv * poly[mono_index(q[0], q[1], q[2])];
+        if (q[k] > 0U) {
+          --q[k];
+          val += inv2 * poly[mono_index(q[0], q[1], q[2])];
+        }
+      }
+      slice[idx++] = val;
+    }
+  }
+}
+
+void contract_accumulate(unsigned first, unsigned second, double scale,
+                         const double* U_slices, const double* V_slices,
+                         const double* W, double* M, double* out) noexcept {
+  const unsigned nA = comp_count(first);
+  const unsigned nB = comp_count(second);
+  for (unsigned r = 0U; r <= first; ++r) {
+    double* m_row = M + r * kMaxComp;
+    std::fill_n(m_row, nB, 0.0);
+    for (unsigned c = 0U; c <= second; ++c) {
+      const double w = W[r * (kMaxDeg + 1U) + c];
+      if (w == 0.0) continue;
+      const double* v_row = V_slices + c * kMaxComp;
+      for (unsigned ib = 0U; ib < nB; ++ib) {
+        m_row[ib] += w * v_row[ib];
+      }
+    }
+  }
+  for (unsigned ia = 0U; ia < nA; ++ia) {
+    double* out_row = out + ia * nB;
+    for (unsigned r = 0U; r <= first; ++r) {
+      const double ua = scale * U_slices[r * kMaxComp + ia];
+      if (ua == 0.0) continue;
+      const double* m_row = M + r * kMaxComp;
+      for (unsigned ib = 0U; ib < nB; ++ib) {
+        out_row[ib] += ua * m_row[ib];
+      }
+    }
+  }
+}
+
+template <int Channel>
+void eval_projector(unsigned first, unsigned second, bool scaled, double alpha,
+                    double beta, double zeta, const double* centers,
+                    const double* radial, double* scratch, double* out) noexcept {
+  const double* A = centers;
+  const double* B = centers + 3;
+  const double a2 = A[0] * A[0] + A[1] * A[1] + A[2] * A[2];
+  const double b2 = B[0] * B[0] + B[1] * B[1] + B[2] * B[2];
+  const double total = alpha + beta + zeta;
+  const double inv_total = 1.0 / total;
+  const double s = 2.0 * alpha * beta * inv_total;
+  const double s2 = s * s;
+  const double ratio = kPi * inv_total;
+  const double pref = ratio * std::sqrt(ratio);
+
+  double exp_arg = 0.0;
+  if (scaled) {
+    const double rA = std::sqrt(a2);
+    const double rB = std::sqrt(b2);
+    const double dr = rA - rB;
+    exp_arg = -(alpha * zeta * a2 + beta * zeta * b2 + alpha * beta * dr * dr) * inv_total;
+  } else {
+    exp_arg = -(alpha * (beta + zeta) * a2 + beta * (alpha + zeta) * b2) * inv_total;
+  }
+  const double f_base = pref * std::exp(exp_arg);
+
+  // Partition caller-owned scratch (1158 doubles total).
+  double* U = scratch;                            // 6 * 56 = 336
+  double* V = U + (kMaxDeg + 1U) * kPolySize;     // 6 * 56 = 336
+  double* W = V + (kMaxDeg + 1U) * kPolySize;     // 6 * 6  = 36
+  double* Q = W + (kMaxDeg + 1U) * (kMaxDeg + 1U);      // 36
+  double* Qnext = Q + (kMaxDeg + 1U) * (kMaxDeg + 1U);  // 36
+  double* M = Qnext + (kMaxDeg + 1U) * (kMaxDeg + 1U);  // 6 * 21 = 126
+  double* U_sel = M + (kMaxDeg + 1U) * kMaxComp;        // 6 * 21 = 126
+  double* V_sel = U_sel + (kMaxDeg + 1U) * kMaxComp;    // 6 * 21 = 126
+
+  constexpr unsigned kStride = kMaxDeg + 1U;
+  std::fill_n(W, kStride * kStride, 0.0);
+  std::fill_n(Q, kStride * kStride, 0.0);
+  Q[0] = 1.0;
+
+  const unsigned max_k = first + second;
+  const double c_p = s2 * b2;
+  const double c_q = s2 * a2;
+  double denom = 1.0;
+  for (unsigned k = 0U; k <= max_k; ++k) {
+    const double coeff = f_base * radial[static_cast<unsigned>(Channel) + k] / denom;
+    for (unsigned r = 0U; r <= first; ++r) {
+      for (unsigned c = 0U; c <= second; ++c) {
+        const double qv = Q[r * kStride + c];
+        if (qv != 0.0) W[r * kStride + c] += coeff * qv;
+      }
+    }
+    if (k < max_k) {
+      std::fill_n(Qnext, kStride * kStride, 0.0);
+      for (unsigned r = 0U; r <= first; ++r) {
+        for (unsigned c = 0U; c <= second; ++c) {
+          const double qv = Q[r * kStride + c];
+          if (qv == 0.0) continue;
+          if (r + 1U <= first) Qnext[(r + 1U) * kStride + c] += qv * c_p;
+          if (c + 1U <= second) Qnext[r * kStride + (c + 1U)] += qv * c_q;
+          if (r + 1U <= first && c + 1U <= second) {
+            Qnext[(r + 1U) * kStride + (c + 1U)] += qv * s2;
+          }
+        }
+      }
+      std::swap(Q, Qnext);
+      denom *= 2.0 * static_cast<double>(k + 1U);
+    }
+  }
+
+  const double cA_over_a = (beta + zeta) * inv_total;
+  const double cB_over_b = (alpha + zeta) * inv_total;
+  const double inv_4t = 0.25 * inv_total;
+
+  build_exp_poly3d(cA_over_a, A, inv_4t, first, U);
+  for (unsigned r = 0U; r < first; ++r) {
+    mul_poly3d_by_p(U + r * kPolySize, first, A, alpha, U + (r + 1U) * kPolySize);
+  }
+  build_exp_poly3d(cB_over_b, B, inv_4t, second, V);
+  for (unsigned c = 0U; c < second; ++c) {
+    mul_poly3d_by_p(V + c * kPolySize, second, B, beta, V + (c + 1U) * kPolySize);
+  }
+
+  const unsigned nA = comp_count(first);
+  const unsigned nB = comp_count(second);
+  std::fill_n(out, static_cast<std::size_t>(nA) * nB, 0.0);
+
+  if constexpr (Channel == 0) {
+    const unsigned offA = deg_offset(first);
+    const unsigned offB = deg_offset(second);
+    for (unsigned r = 0U; r <= first; ++r) {
+      std::copy_n(U + r * kPolySize + offA, nA, U_sel + r * kMaxComp);
+    }
+    for (unsigned c = 0U; c <= second; ++c) {
+      std::copy_n(V + c * kPolySize + offB, nB, V_sel + c * kMaxComp);
+    }
+    contract_accumulate(first, second, 1.0, U_sel, V_sel, W, M, out);
+  } else if constexpr (Channel == 1) {
+    const double inv_2a = 0.5 / alpha;
+    const double inv_2b = 0.5 / beta;
+    const double scale1 = 3.0 * s;
+    for (unsigned j = 0U; j < 3U; ++j) {
+      for (unsigned r = 0U; r <= first; ++r) {
+        extract_mul_coord(U + r * kPolySize, first, A, inv_2a, j, U_sel + r * kMaxComp);
+      }
+      for (unsigned c = 0U; c <= second; ++c) {
+        extract_mul_coord(V + c * kPolySize, second, B, inv_2b, j, V_sel + c * kMaxComp);
+      }
+      contract_accumulate(first, second, scale1, U_sel, V_sel, W, M, out);
+    }
+  } else if constexpr (Channel == 2) {
+    const double inv_2a = 0.5 / alpha;
+    const double inv_2b = 0.5 / beta;
+    const double pref2 = 2.5 * s2;
+    for (unsigned j = 0U; j < 3U; ++j) {
+      for (unsigned k = j; k < 3U; ++k) {
+        const double mult = (j == k) ? 3.0 : 6.0;
+        for (unsigned r = 0U; r <= first; ++r) {
+          extract_mul_coord2(U + r * kPolySize, first, A, inv_2a, j, k, U_sel + r * kMaxComp);
+        }
+        for (unsigned c = 0U; c <= second; ++c) {
+          extract_mul_coord2(V + c * kPolySize, second, B, inv_2b, j, k, V_sel + c * kMaxComp);
+        }
+        contract_accumulate(first, second, pref2 * mult, U_sel, V_sel, W, M, out);
+      }
+    }
+    // Subtract (5/2) s^2 |tilde_A|^2 |tilde_B|^2 using |tilde_A|^2 = A^2 + p(u).
+    // Because p(u) has zero constant term, p(u) * U[first] has minimum degree
+    // first + 1 and vanishes identically at exact degree first.
+    const unsigned offA = deg_offset(first);
+    const unsigned offB = deg_offset(second);
+    for (unsigned r = 0U; r <= first; ++r) {
+      const double* ur = U + r * kPolySize + offA;
+      const double* ur1 = (r < first) ? (U + (r + 1U) * kPolySize + offA) : nullptr;
+      double* dst = U_sel + r * kMaxComp;
+      for (unsigned ia = 0U; ia < nA; ++ia) {
+        dst[ia] = a2 * ur[ia] + (ur1 ? ur1[ia] : 0.0);
+      }
+    }
+    for (unsigned c = 0U; c <= second; ++c) {
+      const double* vc = V + c * kPolySize + offB;
+      const double* vc1 = (c < second) ? (V + (c + 1U) * kPolySize + offB) : nullptr;
+      double* dst = V_sel + c * kMaxComp;
+      for (unsigned ib = 0U; ib < nB; ++ib) {
+        dst[ib] = b2 * vc[ib] + (vc1 ? vc1[ib] : 0.0);
+      }
+    }
+    contract_accumulate(first, second, -pref2, U_sel, V_sel, W, M, out);
+  }
+
+  // Convert generating-function Taylor coefficients into Cartesian raising derivatives (a! b!).
+  std::size_t idx = 0U;
+  for (int ax = static_cast<int>(first); ax >= 0; --ax) {
+    for (int ay = static_cast<int>(first) - ax; ay >= 0; --ay) {
+      const unsigned az = first - static_cast<unsigned>(ax) - static_cast<unsigned>(ay);
+      const double fa = kFactorial[ax] * kFactorial[ay] * kFactorial[az];
+      for (int bx = static_cast<int>(second); bx >= 0; --bx) {
+        for (int by = static_cast<int>(second) - bx; by >= 0; --by) {
+          const unsigned bz = second - static_cast<unsigned>(bx) - static_cast<unsigned>(by);
+          const double fb = kFactorial[bx] * kFactorial[by] * kFactorial[bz];
+          out[idx++] *= fa * fb;
+        }
+      }
+    }
+  }
+}
+
+}  // namespace
+"""
+    return (
+        body
+        + "\n"
+        + "\n".join(definitions)
+        + "\n}  // namespace generativeqc::generated\n"
     )
-    leaves = []
-    for center in centers:
-        square_derivative = graph.differentiate(square, center)
-        if scaled:
-            assert argument is not None
-            argument_derivative = graph.differentiate(argument, center)
-        else:
-            argument_derivative = None
-        leaves.append(
-            {
-                f"radial{order}": radial[order + 1] * square_derivative / 2
-                - (
-                    radial[order] * argument_derivative
-                    if argument_derivative is not None
-                    else 0
-                )
-                for order in range(10)
-            }
-            if channel != -1
-            else {}
-        )
-
-    @functools.cache
-    def derivative(identifier: int, axis: int) -> Expr:
-        result = graph.differentiate(
-            Expr(graph, identifier), centers[axis], leaves[axis]
-        )
-        if len(graph.nodes) > 2_000_000:
-            raise MemoryError("Gaussian ECP block exceeds its Graph node budget")
-        return result
-
-    @functools.cache
-    def raised(powers: tuple[int, ...]) -> Expr:
-        if not any(powers):
-            return seed
-        axis = next(index for index, power in enumerate(powers) if power)
-        previous = list(powers)
-        previous[axis] -= 1
-        value = derivative(raised(tuple(previous)).identifier, axis)
-        if previous[axis]:
-            lower = previous.copy()
-            lower[axis] -= 1
-            value += previous[axis] * raised(tuple(lower))
-        return value / (2 * (alpha if axis < 3 else beta))
-
-    roots = tuple(
-        raised(tuple(label.count(axis) for label in labels for axis in "xyz"))
-        for labels in (
-            (left, right)
-            for left in cartesian_components(first)
-            for right in cartesian_components(second)
-        )
-    )
-    variables = {f"center{index}": f"centers[{index}]" for index in range(6)}
-    variables.update({f"radial{index}": f"radial[{index}]" for index in range(11)})
-    emitter = ScalarCEmitter(graph, variables)
-    emitter.emit(roots)
-    return emitter, roots
 
 
 def emit_gaussian_ecp_sources(directory: Path) -> None:
-    """Write bounded optimization units without changing Graph arithmetic.
-
-    Large straight-line functions overwhelm optimizer resources even at O0.
-    Stages preserve the original assignment/evaluation order, use caller-owned
-    scratch, and bound each optimization unit to 512 scalar assignments. Scratch
-    is allocated once by the native endpoint, not once per primitive/channel.
-    """
+    """Emit the compact header and single structured C++ source for Gaussian ECP blocks."""
     directory.mkdir(parents=True, exist_ok=True)
+    if _ECP_GAUSSIAN_SCRATCH_DOUBLES > GAUSSIAN_MAX_SCRATCH_DOUBLES:
+        raise ValueError("Gaussian ECP lowering exceeds the scratch capacity policy")
     arguments = (
         "double alpha, double beta, double zeta, const double* centers, "
         "const double* radial, double* scratch, double* out"
     )
     declarations, dispatch = [], []
-    maximum_scratch = 0
     for spec in gaussian_ecp_specs():
         name = gaussian_ecp_name(spec)
-        emitter, roots = gaussian_ecp_block(*spec)
-        assignments = []
-        for line in emitter.lines:
-            match = re.match(r"\s*const double v(\d+) =", line)
-            if match is None or int(match[1]) != len(assignments):
-                raise ValueError(
-                    "Gaussian ECP lowering requires ordered scalar assignments"
-                )
-            assignment = re.sub(r"const double v(\d+) =", r"scratch[\1] =", line)
-            assignments.append(re.sub(r"\bv(\d+)\b", r"scratch[\1]", assignment))
-        maximum_scratch = max(maximum_scratch, len(assignments))
-        if maximum_scratch > GAUSSIAN_MAX_SCRATCH_DOUBLES:
-            raise ValueError(
-                "Gaussian ECP lowering exceeds the scratch capacity policy"
-            )
-        prototype = f"void {name}({arguments})"
-        declarations.append(prototype + ";")
-        lines = [
-            "#include <cmath>",
-            "#if defined(_MSC_VER)",
-            "#define GQC_ECP_NOINLINE __declspec(noinline)",
-            "#else",
-            "#define GQC_ECP_NOINLINE __attribute__((noinline))",
-            "#endif",
-            "namespace generativeqc::generated {",
-        ]
-        calls = []
-        for begin in range(0, len(assignments), 512):
-            stage = f"{name}_stage_{begin // 512}"
-            lines += [
-                f"GQC_ECP_NOINLINE static void {stage}({arguments}) {{",
-                *assignments[begin : begin + 512],
-                "}",
-            ]
-            calls.append(f"{stage}(alpha, beta, zeta, centers, radial, scratch, out);")
-        lines += [prototype + " {", *calls]
-        lines += [
-            f"out[{index}] = "
-            + re.sub(r"\bv(\d+)\b", r"scratch[\1]", emitter.reference(root))
-            + ";"
-            for index, root in enumerate(roots)
-        ]
-        lines += ["}", "}", "#undef GQC_ECP_NOINLINE", ""]
-        path = directory / f"{name}.cpp"
-        text = "\n".join(lines)
-        if not path.exists() or path.read_text() != text:
-            path.write_text(text)
+        declarations.append(f"void {name}({arguments});")
         first, second, channel, scaled = spec
         code = (first * 6 + second) * 8 + (channel + 1) * 2 + int(scaled)
         dispatch.append(f"case {code}: return &{name};")
@@ -361,7 +631,7 @@ def emit_gaussian_ecp_sources(directory: Path) -> None:
                 "using EcpGaussianKernel = void (*)(double, double, double, "
                 "const double*, const double*, double*, double*);"
             ),
-            f"inline constexpr std::size_t ecp_gaussian_scratch_doubles = {maximum_scratch};",
+            f"inline constexpr std::size_t ecp_gaussian_scratch_doubles = {_ECP_GAUSSIAN_SCRATCH_DOUBLES};",
             (
                 "inline EcpGaussianKernel ecp_gaussian_kernel(unsigned first, "
                 "unsigned second, int channel, bool scaled) {"
@@ -376,6 +646,11 @@ def emit_gaussian_ecp_sources(directory: Path) -> None:
             "",
         ]
     )
-    path = directory / "generated_ecp_gaussian.hpp"
-    if not path.exists() or path.read_text() != header:
-        path.write_text(header)
+    header_path = directory / "generated_ecp_gaussian.hpp"
+    if not header_path.exists() or header_path.read_text() != header:
+        header_path.write_text(header)
+
+    source_text = _gaussian_ecp_kernels_cpp()
+    source_path = directory / "ecp_gaussian_kernels.cpp"
+    if not source_path.exists() or source_path.read_text() != source_text:
+        source_path.write_text(source_text)
