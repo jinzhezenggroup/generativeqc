@@ -657,13 +657,20 @@ _ATTRS = {
 }
 
 
+_OPTIONAL_ATTRS = {
+    "constant": {"structure"},
+}
+
+
 def _validate(node: Node) -> None:
     if node.op not in _ATTRS:
         raise ValueError(
             f"unsupported tensor primitive (complex/conjugation included): {node.op}"
         )
     a, spec = node.attrs, node.spec
-    if set(a) != _ATTRS[node.op]:
+    required = _ATTRS[node.op]
+    allowed = required | _OPTIONAL_ATTRS.get(node.op, set())
+    if not (required <= set(a) <= allowed):
         raise ValueError(f"invalid attributes for {node.op}")
     if node.op in ("input", "constant"):
         if node.inputs:
@@ -686,6 +693,28 @@ def _validate(node: Node) -> None:
                         raise ValueError("bool constants require literal True or False")
                 else:
                     _fraction(value)
+            if "structure" in a:
+                if a["structure"] != "identity":
+                    raise ValueError(
+                        f"unsupported constant structure: {a['structure']!r}"
+                    )
+                if (
+                    len(spec.indices) != 2
+                    or spec.indices[0].domain != spec.indices[1].domain
+                    or spec.dtype == "bool"
+                ):
+                    raise ValueError(
+                        "identity constant requires a square numeric 2D spec on one domain"
+                    )
+                n = spec.shape[0]
+                if any(
+                    _fraction(a["values"][i * n + j]) != (1 if i == j else 0)
+                    for i in range(n)
+                    for j in range(n)
+                ):
+                    raise ValueError(
+                        "identity constant values must equal the identity matrix"
+                    )
         return
     expected = _infer(node.op, node.inputs, a, spec)
     if spec != expected:
@@ -711,8 +740,18 @@ def input_tensor(name: str, spec: TensorSpec) -> Node:
     return Node("input", (), spec, (("name", name),))
 
 
-def constant(values: typing.Any, spec: TensorSpec | None = None) -> Node:
-    """Define exact scalar or flattened row-major tensor literals."""
+def constant(
+    values: typing.Any,
+    spec: TensorSpec | None = None,
+    *,
+    structure: str | None = None,
+) -> Node:
+    """Define exact scalar or flattened row-major tensor literals.
+
+    Pass ``structure="identity"`` to record explicit identity-matrix intent so
+    dynamic-shape lowering preserves diagonal expansion even when the
+    representative dimension is 1.
+    """
     if spec is None:
         spec = TensorSpec(role="constant")
     if type(values) in (bool, int, str, Fraction):
@@ -720,7 +759,10 @@ def constant(values: typing.Any, spec: TensorSpec | None = None) -> Node:
     literals = (
         tuple(values) if spec.dtype == "bool" else tuple(rational(x) for x in values)
     )
-    return Node("constant", (), spec, (("values", literals),))
+    attrs: list[tuple[str, typing.Any]] = [("values", literals)]
+    if structure is not None:
+        attrs.append(("structure", structure))
+    return Node("constant", (), spec, tuple(attrs))
 
 
 def cast(value: Node, dtype: str) -> Node:

@@ -234,7 +234,7 @@ def _identity_constant(
         role="constant",
     )
     values = tuple(1 if i == j else 0 for i in range(size) for j in range(size))
-    return constant(values, spec)
+    return constant(values, spec, structure="identity")
 
 
 def _transcendental_partial(node: Node, weight: Node) -> Node:

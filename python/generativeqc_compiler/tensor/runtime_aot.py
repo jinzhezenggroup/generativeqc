@@ -1,0 +1,2040 @@
+"""Generalized runtime-shape AOT C++ and CUDA/cuBLAS lowering for TensorIR.
+
+This module bridges audited TensorIR Programs (and compiler-derived JVP/VJP
+programs from :mod:`generativeqc_compiler.tensor.ad_program`) to build-time
+AOT C++ (host BLAS) and CUDA (cuBLAS) evaluators with arbitrary runtime
+extents.
+
+Design invariants:
+- Reuses existing TensorIR passes (:func:`prepare_for_backend`,
+  :func:`gemm_contract`, :func:`plan_symbolic_arena`, and
+  :func:`emit_scaled_bilinear`); introduces no second mathematical IR or
+  differentiation engine.
+- Emits checked runtime arena capacity queries (``*_arena_elements``) and
+  exact scalar contraction work counts (``*_contraction_work``). No hidden
+  dynamic allocations, runtime JIT compilation, or Python orchestration appear
+  in generated native code.
+- Binary contractions matching :func:`gemm_contract` lower to transpose-aware
+  row-major GEMM / batched GEMM callbacks on CPU and ``cublasDgemm`` /
+  ``cublasDgemmStridedBatched`` on CUDA, avoiding O(N^3) scalar loops.
+- Contiguous ``slice`` and its reverse-mode adjoint ``scatter_add`` lower with
+  symbolic runtime offsets so block-partitioned spaces (such as orbital +
+  virtual + CABS extended RI frames) differentiate cleanly at runtime shapes.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from collections import Counter
+from dataclasses import dataclass
+from fractions import Fraction
+from string import ascii_letters
+from typing import TYPE_CHECKING
+
+from .cuda_gemm import GemmContract, gemm_contract
+from .ir import Node, _infer, einsum, transpose
+from .native_arena import SymbolicArenaPlan, plan_symbolic_arena
+from .optimize import prepare_for_backend
+from .program import Program
+from .scaled_arithmetic import emit_scaled_bilinear
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Mapping
+
+    from .types import Index, TensorSpec
+
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*$")
+
+
+def _check_ident(name: str, label: str) -> str:
+    if not isinstance(name, str) or _IDENT_RE.fullmatch(name) is None:
+        raise ValueError(f"{label} must be a valid C++ identifier, got {name!r}")
+    return name
+
+
+def _fraction_hex(pair: tuple[int, int]) -> str:
+    value = float(Fraction(*pair))
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite rational literal: {pair}")
+    return value.hex()
+
+
+@dataclass(frozen=True)
+class SpacePartition:
+    """Symbolic partition of a representative TensorIR IndexSpace.
+
+    ``boundaries`` maps representative integer coordinates (including ``0``
+    and the full representative size) to C++ ``std::size_t`` offset expressions
+    (for example ``{0: "0", 2: "occ", 5: "obs", 9: "ri"}``).
+    ``extents`` maps representative ``(start, stop)`` slice bounds to C++
+    ``std::size_t`` extent expressions (for example ``{(0, 2): "occ",
+    (2, 5): "vir", (0, 5): "obs", (5, 9): "cabs", (0, 9): "ri"}``).
+    """
+
+    boundaries: Mapping[int, str]
+    extents: Mapping[tuple[int, int], str]
+
+    def resolve_extent(self, start: int, stop: int) -> str:
+        key = (start, stop)
+        if key in self.extents:
+            return self.extents[key]
+        if start == stop:
+            return "0"
+        if start in self.boundaries and stop in self.boundaries:
+            lo, hi = self.boundaries[start], self.boundaries[stop]
+            return hi if lo == "0" else f"(({hi}) - ({lo}))"
+        raise ValueError(f"unmapped symbolic slice bounds ({start}, {stop})")
+
+    def resolve_offset(self, start: int) -> str:
+        if start in self.boundaries:
+            return self.boundaries[start]
+        raise ValueError(f"unmapped symbolic slice start offset {start}")
+
+
+def _emit_runtime_check_stmts(
+    checks: Iterable[tuple[str, str]], *, indent: str = "  "
+) -> list[str]:
+    """Emit C++ ``std::invalid_argument`` guards for declarative dimension checks."""
+    stmts: list[str] = []
+    for cond, msg in checks:
+        encoded = json.dumps(msg, ensure_ascii=True)
+        stmts.append(f"{indent}if (!({cond})) throw std::invalid_argument({encoded});")
+    return stmts
+
+
+@dataclass(frozen=True)
+class RuntimeShapeSpec:
+    """Symbolic runtime-dimension contract for one AOT program family.
+
+    ``dimensions`` are the explicit ``std::size_t`` parameters passed to every
+    generated function. ``derived`` are ``(name, cpp_expr)`` pairs computed
+    once on the host (e.g. ``obs = checked_add(occ, vir)``). ``runtime_checks``
+    are ``(cpp_bool_expr, error_message)`` preconditions validated before any
+    derived extent computation, arena query, or buffer access.
+    """
+
+    dimensions: tuple[str, ...]
+    dimension_for_index: Callable[[Index], str]
+    derived: tuple[tuple[str, str], ...] = ()
+    offset_for_slice: Callable[[Index, int, int], str] | None = None
+    runtime_checks: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.dimensions or len(set(self.dimensions)) != len(self.dimensions):
+            raise ValueError("dimensions must be a non-empty tuple of unique names")
+        for dim in self.dimensions:
+            _check_ident(dim, "dimension name")
+        seen = set(self.dimensions)
+        for name, _ in self.derived:
+            _check_ident(name, "derived dimension name")
+            if name in seen:
+                raise ValueError(f"duplicate derived dimension name {name!r}")
+            seen.add(name)
+
+    @property
+    def all_dim_names(self) -> tuple[str, ...]:
+        return (*self.dimensions, *(name for name, _ in self.derived))
+
+    def dim_params(self) -> str:
+        return ", ".join(f"std::size_t {d}" for d in self.dimensions)
+
+    def all_dim_params(self) -> str:
+        return ", ".join(f"std::size_t {d}" for d in self.all_dim_names)
+
+    def all_dim_args(self) -> str:
+        return ", ".join(self.all_dim_names)
+
+    def runtime_check_stmts(self) -> list[str]:
+        return _emit_runtime_check_stmts(self.runtime_checks)
+
+    def derived_decls(self) -> list[str]:
+        return [
+            f"  [[maybe_unused]] const std::size_t {name} = {expr};"
+            for name, expr in self.derived
+        ]
+
+    @classmethod
+    def from_spaces(
+        cls,
+        dimensions: tuple[str, ...],
+        *,
+        derived: tuple[tuple[str, str], ...] = (),
+        simple_spaces: Mapping[str, str] | None = None,
+        partitions: Mapping[str, SpacePartition] | None = None,
+        kind_fallback: Mapping[str, str] | None = None,
+        runtime_checks: tuple[tuple[str, str], ...] = (),
+    ) -> RuntimeShapeSpec:
+        """Construct a declarative shape mapping from named spaces and partitions."""
+        simple = dict(simple_spaces or {})
+        parts = dict(partitions or {})
+        kinds = dict(kind_fallback or {})
+
+        def dim_of(index: Index) -> str:
+            if index.selection is not None:
+                raise ValueError(
+                    f"selected axis {index} is not supported by symbolic runtime-shape mapping"
+                )
+            space_name = index.space.name
+            if space_name in parts:
+                stop = index.space.size if index.stop is None else index.stop
+                return parts[space_name].resolve_extent(index.start, stop)
+            if space_name in simple:
+                if index.start != 0 or index.stop != index.space.size:
+                    raise ValueError(
+                        f"unexpected partial slice {index} on simple space {space_name!r}"
+                    )
+                return simple[space_name]
+            if index.space.kind in kinds:
+                if index.start != 0 or index.stop != index.space.size:
+                    raise ValueError(
+                        f"unexpected partial slice {index} on kind {index.space.kind!r}"
+                    )
+                return kinds[index.space.kind]
+            raise ValueError(
+                f"no symbolic runtime dimension registered for index {index}"
+            )
+
+        def offset_of(parent: Index, start: int, stop: int) -> str:
+            del stop
+            if parent.selection is not None:
+                raise ValueError(
+                    f"selected parent axis {parent} is not supported by symbolic slice offset"
+                )
+            space_name = parent.space.name
+            if space_name in parts:
+                part = parts[space_name]
+                absolute = part.resolve_offset(parent.start + start)
+                base = part.resolve_offset(parent.start)
+                return absolute if base == "0" else f"(({absolute}) - ({base}))"
+            if start == 0:
+                return "0"
+            raise ValueError(
+                f"no symbolic slice offset registered for {parent} start={start}"
+            )
+
+        return cls(
+            dimensions=dimensions,
+            derived=derived,
+            dimension_for_index=dim_of,
+            offset_for_slice=offset_of,
+            runtime_checks=runtime_checks,
+        )
+
+
+def _matrix_operand(
+    value: Node,
+    labels: tuple[int, ...],
+    batch: tuple[int, ...],
+    rows: tuple[int, ...],
+    columns: tuple[int, ...],
+) -> tuple[Node, tuple[int, ...]]:
+    """Fold existing transposes into labels before deciding whether to pack."""
+    while value.op == "transpose":
+        axes = value.attrs["axes"]
+        labels = tuple(labels[axes.index(axis)] for axis in range(len(axes)))
+        value = value.inputs[0]
+    order = batch + rows + columns
+    if labels in (order, batch + columns + rows):
+        return value, labels
+    axes = tuple(labels.index(label) for label in order)
+    return transpose(value, axes), order
+
+
+def pack_gemm_contractions(program: Program, *, allow_batch: bool = True) -> Program:
+    """Rewrite binary einsums into transpose-aware GEMM/batched-GEMM layouts.
+
+    Preserves exact contraction semantics and reduction order; only inserts
+    minimal transposes when an operand or output is not already grouped as
+    ``(batch, M, K)`` / ``(batch, K, M)`` etc. Non-GEMM einsums (traces,
+    inner products, diagonals, multi-operand contractions) stay unchanged.
+    """
+    mapped: dict[Node, Node] = {}
+    for node in program.dependency_order:
+        inputs = tuple(mapped[x] for x in node.inputs)
+        current = (
+            node
+            if inputs == node.inputs
+            else Node(
+                node.op,
+                inputs,
+                _infer(node.op, inputs, node.attrs, node.spec),
+                node.attributes,
+            )
+        )
+        contract = gemm_contract(current)
+        if (
+            contract is None
+            or (contract.batch_labels and not allow_batch)
+            or not contract.m_labels
+            or not contract.n_labels
+            or not contract.k_labels
+        ):
+            mapped[node] = current
+            continue
+        left, a_labels = _matrix_operand(
+            current.inputs[0],
+            contract.a_labels,
+            contract.batch_labels,
+            contract.m_labels,
+            contract.k_labels,
+        )
+        right, b_labels = _matrix_operand(
+            current.inputs[1],
+            contract.b_labels,
+            contract.batch_labels,
+            contract.k_labels,
+            contract.n_labels,
+        )
+        out_order = contract.c_order
+        used = sorted({*a_labels, *b_labels, *out_order})
+        if len(used) > len(ascii_letters):
+            mapped[node] = current
+            continue
+        letters = {label: ascii_letters[i] for i, label in enumerate(used)}
+        eq = (
+            f"{''.join(letters[i] for i in a_labels)},"
+            f"{''.join(letters[i] for i in b_labels)}"
+            f"->{''.join(letters[i] for i in out_order)}"
+        )
+        product = einsum(
+            eq, left, right, coefficient=Fraction(*current.attrs["coefficient"])
+        )
+        if out_order != contract.output_labels:
+            out_axes = tuple(out_order.index(label) for label in contract.output_labels)
+            product = transpose(product, out_axes)
+        mapped[node] = product
+    return Program(
+        {name: mapped[out] for name, out in program.outputs.items()},
+        provenance={**program.provenance, "gemm_packed": True},
+    )
+
+
+def prepare_runtime_program(
+    program: Program,
+    *,
+    backend: str = "cpu",
+    pack_gemm: bool = True,
+    allow_batch_gemm: bool = True,
+    preserve_reduction_order: bool = True,
+) -> Program:
+    """Optimize and GEMM-pack a TensorIR Program for runtime-shape AOT emission."""
+    prepared = prepare_for_backend(
+        program, backend, preserve_reduction_order=preserve_reduction_order
+    )
+    if pack_gemm:
+        prepared = pack_gemm_contractions(prepared, allow_batch=allow_batch_gemm)
+    return Program(
+        prepared.outputs,
+        provenance={
+            **prepared.provenance,
+            "native_execution_order": "dependencies",
+        },
+    )
+
+
+@dataclass(frozen=True)
+class _PackedGemmRecipe:
+    a_trans: bool
+    b_trans: bool
+    batch_expr: str
+    m_expr: str
+    n_expr: str
+    k_expr: str
+    batched: bool
+    alpha_hex: str
+
+
+def _label_dims(node: Node, shape_spec: RuntimeShapeSpec) -> dict[int, str]:
+    dims: dict[int, str] = {}
+    for operand, op_labels in zip(node.inputs, node.attrs["labels"], strict=True):
+        for label, index in zip(op_labels, operand.spec.indices, strict=True):
+            dim = shape_spec.dimension_for_index(index)
+            if label in dims and dims[label] != dim:
+                raise ValueError(
+                    f"conflicting symbolic dims for einsum label {label}: {dims[label]} vs {dim}"
+                )
+            dims[label] = dim
+    return dims
+
+
+def _prod_expr(factors: Iterable[str], *, checked: bool) -> str:
+    items = [f for f in factors if f != "1"]
+    if not items:
+        return "1"
+    if len(items) == 1:
+        return items[0]
+    if checked:
+        return "checked_product({" + ", ".join(items) + "})"
+    return "(" + " * ".join(items) + ")"
+
+
+def _spec_size(
+    spec: TensorSpec, shape_spec: RuntimeShapeSpec, *, checked: bool = True
+) -> str:
+    if not spec.indices:
+        return "1"
+    return _prod_expr(
+        (shape_spec.dimension_for_index(i) for i in spec.indices), checked=checked
+    )
+
+
+def _packed_gemm_recipe(
+    node: Node, shape_spec: RuntimeShapeSpec
+) -> _PackedGemmRecipe | None:
+    contract: GemmContract | None = gemm_contract(node)
+    if (
+        contract is None
+        or not contract.m_labels
+        or not contract.n_labels
+        or not contract.k_labels
+    ):
+        return None
+    if contract.output_labels != contract.c_order:
+        return None
+    if (
+        contract.a_labels
+        == contract.batch_labels + contract.m_labels + contract.k_labels
+    ):
+        a_trans = False
+    elif (
+        contract.a_labels
+        == contract.batch_labels + contract.k_labels + contract.m_labels
+    ):
+        a_trans = True
+    else:
+        return None
+    if (
+        contract.b_labels
+        == contract.batch_labels + contract.k_labels + contract.n_labels
+    ):
+        b_trans = False
+    elif (
+        contract.b_labels
+        == contract.batch_labels + contract.n_labels + contract.k_labels
+    ):
+        b_trans = True
+    else:
+        return None
+    dims = _label_dims(node, shape_spec)
+    return _PackedGemmRecipe(
+        a_trans=a_trans,
+        b_trans=b_trans,
+        batch_expr=_prod_expr((dims[i] for i in contract.batch_labels), checked=True),
+        m_expr=_prod_expr((dims[i] for i in contract.m_labels), checked=True),
+        n_expr=_prod_expr((dims[i] for i in contract.n_labels), checked=True),
+        k_expr=_prod_expr((dims[i] for i in contract.k_labels), checked=True),
+        batched=bool(contract.batch_labels),
+        alpha_hex=_fraction_hex(node.attrs["coefficient"]),
+    )
+
+
+def _classify_constant(node: Node) -> tuple[str, float]:
+    """Classify a TensorIR constant for dynamic-shape emission.
+
+    Returns ``("scalar", val)``, ``("uniform", val)``, or ``("identity", 1.0)``.
+    Explicit ``structure="identity"`` metadata from the IR producer takes
+    precedence so 1x1 representative identities still expand diagonally at
+    larger runtime dimensions without misclassifying genuine 1x1 uniform
+    constants.
+    """
+    raw = node.attrs["values"]
+    if not node.spec.indices:
+        val = float(Fraction(*raw[0]))
+        if not math.isfinite(val):
+            raise ValueError("non-finite scalar constant")
+        return ("scalar", val)
+    floats = [float(Fraction(*pair)) for pair in raw]
+    if any(not math.isfinite(v) for v in floats):
+        raise ValueError("non-finite tensor constant")
+    if node.attrs.get("structure") == "identity":
+        return ("identity", 1.0)
+    first = floats[0]
+    if all(v == first for v in floats):
+        return ("uniform", first)
+    if len(node.spec.shape) == 2 and node.spec.shape[0] == node.spec.shape[1]:
+        n = node.spec.shape[0]
+        if all(
+            floats[i * n + j] == (1.0 if i == j else 0.0)
+            for i in range(n)
+            for j in range(n)
+        ):
+            return ("identity", 1.0)
+    raise ValueError(
+        f"unsupported non-uniform constant tensor of shape {node.spec.shape} for runtime-shape AOT"
+    )
+
+
+def _contiguous_scatter_start(node: Node) -> int | None:
+    positions = node.attrs["positions"]
+    if not positions:
+        return 0
+    start = positions[0]
+    if all(pos == start + i for i, pos in enumerate(positions)):
+        return start
+    return None
+
+
+def _flat_coords_expr(
+    coords: list[str], spec: TensorSpec, shape_spec: RuntimeShapeSpec
+) -> str:
+    if not coords:
+        return "0"
+    expr = coords[0]
+    for coord, index in zip(coords[1:], spec.indices[1:], strict=True):
+        dim = shape_spec.dimension_for_index(index)
+        expr = f"(({expr}) * ({dim}) + ({coord}))"
+    return expr
+
+
+def _execution_nodes(program: Program) -> tuple[Node, ...]:
+    if program.provenance.get("native_execution_order") == "dependencies":
+        return program.dependency_order
+    return program.live_nodes
+
+
+def _ordered_inputs(program: Program) -> tuple[str, ...]:
+    return tuple(
+        sorted(node.attrs["name"] for node in program.live_nodes if node.op == "input")
+    )
+
+
+@dataclass(frozen=True)
+class RuntimeAotSpecialization:
+    """Specialized TensorIR graph dispatched when a runtime condition holds.
+
+    Its inputs and outputs must be subsets of the parent
+    :class:`RuntimeAotFunction`'s inputs and outputs; omitted inputs are neither
+    null-checked nor read, and omitted outputs return ``nullptr``.
+    """
+
+    suffix: str
+    condition: str
+    program: Program
+
+    def __post_init__(self) -> None:
+        _check_ident(self.suffix, "specialization suffix")
+        if not self.condition.strip():
+            raise ValueError("specialization condition must be non-empty")
+
+
+@dataclass(frozen=True)
+class RuntimeAotFunction:
+    """One named TensorIR program to bundle into an emitted AOT header."""
+
+    name: str
+    program: Program
+    inputs_struct: str | None = None
+    outputs_struct: str | None = None
+    runtime_checks: tuple[tuple[str, str], ...] = ()
+    specializations: tuple[RuntimeAotSpecialization, ...] = ()
+
+    def __post_init__(self) -> None:
+        _check_ident(self.name, "AOT function name")
+        if self.inputs_struct is not None:
+            _check_ident(self.inputs_struct, "inputs struct name")
+        if self.outputs_struct is not None:
+            _check_ident(self.outputs_struct, "outputs struct name")
+        seen_suffixes: set[str] = set()
+        primary_inputs = set(_ordered_inputs(self.program))
+        primary_outputs = set(self.program.outputs)
+        for spec in self.specializations:
+            if spec.suffix in seen_suffixes:
+                raise ValueError(f"duplicate specialization suffix {spec.suffix!r}")
+            seen_suffixes.add(spec.suffix)
+            extra_in = set(_ordered_inputs(spec.program)) - primary_inputs
+            if extra_in:
+                raise ValueError(
+                    f"specialization {spec.suffix!r} introduces inputs {sorted(extra_in)} absent from {self.name}"
+                )
+            extra_out = set(spec.program.outputs) - primary_outputs
+            if extra_out:
+                raise ValueError(
+                    f"specialization {spec.suffix!r} introduces outputs {sorted(extra_out)} absent from {self.name}"
+                )
+
+    def runtime_check_stmts(self) -> list[str]:
+        return _emit_runtime_check_stmts(self.runtime_checks)
+
+    def all_programs(self) -> tuple[Program, ...]:
+        return (self.program, *(spec.program for spec in self.specializations))
+
+
+def _scaled_bilinear_cpu_helper() -> str:
+    return r"""inline bool generated_scaled_bilinear(
+    double a, double b, double c, double d, double e, double f, double& out) {
+  if (e == 0.0 || f == 0.0) return false;
+  int ea, eb, ec, ed, ee, ef;
+  const double ma = std::frexp(a, &ea), mb = std::frexp(b, &eb);
+  const double mc = std::frexp(c, &ec), md = std::frexp(d, &ed);
+  const double me = std::frexp(e, &ee), mf = std::frexp(f, &ef);
+  double p = ma * mb, q = mc * md;
+  double pe = std::fma(ma, mb, -p), qe = std::fma(mc, md, -q);
+  const int ep = ea + eb, eq = ec + ed;
+  const int exponent = p == 0.0 ? eq : (q == 0.0 ? ep : std::max(ep, eq));
+  constexpr int limit = 110;
+  const int dp = ep - exponent, dq = eq - exponent;
+  if (dp < -limit) { p = 0.0; pe = 0.0; } else { p = std::scalbn(p, dp); pe = std::scalbn(pe, dp); }
+  if (dq < -limit) { q = 0.0; qe = 0.0; } else { q = std::scalbn(q, dq); qe = std::scalbn(qe, dq); }
+  const double difference = p - q, tail = difference - p;
+  const double residual = (p - (difference - tail)) - (q + tail);
+  const double numerator = difference + ((pe - qe) + residual);
+  out = std::scalbn(numerator / (me * mf), exponent - ee - ef);
+  return std::isfinite(out);
+}"""
+
+
+def _common_preamble(namespace: str, *, include_scaled_bilinear: bool) -> list[str]:
+    lines = [
+        f"namespace {namespace} {{",
+        "inline std::size_t checked_add(std::size_t a, std::size_t b) {",
+        '  if (b > std::numeric_limits<std::size_t>::max() - a) throw std::length_error("AOT tensor size overflow");',
+        "  return a + b;",
+        "}",
+        "inline std::size_t checked_product(std::initializer_list<std::size_t> values) {",
+        "  std::size_t result = 1;",
+        "  for (auto v : values) {",
+        '    if (v && result > std::numeric_limits<std::size_t>::max() / v) throw std::length_error("AOT tensor size overflow");',
+        "    result *= v;",
+        "  }",
+        "  return result;",
+        "}",
+    ]
+    if include_scaled_bilinear:
+        lines.append(_scaled_bilinear_cpu_helper())
+    return lines
+
+
+def _emit_cpu_gemm_helper() -> list[str]:
+    return [
+        "using HostGemmFn = void(*)(bool trans_a, bool trans_b, std::size_t m, std::size_t n, std::size_t k,",
+        "                           double alpha, const double* a, std::size_t lda,",
+        "                           const double* b, std::size_t ldb, double beta,",
+        "                           double* c, std::size_t ldc);",
+        "inline void default_row_major_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n, std::size_t k,",
+        "                                   double alpha, const double* a, std::size_t lda,",
+        "                                   const double* b, std::size_t ldb, double beta,",
+        "                                   double* c, std::size_t ldc) {",
+        "  for (std::size_t i = 0; i < m; ++i) {",
+        "    for (std::size_t j = 0; j < n; ++j) {",
+        "      double acc = 0.0;",
+        "      for (std::size_t p = 0; p < k; ++p) {",
+        "        const double av = trans_a ? a[p * lda + i] : a[i * lda + p];",
+        "        const double bv = trans_b ? b[j * ldb + p] : b[p * ldb + j];",
+        "        acc += av * bv;",
+        "      }",
+        "      c[i * ldc + j] = (beta == 0.0 ? 0.0 : beta * c[i * ldc + j]) + alpha * acc;",
+        "    }",
+        "  }",
+        "}",
+        "inline void run_row_major_gemm(HostGemmFn gemm, bool trans_a, bool trans_b,",
+        "                               std::size_t batch, std::size_t m, std::size_t n, std::size_t k,",
+        "                               double alpha, const double* a, const double* b, double* c) {",
+        "  if (batch == 0 || m == 0 || n == 0) return;",
+        "  const std::size_t total = checked_product({batch, m, n});",
+        "  if (k == 0) { std::fill_n(c, total, 0.0); return; }",
+        "  const HostGemmFn fn = gemm ? gemm : &default_row_major_gemm;",
+        "  const std::size_t lda = trans_a ? m : k;",
+        "  const std::size_t ldb = trans_b ? k : n;",
+        "  const std::size_t stride_a = checked_product({m, k});",
+        "  const std::size_t stride_b = checked_product({k, n});",
+        "  const std::size_t stride_c = checked_product({m, n});",
+        "  for (std::size_t bi = 0; bi < batch; ++bi) {",
+        "    fn(trans_a, trans_b, m, n, k, alpha, a + bi * stride_a, lda, b + bi * stride_b, ldb, 0.0, c + bi * stride_c, n);",
+        "  }",
+        "  for (std::size_t idx = 0; idx < total; ++idx) {",
+        '    if (!std::isfinite(c[idx])) throw std::runtime_error("nonfinite AOT GEMM output");',
+        "  }",
+        "}",
+    ]
+
+
+def _work_terms_lines(
+    program: Program, shape_spec: RuntimeShapeSpec, *, indent: str = "  "
+) -> list[str]:
+    terms: Counter[tuple[str, ...]] = Counter()
+    for node in _execution_nodes(program):
+        if node.op == "einsum":
+            dims = _label_dims(node, shape_spec)
+            terms[tuple(sorted(dims.values()))] += 1
+    lines = [f"{indent}std::size_t total = 0;"]
+    for dims, count in sorted(terms.items()):
+        factors = ", ".join((str(count), *dims))
+        lines.append(
+            f"{indent}total = checked_add(total, checked_product({{{factors}}}));"
+        )
+    lines.append(f"{indent}return total;")
+    return lines
+
+
+def _emit_work_query(fn: RuntimeAotFunction, shape_spec: RuntimeShapeSpec) -> list[str]:
+    lines = [
+        f"inline std::size_t {fn.name}_contraction_work({shape_spec.dim_params()}) {{",
+        *shape_spec.runtime_check_stmts(),
+        *fn.runtime_check_stmts(),
+        *shape_spec.derived_decls(),
+    ]
+    for spec in fn.specializations:
+        lines.append(f"  if ({spec.condition}) {{")
+        lines += _work_terms_lines(spec.program, shape_spec, indent="    ")
+        lines.append("  }")
+    lines += _work_terms_lines(fn.program, shape_spec, indent="  ")
+    lines.append("}")
+    return lines
+
+
+def _arena_size_lines(arena: SymbolicArenaPlan, *, indent: str = "  ") -> list[str]:
+    lines = [f"{indent}std::size_t required = 0;"]
+    for size_expr in arena.sizes:
+        lines.append(f"{indent}required = checked_add(required, {size_expr});")
+    lines.append(f"{indent}return required;")
+    return lines
+
+
+def _emit_arena_query(
+    fn: RuntimeAotFunction,
+    arena: SymbolicArenaPlan,
+    spec_arenas: Mapping[str, SymbolicArenaPlan],
+    shape_spec: RuntimeShapeSpec,
+) -> list[str]:
+    lines = [
+        f"inline std::size_t {fn.name}_arena_elements({shape_spec.dim_params()}) {{",
+        *shape_spec.runtime_check_stmts(),
+        *fn.runtime_check_stmts(),
+        *shape_spec.derived_decls(),
+    ]
+    for spec in fn.specializations:
+        lines.append(f"  if ({spec.condition}) {{")
+        lines += _arena_size_lines(spec_arenas[spec.suffix], indent="    ")
+        lines.append("  }")
+    lines += _arena_size_lines(arena, indent="  ")
+    lines.append("}")
+    return lines
+
+
+def _emit_cpu_node(
+    node: Node,
+    out_ptr: str,
+    names: dict[Node, str],
+    shape_spec: RuntimeShapeSpec,
+) -> list[str]:
+    size = _spec_size(node.spec, shape_spec, checked=True)
+    lines: list[str] = []
+    op = node.op
+    if op == "constant":
+        kind, value = _classify_constant(node)
+        if kind == "scalar":
+            lines.append(f"  {out_ptr}[0] = {float(value).hex()};")
+        elif kind == "uniform":
+            lines.append(f"  std::fill_n({out_ptr}, {size}, {float(value).hex()});")
+        elif kind == "identity":
+            n = shape_spec.dimension_for_index(node.spec.indices[0])
+            lines += [
+                f"  std::fill_n({out_ptr}, {size}, 0.0);",
+                f"  for (std::size_t i = 0; i < {n}; ++i) {out_ptr}[i * ({n}) + i] = 1.0;",
+            ]
+    elif op == "add":
+        terms = [
+            f"{_fraction_hex(coeff)} * {names[src]}[i]"
+            for src, coeff in zip(node.inputs, node.attrs["coefficients"], strict=True)
+        ]
+        lines += [
+            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+            f"    const double value = {' + '.join(terms)};",
+            '    if (!std::isfinite(value)) throw std::runtime_error("nonfinite AOT add");',
+            f"    {out_ptr}[i] = value;",
+            "  }",
+        ]
+    elif op == "multiply":
+        a, b = names[node.inputs[0]], names[node.inputs[1]]
+        lines += [
+            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+            f"    const double value = {a}[i] * {b}[i];",
+            '    if (!std::isfinite(value)) throw std::runtime_error("nonfinite AOT multiply");',
+            f"    {out_ptr}[i] = value;",
+            "  }",
+        ]
+    elif op == "divide":
+        a, b = names[node.inputs[0]], names[node.inputs[1]]
+        lines += [
+            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+            f"    const double denom = {b}[i];",
+            '    if (denom == 0.0) throw std::runtime_error("zero AOT denominator");',
+            f"    const double value = {a}[i] / denom;",
+            '    if (!std::isfinite(value)) throw std::runtime_error("nonfinite AOT divide");',
+            f"    {out_ptr}[i] = value;",
+            "  }",
+        ]
+    elif op == "power":
+        a = names[node.inputs[0]]
+        exp_frac = Fraction(*node.attrs["exponent"])
+        exp_hex = float(exp_frac).hex()
+        if exp_frac == 2:
+            expr = "base * base"
+        elif exp_frac == -1:
+            expr = "1.0 / base"
+        elif exp_frac == Fraction(1, 2):
+            expr = "std::sqrt(base)"
+        elif exp_frac == Fraction(-1, 2):
+            expr = "1.0 / std::sqrt(base)"
+        else:
+            expr = f"std::pow(base, {exp_hex})"
+        lines += [
+            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+            f"    const double base = {a}[i];",
+            '    if (!(base > 0.0) || !std::isfinite(base)) throw std::runtime_error("nonpositive AOT power base");',
+            f"    const double value = {expr};",
+            '    if (!std::isfinite(value)) throw std::runtime_error("nonfinite AOT power");',
+            f"    {out_ptr}[i] = value;",
+            "  }",
+        ]
+    elif op in ("sqrt", "exp", "log"):
+        a = names[node.inputs[0]]
+        guard = (
+            'if (!(x >= 0.0)) throw std::runtime_error("negative AOT sqrt");'
+            if op == "sqrt"
+            else 'if (!(x > 0.0)) throw std::runtime_error("nonpositive AOT log");'
+            if op == "log"
+            else ""
+        )
+        lines += [
+            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+            f"    const double x = {a}[i];",
+            *(["    " + guard] if guard else []),
+            f"    const double value = std::{op}(x);",
+            f'    if (!std::isfinite(value)) throw std::runtime_error("nonfinite AOT {op}");',
+            f"    {out_ptr}[i] = value;",
+            "  }",
+        ]
+    elif op == "scaled_bilinear":
+        args = ", ".join(f"{names[src]}[i]" for src in node.inputs)
+        lines += [
+            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+            "    double value = 0.0;",
+            f'    if (!generated_scaled_bilinear({args}, value)) throw std::runtime_error("nonfinite AOT scaled_bilinear");',
+            f"    {out_ptr}[i] = value;",
+            "  }",
+        ]
+    elif op == "reshape":
+        src = node.inputs[0]
+        src_size = _spec_size(src.spec, shape_spec, checked=True)
+        lines += [
+            f'  if ({src_size} != {size}) throw std::invalid_argument("AOT reshape size mismatch");',
+            f"  if ({size}) std::copy_n({names[src]}, {size}, {out_ptr});",
+        ]
+    elif op == "transpose":
+        src = node.inputs[0]
+        axes = tuple(node.attrs["axes"])
+        rank = len(node.spec.indices)
+        lines += [
+            f"  for (std::size_t flat = 0; flat < {size}; ++flat) {{",
+            "    std::size_t rem = flat;",
+        ]
+        out_coords = [""] * rank
+        for axis in reversed(range(rank)):
+            dim = shape_spec.dimension_for_index(node.spec.indices[axis])
+            lines += [
+                f"    const std::size_t c{axis} = rem % ({dim});",
+                f"    rem /= ({dim});",
+            ]
+            out_coords[axis] = f"c{axis}"
+        src_coords = [""] * rank
+        for out_axis, src_axis in enumerate(axes):
+            src_coords[src_axis] = out_coords[out_axis]
+        src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
+        lines += [
+            f"    {out_ptr}[flat] = {names[src]}[{src_idx}];",
+            "  }",
+        ]
+    elif op == "broadcast":
+        src = node.inputs[0]
+        axes = tuple(node.attrs["axes"])
+        rank = len(node.spec.indices)
+        lines += [
+            f"  for (std::size_t flat = 0; flat < {size}; ++flat) {{",
+            "    std::size_t rem = flat;",
+        ]
+        coords = [""] * rank
+        for axis in reversed(range(rank)):
+            dim = shape_spec.dimension_for_index(node.spec.indices[axis])
+            lines += [
+                f"    const std::size_t c{axis} = rem % ({dim});",
+                f"    rem /= ({dim});",
+            ]
+            coords[axis] = f"c{axis}"
+        src_idx = _flat_coords_expr([coords[a] for a in axes], src.spec, shape_spec)
+        lines += [
+            f"    {out_ptr}[flat] = {names[src]}[{src_idx}];",
+            "  }",
+        ]
+    elif op == "reduce":
+        src = node.inputs[0]
+        reduced = set(node.attrs["axes"])
+        src_size = _spec_size(src.spec, shape_spec, checked=True)
+        src_rank = len(src.spec.indices)
+        lines += [
+            f"  std::fill_n({out_ptr}, {size}, 0.0);",
+            f"  for (std::size_t flat = 0; flat < {src_size}; ++flat) {{",
+            "    std::size_t rem = flat;",
+        ]
+        src_coords = [""] * src_rank
+        for axis in reversed(range(src_rank)):
+            dim = shape_spec.dimension_for_index(src.spec.indices[axis])
+            lines += [
+                f"    const std::size_t c{axis} = rem % ({dim});",
+                f"    rem /= ({dim});",
+            ]
+            src_coords[axis] = f"c{axis}"
+        kept = [c for ax, c in enumerate(src_coords) if ax not in reduced]
+        dst_idx = _flat_coords_expr(kept, node.spec, shape_spec)
+        lines += [
+            f"    {out_ptr}[{dst_idx}] += {names[src]}[flat];",
+            "  }",
+            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+            f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT reduce");',
+            "  }",
+        ]
+    elif op == "slice":
+        src = node.inputs[0]
+        ranges = node.attrs["ranges"]
+        rank = len(node.spec.indices)
+        if shape_spec.offset_for_slice is None:
+            raise ValueError("slice lowering requires shape_spec.offset_for_slice")
+        offsets = [
+            shape_spec.offset_for_slice(src.spec.indices[ax], start, stop)
+            for ax, (start, stop) in enumerate(ranges)
+        ]
+        lines += [
+            f"  for (std::size_t flat = 0; flat < {size}; ++flat) {{",
+            "    std::size_t rem = flat;",
+        ]
+        src_coords = [""] * rank
+        for axis in reversed(range(rank)):
+            dim = shape_spec.dimension_for_index(node.spec.indices[axis])
+            lines += [
+                f"    const std::size_t c{axis} = rem % ({dim});",
+                f"    rem /= ({dim});",
+            ]
+            off = offsets[axis]
+            src_coords[axis] = f"c{axis}" if off == "0" else f"(({off}) + c{axis})"
+        src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
+        lines += [
+            f"    {out_ptr}[flat] = {names[src]}[{src_idx}];",
+            "  }",
+        ]
+    elif op == "scatter_add":
+        src = node.inputs[0]
+        axis = node.attrs["axis"]
+        start = _contiguous_scatter_start(node)
+        if start is None:
+            raise ValueError(
+                f"non-contiguous scatter_add positions {node.attrs['positions']!r} not supported in symbolic AOT"
+            )
+        offset_fn = shape_spec.offset_for_slice
+        if start == 0:
+            offset = "0"
+        else:
+            if offset_fn is None:
+                raise ValueError(
+                    "nonzero scatter_add offset requires shape_spec.offset_for_slice"
+                )
+            offset = offset_fn(
+                node.spec.indices[axis], start, start + len(node.attrs["positions"])
+            )
+        src_size = _spec_size(src.spec, shape_spec, checked=True)
+        rank = len(src.spec.indices)
+        lines += [
+            f"  std::fill_n({out_ptr}, {size}, 0.0);",
+            f"  for (std::size_t flat = 0; flat < {src_size}; ++flat) {{",
+            "    std::size_t rem = flat;",
+        ]
+        dst_coords = [""] * rank
+        for ax in reversed(range(rank)):
+            dim = shape_spec.dimension_for_index(src.spec.indices[ax])
+            lines += [
+                f"    const std::size_t c{ax} = rem % ({dim});",
+                f"    rem /= ({dim});",
+            ]
+            if ax == axis and offset != "0":
+                dst_coords[ax] = f"(({offset}) + c{ax})"
+            else:
+                dst_coords[ax] = f"c{ax}"
+        dst_idx = _flat_coords_expr(dst_coords, node.spec, shape_spec)
+        lines += [
+            f"    {out_ptr}[{dst_idx}] += {names[src]}[flat];",
+            "  }",
+        ]
+    elif op == "indexed_gather":
+        src = node.inputs[0]
+        axis = node.attrs["axis"]
+        start = _contiguous_scatter_start(node)
+        if start is None:
+            raise ValueError(
+                f"non-contiguous indexed_gather positions {node.attrs['positions']!r} not supported in symbolic AOT"
+            )
+        offset_fn = shape_spec.offset_for_slice
+        if start == 0:
+            offset = "0"
+        else:
+            if offset_fn is None:
+                raise ValueError(
+                    "nonzero indexed_gather offset requires shape_spec.offset_for_slice"
+                )
+            offset = offset_fn(
+                src.spec.indices[axis], start, start + len(node.attrs["positions"])
+            )
+        rank = len(node.spec.indices)
+        lines += [
+            f"  for (std::size_t flat = 0; flat < {size}; ++flat) {{",
+            "    std::size_t rem = flat;",
+        ]
+        src_coords = [""] * rank
+        for ax in reversed(range(rank)):
+            dim = shape_spec.dimension_for_index(node.spec.indices[ax])
+            lines += [
+                f"    const std::size_t c{ax} = rem % ({dim});",
+                f"    rem /= ({dim});",
+            ]
+            src_coords[ax] = (
+                f"(({offset}) + c{ax})" if (ax == axis and offset != "0") else f"c{ax}"
+            )
+        src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
+        lines += [
+            f"    {out_ptr}[flat] = {names[src]}[{src_idx}];",
+            "  }",
+        ]
+    elif op == "concat":
+        axis = node.attrs["axis"]
+        rank = len(node.spec.indices)
+        lines.append("  {")
+        lines.append("    std::size_t axis_offset = 0;")
+        for src in node.inputs:
+            src_size = _spec_size(src.spec, shape_spec, checked=True)
+            src_axis_dim = shape_spec.dimension_for_index(src.spec.indices[axis])
+            lines += [
+                f"    for (std::size_t flat = 0; flat < {src_size}; ++flat) {{",
+                "      std::size_t rem = flat;",
+            ]
+            dst_coords = [""] * rank
+            for ax in reversed(range(rank)):
+                dim = shape_spec.dimension_for_index(src.spec.indices[ax])
+                lines += [
+                    f"      const std::size_t c{ax} = rem % ({dim});",
+                    f"      rem /= ({dim});",
+                ]
+                dst_coords[ax] = f"(axis_offset + c{ax})" if ax == axis else f"c{ax}"
+            dst_idx = _flat_coords_expr(dst_coords, node.spec, shape_spec)
+            lines += [
+                f"      {out_ptr}[{dst_idx}] = {names[src]}[flat];",
+                "    }",
+                f"    axis_offset = checked_add(axis_offset, {src_axis_dim});",
+            ]
+        lines.append("  }")
+    elif op == "einsum":
+        recipe = _packed_gemm_recipe(node, shape_spec)
+        if recipe is not None:
+            a, b = names[node.inputs[0]], names[node.inputs[1]]
+            lines.append(
+                f"  run_row_major_gemm(gemm, {'true' if recipe.a_trans else 'false'}, "
+                f"{'true' if recipe.b_trans else 'false'}, {recipe.batch_expr}, "
+                f"{recipe.m_expr}, {recipe.n_expr}, {recipe.k_expr}, "
+                f"{recipe.alpha_hex}, {a}, {b}, {out_ptr});"
+            )
+        else:
+            labels = node.attrs["labels"]
+            output = tuple(node.attrs["output"])
+            dims = _label_dims(node, shape_spec)
+            reduced = [lbl for lbl in sorted(dims) if lbl not in output]
+            lines.append(f"  for (std::size_t flat = 0; flat < {size}; ++flat) {{")
+            if output:
+                lines.append("    std::size_t rem = flat;")
+            for lbl in reversed(output):
+                dim = dims[lbl]
+                lines += [
+                    f"    const std::size_t l{lbl} = rem % ({dim});",
+                    f"    rem /= ({dim});",
+                ]
+            lines.append("    double sum = 0.0;")
+            indent = "    "
+            for lbl in reduced:
+                dim = dims[lbl]
+                lines.append(
+                    f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dim}); ++l{lbl}) {{"
+                )
+                indent += "  "
+            factors = []
+            for src, src_labels in zip(node.inputs, labels, strict=True):
+                idx = _flat_coords_expr(
+                    [f"l{lbl}" for lbl in src_labels], src.spec, shape_spec
+                )
+                factors.append(f"{names[src]}[{idx}]")
+            lines.append(f"{indent}sum += {' * '.join(factors)};")
+            for _ in reduced:
+                indent = indent[:-2]
+                lines.append(f"{indent}}}")
+            lines += [
+                f"    const double value = {_fraction_hex(node.attrs['coefficient'])} * sum;",
+                '    if (!std::isfinite(value)) throw std::runtime_error("nonfinite AOT einsum");',
+                f"    {out_ptr}[flat] = value;",
+                "  }",
+            ]
+    else:
+        raise ValueError(f"unsupported TensorIR op for runtime-shape AOT CPU: {op!r}")
+    return lines
+
+
+def _emit_cpu_program_body(
+    program: Program,
+    nodes: tuple[Node, ...],
+    arena: SymbolicArenaPlan,
+    out_struct: str,
+    all_outputs: tuple[str, ...],
+    shape_spec: RuntimeShapeSpec,
+    *,
+    indent: str = "",
+) -> list[str]:
+    lines: list[str] = []
+    inputs = _ordered_inputs(program)
+    input_nodes = {n.attrs["name"]: n for n in program.live_nodes if n.op == "input"}
+    for name in inputs:
+        sz = _spec_size(input_nodes[name].spec, shape_spec, checked=True)
+        lines.append(
+            f'{indent}  if ({sz} && !inputs.{name}) throw std::invalid_argument("null AOT input {name}");'
+        )
+    if arena.slots:
+        lines.append(f"{indent}  std::size_t arena_cursor = 0;")
+    for slot, size_expr in enumerate(arena.sizes):
+        lines += [
+            f"{indent}  double* const s{slot} = arena + arena_cursor;",
+            f"{indent}  arena_cursor = checked_add(arena_cursor, {size_expr});",
+        ]
+    names: dict[Node, str] = {}
+    for idx, node in enumerate(nodes):
+        if node.op == "input":
+            names[node] = f"inputs.{node.attrs['name']}"
+        else:
+            slot = arena.node_slots[idx]
+            out_ptr = f"s{slot}"
+            names[node] = out_ptr
+            for stmt in _emit_cpu_node(node, out_ptr, names, shape_spec):
+                lines.append(indent + stmt)
+    ret_fields = ", ".join(
+        names[program.outputs[name]] if name in program.outputs else "nullptr"
+        for name in all_outputs
+    )
+    lines.append(f"{indent}  return {out_struct}{{{ret_fields}}};")
+    return lines
+
+
+def _validate_aot_bundle(
+    fn_list: tuple[RuntimeAotFunction, ...], shape_spec: RuntimeShapeSpec
+) -> None:
+    """Validate bundle-wide symbol uniqueness and specialization I/O shape parity."""
+    seen_symbols: set[str] = set()
+    for fn in fn_list:
+        if fn.name in seen_symbols:
+            raise ValueError(f"duplicate AOT symbol name {fn.name!r} in bundle")
+        seen_symbols.add(fn.name)
+        primary_inputs = {
+            n.attrs["name"]: tuple(
+                shape_spec.dimension_for_index(idx) for idx in n.spec.indices
+            )
+            for n in fn.program.live_nodes
+            if n.op == "input"
+        }
+        primary_outputs = {
+            name: tuple(shape_spec.dimension_for_index(idx) for idx in out.spec.indices)
+            for name, out in fn.program.outputs.items()
+        }
+        for spec in fn.specializations:
+            spec_sym = f"{fn.name}_{spec.suffix}"
+            if spec_sym in seen_symbols:
+                raise ValueError(
+                    f"AOT specialization symbol {spec_sym!r} collides with another symbol in bundle"
+                )
+            seen_symbols.add(spec_sym)
+            for node in spec.program.live_nodes:
+                if node.op != "input":
+                    continue
+                in_name = node.attrs["name"]
+                spec_shape = tuple(
+                    shape_spec.dimension_for_index(idx) for idx in node.spec.indices
+                )
+                if spec_shape != primary_inputs[in_name]:
+                    raise ValueError(
+                        f"specialization {spec_sym!r} input {in_name!r} shape {spec_shape} "
+                        f"differs from primary shape {primary_inputs[in_name]}"
+                    )
+            for out_name, out_node in spec.program.outputs.items():
+                spec_shape = tuple(
+                    shape_spec.dimension_for_index(idx) for idx in out_node.spec.indices
+                )
+                if spec_shape != primary_outputs[out_name]:
+                    raise ValueError(
+                        f"specialization {spec_sym!r} output {out_name!r} shape {spec_shape} "
+                        f"differs from primary shape {primary_outputs[out_name]}"
+                    )
+
+
+def emit_runtime_aot_cpu(
+    functions: Iterable[RuntimeAotFunction],
+    shape_spec: RuntimeShapeSpec,
+    *,
+    namespace: str,
+    banner: str = "Generated by generativeqc_compiler.tensor.runtime_aot; do not edit.",
+) -> str:
+    """Emit a self-contained dynamic-dimension FP64 C++ header with host BLAS GEMM."""
+    fn_list = tuple(functions)
+    if not fn_list:
+        raise ValueError("at least one RuntimeAotFunction is required")
+    _validate_aot_bundle(fn_list, shape_spec)
+    has_scaled = any(
+        node.op == "scaled_bilinear"
+        for fn in fn_list
+        for prog in fn.all_programs()
+        for node in _execution_nodes(prog)
+    )
+    lines = [
+        f"// {banner}",
+        "#pragma once",
+        "#include <algorithm>",
+        "#include <cmath>",
+        "#include <cstddef>",
+        "#include <cstdint>",
+        "#include <initializer_list>",
+        "#include <limits>",
+        "#include <stdexcept>",
+        *_common_preamble(namespace, include_scaled_bilinear=has_scaled),
+        *_emit_cpu_gemm_helper(),
+    ]
+    emitted_structs: set[str] = set()
+    for fn in fn_list:
+        in_struct = fn.inputs_struct or f"{fn.name}_Inputs"
+        out_struct = fn.outputs_struct or f"{fn.name}_Outputs"
+        inputs = _ordered_inputs(fn.program)
+        outputs = tuple(fn.program.outputs)
+        if in_struct not in emitted_structs:
+            emitted_structs.add(in_struct)
+            lines += [
+                f"struct {in_struct} {{",
+                *(f"  const double* {name}{{}};" for name in inputs),
+                "};",
+            ]
+        if out_struct not in emitted_structs:
+            emitted_structs.add(out_struct)
+            lines += [
+                f"struct {out_struct} {{",
+                *(f"  const double* {name}{{}};" for name in outputs),
+                "};",
+            ]
+        nodes = _execution_nodes(fn.program)
+        arena = plan_symbolic_arena(
+            fn.program,
+            dimension_symbol=shape_spec.dimension_for_index,
+            execution_nodes=nodes,
+        )
+        spec_plans: dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]] = {}
+        spec_arenas: dict[str, SymbolicArenaPlan] = {}
+        for spec in fn.specializations:
+            s_nodes = _execution_nodes(spec.program)
+            s_arena = plan_symbolic_arena(
+                spec.program,
+                dimension_symbol=shape_spec.dimension_for_index,
+                execution_nodes=s_nodes,
+            )
+            spec_plans[spec.suffix] = (s_nodes, s_arena)
+            spec_arenas[spec.suffix] = s_arena
+        lines.append(
+            f'inline constexpr char k_{fn.name}_equation_hash[] = "{fn.program.logical_hash}";'
+        )
+        lines.append(
+            f'inline constexpr char k_{fn.name}_arena_identity[] = "{arena.identity}";'
+        )
+        for spec in fn.specializations:
+            s_arena = spec_arenas[spec.suffix]
+            lines.append(
+                f'inline constexpr char k_{fn.name}_{spec.suffix}_equation_hash[] = "{spec.program.logical_hash}";'
+            )
+            lines.append(
+                f'inline constexpr char k_{fn.name}_{spec.suffix}_arena_identity[] = "{s_arena.identity}";'
+            )
+        lines += _emit_work_query(fn, shape_spec)
+        lines += _emit_arena_query(fn, arena, spec_arenas, shape_spec)
+        lines += [
+            f"inline {out_struct} run_{fn.name}_cpu({shape_spec.dim_params()},",
+            f"    const {in_struct}& inputs, double* arena, std::size_t arena_elements,",
+            "    HostGemmFn gemm = nullptr) {",
+            *shape_spec.runtime_check_stmts(),
+            *fn.runtime_check_stmts(),
+            *shape_spec.derived_decls(),
+            f"  const std::size_t required = {fn.name}_arena_elements({', '.join(shape_spec.dimensions)});",
+            '  if (required && !arena) throw std::invalid_argument("null AOT arena");',
+            '  if (arena_elements < required) throw std::length_error("AOT arena too small");',
+        ]
+        for spec in fn.specializations:
+            s_nodes, s_arena = spec_plans[spec.suffix]
+            lines.append(f"  if ({spec.condition}) {{")
+            lines += _emit_cpu_program_body(
+                spec.program,
+                s_nodes,
+                s_arena,
+                out_struct,
+                outputs,
+                shape_spec,
+                indent="  ",
+            )
+            lines.append("  }")
+        lines += _emit_cpu_program_body(
+            fn.program, nodes, arena, out_struct, outputs, shape_spec
+        )
+        lines.append("}")
+    lines.append(f"}}  // namespace {namespace}")
+    return "\n".join(lines) + "\n"
+
+
+def _emit_cuda_helpers(*, include_scaled_bilinear: bool) -> list[str]:
+    lines = [
+        "inline int cuda_checked_int(std::size_t v) {",
+        '  if (v > static_cast<std::size_t>(std::numeric_limits<int>::max())) throw std::length_error("cuBLAS dimension exceeds int");',
+        "  return static_cast<int>(v);",
+        "}",
+        "inline unsigned cuda_grid(std::size_t n) {",
+        "  return n ? static_cast<unsigned>((n + 255U) / 256U) : 0U;",
+        "}",
+        "__global__ void fill_value_kernel(double* out, std::size_t n, double val) {",
+        "  const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+        "  if (i < n) out[i] = val;",
+        "}",
+        "__global__ void identity_matrix_kernel(double* out, std::size_t n) {",
+        "  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+        "  if (idx < n * n) out[idx] = (idx / n == idx % n) ? 1.0 : 0.0;",
+        "}",
+        "__global__ void audit_finite_kernel(const double* data, std::size_t n, int* flag) {",
+        "  const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+        "  if (i < n && !isfinite(data[i])) atomicExch(flag, 1);",
+        "}",
+        "inline void check_cuda_call(cudaError_t status, const char* msg) {",
+        "  if (status != cudaSuccess) throw std::runtime_error(msg);",
+        "}",
+        "inline void check_cublas_call(cublasStatus_t status, const char* msg) {",
+        "  if (status != CUBLAS_STATUS_SUCCESS) throw std::runtime_error(msg);",
+        "}",
+        "inline void run_cuda_row_major_gemm(cublasHandle_t handle, cudaStream_t stream,",
+        "                                    bool trans_a, bool trans_b,",
+        "                                    std::size_t batch, std::size_t m, std::size_t n, std::size_t k,",
+        "                                    double alpha, const double* a, const double* b, double* c) {",
+        "  if (batch == 0 || m == 0 || n == 0) return;",
+        "  const std::size_t total = checked_product({batch, m, n});",
+        "  if (k == 0) {",
+        "    fill_value_kernel<<<cuda_grid(total), 256, 0, stream>>>(c, total, 0.0);",
+        '    check_cuda_call(cudaGetLastError(), "AOT CUDA zero-k fill");',
+        "    return;",
+        "  }",
+        "  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;",
+        "  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;",
+        "  const int cu_m = cuda_checked_int(n);",
+        "  const int cu_n = cuda_checked_int(m);",
+        "  const int cu_k = cuda_checked_int(k);",
+        "  const int ldb = cuda_checked_int(trans_b ? k : n);",
+        "  const int lda = cuda_checked_int(trans_a ? m : k);",
+        "  const int ldc = cu_m;",
+        "  const double beta = 0.0;",
+        "  // Serialize stream binding and cuBLAS GEMM submission across host threads",
+        "  // that share one cuBLAS handle, verify host pointer mode without mutating",
+        "  // caller state, and restore any prior handle stream on scope exit.",
+        "  std::lock_guard<std::mutex> cublas_lock(generativeqc::tensor::detail::cublas_handle_mutex());",
+        "  cublasPointerMode_t pointer_mode = CUBLAS_POINTER_MODE_HOST;",
+        '  check_cublas_call(cublasGetPointerMode(handle, &pointer_mode), "cuBLAS get pointer mode");',
+        "  if (pointer_mode != CUBLAS_POINTER_MODE_HOST) {",
+        '    throw std::invalid_argument("cuBLAS handle must use CUBLAS_POINTER_MODE_HOST");',
+        "  }",
+        "  cudaStream_t prev_stream = nullptr;",
+        '  check_cublas_call(cublasGetStream(handle, &prev_stream), "cuBLAS get stream");',
+        "  struct StreamRestore {",
+        "    cublasHandle_t handle;",
+        "    cudaStream_t prev;",
+        "    bool active;",
+        "    ~StreamRestore() { if (active) cublasSetStream(handle, prev); }",
+        "  } restore_stream{handle, prev_stream, prev_stream != stream};",
+        "  if (restore_stream.active) {",
+        '    check_cublas_call(cublasSetStream(handle, stream), "cuBLAS set stream");',
+        "  }",
+        "  if (batch == 1) {",
+        "    check_cublas_call(cublasDgemm(handle, op_b, op_a, cu_m, cu_n, cu_k,",
+        '                                  &alpha, b, ldb, a, lda, &beta, c, ldc), "cuBLAS Dgemm");',
+        "  } else {",
+        "    const long long stride_b = static_cast<long long>(checked_product({k, n}));",
+        "    const long long stride_a = static_cast<long long>(checked_product({m, k}));",
+        "    const long long stride_c = static_cast<long long>(checked_product({m, n}));",
+        "    check_cublas_call(cublasDgemmStridedBatched(",
+        "        handle, op_b, op_a, cu_m, cu_n, cu_k, &alpha, b, ldb, stride_b,",
+        '        a, lda, stride_a, &beta, c, ldc, stride_c, cuda_checked_int(batch)), "cuBLAS strided batched Dgemm");',
+        "  }",
+        "}",
+    ]
+    if include_scaled_bilinear:
+        lines.append(
+            r"""__device__ inline double finite(double value, int* error, int node) {
+  if (!isfinite(value)) { if (*error == 0) *error = -(node + 1); return NAN; }
+  return value;
+}"""
+        )
+        lines.append(emit_scaled_bilinear("aot_", dtype="float64", atomic_error=False))
+        lines.append(
+            r"""__device__ __forceinline__ bool generated_scaled_bilinear_device(
+    double a, double b, double c, double d, double e, double f, double& out) {
+  int err = 0;
+  out = aot_scaled_bilinear(a, b, c, d, e, f, &err, 0);
+  return err == 0 && isfinite(out);
+}"""
+        )
+    return lines
+
+
+def _emit_cuda_node(
+    node: Node,
+    node_idx: int,
+    fn_name: str,
+    out_ptr: str,
+    names: dict[Node, str],
+    shape_spec: RuntimeShapeSpec,
+    kernels: list[str],
+) -> list[str]:
+    size = _spec_size(node.spec, shape_spec, checked=True)
+    dim_params = shape_spec.all_dim_params()
+    dim_args = shape_spec.all_dim_args()
+    kname = f"{fn_name}_k{node_idx}"
+    op = node.op
+    if op == "constant":
+        kind, value = _classify_constant(node)
+        if kind in ("scalar", "uniform"):
+            return [
+                f'  if ({size}) {{ fill_value_kernel<<<cuda_grid({size}), 256, 0, stream>>>({out_ptr}, {size}, {float(value).hex()}); check_cuda_call(cudaGetLastError(), "AOT CUDA const"); }}'
+            ]
+        if kind == "identity":
+            n = shape_spec.dimension_for_index(node.spec.indices[0])
+            return [
+                f'  if ({n}) {{ identity_matrix_kernel<<<cuda_grid(checked_product({{{n}, {n}}})), 256, 0, stream>>>({out_ptr}, {n}); check_cuda_call(cudaGetLastError(), "AOT CUDA eye"); }}'
+            ]
+    if op == "reshape":
+        src = node.inputs[0]
+        src_size = _spec_size(src.spec, shape_spec, checked=True)
+        return [
+            f'  if ({src_size} != {size}) throw std::invalid_argument("AOT CUDA reshape mismatch");',
+            f'  if ({size}) check_cuda_call(cudaMemcpyAsync({out_ptr}, {names[src]}, ({size}) * sizeof(double), cudaMemcpyDeviceToDevice, stream), "AOT CUDA reshape copy");',
+        ]
+    if op == "einsum":
+        recipe = _packed_gemm_recipe(node, shape_spec)
+        if recipe is not None:
+            a, b = names[node.inputs[0]], names[node.inputs[1]]
+            return [
+                (
+                    f"  run_cuda_row_major_gemm(handle, stream, {'true' if recipe.a_trans else 'false'}, "
+                    f"{'true' if recipe.b_trans else 'false'}, {recipe.batch_expr}, "
+                    f"{recipe.m_expr}, {recipe.n_expr}, {recipe.k_expr}, "
+                    f"{recipe.alpha_hex}, {a}, {b}, {out_ptr});"
+                )
+            ]
+
+    # General CUDA kernel emission for elementwise / structural / non-GEMM ops.
+    in_params = ", ".join(f"const double* a{i}" for i in range(len(node.inputs)))
+    in_args = ", ".join(names[src] for src in node.inputs)
+    sig_inputs = (in_params + ", ") if in_params else ""
+    call_inputs = (in_args + ", ") if in_args else ""
+
+    if op == "add":
+        terms = [
+            f"{_fraction_hex(coeff)} * a{i}[flat]"
+            for i, coeff in enumerate(node.attrs["coefficients"])
+        ]
+        kernels.append(
+            "\n".join(
+                [
+                    f"__global__ void {kname}({sig_inputs}double* out, std::size_t n) {{",
+                    "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+                    "  if (flat < n) out[flat] = " + " + ".join(terms) + ";",
+                    "}",
+                ]
+            )
+        )
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}); check_cuda_call(cudaGetLastError(), "AOT CUDA add"); }}'
+        ]
+    if op == "multiply":
+        kernels.append(
+            "\n".join(
+                [
+                    f"__global__ void {kname}(const double* a0, const double* a1, double* out, std::size_t n) {{",
+                    "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+                    "  if (flat < n) out[flat] = a0[flat] * a1[flat];",
+                    "}",
+                ]
+            )
+        )
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}); check_cuda_call(cudaGetLastError(), "AOT CUDA multiply"); }}'
+        ]
+    if op == "divide":
+        kernels.append(
+            "\n".join(
+                [
+                    f"__global__ void {kname}(const double* a0, const double* a1, double* out, std::size_t n) {{",
+                    "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+                    "  if (flat < n) { const double d = a1[flat]; out[flat] = (d == 0.0) ? NAN : (a0[flat] / d); }",
+                    "}",
+                ]
+            )
+        )
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}); check_cuda_call(cudaGetLastError(), "AOT CUDA divide"); }}'
+        ]
+    if op == "power":
+        exp_frac = Fraction(*node.attrs["exponent"])
+        exp_hex = float(exp_frac).hex()
+        expr = (
+            "b * b"
+            if exp_frac == 2
+            else "1.0 / b"
+            if exp_frac == -1
+            else "sqrt(b)"
+            if exp_frac == Fraction(1, 2)
+            else "1.0 / sqrt(b)"
+            if exp_frac == Fraction(-1, 2)
+            else f"pow(b, {exp_hex})"
+        )
+        kernels.append(
+            "\n".join(
+                [
+                    f"__global__ void {kname}(const double* a0, double* out, std::size_t n) {{",
+                    "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+                    f"  if (flat < n) {{ const double b = a0[flat]; out[flat] = (b > 0.0 && isfinite(b)) ? ({expr}) : NAN; }}",
+                    "}",
+                ]
+            )
+        )
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}); check_cuda_call(cudaGetLastError(), "AOT CUDA power"); }}'
+        ]
+    if op in ("sqrt", "exp", "log"):
+        cond = (
+            "x >= 0.0" if op == "sqrt" else "x > 0.0" if op == "log" else "isfinite(x)"
+        )
+        kernels.append(
+            "\n".join(
+                [
+                    f"__global__ void {kname}(const double* a0, double* out, std::size_t n) {{",
+                    "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+                    f"  if (flat < n) {{ const double x = a0[flat]; out[flat] = ({cond}) ? {op}(x) : NAN; }}",
+                    "}",
+                ]
+            )
+        )
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}); check_cuda_call(cudaGetLastError(), "AOT CUDA {op}"); }}'
+        ]
+    if op == "scaled_bilinear":
+        arg_list = ", ".join(f"a{i}[flat]" for i in range(len(node.inputs)))
+        kernels.append(
+            "\n".join(
+                [
+                    f"__global__ void {kname}({sig_inputs}double* out, std::size_t n) {{",
+                    "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+                    "  if (flat < n) {",
+                    "    double v = 0.0;",
+                    f"    out[flat] = generated_scaled_bilinear_device({arg_list}, v) ? v : NAN;",
+                    "  }",
+                    "}",
+                ]
+            )
+        )
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}); check_cuda_call(cudaGetLastError(), "AOT CUDA scaled_bilinear"); }}'
+        ]
+    if op == "transpose":
+        src = node.inputs[0]
+        axes = tuple(node.attrs["axes"])
+        rank = len(node.spec.indices)
+        body = [
+            f"__global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (flat >= n) return;",
+            "  std::size_t rem = flat;",
+        ]
+        out_coords = [""] * rank
+        for axis in reversed(range(rank)):
+            dim = shape_spec.dimension_for_index(node.spec.indices[axis])
+            body += [
+                f"  const std::size_t c{axis} = rem % ({dim});",
+                f"  rem /= ({dim});",
+            ]
+            out_coords[axis] = f"c{axis}"
+        src_coords = [""] * rank
+        for out_axis, src_axis in enumerate(axes):
+            src_coords[src_axis] = out_coords[out_axis]
+        src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
+        body += [f"  out[flat] = a0[{src_idx}];", "}"]
+        kernels.append("\n".join(body))
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA transpose"); }}'
+        ]
+    if op == "broadcast":
+        src = node.inputs[0]
+        axes = tuple(node.attrs["axes"])
+        rank = len(node.spec.indices)
+        body = [
+            f"__global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (flat >= n) return;",
+            "  std::size_t rem = flat;",
+        ]
+        coords = [""] * rank
+        for axis in reversed(range(rank)):
+            dim = shape_spec.dimension_for_index(node.spec.indices[axis])
+            body += [
+                f"  const std::size_t c{axis} = rem % ({dim});",
+                f"  rem /= ({dim});",
+            ]
+            coords[axis] = f"c{axis}"
+        src_idx = _flat_coords_expr([coords[a] for a in axes], src.spec, shape_spec)
+        body += [f"  out[flat] = a0[{src_idx}];", "}"]
+        kernels.append("\n".join(body))
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA broadcast"); }}'
+        ]
+    if op == "reduce":
+        src = node.inputs[0]
+        reduced = sorted(node.attrs["axes"])
+        kept = [ax for ax in range(len(src.spec.indices)) if ax not in reduced]
+        body = [
+            f"__global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (flat >= n) return;",
+        ]
+        if kept:
+            body.append("  std::size_t rem = flat;")
+        src_coords = [""] * len(src.spec.indices)
+        for ax in reversed(kept):
+            dim = shape_spec.dimension_for_index(src.spec.indices[ax])
+            body += [
+                f"  const std::size_t c{ax} = rem % ({dim});",
+                f"  rem /= ({dim});",
+            ]
+            src_coords[ax] = f"c{ax}"
+        body.append("  double sum = 0.0;")
+        indent = "  "
+        for ax in reduced:
+            dim = shape_spec.dimension_for_index(src.spec.indices[ax])
+            body.append(
+                f"{indent}for (std::size_t c{ax} = 0; c{ax} < ({dim}); ++c{ax}) {{"
+            )
+            src_coords[ax] = f"c{ax}"
+            indent += "  "
+        src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
+        body.append(f"{indent}sum += a0[{src_idx}];")
+        for _ in reduced:
+            indent = indent[:-2]
+            body.append(f"{indent}}}")
+        body += ["  out[flat] = sum;", "}"]
+        kernels.append("\n".join(body))
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA reduce"); }}'
+        ]
+    if op == "slice":
+        src = node.inputs[0]
+        ranges = node.attrs["ranges"]
+        rank = len(node.spec.indices)
+        if shape_spec.offset_for_slice is None:
+            raise ValueError("slice lowering requires shape_spec.offset_for_slice")
+        offsets = [
+            shape_spec.offset_for_slice(src.spec.indices[ax], start, stop)
+            for ax, (start, stop) in enumerate(ranges)
+        ]
+        body = [
+            f"__global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (flat >= n) return;",
+            "  std::size_t rem = flat;",
+        ]
+        src_coords = [""] * rank
+        for axis in reversed(range(rank)):
+            dim = shape_spec.dimension_for_index(node.spec.indices[axis])
+            body += [
+                f"  const std::size_t c{axis} = rem % ({dim});",
+                f"  rem /= ({dim});",
+            ]
+            off = offsets[axis]
+            src_coords[axis] = f"c{axis}" if off == "0" else f"(({off}) + c{axis})"
+        src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
+        body += [f"  out[flat] = a0[{src_idx}];", "}"]
+        kernels.append("\n".join(body))
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA slice"); }}'
+        ]
+    if op == "scatter_add":
+        src = node.inputs[0]
+        axis = node.attrs["axis"]
+        start = _contiguous_scatter_start(node)
+        if start is None:
+            raise ValueError("non-contiguous scatter_add not supported in CUDA AOT")
+        offset_fn = shape_spec.offset_for_slice
+        if start == 0:
+            offset = "0"
+        else:
+            if offset_fn is None:
+                raise ValueError(
+                    "nonzero scatter_add offset requires shape_spec.offset_for_slice"
+                )
+            offset = offset_fn(
+                node.spec.indices[axis], start, start + len(node.attrs["positions"])
+            )
+        src_size = _spec_size(src.spec, shape_spec, checked=True)
+        rank = len(src.spec.indices)
+        body = [
+            f"__global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (flat >= n) return;",
+            "  std::size_t rem = flat;",
+        ]
+        dst_coords = [""] * rank
+        for ax in reversed(range(rank)):
+            dim = shape_spec.dimension_for_index(src.spec.indices[ax])
+            body += [
+                f"  const std::size_t c{ax} = rem % ({dim});",
+                f"  rem /= ({dim});",
+            ]
+            dst_coords[ax] = (
+                f"(({offset}) + c{ax})" if (ax == axis and offset != "0") else f"c{ax}"
+            )
+        dst_idx = _flat_coords_expr(dst_coords, node.spec, shape_spec)
+        body += [f"  out[{dst_idx}] = a0[flat];", "}"]
+        kernels.append("\n".join(body))
+        return [
+            f'  if ({size}) {{ fill_value_kernel<<<cuda_grid({size}), 256, 0, stream>>>({out_ptr}, {size}, 0.0); check_cuda_call(cudaGetLastError(), "AOT CUDA scatter zero"); }}',
+            f'  if ({src_size}) {{ {kname}<<<cuda_grid({src_size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {src_size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA scatter_add"); }}',
+        ]
+    if op == "indexed_gather":
+        src = node.inputs[0]
+        axis = node.attrs["axis"]
+        start = _contiguous_scatter_start(node)
+        if start is None:
+            raise ValueError("non-contiguous indexed_gather not supported in CUDA AOT")
+        offset_fn = shape_spec.offset_for_slice
+        if start == 0:
+            offset = "0"
+        else:
+            if offset_fn is None:
+                raise ValueError(
+                    "nonzero indexed_gather offset requires shape_spec.offset_for_slice"
+                )
+            offset = offset_fn(
+                src.spec.indices[axis], start, start + len(node.attrs["positions"])
+            )
+        rank = len(node.spec.indices)
+        body = [
+            f"__global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (flat >= n) return;",
+            "  std::size_t rem = flat;",
+        ]
+        src_coords = [""] * rank
+        for ax in reversed(range(rank)):
+            dim = shape_spec.dimension_for_index(node.spec.indices[ax])
+            body += [
+                f"  const std::size_t c{ax} = rem % ({dim});",
+                f"  rem /= ({dim});",
+            ]
+            src_coords[ax] = (
+                f"(({offset}) + c{ax})" if (ax == axis and offset != "0") else f"c{ax}"
+            )
+        src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
+        body += [f"  out[flat] = a0[{src_idx}];", "}"]
+        kernels.append("\n".join(body))
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA indexed_gather"); }}'
+        ]
+    if op == "concat":
+        axis = node.attrs["axis"]
+        rank = len(node.spec.indices)
+        launches = []
+        for idx_src, src in enumerate(node.inputs):
+            sub_kname = f"{kname}_s{idx_src}"
+            src_size = _spec_size(src.spec, shape_spec, checked=True)
+            body = [
+                f"__global__ void {sub_kname}(const double* a0, double* out, std::size_t n, std::size_t axis_offset, {dim_params}) {{",
+                "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+                "  if (flat >= n) return;",
+                "  std::size_t rem = flat;",
+            ]
+            dst_coords = [""] * rank
+            for ax in reversed(range(rank)):
+                dim = shape_spec.dimension_for_index(src.spec.indices[ax])
+                body += [
+                    f"  const std::size_t c{ax} = rem % ({dim});",
+                    f"  rem /= ({dim});",
+                ]
+                dst_coords[ax] = f"(axis_offset + c{ax})" if ax == axis else f"c{ax}"
+            dst_idx = _flat_coords_expr(dst_coords, node.spec, shape_spec)
+            body += [f"  out[{dst_idx}] = a0[flat];", "}"]
+            kernels.append("\n".join(body))
+            launches.append(
+                (
+                    sub_kname,
+                    names[src],
+                    src_size,
+                    shape_spec.dimension_for_index(src.spec.indices[axis]),
+                )
+            )
+        out_lines = ["  {", "    std::size_t axis_offset = 0;"]
+        for sub_kname, src_name, src_size, src_axis_dim in launches:
+            out_lines.append(
+                f'    if ({src_size}) {{ {sub_kname}<<<cuda_grid({src_size}), 256, 0, stream>>>({src_name}, {out_ptr}, {src_size}, axis_offset, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA concat"); }}'
+            )
+            out_lines.append(
+                f"    axis_offset = checked_add(axis_offset, {src_axis_dim});"
+            )
+        out_lines.append("  }")
+        return out_lines
+    if op == "einsum":
+        labels = node.attrs["labels"]
+        output = tuple(node.attrs["output"])
+        dims = _label_dims(node, shape_spec)
+        reduced = [lbl for lbl in sorted(dims) if lbl not in output]
+        body = [
+            f"__global__ void {kname}({sig_inputs}double* out, std::size_t n, {dim_params}) {{",
+            "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (flat >= n) return;",
+        ]
+        if output:
+            body.append("  std::size_t rem = flat;")
+        for lbl in reversed(output):
+            dim = dims[lbl]
+            body += [
+                f"  const std::size_t l{lbl} = rem % ({dim});",
+                f"  rem /= ({dim});",
+            ]
+        body.append("  double sum = 0.0;")
+        indent = "  "
+        for lbl in reduced:
+            dim = dims[lbl]
+            body.append(
+                f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dim}); ++l{lbl}) {{"
+            )
+            indent += "  "
+        factors = []
+        for idx_src, (src, src_labels) in enumerate(
+            zip(node.inputs, labels, strict=True)
+        ):
+            idx = _flat_coords_expr(
+                [f"l{lbl}" for lbl in src_labels], src.spec, shape_spec
+            )
+            factors.append(f"a{idx_src}[{idx}]")
+        body.append(f"{indent}sum += {' * '.join(factors)};")
+        for _ in reduced:
+            indent = indent[:-2]
+            body.append(f"{indent}}}")
+        body += [
+            f"  out[flat] = {_fraction_hex(node.attrs['coefficient'])} * sum;",
+            "}",
+        ]
+        kernels.append("\n".join(body))
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA einsum"); }}'
+        ]
+    raise ValueError(f"unsupported TensorIR op for runtime-shape AOT CUDA: {op!r}")
+
+
+def _emit_cuda_program_body(
+    program: Program,
+    nodes: tuple[Node, ...],
+    arena: SymbolicArenaPlan,
+    kernel_prefix: str,
+    out_struct: str,
+    all_outputs: tuple[str, ...],
+    shape_spec: RuntimeShapeSpec,
+    kernels: list[str],
+    *,
+    indent: str = "",
+) -> list[str]:
+    body_lines: list[str] = []
+    inputs = _ordered_inputs(program)
+    input_nodes = {n.attrs["name"]: n for n in program.live_nodes if n.op == "input"}
+    for name in inputs:
+        sz = _spec_size(input_nodes[name].spec, shape_spec, checked=True)
+        body_lines.append(
+            f'{indent}  if ({sz} && !inputs.{name}) throw std::invalid_argument("null AOT CUDA input {name}");'
+        )
+    if arena.slots:
+        body_lines.append(f"{indent}  std::size_t arena_cursor = 0;")
+    for slot, size_expr in enumerate(arena.sizes):
+        body_lines += [
+            f"{indent}  double* const s{slot} = arena + arena_cursor;",
+            f"{indent}  arena_cursor = checked_add(arena_cursor, {size_expr});",
+        ]
+    names: dict[Node, str] = {}
+    for idx, node in enumerate(nodes):
+        if node.op == "input":
+            names[node] = f"inputs.{node.attrs['name']}"
+        else:
+            slot = arena.node_slots[idx]
+            out_ptr = f"s{slot}"
+            names[node] = out_ptr
+            for stmt in _emit_cuda_node(
+                node, idx, kernel_prefix, out_ptr, names, shape_spec, kernels
+            ):
+                body_lines.append(indent + stmt)
+    body_lines.append(f"{indent}  if (device_nonfinite_flag) {{")
+    for out_name, out_node in program.outputs.items():
+        del out_name
+        out_sz = _spec_size(out_node.spec, shape_spec, checked=True)
+        body_lines.append(
+            f'{indent}    if ({out_sz}) {{ audit_finite_kernel<<<cuda_grid({out_sz}), 256, 0, stream>>>({names[out_node]}, {out_sz}, device_nonfinite_flag); check_cuda_call(cudaGetLastError(), "AOT CUDA audit"); }}'
+        )
+    body_lines.append(f"{indent}  }}")
+    ret_fields = ", ".join(
+        names[program.outputs[name]] if name in program.outputs else "nullptr"
+        for name in all_outputs
+    )
+    body_lines.append(f"{indent}  return {out_struct}{{{ret_fields}}};")
+    return body_lines
+
+
+def emit_runtime_aot_cuda(
+    functions: Iterable[RuntimeAotFunction],
+    shape_spec: RuntimeShapeSpec,
+    *,
+    namespace: str,
+    banner: str = "Generated by generativeqc_compiler.tensor.runtime_aot; do not edit.",
+) -> str:
+    """Emit a self-contained dynamic-dimension FP64 CUDA/cuBLAS header."""
+    fn_list = tuple(functions)
+    if not fn_list:
+        raise ValueError("at least one RuntimeAotFunction is required")
+    _validate_aot_bundle(fn_list, shape_spec)
+    has_scaled = any(
+        node.op == "scaled_bilinear"
+        for fn in fn_list
+        for prog in fn.all_programs()
+        for node in _execution_nodes(prog)
+    )
+    kernels: list[str] = []
+    body_lines: list[str] = []
+    emitted_structs: set[str] = set()
+    for fn in fn_list:
+        in_struct = fn.inputs_struct or f"{fn.name}_Inputs"
+        out_struct = fn.outputs_struct or f"{fn.name}_Outputs"
+        inputs = _ordered_inputs(fn.program)
+        outputs = tuple(fn.program.outputs)
+        if in_struct not in emitted_structs:
+            emitted_structs.add(in_struct)
+            body_lines += [
+                f"struct {in_struct} {{",
+                *(f"  const double* {name}{{}};" for name in inputs),
+                "};",
+            ]
+        if out_struct not in emitted_structs:
+            emitted_structs.add(out_struct)
+            body_lines += [
+                f"struct {out_struct} {{",
+                *(f"  const double* {name}{{}};" for name in outputs),
+                "};",
+            ]
+        nodes = _execution_nodes(fn.program)
+        arena = plan_symbolic_arena(
+            fn.program,
+            dimension_symbol=shape_spec.dimension_for_index,
+            execution_nodes=nodes,
+        )
+        spec_plans: dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]] = {}
+        spec_arenas: dict[str, SymbolicArenaPlan] = {}
+        for spec in fn.specializations:
+            s_nodes = _execution_nodes(spec.program)
+            s_arena = plan_symbolic_arena(
+                spec.program,
+                dimension_symbol=shape_spec.dimension_for_index,
+                execution_nodes=s_nodes,
+            )
+            spec_plans[spec.suffix] = (s_nodes, s_arena)
+            spec_arenas[spec.suffix] = s_arena
+        body_lines.append(
+            f'inline constexpr char k_{fn.name}_equation_hash[] = "{fn.program.logical_hash}";'
+        )
+        body_lines.append(
+            f'inline constexpr char k_{fn.name}_arena_identity[] = "{arena.identity}";'
+        )
+        for spec in fn.specializations:
+            s_arena = spec_arenas[spec.suffix]
+            body_lines.append(
+                f'inline constexpr char k_{fn.name}_{spec.suffix}_equation_hash[] = "{spec.program.logical_hash}";'
+            )
+            body_lines.append(
+                f'inline constexpr char k_{fn.name}_{spec.suffix}_arena_identity[] = "{s_arena.identity}";'
+            )
+        body_lines += _emit_work_query(fn, shape_spec)
+        body_lines += _emit_arena_query(fn, arena, spec_arenas, shape_spec)
+        body_lines += [
+            f"inline {out_struct} run_{fn.name}_cuda({shape_spec.dim_params()},",
+            f"    const {in_struct}& inputs, double* arena, std::size_t arena_elements,",
+            "    cublasHandle_t handle, cudaStream_t stream = nullptr, int* device_nonfinite_flag = nullptr) {",
+            *shape_spec.runtime_check_stmts(),
+            *fn.runtime_check_stmts(),
+            *shape_spec.derived_decls(),
+            f"  const std::size_t required = {fn.name}_arena_elements({', '.join(shape_spec.dimensions)});",
+            '  if (required && !arena) throw std::invalid_argument("null AOT CUDA arena");',
+            '  if (arena_elements < required) throw std::length_error("AOT CUDA arena too small");',
+            '  if (!handle) throw std::invalid_argument("null cuBLAS handle");',
+        ]
+        for spec in fn.specializations:
+            s_nodes, s_arena = spec_plans[spec.suffix]
+            body_lines.append(f"  if ({spec.condition}) {{")
+            body_lines += _emit_cuda_program_body(
+                spec.program,
+                s_nodes,
+                s_arena,
+                f"{fn.name}_{spec.suffix}",
+                out_struct,
+                outputs,
+                shape_spec,
+                kernels,
+                indent="  ",
+            )
+            body_lines.append("  }")
+        body_lines += _emit_cuda_program_body(
+            fn.program,
+            nodes,
+            arena,
+            fn.name,
+            out_struct,
+            outputs,
+            shape_spec,
+            kernels,
+        )
+        body_lines.append("}")
+    lines = [
+        f"// {banner}",
+        "#pragma once",
+        "#include <cmath>",
+        "#include <cstddef>",
+        "#include <cstdint>",
+        "#include <cublas_v2.h>",
+        "#include <cuda_runtime.h>",
+        "#include <initializer_list>",
+        "#include <limits>",
+        "#include <mutex>",
+        "#include <stdexcept>",
+        "#ifndef GENERATIVEQC_TENSOR_AOT_CUBLAS_MUTEX_DEFINED",
+        "#define GENERATIVEQC_TENSOR_AOT_CUBLAS_MUTEX_DEFINED",
+        "namespace generativeqc::tensor::detail {",
+        "inline std::mutex& cublas_handle_mutex() {",
+        "  static std::mutex mutex;",
+        "  return mutex;",
+        "}",
+        "}  // namespace generativeqc::tensor::detail",
+        "#endif",
+        *_common_preamble(namespace, include_scaled_bilinear=False),
+        *_emit_cuda_helpers(include_scaled_bilinear=has_scaled),
+        *kernels,
+        *body_lines,
+        f"}}  // namespace {namespace}",
+    ]
+    return "\n".join(lines) + "\n"
