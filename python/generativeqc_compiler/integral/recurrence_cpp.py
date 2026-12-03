@@ -45,6 +45,7 @@ from .recurrence_ir import (
     ReturnScalar,
     ReturnStruct,
     SwitchBoysDispatch,
+    SwitchStmt,
     TableAccum,
     TableFieldStore,
     TableLoad,
@@ -216,6 +217,8 @@ def _emit_param(param: ParamSpec) -> str:
         return f"const double* {pname}"
     if param.kind == "const_unsigned_ptr":
         return f"const unsigned* {pname}"
+    if param.kind == "const_uint8_ptr":
+        return f"const std::uint8_t* {pname}"
     if param.kind == "double_ref":
         return f"double& {pname}"
     raise ValueError(f"unsupported ParamSpec kind: {param.kind!r}")
@@ -313,6 +316,36 @@ def _emit_stmt(
                         signed_vars=signed_vars,
                     )
                 )
+        lines.append(f"{pad}}}")
+        return lines
+    if isinstance(stmt, SwitchStmt):
+        lines = [f"{pad}switch ({_emit_idx(stmt.expr)}) {{"]
+        for case_val, case_body in stmt.cases:
+            lines.append(f"{pad}  case {case_val}U: {{")
+            for child in case_body:
+                lines.extend(
+                    _emit_stmt(
+                        child,
+                        indent + 4,
+                        return_type=return_type,
+                        signed_vars=signed_vars,
+                    )
+                )
+            lines.append(f"{pad}    break;")
+            lines.append(f"{pad}  }}")
+        if stmt.default_body:
+            lines.append(f"{pad}  default: {{")
+            for child in stmt.default_body:
+                lines.extend(
+                    _emit_stmt(
+                        child,
+                        indent + 4,
+                        return_type=return_type,
+                        signed_vars=signed_vars,
+                    )
+                )
+            lines.append(f"{pad}    break;")
+            lines.append(f"{pad}  }}")
         lines.append(f"{pad}}}")
         return lines
     if isinstance(stmt, ForLoop):
