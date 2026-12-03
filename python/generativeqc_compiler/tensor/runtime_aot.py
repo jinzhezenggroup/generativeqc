@@ -24,6 +24,7 @@ Design invariants:
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections import Counter
@@ -83,7 +84,7 @@ class SpacePartition:
             return "0"
         if start in self.boundaries and stop in self.boundaries:
             lo, hi = self.boundaries[start], self.boundaries[stop]
-            return hi if lo == "0" else f"({hi} - {lo})"
+            return hi if lo == "0" else f"(({hi}) - ({lo}))"
         raise ValueError(f"unmapped symbolic slice bounds ({start}, {stop})")
 
     def resolve_offset(self, start: int) -> str:
@@ -98,10 +99,8 @@ def _emit_runtime_check_stmts(
     """Emit C++ ``std::invalid_argument`` guards for declarative dimension checks."""
     stmts: list[str] = []
     for cond, msg in checks:
-        escaped = msg.replace("\\", "\\\\").replace('"', '\\"')
-        stmts.append(
-            f'{indent}if (!({cond})) throw std::invalid_argument("{escaped}");'
-        )
+        encoded = json.dumps(msg, ensure_ascii=True)
+        stmts.append(f"{indent}if (!({cond})) throw std::invalid_argument({encoded});")
     return stmts
 
 
@@ -208,7 +207,7 @@ class RuntimeShapeSpec:
                 part = parts[space_name]
                 absolute = part.resolve_offset(parent.start + start)
                 base = part.resolve_offset(parent.start)
-                return absolute if base == "0" else f"({absolute} - {base})"
+                return absolute if base == "0" else f"(({absolute}) - ({base}))"
             if start == 0:
                 return "0"
             raise ValueError(
@@ -1128,6 +1127,56 @@ def _emit_cpu_program_body(
     return lines
 
 
+def _validate_aot_bundle(
+    fn_list: tuple[RuntimeAotFunction, ...], shape_spec: RuntimeShapeSpec
+) -> None:
+    """Validate bundle-wide symbol uniqueness and specialization I/O shape parity."""
+    seen_symbols: set[str] = set()
+    for fn in fn_list:
+        if fn.name in seen_symbols:
+            raise ValueError(f"duplicate AOT symbol name {fn.name!r} in bundle")
+        seen_symbols.add(fn.name)
+        primary_inputs = {
+            n.attrs["name"]: tuple(
+                shape_spec.dimension_for_index(idx) for idx in n.spec.indices
+            )
+            for n in fn.program.live_nodes
+            if n.op == "input"
+        }
+        primary_outputs = {
+            name: tuple(shape_spec.dimension_for_index(idx) for idx in out.spec.indices)
+            for name, out in fn.program.outputs.items()
+        }
+        for spec in fn.specializations:
+            spec_sym = f"{fn.name}_{spec.suffix}"
+            if spec_sym in seen_symbols:
+                raise ValueError(
+                    f"AOT specialization symbol {spec_sym!r} collides with another symbol in bundle"
+                )
+            seen_symbols.add(spec_sym)
+            for node in spec.program.live_nodes:
+                if node.op != "input":
+                    continue
+                in_name = node.attrs["name"]
+                spec_shape = tuple(
+                    shape_spec.dimension_for_index(idx) for idx in node.spec.indices
+                )
+                if spec_shape != primary_inputs[in_name]:
+                    raise ValueError(
+                        f"specialization {spec_sym!r} input {in_name!r} shape {spec_shape} "
+                        f"differs from primary shape {primary_inputs[in_name]}"
+                    )
+            for out_name, out_node in spec.program.outputs.items():
+                spec_shape = tuple(
+                    shape_spec.dimension_for_index(idx) for idx in out_node.spec.indices
+                )
+                if spec_shape != primary_outputs[out_name]:
+                    raise ValueError(
+                        f"specialization {spec_sym!r} output {out_name!r} shape {spec_shape} "
+                        f"differs from primary shape {primary_outputs[out_name]}"
+                    )
+
+
 def emit_runtime_aot_cpu(
     functions: Iterable[RuntimeAotFunction],
     shape_spec: RuntimeShapeSpec,
@@ -1139,6 +1188,7 @@ def emit_runtime_aot_cpu(
     fn_list = tuple(functions)
     if not fn_list:
         raise ValueError("at least one RuntimeAotFunction is required")
+    _validate_aot_bundle(fn_list, shape_spec)
     has_scaled = any(
         node.op == "scaled_bilinear"
         for fn in fn_list
@@ -1860,6 +1910,7 @@ def emit_runtime_aot_cuda(
     fn_list = tuple(functions)
     if not fn_list:
         raise ValueError("at least one RuntimeAotFunction is required")
+    _validate_aot_bundle(fn_list, shape_spec)
     has_scaled = any(
         node.op == "scaled_bilinear"
         for fn in fn_list

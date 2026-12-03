@@ -375,21 +375,26 @@ def test_runtime_aot_1x1_identity_selection_and_transposed_slice(
         )
     )
 
-    # 3. Slice of a transposed compact partition: y=x[2:9], t=transpose(y,(0,)), z=t[3:7]
+    # 3. Slice of a 2D transposed compact partition: y=x[2:9, :], t=transpose(y,(1,0)), z=t[:, 3:7].
+    # The non-identity 2D transpose prevents slice-fusion from eliminating the compact parent y.
     ext_sp = IndexSpace("ext", "orbital", 9)
-    e0 = Index("e0", ext_sp)
-    xin = input_tensor("x", TensorSpec((e0,), role="input"))
-    y = slice_tensor(xin, ((2, 9),))
-    t = transpose(y, (0,))
-    z = slice_tensor(t, ((3, 7),))
-    sl_prog = Program({"z": z})
+    col_sp = IndexSpace("col", "orbital", 2)
+    e0, c0 = Index("e0", ext_sp), Index("c0", col_sp)
+    xin = input_tensor("x", TensorSpec((e0, c0), role="input"))
+    y = slice_tensor(xin, ((2, 9), (0, 2)))
+    t = transpose(y, (1, 0))
+    z = slice_tensor(t, ((0, 2), (3, 7)))
+    sl_prog = prepare_runtime_program(Program({"z": z}), backend="cpu")
+    assert any(n.op == "transpose" for n in sl_prog.live_nodes)
+    assert sum(1 for n in sl_prog.live_nodes if n.op == "slice") == 2
     sl_spec = RuntimeShapeSpec.from_spaces(
-        ("occ", "vir", "cabs"),
+        ("occ", "vir", "cabs", "cols"),
         derived=(
             ("obs", "checked_add(occ, vir)"),
             ("ri", "checked_add(obs, cabs)"),
             ("ext_v", "checked_add(vir, cabs)"),
         ),
+        simple_spaces={"col": "cols"},
         partitions={
             "ext": SpacePartition(
                 boundaries={0: "0", 2: "occ", 5: "obs", 9: "ri"},
@@ -400,18 +405,56 @@ def test_runtime_aot_1x1_identity_selection_and_transposed_slice(
                 },
             )
         },
+        runtime_checks=(("occ > 0", "invalid shape\ncheck occupied counts"),),
     )
     (tmp_path / "compact_slice.hpp").write_text(
         emit_runtime_aot_cpu(
-            (
-                RuntimeAotFunction(
-                    "compact_slice", prepare_runtime_program(sl_prog, backend="cpu")
-                ),
-            ),
+            (RuntimeAotFunction("compact_slice", sl_prog),),
             sl_spec,
             namespace="compact_slice_aot",
         )
     )
+
+    # 3b. Verify bundle symbol collision and specialization shape mismatch rejection.
+    from generativeqc_compiler.tensor.runtime_aot import RuntimeAotSpecialization
+
+    with pytest.raises(ValueError, match="duplicate|collides"):
+        emit_runtime_aot_cpu(
+            (
+                RuntimeAotFunction(
+                    "foo",
+                    unif_prog,
+                    specializations=(
+                        RuntimeAotSpecialization("bar", "n == 1", unif_prog),
+                    ),
+                ),
+                RuntimeAotFunction("foo_bar", unif_prog),
+            ),
+            sp_n,
+            namespace="collide_aot",
+        )
+    sp_k = IndexSpace("k", "orbital", 2)
+    k_idx = Index("k", sp_k)
+    mismatched_spec_prog = Program(
+        {"y": input_tensor("x", TensorSpec((k_idx,), role="input"))}
+    )
+    primary_1d_prog = Program({"y": input_tensor("x", TensorSpec((i1,), role="input"))})
+    with pytest.raises(ValueError, match="differs from primary shape"):
+        emit_runtime_aot_cpu(
+            (
+                RuntimeAotFunction(
+                    "mismatch",
+                    primary_1d_prog,
+                    specializations=(
+                        RuntimeAotSpecialization("alt", "n == 1", mismatched_spec_prog),
+                    ),
+                ),
+            ),
+            RuntimeShapeSpec.from_spaces(
+                ("n", "k"), simple_spaces={"m": "n", "k": "k"}
+            ),
+            namespace="mismatch_aot",
+        )
 
     # 4. CUDA scaled_bilinear helper uses ordinary thread-local store (no atomicCAS on local memory).
     sb_sp = IndexSpace("k", "orbital", 2)
@@ -451,9 +494,9 @@ extern "C" int run_checks(
 
     compact_slice_aot::compact_slice_Inputs sin{};
     sin.x = x_in;
-    std::vector<double> sa(compact_slice_aot::compact_slice_arena_elements(3, 5, 2));
-    auto sout = compact_slice_aot::run_compact_slice_cpu(3, 5, 2, sin, sa.data(), sa.size());
-    std::memcpy(z_out, sout.z, 2 * sizeof(double));
+    std::vector<double> sa(compact_slice_aot::compact_slice_arena_elements(3, 5, 2, 2));
+    auto sout = compact_slice_aot::run_compact_slice_cpu(3, 5, 2, 2, sin, sa.data(), sa.size());
+    std::memcpy(z_out, sout.z, 2 * 2 * sizeof(double));
     return 0;
   } catch (...) { return 1; }
 }
@@ -468,8 +511,8 @@ extern "C" int run_checks(
 
     id_out = np.zeros((3, 3))
     unif_out = np.zeros((3, 3))
-    x_in = np.arange(10, dtype=np.float64)
-    z_out = np.zeros(2)
+    x_in = np.arange(20, dtype=np.float64).reshape(10, 2)
+    z_out = np.zeros((2, 2))
     assert (
         lib.run_checks(
             3,
@@ -482,4 +525,4 @@ extern "C" int run_checks(
     )
     assert np.allclose(id_out, 2.5 * np.eye(3))
     assert np.allclose(unif_out, np.ones((3, 3)))
-    assert np.allclose(z_out, x_in[8:10])
+    assert np.allclose(z_out, x_in[8:10, :].T)
