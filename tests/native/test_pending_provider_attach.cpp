@@ -4,6 +4,7 @@
 #include <new>
 #include <utility>
 
+#include "runtime/cuda_stack_lease.hpp"
 #include "scf/cuda/rhf_bucket_internal.hpp"
 #include "scf/provider_initialization_runtime.hpp"
 

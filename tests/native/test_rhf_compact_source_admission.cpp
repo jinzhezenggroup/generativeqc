@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "integrals/electron_interaction_source.hpp"
+#include "runtime/cuda_stack_lease.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "scf/cuda/direct_jk_plan.hpp"
 #include "scf/cuda/rhf_bucket_internal.hpp"

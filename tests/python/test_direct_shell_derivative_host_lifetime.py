@@ -127,6 +127,9 @@ def host_lifetime_probe(
     (folder / "cuda_runtime.h").write_text(
         "#pragma once\n#define __device__\n#define __forceinline__ inline\n"
     )
+    (folder / "cuda_runtime_api.h").write_text(
+        "#pragma once\nusing cudaError_t = int;\n"
+    )
     cpp, binary = folder / "probe.cpp", folder / "probe"
     prefix = PREFIX.replace(
         "// PRODUCTION_DENSITY_COEFFICIENT", emit_direct_force_density_coefficient()
@@ -324,13 +327,13 @@ PREFIX = r"""
 #include <utility>
 #include <tuple>
 #include <vector>
+#include "runtime/cuda_stack_lease.hpp"
 #include "scf/cuda/direct_eri_symmetry.cuh"
 #include "scf/cuda/direct_spd_force_schedule.hpp"
 #include "scf/direct_force_precision.hpp"
 using namespace generativeqc::scf::cuda_execution;
 #include "scf/cuda/matrix_index.cuh"
 #include "scf/generated_shell_task.hpp"
-using cudaError_t = int;
 using cudaStream_t = int;
 constexpr int cudaSuccess=0, cudaErrorInvalidValue=1, cudaMemcpyDeviceToHost=2;
 int step=0, fail_step=0, syncs=0; bool throw_error=false;
@@ -389,13 +392,13 @@ int cudaStreamSynchronize(cudaStream_t) {
   pending=false; range_pending=false; copy_count=0; return cudaSuccess;
 }
 namespace generativeqc::runtime {
-struct CudaStackGrowthScope {
-  bool active=false;
-  cudaError_t begin() { active=true; return cudaSuccess; }
-  ~CudaStackGrowthScope() {
-    if(active && range_pending) restored_before_drain=true;
-  }
-};
+cudaError_t CudaStackGrowthScope::begin() {
+  device_=0;
+  return cudaSuccess;
+}
+CudaStackGrowthScope::~CudaStackGrowthScope() noexcept {
+  if(device_>=0 && range_pending) restored_before_drain=true;
+}
 }
 namespace generativeqc::runtime::cuda_trace {
 struct TraceShape {

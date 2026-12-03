@@ -285,6 +285,7 @@ CUresult cuDriverGetVersion(int*);
 
 HARNESS = r"""
 #include "runtime/cuda_device_facts.hpp"
+#include "runtime/cuda_stack_lease.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>

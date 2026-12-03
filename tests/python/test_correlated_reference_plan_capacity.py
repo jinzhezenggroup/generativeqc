@@ -241,6 +241,7 @@ PREFIX = r"""
 #include <type_traits>
 #include "molecule/basis.hpp"
 #include "posthf/capacity.hpp"
+#include "runtime/cuda_stack_lease.hpp"
 #include "runtime/resource_usage.hpp"
 #include "scf/cuda/reference_eri_policy.hpp"
 #include "scf/cuda/rhf_bucket_internal.hpp"

@@ -7,7 +7,7 @@
 #include <optional>
 #include <vector>
 
-#include "runtime/cuda_device_facts.hpp"
+#include "runtime/cuda_stack_lease.hpp"
 #include "scf/cuda/arena.hpp"
 #include "scf/cuda/resources.hpp"
 #include "scf/cuda/rhf_graph.hpp"

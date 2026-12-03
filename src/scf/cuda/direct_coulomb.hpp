@@ -6,7 +6,7 @@
 #include <memory>
 #include <vector>
 
-#include "runtime/cuda_device_facts.hpp"
+#include "runtime/cuda_stack_lease.hpp"
 #include "scf/cuda/direct_fock_lowering.hpp"
 #include "scf/cuda/direct_force_schedule.hpp"
 #include "scf/cuda/direct_jk_kernels.hpp"

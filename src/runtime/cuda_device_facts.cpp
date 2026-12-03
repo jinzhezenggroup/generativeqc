@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "runtime/cuda_provider_identity.hpp"
+#include "runtime/cuda_stack_lease.hpp"
 #include "runtime/loaded_provider_identity.hpp"
 
 #if defined(__linux__) && !GENERATIVEQC_CUDA_PROVIDER_CUMETAL

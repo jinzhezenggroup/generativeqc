@@ -9,7 +9,7 @@
 
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/cuda_component_trace.hpp"
-#include "runtime/cuda_device_facts.hpp"
+#include "runtime/cuda_stack_lease.hpp"
 #include "runtime/cuda_target_info.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "runtime/resource_usage.hpp"

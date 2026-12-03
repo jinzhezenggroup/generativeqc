@@ -32,6 +32,7 @@
 #include "runtime/cuda_component_trace.hpp"
 #include "runtime/cuda_device_facts.hpp"
 #include "runtime/cuda_device_scope.hpp"
+#include "runtime/cuda_stack_lease.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/loaded_provider_identity.hpp"
 #include "runtime/residency_cuda.cuh"
