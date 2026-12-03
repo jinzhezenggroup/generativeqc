@@ -65,9 +65,70 @@ def d3_column_program(name: str) -> tuple:
             *right(gradient, tangents),
         )
     elif name == "d3_reference_column":
-        coordination = graph.variable("cn")
+        # The uniform log-sum-exp shift ``max_{mask > 0} exponent`` cancels
+        # identically in the normalized softmax weights ``exp(e_i - s) / sum``.
+        # Differentiating against a detached ``_shift`` placeholder avoids
+        # generating dead 1st/2nd derivative trees over the 6-level max chain
+        # (and eliminates cancellation noise near tied exponents) while still
+        # binding the exact stabilizing shift for every primal evaluation.
         source, _, primal = dispersion_scalar_program("gaussian")
         exponent = Expr(source, source.node(primal[0]).arguments[0])
+        inner = Graph()
+        inner_direction = inner.variable("direction")
+        inner_cn = inner.variable("cn")
+        inner_shift = inner.variable("_shift")
+        inner_exponents = tuple(
+            import_roots(
+                inner,
+                source,
+                (exponent,),
+                {
+                    "coordination": inner_cn,
+                    "reference": inner.variable(f"ref{slot}"),
+                    "factor": inner.constant(4),
+                },
+            )[0]
+            for slot in range(7)
+        )
+        inner_masks = tuple(inner.variable(f"mask{slot}") for slot in range(7))
+        gaussian = tuple(
+            inner.select_le(mask, 0, 0, inner.exponential(exp - inner_shift))
+            for mask, exp in zip(inner_masks, inner_exponents, strict=True)
+        )
+        norm = inner.sum(gaussian)
+        normalize_source, _, normalize_roots = dispersion_scalar_program("normalize")
+        weights = tuple(
+            import_roots(
+                inner,
+                normalize_source,
+                normalize_roots[:1],
+                {"value": value, "norm": norm},
+            )[0]
+            for value in gaussian
+        )
+        partials = tuple(inner.differentiate(weight, inner_cn) for weight in weights)
+        motion = {"cn": inner.variable("dcn")}
+
+        def inner_right(items: Sequence[Expr]) -> tuple[Expr, ...]:
+            return tuple(
+                inner.differentiate(item, inner_direction, motion) for item in items
+            )
+
+        unscaled_norm = inner.sum(
+            mask * inner.exponential(exp)
+            for mask, exp in zip(inner_masks, inner_exponents, strict=True)
+        )
+        inner_roots = (
+            *weights,
+            *inner_right(weights),
+            *partials,
+            *inner_right(partials),
+            unscaled_norm,
+        )
+
+        coordination = graph.variable("cn")
+        refs = tuple(graph.variable(f"ref{slot}") for slot in range(7))
+        masks = tuple(graph.variable(f"mask{slot}") for slot in range(7))
         exponents = tuple(
             import_roots(
                 graph,
@@ -75,13 +136,12 @@ def d3_column_program(name: str) -> tuple:
                 (exponent,),
                 {
                     "coordination": coordination,
-                    "reference": graph.variable(f"ref{slot}"),
+                    "reference": refs[slot],
                     "factor": graph.constant(4),
                 },
             )[0]
             for slot in range(7)
         )
-        masks = tuple(graph.variable(f"mask{slot}") for slot in range(7))
         shift = exponents[0]
         for slot in range(1, 7):
             shift = graph.select_le(
@@ -90,29 +150,15 @@ def d3_column_program(name: str) -> tuple:
                 shift,
                 graph.select_le(shift, exponents[slot], exponents[slot], shift),
             )
-        gaussian = tuple(
-            graph.select_le(mask, 0, 0, graph.exponential(exponent - shift))
-            for mask, exponent in zip(masks, exponents, strict=True)
-        )
-        norm = graph.sum(gaussian)
-        weights = tuple(
-            scalar("normalize", value=value, norm=norm) for value in gaussian
-        )
-        partials = tuple(
-            graph.differentiate(weight, coordination) for weight in weights
-        )
-        motion = {"cn": graph.variable("dcn")}
-        unscaled_norm = graph.sum(
-            mask * graph.exponential(exponent)
-            for mask, exponent in zip(masks, exponents, strict=True)
-        )
-        roots = (
-            *weights,
-            *right(weights, motion),
-            *partials,
-            *right(partials, motion),
-            unscaled_norm,
-        )
+        bindings: dict[str, Expr] = {
+            "cn": coordination,
+            "dcn": graph.variable("dcn"),
+            "_shift": shift,
+        }
+        for slot in range(7):
+            bindings[f"ref{slot}"] = refs[slot]
+            bindings[f"mask{slot}"] = masks[slot]
+        roots = import_roots(graph, inner, inner_roots, bindings)
     elif name == "d3_pair_column":
         weights = {
             (atom, slot): graph.variable(f"w{atom}{slot}")

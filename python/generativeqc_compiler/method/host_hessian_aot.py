@@ -207,6 +207,7 @@ class HostArrayProgram:
         emitter = ScalarCEmitter(
             self.graph,
             {name: f"input[{index} * size + lane]" for index, name in enumerate(names)},
+            coalesce_branches=True,
         )
         emitter.emit(self.roots)
         prefix = f"gqc_host_hessian_{self.name}"

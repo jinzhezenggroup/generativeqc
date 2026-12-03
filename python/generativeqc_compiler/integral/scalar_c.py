@@ -154,8 +154,48 @@ class ScalarCEmitter:
             self.names[identifier] = name
             self.lines.append(f"  const {self.scalar_type} {name} = {code};")
 
+    def _compute_must_eval(
+        self,
+        order: Sequence[int],
+        facts: Mapping[tuple[int, int], bool],
+    ) -> dict[int, frozenset[int]]:
+        """Return nodes unconditionally demanded by each node under ``facts``.
+
+        A node inside ``must[yes] & must[no]`` of a ``select_le`` is guaranteed
+        to execute regardless of which arm is taken, so hoisting it before the
+        branch never speculates an inactive or singular arm and preserves exact
+        IEEE-754 exception semantics while preventing exponential DAG duplication.
+        """
+        must: dict[int, frozenset[int]] = {}
+        for identifier in order:
+            node = self.graph.nodes[identifier]
+            if node.operation in ("constant", "variable"):
+                must[identifier] = frozenset()
+            elif node.operation == "select_le":
+                left, right, yes, no = node.arguments
+                predicate = (left, right)
+                if predicate in facts:
+                    arm = yes if facts[predicate] else no
+                    must[identifier] = frozenset((identifier,)) | must[arm]
+                else:
+                    must[identifier] = (
+                        frozenset((identifier,))
+                        | must[left]
+                        | must[right]
+                        | (must[yes] & must[no])
+                    )
+            else:
+                demanded = {identifier}
+                for argument in node.arguments:
+                    demanded.update(must[argument])
+                must[identifier] = frozenset(demanded)
+        return must
+
     def _emit_piecewise(self, roots: Sequence[Expr]) -> None:
         """Emit lexical branches so inactive piecewise arithmetic stays unevaluated."""
+        order = tuple(self.graph.topological_order(roots))
+        order_pos = {identifier: index for index, identifier in enumerate(order)}
+        must = self._compute_must_eval(order, {})
 
         def temporary() -> str:
             name = f"v{self._temporary}"
@@ -181,6 +221,13 @@ class ScalarCEmitter:
                 left, right, if_true, if_false = node.arguments
                 visit(left, indent)
                 visit(right, indent)
+                common = must[if_true] & must[if_false]
+                if common:
+                    for shared in sorted(
+                        (item for item in common if item not in self.names),
+                        key=order_pos.__getitem__,
+                    ):
+                        visit(shared, indent)
                 output = temporary()
                 self.lines.append(f"{indent}{self.scalar_type} {output};")
                 self.lines.append(
@@ -219,6 +266,8 @@ class ScalarCEmitter:
         singular arithmetic in an inactive arm remains unevaluated. Arithmetic
         nodes, operand order and output values are otherwise unchanged.
         """
+        order = tuple(self.graph.topological_order(roots))
+        order_pos = {identifier: index for index, identifier in enumerate(order)}
 
         def temporary() -> str:
             name = f"v{self._temporary}"
@@ -260,6 +309,25 @@ class ScalarCEmitter:
                     break
                 predicate, group = next(iter(frontier.items()))
                 region(predicate, indent, facts)
+                must = self._compute_must_eval(order, facts)
+                common: set[int] = set()
+                for item in group:
+                    _, _, yes, no = self.graph.nodes[item].arguments
+                    common.update(must[yes] & must[no])
+                common_targets = sorted(
+                    (
+                        item
+                        for item in common
+                        if item not in self.names
+                        and not (
+                            self.graph.nodes[item].operation == "select_le"
+                            and self.graph.nodes[item].arguments[:2] == predicate
+                        )
+                    ),
+                    key=order_pos.__getitem__,
+                )
+                if common_targets:
+                    region(common_targets, indent, facts)
                 outputs = {identifier: temporary() for identifier in group}
                 for output in outputs.values():
                     self.lines.append(f"{indent}{self.scalar_type} {output};")
